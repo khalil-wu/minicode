@@ -3,9 +3,10 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
-const { atomicWriteTextSync } = require("./utils");
+const { atomicWriteTextSync, readJsonFileWithRecovery } = require("./utils");
 
-const PERSIST_DEBOUNCE_MS = 150;
+const PERSIST_DEBOUNCE_MS = 500;
+const MAX_HISTORY_VISITS = 5000;
 
 let historyFile = "";
 let visits = [];
@@ -43,13 +44,22 @@ function serializeVisits(list) {
   return `${JSON.stringify(list)}\n`;
 }
 
+function trimVisitsToCap() {
+  if (visits.length <= MAX_HISTORY_VISITS) return;
+  const dropped = visits.splice(MAX_HISTORY_VISITS);
+  for (const item of dropped) {
+    if (item && item.id) visitById.delete(item.id);
+  }
+}
+
 function commitSyncSnapshot(nextVisits, nextRevision) {
   clearPersistTimer();
-  const payload = serializeVisits(nextVisits);
+  const bounded = nextVisits.length > MAX_HISTORY_VISITS ? nextVisits.slice(0, MAX_HISTORY_VISITS) : nextVisits;
+  const payload = serializeVisits(bounded);
   if (historyFile) {
     atomicWriteTextSync(historyFile, payload);
   }
-  visits = nextVisits;
+  visits = bounded;
   rebuildIndex();
   writeRevision = nextRevision;
   if (historyFile) {
@@ -57,6 +67,119 @@ function commitSyncSnapshot(nextVisits, nextRevision) {
     currentState.lastSyncedPayload = payload;
   }
   dirty = false;
+}
+
+function schedulePersistSoon() {
+  clearPersistTimer();
+  persistTimer = setTimeout(() => {
+    persistTimer = null;
+    void flush().catch(() => {});
+  }, 0);
+  persistTimer.unref?.();
+}
+
+async function commitAsyncMutation(applyMutation) {
+  clearPersistTimer();
+  const targetFile = historyFile;
+  const opGen = generation;
+  const opState = currentState;
+
+  const writeOp = async () => {
+    if (opGen !== generation) return false;
+    if (!targetFile) {
+      const rawNext = applyMutation(visits);
+      visits = rawNext.length > MAX_HISTORY_VISITS ? rawNext.slice(0, MAX_HISTORY_VISITS) : rawNext;
+      rebuildIndex();
+      writeRevision++;
+      dirty = false;
+      return true;
+    }
+
+    const dir = path.dirname(targetFile);
+    // W10DW3-05: Compute mutation dynamically inside the serialized writeChain against
+    // the latest authoritative `visits` and re-merge if concurrent recordVisit()/mutations
+    // arrive during async writeFile or rename. Never overwrite newer visits, never clear
+    // `dirty` while newer mutations remain unpersisted, and preserve `visits` on disk error.
+    for (let attempt = 0; attempt < 4; attempt++) {
+      if (opGen !== generation) return false;
+      const baseRevision = writeRevision;
+      const rawNext = applyMutation(visits);
+      const bounded = rawNext.length > MAX_HISTORY_VISITS ? rawNext.slice(0, MAX_HISTORY_VISITS) : rawNext;
+      const targetRevision = baseRevision + 1;
+      const payload = serializeVisits(bounded);
+      const uniqueSuffix = crypto.randomBytes(4).toString("hex");
+      const tempFile = path.join(dir, `.${path.basename(targetFile)}.${process.pid}.${opGen}.${targetRevision}.${uniqueSuffix}.tmp`);
+      try {
+        await fs.promises.writeFile(tempFile, payload, "utf8");
+        if (opGen !== generation) {
+          await fs.promises.rm(tempFile, { force: true }).catch(() => {});
+          return false;
+        }
+        if (writeRevision !== baseRevision) {
+          await fs.promises.rm(tempFile, { force: true }).catch(() => {});
+          continue;
+        }
+        await fs.promises.rename(tempFile, targetFile);
+        if (opGen !== generation) return false;
+        if (writeRevision !== baseRevision) {
+          const mergedRaw = applyMutation(visits);
+          const mergedBounded = mergedRaw.length > MAX_HISTORY_VISITS ? mergedRaw.slice(0, MAX_HISTORY_VISITS) : mergedRaw;
+          visits = mergedBounded;
+          rebuildIndex();
+          writeRevision++;
+          opState.committedRevision = Math.max(opState.committedRevision, targetRevision);
+          opState.lastSyncedPayload = payload;
+          dirty = true;
+          const mergedRevision = writeRevision;
+          const mergedPayload = serializeVisits(visits);
+          const syncSuffix = crypto.randomBytes(4).toString("hex");
+          const syncTemp = path.join(dir, `.${path.basename(targetFile)}.${process.pid}.${opGen}.${mergedRevision}.${syncSuffix}.tmp`);
+          try {
+            await fs.promises.writeFile(syncTemp, mergedPayload, "utf8");
+            if (opGen === generation) {
+              await fs.promises.rename(syncTemp, targetFile);
+              opState.committedRevision = Math.max(opState.committedRevision, mergedRevision);
+              opState.lastSyncedPayload = mergedPayload;
+              if (mergedRevision === writeRevision) {
+                dirty = false;
+              } else {
+                dirty = true;
+                schedulePersistSoon();
+              }
+            } else {
+              await fs.promises.rm(syncTemp, { force: true }).catch(() => {});
+            }
+          } catch {
+            await fs.promises.rm(syncTemp, { force: true }).catch(() => {});
+            schedulePersistSoon();
+          }
+          return true;
+        }
+
+        visits = bounded;
+        rebuildIndex();
+        writeRevision = targetRevision;
+        opState.committedRevision = Math.max(opState.committedRevision, targetRevision);
+        opState.lastSyncedPayload = payload;
+        dirty = false;
+        return true;
+      } catch (error) {
+        await fs.promises.rm(tempFile, { force: true }).catch(() => {});
+        throw error;
+      }
+    }
+
+    const mergedRaw = applyMutation(visits);
+    visits = mergedRaw.length > MAX_HISTORY_VISITS ? mergedRaw.slice(0, MAX_HISTORY_VISITS) : mergedRaw;
+    rebuildIndex();
+    writeRevision++;
+    dirty = true;
+    schedulePersistSoon();
+    return true;
+  };
+  const opPromise = writeChain.then(writeOp, writeOp);
+  writeChain = opPromise.catch(() => {});
+  return opPromise;
 }
 
 function flushSync() {
@@ -94,7 +217,7 @@ async function flush() {
   const payload = serializeVisits(visits);
   const writeOp = async () => {
     if (opGen !== generation || revision <= opState.committedRevision || !parentExists(targetFile)) return;
-    const tempFile = path.join(dir, `.${path.basename(targetFile)}.${process.pid}.${opGen}.${revision}.tmp`);
+    const tempFile = path.join(dir, `.${path.basename(targetFile)}.${process.pid}.${opGen}.${revision}.${crypto.randomBytes(4).toString("hex")}.tmp`);
     try {
       await fs.promises.writeFile(tempFile, payload, "utf8");
       if (opGen !== generation || revision <= opState.committedRevision || !parentExists(targetFile)) {
@@ -143,17 +266,24 @@ function schedulePersist() {
   persistTimer.unref?.();
 }
 
-function init(file) {
+function init(file, { logger } = {}) {
   if (dirty && historyFile && parentExists(historyFile)) {
-    flushSync();
+    try { flushSync(); } catch { dirty = false; }
   } else {
     clearPersistTimer();
     dirty = false;
   }
   generation++;
-  historyFile = file;
-  currentState = { file, committedRevision: 0, lastSyncedPayload: null };
-  visits = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : [];
+  historyFile = typeof file === "string" ? file : "";
+  currentState = { file: historyFile, committedRevision: 0, lastSyncedPayload: null };
+  const { value } = readJsonFileWithRecovery(historyFile, {
+    fallback: () => [],
+    validate: Array.isArray,
+    logger,
+  });
+  visits = value
+    .filter((entry) => entry && typeof entry === "object" && typeof entry.url === "string" && entry.url.trim())
+    .slice(0, MAX_HISTORY_VISITS);
   rebuildIndex();
 }
 
@@ -162,6 +292,7 @@ function recordVisit(url, title, source) {
   const visit = { id: crypto.randomUUID(), url, title, visitTime: Date.now(), source };
   visits.unshift(visit);
   visitById.set(visit.id, visit);
+  trimVisitsToCap();
   schedulePersist();
   return visit.id;
 }
@@ -174,10 +305,26 @@ function updateTitle(id, title) {
   schedulePersist();
 }
 
-function search({ text = "", source = "all" } = {}) {
+function isExternalImportedVisit(visit) {
+  return Boolean(visit && (visit.imported === true || typeof visit.originBrowser === "string" && visit.originBrowser.trim()));
+}
+
+function search({ text = "", source = "all", includeIab = true, includeExternal = true } = {}) {
   const query = text.trim().toLocaleLowerCase();
-  return visits.filter((visit) => (source === "all" || visit.source === source)
-    && `${visit.title} ${visit.url}`.toLocaleLowerCase().includes(query));
+  const normalizedSource = String(source || "all").trim().toLowerCase();
+  return visits.filter((visit) => {
+    const external = isExternalImportedVisit(visit);
+    if (external && !includeExternal) return false;
+    if (!external && !includeIab) return false;
+    if (normalizedSource === "chrome" || normalizedSource === "external") {
+      if (!external) return false;
+    } else if (normalizedSource === "iab") {
+      if (external) return false;
+    } else if (normalizedSource !== "all" && visit.source !== source) {
+      return false;
+    }
+    return `${visit.title} ${visit.url}`.toLocaleLowerCase().includes(query);
+  });
 }
 
 function remove(ids) {
@@ -186,6 +333,27 @@ function remove(ids) {
   const nextVisits = visits.filter((visit) => !selectedDays.has(`${visit.url}\0${new Date(visit.visitTime).toDateString()}`));
   commitSyncSnapshot(nextVisits, writeRevision + 1);
   return true;
+}
+
+async function removeAsync(ids) {
+  const idSet = new Set(Array.isArray(ids) ? ids : []);
+  const initialSelectedDays = new Set(
+    visits
+      .filter((visit) => idSet.has(visit.id))
+      .map((visit) => `${visit.url}\0${new Date(visit.visitTime).toDateString()}`),
+  );
+  return commitAsyncMutation((currentVisits) => {
+    const selectedDays = new Set(initialSelectedDays);
+    for (const visit of currentVisits) {
+      if (idSet.has(visit.id)) {
+        selectedDays.add(`${visit.url}\0${new Date(visit.visitTime).toDateString()}`);
+      }
+    }
+    if (selectedDays.size === 0 && idSet.size === 0) return currentVisits;
+    return currentVisits.filter(
+      (visit) => !idSet.has(visit.id) && !selectedDays.has(`${visit.url}\0${new Date(visit.visitTime).toDateString()}`),
+    );
+  });
 }
 
 function clear(options = {}) {
@@ -197,21 +365,56 @@ function clear(options = {}) {
   return true;
 }
 
-function importVisits(entries) {
+async function clearAsync(options = {}) {
+  const since = options && typeof options === "object" ? Number(options.since) : NaN;
+  const hasSince = Number.isFinite(since) && since > 0;
+  const targetIds = new Set(
+    visits
+      .filter((visit) => !hasSince || Number(visit.visitTime) >= since)
+      .map((visit) => visit.id),
+  );
+  return commitAsyncMutation((currentVisits) =>
+    currentVisits.filter((visit) => !targetIds.has(visit.id)),
+  );
+}
+
+function importVisits(entries, { originBrowser = "" } = {}) {
   const existing = new Set(visits.map(visit => `${visit.url}\0${visit.visitTime}`));
   const imported = [];
+  const normalizedOrigin = typeof originBrowser === "string" ? originBrowser.trim() : "";
   for (const entry of entries) {
     const key = `${entry.url}\0${entry.visitTime}`;
     if (existing.has(key)) continue;
     existing.add(key);
-    imported.push({ ...entry, id: crypto.randomUUID(), source: "other" });
+    imported.push({
+      ...entry,
+      id: crypto.randomUUID(),
+      source: "other",
+      imported: true,
+      ...(normalizedOrigin ? { originBrowser: normalizedOrigin } : {}),
+    });
   }
   if (imported.length) {
-    visits = [...imported, ...visits].sort((left, right) => right.visitTime - left.visitTime);
+    visits = [...imported, ...visits]
+      .sort((left, right) => right.visitTime - left.visitTime)
+      .slice(0, MAX_HISTORY_VISITS);
     rebuildIndex();
     schedulePersist();
   }
   return { imported: imported.length, skippedExisting: entries.length - imported.length };
 }
 
-module.exports = { init, recordVisit, updateTitle, search, remove, clear, importVisits, flush, flushSync };
+module.exports = {
+  MAX_HISTORY_VISITS,
+  init,
+  recordVisit,
+  updateTitle,
+  search,
+  remove,
+  removeAsync,
+  clear,
+  clearAsync,
+  importVisits,
+  flush,
+  flushSync,
+};

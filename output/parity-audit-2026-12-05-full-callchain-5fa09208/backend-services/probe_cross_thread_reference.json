@@ -1,0 +1,250 @@
+{
+  "reference": "400187.2ef54b8a93.js",
+  "sha256": "90bd1238254ebca0fc275a885175682f0015d2fbc624953d68968f604b2fbd55",
+  "ranges": {
+    "sendFollowUpMessage": [
+      1385886,
+      1388468
+    ],
+    "QhQG": [
+      2298820,
+      2302878
+    ],
+    "whfw": [
+      2632622,
+      2633627
+    ],
+    "KBsB": [
+      4981841,
+      4982504
+    ]
+  },
+  "offset_unit": "UTF-16 code units, end exclusive",
+  "cases": [
+    {
+      "case": "admission_accepted",
+      "result": {
+        "threadId": "fixture-target"
+      },
+      "error": null,
+      "resumed": [
+        {
+          "conversationId": "fixture-target",
+          "model": null,
+          "reasoningEffort": null,
+          "workspaceRoots": [
+            "/fixture"
+          ],
+          "collaborationMode": null
+        }
+      ],
+      "dispatches": [
+        {
+          "conversationId": "fixture-target",
+          "executionHostId": "local",
+          "resume": {
+            "conversationId": "fixture-target",
+            "model": null,
+            "reasoningEffort": null,
+            "workspaceRoots": [
+              "/fixture"
+            ],
+            "collaborationMode": null
+          },
+          "steer": {
+            "input": [],
+            "toolOutput": {
+              "name": "send_message_to_thread",
+              "namespace": "codex_app",
+              "output": "<codex_delegation>\n  <source_thread_id>fixture-caller</source_thread_id>\n  <input>fixture follow-up</input>\n</codex_delegation>",
+              "retain": true
+            },
+            "restoreMessage": {
+              "id": "fixture-message",
+              "text": "<codex_delegation>\n  <source_thread_id>fixture-caller</source_thread_id>\n  <input>fixture follow-up</input>\n</codex_delegation>",
+              "context": {
+                "prompt": "<codex_delegation>\n  <source_thread_id>fixture-caller</source_thread_id>\n  <input>fixture follow-up</input>\n</codex_delegation>",
+                "addedFiles": [],
+                "fileAttachments": [],
+                "ideContext": null,
+                "imageAttachments": [],
+                "workspaceRoots": [
+                  "/fixture"
+                ]
+              },
+              "cwd": "/fixture",
+              "createdAt": 1796482265368
+            },
+            "attachments": [],
+            "clientUserMessageId": "fixture-message"
+          },
+          "start": {
+            "request": {
+              "threadId": "fixture-target",
+              "input": [],
+              "toolOutput": {
+                "name": "send_message_to_thread",
+                "namespace": "codex_app",
+                "output": "<codex_delegation>\n  <source_thread_id>fixture-caller</source_thread_id>\n  <input>fixture follow-up</input>\n</codex_delegation>",
+                "retain": true
+              },
+              "clientUserMessageId": "fixture-message"
+            },
+            "context": {
+              "restoreMessage": {
+                "id": "fixture-message",
+                "text": "<codex_delegation>\n  <source_thread_id>fixture-caller</source_thread_id>\n  <input>fixture follow-up</input>\n</codex_delegation>",
+                "context": {
+                  "prompt": "<codex_delegation>\n  <source_thread_id>fixture-caller</source_thread_id>\n  <input>fixture follow-up</input>\n</codex_delegation>",
+                  "addedFiles": [],
+                  "fileAttachments": [],
+                  "ideContext": null,
+                  "imageAttachments": [],
+                  "workspaceRoots": [
+                    "/fixture"
+                  ]
+                },
+                "cwd": "/fixture",
+                "createdAt": 1796482265368
+              },
+              "writingBlockContextPrepared": false,
+              "useUserMessageAdmission": false,
+              "usePermissionSelection": false
+            }
+          }
+        }
+      ],
+      "telemetry": [
+        [
+          "local",
+          "attempt",
+          "steer",
+          {
+            "threadId": "fixture-target"
+          }
+        ],
+        [
+          "local",
+          "success",
+          "steer",
+          {
+            "threadId": "fixture-target",
+            "turnId": "fixture-turn"
+          }
+        ]
+      ]
+    },
+    {
+      "case": "admission_rejected",
+      "result": null,
+      "error": "fixture admission rejected",
+      "resumed": [
+        {
+          "conversationId": "fixture-target",
+          "model": null,
+          "reasoningEffort": null,
+          "workspaceRoots": [
+            "/fixture"
+          ],
+          "collaborationMode": null
+        }
+      ],
+      "dispatches": [
+        {
+          "conversationId": "fixture-target",
+          "executionHostId": "local",
+          "resume": {
+            "conversationId": "fixture-target",
+            "model": null,
+            "reasoningEffort": null,
+            "workspaceRoots": [
+              "/fixture"
+            ],
+            "collaborationMode": null
+          },
+          "steer": {
+            "input": [],
+            "toolOutput": {
+              "name": "send_message_to_thread",
+              "namespace": "codex_app",
+              "output": "<codex_delegation>\n  <source_thread_id>fixture-caller</source_thread_id>\n  <input>fixture follow-up</input>\n</codex_delegation>",
+              "retain": true
+            },
+            "restoreMessage": {
+              "id": "fixture-message",
+              "text": "<codex_delegation>\n  <source_thread_id>fixture-caller</source_thread_id>\n  <input>fixture follow-up</input>\n</codex_delegation>",
+              "context": {
+                "prompt": "<codex_delegation>\n  <source_thread_id>fixture-caller</source_thread_id>\n  <input>fixture follow-up</input>\n</codex_delegation>",
+                "addedFiles": [],
+                "fileAttachments": [],
+                "ideContext": null,
+                "imageAttachments": [],
+                "workspaceRoots": [
+                  "/fixture"
+                ]
+              },
+              "cwd": "/fixture",
+              "createdAt": 1796482265371
+            },
+            "attachments": [],
+            "clientUserMessageId": "fixture-message"
+          },
+          "start": {
+            "request": {
+              "threadId": "fixture-target",
+              "input": [],
+              "toolOutput": {
+                "name": "send_message_to_thread",
+                "namespace": "codex_app",
+                "output": "<codex_delegation>\n  <source_thread_id>fixture-caller</source_thread_id>\n  <input>fixture follow-up</input>\n</codex_delegation>",
+                "retain": true
+              },
+              "clientUserMessageId": "fixture-message"
+            },
+            "context": {
+              "restoreMessage": {
+                "id": "fixture-message",
+                "text": "<codex_delegation>\n  <source_thread_id>fixture-caller</source_thread_id>\n  <input>fixture follow-up</input>\n</codex_delegation>",
+                "context": {
+                  "prompt": "<codex_delegation>\n  <source_thread_id>fixture-caller</source_thread_id>\n  <input>fixture follow-up</input>\n</codex_delegation>",
+                  "addedFiles": [],
+                  "fileAttachments": [],
+                  "ideContext": null,
+                  "imageAttachments": [],
+                  "workspaceRoots": [
+                    "/fixture"
+                  ]
+                },
+                "cwd": "/fixture",
+                "createdAt": 1796482265371
+              },
+              "writingBlockContextPrepared": false,
+              "useUserMessageAdmission": false,
+              "usePermissionSelection": false
+            }
+          }
+        }
+      ],
+      "telemetry": [
+        [
+          "local",
+          "attempt",
+          "steer",
+          {
+            "threadId": "fixture-target"
+          }
+        ],
+        [
+          "local",
+          "failed",
+          "steer",
+          {
+            "threadId": "fixture-target",
+            "turnId": null
+          }
+        ]
+      ]
+    }
+  ],
+  "scope": "Actual installed QhQG, whfw, KBsB modules and complete follow-up preparation function. Host/history/telemetry/disposal dependencies are fixtures; actual prepared submission is captured at the turn coordinator boundary, with acceptance/rejection controls. No actual thread, IPC, provider or UI. Creation and coordinator dispatch consumers are separately source-reviewed."
+}

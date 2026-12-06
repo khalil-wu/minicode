@@ -152,17 +152,21 @@ export function EffortMaximumFill({ active, reducedMotion, reveal }: {
     const resolution = gl.getUniformLocation(program, "uResolution");
     const time = gl.getUniformLocation(program, "uTime");
     const startedAt = performance.now();
+    const doc = canvas.ownerDocument;
     let frame = 0;
+    let contextLost = false;
     gl.useProgram(program);
     gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
     gl.bufferData(gl.ARRAY_BUFFER, VERTICES, gl.STATIC_DRAW);
     gl.enableVertexAttribArray(position);
     gl.vertexAttribPointer(position, 2, gl.FLOAT, false, 0, 0);
     const draw = (elapsed: number) => {
+      if (contextLost || doc.hidden || gl.isContextLost()) return;
       gl.uniform1f(time, elapsed);
       gl.drawArrays(gl.TRIANGLES, 0, 6);
     };
     const resize = () => {
+      if (contextLost || gl.isContextLost()) return;
       const dpr = Math.min(window.devicePixelRatio, 2);
       const bounds = canvas.getBoundingClientRect();
       const width = Math.max(Math.round(bounds.width), 1);
@@ -175,18 +179,48 @@ export function EffortMaximumFill({ active, reducedMotion, reveal }: {
     };
     const update = (now: number) => {
       frame = 0;
+      if (contextLost || gl.isContextLost() || doc.hidden) return;
       draw((now - startedAt) / 1000);
       frame = window.requestAnimationFrame(update);
     };
+    const schedule = () => {
+      if (!reducedMotion && !contextLost && !doc.hidden && frame === 0) {
+        frame = window.requestAnimationFrame(update);
+      }
+    };
+    const handleVisibilityChange = () => {
+      if (doc.hidden) {
+        if (frame !== 0) {
+          window.cancelAnimationFrame(frame);
+          frame = 0;
+        }
+      } else {
+        schedule();
+      }
+    };
+    const handleContextLost = (event: Event) => {
+      event.preventDefault();
+      contextLost = true;
+      if (frame !== 0) {
+        window.cancelAnimationFrame(frame);
+        frame = 0;
+      }
+    };
     const observer = new ResizeObserver(resize);
+    canvas.addEventListener("webglcontextlost", handleContextLost);
+    doc.addEventListener("visibilitychange", handleVisibilityChange);
     resize();
     observer.observe(canvas);
-    if (!reducedMotion) frame = window.requestAnimationFrame(update);
+    schedule();
     return () => {
       if (frame !== 0) window.cancelAnimationFrame(frame);
+      canvas.removeEventListener("webglcontextlost", handleContextLost);
+      doc.removeEventListener("visibilitychange", handleVisibilityChange);
       observer.disconnect();
-      gl.deleteBuffer(buffer);
-      gl.deleteProgram(program);
+      if (!contextLost && !gl.isContextLost()) {
+        gl.deleteBuffer(buffer);
+        gl.deleteProgram(program);
+      }
     };
   }, [active, reducedMotion]);
   return <span aria-hidden="true" className="composer-effort-max-fill" data-reveal={reveal}>

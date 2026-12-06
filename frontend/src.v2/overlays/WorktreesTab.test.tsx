@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, expect, it, vi } from "vitest";
 import { LanguageProvider } from "../i18n";
 import { useAppStore } from "../stores";
+import { useSettingsHostStore } from "../hooks/useSettingsHost";
 import * as wsOutbox from "../protocol/ws-outbox";
 import { WorktreesTab } from "./WorktreesTab";
 const mocks = vi.hoisted(() => ({ fetch: vi.fn() }));
@@ -80,16 +81,60 @@ it.each([false, true])("only persists don't ask again and removes after confirma
   } else expect(mocks.fetch.mock.calls.filter(([, init]) => init?.method === "PUT" || init?.method === "POST")).toHaveLength(0);
 });
 
-it.each([["Worktree has local changes", "工作树有未提交的更改，无法删除。"], ["Removal rejected by host", "Removal rejected by host"]])("uses the persisted deletion preference while keeping server removal protections (%s)", async (error, expected) => {
+it("uses the persisted deletion preference while keeping non-dirty server removal protections", async () => {
   mocks.fetch.mockImplementation(async (url, init) => {
-    if (init?.method === "POST") return response({ removed: false, error });
+    if (init?.method === "POST") return response({ removed: false, error: "Removal rejected by host" });
     if (url.pathname.endsWith("/managed")) return response({ worktrees: [managedTree] });
     return url.pathname === "/api/settings/worktrees" ? response({ ...preferences, confirm_before_delete: false }) : snapshot(url);
   });
   render(<WorktreesTab />); await ready();
   fireEvent.click(screen.getByRole("button", { name: "删除", exact: true }));
-  await waitFor(() => expect(screen.getByRole("alert").textContent).toBe(expected));
+  await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("Removal rejected by host"));
   expect(screen.queryByRole("dialog")).toBeNull(); expect(screen.getByText(managedTree.path)).toBeTruthy();
+});
+
+it("refreshes inventory and offers force-delete confirmation when a previously clean worktree becomes dirty on removal", async () => {
+  let dirtyOnServer = false;
+  let trees = [{ ...managedTree, has_local_changes: false }];
+  const postBodies: Array<Record<string, unknown>> = [];
+  mocks.fetch.mockImplementation(async (url, init) => {
+    if (init?.method === "POST") {
+      const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+      postBodies.push(body);
+      if (dirtyOnServer && !body.force) return response({ removed: false, error: "Worktree has local changes" });
+      trees = [];
+      return response({ removed: true });
+    }
+    if (url.pathname.endsWith("/managed")) {
+      return response({ worktrees: trees.map(item => ({ ...item, has_local_changes: dirtyOnServer })) });
+    }
+    return url.pathname === "/api/settings/worktrees" ? response({ ...preferences, confirm_before_delete: false }) : snapshot(url);
+  });
+  render(<WorktreesTab />); await ready();
+
+  // Worktree gets uncommitted edits after initial clean inventory load.
+  dirtyOnServer = true;
+  fireEvent.click(screen.getByRole("button", { name: "删除", exact: true }));
+
+  // First attempt fails with local changes -> immediately prompts dirty force-delete dialog without "don't ask again".
+  const dirtyDialog = await screen.findByRole("dialog", { name: "删除此工作树？" });
+  expect(within(dirtyDialog).getByText(/包含未提交的更改/)).toBeTruthy();
+  expect(within(dirtyDialog).queryByRole("checkbox", { name: "不再询问" })).toBeNull();
+
+  // Cancel once: keeps row, shows error, and refreshes inventory with has_local_changes=true.
+  fireEvent.click(within(dirtyDialog).getByRole("button", { name: "取消", exact: true }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("工作树有未提交的更改，无法删除。"));
+  expect(screen.getByText(managedTree.path)).toBeTruthy();
+  expect(postBodies).toEqual([{ path: managedTree.path }]);
+
+  // Clicking delete again now directly opens the dirty confirmation and sends { force: true } on confirm.
+  fireEvent.click(screen.getByRole("button", { name: "删除", exact: true }));
+  const forceDialog = await screen.findByRole("dialog", { name: "删除此工作树？" });
+  expect(within(forceDialog).getByText(/包含未提交的更改/)).toBeTruthy();
+  fireEvent.click(within(forceDialog).getByRole("button", { name: "删除工作树", exact: true }));
+  await waitFor(() => expect(screen.queryByText(managedTree.path)).toBeNull());
+  expect(postBodies).toEqual([{ path: managedTree.path }, { path: managedTree.path, force: true }]);
 });
 
 it("owns one deletion through confirmation and releases it on cancellation", async () => {
@@ -431,7 +476,7 @@ it("FE-WORKTREE-DELETE-DIALOG-FOCUS-LOST: restores focus on confirm cancel/Escap
   let failRemove = false;
   mocks.fetch.mockImplementation(async (url, init) => {
     if (init?.method === "POST") {
-      if (failRemove) return response({ removed: false, error: "Worktree has local changes" });
+      if (failRemove) return response({ removed: false, error: "Removal rejected by host" });
       const { path } = JSON.parse(String(init.body));
       trees = trees.filter(item => item.path !== path);
       return response({ removed: true });
@@ -668,4 +713,142 @@ it("FE-WORKTREE-PREFERENCE-SAVE-ERROR-RAW: shows localized save errors without l
   } finally {
     errorSpy.mockRestore();
   }
+});
+
+it("SETTINGS-03: shows dirty worktree badge with uncommitted file counts and forces snapshot-before-force-delete confirmation", async () => {
+  const dirtyTree = {
+    ...managedTree,
+    path: "/managed/dirty-tree",
+    has_local_changes: true,
+    changed_file_count: 3,
+    staged_count: 1,
+    unstaged_count: 1,
+    untracked_count: 1,
+  };
+  let trees = [dirtyTree];
+  const postBodies: Array<Record<string, unknown>> = [];
+  mocks.fetch.mockImplementation(async (url, init) => {
+    if (init?.method === "POST") {
+      postBodies.push(JSON.parse(String(init.body)));
+      trees = [];
+      return response({ removed: true });
+    }
+    if (url.pathname.endsWith("/managed")) return response({ worktrees: trees });
+    return url.pathname === "/api/settings/worktrees"
+      ? response({ ...preferences, confirm_before_delete: false })
+      : snapshot(url);
+  });
+
+  const view = render(<LanguageProvider locale="zh-CN"><WorktreesTab /></LanguageProvider>);
+  await ready();
+
+  // Visible dirty badge with count on the row
+  const badge = document.querySelector('[data-worktree-dirty="true"]');
+  expect(badge?.textContent).toBe("3 项未提交");
+  expect(badge?.getAttribute("title")).toContain("已暂存 1");
+
+  // Even when confirm_before_delete=false, dirty worktree must require confirmation with count breakdown & no "don't ask again"
+  fireEvent.click(screen.getByRole("button", { name: "删除", exact: true }));
+  const dialog = await screen.findByRole("dialog", { name: "删除此工作树？" });
+  expect(within(dialog).getByText(/共 3 项未提交更改/)).toBeTruthy();
+  expect(within(dialog).getByText(/先保存恢复快照，再强制删除/)).toBeTruthy();
+  expect(within(dialog).queryByRole("checkbox", { name: "不再询问" })).toBeNull();
+
+  // Confirm strictly sends { path, force: true } matching backend extra="forbid" Pydantic schema
+  fireEvent.click(within(dialog).getByRole("button", { name: "删除工作树", exact: true }));
+  await waitFor(() => expect(screen.queryByText(dirtyTree.path)).toBeNull());
+  expect(postBodies).toEqual([{ path: "/managed/dirty-tree", force: true }]);
+
+  view.unmount();
+});
+
+it("W10CHK-03 / W10FW12B-01: loads, updates, and isolates worktrees per selected remote host via settingsRequest without stale-host leakage", async () => {
+  const openConnection = vi.fn(async () => {});
+  let resolveSlowLocalManaged!: (val: unknown) => void;
+  const slowLocalManaged = new Promise(resolve => { resolveSlowLocalManaged = resolve; });
+  const remoteTree = { ...managedTree, path: "/remote/wt/dev-tree", repo_root: "/remote/repo", branch: "feat/remote" };
+  let remotePrefs = { ...preferences, worktree_root: "/remote/wt", default_worktree_root: "/remote/wt", keep_count: 9 };
+  const proxyCalls: Array<[string, string, unknown]> = [];
+  const settingsProxy = vi.fn(async (targetHost: string, action: string, payload?: unknown) => {
+    proxyCalls.push([targetHost, action, payload]);
+    if (targetHost === "local") {
+      if (action === "read-worktrees-managed") return slowLocalManaged;
+      if (action === "read-worktrees-repositories") return { repositories: [] };
+      return preferences;
+    }
+    if (action === "read-worktrees") return remotePrefs;
+    if (action === "read-worktrees-managed") return { worktrees: [remoteTree] };
+    if (action === "read-worktrees-repositories") return { repositories: [] };
+    if (action === "update-worktrees") {
+      remotePrefs = { ...remotePrefs, ...(payload as Partial<typeof preferences>) };
+      return remotePrefs;
+    }
+    if (action === "remove-worktree") return { removed: true };
+    throw new Error(`Unexpected action ${action}`);
+  });
+
+  const prevRuntime = window.__MINICODE_RUNTIME__;
+  const prevHosts = useSettingsHostStore.getState();
+  const localHost = { id: "local", displayName: "Local", kind: "local" as const };
+  const remoteHost = { id: "ssh:dev-box", displayName: "Dev Box", kind: "ssh" as const };
+  window.__MINICODE_RUNTIME__ = {
+    ...(prevRuntime ?? {}),
+    desktop: {
+      ...(prevRuntime?.desktop ?? {}),
+      settings: { listHosts: async () => [localHost, remoteHost], request: settingsProxy },
+      connections: { open: openConnection, onChanged: () => () => {} },
+    },
+  } as never;
+  useSettingsHostStore.setState({ hosts: [localHost, remoteHost], selectedHostId: "local", error: "" });
+  try {
+    render(<LanguageProvider locale="zh-CN"><WorktreesTab /></LanguageProvider>);
+    await waitFor(() => expect(proxyCalls.some(([h, a]) => h === "local" && a === "read-worktrees-managed")).toBe(true));
+
+    // Switch to remote host while local read is still pending -> remote host loads via settingsRequest
+    act(() => useSettingsHostStore.getState().selectHost("ssh:dev-box"));
+    expect(await screen.findByTestId("worktrees-remote-host-banner")).toBeTruthy();
+    expect(await screen.findByText("/remote/wt/dev-tree")).toBeTruthy();
+
+    // Late local response must NOT overwrite remote host state
+    await act(async () => { resolveSlowLocalManaged({ worktrees: [{ ...managedTree, path: "/stale/local/tree" }] }); });
+    expect(screen.queryByText("/stale/local/tree")).toBeNull();
+    expect(screen.getByText("/remote/wt/dev-tree")).toBeTruthy();
+
+    // Remote write goes through settingsRequest("ssh:dev-box", "update-worktrees", ...)
+    fireEvent.click(toggle());
+    await waitFor(() => expect(remotePrefs.upstream_refresh_mode).toBe("best-effort"));
+    expect(proxyCalls.some(([h, a]) => h === "ssh:dev-box" && a === "update-worktrees")).toBe(true);
+
+    // Starting a local-window chat on a remote host worktree stays disabled, while remote window handoff works
+    expect(screen.getByRole("button", { name: "在此工作树中新建聊天" })).toHaveProperty("disabled", true);
+    fireEvent.click(screen.getByRole("button", { name: "打开 Dev Box 窗口" }));
+    await waitFor(() => expect(openConnection).toHaveBeenCalledExactlyOnceWith("ssh:dev-box"));
+  } finally {
+    useSettingsHostStore.setState(prevHosts);
+    window.__MINICODE_RUNTIME__ = prevRuntime;
+  }
+});
+
+it("W10APP-13: renders keepCount totalLimitHint and granular prune-protection reason badges", async () => {
+  mocks.fetch.mockImplementation(async (input: URL | string) => {
+    const url = typeof input === "string" ? new URL(input) : input;
+    if (url.pathname.endsWith("/managed")) {
+      return response({
+        worktrees: [
+          { ...managedTree, path: "C:/wt/not-prunable", can_remove: false, protection_reason: "checkout-not-prunable" },
+          { ...managedTree, path: "C:/wt/index-locked", can_remove: false, protection_reason: "index-locked" },
+          { ...managedTree, path: "C:/wt/uncommitted", can_remove: false, protection_reason: "uncommitted-changes" },
+          { ...managedTree, path: "C:/wt/snap-failed", can_remove: false, protection_reason: "snapshot-failed" },
+        ],
+      });
+    }
+    return snapshot(url);
+  });
+  render(<WorktreesTab active />);
+  await ready();
+  expect(screen.getByTestId("worktree-keep-count-hint")).toBeTruthy();
+  expect(document.querySelector('[data-worktree-prune-reason="checkout-not-prunable"]')).toBeTruthy();
+  expect(document.querySelector('[data-worktree-prune-reason="index-locked"]')).toBeTruthy();
+  expect(document.querySelector('[data-worktree-prune-reason="uncommitted-changes"]')).toBeTruthy();
+  expect(document.querySelector('[data-worktree-prune-reason="snapshot-failed"]')).toBeTruthy();
 });

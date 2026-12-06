@@ -31,7 +31,8 @@ def resolve_env_placeholders(value: Any, environment: Mapping[str, str] | None =
         name = match.group(1)
         default = match.group(2)
         if default is not None:
-            return environment.get(name, default)
+            resolved = environment.get(name)
+            return default if resolved is None or resolved == "" else resolved
         if name not in environment:
             raise ValueError(f"MCP configuration references missing environment variable '{name}'")
         return environment[name]

@@ -162,7 +162,7 @@ def test_handoff_mutations_keep_explicit_control_plane(monkeypatch, tmp_path):
     assert handoff.restore_main_checkout(tmp_path, branch="main")[0]
     assert handoff.delete_local_branch(tmp_path, "next")[0]
     assert reads == []
-    assert [args[:3] if args[0] == "switch" else args[:2] for args in writes] == [("stash", "push"), ("stash", "list"), ("stash", "apply"), ("switch", "--no-overwrite-ignore", "next"), ("switch", "--no-overwrite-ignore", "main"), ("branch", "-D")]
+    assert [args[:4] if args[0] == "switch" else args[:2] for args in writes] == [("stash", "push"), ("stash", "list"), ("stash", "apply"), ("switch", "--no-overwrite-ignore", "--end-of-options", "next"), ("switch", "--no-overwrite-ignore", "--end-of-options", "main"), ("branch", "-D")]
 
 
 def test_host_git_and_model_namespace_failures_remain_distinct(monkeypatch, tmp_path):

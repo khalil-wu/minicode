@@ -16,6 +16,7 @@ export const PromptHistoryOverlay = ({ open, items, placement = "above", onSelec
   const { t: tr } = useI18n();
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
+  const overlayRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const filtered = useMemo(() => fuzzyFilter(items, query, (item) => item), [items, query]);
@@ -25,7 +26,7 @@ export const PromptHistoryOverlay = ({ open, items, placement = "above", onSelec
     let active = true;
     setQuery("");
     setActiveIndex(0);
-    queueMicrotask(() => { if (active) inputRef.current!.focus(); });
+    queueMicrotask(() => { if (active) inputRef.current?.focus(); });
     return () => { active = false; };
   }, [open]);
 
@@ -33,39 +34,49 @@ export const PromptHistoryOverlay = ({ open, items, placement = "above", onSelec
     setActiveIndex((index) => Math.min(index, Math.max(0, filtered.length - 1)));
   }, [filtered.length]);
   useEffect(() => {
-    if (open) listRef.current!.querySelector<HTMLElement>('[data-active="true"]')?.scrollIntoView({ block: "nearest" });
+    if (open) listRef.current?.querySelector<HTMLElement>('[data-active="true"]')?.scrollIntoView({ block: "nearest" });
   }, [activeIndex, filtered, open]);
 
   useEffect(() => {
     if (!open) return;
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (overlayRef.current && target && !overlayRef.current.contains(target)) {
+        onClose();
+      }
+    };
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.isComposing || event.keyCode === 229) return;
-      const owner = inputRef.current?.closest(".prompt-history-overlay");
-      if (owner && !owner.contains(event.target as Node)) return;
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
         onClose();
-      } else if (event.target !== inputRef.current) {
         return;
-      } else if (event.key === "ArrowDown") {
+      }
+      const owner = overlayRef.current ?? inputRef.current?.closest(".prompt-history-overlay");
+      if (owner && event.target instanceof Node && !owner.contains(event.target)) return;
+      if (event.key === "ArrowDown") {
         event.preventDefault();
         setActiveIndex((index) => filtered.length ? (index + 1) % filtered.length : 0);
       } else if (event.key === "ArrowUp") {
         event.preventDefault();
         setActiveIndex((index) => filtered.length ? (index - 1 + filtered.length) % filtered.length : 0);
-      } else if (event.key === "Enter" && filtered[activeIndex]) {
+      } else if (event.key === "Enter" && event.target === inputRef.current && filtered[activeIndex]) {
         event.preventDefault();
         onSelect(filtered[activeIndex]);
       }
     };
+    document.addEventListener("pointerdown", handlePointerDown, true);
     document.addEventListener("keydown", handleKeyDown, true);
-    return () => document.removeEventListener("keydown", handleKeyDown, true);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown, true);
+      document.removeEventListener("keydown", handleKeyDown, true);
+    };
   }, [activeIndex, filtered, onClose, onSelect, open]);
 
   if (!open) return null;
   return (
-    <div className="prompt-history-overlay" data-placement={placement}>
+    <div ref={overlayRef} className="prompt-history-overlay" data-placement={placement}>
       <div className="prompt-history-card">
         <div className="prompt-history-search-row">
           <Search size={14} aria-hidden="true" />

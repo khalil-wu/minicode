@@ -37,4 +37,18 @@ describe("Diff comment file coordinates", () => {
     expect(parsePositionedDiff("-old\n+new").filter(line => line.kind === "add").map(line => line.newLine)).toEqual([undefined]);
     expect(diffCommentHunk("-old\n+new", { path: "a.ts", side: "right", line: 1 })).toBeUndefined();
   });
+  it("W6FE1-04: preserves no-newline markers in diffCommentHunk and keeps coordinates accurate across bare empty context lines", () => {
+    const markerPatch = "@@ -1,1 +1,1 @@\n-old\n\\ No newline at end of file\n+new\n\\ No newline at end of file";
+    expect(diffCommentHunk(markerPatch, { path: "a.ts", side: "right", line: 1 }))
+      .toBe("@@ -1,1 +1,1 @@\r\n-old\r\n\\ No newline at end of file\r\n+new\r\n\\ No newline at end of file");
+
+    const bareBlank = parsePositionedDiff("@@ -10,3 +20,3 @@\n line1\n\n-old\n+new");
+    expect(bareBlank.find((line) => line.kind === "del")?.oldLine).toBe(12);
+    expect(bareBlank.find((line) => line.kind === "add")?.newLine).toBe(22);
+  });
+  it("W6FE1-05: normalizes reversed cross-side selections into document order when diff lines are supplied", () => {
+    const lines = parsePositionedDiff("@@ -100,2 +200,2 @@\n-old one\n-old two\n+new one\n+new two");
+    expect(diffCommentPosition("a.ts", { start: { side: "right", line: 201 }, end: { side: "left", line: 100 } }, lines))
+      .toEqual({ path: "a.ts", side: "right", line: 201, start_side: "left", start_line: 100 });
+  });
 });

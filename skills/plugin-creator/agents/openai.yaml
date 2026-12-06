@@ -1,6 +1,7 @@
 interface:
   display_name: "Plugin Creator"
   short_description: "创建、校验并导入 MiniCode 插件"
-  icon_small: "./assets/plugin-creator.svg"
-  icon_large: "./assets/plugin-creator.svg"
+  icon_small: "./assets/plugin-creator-small.svg"
+  icon_large: "./assets/plugin-creator.png"
   brand_color: "#d97706"
+  default_prompt: "Use $plugin-creator to scaffold, validate, or package a MiniCode plugin."

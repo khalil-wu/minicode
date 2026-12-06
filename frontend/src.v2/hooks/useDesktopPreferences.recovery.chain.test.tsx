@@ -68,7 +68,7 @@ it.each(["notifications", "general"])("recovers %s through its actual Retry cont
   await act(async () => { recovery.resolve(native.preferences); await merged; });
   expect(hook.result.current).toMatchObject({ preferences: native.preferences, error: "", loading: false });
   expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
-  expect(await screen.findByRole(page === "notifications" ? "switch" : "button", { name: page === "notifications" ? "启用权限通知" : "语言，当前：简体中文" })).toBeTruthy();
+  expect(await screen.findByRole(page === "notifications" ? "switch" : "button", { name: page === "notifications" ? "启用权限通知" : "应用语言，当前：简体中文" })).toBeTruthy();
   expect(useAppStore.getState().draft).toBe("KEEP_PREFERENCES_DRAFT");
   expect(native.listeners.size).toBe(1);
 });

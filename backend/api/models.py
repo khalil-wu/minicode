@@ -40,6 +40,7 @@ class ToolCallRecord(BaseModel):
     model_observation: str | None = None
     delegations: list[dict[str, Any]] = Field(default_factory=list)
     command_actions: list[dict[str, str]] = Field(default_factory=list)
+    terminal_interactions: list[dict[str, Any]] = Field(default_factory=list)
     stdout_preview: str | None = None
     stderr_preview: str | None = None
     exit_code: int | None = None
@@ -97,6 +98,9 @@ class ToolCallRecord(BaseModel):
             model_observation=record.model_observation,
             delegations=project_public_tool_call({"delegations": record.delegations})["delegations"],
             command_actions=project_public_tool_call({"command_actions": record.command_actions}).get("commandActions", []),
+            terminal_interactions=project_public_tool_call(
+                {"terminal_interactions": record.terminal_interactions}
+            ).get("terminalInteractions", []),
             stdout_preview=record.stdout_preview,
             stderr_preview=record.stderr_preview,
             exit_code=record.exit_code,
@@ -142,7 +146,7 @@ class OpenAISettingsPayload(BaseModel):
     model_labels: dict[str, str] = Field(default_factory=dict)
     reasoning_effort: str = ""
     responses_reasoning_summary: str = "off"
-    max_tokens: int = 0
+    max_tokens: int = Field(default=0, ge=0)
     wire_api: str = "responses"
     proxy_mode: Literal["inherit", "direct"] = "inherit"
     prompt_cache_retention: str = ""
@@ -168,8 +172,10 @@ class AnthropicSettingsPayload(BaseModel):
     models_source: str = ""
     model_metadata: dict[str, dict[str, Any]] = Field(default_factory=dict)
     model_labels: dict[str, str] = Field(default_factory=dict)
-    max_tokens: int = 8000
-    thinking_budget: int = 0
+    reasoning_effort: str = ""
+    reasoning_effort_levels: list[str] = Field(default_factory=list)
+    max_tokens: int = Field(default=8000, ge=0)
+    thinking_budget: int = Field(default=0, ge=0)
     proxy_mode: Literal["inherit", "direct"] = "inherit"
     image_mode: Literal["disabled", "inherit", "custom"] = "inherit"
     image_api_key: str = ""
@@ -195,8 +201,8 @@ class CustomSettingsPayload(BaseModel):
     model_labels: dict[str, str] = Field(default_factory=dict)
     reasoning_effort: str = ""
     responses_reasoning_summary: str = "off"
-    max_tokens: int = 0
-    thinking_budget: int = 0
+    max_tokens: int = Field(default=0, ge=0)
+    thinking_budget: int = Field(default=0, ge=0)
     wire_api: str = "chat"
     proxy_mode: Literal["inherit", "direct"] = "inherit"
     prompt_cache_retention: str = ""
@@ -209,6 +215,42 @@ class CustomSettingsPayload(BaseModel):
     image_quality: str = ""
 
 
+class OSSSettingsPayload(BaseModel):
+    display_name: str = Field(default="", max_length=256)
+    api_key: str = ""
+    headers: dict[str, str] = Field(default_factory=dict)
+    base_url: str = ""
+    model: str = ""
+    available_models: list[str] = Field(default_factory=list)
+    models_source: str = ""
+    model_metadata: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    model_labels: dict[str, str] = Field(default_factory=dict)
+    reasoning_effort: str = ""
+    wire_api: str = "responses"
+    proxy_mode: Literal["inherit", "direct"] = "inherit"
+
+
+class GCPSettingsPayload(BaseModel):
+    display_name: str = Field(default="", max_length=256)
+    project_id: str = ""
+    location: str = ""
+    base_url: str = ""
+    model: str = ""
+    available_models: list[str] = Field(default_factory=list)
+    auth_mode: Literal["adc", "command", "credentials_file"] = "adc"
+    credentials_path: str = ""
+    reasoning_effort: str = ""
+    proxy_mode: Literal["inherit", "direct"] = "inherit"
+    headers: dict[str, str] = Field(default_factory=dict)
+
+
+class OSSModelPrepareRequest(BaseModel):
+    provider: Literal["ollama", "lmstudio"] = "ollama"
+    model: str = ""
+    pull_if_missing: bool = False
+    preload: bool = False
+
+
 class LLMSettingsUpdateRequest(BaseModel):
     provider: str = "custom"
     profile_id: str = ""
@@ -216,6 +258,9 @@ class LLMSettingsUpdateRequest(BaseModel):
     openai: OpenAISettingsPayload = Field(default_factory=OpenAISettingsPayload)
     anthropic: AnthropicSettingsPayload = Field(default_factory=AnthropicSettingsPayload)
     custom: CustomSettingsPayload = Field(default_factory=CustomSettingsPayload)
+    gcp: GCPSettingsPayload = Field(default_factory=GCPSettingsPayload)
+    ollama: OSSSettingsPayload = Field(default_factory=OSSSettingsPayload)
+    lmstudio: OSSSettingsPayload = Field(default_factory=OSSSettingsPayload)
     confirm_sensitive_change: bool = False
     validation_mode: Literal["create", "edit"] | None = None
 

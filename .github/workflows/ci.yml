@@ -133,7 +133,7 @@ jobs:
     defaults:
       run:
         shell: bash
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - name: Prepare fixed Linux arm64 baseline
         run: |
@@ -155,9 +155,18 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: "1.99.1"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            desktop/native-execpolicy/target
+            .tmp/native-network-build-arm64/source/codex-rs/target
+          key: linux-arm64-glibc231-970111f6-1.95.0-1.99.1-${{ hashFiles('desktop/native-execpolicy/**', 'desktop/native-network/**', 'desktop/scripts/prepare-*-runtime.py') }}
+          restore-keys: linux-arm64-glibc231-970111f6-1.95.0-1.99.1-
       - name: Fetch locked execution policy dependencies
         working-directory: desktop/native-execpolicy
-        run: cargo fetch --locked
+        run: '"$(rustup which --toolchain 1.95.0 cargo)" fetch --locked'
       - name: Build and verify arm64 execpolicy runtime
         run: >-
           python3 desktop/scripts/prepare-execpolicy-runtime.py
@@ -182,11 +191,29 @@ jobs:
           --runtime-directory backend/network/resources/aarch64-unknown-linux-gnu
           --report-directory "$RUNNER_TEMP/network-arm64-abi"
           --target aarch64-unknown-linux-gnu
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-execpolicy-linux-arm64
+          path: backend/permissions/resources/execpolicy/aarch64-unknown-linux-gnu
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-network-linux-arm64
+          path: backend/network/resources/aarch64-unknown-linux-gnu
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-linux-arm64-abi-evidence
+          path: |
+            ${{ runner.temp }}/execpolicy-arm64-abi
+            ${{ runner.temp }}/network-arm64-abi
+          if-no-files-found: ignore
 
   native-macos:
     name: Build pinned Source runtimes (macOS arm64 + x64)
-    runs-on: macos-14
-    timeout-minutes: 30
+    runs-on: macos-15
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
@@ -206,9 +233,19 @@ jobs:
         with:
           toolchain: "1.99.1"
           targets: aarch64-apple-darwin, x86_64-apple-darwin
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            desktop/native-execpolicy/target
+            .tmp/native-network-build-aarch64-apple-darwin/source/codex-rs/target
+            .tmp/native-network-build-x86_64-apple-darwin/source/codex-rs/target
+          key: macos-15-970111f6-1.95.0-1.99.1-${{ hashFiles('desktop/native-execpolicy/**', 'desktop/native-network/**', 'desktop/scripts/prepare-*-runtime.py') }}
+          restore-keys: macos-15-970111f6-1.95.0-1.99.1-
       - name: Fetch locked execution policy dependencies
         working-directory: desktop/native-execpolicy
-        run: cargo fetch --locked
+        run: '"$(rustup which --toolchain 1.95.0 cargo)" fetch --locked'
       - name: Build macOS arm64 and x64 native runtimes
         run: |
           for target in aarch64-apple-darwin x86_64-apple-darwin; do
@@ -223,12 +260,21 @@ jobs:
               --target "$target" \
               --output-directory "backend/network/resources/$target"
           done
+      - name: Verify macOS staged runtime manifests
+        run: |
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            test -x "backend/permissions/resources/execpolicy/$target/minicode-execpolicy"
+            test -f "backend/permissions/resources/execpolicy/$target/runtime.json"
+            test -x "backend/network/resources/$target/minicode-network"
+            test -f "backend/network/resources/$target/runtime.json"
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: native-macos-runtimes
           path: |
             backend/permissions/resources/execpolicy/*-apple-darwin
             backend/network/resources/*-apple-darwin
+          if-no-files-found: error
 
   linux-wheel:
     name: Linux wheel cold installation (glibc 2.31)

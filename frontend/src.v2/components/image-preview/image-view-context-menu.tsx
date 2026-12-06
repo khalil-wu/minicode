@@ -6,7 +6,7 @@ import { uploadComposerFiles } from "../../composer/uploads";
 import { copyText } from "../../lib/clipboard";
 import { pushToast } from "../../overlays/ToastContainer";
 import { useI18n } from "../../i18n";
-import { downloadImageView } from "./image-view-dialog-download";
+import { downloadImageView, downloadImageViewResult } from "./image-view-dialog-download";
 
 type Translate = ReturnType<typeof useI18n>["t"];
 type ImageMenuItem = ContextMenuItem & { id: ImageContextMenuItem["id"] };
@@ -111,9 +111,14 @@ export function getGeneratedImageContextMenuItems({
   });
   items.push({
     id: "download-a-copy", label: t("下载副本"),
-    onClick: () => { void downloadImageView(image.src, image.filename).then(saved => {
-      if (!saved) pushToast(t("无法下载图像"), "error");
-    }); },
+    onClick: () => {
+      const result = typeof downloadImageViewResult === "function"
+        ? downloadImageViewResult(image.src, image.filename)
+        : downloadImageView(image.src, image.filename).then(saved => (saved ? "saved" : "failed"));
+      void result.then(status => {
+        if (status === "failed") pushToast(t("无法下载图像"), "error");
+      });
+    },
   });
   return items;
 }

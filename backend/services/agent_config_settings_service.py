@@ -5,6 +5,7 @@ from collections.abc import Mapping, MutableMapping
 from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
+import re
 from typing import Any
 
 import tomlkit
@@ -60,6 +61,241 @@ def _origins(stack: ConfigLayerStack) -> dict[str, dict[str, Any]]:
     return result
 
 
+class AgentConfigWriteError(ValueError):
+    """Structured config write failure preserving ValueError compatibility."""
+
+    def __init__(self, message: str, *, code: str, path: str | None = None) -> None:
+        super().__init__(message)
+        self.code = code
+        self.path = path
+
+
+def _split_toml_table_path(header_body: str) -> list[str]:
+    """Split a TOML table header body like `mcp_servers."my-srv".env` into unquoted segments."""
+    segments: list[str] = []
+    current: list[str] = []
+    quote: str | None = None
+    escaped = False
+    for ch in header_body:
+        if quote is not None:
+            if escaped:
+                current.append(ch)
+                escaped = False
+            elif ch == "\\" and quote == '"':
+                escaped = True
+            elif ch == quote:
+                quote = None
+            else:
+                current.append(ch)
+        else:
+            if ch in {'"', "'"}:
+                quote = ch
+            elif ch == ".":
+                segment = "".join(current).strip()
+                if segment:
+                    segments.append(segment)
+                current = []
+            else:
+                current.append(ch)
+    tail = "".join(current).strip()
+    if tail:
+        segments.append(tail)
+    return segments
+
+
+def _split_toml_lhs_key_path(line: str) -> list[str] | None:
+    """Return unquoted key segments on the left-hand side of a TOML assignment line."""
+    stripped = line.lstrip()
+    if not stripped or stripped.startswith(("#", "[")):
+        return None
+    lhs_chars: list[str] = []
+    quote: str | None = None
+    escaped = False
+    found_eq = False
+    for ch in stripped:
+        if quote is not None:
+            lhs_chars.append(ch)
+            if escaped:
+                escaped = False
+            elif ch == "\\" and quote == '"':
+                escaped = True
+            elif ch == quote:
+                quote = None
+        else:
+            if ch in {'"', "'"}:
+                quote = ch
+                lhs_chars.append(ch)
+            elif ch == "=":
+                found_eq = True
+                break
+            elif ch == "#":
+                return None
+            else:
+                lhs_chars.append(ch)
+    if not found_eq:
+        return None
+    segments = _split_toml_table_path("".join(lhs_chars))
+    return segments or None
+
+
+def _extract_toml_header_segments(line: str) -> list[str] | None:
+    stripped = line.strip()
+    if not stripped.startswith("["):
+        return None
+    is_array_table = stripped.startswith("[[")
+    open_len = 2 if is_array_table else 1
+    close_token = "]]" if is_array_table else "]"
+    quote: str | None = None
+    escaped = False
+    end_idx = -1
+    idx = open_len
+    while idx < len(stripped):
+        ch = stripped[idx]
+        if quote is not None:
+            if escaped:
+                escaped = False
+            elif ch == "\\" and quote == '"':
+                escaped = True
+            elif ch == quote:
+                quote = None
+        else:
+            if ch in {'"', "'"}:
+                quote = ch
+            elif stripped.startswith(close_token, idx):
+                end_idx = idx
+                break
+        idx += 1
+    if end_idx < 0:
+        return None
+    return _split_toml_table_path(stripped[open_len:end_idx])
+
+
+def _locate_key_in_file(path_str: str | None, key_ref: str | None) -> tuple[int, int] | None:
+    if not path_str or not key_ref:
+        return None
+    try:
+        path = Path(path_str)
+        if not path.is_file():
+            return None
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return None
+    parts = _split_toml_table_path(str(key_ref))
+    if not parts:
+        return None
+    leaf = parts[-1]
+    is_json = path.suffix.lower() == ".json"
+    if is_json:
+        key_pat = re.compile(rf'"{re.escape(leaf)}"\s*:')
+        for idx, line in enumerate(lines, start=1):
+            m = key_pat.search(line)
+            if m is not None:
+                return idx, m.start() + 1
+        return None
+    current_table: list[str] = []
+    table_header_match: tuple[int, int] | None = None
+    for idx, line in enumerate(lines, start=1):
+        col = len(line) - len(line.lstrip()) + 1
+        header_segments = _extract_toml_header_segments(line)
+        if header_segments is not None:
+            current_table = header_segments
+            if header_segments == parts and table_header_match is None:
+                table_header_match = (idx, col)
+            continue
+        lhs_segments = _split_toml_lhs_key_path(line)
+        if lhs_segments is None:
+            continue
+        full_path = current_table + lhs_segments
+        if full_path == parts:
+            return idx, col
+    return table_header_match
+
+
+def _build_diagnostics(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
+    diagnostics: list[dict[str, Any]] = []
+    seen_messages: set[str] = set()
+
+    def _append(
+        *,
+        summary: str,
+        details: str = "",
+        path: str | None = None,
+        key: str | None = None,
+        code: str = "config_warning",
+        severity: str = "warning",
+        line: int | None = None,
+        column: int | None = None,
+    ) -> None:
+        clean_path = str(path).strip() if path else None
+        if clean_path and not Path(clean_path).is_absolute():
+            clean_path = None
+        if line is None and clean_path and key:
+            loc = _locate_key_in_file(clean_path, key)
+            if loc is not None:
+                line, column = loc
+        diag_range = (
+            {
+                "start": {"line": line, "column": column or 1},
+                "end": {"line": line, "column": column or 1},
+            }
+            if line is not None
+            else None
+        )
+        message = summary or details
+        if message:
+            seen_messages.add(message)
+        diagnostics.append(
+            {
+                "path": clean_path,
+                "line": line,
+                "column": column,
+                "range": diag_range,
+                "summary": summary,
+                "details": details,
+                "message": message,
+                "code": code,
+                "severity": severity,
+                **({"key": key} if key else {}),
+            }
+        )
+
+    for item in payload.get("config_warnings", ()) or ():
+        if not isinstance(item, Mapping):
+            continue
+        _append(
+            summary=str(item.get("summary") or "").strip(),
+            details=str(item.get("details") or "").strip(),
+            path=item.get("path"),
+            key=item.get("key"),
+            code=str(item.get("kind") or "config_warning").strip() or "config_warning",
+            severity="warning",
+            line=item.get("line"),
+            column=item.get("column"),
+        )
+    for item in payload.get("deprecation_notices", ()) or ():
+        if not isinstance(item, Mapping):
+            continue
+        _append(
+            summary=str(item.get("summary") or "").strip(),
+            details=str(item.get("details") or "").strip(),
+            path=item.get("path"),
+            key=item.get("key"),
+            code="deprecated_key",
+            severity="warning",
+            line=item.get("line"),
+            column=item.get("column"),
+        )
+    for raw_error in payload.get("managed_policy_errors", ()) or ():
+        msg = str(raw_error or "").strip()
+        if msg and msg not in seen_messages:
+            _append(summary=msg, code="managed_policy_error", severity="error")
+    for raw_warning in payload.get("startup_warnings", ()) or ():
+        msg = str(raw_warning or "").strip()
+        if msg and msg not in seen_messages:
+            _append(summary=msg, code="startup_warning", severity="warning")
+    return diagnostics
+
+
 def _settings_payload(stack: ConfigLayerStack, workspace_root: str | None = None) -> dict[str, Any]:
     scopes = _scope_layers(stack)
     effective = {**_DEFAULTS, **_values(stack.effective_config())}
@@ -67,6 +303,7 @@ def _settings_payload(stack: ConfigLayerStack, workspace_root: str | None = None
         "allowed_approval_policies", "allowed_sandbox_modes", "allowed_web_search_modes", "allow_appshots",
     ) if stack.requirements.value_for(key) is not None}
     default = f"project:{Path(workspace_root).resolve()}" if workspace_root else "user"
+    stack_payload = stack.to_payload()
     return {"path": scopes["user"].source.file, **effective, "effective": effective,
             "default_scope_id": default if default in scopes else next(iter(scopes)),
             "scopes": [{"id": key, "kind": "project" if layer.source.kind == "project" else key,
@@ -75,7 +312,8 @@ def _settings_payload(stack: ConfigLayerStack, workspace_root: str | None = None
                         "readonly": key == "managed", "source": layer.source.to_payload()}
                        for key, layer in scopes.items()],
             "origins": _origins(stack), "requirements": requirements,
-            "warnings": stack.to_payload()["startup_warnings"]}
+            "warnings": stack_payload["startup_warnings"],
+            "diagnostics": _build_diagnostics(stack_payload)}
 
 
 def agent_config_settings(workspace_root: str | None = None) -> dict[str, Any]:
@@ -101,7 +339,7 @@ _FIELD_CHOICES = {
 }
 
 
-def _apply_updates(document: MutableMapping[str, Any], updates: dict[str, Any]) -> None:
+def _apply_updates(document: MutableMapping[str, Any], updates: dict[str, Any], *, file_path: str | None = None) -> None:
     for key, value in updates.items():
         if key == "network_access":
             table = document.get("sandbox_workspace_write")
@@ -113,8 +351,19 @@ def _apply_updates(document: MutableMapping[str, Any], updates: dict[str, Any]) 
                     document["sandbox_workspace_write"] = {}
                     table = document["sandbox_workspace_write"]
                 elif not isinstance(table, MutableMapping):
-                    raise ValueError("sandbox_workspace_write must be a table/object.")
-                table["network_access"] = value
+                    raise AgentConfigWriteError(
+                        "sandbox_workspace_write must be a table/object. Edit config.toml directly to change network access.",
+                        code="inline_sandbox_table",
+                        path=file_path,
+                    )
+                try:
+                    table["network_access"] = value
+                except (TypeError, ValueError) as exc:
+                    raise AgentConfigWriteError(
+                        "This project uses an inline sandbox table. Edit config.toml directly to change network access.",
+                        code="inline_sandbox_table",
+                        path=file_path,
+                    ) from exc
         elif value is None:
             document.pop(key, None)
         else:
@@ -165,7 +414,7 @@ def _write_layer(stack: ConfigLayerStack, layer: ConfigLayer, updates: dict[str,
             changed_stack = replace(stack, layers=tuple(changed_layer if item is layer else item for item in stack.layers))
             effective = {**_DEFAULTS, **_values(changed_stack.effective_config())}
             _validate_requirements(changed_stack, {key: effective[key] for key in resets})
-        _apply_updates(document, updates)
+        _apply_updates(document, updates, file_path=str(path))
 
     if layer.source.kind == "user" and not layer.source.profile:
         document = _update_settings_json(lambda document: apply(document, document), settings_file=path)

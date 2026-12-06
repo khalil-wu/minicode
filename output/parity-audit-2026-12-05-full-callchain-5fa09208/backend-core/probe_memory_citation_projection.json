@@ -1,0 +1,45 @@
+{
+  "scope": "real sanitizer + text/final commit helpers, no provider/UI/full Agent",
+  "cases": [
+    {
+      "case": "invalid_body_at_eof",
+      "input": "Answer<oai-mem-citation>source",
+      "selected_final_answer": "Answer<oai-mem-citation>source",
+      "extracted_citations": [],
+      "public_completed_texts": [
+        "Answer<oai-mem-citation>source"
+      ]
+    },
+    {
+      "case": "invalid_closed_body",
+      "input": "Answer<oai-mem-citation><citation_entries>broken</citation_entries></oai-mem-citation>",
+      "selected_final_answer": "Answer<oai-mem-citation><citation_entries>broken</citation_entries></oai-mem-citation>",
+      "extracted_citations": [],
+      "public_completed_texts": [
+        "Answer<oai-mem-citation><citation_entries>broken</citation_entries></oai-mem-citation>"
+      ]
+    },
+    {
+      "case": "valid_closed_control",
+      "input": "Answer<oai-mem-citation><rollout_ids>\nr1\n</rollout_ids></oai-mem-citation>",
+      "selected_final_answer": "Answer",
+      "extracted_citations": [
+        "<rollout_ids>\nr1\n</rollout_ids>"
+      ],
+      "public_completed_texts": [
+        "Answer"
+      ]
+    },
+    {
+      "case": "valid_eof_control",
+      "input": "Answer<oai-mem-citation><rollout_ids>\nr1\n</rollout_ids>",
+      "selected_final_answer": "Answer",
+      "extracted_citations": [
+        "<rollout_ids>\nr1\n</rollout_ids>"
+      ],
+      "public_completed_texts": [
+        "Answer"
+      ]
+    }
+  ]
+}

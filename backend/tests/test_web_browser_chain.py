@@ -286,9 +286,11 @@ async def test_web_search_fetch_monitor_and_large_artifact_keep_untrusted_bounda
     assert fetched_no_model_ctx.index('<untrusted_tool_result source="web_fetch">') < fetched_no_model_ctx.index(marker) < fetched_no_model_ctx.index("</untrusted_tool_result>")
 
     # MonitorTool keeps one model projection with raw terminal markers defanged and wrapped.
+    import time as _time
+
     fake_command = SimpleNamespace(
         command_id="bg-1", status="running", command="echo test", cwd=str(tmp_path), exit_code=None,
-        started_at="2026-11-28T00:00:00Z", completed_at=None, output_bytes=len(payload.encode("utf-8")),
+        started_at=_time.time() - 1.0, completed_at=None, output_bytes=len(payload.encode("utf-8")),
         command_completed=False, network_audit=[], cleanup_pending=False, cleanup_reason="",
         _lifecycle=lambda: SimpleNamespace(error={}),
     )

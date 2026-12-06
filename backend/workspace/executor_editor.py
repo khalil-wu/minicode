@@ -85,8 +85,22 @@ class ExecutorEditorService(ExecutorWorkspaceService):
                 "conversation_id": self.context.conversation_id, "session_id": self.context.session_id}
 
     def resolve_workspace_path(self, value):
-        path = value if isinstance(value, ExecutorPath) else ExecutorPath.resolve(value, cwd_uri=self.cwd.uri,
-            platform_os=self.scope.platform_os, user_home_uri=self.scope.user_home_uri)
+        normalized = value
+        if isinstance(normalized, str):
+            stripped = normalized.strip()
+            if (
+                stripped
+                and stripped not in {".", "/"}
+                and not stripped.startswith("file:")
+                and not re.match(r"^[A-Za-z]:[\\/]?$", stripped)
+            ):
+                normalized = stripped.rstrip("/\\") or "."
+        path = normalized if isinstance(normalized, ExecutorPath) else ExecutorPath.resolve(
+            normalized,
+            cwd_uri=self.cwd.uri,
+            platform_os=self.scope.platform_os,
+            user_home_uri=self.scope.user_home_uri,
+        )
         if not path.is_relative_to(self.cwd) and path != self._registered_editor_file:
             raise HTTPException(400, "Path is outside workspace root.")
         return path
@@ -218,11 +232,17 @@ class ExecutorEditorService(ExecutorWorkspaceService):
         path = lexical
         metadata = await self.metadata(path)
         existing = metadata
-        while existing is None and path != self.cwd:
+        while existing is None and path != self.cwd and path != path.parent:
             path = path.parent
             existing = await self.metadata(path)
-        self._admit_canonical_path(lexical, path,
-            self.resolve(await self.filesystem.canonicalize(path.uri, sandbox=self.sandbox)), inventory=inventory)
+        self._admit_canonical_path(
+            lexical,
+            path,
+            self.resolve(await self.filesystem.canonicalize(path.uri, sandbox=self.sandbox)),
+            write=write,
+            inventory=inventory,
+            allow_launch_config=allow_launch_config,
+        )
         return lexical, metadata
 
     def _admit_lexical_path(self, value, *, write=False, allow_launch_config=False):
@@ -236,12 +256,28 @@ class ExecutorEditorService(ExecutorWorkspaceService):
             raise HTTPException(403, f"Executor {'write' if write else 'read'} permission denied: {path.uri}")
         return path
 
-    def _admit_canonical_path(self, lexical, ancestor, canonical, *, inventory=False):
+    def _admit_canonical_path(
+        self,
+        lexical,
+        ancestor,
+        canonical,
+        *,
+        write=False,
+        inventory=False,
+        allow_launch_config=False,
+    ):
         if ancestor != lexical:
             canonical = canonical.joinpath(lexical.relative_to(ancestor).as_posix())
         registered = lexical == canonical == self._registered_editor_file
         if not canonical.is_relative_to(self.cwd) and not registered:
             raise HTTPException(400, "Path is outside workspace root.")
+        access = self.scope.resolve_access(canonical)
+        if write:
+            admitted = access.can_write or (allow_launch_config and self._is_editable_launch_config(canonical))
+        else:
+            admitted = access.can_read
+        if not admitted:
+            raise HTTPException(403, f"Executor {'write' if write else 'read'} permission denied: {canonical.uri}")
         launch = self.cwd.joinpath(".minicode/launch.json")
         if not inventory and not registered and (lexical != launch or canonical != launch):
             if _is_dangerous_path(lexical.relative_to(self.cwd)) or _is_dangerous_path(canonical.relative_to(self.cwd)):
@@ -251,10 +287,34 @@ class ExecutorEditorService(ExecutorWorkspaceService):
     def visible(path):
         return path.name not in WORKSPACE_IGNORED_NAMES and path.suffix.lower() not in WORKSPACE_IGNORED_SUFFIXES
 
+    @staticmethod
+    def _is_permission_error_message(message: object) -> bool:
+        lower = str(message or "").lower()
+        return any(
+            marker in lower
+            for marker in ("permission denied", "eacces", "eperm", "access is denied", "operation not permitted")
+        )
+
+    def _walk_errors_on_target(self, path: ExecutorPath, errors: list[dict]) -> list[dict]:
+        matching: list[dict] = []
+        for err in errors:
+            raw_err_path = err.get("path") if isinstance(err, dict) else None
+            if not raw_err_path:
+                matching.append(err)
+                continue
+            try:
+                if self.resolve(raw_err_path) == path:
+                    matching.append(err)
+            except Exception:
+                matching.append(err)
+        return matching
+
     async def directory_entries(self, path):
         # Source counts directory descents below the root: zero lists its children.
         outcome = await self.walk(path, max_depth=0)
         if outcome["errors"]:
+            if any(self._is_permission_error_message(err.get("message") if isinstance(err, dict) else err) for err in outcome["errors"]):
+                raise PermissionError(f"Permission denied: {self.display(path)}")
             raise OSError(f"Executor directory read failed: {outcome['errors']}")
         if outcome["truncated"]:
             raise HTTPException(413, "Directory exceeds the executor's 50000 entry boundary.")
@@ -270,15 +330,28 @@ class ExecutorEditorService(ExecutorWorkspaceService):
         # single executor round trip; a tree past the walk budget keeps the per-child probes.
         outcome = await self.walk(path, max_depth=1)
         if outcome["errors"]:
-            raise OSError(f"Executor directory read failed: {outcome['errors']}")
+            target_errors = self._walk_errors_on_target(path, outcome["errors"])
+            if target_errors or not outcome["entries"]:
+                relevant = target_errors or outcome["errors"]
+                if any(self._is_permission_error_message(err.get("message") if isinstance(err, dict) else err) for err in relevant):
+                    raise PermissionError(f"Permission denied: {value}")
+                raise OSError(f"Executor directory read failed: {relevant}")
         entries = []
         if outcome["truncated"]:
             for child in await self.directory_entries(path):
                 if not self.scope.resolve_access(child).can_read:
                     continue
                 info = await self.metadata(child)
+                if info is None:
+                    continue
+                has_children = False
+                if info["isDirectory"]:
+                    try:
+                        has_children = bool(await self.directory_entries(child))
+                    except (FileNotFoundError, PermissionError, OSError, ExecutorError):
+                        has_children = False
                 entries.append(self._tree_entry(child, is_dir=info["isDirectory"], size=info["size"], modified_ms=info["modifiedAtMs"],
-                    has_children=info["isDirectory"] and bool(await self.directory_entries(child))))
+                    has_children=has_children))
         else:
             walked = {self.resolve(item["path"]): item for item in outcome["entries"]}
             visible = {entry: item for entry, item in walked.items() if self.visible(entry)}
@@ -289,7 +362,7 @@ class ExecutorEditorService(ExecutorWorkspaceService):
             async with aclosing(_ordered_reads(children, self.metadata)) as completed:
                 async for child, info in completed:
                     if info is None:
-                        raise FileNotFoundError(child.uri)
+                        continue
                     is_dir = info["isDirectory"]
                     entries.append(self._tree_entry(child, is_dir=is_dir, size=info["size"], modified_ms=info["modifiedAtMs"],
                         has_children=is_dir and child in populated))
@@ -358,7 +431,16 @@ class ExecutorEditorService(ExecutorWorkspaceService):
             info = await self.metadata(target)
             if info is not None and not info["isFile"]:
                 raise HTTPException(400, "Cannot write content into a directory path.")
-            current = (await self.read_bytes(target, limit=info["size"])).decode("utf-8") if info is not None else None
+            if info is not None and info["size"] > WORKSPACE_MAX_FILE_BYTES:
+                raise HTTPException(413, f"File is too large. Max supported size is {WORKSPACE_MAX_FILE_BYTES} bytes.")
+            if info is not None:
+                raw_current = await self.read_bytes(target, limit=WORKSPACE_MAX_FILE_BYTES)
+                try:
+                    current = raw_current.decode("utf-8")
+                except UnicodeDecodeError as error:
+                    raise HTTPException(400, "Only UTF-8 text files are supported.") from error
+            else:
+                current = None
             actual = WorkspaceService.content_hash(current) if current is not None else ""
             if actual != expected_hash.strip().lower():
                 raise HTTPException(409, {"message": "File has changed on disk.", "path": self.display(target),
@@ -368,6 +450,21 @@ class ExecutorEditorService(ExecutorWorkspaceService):
                 await self._write_launch_config_bytes(target, encoded, exists=info is not None)
             else:
                 await self.write_bytes(target, encoded)
+            if not self.context.turn_environment.is_remote:
+                try:
+                    from .timeline import record_file_snapshot
+
+                    ws_root = Path(self.cwd.native)
+                    rel_path = self.display(target)
+
+                    def _record_local_snapshots() -> None:
+                        if current is not None and current != content:
+                            record_file_snapshot(ws_root, rel_path, current, source="before_save")
+                        record_file_snapshot(ws_root, rel_path, content, source="save")
+
+                    await asyncio.to_thread(_record_local_snapshots)
+                except Exception:
+                    pass
             return self.file_payload(target, content, await self.metadata(target))
 
     async def path_payload(self, path):
@@ -402,6 +499,23 @@ class ExecutorEditorService(ExecutorWorkspaceService):
                 await self.filesystem.remove(source.uri, sandbox=self.sandbox, recursive=info["isDirectory"])
             except (OSError, ExecutorError) as error:
                 raise HTTPException(500, {"message": str(error), "copied_to": target.uri, "source_retained": source.uri}) from error
+        return await self.path_payload(target)
+
+    async def copy_path(self, path, new_path):
+        source = await self.allowed(path, write=False)
+        target = await self.allowed(new_path, write=True)
+        if source == self.cwd or target == self.cwd:
+            raise HTTPException(400, "Operation on workspace root is not allowed.")
+        if target.is_relative_to(source) and target != source:
+            raise HTTPException(400, "Cannot copy a directory into itself.")
+        async with self.mutate([source, target]):
+            info = await self.metadata(source)
+            if info is None:
+                raise HTTPException(404, f"Path not found: {path}")
+            if await self.metadata(target) is not None:
+                raise HTTPException(409, f"Target already exists: {new_path}")
+            await self.filesystem.create_directory(target.parent.uri, sandbox=self.sandbox, recursive=True)
+            await self.filesystem.copy(source.uri, target.uri, sandbox=self.sandbox, recursive=info["isDirectory"])
         return await self.path_payload(target)
 
     async def delete_path(self, path, recursive=False):
@@ -544,24 +658,57 @@ class ExecutorEditorService(ExecutorWorkspaceService):
         from backend.workspace.fuzzy_search import FuzzySearchEngine
         scorer = object.__new__(FuzzySearchEngine)
         scorer.workspace_root = PurePosixPath("/")
-        outcome = await self.walk(self.cwd)
-        if outcome["errors"] or outcome["truncated"]:
-            raise HTTPException(500, {"message": "Executor search was incomplete.", **outcome})
+        root_info = await self.metadata(self.cwd)
+        if root_info is None or not root_info.get("isDirectory"):
+            raise HTTPException(
+                500,
+                {"message": "Executor search was incomplete.", "errors": [{"path": self.cwd.uri, "message": "Workspace root is missing."}]},
+            )
         results = []
-        for entry in outcome["entries"]:
-            path = self.resolve(entry["path"])
-            relative = path.relative_to(self.cwd).as_posix()
-            if any(part in WORKSPACE_IGNORED_NAMES for part in path.relative_to(self.cwd).parts) or not self.scope.resolve_access(path).can_read:
+        queue = deque([(self.cwd, 0)])
+        seen_entries = 0
+        max_entries = 50_000
+        lowered_query = query.lower()
+        while queue and seen_entries < max_entries:
+            directory, depth = queue.popleft()
+            try:
+                outcome = await self.walk(directory, max_depth=0)
+            except (OSError, ExecutorError) as error:
+                if directory == self.cwd:
+                    raise HTTPException(500, {"message": "Executor search was incomplete.", "errors": [{"path": directory.uri, "message": str(error)}]}) from error
                 continue
-            pure = PurePosixPath("/") / relative
-            if kind != "all" and (entry["kind"] == "file") != (kind == "file"):
-                continue
-            if not include_tests and scorer._is_test_file(pure):
-                continue
-            match = scorer._score_match(pure, query.lower(), path_str=relative)
-            if match is not None:
-                results.append({"path": relative, "name": path.name, "score": match.score, "matched_indices": match.matched_indices,
-                    "kind": "folder" if entry["kind"] == "directory" else "file", **self.identity(path)})
+            if directory == self.cwd and outcome["errors"] and not outcome["entries"]:
+                raise HTTPException(500, {"message": "Executor search was incomplete.", **outcome})
+            for entry in outcome["entries"]:
+                seen_entries += 1
+                if seen_entries > max_entries:
+                    break
+                path = self.resolve(entry["path"])
+                try:
+                    relative_path = path.relative_to(self.cwd)
+                except ValueError:
+                    continue
+                if any(part in WORKSPACE_IGNORED_NAMES for part in relative_path.parts):
+                    continue
+                if not self.scope.resolve_access(path).can_read:
+                    continue
+                if _is_dangerous_path(relative_path):
+                    continue
+                is_dir = entry["kind"] == "directory"
+                if not is_dir and path.suffix.lower() in WORKSPACE_IGNORED_SUFFIXES:
+                    continue
+                if is_dir and depth < 64:
+                    queue.append((path, depth + 1))
+                relative = relative_path.as_posix()
+                pure = PurePosixPath("/") / relative
+                if kind != "all" and (entry["kind"] == "file") != (kind == "file"):
+                    continue
+                if not include_tests and scorer._is_test_file(pure):
+                    continue
+                match = scorer._score_match(pure, lowered_query, path_str=relative)
+                if match is not None:
+                    results.append({"path": relative, "name": path.name, "score": match.score, "matched_indices": match.matched_indices,
+                        "kind": "folder" if is_dir else "file", **self.identity(path)})
         results.sort(key=lambda item: (-item["score"], item["path"]))
         return {"query": query, "results": results[:limit], **self.identity()}
 
@@ -646,43 +793,63 @@ class ExecutorEditorService(ExecutorWorkspaceService):
         verified = await run("rev-parse", "--show-toplevel", allowed=(0, 128))
         if verified.returncode != 0:
             if "not a git repository" in verified.stderr.decode("utf-8", errors="replace").lower():
-                empty = {"diff": ""} if operation == "diff" else {"branches": [], "current_branch": "", "default_base_branch": None} if operation == "branches" else {"branch": "", "modified": [], "staged": [], "untracked": []}
+                if operation == "diff":
+                    empty = {"diff": ""}
+                elif operation == "branches":
+                    empty = {"branches": [], "current_branch": "", "default_base_branch": None}
+                elif operation == "worktree":
+                    empty = {
+                        "is_worktree": False,
+                        "current_path": "",
+                        "main_repo_path": "",
+                        "current_branch": "",
+                        "common_git_dir": "",
+                        "worktree_count": 0,
+                        "worktrees": [],
+                    }
+                else:
+                    empty = {"branch": "", "modified": [], "staged": [], "untracked": []}
                 return {"is_git_repo": False, **empty, **self.identity()}
             raise HTTPException(422, verified.stderr.decode("utf-8", errors="replace"))
         if operation == "branches":
             from backend.diff.comparison import default_base_branch
-            branches = [value for value in (await run("for-each-ref", "--sort=-committerdate", "--format=%(refname:short)", "refs/heads", "refs/remotes")).stdout.decode("utf-8").splitlines() if not value.endswith("/HEAD")]
-            current = (await run("branch", "--show-current")).stdout.decode("utf-8").strip()
+            branches = [value for value in (await run("for-each-ref", "--sort=-committerdate", "--format=%(refname:short)", "refs/heads", "refs/remotes")).stdout.decode("utf-8", errors="replace").splitlines() if not value.endswith("/HEAD")]
+            current = (await run("branch", "--show-current")).stdout.decode("utf-8", errors="replace").strip()
             default = await default_base_branch(root, self)
             return {"is_git_repo": True, "branches": branches, "current_branch": current, "default_base_branch": default, **self.identity()}
         if operation == "status":
-            prefix = (await run("rev-parse", "--show-prefix")).stdout.decode("utf-8").removesuffix("\n")
-            result = parse_workspace_git_status((await run("status", "--porcelain=v1", "--branch", "-z", "--untracked-files=all", "--", ".")).stdout.decode("utf-8"))
+            prefix = (await run("rev-parse", "--show-prefix")).stdout.decode("utf-8", errors="replace").removesuffix("\n")
+            result = parse_workspace_git_status((await run("status", "--porcelain=v1", "--branch", "-z", "--untracked-files=all", "--", ".")).stdout.decode("utf-8", errors="replace"))
             for key in ("modified", "staged", "untracked"):
                 result[key] = [name.removeprefix(prefix) for name in result[key]
                                if self.scope.resolve_access(root.joinpath(name.removeprefix(prefix)).uri).can_read]
             return {"is_git_repo": True, **result, **self.identity()}
         if operation == "diff":
             target = await self.allowed(file) if file else root
+            if not target.is_relative_to(root):
+                raise HTTPException(400, "File path is outside the selected Git directory.")
             name = target.relative_to(root).as_posix()
             head = await run("rev-parse", "--verify", "--quiet", "--end-of-options", base_ref, allowed=(0, 1) if base_ref == "HEAD" else (0,))
             baseline = head.stdout.decode("ascii").strip() if head.returncode == 0 else "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
             if base_ref != "HEAD":
                 baseline = (await run("merge-base", "HEAD", baseline)).stdout.decode("ascii").strip()
-            changed = (await run("diff", "--relative", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", baseline, "--", name)).stdout.decode("utf-8").split("\0")
+            changed = (await run("diff", "--relative", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", baseline, "--", name)).stdout.decode("utf-8", errors="replace").split("\0")
             allowed_paths = [value for value in changed if value and self.scope.resolve_access(root.joinpath(value).uri).can_read]
             patches = []
             if allowed_paths:
-                patches.append((await run("diff", "--relative", "--no-color", "--no-ext-diff", "--no-textconv", baseline, "--", *allowed_paths)).stdout.decode("utf-8"))
-            for value in (await run("ls-files", "--others", "--exclude-standard", "-z", "--", name)).stdout.decode("utf-8").split("\0"):
+                patches.append((await run("diff", "--relative", "--no-color", "--no-ext-diff", "--no-textconv", baseline, "--", *allowed_paths)).stdout.decode("utf-8", errors="replace"))
+            for value in (await run("ls-files", "--others", "--exclude-standard", "-z", "--", name)).stdout.decode("utf-8", errors="replace").split("\0"):
                 if value and self.scope.resolve_access(root.joinpath(value).uri).can_read:
-                    contents = await self.read_file(root.joinpath(value).uri)
+                    try:
+                        contents = await self.read_file(root.joinpath(value).uri)
+                    except HTTPException:
+                        continue
                     patches.append(generate_unified_diff(value, "", contents.content))
             return {"is_git_repo": True, "diff": "".join(patches), **self.identity()}
         if operation == "worktree":
-            checkout_root = self.resolve(verified.stdout.decode("utf-8").strip())
+            checkout_root = self.resolve(verified.stdout.decode("utf-8", errors="replace").strip())
             records, record = [], {}
-            for value in (await run("worktree", "list", "--porcelain", "-z")).stdout.decode("utf-8").split("\0"):
+            for value in (await run("worktree", "list", "--porcelain", "-z")).stdout.decode("utf-8", errors="replace").split("\0"):
                 if not value:
                     if record:
                         records.append(record)

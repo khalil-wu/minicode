@@ -716,4 +716,48 @@ describe("UserMessageCell", () => {
     const cellsCss = readFileSync(resolve(__dirname, "./cells.css"), "utf8");
     expect(cellsCss).toContain(".md-prose .md-task-list");
   });
+
+  it("W11UI-07: renders hook blocked status with Manage Hooks action, unavailable attachment state, and edit-failure copy button", async () => {
+    const { UserMessageEditor } = await import("./UserMessageEditor");
+    const view = render(
+      <UserMessageCell
+        cell={{
+          kind: "user",
+          id: "u-w11ui07",
+          content: "Original prompt",
+          createdAt: 1,
+          hookBlocked: true,
+          hookFeedback: "Blocked by pre-submit policy",
+          attachments: [
+            { name: "missing.pdf", type: "application/pdf", unavailable: true },
+          ],
+        }}
+      />,
+    );
+    expect(view.container.querySelector('[data-testid="user-message-hook-status"]')?.textContent).toContain("Blocked by pre-submit policy");
+    expect(view.getByRole("button", { name: /Hooks/ })).toBeTruthy();
+    const unavailableChip = view.container.querySelector('[data-unavailable="true"]') as HTMLButtonElement | null;
+    expect(unavailableChip).toBeTruthy();
+    expect(unavailableChip?.disabled).toBe(true);
+    expect(unavailableChip?.textContent).toContain("missing.pdf");
+    view.unmount();
+
+    // Failed inline edit preserves edited draft and exposes inline error + one-click Copy edited message CTA.
+    const onSubmit = vi.fn(async () => false);
+    const editView = render(
+      <UserMessageEditor
+        messageId="u-w11ui07"
+        conversationId="conv-w11ui07"
+        draft={{ message: "Updated prompt text", contextRefs: [] }}
+        onDraftChange={() => {}}
+        onCancel={() => {}}
+        onSubmit={onSubmit}
+      />,
+    );
+    const submitBtn = editView.getByRole("button", { name: /发送|Send|保存/ });
+    fireEvent.click(submitBtn);
+    await waitFor(() => expect(editView.container.querySelector('[data-testid="user-message-edit-error"]')).toBeTruthy());
+    expect(editView.container.querySelector('[data-testid="copy-edited-message-btn"]')).toBeTruthy();
+    expect(onSubmit).toHaveBeenCalledOnce();
+  });
 });

@@ -118,13 +118,10 @@ def select_handlers(
         "permission_request",
         "permission_denied",
     }
-    # A missing event query means "no filter": the current
-    # event's handlers are selected even when a configured matcher exists.
-    # This matters for session_start and other events whose optional field
-    # may legitimately be empty.  Do not collapse this into matcher_matches(),
-    # because a direct matcher call with an empty target should still report
-    # whether the pattern matches that concrete string.
-    should_filter = policy.matcher_applies and bool(str(match_target or ""))
+    # Match Codex hooks/src/engine/matcher.rs:32-40: when matcher_applies is True
+    # and match_target is empty/missing, only catch-all matchers ("" or "*") match;
+    # specific Exact/Regex matchers strictly return False instead of bypassing filter.
+    should_filter = policy.matcher_applies
     for entry in entries:
         if should_filter and not any(matcher_matches(
             entry.raw_matcher

@@ -15,7 +15,7 @@ fetchDraftModelSelection: async (root: string) => ({ current_model: "", availabl
   feature_flags: {}, composer_commands: [] } satisfies DraftModelSelection) }));
 vi.mock("./ToastContainer", () => ({ pushToast: mocks.toast }));
 vi.mock("../protocol/ws-outbox", () => ({ sendClientCommand: vi.fn() }));
-vi.mock("../desktop/runtime", () => ({ desktop: () => undefined, isDesktop: () => false, pickDirectory: vi.fn() }));
+vi.mock("../desktop/runtime", () => ({ desktop: () => undefined, isDesktop: () => false, runtime: () => undefined, pickDirectory: vi.fn() }));
 import { PluginsTab } from "./PluginsTab";
 import { useAppStore, waitComposerDraftRecovery } from "../stores";
 

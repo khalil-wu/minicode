@@ -19,34 +19,88 @@ class ExecutorChange:
     destination: ExecutorPath
     old: str | None
     new: str | None
+    overwritten_move_content: str | None = None
+    exact: bool = True
+
+
+async def _load_executor_virtual_file(
+    service: ExecutorWorkspaceService,
+    path: ExecutorPath,
+    virtual_files: dict[str, dict],
+    expected: dict[str, str],
+) -> dict:
+    existing = virtual_files.get(path.uri)
+    if existing is not None:
+        return existing
+    meta = await service.metadata(path)
+    if meta is None:
+        state = {"exists": False, "text": None, "is_binary": False}
+        expected.setdefault(path.uri, "missing")
+    else:
+        raw = await service.read_bytes(path)
+        try:
+            text = normalize_text_newlines(raw.decode("utf-8"))
+            state = {"exists": True, "text": text, "is_binary": False}
+            expected.setdefault(path.uri, text_hash(text))
+        except UnicodeDecodeError:
+            import hashlib
+            state = {"exists": True, "text": "", "is_binary": True}
+            expected.setdefault(path.uri, "bytes:" + hashlib.sha256(raw).hexdigest())
+    virtual_files[path.uri] = state
+    return state
 
 
 async def plan_executor_patch(service: ExecutorWorkspaceService, patch: str) -> tuple[list[ExecutorChange], dict[str, str]]:
-    plans, expected, claimed = [], {}, set()
+    plans: list[ExecutorChange] = []
+    expected: dict[str, str] = {}
+    virtual_files: dict[str, dict] = {}
     for change in parse_patch(patch):
+        if change.environment_id is not None and change.environment_id != service.scope.environment_id:
+            raise ApplyPatchError(
+                f"Patch targets environment '{change.environment_id}', "
+                f"but active environment is '{service.scope.environment_id}'."
+            )
         path = service.resolve(change.path)
         destination = service.resolve(change.move_to) if change.move_to else path
-        touched = {path, destination}
-        if claimed & touched:
-            raise ApplyPatchError(f"Patch targets the same path more than once: {change.path}")
-        claimed.update(touched)
-        value = await service.metadata(path)
+        src_state = await _load_executor_virtual_file(service, path, virtual_files, expected)
+        overwritten_move_content: str | None = None
+        exact = True
         if change.kind is ChangeKind.ADD:
-            if value is not None:
-                raise ApplyPatchError(f"Add File '{change.path}': file already exists. Use Update File instead.")
-            old, new = None, change.new_content or ""
+            old = None if not src_state["exists"] else ("" if src_state["is_binary"] else src_state["text"])
+            exact = not (src_state["exists"] and src_state["is_binary"])
+            new = change.new_content or ""
+            virtual_files[path.uri] = {"exists": True, "text": new, "is_binary": False}
+        elif change.kind is ChangeKind.DELETE:
+            if not src_state["exists"]:
+                raise ApplyPatchError(f"Delete File '{change.path}': file does not exist.")
+            old = "" if src_state["is_binary"] else src_state["text"]
+            exact = not src_state["is_binary"]
+            new = None
+            virtual_files[path.uri] = {"exists": False, "text": None, "is_binary": False}
         else:
-            if value is None:
-                raise ApplyPatchError(f"{change.kind.value.title()} File '{change.path}': file does not exist.")
-            old = normalize_text_newlines(await service.read_text(path))
-            new = (None if change.kind is ChangeKind.DELETE else
-                apply_update_hunks(old, change.hunks, change.path) if change.hunks else old)
-        expected[path.uri] = "missing" if old is None else text_hash(old)
-        if destination != path:
-            if await service.metadata(destination) is not None:
-                raise ApplyPatchError(f"Move to '{change.move_to}': destination already exists.")
-            expected[destination.uri] = "missing"
-        plans.append(ExecutorChange(change.kind, path, destination, old, new))
+            if not src_state["exists"]:
+                raise ApplyPatchError(f"Update File '{change.path}': file does not exist.")
+            if src_state["is_binary"]:
+                raise ApplyPatchError(f"Update File '{change.path}': cannot read binary or non-UTF-8 file.")
+            old = src_state["text"]
+            new = apply_update_hunks(old, change.hunks, change.path) if change.hunks else old
+            if destination != path:
+                dest_state = await _load_executor_virtual_file(service, destination, virtual_files, expected)
+                if dest_state["exists"]:
+                    overwritten_move_content = "" if dest_state["is_binary"] else dest_state["text"]
+                virtual_files[path.uri] = {"exists": False, "text": None, "is_binary": False}
+            virtual_files[destination.uri] = {"exists": True, "text": new, "is_binary": False}
+        plans.append(
+            ExecutorChange(
+                change.kind,
+                path,
+                destination,
+                old,
+                new,
+                overwritten_move_content=overwritten_move_content,
+                exact=exact,
+            )
+        )
     return plans, expected
 
 
@@ -82,7 +136,8 @@ def executor_changes_diff(service: ExecutorWorkspaceService, plans: list[Executo
 async def emit_executor_change(service: ExecutorWorkspaceService, plan: ExecutorChange) -> None:
     await _emit_write_diff(service.context, file_path=plan.path.uri, old_content=plan.old, new_content=plan.new,
         display_path=service.display(plan.destination), old_display_path=service.display(plan.path),
-        old_executor_uri=plan.path.uri, new_executor_uri=plan.destination.uri)
+        old_executor_uri=plan.path.uri, new_executor_uri=plan.destination.uri,
+        overwritten_new_content=plan.overwritten_move_content)
 
 
 async def execute_executor_patch(tool, args: dict, context):

@@ -4,8 +4,75 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { useI18n } from "../i18n";
 import { fileIcon } from "../lib/file-icons";
+import {
+  isEditableElementFocused,
+  isModalTarget,
+  isTopLevelModalOpen,
+  shortcutEventWithin,
+} from "../lib/shortcut-context";
+import { useAppStore } from "../stores";
 import { adjacentNavigationItem, groupNavigationItems, hasNavigationGutter, findNavigationMessage, keyboardNavigationTarget, keepNavigationMarkerVisible, navigationScrollBehavior, type NavigationGroup, type ThreadNavigationItem } from "./thread-navigation";
+import { isPlanImplementationMessage } from "./PlanImplementationPrompt";
 import "./thread-navigation.css";
+
+const THREAD_NAV_BLOCKED_TARGET_SELECTOR =
+  "input,textarea,select,[contenteditable='true'],[contenteditable=''],.ProseMirror,[data-composer-input],.composer-container,[data-codex-composer],.monaco-editor,.live-markdown-editor,.xterm,[data-codex-terminal],[role='menu'],[role='listbox'],[role='dialog'],[role='alertdialog']";
+
+function hasOpenOverlayMenuOrDialog(): boolean {
+  if (typeof document === "undefined") return false;
+  const overlays = document.querySelectorAll<HTMLElement>(
+    "[role='menu'], [role='dialog']:not([aria-modal='false']), [role='alertdialog']:not([aria-modal='false'])",
+  );
+  for (const overlay of overlays) {
+    if (overlay.hasAttribute("hidden") || overlay.getAttribute("aria-hidden") === "true" || overlay.getAttribute("data-state") === "closed") continue;
+    if (overlay.closest("[hidden], [inert], [aria-hidden='true']")) continue;
+    return true;
+  }
+  return false;
+}
+
+async function waitForNavigationMessage(
+  scroll: HTMLElement,
+  itemId: string,
+  signal: AbortSignal,
+  timeoutMs = 1500,
+): Promise<HTMLElement | null> {
+  const immediate = findNavigationMessage(scroll, itemId);
+  if (immediate) return immediate;
+  if (signal.aborted || !scroll.isConnected || typeof requestAnimationFrame !== "function") return null;
+  const deadline = performance.now() + timeoutMs;
+  return new Promise<HTMLElement | null>(resolve => {
+    let frameId: number | null = null;
+    const finish = (node: HTMLElement | null) => {
+      if (frameId !== null) {
+        cancelAnimationFrame(frameId);
+        frameId = null;
+      }
+      signal.removeEventListener("abort", onAbort);
+      resolve(node);
+    };
+    const onAbort = () => finish(null);
+    signal.addEventListener("abort", onAbort, { once: true });
+    const tick = () => {
+      frameId = null;
+      if (signal.aborted || !scroll.isConnected) {
+        finish(null);
+        return;
+      }
+      const found = findNavigationMessage(scroll, itemId);
+      if (found) {
+        finish(found);
+        return;
+      }
+      if (performance.now() >= deadline) {
+        finish(null);
+        return;
+      }
+      frameId = requestAnimationFrame(tick);
+    };
+    frameId = requestAnimationFrame(tick);
+  });
+}
 
 interface Props {
   getScrollElement: () => HTMLElement | null;
@@ -14,6 +81,41 @@ interface Props {
   onBeforeScroll: () => void;
   onRevealItem: (item: ThreadNavigationItem, signal: AbortSignal) => Promise<void>;
   onBookmarkChange?: (item: ThreadNavigationItem, bookmarked: boolean) => void;
+  hasPartialCoverage?: boolean;
+}
+
+interface TopicCluster {
+  key: string;
+  label: string;
+  itemIds: string[];
+}
+
+function formatNavigationItemLabel(item: ThreadNavigationItem, implementPlanLabel: string): string {
+  const raw = item.getLabel();
+  return isPlanImplementationMessage(raw) ? implementPlanLabel : raw;
+}
+
+function buildTopicClusters(items: ThreadNavigationItem[], implementPlanLabel: string): TopicCluster[] {
+  const clusters = new Map<string, TopicCluster>();
+  for (const item of items) {
+    const raw = (formatNavigationItemLabel(item, implementPlanLabel) || "").replace(/\s+/g, " ").trim();
+    if (!raw) continue;
+    const cleaned = raw.replace(/^[#*\-\d.\s]+/, "").trim();
+    const keySource = cleaned.split(/[。！？!?.\n:：]/)[0]?.trim() || cleaned;
+    const tokens = keySource.split(/\s+/).filter(Boolean);
+    const label = tokens.length > 4
+      ? tokens.slice(0, 4).join(" ")
+      : keySource.slice(0, 22);
+    const normalizedKey = label.toLocaleLowerCase();
+    if (!normalizedKey) continue;
+    const existing = clusters.get(normalizedKey);
+    if (existing) {
+      existing.itemIds.push(item.id);
+    } else {
+      clusters.set(normalizedKey, { key: normalizedKey, label, itemIds: [item.id] });
+    }
+  }
+  return Array.from(clusters.values());
 }
 
 export function ThreadNavigation(props: Props) {
@@ -32,7 +134,8 @@ export function ThreadNavigation(props: Props) {
       if (behavior === "instant" && !item.isLoaded) return;
       await onRevealItem(item, transaction.signal);
       if (transaction.signal.aborted) return;
-      target = findNavigationMessage(scroll, item.id);
+      target = await waitForNavigationMessage(scroll, item.id, transaction.signal);
+      if (transaction.signal.aborted) return;
       if (!keyboard) behavior = "instant";
     }
     if (!target) return;
@@ -57,6 +160,16 @@ export function ThreadNavigation(props: Props) {
   useEffect(() => {
     const navigate = (event: KeyboardEvent) => {
       if (event.defaultPrevented || !event.altKey || event.shiftKey || event.ctrlKey || event.metaKey || (event.key !== "ArrowUp" && event.key !== "ArrowDown")) return;
+      if (
+        isTopLevelModalOpen(useAppStore.getState())
+        || hasOpenOverlayMenuOrDialog()
+        || isModalTarget(event.target)
+        || isModalTarget(document.activeElement)
+        || isEditableElementFocused(event.target)
+        || shortcutEventWithin(event, THREAD_NAV_BLOCKED_TARGET_SELECTOR)
+      ) {
+        return;
+      }
       const scroll = getScrollElement();
       const owner = event.target instanceof Element ? event.target.closest(".message-list-scroll") : null;
       if (!scroll || owner && owner !== scroll) return;
@@ -68,22 +181,29 @@ export function ThreadNavigation(props: Props) {
     document.addEventListener("keydown", navigate);
     return () => { document.removeEventListener("keydown", navigate); };
   }, [getScrollElement, items, jump]);
-  return items.length >= 4 ? <NavigationRail {...props} onJump={jump} /> : null;
+  const showFullRail = items.length >= 4;
+  const showBookmarkEntry = items.length > 0 && Boolean(props.onBookmarkChange);
+  return (showFullRail || showBookmarkEntry) ? <NavigationRail {...props} showMarkers={showFullRail} onJump={jump} /> : null;
 }
 
-function NavigationRail({ getScrollElement, items, reducedMotion, onBookmarkChange, onJump: jump }: Props & { onJump: (item: ThreadNavigationItem, behavior: ScrollBehavior) => Promise<void> }) {
-  const { t } = useI18n();
+function NavigationRail({ getScrollElement, items, reducedMotion, onBookmarkChange, hasPartialCoverage = false, showMarkers = true, onJump: jump }: Props & { showMarkers?: boolean; onJump: (item: ThreadNavigationItem, behavior: ScrollBehavior) => Promise<void> }) {
+  const { t, locale } = useI18n();
+  const isEn = locale === "en-US";
   const tooltipId = useId();
   const [portal, setPortal] = useState<HTMLElement | null>(null);
   const [currentIds, setCurrentIds] = useState(() => new Set([items.at(-1)!.id]));
   const [previewId, setPreviewId] = useState<string | null>(null);
   const [hoverId, setHoverId] = useState<string | null>(null);
   const [scrubId, setScrubId] = useState<string | null>(null);
+  const [topicRailOpen, setTopicRailOpen] = useState(false);
+  const [bookmarkedOnly, setBookmarkedOnly] = useState(false);
+  const [selectedTopicKey, setSelectedTopicKey] = useState<string | null>(null);
   const [previewPosition, setPreviewPosition] = useState<{ left: number; top: number } | null>(null);
   const [fade, setFade] = useState({ top: false, bottom: false });
   const listRef = useRef<HTMLDivElement>(null);
   const navRef = useRef<HTMLElement>(null);
   const previewRef = useRef<HTMLDivElement>(null);
+  const topicRailRef = useRef<HTMLDivElement>(null);
   const anchorRef = useRef<HTMLButtonElement>(null);
   const groupRef = useRef<NavigationGroup[]>([]);
   const hoveringRef = useRef(false);
@@ -91,6 +211,19 @@ function NavigationRail({ getScrollElement, items, reducedMotion, onBookmarkChan
   const suppressClickRef = useRef(false);
   const clickResetRef = useRef<number | null>(null);
   const itemIdsKey = items.map(item => item.id).join("\0");
+  const implementPlanLabel = t("是的，执行这个计划");
+  const topicClusters = useMemo(() => buildTopicClusters(items, implementPlanLabel), [items, implementPlanLabel]);
+  const bookmarkedCount = useMemo(() => items.filter((item) => item.isBookmarked).length, [items]);
+  const activeTopic = topicClusters.find((cluster) => cluster.key === selectedTopicKey) ?? null;
+  const filteredRailItems = useMemo(() => {
+    let next = items;
+    if (bookmarkedOnly) next = next.filter((item) => item.isBookmarked);
+    if (activeTopic) {
+      const idSet = new Set(activeTopic.itemIds);
+      next = next.filter((item) => idSet.has(item.id));
+    }
+    return next;
+  }, [items, bookmarkedOnly, activeTopic]);
   const groups = useMemo(() => {
     groupRef.current = groupNavigationItems(itemIdsKey.split("\0"), groupRef.current);
     return groupRef.current;
@@ -245,14 +378,49 @@ function NavigationRail({ getScrollElement, items, reducedMotion, onBookmarkChan
     clickResetRef.current = window.setTimeout(() => { suppressClickRef.current = false; clickResetRef.current = null; }, 0);
   };
 
+  useEffect(() => {
+    if (!topicRailOpen) return;
+    const onPointerDown = (event: globalThis.PointerEvent) => {
+      if (event.target instanceof Node && !navRef.current?.contains(event.target) && !topicRailRef.current?.contains(event.target)) {
+        setTopicRailOpen(false);
+      }
+    };
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setTopicRailOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("keydown", onEscape);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("keydown", onEscape);
+    };
+  }, [topicRailOpen]);
+
   if (!portal) return null;
-  return createPortal(<nav ref={navRef} className="thread-navigation-rail" aria-label={t("用户消息")}
+  const RailTag = showMarkers ? "nav" : "div";
+  return createPortal(<RailTag ref={navRef as React.RefObject<HTMLDivElement>} className="thread-navigation-rail" aria-label={showMarkers ? t("用户消息") : undefined}
     data-reduced-motion={reducedMotion || undefined}
+    data-compact-rail={!showMarkers || undefined}
     onPointerLeave={event => {
       if (pointerRef.current || previewRef.current?.contains(event.relatedTarget as Node) || previewRef.current?.contains(document.activeElement)) return;
       setPreviewId(null);
     }}>
-    <div ref={listRef} className="thread-navigation-list" data-floating-navigation-rail-list data-thread-user-message-navigation-rail-list
+    <button
+      type="button"
+      className="thread-topic-rail-trigger"
+      data-testid="thread-topic-rail-trigger"
+      data-active={topicRailOpen || bookmarkedOnly || Boolean(selectedTopicKey) ? "true" : undefined}
+      aria-label={isEn ? "Topics and bookmarks" : "主题与书签导航"}
+      aria-expanded={topicRailOpen}
+      title={isEn ? "Topics & bookmarks" : "主题与回合书签"}
+      onClick={() => setTopicRailOpen((open) => !open)}
+    >
+      <svg width="13" height="13" viewBox="0 0 16 16" aria-hidden="true">
+        <path d="M5 2.5h6a1 1 0 0 1 1 1v10L8 11l-4 2.5v-10a1 1 0 0 1 1-1Z" fill={bookmarkedCount > 0 ? "currentColor" : "none"} stroke="currentColor" strokeWidth="1.2" />
+      </svg>
+      {bookmarkedCount > 0 && <span className="thread-topic-rail-count">{bookmarkedCount}</span>}
+    </button>
+    {showMarkers && <div ref={listRef} className="thread-navigation-list" data-floating-navigation-rail-list data-thread-user-message-navigation-rail-list
       data-scrubbing={scrubId !== null || undefined} data-fade-top={fade.top || undefined} data-fade-bottom={fade.bottom || undefined}
       onScroll={updateFade}
       onPointerEnter={() => { hoveringRef.current = true; }}
@@ -301,23 +469,129 @@ function NavigationRail({ getScrollElement, items, reducedMotion, onBookmarkChan
           </button>;
         })}
       </div>)}
-    </div>
+    </div>}
     {previewItem && createPortal(<div ref={previewRef} id={tooltipId} role={onBookmarkChange ? "dialog" : "tooltip"}
       className="thread-navigation-preview" data-thread-user-message-navigation-tooltip-preview
       style={{ left: previewPosition?.left ?? 0, top: previewPosition?.top ?? 0, visibility: previewPosition ? "visible" : "hidden" } as CSSProperties}
       onPointerLeave={event => { if (!navRef.current?.contains(event.relatedTarget as Node) && !previewRef.current?.contains(document.activeElement)) setPreviewId(null); }}>
       <NavigationPreview item={previewItem} onBookmarkChange={onBookmarkChange} />
     </div>, document.body)}
-  </nav>, portal);
+    {topicRailOpen && (
+      <div
+        ref={topicRailRef}
+        role="region"
+        aria-label={isEn ? "Conversation topics and bookmarks" : "对话主题与书签"}
+        className="thread-topic-rail-panel"
+        data-testid="thread-topic-rail"
+      >
+        <div className="thread-topic-rail-header">
+          <strong>{isEn ? "Topics & Bookmarks" : "主题与书签"}</strong>
+          <div className="thread-topic-rail-header-actions">
+            {onBookmarkChange && (
+              <button
+                type="button"
+                className="thread-topic-rail-filter-btn"
+                data-testid="thread-bookmark-filter-toggle"
+                aria-pressed={bookmarkedOnly}
+                onClick={() => setBookmarkedOnly((current) => !current)}
+              >
+                {isEn ? `Bookmarked (${bookmarkedCount})` : `仅看书签 (${bookmarkedCount})`}
+              </button>
+            )}
+            <button
+              type="button"
+              className="thread-topic-rail-close-btn"
+              aria-label={isEn ? "Close topic rail" : "关闭主题导航"}
+              onClick={() => setTopicRailOpen(false)}
+            >
+              ×
+            </button>
+          </div>
+        </div>
+        {hasPartialCoverage && (
+          <div className="thread-topic-rail-coverage" data-testid="thread-topic-rail-partial">
+            {isEn ? "Showing loaded turns only (earlier history not loaded)." : "仅涵盖当前已加载回合（更早历史尚未加载）。"}
+          </div>
+        )}
+        {topicClusters.length > 0 && (
+          <div className="thread-topic-rail-topics" role="group" aria-label={isEn ? "Topics" : "对话主题"}>
+            {topicClusters.map((cluster) => (
+              <button
+                key={cluster.key}
+                type="button"
+                className="thread-topic-rail-chip"
+                aria-pressed={selectedTopicKey === cluster.key}
+                onClick={() => setSelectedTopicKey((current) => current === cluster.key ? null : cluster.key)}
+              >
+                <span className="thread-topic-rail-chip-label">{cluster.label}</span>
+                <span className="thread-topic-rail-chip-count">{cluster.itemIds.length}</span>
+              </button>
+            ))}
+            {(selectedTopicKey || bookmarkedOnly) && (
+              <button
+                type="button"
+                className="thread-topic-rail-clear"
+                onClick={() => { setSelectedTopicKey(null); setBookmarkedOnly(false); }}
+              >
+                {isEn ? "Show all" : "清除筛选"}
+              </button>
+            )}
+          </div>
+        )}
+        <div className="thread-topic-rail-items">
+          {filteredRailItems.length === 0 ? (
+            <div className="thread-topic-rail-empty" data-testid="thread-topic-rail-empty">
+              {bookmarkedOnly
+                ? (isEn ? "No bookmarked turns yet." : "暂无已加书签的回合。")
+                : (isEn ? "No matching turns." : "暂无匹配的回合。")}
+            </div>
+          ) : (
+            filteredRailItems.map((item) => {
+              const turnNumber = items.indexOf(item) + 1;
+              return (
+                <div key={item.id} className="thread-topic-rail-row" data-current={currentIds.has(item.id) || undefined}>
+                  <button
+                    type="button"
+                    className="thread-topic-rail-jump"
+                    onClick={() => {
+                      void jump(item, "smooth");
+                      setTopicRailOpen(false);
+                    }}
+                  >
+                    <span className="thread-topic-rail-turn-idx">#{turnNumber}</span>
+                    <span className="thread-topic-rail-turn-text">{formatNavigationItemLabel(item, implementPlanLabel) || t("（无内容）")}</span>
+                  </button>
+                  {onBookmarkChange && (
+                    <button
+                      type="button"
+                      className="thread-topic-rail-bookmark-btn"
+                      aria-label={item.isBookmarked ? t("移除书签") : t("为此轮添加书签")}
+                      aria-pressed={item.isBookmarked === true}
+                      onClick={() => onBookmarkChange(item, !item.isBookmarked)}
+                    >
+                      <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+                        <path d="M5 2.5h6a1 1 0 0 1 1 1v10L8 11l-4 2.5v-10a1 1 0 0 1 1-1Z" fill={item.isBookmarked ? "currentColor" : "none"} stroke="currentColor" strokeWidth="1.2" />
+                      </svg>
+                    </button>
+                  )}
+                </div>
+              );
+            })
+          )}
+        </div>
+      </div>
+    )}
+  </RailTag>, portal);
 }
 
 function NavigationPreview({ item, onBookmarkChange }: Pick<Props, "onBookmarkChange"> & { item: ThreadNavigationItem }) {
   const { t } = useI18n();
+  const implementPlanLabel = t("是的，执行这个计划");
   const preview = useMemo(() => item.getPreview(), [item]);
   if (item.previewState === "loading") return <div role="status" className="thread-navigation-loading">{t("正在加载预览")}</div>;
   return <>
     <div className="thread-navigation-preview-title">
-      <span>{item.previewState === "unavailable" ? t("预览不可用") : item.getLabel() || t("（无内容）")}</span>
+      <span>{item.previewState === "unavailable" ? t("预览不可用") : formatNavigationItemLabel(item, implementPlanLabel) || t("（无内容）")}</span>
       {onBookmarkChange && <button type="button" disabled={item.bookmarkId === null && !item.isBookmarked}
         aria-label={item.isBookmarked ? t("移除书签") : t("为此轮添加书签")} aria-pressed={item.isBookmarked === true}
         onClick={event => { event.stopPropagation(); onBookmarkChange(item, !item.isBookmarked); }}>

@@ -1,5 +1,6 @@
 import { getWebSocket } from "../hooks/useWebSocket";
 import { pushToast } from "../overlays/ToastContainer";
+import { translateApp } from "../i18n";
 import {
   apiBase,
   artifactRawResourceUrlWithToken,
@@ -127,7 +128,7 @@ const openPreviewSurface = (id: string, name: string, conversationId: string): v
   store.addPanel({
     id: `artifact-${id}`,
     kind: "preview",
-    label: name.slice(0, 24) || "文件",
+    label: name.slice(0, 24) || translateApp("文件"),
   });
   store.setRightStackTab("preview");
 };
@@ -169,7 +170,7 @@ export const openAttachmentPreview = (target: AttachmentPreviewTarget): boolean 
   // Message attachments belong to the conversation that rendered them. Do
   // not fall back to a mutable runtime active-conversation snapshot.
   const conversationId = scopedPreviewConversationId(target.conversationId);
-  const name = String(target.name || "附件");
+  const name = String(target.name || translateApp("附件"));
   const base = {
     artifactId,
     name,
@@ -179,7 +180,7 @@ export const openAttachmentPreview = (target: AttachmentPreviewTarget): boolean 
   };
 
   if (!conversationId) {
-    pushToast("附件还没有关联到会话，请等待上传完成后重试。", "warning");
+    pushToast(translateApp("附件还没有关联到会话，请等待上传完成后重试。"), "warning");
     return false;
   }
 
@@ -193,7 +194,7 @@ export const openAttachmentPreview = (target: AttachmentPreviewTarget): boolean 
   });
 
   if (!sessionId) {
-    failPreview(lease, conversationId, base, "连接已断开，重连后可预览附件。");
+    failPreview(lease, conversationId, base, translateApp("连接已断开，重连后可预览附件。"));
     return false;
   }
 
@@ -231,7 +232,7 @@ export const openAttachmentPreview = (target: AttachmentPreviewTarget): boolean 
       if (controller.signal.aborted) return;
       const message = error instanceof Error && error.message.trim()
         ? error.message.trim()
-        : "附件预览加载失败。";
+        : translateApp("附件预览加载失败。");
       failPreview(lease, conversationId, base, message);
     });
   return true;
@@ -244,7 +245,7 @@ export const openArtifactPreview = (target: ArtifactPreviewTarget): boolean => {
   const socket = getWebSocket();
   const sessionId = socket?.sessionId?.trim() || "";
   const conversationId = scopedPreviewConversationId(target.conversationId);
-  const name = String(target.name || target.summary || "生成文件");
+  const name = String(target.name || target.summary || translateApp("生成文件"));
   const kind = canonicalArtifactKind(target.kind, target.mediaType);
   const mediaType = artifactMediaTypeForProjection(target.mediaType, kind)
     || normalizedMediaType(target.mediaType);
@@ -257,7 +258,7 @@ export const openArtifactPreview = (target: ArtifactPreviewTarget): boolean => {
   };
 
   if (!conversationId) {
-    pushToast("当前没有可读取该文件的会话。", "warning");
+    pushToast(translateApp("当前没有可读取该文件的会话。"), "warning");
     return false;
   }
 
@@ -274,9 +275,10 @@ export const openArtifactPreview = (target: ArtifactPreviewTarget): boolean => {
   // Native image artifacts are already owner-scoped in ArtifactStore. Fetch
   // them through the signed raw endpoint instead of sending megabytes of
   // base64 through the WebSocket read_artifact response.
-  const nativeUrl = mediaType && (
-    supportsNativePreview(mediaType) || target.kind === "binary" || kindForMediaType(mediaType) === "binary"
-  ) && sessionId
+  const isNativeOrBinary = Boolean(
+    mediaType && (supportsNativePreview(mediaType) || target.kind === "binary" || kindForMediaType(mediaType) === "binary"),
+  );
+  const nativeUrl = isNativeOrBinary && sessionId
     ? artifactRawResourceUrlWithToken(artifactId, sessionId, conversationId)
     : "";
   if (nativeUrl) {
@@ -291,7 +293,11 @@ export const openArtifactPreview = (target: ArtifactPreviewTarget): boolean => {
     return true;
   }
   if (!socket) {
-    failPreview(lease, conversationId, base, "连接已断开，重连后可预览文件。");
+    failPreview(lease, conversationId, base, translateApp("连接已断开，重连后可预览文件。"));
+    return false;
+  }
+  if (isNativeOrBinary && !sessionId) {
+    failPreview(lease, conversationId, base, translateApp("连接正在恢复，完成后请重试预览该文件。"));
     return false;
   }
   void sendClientCommandAwaitResult({
@@ -302,12 +308,12 @@ export const openArtifactPreview = (target: ArtifactPreviewTarget): boolean => {
     client_command_id: requestId,
   }, "read_artifact").then((result) => {
     if (!commandResultSucceeded(result)) {
-      failPreview(lease, conversationId, base, result.message || "文件预览加载失败。");
+      failPreview(lease, conversationId, base, result.message || translateApp("文件预览加载失败。"));
     }
   }).catch((error: unknown) => {
     const message = error instanceof Error && error.message.trim()
       ? error.message.trim()
-      : "文件预览加载失败。";
+      : translateApp("文件预览加载失败。");
     failPreview(lease, conversationId, base, message);
   });
   return true;
@@ -323,7 +329,7 @@ export const openWorkspaceFilePreview = (target: WorkspaceFilePreviewTarget): bo
   const conversation = state.conversations.find(value => value.id === conversationId);
   const workspaceRoot = target.fileOwner ? target.fileOwner.executionCwd
     : target.workspaceRoot || conversation?.executionCwd || conversation?.worktreePath || conversation?.workspaceRoot || state.workingDirectory;
-  if (!workspaceRoot) { pushToast("未找到该文件所属的工作区。", "error"); return false; }
+  if (!workspaceRoot) { pushToast(translateApp("未找到该文件所属的工作区。"), "error"); return false; }
   const owner = target.fileOwner ?? { ...fileWorkspaceOwner(state, conversationId, workspaceRoot),
     ...(target.environmentId ? { environmentId: target.environmentId } : {}) };
   // Deliverable paths are relative to the run's cwd. Browser API paths are
@@ -378,7 +384,11 @@ export const openWorkspaceFileLink = (target: WorkspaceFilePreviewTarget,
       const current = useAppStore.getState();
       if (current.conversationId !== conversationId || current.activeConversationDraftId !== draftId || current.pendingConversationSwitchId) return;
       openWorkspaceFilePreview(preview);
-    }).catch((error: unknown) => { pushToast(error instanceof Error ? error.message : String(error), "error"); });
+    }).catch((error: unknown) => {
+      const current = useAppStore.getState();
+      if (current.conversationId !== conversationId || current.activeConversationDraftId !== draftId || current.pendingConversationSwitchId) return;
+      pushToast(error instanceof Error ? error.message : String(error), "error");
+    });
     return true;
   }
   if ((options.openInSidePanel ?? (html || !modified)) || !isDesktop()) return openWorkspaceFilePreview(preview);
@@ -390,7 +400,7 @@ export const openRegisteredSkillPreview = (target: RegisteredSkillPreviewTarget)
   const state = useAppStore.getState();
   const conversationId = target.conversationId === undefined ? state.conversationId ?? "" : target.conversationId ?? "";
   if (conversationId !== (state.conversationId ?? "")) {
-    pushToast("聊天已切换，请回到原聊天后打开技能。", "error");
+    pushToast(translateApp("聊天已切换，请回到原聊天后打开技能。"), "error");
     return false;
   }
   const base = { artifactId: `skill:${target.workspaceRoot}:${target.path}`, name: basename(target.path),
@@ -426,7 +436,7 @@ export const openConversationBrowserFilePreview = (target: ConversationBrowserFi
 /** Preview a not-yet-uploaded composer file in the shared File view. */
 export const openLocalFilePreview = (target: LocalFilePreviewTarget): boolean => {
   const id = String(target.id || "").trim();
-  const name = String(target.name || "附件");
+  const name = String(target.name || translateApp("附件"));
   if (!id) return false;
   const conversationId = activePreviewConversationId(target.conversationId);
   const mediaType = normalizedMediaType(target.mediaType || target.file?.type)
@@ -456,29 +466,33 @@ export const openLocalFilePreview = (target: LocalFilePreviewTarget): boolean =>
     url: supportsNativePreview(mediaType) ? url : undefined,
     loading: Boolean(isText && target.file),
     warning: !supportsNativePreview(mediaType) && !isText
-      ? "文件上传并完成解析后，可在这里查看提取内容。"
+      ? translateApp("文件上传并完成解析后，可在这里查看提取内容。")
       : undefined,
     loadedAt: Date.now(),
   });
 
   if (isText && target.file) {
-    void target.file.text()
+    const MAX_LOCAL_TEXT_PREVIEW_BYTES = 2 * 1024 * 1024;
+    const rawFile = target.file;
+    const slicedByBytes = typeof rawFile.size === "number" && rawFile.size > MAX_LOCAL_TEXT_PREVIEW_BYTES && typeof rawFile.slice === "function";
+    const chunk = slicedByBytes ? rawFile.slice(0, MAX_LOCAL_TEXT_PREVIEW_BYTES) : rawFile;
+    void chunk.text()
       .then((content) => {
         if (!isPreviewRequestCurrent(lease)) return;
-        const visible = content.slice(0, 2 * 1024 * 1024);
+        const visible = content.slice(0, MAX_LOCAL_TEXT_PREVIEW_BYTES);
         publishPreview(lease, conversationId, {
           ...base,
           content: visible,
           url: supportsNativePreview(mediaType) ? url : undefined,
-          sizeBytes: target.file?.size,
-          contentChars: content.length,
-          truncated: visible.length < content.length,
+          sizeBytes: rawFile.size,
+          contentChars: visible.length,
+          truncated: slicedByBytes || visible.length < content.length,
           loading: false,
           loadedAt: Date.now(),
         });
       })
       .catch(() => {
-        failPreview(lease, conversationId, base, "无法读取本地文件预览。");
+        failPreview(lease, conversationId, base, translateApp("无法读取本地文件预览。"));
       });
   }
   return true;

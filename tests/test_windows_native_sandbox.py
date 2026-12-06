@@ -81,13 +81,26 @@ async def test_restricted_runner_keeps_source_desktop_alive_and_preserves_write_
 
 def test_native_profile_encodes_the_effective_exact_path_grant(tmp_path):
     metadata = tmp_path / ".git"
+    # More restrictive protection wins on exact-path conflicts: deny > read > write.
+    writable_only = SandboxPolicy(
+        workspace_root=tmp_path,
+        protect_workspace_metadata=False,
+        permission_profile=PermissionProfile.managed(
+            FileSystemSandboxPolicy.restricted([
+                FileSystemSandboxEntry(FileSystemPath.path(metadata), FileSystemAccessMode.WRITE),
+            ])
+        ),
+    )
+    assert windows_native._permission_profile(writable_only.resolve(cwd=tmp_path), tmp_path)["file_system"]["entries"] == [
+        {"path": {"type": "path", "path": str(metadata.resolve())}, "access": "write"}
+    ]
     entries = [
         FileSystemSandboxEntry(FileSystemPath.path(metadata), FileSystemAccessMode.READ),
         FileSystemSandboxEntry(FileSystemPath.path(metadata), FileSystemAccessMode.WRITE),
     ]
     policy = SandboxPolicy(workspace_root=tmp_path, permission_profile=PermissionProfile.managed(FileSystemSandboxPolicy.restricted(entries)))
     encoded = windows_native._permission_profile(policy.resolve(cwd=tmp_path), tmp_path)
-    assert encoded["file_system"]["entries"] == [{"path": {"type": "path", "path": str(metadata.resolve())}, "access": "write"}]
+    assert encoded["file_system"]["entries"] == [{"path": {"type": "path", "path": str(metadata.resolve())}, "access": "read"}]
     entries.append(FileSystemSandboxEntry(FileSystemPath.path(metadata), FileSystemAccessMode.DENY))
     denied = SandboxPolicy(workspace_root=tmp_path, permission_profile=PermissionProfile.managed(FileSystemSandboxPolicy.restricted(entries)))
     assert windows_native._permission_profile(denied.resolve(cwd=tmp_path), tmp_path)["file_system"]["entries"][0]["access"] == "deny"

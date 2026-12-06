@@ -3,14 +3,36 @@ from __future__ import annotations
 
 import asyncio
 from copy import deepcopy
-from typing import Any, Literal
+import logging
+import re
+from typing import Any
 
 from fastapi import HTTPException
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from backend.environments.errors import ExecutorProtocolError
 from backend.lsp.client import LSPClient, LSPTransportClosed, _LANGUAGE_SERVERS, _SERVER_ARGS
 from backend.workspace.executor_paths import ExecutorPath
+
+logger = logging.getLogger(__name__)
+_LANGUAGE_KEY_RE = re.compile(r"^[a-z0-9][a-z0-9_+-]{0,31}$")
+_BUILTIN_LANGUAGE_EXTENSIONS: dict[str, str] = {
+    "python": "py",
+    "yaml": "yaml",
+    "c": "c",
+    "cpp": "cpp",
+    "go": "go",
+    "rust": "rs",
+    "typescript": "ts",
+    "typescriptreact": "tsx",
+    "javascript": "js",
+    "javascriptreact": "jsx",
+    "java": "java",
+    "kotlin": "kt",
+    "swift": "swift",
+    "latex": "tex",
+}
+_CLEANUP_WAIT_TIMEOUT_SECONDS = 2.0
 
 
 class ExecutorLanguageServer(BaseModel):
@@ -24,10 +46,96 @@ class ExecutorLanguageServer(BaseModel):
 class ExecutorLanguageConfiguration(BaseModel):
     """MiniCode editor configuration, not part of Source environments.toml."""
     model_config = ConfigDict(extra="forbid")
-    language_servers: dict[Literal["python", "yaml", "c", "cpp"], ExecutorLanguageServer]
+    language_servers: dict[str, ExecutorLanguageServer]
+
+    @field_validator("language_servers")
+    @classmethod
+    def _validate_language_keys(cls, value: dict[str, ExecutorLanguageServer]) -> dict[str, ExecutorLanguageServer]:
+        normalized: dict[str, ExecutorLanguageServer] = {}
+        for raw_key, spec in value.items():
+            key = str(raw_key or "").strip().lower()
+            if not key or not _LANGUAGE_KEY_RE.match(key):
+                raise ValueError(f"Invalid language server key: {raw_key!r}")
+            normalized[key] = spec
+        return normalized
+
+
+def _custom_servers_from_application_config(service) -> dict[str, ExecutorLanguageServer]:
+    """Extract custom ``lsp.servers`` entries from the captured application config."""
+    app_cfg = getattr(service, "application_config", None)
+    raw_servers: Any = None
+    config_stack = getattr(app_cfg, "config_layer_stack", None)
+    effective_fn = getattr(config_stack, "effective_config", None)
+    if callable(effective_fn):
+        try:
+            effective = effective_fn()
+        except Exception:
+            effective = None
+        if isinstance(effective, dict):
+            lsp_section = effective.get("lsp")
+            if isinstance(lsp_section, dict):
+                raw_servers = lsp_section.get("servers")
+    if not isinstance(raw_servers, dict):
+        lsp_cfg = getattr(app_cfg, "lsp", None)
+        if isinstance(lsp_cfg, dict):
+            raw_servers = lsp_cfg.get("servers")
+        else:
+            raw_servers = getattr(lsp_cfg, "servers", None)
+    if not isinstance(raw_servers, dict):
+        return {}
+    result: dict[str, ExecutorLanguageServer] = {}
+    for raw_key, raw_spec in raw_servers.items():
+        key = str(raw_key or "").strip().lower()
+        if not key or not _LANGUAGE_KEY_RE.match(key):
+            continue
+        if isinstance(raw_spec, dict):
+            command = str(raw_spec.get("command") or "").strip()
+            raw_args = raw_spec.get("args") or []
+            raw_env = raw_spec.get("env") or {}
+            init_opts = raw_spec.get("initializationOptions")
+            if init_opts is None:
+                init_opts = raw_spec.get("initialization_options")
+            settings = raw_spec.get("settings")
+        else:
+            command = str(getattr(raw_spec, "command", "") or "").strip()
+            raw_args = getattr(raw_spec, "args", ()) or ()
+            raw_env = getattr(raw_spec, "env", None) or {}
+            init_opts = getattr(raw_spec, "initializationOptions", None)
+            if init_opts is None:
+                init_opts = getattr(raw_spec, "initialization_options", None)
+            settings = getattr(raw_spec, "settings", None)
+        if not command:
+            continue
+        argv = [command, *[str(arg) for arg in raw_args]]
+        env = {str(k): str(v) for k, v in raw_env.items()} if isinstance(raw_env, dict) else {}
+        result[key] = ExecutorLanguageServer(
+            argv=argv,
+            env=env,
+            initialization_options=init_opts if isinstance(init_opts, dict) else None,
+            settings=settings if isinstance(settings, dict) else None,
+        )
+    return result
+
+
+async def configured_executor_language_servers(service) -> dict[str, ExecutorLanguageServer]:
+    """Load merged custom LSP server definitions from application ``lsp.servers`` and ``.minicode/language-servers.json``."""
+    merged = _custom_servers_from_application_config(service)
+    try:
+        path = await service.allowed(".minicode/language-servers.json", inventory=True)
+        if await service.metadata(path) is not None:
+            config = ExecutorLanguageConfiguration.model_validate_json(await service.read_text(path))
+            merged.update(config.language_servers)
+    except HTTPException:
+        pass
+    except ValidationError:
+        pass
+    except Exception:
+        pass
+    return merged
 
 
 async def target_language_server(service, language: str) -> ExecutorLanguageServer:
+    lang = str(language or "").strip().lower()
     # This is an explicit editor configuration read, never an editor/agent
     # write to the directory defining workspace behavior.
     path = await service.allowed(".minicode/language-servers.json", inventory=True)
@@ -37,15 +145,24 @@ async def target_language_server(service, language: str) -> ExecutorLanguageServ
         except ValidationError as error:
             raise HTTPException(422, {"code": "editor.executor_language_server_configuration",
                 "path_uri": path.uri, "errors": error.errors(include_input=False, include_context=False)}) from error
-        if language in config.language_servers:
-            return config.language_servers[language]
-    extension = {"python": "py", "yaml": "yaml", "c": "c", "cpp": "cpp"}[language]
+        if lang in config.language_servers:
+            return config.language_servers[lang]
+    configured_app = _custom_servers_from_application_config(service)
+    if lang in configured_app:
+        return configured_app[lang]
+    extension = _BUILTIN_LANGUAGE_EXTENSIONS.get(lang)
+    if extension is None or extension not in _LANGUAGE_SERVERS:
+        raise HTTPException(422, {
+            "code": "editor.unsupported_language_server",
+            "language": lang,
+            "detail": f"Unsupported language server for language: {lang or language!r}",
+        })
     command = _LANGUAGE_SERVERS[extension]
-    options = {"fallbackFlags": ["-x", "c++" if language == "cpp" else "c",
-        "-std=c++17" if language == "cpp" else "-std=c17"]} if language in {"c", "cpp"} else None
+    options = {"fallbackFlags": ["-x", "c++" if lang == "cpp" else "c",
+        "-std=c++17" if lang == "cpp" else "-std=c17"]} if lang in {"c", "cpp"} else None
     # The executor resolves this name using its own PATH. No controller
     # executable discovery or bundled host path enters this launch.
-    return ExecutorLanguageServer(argv=[command, *_SERVER_ARGS[command]], initialization_options=options)
+    return ExecutorLanguageServer(argv=[command, *_SERVER_ARGS.get(command, [])], initialization_options=options)
 
 
 class _ExecutorInput:
@@ -136,7 +253,19 @@ class ExecutorLanguageProcess:
                 raise RuntimeError(f"Original executor language-server cleanup is unconfirmed: {receipt}")
         try:
             if self.process is not None:
-                await self.process.wait()
+                try:
+                    await asyncio.wait_for(self.process.wait(), timeout=_CLEANUP_WAIT_TIMEOUT_SECONDS)
+                except asyncio.CancelledError:
+                    current = asyncio.current_task()
+                    if current is not None and current.cancelling() > 0:
+                        raise
+                except TimeoutError:
+                    self.process.reader.cancel()
+                    await asyncio.gather(self.process.reader, return_exceptions=True)
+                except (ExecutorProtocolError, LSPTransportClosed, OSError):
+                    logger.debug("Executor LSP stdio reader ended with transport error during cleanup", exc_info=True)
+                except Exception:
+                    logger.warning("Executor LSP stdio reader exited with error during cleanup", exc_info=True)
         finally:
             await self.lease.aclose()
         return True

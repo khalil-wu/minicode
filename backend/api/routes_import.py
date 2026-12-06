@@ -73,7 +73,9 @@ async def refresh_import_consumers(result: dict, *, publish: bool) -> list[str]:
 class ImportDetectionRequest(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
     workspace_roots: list[str] = Field(default_factory=list)
-    provider_ids: list[Literal["claude", "cursor"]] = Field(default_factory=lambda: ["claude", "cursor"])
+    provider_ids: list[Literal["claude", "claude_cowork", "claude-cowork", "cursor"]] = Field(
+        default_factory=lambda: ["claude", "claude_cowork", "cursor"]
+    )
     include_home: bool = True
     max_session_age_days: int = Field(30, ge=1)
     max_sessions: int = Field(50, ge=1, le=1000)
@@ -93,10 +95,46 @@ class ImportSyncRequest(BaseModel):
     sync_all_categories: bool | None = None
 
 
+def _collect_live_mcp_statuses() -> tuple[dict[str, dict] | None, str | None]:
+    bootstrap = _state.bootstrap
+    if bootstrap is None:
+        return None, None
+    manager = getattr(bootstrap, "mcp_manager", None)
+    if manager is None or not callable(getattr(manager, "get_all_status", None)):
+        return None, None
+    try:
+        rows = manager.get_all_status()
+        status_map = {
+            str(row.get("name") or "").strip(): dict(row)
+            for row in (rows or [])
+            if isinstance(row, dict) and str(row.get("name") or "").strip()
+        }
+        return status_map, None
+    except Exception as error:
+        logger.warning("Failed to inspect live MCP server statuses for import attention: %s", error)
+        return None, str(error) or "Couldn't check imported MCP servers"
+
+
 @router.get("/api/settings/import")
 async def get_import_settings(response: Response) -> dict:
     response.headers["Cache-Control"] = "no-store"
-    return await to_thread_cancel_safe(import_service().state)
+    mcp_statuses, mcp_check_error = _collect_live_mcp_statuses()
+    return await to_thread_cancel_safe(
+        import_service().state,
+        mcp_statuses=mcp_statuses,
+        mcp_check_error=mcp_check_error,
+    )
+
+
+@router.get("/api/settings/import/attention")
+async def get_import_attention(response: Response) -> dict:
+    response.headers["Cache-Control"] = "no-store"
+    mcp_statuses, mcp_check_error = _collect_live_mcp_statuses()
+    return await to_thread_cancel_safe(
+        import_service().needs_attention,
+        mcp_statuses=mcp_statuses,
+        mcp_check_error=mcp_check_error,
+    )
 
 
 @router.post("/api/settings/import/detect")
@@ -132,15 +170,22 @@ async def _sync_loop():
             results = await import_service().sync_connected()
             for result in results:
                 await refresh_import_consumers(result, publish=True)
-        except (OSError, ValueError) as error:
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
             # A background import failure stays inspectable in Import settings.
-            service = import_service()
-            await service.record_sync_error(str(error), code=getattr(error, "code", "sync_failed") or "sync_failed")
+            try:
+                service = import_service()
+                await service.record_sync_error(str(error), code=getattr(error, "code", "sync_failed") or "sync_failed")
+            except Exception:
+                logger.exception("Failed to record external-agent import sync error")
             logger.error("External-agent automatic import failed: %s", error)
 
 
 async def start_import_sync() -> None:
     global _sync_task
+    if _sync_task is not None and not _sync_task.done():
+        return
     _sync_task = asyncio.create_task(_sync_loop(), name="external-agent-import-sync")
 
 

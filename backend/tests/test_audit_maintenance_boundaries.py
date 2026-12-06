@@ -285,6 +285,12 @@ class _MemoryDirectory:
 
 
 class _MemoryPath(PurePosixPath):
+    def resolve(self):
+        return self
+
+    def exists(self):
+        return False
+
     def read_text(self, **_kwargs):
         raise FileNotFoundError(str(self))
 
@@ -313,6 +319,7 @@ def test_agent_effort_ultra_survives_reload_and_child_defaults(tmp_path, monkeyp
 
     config = SimpleNamespace(config_layer_stack=ConfigLayerStack(()))
     agents = tmp_path / ".minicode" / "agents"
+    monkeypatch.setattr(loader, "_workspace_is_trusted", lambda _root: True)
     monkeypatch.setattr(loader, "_agent_search_dirs", lambda *args, **kwargs: [agents])
     monkeypatch.setattr(subagent_support, "get_custom_agent",
         lambda name, root: get_execution_agent(name, root, config=config))

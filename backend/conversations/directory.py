@@ -7,7 +7,9 @@ import json
 import logging
 import os
 import sqlite3
+import threading
 import uuid
+import weakref
 
 from backend.conversations.models import ConversationSummary
 
@@ -16,14 +18,59 @@ SORT_COLUMNS = {"created_at": "created_at", "updated_at": "updated_at", "recency
     "section_position": "section_position", "sidebar_position": "sidebar_position"}
 logger = logging.getLogger(__name__)
 ATTACHED_PARENT = "coalesce(json_extract(payload, '$.attached_to_thread_id'),'')"
+NOT_EPHEMERAL = "coalesce(json_extract(payload, '$.ephemeral'), 0)=0"
 
 
-def _decode_summary(payload):
+def _decode_summary(payload, *, first_user_text: str = ""):
     from backend.conversations.read_state import initial_read_state
 
     item = json.loads(payload)
+    if first_user_text and not item.get("first_user_text"):
+        item["first_user_text"] = first_user_text
     item["read_state"] = item.get("read_state") or initial_read_state(item["id"], item.get("has_unread_turn", False))
     return item
+
+
+_SCHEMA_DDL = """
+CREATE TABLE IF NOT EXISTS directory_state (singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+    instance_id TEXT NOT NULL, revision INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS threads (id TEXT PRIMARY KEY, created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL, recency_at TEXT NOT NULL, provider TEXT NOT NULL,
+    source_kind TEXT NOT NULL, archived INTEGER NOT NULL, conversation_type TEXT NOT NULL,
+    project_id TEXT, project_key TEXT NOT NULL, cwd TEXT NOT NULL, parent_id TEXT NOT NULL, pinned INTEGER NOT NULL,
+    payload TEXT NOT NULL, change_revision INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS directory_created ON threads(archived,conversation_type,created_at,id);
+CREATE INDEX IF NOT EXISTS directory_updated ON threads(archived,conversation_type,updated_at,id);
+CREATE INDEX IF NOT EXISTS directory_recency ON threads(archived,conversation_type,recency_at,id);
+CREATE INDEX IF NOT EXISTS directory_project ON threads(project_id,archived,updated_at,id);
+CREATE INDEX IF NOT EXISTS directory_sidebar_project ON threads(project_key,archived,updated_at,id);
+CREATE INDEX IF NOT EXISTS directory_parent ON threads(parent_id);
+CREATE INDEX IF NOT EXISTS directory_attached ON threads(
+    coalesce(json_extract(payload, '$.attached_to_thread_id'),''),archived,created_at,id);
+CREATE TABLE IF NOT EXISTS thread_search_meta (
+    thread_id TEXT PRIMARY KEY,
+    revision INTEGER NOT NULL,
+    first_user_text TEXT NOT NULL,
+    fts_rowid INTEGER NOT NULL
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS thread_search_fts USING fts5(
+    thread_id UNINDEXED,
+    title,
+    summary,
+    body,
+    tokenize='trigram'
+);
+"""
+
+
+def _close_sqlite_connection(conn_box: list[sqlite3.Connection | None]) -> None:
+    conn = conn_box[0]
+    conn_box[0] = None
+    if conn is not None:
+        try:
+            conn.close()
+        except Exception:
+            pass
 
 
 class ConversationDirectory:
@@ -31,45 +78,72 @@ class ConversationDirectory:
         self.repository = repository
         self.path = repository.storage_root / ".conversation-directory.sqlite3"
         self._indexed_source = None
+        self._conn_lock = threading.RLock()
+        self._conn_box: list[sqlite3.Connection | None] = [None]
+        self._conn_inode: tuple[int, int] | None = None
+        self._connect_depth = 0
+        self._finalizer = weakref.finalize(self, _close_sqlite_connection, self._conn_box)
+
+    def close(self) -> None:
+        with self._conn_lock:
+            _close_sqlite_connection(self._conn_box)
+            self._conn_inode = None
+            self._connect_depth = 0
+
+    def _current_file_inode(self) -> tuple[int, int] | None:
+        try:
+            st = self.path.stat()
+            return (st.st_dev, st.st_ino)
+        except OSError:
+            return None
 
     def _open_connection(self):
-        connection = sqlite3.connect(self.path)
-        connection.row_factory = sqlite3.Row
-        try:
-            connection.execute("PRAGMA journal_mode=WAL")
-            connection.execute("PRAGMA synchronous=NORMAL")
-            connection.executescript("""
-                CREATE TABLE IF NOT EXISTS directory_state (singleton INTEGER PRIMARY KEY CHECK(singleton=1),
-                    instance_id TEXT NOT NULL, revision INTEGER NOT NULL);
-                CREATE TABLE IF NOT EXISTS threads (id TEXT PRIMARY KEY, created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL, recency_at TEXT NOT NULL, provider TEXT NOT NULL,
-                    source_kind TEXT NOT NULL, archived INTEGER NOT NULL, conversation_type TEXT NOT NULL,
-                    project_id TEXT, project_key TEXT NOT NULL, cwd TEXT NOT NULL, parent_id TEXT NOT NULL, pinned INTEGER NOT NULL,
-                    payload TEXT NOT NULL, change_revision INTEGER NOT NULL);
-                CREATE INDEX IF NOT EXISTS directory_created ON threads(archived,conversation_type,created_at,id);
-                CREATE INDEX IF NOT EXISTS directory_updated ON threads(archived,conversation_type,updated_at,id);
-                CREATE INDEX IF NOT EXISTS directory_recency ON threads(archived,conversation_type,recency_at,id);
-                CREATE INDEX IF NOT EXISTS directory_project ON threads(project_id,archived,updated_at,id);
-                CREATE INDEX IF NOT EXISTS directory_sidebar_project ON threads(project_key,archived,updated_at,id);
-                CREATE INDEX IF NOT EXISTS directory_parent ON threads(parent_id);
-                CREATE INDEX IF NOT EXISTS directory_attached ON threads(
-                    coalesce(json_extract(payload, '$.attached_to_thread_id'),''),archived,created_at,id);
-            """)
-            return connection
-        except BaseException:
-            connection.close()
-            raise
+        with self._conn_lock:
+            existing = self._conn_box[0]
+            if existing is not None:
+                current_inode = self._current_file_inode()
+                if current_inode is not None and current_inode == self._conn_inode:
+                    return existing
+                _close_sqlite_connection(self._conn_box)
+                self._conn_inode = None
+
+            if self.path.exists():
+                try:
+                    with self.path.open("rb") as fh:
+                        header = fh.read(16)
+                except OSError:
+                    header = b""
+                if header and header != b"SQLite format 3\x00":
+                    err = sqlite3.DatabaseError("file is not a database")
+                    err.sqlite_errorcode = sqlite3.SQLITE_NOTADB
+                    raise err
+
+            connection = sqlite3.connect(self.path, check_same_thread=False)
+            connection.row_factory = sqlite3.Row
+            try:
+                connection.execute("PRAGMA busy_timeout=5000")
+                connection.execute("PRAGMA journal_mode=WAL")
+                connection.execute("PRAGMA synchronous=NORMAL")
+                connection.execute("PRAGMA temp_store=MEMORY")
+                connection.executescript(_SCHEMA_DDL)
+                self._conn_box[0] = connection
+                self._conn_inode = self._current_file_inode()
+                return connection
+            except BaseException:
+                connection.close()
+                raise
 
     @contextmanager
     def connect(self):
         # All index users share publication ownership, including recovery of
         # a confirmed corrupt SQLite file. Canonical manifests are untouched.
-        with self.repository._store_lock():
+        with self.repository._store_lock(), self._conn_lock:
             try:
                 connection = self._open_connection()
             except sqlite3.DatabaseError as error:
                 if error.sqlite_errorcode & 0xFF not in {sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB}:
                     raise
+                self.close()
                 backup = self.path.parent / "db-backups" / uuid.uuid4().hex
                 backup.mkdir(parents=True)
                 for suffix in ("", "-wal", "-shm", "-journal"):
@@ -79,11 +153,20 @@ class ConversationDirectory:
                 self._indexed_source = None
                 logger.warning("Preserved corrupt conversation directory at %s before rebuilding: %s", backup, error)
                 connection = self._open_connection()
+            is_outer = self._connect_depth == 0
+            self._connect_depth += 1
             try:
-                with connection:
+                if is_outer:
+                    with connection:
+                        yield connection
+                else:
                     yield connection
+            except sqlite3.DatabaseError as error:
+                if error.sqlite_errorcode & 0xFF in {sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB}:
+                    self.close()
+                raise
             finally:
-                connection.close()
+                self._connect_depth = max(0, self._connect_depth - 1)
 
     _UPSERT = """INSERT INTO threads VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(id) DO UPDATE SET created_at=excluded.created_at, updated_at=excluded.updated_at,
@@ -108,7 +191,45 @@ class ConversationDirectory:
             summary.project_id, project_keys[membership], summary.execution_cwd or summary.worktree_path or summary.workspace_root,
             summary.parent_conversation_id, summary.pinned, payload, revision)
 
-    def committed(self, summary: ConversationSummary | None, *, conversation_id: str, revision: int):
+    @staticmethod
+    def _delete_fts_row(connection: sqlite3.Connection, conversation_id: str) -> None:
+        row = connection.execute(
+            "SELECT fts_rowid FROM thread_search_meta WHERE thread_id=?",
+            (conversation_id,),
+        ).fetchone()
+        if row is not None:
+            connection.execute("DELETE FROM thread_search_fts WHERE rowid=?", (row[0],))
+            connection.execute("DELETE FROM thread_search_meta WHERE thread_id=?", (conversation_id,))
+
+    @classmethod
+    def _upsert_fts_row(
+        cls,
+        connection: sqlite3.Connection,
+        summary: ConversationSummary,
+        *,
+        first_user_text: str,
+        body: str,
+    ) -> None:
+        title = str(getattr(summary, "title", "") or "")
+        summary_text = str(getattr(summary, "summary", "") or "")
+        cls._delete_fts_row(connection, summary.id)
+        cursor = connection.execute(
+            "INSERT INTO thread_search_fts(thread_id, title, summary, body) VALUES (?,?,?,?)",
+            (summary.id, title, summary_text, body),
+        )
+        connection.execute(
+            "INSERT OR REPLACE INTO thread_search_meta(thread_id, revision, first_user_text, fts_rowid) VALUES (?,?,?,?)",
+            (summary.id, int(getattr(summary, "revision", 0) or 0), first_user_text, int(cursor.lastrowid)),
+        )
+
+    def committed(
+        self,
+        summary: ConversationSummary | None,
+        *,
+        conversation_id: str,
+        revision: int,
+        transcript: list[dict] | None = None,
+    ):
         # Until the first directory query, the existing manifests remain the
         # only index. Once built, every writer publishes its committed row.
         if not self.path.exists():
@@ -116,8 +237,36 @@ class ConversationDirectory:
         with self.connect() as connection:
             if summary is None:
                 connection.execute("DELETE FROM threads WHERE id=?", (conversation_id,))
+                self._delete_fts_row(connection, conversation_id)
             else:
                 connection.execute(self._UPSERT, self._values(summary, revision, {}))
+                if transcript is not None:
+                    from backend.conversations.search import extract_public_search_fields
+
+                    first_user_text, body = extract_public_search_fields(transcript)
+                    self._upsert_fts_row(
+                        connection,
+                        summary,
+                        first_user_text=first_user_text,
+                        body=body,
+                    )
+                else:
+                    existing = connection.execute(
+                        "SELECT fts_rowid, first_user_text FROM thread_search_meta WHERE thread_id=?",
+                        (conversation_id,),
+                    ).fetchone()
+                    if existing is not None:
+                        fts_row = connection.execute(
+                            "SELECT body FROM thread_search_fts WHERE rowid=?",
+                            (existing["fts_rowid"],),
+                        ).fetchone()
+                        if fts_row is not None:
+                            self._upsert_fts_row(
+                                connection,
+                                summary,
+                                first_user_text=str(getattr(summary, "first_user_text", "") or existing["first_user_text"] or ""),
+                                body=str(fts_row["body"] or ""),
+                            )
             # A missing revision may be an interrupted publication. Leave the
             # repair boundary behind it so a normal read rebuilds that gap.
             connection.execute("UPDATE directory_state SET revision=? WHERE singleton=1 AND revision=?",
@@ -160,13 +309,136 @@ class ConversationDirectory:
                 previous = {row[0] for row in connection.execute("SELECT id FROM threads")}
                 if state is not None and state[0] != instance:
                     connection.execute("DELETE FROM threads")
+                    connection.execute("DELETE FROM thread_search_fts")
+                    connection.execute("DELETE FROM thread_search_meta")
                     previous = set()
                 connection.executemany(self._UPSERT, prepared)
                 for identifier in previous - summaries.keys():
                     connection.execute("DELETE FROM threads WHERE id=?", (identifier,))
+                    self._delete_fts_row(connection, identifier)
                 connection.execute("INSERT OR REPLACE INTO directory_state VALUES (1,?,?)", (instance, revision))
             self._indexed_source = source
             return
+
+    def _sync_fts_index(self) -> dict[str, ConversationSummary]:
+        """Ensure every live thread has an up-to-date FTS5 document without mutating `_record_cache`."""
+        self._repair()
+        with self.repository._process_lock:
+            summaries = dict(self.repository._summary_index)
+        with self.connect() as connection:
+            indexed_rows = {
+                str(row["thread_id"]): int(row["revision"])
+                for row in connection.execute("SELECT thread_id, revision FROM thread_search_meta")
+            }
+            stale_ids = [
+                tid
+                for tid, summary in summaries.items()
+                if indexed_rows.get(tid) != int(getattr(summary, "revision", 0) or 0)
+            ]
+            removed_ids = set(indexed_rows) - set(summaries)
+            for removed_id in removed_ids:
+                self._delete_fts_row(connection, removed_id)
+        if not stale_ids:
+            return summaries
+        extracted: list[tuple[ConversationSummary, str, str]] = []
+        for tid in stale_ids:
+            summary = summaries.get(tid)
+            if summary is None:
+                continue
+            first_user_text, body = self.repository._read_public_search_fields_uncached(tid)
+            extracted.append((summary, first_user_text, body))
+        if extracted:
+            with self.connect() as connection:
+                for summary, first_user_text, body in extracted:
+                    self._upsert_fts_row(
+                        connection,
+                        summary,
+                        first_user_text=first_user_text,
+                        body=body,
+                    )
+        return summaries
+
+    def search_threads_fts(
+        self,
+        query: str,
+        *,
+        archived: bool | None = None,
+    ) -> list[dict[str, object]]:
+        """Full-text search across title, summary, and public transcript via SQLite FTS5."""
+        from backend.conversations.search import extract_search_snippet
+
+        trimmed = str(query or "").strip()
+        if not trimmed:
+            return []
+        collapsed = " ".join(trimmed.split())
+        summaries = self._sync_fts_index()
+        matches: list[dict[str, object]] = []
+        with self.connect() as connection:
+            if len(collapsed) >= 3:
+                fts_expr = '"' + collapsed.replace('"', '""') + '"'
+                rows = connection.execute(
+                    "SELECT m.thread_id, m.first_user_text, f.title, f.summary, f.body "
+                    "FROM thread_search_fts f "
+                    "JOIN thread_search_meta m ON m.fts_rowid = f.rowid "
+                    "WHERE thread_search_fts MATCH ?",
+                    (fts_expr,),
+                ).fetchall()
+            else:
+                needle_lower = collapsed.lower()
+                rows = connection.execute(
+                    "SELECT m.thread_id, m.first_user_text, f.title, f.summary, f.body "
+                    "FROM thread_search_fts f "
+                    "JOIN thread_search_meta m ON m.fts_rowid = f.rowid "
+                    "WHERE instr(lower(f.title), ?) > 0 "
+                    "   OR instr(lower(f.summary), ?) > 0 "
+                    "   OR instr(lower(f.body), ?) > 0",
+                    (needle_lower, needle_lower, needle_lower),
+                ).fetchall()
+        needle_lower = collapsed.lower()
+        for row in rows:
+            tid = str(row["thread_id"])
+            summary = summaries.get(tid)
+            if summary is None:
+                continue
+            if archived is not None and bool(getattr(summary, "archived", False)) is not archived:
+                continue
+            title = str(row["title"] or "")
+            summary_text = str(row["summary"] or "")
+            body = str(row["body"] or "")
+            first_user_text = str(row["first_user_text"] or "")
+            snippet = ""
+            if needle_lower not in title.lower() and needle_lower not in summary_text.lower():
+                snippet = extract_search_snippet(body, collapsed)
+            matches.append(
+                {
+                    "summary": summary,
+                    "preview": summary_text or first_user_text or title,
+                    "snippet": snippet or summary_text or first_user_text or title,
+                }
+            )
+        return matches
+
+    def search_body_candidate_ids_fts(self, query: str) -> set[str]:
+        """Return candidate thread IDs whose public transcript body matches `query` via FTS5."""
+        trimmed = str(query or "").strip()
+        if not trimmed:
+            return set()
+        collapsed = " ".join(trimmed.split())
+        self._sync_fts_index()
+        with self.connect() as connection:
+            if len(collapsed) >= 3:
+                fts_expr = 'body : "' + collapsed.replace('"', '""') + '"'
+                rows = connection.execute(
+                    "SELECT thread_id FROM thread_search_fts WHERE thread_search_fts MATCH ?",
+                    (fts_expr,),
+                ).fetchall()
+            else:
+                needle_lower = collapsed.lower()
+                rows = connection.execute(
+                    "SELECT thread_id FROM thread_search_fts WHERE instr(lower(body), ?) > 0",
+                    (needle_lower,),
+                ).fetchall()
+        return {str(row[0]) for row in rows}
 
     @staticmethod
     def _cursor(instance, sort_key, direction, value, identifier, *, backwards=False):
@@ -210,13 +482,19 @@ class ConversationDirectory:
             self.repository._safe_id(attached_to)
             if query.get("parent_thread_id") is not None or query.get("ancestor_thread_id") is not None:
                 raise ValueError("attached_to_thread_id cannot be combined with parent_thread_id or ancestor_thread_id")
+        include_attached_threads = bool(query.get("include_attached_threads", False))
+        if include_attached_threads and not str(query.get("search_term") or "").strip():
+            raise ValueError("include_attached_threads requires a non-empty search_term")
         if not query.get("use_state_db_only", False):
             self._repair()
         with self.repository._store_lock(), self.connect() as connection:
             state = connection.execute("SELECT * FROM directory_state WHERE singleton=1").fetchone()
             if state is None:
                 raise ValueError("Conversation directory is not initialized; perform a normal directory read first")
-            clauses, params = ["archived=?", ATTACHED_PARENT + "=?"], [bool(query.get("archived")), attached_to or ""]
+            if include_attached_threads and attached_to is None and not query.get("parent_thread_id") and not query.get("ancestor_thread_id"):
+                clauses, params = ["archived=?", NOT_EPHEMERAL], [bool(query.get("archived"))]
+            else:
+                clauses, params = ["archived=?", ATTACHED_PARENT + "=?", NOT_EPHEMERAL], [bool(query.get("archived")), attached_to or ""]
             if query.get("conversation_type") is not None:
                 clauses.append("conversation_type=?")
                 params.append(query["conversation_type"])
@@ -247,8 +525,15 @@ class ConversationDirectory:
                 clauses.append("cwd IN (" + ",".join("?" for _ in paths) + ")")
                 params.extend(path if path.startswith("file:") else os.path.abspath(path) for path in paths)
             if query.get("search_term"):
-                clauses.append("instr(lower(json_extract(payload, '$.title')),lower(?))>0")
-                params.append(query["search_term"])
+                clauses.append(
+                    "("
+                    "(coalesce(json_extract(payload, '$.title'),'') NOT IN ('','New thread','New chat') "
+                    "AND instr(lower(coalesce(json_extract(payload, '$.title'),'')),lower(?))>0) "
+                    "OR instr(lower(coalesce(json_extract(payload, '$.summary'),'')),lower(?))>0 "
+                    "OR instr(lower(coalesce(first_user_text,'')),lower(?))>0"
+                    ")"
+                )
+                params.extend((query["search_term"], query["search_term"], query["search_term"]))
             if query.get("parent_thread_id"):
                 clauses.append("parent_id=?")
                 params.append(query["parent_thread_id"])
@@ -265,8 +550,10 @@ class ConversationDirectory:
                 aliases = query.get("_sidebar_legacy_roots", ())
                 clauses.append("(project_key=? OR (project_id IS NULL AND project_key IN (" + ",".join("?" for _ in aliases) + ")))")
                 params.extend((query["_sidebar_project"], *aliases))
-            connection.execute("CREATE TEMP TABLE positions (thread_id TEXT PRIMARY KEY,section_id TEXT,position INTEGER)")
-            connection.execute("CREATE TEMP TABLE sidebar_positions (thread_id TEXT PRIMARY KEY,position INTEGER)")
+            connection.execute("CREATE TEMP TABLE IF NOT EXISTS positions (thread_id TEXT PRIMARY KEY,section_id TEXT,position INTEGER)")
+            connection.execute("CREATE TEMP TABLE IF NOT EXISTS sidebar_positions (thread_id TEXT PRIMARY KEY,position INTEGER)")
+            connection.execute("DELETE FROM temp.positions")
+            connection.execute("DELETE FROM temp.sidebar_positions")
             connection.executemany("INSERT INTO sidebar_positions VALUES (?,?)",
                 ((identifier, position) for position, identifier in enumerate(query.get("_sidebar_order_ids", ()))))
             for section in self.repository.thread_sections.list():
@@ -284,16 +571,18 @@ class ConversationDirectory:
                 params.extend((value, identifier))
             order = "ASC" if (direction == "asc") != backwards else "DESC"
             rows = connection.execute("SELECT * FROM (SELECT threads.*,coalesce(positions.position,9223372036854775807) AS section_position,positions.section_id, "
-                "coalesce(sidebar_positions.position,9223372036854775807) AS sidebar_position "
+                "coalesce(sidebar_positions.position,9223372036854775807) AS sidebar_position, "
+                "coalesce(nullif(json_extract(threads.payload, '$.first_user_text'),''), thread_search_meta.first_user_text, '') AS first_user_text "
                 "FROM threads LEFT JOIN positions ON positions.thread_id=threads.id "
-                "LEFT JOIN sidebar_positions ON sidebar_positions.thread_id=threads.id) WHERE " + " AND ".join(clauses).replace("positions.section_id", "section_id")
+                "LEFT JOIN sidebar_positions ON sidebar_positions.thread_id=threads.id "
+                "LEFT JOIN thread_search_meta ON thread_search_meta.thread_id=threads.id) WHERE " + " AND ".join(clauses).replace("positions.section_id", "section_id")
                 + f" ORDER BY {column} {order},id {order} LIMIT ?", [*params, limit + 1]).fetchall()
             has_more = len(rows) > limit
             rows = rows[:limit]
             if backwards:
                 rows.reverse()
             cursor_for = lambda row, back: self._cursor(state["instance_id"], sort_key, direction, row[column], row["id"], backwards=back)
-            return {"data": [_decode_summary(row["payload"]) for row in rows],
+            return {"data": [_decode_summary(row["payload"], first_user_text=str(row["first_user_text"] or "")) for row in rows],
                 "next_cursor": cursor_for(rows[-1], False) if rows and (has_more if not backwards else True) else None,
                 "backwards_cursor": cursor_for(rows[0], True) if rows else None,
                 "inventory_instance_id": state["instance_id"], "inventory_revision": state["revision"]}
@@ -307,15 +596,29 @@ class ConversationDirectory:
         if not current:
             self._repair()
 
-    def all_summaries(self, conversation_type=None, *, include_attached=False):
+    def all_summaries(self, conversation_type=None, *, include_attached=False, use_state_db_only=False):
         """Legacy full-list consumers share the same scan/publication boundary."""
-        self._repair()
+        if not use_state_db_only:
+            self._repair()
+        elif not self.path.exists():
+            raise ValueError("Conversation directory is not initialized; perform a normal directory read first")
         with self.repository._store_lock(), self.connect() as connection:
             state = connection.execute("SELECT instance_id,revision FROM directory_state WHERE singleton=1").fetchone()
-            rows = connection.execute("SELECT payload FROM threads WHERE " + ("1" if include_attached else ATTACHED_PARENT + "=''")
+            if state is None:
+                raise ValueError("Conversation directory is not initialized; perform a normal directory read first")
+            rows = connection.execute("SELECT threads.payload, coalesce(thread_search_meta.first_user_text,'') AS first_user_text "
+                "FROM threads LEFT JOIN thread_search_meta ON thread_search_meta.thread_id=threads.id WHERE "
+                + (NOT_EPHEMERAL if include_attached else ATTACHED_PARENT + "='' AND " + NOT_EPHEMERAL)
                 + (" AND conversation_type=?" if conversation_type is not None else "")
                 + " ORDER BY created_at DESC,id DESC", (conversation_type,) if conversation_type is not None else ()).fetchall()
-        return state["instance_id"], state["revision"], [ConversationSummary.from_dict(json.loads(row[0])) for row in rows]
+        summaries = []
+        for row in rows:
+            decoded = json.loads(row[0])
+            first_user_text = str(row[1] or "")
+            if first_user_text and not decoded.get("first_user_text"):
+                decoded["first_user_text"] = first_user_text
+            summaries.append(ConversationSummary.from_dict(decoded))
+        return state["instance_id"], state["revision"], summaries
 
     def inventory(self, *, known_ids=(), since_revision=0, active_id=None, project_keys=()):
         """A sidebar refresh publishes visible heads and changes to known rows."""
@@ -323,9 +626,13 @@ class ConversationDirectory:
         with self.repository._store_lock(), self.connect() as connection:
             page = self.sidebar_page(limit=25)
             selected = {item["id"]: item for item in page["data"]}
-            hidden = {row[0] for row in connection.execute("SELECT id FROM threads WHERE " + ATTACHED_PARENT + "!=''")}
-            for row in connection.execute("SELECT payload FROM threads WHERE pinned=1 AND archived=0 AND conversation_type='main' AND " + ATTACHED_PARENT + "=''"):
-                item = _decode_summary(row[0])
+            hidden = {row[0] for row in connection.execute("SELECT id FROM threads WHERE " + ATTACHED_PARENT + "!='' OR NOT (" + NOT_EPHEMERAL + ")")}
+            for row in connection.execute(
+                "SELECT threads.payload, coalesce(thread_search_meta.first_user_text,'') AS first_user_text "
+                "FROM threads LEFT JOIN thread_search_meta ON thread_search_meta.thread_id=threads.id "
+                "WHERE pinned=1 AND archived=0 AND conversation_type='main' AND " + ATTACHED_PARENT + "='' AND " + NOT_EPHEMERAL
+            ):
+                item = _decode_summary(row[0], first_user_text=str(row[1] or ""))
                 selected[item["id"]] = item
             sections = self.repository.thread_sections.list()
             for section in sections:
@@ -333,13 +640,17 @@ class ConversationDirectory:
             wanted = {active_id} if active_id else set()
             wanted.update(key[7:] for section in sections for key in section["item_keys"] if key.startswith("thread:"))
             wanted.update(known_ids)
-            connection.execute("CREATE TEMP TABLE known (id TEXT PRIMARY KEY,refresh INTEGER)")
+            connection.execute("CREATE TEMP TABLE IF NOT EXISTS known (id TEXT PRIMARY KEY,refresh INTEGER)")
+            connection.execute("DELETE FROM temp.known")
             known = set(known_ids)
             connection.executemany("INSERT INTO known VALUES (?,?)", ((identifier, identifier not in known) for identifier in wanted))
-            for row in connection.execute("SELECT payload FROM threads JOIN known USING(id) WHERE " + ATTACHED_PARENT
-                    + "='' AND (change_revision> ? OR id=? OR pinned=1 OR known.refresh=1)",
-                    (since_revision, active_id)):
-                item = _decode_summary(row[0])
+            for row in connection.execute(
+                "SELECT threads.payload, coalesce(thread_search_meta.first_user_text,'') AS first_user_text "
+                "FROM threads JOIN known USING(id) LEFT JOIN thread_search_meta ON thread_search_meta.thread_id=threads.id WHERE "
+                + ATTACHED_PARENT + "='' AND " + NOT_EPHEMERAL + " AND (change_revision> ? OR threads.id=? OR pinned=1 OR known.refresh=1)",
+                (since_revision, active_id),
+            ):
+                item = _decode_summary(row[0], first_user_text=str(row[1] or ""))
                 selected[item["id"]] = item
             project_pages = {}
             for key in project_keys:
@@ -375,4 +686,6 @@ class ConversationDirectory:
         if order["sort_mode"] == "manual":
             query.update(sort_key="sidebar_position", _sidebar_order_ids=(order["recent_thread_ids"]
                 if project_key is None else order["project_thread_orders"].get(project_key, [])))
+        elif order["sort_mode"] == "created_at":
+            query["sort_key"] = "created_at"
         return self.page(query)

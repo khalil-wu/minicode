@@ -397,7 +397,9 @@ describe("MessageList cell UI", () => {
 
     render(<MessageList />);
 
-    expect(screen.getByRole("heading", { name: "你想让我们在 MiniCode 中构建什么？" })).toBeTruthy();
+    const heading = screen.getByRole("heading", { name: "你想让我们在 MiniCode 中构建什么？" });
+    expect(heading).toBeTruthy();
+    expect(heading.textContent).toBe("你想让我们在 MiniCode 中构建什么？");
     expect(document.body.textContent).not.toContain("C:/repo/MiniCode");
     expect(document.body.textContent).not.toContain("gpt-5");
   });
@@ -2167,5 +2169,65 @@ describe("MessageList cell UI", () => {
       geometry.restore();
       releaseConversationReadingState(convId);
     }
+  });
+
+  it("W10FW2-03 (UI13-03): keeps archived read-only transcript interactive (inert=false) while switch-pending preview stays inert", () => {
+    useAppStore.setState({
+      conversationId: "conv-active",
+      conversationMessages: {
+        "conv-archived": [
+          { id: "a1", role: "user", content: "Selectable archived prompt", artifacts: [], timestamp: 1 },
+        ],
+      },
+      messages: [
+        { id: "m1", role: "user", content: "Active prompt", artifacts: [], timestamp: 2 },
+      ],
+    });
+    const archivedView = render(<MessageList previewConversationId="conv-archived" archivedReadOnly />);
+    try {
+      const shell = archivedView.getByTestId("message-list-shell");
+      expect(shell.inert).toBe(false);
+    } finally {
+      archivedView.unmount();
+    }
+
+    const switchingView = render(<MessageList previewConversationId="conv-archived" />);
+    try {
+      const shell = switchingView.getByTestId("message-list-shell");
+      expect(shell.inert).toBe(true);
+    } finally {
+      switchingView.unmount();
+    }
+  });
+
+  it("AUDIT261204-W8VIS-04: renders symmetric zh-CN and tight en-US hero heading spacing without punctuation gap", async () => {
+    const { LanguageProvider } = await import("../i18n");
+    const { readFileSync } = await import("node:fs");
+    const { resolve } = await import("node:path");
+    useAppStore.setState({
+      conversationId: null,
+      messages: [],
+      workingDirectory: "/work/MiniCode",
+      recentWorkspaces: [{ path: "/work/MiniCode", name: "MiniCode", lastOpened: 1, projectType: "project", named: true }],
+    });
+
+    const zhView = render(<LanguageProvider locale="zh-CN"><MessageList /></LanguageProvider>);
+    try {
+      const heading = zhView.container.querySelector("h1.workbench-empty-title");
+      expect(heading?.textContent).toBe("你想让我们在 MiniCode 中构建什么？");
+    } finally {
+      zhView.unmount();
+    }
+
+    const enView = render(<LanguageProvider locale="en-US"><MessageList /></LanguageProvider>);
+    try {
+      const heading = enView.container.querySelector("h1.workbench-empty-title");
+      expect(heading?.textContent).toBe("What should we build in MiniCode?");
+    } finally {
+      enView.unmount();
+    }
+
+    const agentLoopCss = readFileSync(resolve(__dirname, "../agent-loop/styles/agent-loop.css"), "utf8");
+    expect(agentLoopCss).toMatch(/\.workbench-empty-project\s*\{[^}]*display:\s*inline-block;[^}]*overflow-wrap:\s*break-word;[^}]*text-decoration-color:\s*var\(--text-tertiary\);/s);
   });
 });

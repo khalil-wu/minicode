@@ -2,9 +2,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from typing import Any
+from typing import Any, Literal, Mapping
 
-from backend.agent.guardian.contract import GUARDIAN_OUTPUT_SCHEMA
+from backend.agent.guardian.contract import GUARDIAN_OUTPUT_SCHEMA, GUARDIAN_REVIEW_TIMEOUT
+from backend.agent.guardian.elastic import ElasticBudgetConfig, TranscriptFormat
 from backend.config import AppConfig, PermissionSettings
 from backend.agent.context_window import ContextWindowConfig
 from backend.feature_flags import FeatureFlags
@@ -15,6 +16,142 @@ from backend.sandbox.policy import (
     FileSystemSandboxKind, FileSystemSpecialPath, NetworkSandboxPolicy, PermissionProfile,
     SandboxEnforcement, SandboxPolicy,
 )
+
+
+DEFAULT_CONVERSATION_HISTORY_MAX_OUTPUT_TOKENS = 4_000
+VALID_CIRCUIT_BREAK_ACTIONS = frozenset({"default", "strict"})
+
+
+@dataclass(frozen=True)
+class AutoReviewConfig:
+    """1:1 Codex `AutoReviewToml` (codex-rs/config/src/config_toml.rs:583-614)."""
+
+    timeout_ms: int | None = None
+    circuit_break_action: Literal["default", "strict"] = "default"
+    policy: str | None = None
+    extra_policy: str | None = None
+    experimental_policy_template: str | None = None
+    experimental_conversation_history_prompt: str | None = None
+    conversation_history_max_output_tokens: int = DEFAULT_CONVERSATION_HISTORY_MAX_OUTPUT_TOKENS
+    transcript_mode: Literal["line", "json"] | None = None
+    elastic_budget: ElasticBudgetConfig | None = None
+
+    @classmethod
+    def from_mapping(cls, raw: Any) -> "AutoReviewConfig":
+        if raw is None:
+            return cls()
+        if not isinstance(raw, Mapping):
+            raise ValueError("auto_review must be a table/object")
+        timeout_ms = raw.get("timeout_ms")
+        if timeout_ms is not None:
+            if isinstance(timeout_ms, bool) or not isinstance(timeout_ms, int) or timeout_ms < 0:
+                raise ValueError("auto_review.timeout_ms must be a non-negative integer")
+        raw_action = raw.get("circuit_break_action", "default")
+        if raw_action is None:
+            action: Literal["default", "strict"] = "default"
+        elif isinstance(raw_action, str) and raw_action.strip().lower() in VALID_CIRCUIT_BREAK_ACTIONS:
+            action = raw_action.strip().lower()  # type: ignore[assignment]
+        else:
+            raise ValueError("auto_review.circuit_break_action must be 'default' or 'strict'")
+
+        def _opt_str(key: str) -> str | None:
+            val = raw.get(key)
+            if val is None:
+                return None
+            if not isinstance(val, str):
+                raise ValueError(f"auto_review.{key} must be a string")
+            cleaned = val.strip()
+            return cleaned or None
+
+        max_tokens = raw.get("conversation_history_max_output_tokens")
+        if max_tokens is None:
+            resolved_max_tokens = DEFAULT_CONVERSATION_HISTORY_MAX_OUTPUT_TOKENS
+        elif isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or max_tokens < 1:
+            raise ValueError("auto_review.conversation_history_max_output_tokens must be a positive integer")
+        else:
+            resolved_max_tokens = max_tokens
+
+        raw_transcript_mode = raw.get("transcript_mode")
+        transcript_mode: Literal["line", "json"] | None = None
+        if raw_transcript_mode is not None:
+            parsed_mode = TranscriptFormat.parse(raw_transcript_mode)
+            transcript_mode = parsed_mode.value  # type: ignore[assignment]
+
+        raw_elastic = raw.get("elastic_budget")
+        elastic_budget: ElasticBudgetConfig | None = None
+        if raw_elastic is not None:
+            elastic_budget = ElasticBudgetConfig.from_mapping(raw_elastic)
+            elastic_budget.validate()
+
+        return cls(
+            timeout_ms=timeout_ms,
+            circuit_break_action=action,
+            policy=_opt_str("policy"),
+            extra_policy=_opt_str("extra_policy"),
+            experimental_policy_template=_opt_str("experimental_policy_template"),
+            experimental_conversation_history_prompt=_opt_str("experimental_conversation_history_prompt"),
+            conversation_history_max_output_tokens=resolved_max_tokens,
+            transcript_mode=transcript_mode,
+            elastic_budget=elastic_budget,
+        )
+
+    def review_timeout_seconds(self) -> float | None:
+        """1:1 Codex `guardian_review_timeout` (`core/src/config/mod.rs:4758-4764`).
+
+        Omitted defaults to 90s (`GUARDIAN_REVIEW_TIMEOUT`); 0 disables the
+        overall review deadline (`None`); positive integers convert from ms to s.
+        """
+        if self.timeout_ms is None:
+            return GUARDIAN_REVIEW_TIMEOUT
+        if self.timeout_ms == 0:
+            return None
+        return self.timeout_ms / 1000.0
+
+
+def resolve_auto_review_config(settings_or_config: Any) -> AutoReviewConfig:
+    """Resolve `AutoReviewConfig` from AppConfig, ConfigLayerStack, or settings dict."""
+    if isinstance(settings_or_config, AutoReviewConfig):
+        return settings_or_config
+    direct = getattr(settings_or_config, "auto_review", None)
+    if isinstance(direct, AutoReviewConfig):
+        if direct != AutoReviewConfig():
+            return direct
+        stack = getattr(settings_or_config, "config_layer_stack", None)
+        if stack is not None and callable(getattr(stack, "effective_config", None)):
+            effective = stack.effective_config()
+            if isinstance(effective, Mapping) and effective.get("auto_review") is not None:
+                return AutoReviewConfig.from_mapping(effective.get("auto_review"))
+        return direct
+    if isinstance(settings_or_config, Mapping):
+        raw = settings_or_config.get("auto_review")
+        return AutoReviewConfig.from_mapping(raw)
+    stack = getattr(settings_or_config, "config_layer_stack", None)
+    if stack is not None and callable(getattr(stack, "effective_config", None)):
+        effective = stack.effective_config()
+        if isinstance(effective, Mapping):
+            return AutoReviewConfig.from_mapping(effective.get("auto_review"))
+    return AutoReviewConfig()
+
+
+def format_circuit_break_interruption(
+    reason: str,
+    *,
+    config: AutoReviewConfig | None = None,
+) -> dict[str, Any]:
+    """Build circuit-breaker interruption payload honoring `auto_review.circuit_break_action`."""
+    resolved = config or AutoReviewConfig()
+    payload: dict[str, Any] = {
+        "warning": reason,
+        "interrupted": True,
+        "circuit_break_action": resolved.circuit_break_action,
+    }
+    if resolved.circuit_break_action == "strict":
+        payload["structured_error"] = {
+            "code": "guardian_circuit_break",
+            "message": reason,
+            "recoverable": False,
+        }
+    return payload
 
 
 @dataclass(frozen=True)
@@ -32,20 +169,100 @@ class ReviewModel:
         return info.comp_hash if info is not None and info.id == self.model else None
 
 
+def _model_supported_in_api(model: Any) -> bool:
+    if getattr(model, "supported_in_api", None) is False:
+        return False
+    extra = getattr(model, "extra", None)
+    if isinstance(extra, dict) and extra.get("supported_in_api") is False:
+        return False
+    return True
+
+
+def _model_origin_allowed(model: Any) -> bool:
+    extra = getattr(model, "extra", None)
+    origin = getattr(model, "origin", None)
+    if origin is None and isinstance(extra, dict):
+        origin = extra.get("origin")
+    if origin is None:
+        return True
+    return str(origin).strip().lower() in {"provider", "explicit_config", "explicit", "catalog"}
+
+
+def _model_priority(model: Any) -> int:
+    prio = getattr(model, "priority", None)
+    if prio is None:
+        extra = getattr(model, "extra", None)
+        if isinstance(extra, dict):
+            prio = extra.get("priority")
+    return int(prio) if isinstance(prio, (int, float)) and not isinstance(prio, bool) else 1_000_000
+
+
+def _resolve_override_model_info(parent: Any, model_id: str) -> Any | None:
+    runtime = getattr(parent, "model_runtime", None)
+    if runtime is not None:
+        for method_name in ("get_model_info", "get_model"):
+            getter = getattr(runtime, method_name, None)
+            if callable(getter):
+                try:
+                    found = getter(parent.provider, model_id)
+                except TypeError:
+                    try:
+                        found = getter(model_id)
+                    except Exception:
+                        found = None
+                except Exception:
+                    found = None
+                if found is not None:
+                    return found
+    from backend.llm.model_catalog import responses_model_catalog_entry
+    from backend.llm.provider_contracts import ModelDefinition
+
+    entry = responses_model_catalog_entry(model_id)
+    if entry is not None:
+        return ModelDefinition(
+            provider=getattr(parent, "provider", "openai"),
+            id=model_id,
+            name=model_id,
+            api="openai-responses",
+            base_url=getattr(getattr(getattr(parent, "config", None), "llm", None), "base_url", "") or "",
+            reasoning=bool(entry.reasoning_effort_levels),
+            context_window=entry.context_window,
+            max_context_window=entry.max_context_window,
+            reasoning_effort_levels=entry.reasoning_effort_levels,
+            default_reasoning_effort=entry.default_reasoning_effort,
+            default_reasoning_summary=entry.default_reasoning_summary,
+        )
+    return None
+
+
 def select_review_model(parent, available_models: tuple[Any, ...], *, default_review_model_id: str = "codex-auto-review") -> ReviewModel:
     info = parent.model_info
     extra = info.extra if info is not None else {}
-    override = extra.get("auto_review_model_override")
+    raw_override = extra.get("auto_review_model_override")
+    override = raw_override.strip() if isinstance(raw_override, str) and raw_override.strip() else None
     preferred = override if override is not None else default_review_model_id
-    selected = next((model for model in available_models if model.id == preferred), None)
-    contains = any(model.id == default_review_model_id for model in available_models)
+    eligible_models = tuple(
+        model for model in available_models if _model_supported_in_api(model) and _model_origin_allowed(model)
+    )
+    matching = [model for model in eligible_models if model.id == preferred]
+    selected = min(matching, key=_model_priority) if matching else None
+    contains = any(model.id == default_review_model_id for model in eligible_models)
     if selected is not None:
         levels = model_thinking_levels(selected)
         effort = "low" if "low" in levels else selected.default_reasoning_effort
         return ReviewModel(preferred, effort, selected, default_review_model_id, contains, override is not None)
+    if override is not None:
+        override_info = _resolve_override_model_info(parent, override)
+        levels = model_thinking_levels(override_info) if override_info is not None else ()
+        effort = (
+            "low"
+            if "low" in levels
+            else (override_info.default_reasoning_effort if override_info is not None and override_info.default_reasoning_effort else "low")
+        )
+        return ReviewModel(override, effort, override_info, default_review_model_id, contains, True)
     levels = model_thinking_levels(info, parent.llm)
     effort = "low" if "low" in levels else parent.thinking_level or (info.default_reasoning_effort if info is not None else "")
-    return ReviewModel(override if override is not None else parent.model, effort, info, default_review_model_id, contains, override is not None)
+    return ReviewModel(parent.model, effort, info, default_review_model_id, contains, False)
 
 
 def review_model_for_execution(parent) -> ReviewModel:
@@ -61,7 +278,9 @@ def review_model_for_execution(parent) -> ReviewModel:
 
 def reviewer_permission_profile(profile: PermissionProfile) -> PermissionProfile:
     if profile.enforcement is SandboxEnforcement.EXTERNAL:
-        raise ValueError("Guardian requires an executor-managed read-only sandbox")
+        # Match Codex `guardian-reviewer/src/settings.rs:58-65`: degrade
+        # external sandboxes to External { network: Restricted } rather than crashing.
+        return PermissionProfile.external(network=NetworkSandboxPolicy.RESTRICTED)
     if profile.file_system.kind is FileSystemSandboxKind.UNRESTRICTED:
         entries = (FileSystemSandboxEntry(FileSystemPath.special(FileSystemSpecialPath.ROOT), FileSystemAccessMode.READ),)
     else:
@@ -114,18 +333,57 @@ def parent_has_full_access(context):
 
 def build_reviewer_config(parent: AppConfig, review_model: ReviewModel) -> AppConfig:
     flags = dict(parent.feature_flags.flags)
-    for feature in ("collab", "multi_agent_v2", "guardianv2", "token_budget", "context_management", "codex_hooks", "apps", "plugins", "web_search_request", "web_search_cached", "request_permissions_tool"):
+    stack = parent.config_layer_stack
+    requirements = getattr(stack, "requirements", None) if stack is not None else None
+    feature_reqs = getattr(requirements, "feature_requirements", None) or {}
+    keep_apps = parent.feature_flags.enabled("guardian_conversation_history_tools", False)
+    features_to_disable = [
+        "collab",
+        "multi_agent_v2",
+        "guardianv2",
+        "token_budget",
+        "context_management",
+        "codex_hooks",
+        "plugins",
+        "memories",
+        "web_search_request",
+        "web_search_cached",
+        "request_permissions_tool",
+    ]
+    if not keep_apps:
+        features_to_disable.append("apps")
+    for feature in features_to_disable:
+        if feature_reqs.get(feature) is True:
+            continue
         flags[feature] = False
     request_policy = resolve_model_request_policy(parent, model=review_model.model, definition=review_model.model_info)
     request_policy = replace(request_policy, final_output_json_schema=GUARDIAN_OUTPUT_SCHEMA, final_output_json_schema_strict=False)
-    settings = replace(parent.agent, max_turn_seconds=90, turn_error_budget=1, stream_max_attempts=1,
-        stream_connection_retries_enabled=False)
+    auto_review_cfg = resolve_auto_review_config(parent)
+    review_timeout = auto_review_cfg.review_timeout_seconds()
+    reviewer_max_turn_seconds = 0 if review_timeout is None else review_timeout
+    settings = replace(
+        parent.agent,
+        max_turn_seconds=reviewer_max_turn_seconds,
+        turn_error_budget=1,
+        stream_max_attempts=1,
+        stream_connection_retries_enabled=False,
+    )
     parent_window = parent.context_window_config or ContextWindowConfig()
-    reviewer_window = ContextWindowConfig(model_context_window=parent_window.model_context_window,
-        model_auto_compact_token_limit=parent_window.model_auto_compact_token_limit,
-        model_auto_compact_token_limit_scope=parent_window.model_auto_compact_token_limit_scope)
+    same_model = review_model.model == parent.llm.model
+    reviewer_window = ContextWindowConfig(
+        model_context_window=parent_window.model_context_window if same_model else None,
+        model_auto_compact_token_limit=parent_window.model_auto_compact_token_limit if same_model else None,
+        model_auto_compact_token_limit_scope=parent_window.model_auto_compact_token_limit_scope,
+    )
+    isolated_memories = replace(
+        parent.memories,
+        generate_memories=False,
+        use_memories=False,
+        dedicated_tools=False,
+    )
     return replace(parent, llm=replace(parent.llm, model=review_model.model, reasoning_effort=review_model.reasoning_effort,
         comp_hash=review_model.compaction_hash),
         agent=settings, feature_flags=FeatureFlags(flags), model_request_policy=request_policy,
         token_budget_startup_config=None, context_window_config=reviewer_window,
+        memories=isolated_memories, developer_instructions=None, notify=(),
         permissions=PermissionSettings(auto_allow=[], require_confirm=[], require_diff_review=[], always_deny=[], path_allowlist=[], path_denylist=[]))

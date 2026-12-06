@@ -212,4 +212,27 @@ describe("useFocusTrap", () => {
     expect(onEscape).toHaveBeenCalledTimes(1);
     expect(normalEvent.defaultPrevented).toBe(true);
   });
+
+  it("A11Y-03: stops immediate propagation and prevents unscoped useEscapeKey from closing behind an active focus trap", () => {
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => { callback(0); return 0; });
+    const closeUnscoped = vi.fn();
+    const closeInner = vi.fn();
+    const Layered = () => {
+      useEscapeKey(closeUnscoped, true);
+      const innerRef = useFocusTrap(true);
+      useEscapeKey(closeInner, true, innerRef);
+      return (
+        <div ref={innerRef} tabIndex={-1}>
+          <button type="button">Inner action</button>
+        </div>
+      );
+    };
+    const view = render(<Layered />);
+    const btn = within(view.container).getByRole("button", { name: "Inner action" });
+    btn.focus();
+    const escape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    btn.dispatchEvent(escape);
+    expect(closeInner).toHaveBeenCalledTimes(1);
+    expect(closeUnscoped).not.toHaveBeenCalled();
+  });
 });

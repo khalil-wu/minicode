@@ -112,12 +112,25 @@ def captured_shell_delta(directory: Path) -> dict:
         "exclude": [name for name, value in before.items() if allowed(name, value) and key(name) not in current]}
 
 
-def run_worktree_environment(root: Path, worktree: Path, phase: str, *, runner=None, git_metadata=None) -> str:
+def run_worktree_environment(
+    root: Path,
+    worktree: Path,
+    phase: str,
+    *,
+    runner=None,
+    git_metadata=None,
+    environment_name: str | None = None,
+) -> str:
     from backend.workspace.trust import is_workspace_trusted
 
     root, worktree = root.resolve(), worktree.resolve()
     if phase == "setup":
-        bind_worktree_environment(root, worktree, git_metadata=git_metadata)
+        bind_worktree_environment(
+            root,
+            worktree,
+            git_metadata=git_metadata,
+            environment_name=environment_name,
+        )
         store_worktree_shell_environment(worktree, {"set": {}, "exclude": []})
     selected = effective_environment(root, worktree, git_metadata=git_metadata)
     if selected["environment"] is None:

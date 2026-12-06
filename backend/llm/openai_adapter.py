@@ -11,6 +11,7 @@ OpenAI 适配器（DESIGN.md §一 LLM Adapter）。
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from copy import deepcopy
 
 import base64
@@ -26,7 +27,7 @@ from dataclasses import replace
 from contextlib import aclosing, asynccontextmanager
 from types import SimpleNamespace
 from typing import Any, AsyncIterator
-from urllib.parse import urljoin, urlparse, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlsplit, urlunsplit
 from uuid import uuid4
 
 import httpx
@@ -56,9 +57,13 @@ from backend.agent.prompting import (
     split_sys_prompt_prefix,
 )
 from backend.llm.errors import (
+    LLMErrorType,
     ProviderErrorType,
+    RESPONSES_CONTENT_FILTER_INCOMPLETE_CODE,
     classify_llm_error,
+    retry_after_from_headers,
     retry_after_from_message,
+    retry_after_seconds,
     llm_error_raw as _adapter_error_raw,
     _provider_error_body_details,
     _provider_response_body,
@@ -829,6 +834,15 @@ def _openai_chat_messages(messages: list[LLMMessage]) -> list[dict[str, Any]]:
             continue
 
         accepting_leading_instructions = False
+        if role == "tool" and message.content_kind == "code_mode.notify":
+            # Defer notify messages until after every contiguous role="tool" result
+            # so assistant(tool_calls) is always followed immediately by its tool outputs.
+            call_label = f" ({message.tool_call_id})" if message.tool_call_id else ""
+            tool_images.append({
+                "role": "user",
+                "content": f"[code_mode notify{call_label}]\n{message.content}",
+            })
+            continue
         chat_messages.append(message.to_openai_message())
         native_output = message.native_tool_output if message.native_tool_output is not None else message.code_mode_output
         if role == "tool" and native_output is not None and not isinstance(native_output, str):
@@ -838,12 +852,21 @@ def _openai_chat_messages(messages: list[LLMMessage]) -> list[dict[str, Any]]:
                     media_parts.append({"type": "image_url", "image_url": {
                         "url": item["image_url"], "detail": item["detail"]}})
                 elif item["type"] == "input_audio":
-                    metadata, data = item["audio_url"].split(",", 1)
+                    from backend.llm.audio_preparation import (
+                        UNSUPPORTED_AUDIO_FORMAT_PLACEHOLDER,
+                        prepare_audio_url,
+                    )
+
+                    canonical_url, placeholder = prepare_audio_url(item.get("audio_url"))
+                    if placeholder is not None or canonical_url is None:
+                        media_parts.append({"type": "text", "text": placeholder or UNSUPPORTED_AUDIO_FORMAT_PLACEHOLDER})
+                        continue
+                    metadata, data = canonical_url.split(",", 1)
                     media_type = metadata[5:].split(";", 1)[0].lower()
-                    audio_format = {"audio/wav": "wav", "audio/x-wav": "wav", "audio/wave": "wav",
-                        "audio/vnd.wave": "wav", "audio/mpeg": "mp3", "audio/mp3": "mp3"}.get(media_type)
+                    audio_format = {"audio/wav": "wav", "audio/mpeg": "mp3"}.get(media_type)
                     if audio_format is None:
-                        raise ValueError(f"Chat Completions does not support native {media_type} audio tool output; use Responses")
+                        media_parts.append({"type": "text", "text": UNSUPPORTED_AUDIO_FORMAT_PLACEHOLDER})
+                        continue
                     media_parts.append({"type": "input_audio", "input_audio": {"data": data, "format": audio_format}})
             if media_parts:
                 tool_images.append({"role": "user", "content": media_parts})
@@ -1084,6 +1107,12 @@ def _responses_identity_headers(
         value = _valid_http_header_value(metadata.get(header_name))
         if value is not None:
             headers[header_name] = value
+    traceparent = _valid_http_header_value(metadata.get("ws_request_header_traceparent"))
+    if traceparent is not None:
+        headers["traceparent"] = traceparent
+    tracestate = _valid_http_header_value(metadata.get("ws_request_header_tracestate"))
+    if tracestate is not None:
+        headers["tracestate"] = tracestate
     return headers
 
 
@@ -1312,13 +1341,11 @@ def _responses_error_details(
         headers = layer.get("headers")
         if not isinstance(headers, dict):
             continue
-        raw_delay = headers.get("Retry-After", headers.get("retry-after"))
-        if raw_delay is None:
+        header_delay = retry_after_from_headers(headers, default=None)
+        if header_delay is None:
             continue
-        try:
-            details["retry_after_seconds"] = max(0.0, float(str(raw_delay).strip()))
-        except (TypeError, ValueError):
-            continue
+        details["retry_after_seconds"] = header_delay
+        details["retry_after_source"] = "header"
         break
 
     message = str(details.get("message") or "").strip()
@@ -1329,13 +1356,26 @@ def _responses_error_details(
     if not message:
         message = fallback
     details["message"] = message
+    if "retry_after_seconds" not in details:
+        code_norm = str(details.get("code") or "").strip().lower()
+        if code_norm in {"rate_limit_exceeded", "slow_down"}:
+            stated = retry_after_from_message(message, default=None)
+            if stated is not None:
+                details["retry_after_seconds"] = stated
+                details["retry_after_source"] = "rate_limit_message"
     return message, details
 
 
 _RESPONSES_TERMINAL_FAILURE_CODES = frozenset({
     "context_length_exceeded", "insufficient_quota", "credit_balance_exhausted",
     "organization_spend_limit_exceeded", "project_spend_limit_exceeded", "usage_not_included",
-    "cyber_policy", "bio_policy", "misalignment_policy_violation", "invalid_prompt",
+    "budget_reached", "flex_unavailable",
+    "cyber_policy", "bio_policy", "misalignment_policy_violation", "content_policy_violation",
+    "inference_hook_denied", "invalid_prompt",
+    "invalid_access_program", "unsupported_access_program", "access_program_not_enabled",
+    "model_not_found",
+    "audio_too_large", "audio_too_short", "invalid_audio", "invalid_audio_data",
+    "invalid_audio_format", "missing_audio_sample_rate",
 })
 
 
@@ -1347,50 +1387,149 @@ def _responses_error_event_raw(
     provider: str = "openai_responses",
 ) -> tuple[str, dict[str, Any]]:
     message, details = _responses_error_details(error, fallback=fallback)
-    classification_parts = [
-        str(details.get(key) or "") for key in ("message", "code", "type")
-    ]
-    for key in ("status", "status_code"):
-        value = details.get(key)
-        if value is not None:
-            classification_parts.append(f"status={value}")
-    classification_input = " ".join(classification_parts)
-    classification = classify_llm_error(classification_input)
-    provider_error_type = classification.provider_error_type
-    if (event_type == "response.failed" and not classification.fatal
-            and provider_error_type is ProviderErrorType.UNKNOWN
-            and str(details.get("code") or "").strip() not in _RESPONSES_TERMINAL_FAILURE_CODES):
-        # A failed response with an unrecognized or missing code is a stream
-        # failure the provider may not repeat; retry it with backoff rather
-        # than ending the turn.
-        provider_error_type = ProviderErrorType.NETWORK
-    raw: dict[str, Any] = {
-        "provider": provider,
-        "event_type": event_type,
-        "provider_error_type": provider_error_type,
-        "error_type": classification.error_type,
-    }
     provider_error_code = str(details.get("code") or "").strip()
+    code_norm = provider_error_code.lower()
     provider_error_schema_type = str(details.get("type") or "").strip()
     status_value = details.get("status_code")
     if status_value is None:
         status_value = details.get("status")
+    parsed_status: int | None = None
     try:
-        if status_value is not None:
-            raw["status_code"] = int(status_value)
+        if status_value is not None and not isinstance(status_value, bool):
+            parsed_status = int(status_value)
     except (TypeError, ValueError):
-        pass
+        parsed_status = None
+
+    # Codex `responses_error.rs` classifies `response.failed` strictly by its
+    # structured error code rather than letting prose ("Rate limit reached.
+    # Please try again in 1s.") change type or fabricate server retry delays.
+    structured_override: tuple[ProviderErrorType, LLMErrorType, bool] | None = None
+    if code_norm == "policy_capacity_unavailable":
+        structured_override = (ProviderErrorType.POLICY_CAPACITY_UNAVAILABLE, LLMErrorType.API, False)
+    elif code_norm == "server_is_overloaded":
+        structured_override = (ProviderErrorType.BUSY, LLMErrorType.API, False)
+    elif code_norm in {"rate_limit_exceeded", "slow_down"}:
+        structured_override = (ProviderErrorType.RATE_LIMIT, LLMErrorType.API, False)
+    elif code_norm == "flex_unavailable":
+        structured_override = (ProviderErrorType.FLEX_UNAVAILABLE, LLMErrorType.API, True)
+    elif code_norm == "context_length_exceeded":
+        structured_override = (ProviderErrorType.PROMPT_TOO_LONG, LLMErrorType.PROMPT_TOO_LONG, True)
+    elif code_norm in {
+        "insufficient_quota",
+        "credit_balance_exhausted",
+        "organization_spend_limit_exceeded",
+        "project_spend_limit_exceeded",
+        "usage_not_included",
+        "budget_reached",
+        "usage_limit_reached",
+        "billing_error",
+    }:
+        structured_override = (ProviderErrorType.BILLING, LLMErrorType.BILLING, True)
+    elif code_norm in {
+        "invalid_api_key",
+        "authentication_error",
+        "unauthorized",
+        "auth_error",
+    }:
+        structured_override = (ProviderErrorType.AUTH, LLMErrorType.AUTH, True)
+    elif code_norm in {
+        "convert_request_failed",
+        "tool_schema_invalid",
+    }:
+        structured_override = (ProviderErrorType.PROTOCOL, LLMErrorType.PROVIDER_PROTOCOL, True)
+    elif code_norm in {
+        "cyber_policy",
+        "bio_policy",
+        "misalignment_policy_violation",
+        "content_policy_violation",
+        "inference_hook_denied",
+        "access_program_not_enabled",
+    }:
+        structured_override = (ProviderErrorType.BLOCKED, LLMErrorType.BLOCKED, True)
+    elif code_norm in {
+        "invalid_prompt",
+        "invalid_access_program",
+        "unsupported_access_program",
+        "audio_too_large",
+        "audio_too_short",
+        "invalid_audio",
+        "invalid_audio_data",
+        "invalid_audio_format",
+        "missing_audio_sample_rate",
+    }:
+        structured_override = (ProviderErrorType.BLOCKED, LLMErrorType.API, True)
+    elif code_norm in {"model_not_found", "invalid_model"}:
+        structured_override = (ProviderErrorType.MODEL, LLMErrorType.MODEL, True)
+    elif code_norm in {"content_filter", "safety_filter"}:
+        structured_override = (ProviderErrorType.CONTENT_FILTER, LLMErrorType.BLOCKED, True)
+    elif code_norm in {
+        "server_error",
+        "internal_error",
+        "service_unavailable",
+        "websocket_connection_limit_reached",
+    }:
+        structured_override = (ProviderErrorType.NETWORK, LLMErrorType.API, False)
+
+    is_terminal_override = False
+    if structured_override is not None:
+        provider_error_type, error_type, is_terminal_override = structured_override
+    elif event_type == "response.failed" and code_norm and parsed_status not in {401, 402, 403, 407}:
+        # Unknown structured codes on response.failed remain retryable stream
+        # errors (Codex ApiError::Retryable); prose inside `message` must not
+        # reclassify them into rate_limit or busy. Still honor fatal schema
+        # types or codes recognized without relying on free-form prose.
+        structural_parts = [code_norm, provider_error_schema_type]
+        if parsed_status is not None:
+            structural_parts.append(f"status={parsed_status}")
+        structural_classification = classify_llm_error(" ".join(p for p in structural_parts if p))
+        if structural_classification.fatal:
+            provider_error_type = structural_classification.provider_error_type
+            error_type = structural_classification.error_type
+            is_terminal_override = True
+        else:
+            provider_error_type = ProviderErrorType.NETWORK
+            error_type = LLMErrorType.API
+    else:
+        classification_parts = [
+            str(details.get(key) or "") for key in ("message", "code", "type")
+        ]
+        if parsed_status is not None:
+            classification_parts.append(f"status={parsed_status}")
+        classification_input = " ".join(classification_parts)
+        classification = classify_llm_error(classification_input)
+        provider_error_type = classification.provider_error_type
+        error_type = classification.error_type
+        if (
+            event_type == "response.failed"
+            and not classification.fatal
+            and provider_error_type is ProviderErrorType.UNKNOWN
+            and code_norm not in _RESPONSES_TERMINAL_FAILURE_CODES
+        ):
+            # A failed response with an unrecognized or missing code is a stream
+            # failure the provider may not repeat; retry it with backoff rather
+            # than ending the turn.
+            provider_error_type = ProviderErrorType.NETWORK
+
+    raw: dict[str, Any] = {
+        "provider": provider,
+        "event_type": event_type,
+        "provider_error_type": provider_error_type,
+        "error_type": error_type,
+    }
+    if parsed_status is not None:
+        raw["status_code"] = parsed_status
     if provider_error_code:
         raw["provider_error_code"] = provider_error_code
     if provider_error_schema_type:
         raw["provider_error_schema_type"] = provider_error_schema_type
     if message:
         raw["provider_error_message"] = message
-    stated_delay = details.get("retry_after_seconds")
-    if stated_delay is None and message:
-        stated_delay = retry_after_from_message(message, default=None)
+    stated_delay = None if is_terminal_override else details.get("retry_after_seconds")
     if stated_delay is not None:
         raw["retry_after_seconds"] = stated_delay
+        retry_source = str(details.get("retry_after_source") or "").strip()
+        if retry_source:
+            raw["retry_after_source"] = retry_source
     raw["provider_error"] = details
     return message, raw
 
@@ -1398,7 +1537,7 @@ def _responses_error_event_raw(
 class ResponsesStreamError(RuntimeError):
     """A failed Responses event with its provider-owned diagnostic fields."""
 
-    def __init__(self, event_type: str, error: Any, *, fallback: str):
+    def __init__(self, event_type: str, error: Any, *, fallback: str, headers: Any = None):
         message, self.raw = _responses_error_event_raw(event_type, error, fallback=fallback)
         self.body = dict(self.raw["provider_error"])
         original_message = _get_attr_or_item(error, "message", None) or (error if isinstance(error, str) else message)
@@ -1408,7 +1547,27 @@ class ResponsesStreamError(RuntimeError):
         self.body["message"] = diagnostic
         self.raw["provider_error"] = self.body
         self.status_code = self.raw.get("status_code")
-        self.request_id = self.body.get("request_id")
+        from backend.llm.response_debug_context import (
+            ResponseDebugContext,
+            extract_response_debug_context_from_headers,
+        )
+
+        header_debug = extract_response_debug_context_from_headers(headers)
+        body_request_id = str(self.body.get("request_id") or "").strip() or None
+        self.request_id = header_debug.request_id or body_request_id
+        self.response_debug_context = ResponseDebugContext(
+            request_id=self.request_id,
+            cf_ray=header_debug.cf_ray,
+            auth_error=header_debug.auth_error,
+            auth_error_code=header_debug.auth_error_code,
+        )
+        if not self.response_debug_context.is_empty():
+            debug_dict = self.response_debug_context.to_dict()
+            self.raw["response_debug_context"] = debug_dict
+            for key, value in debug_dict.items():
+                self.raw[key] = value
+            if self.response_debug_context.auth_error_code and not self.raw.get("provider_error_code"):
+                self.raw["provider_error_code"] = self.response_debug_context.auth_error_code
         prefix = "Responses API response failed" if event_type == "response.failed" else "Responses API error"
         super().__init__(f"{prefix}: {diagnostic}")
 
@@ -2449,6 +2608,35 @@ class OpenAIAdapter(LLMAdapter):
             for key, value in tuple(getattr(settings, "default_headers", ()) or ())
             if str(key).strip()
         }
+        self._query_params: tuple[tuple[str, str], ...] = tuple(
+            (str(key), str(value))
+            for key, value in tuple(getattr(settings, "query_params", ()) or ())
+            if str(key).strip()
+        )
+        raw_idle_ms = getattr(settings, "stream_idle_timeout_ms", None)
+        self._stream_idle_timeout_seconds: float = (
+            max(0.001, float(raw_idle_ms) / 1000.0)
+            if isinstance(raw_idle_ms, (int, float)) and not isinstance(raw_idle_ms, bool) and raw_idle_ms > 0
+            else 300.0
+        )
+        raw_ws_connect_ms = getattr(settings, "websocket_connect_timeout_ms", None)
+        self._websocket_connect_timeout_seconds: float | None = (
+            max(0.001, float(raw_ws_connect_ms) / 1000.0)
+            if isinstance(raw_ws_connect_ms, (int, float)) and not isinstance(raw_ws_connect_ms, bool) and raw_ws_connect_ms > 0
+            else None
+        )
+        raw_req_retries = getattr(settings, "request_max_retries", None)
+        self._request_max_retries: int | None = (
+            min(100, max(0, int(raw_req_retries)))
+            if isinstance(raw_req_retries, int) and not isinstance(raw_req_retries, bool)
+            else None
+        )
+        raw_stream_retries = getattr(settings, "stream_max_retries", None)
+        self._stream_max_retries: int | None = (
+            min(100, max(0, int(raw_stream_retries)))
+            if isinstance(raw_stream_retries, int) and not isinstance(raw_stream_retries, bool)
+            else None
+        )
         self._owns_http_client = http_client is None
         self._closed = False
         self._responses_websocket = ResponsesWebSocketPool(policy=self._application_network)
@@ -2456,8 +2644,11 @@ class OpenAIAdapter(LLMAdapter):
         self._responses_turn_states: dict[tuple[str, ...], str] = {}
         self._remote_compaction_support: str | None = None
         self._compaction_image_budget = True
-        self._compaction_stream_max_retries: int | None = None
+        self._compaction_stream_max_retries: int | None = self._stream_max_retries
         self._retain_client_developer_messages = False
+        self._retain_client_tool_outputs = True
+        self._interrupt_on_cancel = False
+        self._interrupt_on_cancel_configured = False
         self._session_warmups: dict[tuple[str, ...], tuple[asyncio.Task, float, str]] = {}
         self._session_warmup_tasks: dict[asyncio.Task, tuple[str, ...]] = {}
         self._http_client: httpx.AsyncClient | None = http_client
@@ -2488,6 +2679,46 @@ class OpenAIAdapter(LLMAdapter):
 
     def configure_content_item_kinds(self, enabled: bool) -> None:
         self._content_item_kinds_enabled = enabled
+
+    def configure_interrupt_on_cancel(self, enabled: bool) -> None:
+        self._interrupt_on_cancel = bool(enabled)
+        self._interrupt_on_cancel_configured = True
+
+    def _interrupt_on_cancel_enabled(self, metadata: Mapping[str, Any] | None = None) -> bool:
+        if isinstance(metadata, Mapping) and isinstance(metadata.get("interrupt_on_cancel"), bool):
+            return bool(metadata["interrupt_on_cancel"])
+        return bool(self._interrupt_on_cancel)
+
+    def _ws_interrupt_on_cancel_enabled(self, metadata: Mapping[str, Any] | None = None) -> bool:
+        if isinstance(metadata, Mapping) and isinstance(metadata.get("interrupt_on_cancel"), bool):
+            return bool(metadata["interrupt_on_cancel"])
+        if self._interrupt_on_cancel_configured:
+            return bool(self._interrupt_on_cancel)
+        return True
+
+    async def _cancel_responses_http_in_flight(
+        self,
+        response_id: str,
+        *,
+        headers: Mapping[str, str],
+        target_url: str,
+        timeout_seconds: float = 1.0,
+    ) -> bool:
+        """Issue a bounded cancellation request for an in-flight HTTP response."""
+        clean_id = str(response_id or "").strip()
+        if not clean_id or self._http_client is None:
+            return False
+        cancel_url = f"{target_url.rstrip('/')}/{clean_id}/cancel"
+        cancel_headers = {
+            k: v for k, v in headers.items()
+            if str(k).lower() not in {"accept", "content-encoding", "content-length"}
+        }
+        try:
+            async with asyncio.timeout(max(0.05, float(timeout_seconds))):
+                resp = await self._http_client.post(cancel_url, headers=cancel_headers)
+                return 200 <= resp.status_code < 300
+        except BaseException:
+            return False
 
     def try_fallback_transport(self) -> bool:
         if self._settings.wire_api != "responses" or not self._settings.responses_websocket or self._responses_websocket.http_only:
@@ -2535,7 +2766,8 @@ class OpenAIAdapter(LLMAdapter):
             if previous is not None:
                 await previous[0]
             try:
-                async with asyncio.timeout(10):
+                timeout_s = self._websocket_connect_timeout_seconds or 10.0
+                async with asyncio.timeout(timeout_s):
                     await operation(owner)
             except asyncio.CancelledError:
                 raise
@@ -2599,7 +2831,8 @@ class OpenAIAdapter(LLMAdapter):
             try:
                 await request.preconnect(url=ws_url, headers=headers, proxy=None, on_handshake=handshake,
                     proxy_resolver=lambda destination: _proxy_url_for_base_url(
-                        destination.replace("wss://", "https://", 1).replace("ws://", "http://", 1), self._settings.proxy_mode) or None)
+                        destination.replace("wss://", "https://", 1).replace("ws://", "http://", 1), self._settings.proxy_mode) or None,
+                    open_timeout=self._websocket_connect_timeout_seconds)
             finally:
                 await request.aclose()
         return self._schedule_session_warmup(metadata, "connect", connect_session)
@@ -2633,12 +2866,32 @@ class OpenAIAdapter(LLMAdapter):
             data["language"] = language
         if prompt:
             data["prompt"] = prompt
-        response = await self._http_client.post(
-            _normalized_openai_base_url(self._settings.base_url) + "/audio/transcriptions",
-            headers=headers, files={"file": (filename, content, "audio/webm" if filename.lower().endswith(".webm") else mimetypes.guess_type(filename)[0] or "application/octet-stream")}, data=data, timeout=90,
+        url = self._append_query_params(
+            _normalized_openai_base_url(self._settings.base_url) + "/audio/transcriptions"
         )
-        response.raise_for_status()
-        return str(response.json()["text"])
+        mime = "audio/webm" if filename.lower().endswith(".webm") else mimetypes.guess_type(filename)[0] or "application/octet-stream"
+        max_retries = self._request_max_retries if self._request_max_retries is not None else 0
+        attempt = 0
+        while True:
+            try:
+                response = await self._http_client.post(
+                    url,
+                    headers=headers,
+                    files={"file": (filename, content, mime)},
+                    data=data,
+                    timeout=90,
+                )
+                response.raise_for_status()
+                return str(response.json()["text"])
+            except Exception as exc:
+                classification = classify_llm_error(exc)
+                if not classification.retryable or attempt >= max_retries:
+                    raise
+                delay = retry_after_seconds(exc, default=None)
+                if delay is None:
+                    delay = 0.25 * (2 ** attempt)
+                attempt += 1
+                await asyncio.sleep(min(float(delay), 30.0))
 
     async def aclose(self) -> None:
         """Close adapter-owned network resources exactly once.
@@ -2711,6 +2964,7 @@ class OpenAIAdapter(LLMAdapter):
         *,
         charge_images: bool = True,
         retain_client_developer_messages: bool | None = None,
+        retain_client_tool_outputs: bool | None = None,
         stream_max_retries: int | None = None,
     ) -> None:
         if support not in {"unsupported", "v2"}:
@@ -2721,6 +2975,8 @@ class OpenAIAdapter(LLMAdapter):
         self._compaction_image_budget = charge_images
         if retain_client_developer_messages is not None:
             self._retain_client_developer_messages = bool(retain_client_developer_messages)
+        if retain_client_tool_outputs is not None:
+            self._retain_client_tool_outputs = bool(retain_client_tool_outputs)
         if stream_max_retries is not None and not isinstance(stream_max_retries, bool):
             self._compaction_stream_max_retries = max(0, int(stream_max_retries))
 
@@ -2761,13 +3017,19 @@ class OpenAIAdapter(LLMAdapter):
             payload["instructions"] = instructions
         base_url = _normalized_openai_base_url(settings.base_url)
         headers = self._responses_headers()
-        options = SideQueryOptions(operation="compact", enable_prompt_cache=False, max_retries=2, query_source="compact")
+        options = SideQueryOptions(
+            operation="compact",
+            enable_prompt_cache=False,
+            max_retries=(self._request_max_retries if self._request_max_retries is not None else 2),
+            query_source="compact",
+        )
 
         async def complete(_messages: list[LLMMessage], *, context: LLMSideCallContext) -> LLMMessage:
             self.annotate_side_call(context, provider=settings.provider, model_id=settings.model)
             metadata = context.request_metadata()
             sent, request_headers = await self._prepare_http_request(payload, metadata=metadata, base_headers=headers)
-            async with _openai_http_stream(self._http_client, "POST", f"{base_url}/responses/compact", headers=request_headers, json_payload=sent) as response:
+            compact_url = self._append_query_params(f"{base_url}/responses/compact")
+            async with _openai_http_stream(self._http_client, "POST", compact_url, headers=request_headers, json_payload=sent) as response:
                 await emit_provider_lifecycle_response(metadata, response.status_code, response.headers)
                 await self._responses_http_raise_for_status(response)
                 await response.aread()
@@ -2842,10 +3104,15 @@ class OpenAIAdapter(LLMAdapter):
     ) -> str:
         self.validate_context(messages)
         side_options = context.options if context is not None else None
+        explicit_side_model = str(side_options.model_override or "").strip() if side_options is not None else ""
         side_model = (
-            self.small_fast_model_id()
-            if side_options is not None and side_options.use_small_fast_model
-            else self._settings.model
+            explicit_side_model
+            if explicit_side_model
+            else (
+                self.small_fast_model_id()
+                if side_options is not None and side_options.use_small_fast_model
+                else self._settings.model
+            )
         )
         _reject_dedicated_image_agent_model(side_model)
         self.annotate_side_call(
@@ -2947,14 +3214,28 @@ class OpenAIAdapter(LLMAdapter):
             **hook_kwargs,
         )
 
+    def _append_query_params(self, url: str) -> str:
+        if not self._query_params:
+            return url
+        parsed = urlsplit(url)
+        existing = parse_qsl(parsed.query, keep_blank_values=True)
+        existing_keys = {key for key, _ in existing}
+        merged = list(existing)
+        for key, value in self._query_params:
+            if key not in existing_keys:
+                merged.append((key, value))
+        return urlunsplit(parsed._replace(query=urlencode(merged, doseq=True)))
+
     def _responses_url(self) -> str:
         base_url = _normalized_openai_base_url(self._settings.base_url)
-        return f"{base_url}/responses"
+        return self._append_query_params(f"{base_url}/responses")
 
     def _images_url(self, operation: str) -> str:
         base_url = urlsplit(str(self._settings.base_url or "https://api.openai.com/v1").strip())
         base_path = base_url.path if base_url.path else "/v1"
-        return urlunsplit(base_url._replace(path=f"{base_path.rstrip('/')}/images/{operation}"))
+        return self._append_query_params(
+            urlunsplit(base_url._replace(path=f"{base_path.rstrip('/')}/images/{operation}"))
+        )
 
     def _responses_headers(self) -> dict[str, str]:
         headers = self._openai_transport_headers()
@@ -3020,8 +3301,20 @@ class OpenAIAdapter(LLMAdapter):
             dict(payload),
         )
         request_payload = dict(transformed_payload)
+        base_host = (
+            urlsplit(str(self._settings.base_url or "").strip()).hostname or ""
+        ).casefold()
+        is_official_openai_host = (
+            not base_host
+            or base_host in {"api.openai.com", "chatgpt.com", "localhost", "127.0.0.1", "::1"}
+            or base_host.endswith(".openai.com")
+            or base_host.endswith(".chatgpt.com")
+            or base_host.endswith(".invalid")
+        )
         if self._settings.wire_api == "responses" and "input" in request_payload and (
-            self._settings.provider != "openai" or self._settings.aws is not None
+            self._settings.provider != "openai"
+            or self._settings.aws is not None
+            or not is_official_openai_host
         ):
             request_payload["input"] = prepare_third_party_response_items(request_payload["input"])
         if "extra_body" in request_payload:
@@ -3032,6 +3325,17 @@ class OpenAIAdapter(LLMAdapter):
         headers: dict[str, Any] = dict(base_headers)
         if isinstance(extra_headers, dict):
             headers.update({str(key): value for key, value in extra_headers.items()})
+        if isinstance(metadata, dict):
+            for header_name, meta_keys in (
+                ("traceparent", ("traceparent", "ws_request_header_traceparent")),
+                ("tracestate", ("tracestate", "ws_request_header_tracestate")),
+            ):
+                if header_name not in headers:
+                    for meta_key in meta_keys:
+                        val = _valid_http_header_value(metadata.get(meta_key))
+                        if val is not None:
+                            headers[header_name] = val
+                            break
         self._apply_responses_turn_state(metadata, headers)
         headers = await emit_provider_lifecycle_headers(metadata, headers)
         return _strip_openai_unsupported_fields(request_payload), headers
@@ -3078,6 +3382,7 @@ class OpenAIAdapter(LLMAdapter):
         size: str | None = None,
         quality: str | None = None,
         background: str | None = None,
+        gif: dict[str, Any] | None = None,
         input_images: list[tuple[str, bytes, str]] | None = None,
         metadata: dict[str, Any] | None = None,
         wire_payload_sink: dict[str, Any] | None = None,
@@ -3112,6 +3417,13 @@ class OpenAIAdapter(LLMAdapter):
             payload["quality"] = requested_quality
         if background:
             payload["background"] = background
+        if gif is not None:
+            payload["output_format"] = "gif"
+            if isinstance(gif, dict):
+                if gif.get("frame_count") is not None:
+                    payload["frame_count"] = int(gif["frame_count"])
+                if gif.get("frame_duration_ms") is not None:
+                    payload["frame_duration_ms"] = int(gif["frame_duration_ms"])
         if input_images:
             payload.pop("response_format")
             sent_payload, headers = await self._prepare_http_request(
@@ -3151,8 +3463,10 @@ class OpenAIAdapter(LLMAdapter):
         self, prompt: str, *, size: str | None = None, quality: str | None = None,
         input_images: list[tuple[str, bytes, str]] | None = None,
         background: str | None = None,
+        gif: dict[str, Any] | None = None,
         metadata: dict[str, Any] | None = None,
         wire_payload_sink: dict[str, Any] | None = None,
+        response_meta_sink: dict[str, Any] | None = None,
         turn_context: LLMTurnContext | None = None,
     ) -> list[tuple[str, str]]:
         """Generate images and account for this auxiliary request's actual usage."""
@@ -3164,9 +3478,24 @@ class OpenAIAdapter(LLMAdapter):
             self.annotate_side_call(context, provider=provider, model_id=image_model)
             response = await self._generate_images_response(
                 prompt, size=size, quality=quality, input_images=input_images, background=background,
+                gif=gif,
                 metadata={**(metadata or {}), **context.request_metadata()},
                 wire_payload_sink=sent_payload,
             )
+            if response_meta_sink is not None:
+                response_meta_sink.clear()
+                resp_bg = _get_attr_or_item(response, "background", None)
+                if isinstance(resp_bg, str) and resp_bg.strip():
+                    response_meta_sink["background"] = resp_bg.strip().lower()
+                raw_data = _get_attr_or_item(response, "data", None)
+                first_item = raw_data[0] if isinstance(raw_data, list) and raw_data else raw_data
+                if first_item is not None:
+                    rev_prompt = _get_attr_or_item(first_item, "revised_prompt", None)
+                    if isinstance(rev_prompt, str) and rev_prompt.strip():
+                        response_meta_sink["revised_prompt"] = rev_prompt.strip()
+                    gen_id = _get_attr_or_item(first_item, "generation_id", None)
+                    if isinstance(gen_id, str) and gen_id.strip():
+                        response_meta_sink["generation_id"] = gen_id.strip()
             model_id = str(sent_payload.get("model") or image_model)
             self.record_non_stream_usage(
                 _get_attr_or_item(response, "usage", None), provider=provider, model_id=model_id,
@@ -3341,7 +3670,17 @@ class OpenAIAdapter(LLMAdapter):
         if response.status_code < 400:
             return
         await response.aread()
-        response.raise_for_status()
+        from backend.llm.response_debug_context import extract_response_debug_context_from_headers
+
+        debug_ctx = extract_response_debug_context_from_headers(getattr(response, "headers", None))
+        try:
+            response.raise_for_status()
+        except httpx.HTTPStatusError as exc:
+            if not debug_ctx.is_empty():
+                setattr(exc, "response_debug_context", debug_ctx)
+                if debug_ctx.request_id and not getattr(exc, "request_id", None):
+                    setattr(exc, "request_id", debug_ctx.request_id)
+            raise
 
     async def _create_responses_http(
         self,
@@ -3427,32 +3766,61 @@ class OpenAIAdapter(LLMAdapter):
             await self._responses_http_raise_for_status(response)
 
             malformed_budget = SSEMalformedBudget()
-            async for raw_payload in iter_sse_data(response):
-                line = raw_payload.strip()
-                if not line or line == "[DONE]":
-                    if line == "[DONE]":
-                        break
-                    yield _RESPONSES_TRANSPORT_ACTIVITY
-                    continue
-                try:
-                    event = _json_to_namespace(json.loads(line))
-                except json.JSONDecodeError:
-                    malformed_budget.reject(line)
-                    logger.debug(
-                        "Ignoring malformed responses stream event (%d chars)",
-                        len(line),
-                    )
-                    yield _RESPONSES_TRANSPORT_ACTIVITY
-                    continue
-                malformed_budget.accept()
-                if update_turn_state and getattr(event, "type", "") == "response.metadata":
-                    self._remember_responses_turn_state(metadata, getattr(event, "headers", None))
-                yield event
+            active_response_id = ""
+            response_completed = False
+            try:
+                async for raw_payload in iter_sse_data(response):
+                    line = raw_payload.strip()
+                    if not line or line == "[DONE]":
+                        if line == "[DONE]":
+                            break
+                        yield _RESPONSES_TRANSPORT_ACTIVITY
+                        continue
+                    try:
+                        parsed = json.loads(line)
+                        event = _json_to_namespace(parsed)
+                    except json.JSONDecodeError:
+                        malformed_budget.reject(line)
+                        logger.debug(
+                            "Ignoring malformed responses stream event (%d chars)",
+                            len(line),
+                        )
+                        yield _RESPONSES_TRANSPORT_ACTIVITY
+                        continue
+                    malformed_budget.accept()
+                    ev_type = str(parsed.get("type") or "") if isinstance(parsed, dict) else ""
+                    if ev_type in {"response.created", "response.in_progress"} and isinstance(parsed.get("response"), dict):
+                        rid = parsed["response"].get("id")
+                        if isinstance(rid, str) and rid.strip():
+                            active_response_id = rid.strip()
+                    elif ev_type in {"response.completed", "response.failed", "response.incomplete"}:
+                        response_completed = True
+                    if update_turn_state and getattr(event, "type", "") == "response.metadata":
+                        self._remember_responses_turn_state(metadata, getattr(event, "headers", None))
+                    yield event
+            except asyncio.CancelledError:
+                if (
+                    not response_completed
+                    and active_response_id
+                    and self._interrupt_on_cancel_enabled(metadata)
+                ):
+                    try:
+                        await asyncio.shield(
+                            self._cancel_responses_http_in_flight(
+                                active_response_id,
+                                headers=headers,
+                                target_url=target_url,
+                                timeout_seconds=1.0,
+                            )
+                        )
+                    except BaseException:
+                        pass
+                raise
 
     async def guardian_classification_events(
         self, request: dict[str, Any], *, headers: dict[str, str],
         metadata: dict[str, Any] | None = None, cancel_event: asyncio.Event | None = None,
-        stream_idle_timeout: float = 300.0,
+        stream_idle_timeout: float | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
         """Send the Source classifier's tool-less request through its real transport.
 
@@ -3460,6 +3828,11 @@ class OpenAIAdapter(LLMAdapter):
         This boundary retains the original SSE delta strings for its first-token
         decision instead of collecting or normalizing the parent answer stream.
         """
+        effective_idle_timeout = (
+            float(stream_idle_timeout)
+            if stream_idle_timeout is not None
+            else self._stream_idle_timeout_seconds
+        )
         if cancel_event is not None and cancel_event.is_set():
             raise asyncio.CancelledError
         sent, request_headers = await self._prepare_http_request(request, metadata=metadata,
@@ -3468,7 +3841,7 @@ class OpenAIAdapter(LLMAdapter):
             headers=_responses_sse_headers(request_headers), json_payload=sent)
         try:
             try:
-                response = await asyncio.wait_for(manager.__aenter__(), stream_idle_timeout)
+                response = await asyncio.wait_for(manager.__aenter__(), effective_idle_timeout)
                 await emit_provider_lifecycle_response(metadata, response.status_code, response.headers)
                 await self._responses_http_raise_for_status(response)
                 events = iter_sse_data(response)
@@ -3477,7 +3850,7 @@ class OpenAIAdapter(LLMAdapter):
                         if cancel_event is not None and cancel_event.is_set():
                             raise asyncio.CancelledError
                         try:
-                            payload = await asyncio.wait_for(anext(events), stream_idle_timeout)
+                            payload = await asyncio.wait_for(anext(events), effective_idle_timeout)
                         except StopAsyncIteration:
                             return
                         if payload == "[DONE]":
@@ -3503,13 +3876,18 @@ class OpenAIAdapter(LLMAdapter):
     async def guardian_classification_websocket_events(
         self, request: dict[str, Any], *, socket: Any, headers: dict[str, str],
         metadata: dict[str, Any] | None = None, cancel_event: asyncio.Event | None = None,
-        stream_idle_timeout: float = 300.0,
+        stream_idle_timeout: float | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
         """Send a full Source Snapshot request on its leased classifier socket.
 
         No parent replay baseline, turn-state token or previous_response_id is
         introduced. The sampler owns the lease until the raw response completes.
         """
+        effective_idle_timeout = (
+            float(stream_idle_timeout)
+            if stream_idle_timeout is not None
+            else self._stream_idle_timeout_seconds
+        )
         if cancel_event is not None and cancel_event.is_set():
             raise asyncio.CancelledError
         sent, _ = await self._prepare_http_request(request, metadata=metadata, base_headers=headers)
@@ -3518,7 +3896,7 @@ class OpenAIAdapter(LLMAdapter):
             while True:
                 if cancel_event is not None and cancel_event.is_set():
                     raise asyncio.CancelledError
-                raw = await asyncio.wait_for(socket.recv(), stream_idle_timeout)
+                raw = await asyncio.wait_for(socket.recv(), effective_idle_timeout)
                 event = json.loads(raw)
                 if not isinstance(event, dict):
                     raise ValueError("provider_error_type=protocol: Responses WebSocket event must be an object")
@@ -3554,19 +3932,38 @@ class OpenAIAdapter(LLMAdapter):
             self._remember_responses_turn_state(metadata, response_headers)
             await emit_provider_lifecycle_response(metadata, status, response_headers)
         if not request.pool.http_only:
+            interrupt_on_cancel = self._ws_interrupt_on_cancel_enabled(metadata)
             events = request.events(
                 sent_payload, url=ws_url, headers=headers,
                 proxy=None,
                 proxy_resolver=lambda destination: _proxy_url_for_base_url(
                     destination.replace("wss://", "https://", 1).replace("ws://", "http://", 1), self._settings.proxy_mode) or None,
                 wire_payload_sink=wire_payload_sink, on_handshake=handshake,
+                open_timeout=self._websocket_connect_timeout_seconds,
+                interrupt_on_cancel=interrupt_on_cancel,
             )
+            response_completed = False
             try:
                 async for event in events:
-                    if event.get("type") == "response.metadata":
+                    ev_type = str(event.get("type") or "")
+                    if ev_type == "response.metadata":
                         self._remember_responses_turn_state(metadata, event.get("headers"))
+                    elif ev_type in {"response.completed", "response.failed", "response.incomplete"}:
+                        response_completed = True
                     yield _json_to_namespace(event)
                 return
+            except asyncio.CancelledError:
+                if not response_completed:
+                    if interrupt_on_cancel:
+                        try:
+                            await asyncio.shield(request.interrupt(ack_timeout=1.0))
+                        except BaseException:
+                            pass
+                    else:
+                        # Feature::InterruptOnCancel is disabled: suppress implicit
+                        # transport-level response.interrupt during iterator teardown.
+                        request.active_response_id = None
+                raise
             except InvalidStatus as exc:
                 status = exc.response.status_code
                 await handshake(status, dict(exc.response.headers))
@@ -3659,6 +4056,11 @@ class OpenAIAdapter(LLMAdapter):
             and bool(metadata.get("_concurrent_reasoning_summaries"))
         )
         request_metadata = sanitize_llm_request_metadata(metadata)
+        if metadata is not None:
+            for _trace_key in ("traceparent", "tracestate", "ws_request_header_traceparent", "ws_request_header_tracestate"):
+                _trace_val = str(metadata.get(_trace_key) or "").strip()
+                if _trace_val and _trace_key not in request_metadata:
+                    request_metadata[_trace_key] = _trace_val
         if metadata is not None and "_source_responses_metadata" in metadata:
             request_metadata["_source_responses_metadata"] = metadata["_source_responses_metadata"]
         internal_source = metadata.get("internal_session_source") if metadata is not None else None
@@ -3725,6 +4127,12 @@ class OpenAIAdapter(LLMAdapter):
             kwargs["instructions"] = instructions
         if client_metadata:
             kwargs["client_metadata"] = client_metadata
+        configured_responses_metadata = getattr(self._settings, "responses_api_metadata", ())
+        if configured_responses_metadata:
+            merged_metadata = dict(configured_responses_metadata)
+            if isinstance(kwargs.get("metadata"), Mapping):
+                merged_metadata.update({str(k): str(v) for k, v in kwargs["metadata"].items()})
+            kwargs["metadata"] = merged_metadata
         if prompt_cache_key:
             kwargs["prompt_cache_key"] = prompt_cache_key
         # GPT-5.6's default implicit breakpoint is the latest user/tool
@@ -4359,7 +4767,12 @@ class OpenAIAdapter(LLMAdapter):
             recovered: list[StreamEvent] = []
             consumed_chars = len(full_text)
             terminal_offset = 0
-            for segment in segments:
+            last_index_by_item: dict[str, int] = {}
+            for seg_index, segment in enumerate(segments):
+                seg_item_id = str(segment["item_id"] or "")
+                if seg_item_id:
+                    last_index_by_item[seg_item_id] = seg_index
+            for seg_index, segment in enumerate(segments):
                 text = str(segment["text"])
                 segment_end = terminal_offset + len(text)
                 if consumed_chars >= segment_end:
@@ -4370,6 +4783,7 @@ class OpenAIAdapter(LLMAdapter):
                 if not missing:
                     continue
                 phase = str(segment["phase"] or "")
+                seg_item_id = str(segment["item_id"] or "")
                 raw_text = _raw_text_delta_metadata(
                     "openai_responses",
                     message_phase=phase,
@@ -4384,7 +4798,7 @@ class OpenAIAdapter(LLMAdapter):
                         content=missing,
                         raw=raw_text,
                         phase=phase,
-                        item_id=str(segment["item_id"] or ""),
+                        item_id=seg_item_id,
                         content_index=(
                             segment["content_index"]
                             if isinstance(segment["content_index"], int)
@@ -4393,6 +4807,20 @@ class OpenAIAdapter(LLMAdapter):
                         content_kind=content_kind,
                     )
                 )
+                if (
+                    len(last_index_by_item) > 1
+                    and seg_item_id
+                    and last_index_by_item.get(seg_item_id) == seg_index
+                ):
+                    recovered.append(
+                        StreamEvent(
+                            type=StreamEventType.TEXT_CHUNK,
+                            phase=phase,
+                            item_id=seg_item_id,
+                            content_kind=content_kind,
+                            lifecycle="item_completed",
+                        )
+                    )
             return recovered
 
         def terminal_response_reasoning_events(
@@ -4472,6 +4900,7 @@ class OpenAIAdapter(LLMAdapter):
                 )
             return recovered
 
+        expected_response_id = ""
         try:
             async for event in stream:
                 # Hooks and continuation selection have run in the transport.
@@ -4509,7 +4938,45 @@ class OpenAIAdapter(LLMAdapter):
                         yield StreamEvent(type=StreamEventType.ERROR, content=message, raw=raw)
                         return
                     continue
-                response_usage = _get_attr_or_item(_get_attr_or_item(event, "response", None), "usage", None)
+                event_response_obj = _get_attr_or_item(event, "response", None)
+                event_response_id = str(
+                    _get_attr_or_item(event_response_obj, "id", "") or ""
+                ).strip()
+                if event_response_id:
+                    if event_type in {"response.created", "response.in_progress"}:
+                        if not expected_response_id:
+                            expected_response_id = event_response_id
+                        elif expected_response_id != event_response_id:
+                            yield StreamEvent(
+                                type=StreamEventType.ERROR,
+                                content="Responses API stream switched response_id mid-response.",
+                                raw={
+                                    "provider": "openai_responses",
+                                    "provider_error_type": "network",
+                                    "error_type": "api",
+                                    "event_type": event_type,
+                                    "protocol_error_code": "response_id_mismatch",
+                                },
+                            )
+                            return
+                    elif (
+                        event_type in {"response.completed", "response.incomplete", "response.failed"}
+                        and expected_response_id
+                        and event_response_id != expected_response_id
+                    ):
+                        yield StreamEvent(
+                            type=StreamEventType.ERROR,
+                            content="Responses API terminal event response_id did not match the active response.",
+                            raw={
+                                "provider": "openai_responses",
+                                "provider_error_type": "network",
+                                "error_type": "api",
+                                "event_type": event_type,
+                                "protocol_error_code": "response_id_mismatch",
+                            },
+                        )
+                        return
+                response_usage = _get_attr_or_item(event_response_obj, "usage", None)
                 if response_usage is not None:
                     usage = usage_info_from_openai(response_usage)
                     raw_done["usage"] = _raw_usage_metadata(response_usage)
@@ -5097,10 +5564,79 @@ class OpenAIAdapter(LLMAdapter):
                         completed_message = _responses_provider_items_from_response(
                             {"output": [item]}, include_messages=True,
                         )[0]
+                        msg_item_id = str(_get_attr_or_item(item, "id", "") or "").strip()
+                        msg_phase = str(_get_attr_or_item(item, "phase", "") or "").strip()
+                        msg_content = _get_attr_or_item(item, "content", []) or []
+                        if isinstance(msg_content, list):
+                            for content_index, part in enumerate(msg_content):
+                                part_type = str(_get_attr_or_item(part, "type", "") or "")
+                                if part_type in {"output_text", "text"}:
+                                    part_text = _get_attr_or_item(part, "text", "")
+                                    part_kind = "text"
+                                elif part_type == "refusal":
+                                    part_text = _get_attr_or_item(part, "refusal", "")
+                                    part_kind = "refusal"
+                                else:
+                                    continue
+                                if not isinstance(part_text, str) or not part_text:
+                                    continue
+                                part_key = (
+                                    f"item:{msg_item_id}:content:{content_index}"
+                                    if msg_item_id
+                                    else (
+                                        f"output:{output_index_value}:content:{content_index}"
+                                        if output_index_value is not None
+                                        else f"content:{content_index}"
+                                    )
+                                )
+                                if part_key not in response_text_by_item:
+                                    fallback_keys: list[str] = []
+                                    if output_index_value is not None:
+                                        fallback_keys.append(
+                                            f"output:{output_index_value}:content:{content_index}"
+                                        )
+                                    anon_key = f"output:0:content:{content_index}"
+                                    if anon_key not in fallback_keys:
+                                        fallback_keys.append(anon_key)
+                                    for fallback_key in fallback_keys:
+                                        if (
+                                            fallback_key != part_key
+                                            and fallback_key in response_text_by_item
+                                            and fallback_key not in terminal_response_text_keys
+                                            and part_text.startswith(response_text_by_item[fallback_key])
+                                        ):
+                                            response_text_by_item[part_key] = response_text_by_item.pop(fallback_key)
+                                            if fallback_key in response_text_last_source:
+                                                response_text_last_source[part_key] = response_text_last_source.pop(fallback_key)
+                                            break
+                                recovered_text = reconcile_terminal_text(
+                                    part_key,
+                                    part_text,
+                                    event_type=event_type,
+                                    terminal=True,
+                                )
+                                if recovered_text:
+                                    full_text += recovered_text
+                                    raw_text = _raw_text_delta_metadata(
+                                        "openai_responses",
+                                        message_phase=msg_phase,
+                                    )
+                                    raw_text["recovered_from"] = event_type
+                                    if part_kind == "refusal":
+                                        raw_text["provider_refusal"] = True
+                                    yield StreamEvent(
+                                        type=StreamEventType.TEXT_CHUNK,
+                                        content=recovered_text,
+                                        raw=raw_text,
+                                        phase=msg_phase,
+                                        item_id=msg_item_id,
+                                        content_index=content_index,
+                                        content_kind=part_kind,
+                                    )
                         yield StreamEvent(
                             type=StreamEventType.TEXT_CHUNK,
-                            phase=str(_get_attr_or_item(item, "phase", "") or ""),
-                            item_id=str(_get_attr_or_item(item, "id", "") or ""),
+                            phase=msg_phase,
+                            item_id=msg_item_id,
                             content_kind="text",
                             lifecycle="item_completed",
                             provider_items=[completed_message],
@@ -5427,19 +5963,28 @@ class OpenAIAdapter(LLMAdapter):
                             full_text += recovered_event.content
                             yield recovered_event
                         break
+                    incomplete_raw: dict[str, Any] = {
+                        "provider": "openai_responses",
+                        "model": raw_done["model"],
+                        "event_type": event_type,
+                        "finish_reason": finish_reason,
+                        "output_items": output_items,
+                        "safety": _provider_trace_safety(output_items),
+                    }
+                    if finish_reason.strip().lower() == "content_filter":
+                        incomplete_raw.update(
+                            {
+                                "provider_error_type": ProviderErrorType.CONTENT_FILTER.value,
+                                "provider_error_code": RESPONSES_CONTENT_FILTER_INCOMPLETE_CODE,
+                                "error_type": LLMErrorType.BLOCKED.value,
+                            }
+                        )
                     yield StreamEvent(
                         type=StreamEventType.ERROR,
                         content=(
                             f"Incomplete response returned, reason: {finish_reason}"
                         ),
-                        raw={
-                            "provider": "openai_responses",
-                            "model": raw_done["model"],
-                            "event_type": event_type,
-                            "finish_reason": finish_reason,
-                            "output_items": output_items,
-                            "safety": _provider_trace_safety(output_items),
-                        },
+                        raw=incomplete_raw,
                     )
                     return
                 elif event_type == "response.failed":
@@ -5621,12 +6166,17 @@ class OpenAIAdapter(LLMAdapter):
         api_input = self._build_responses_input(input_messages)
 
         side_options = context.options if context is not None else None
+        explicit_side_model = str(side_options.model_override or "").strip() if side_options is not None else ""
         model = (
-            self.small_fast_model_id()
-            if side_options is not None and side_options.use_small_fast_model
-            else self._settings.model
+            explicit_side_model
+            if explicit_side_model
+            else (
+                self.small_fast_model_id()
+                if side_options is not None and side_options.use_small_fast_model
+                else self._settings.model
+            )
         )
-        if self._settings.provider == "gcp" and side_options is not None and side_options.operation == "memory_phase1_extraction":
+        if not explicit_side_model and self._settings.provider == "gcp" and side_options is not None and side_options.operation == "memory_phase1_extraction":
             model = "gpt-6-luna"
         client_metadata = _responses_side_client_metadata(side_options)
         prompt_cache_enabled = side_options is None or side_options.enable_prompt_cache
@@ -5681,6 +6231,12 @@ class OpenAIAdapter(LLMAdapter):
                 hosted_tool["filters"] = {
                     "allowed_domains": list(side_options.web_search_allowed_domains)
                 }
+            if side_options.web_search_context_size:
+                hosted_tool["search_context_size"] = side_options.web_search_context_size
+            if side_options.web_search_user_location:
+                hosted_tool["user_location"] = dict(side_options.web_search_user_location)
+            if side_options.web_search_content_types:
+                hosted_tool["search_content_types"] = list(side_options.web_search_content_types)
             responses_tools = [hosted_tool]
         if instructions and not explicit_prompt_cache:
             kwargs["instructions"] = instructions
@@ -5797,7 +6353,15 @@ class OpenAIAdapter(LLMAdapter):
             error = _get_attr_or_item(event, "error", None) or _get_attr_or_item(
                 response_obj, "error", None
             ) or event
-            return ResponsesStreamError(str(_get_attr_or_item(event, "type", "")), error, fallback=default)
+            stream_headers = getattr(stream, "headers", None) or getattr(
+                getattr(stream, "response", None), "headers", None
+            )
+            return ResponsesStreamError(
+                str(_get_attr_or_item(event, "type", "")),
+                error,
+                fallback=default,
+                headers=stream_headers,
+            )
 
         try:
             async for event in stream:
@@ -5871,6 +6435,7 @@ class OpenAIAdapter(LLMAdapter):
                 input_includes_cache_read=True,
                 context=context,
                 model_cost=getattr(self, '_request_model_costs', {}).get(model),
+                completed=bool(saw_completed),
             )
 
         raw_text = completed_text or "".join(delta_parts) or "".join(done_parts)
@@ -5896,14 +6461,21 @@ class OpenAIAdapter(LLMAdapter):
         self.validate_context(messages)
         result: list[dict[str, Any]] = []
         custom_call_ids: set[str] = set()
+        deferred_tool_notes: list[dict[str, Any]] = []
         for msg in messages:
             windows = native_compaction_windows(msg)
             if windows:
+                if deferred_tool_notes:
+                    result.extend(deferred_tool_notes)
+                    deferred_tool_notes.clear()
                 for window in windows:
                     result.extend(window["output"])
                     custom_call_ids.update(item["call_id"] for item in window["output"] if item["type"] == "custom_tool_call")
                 continue
             role = str(msg.role or "").strip().lower()
+            if role != "tool" and deferred_tool_notes:
+                result.extend(deferred_tool_notes)
+                deferred_tool_notes.clear()
             if role == "system":
                 continue
             elif role == "developer":
@@ -6005,12 +6577,34 @@ class OpenAIAdapter(LLMAdapter):
                         if tc.id not in provider_function_call_ids:
                             result.append(_responses_function_call_input_item(tc))
             elif role == "tool":
+                standalone_items = [
+                    deepcopy(item)
+                    for item in (msg.provider_items or [])
+                    if isinstance(item, dict)
+                    and item.get("type") == "function_call_output"
+                    and item.get("call_id") is None
+                    and str(item.get("name") or "").strip()
+                ]
+                if standalone_items and not str(msg.tool_call_id or "").strip():
+                    result.extend(standalone_items)
+                    continue
                 output_item = _responses_function_call_output_item(msg)
+                if msg.content_kind == "code_mode.notify":
+                    # Emit code_mode notifications as user messages after the
+                    # contiguous tool outputs so Responses never sees a mismatched
+                    # or duplicate custom_tool_call_output for a function_call.
+                    deferred_tool_notes.append(output_item)
+                    continue
                 if msg.tool_call_id in custom_call_ids:
                     output_item["type"] = "custom_tool_call_output"
                     output_item.pop("status", None)
                 result.append(output_item)
 
+        if deferred_tool_notes:
+            result.extend(deferred_tool_notes)
+        from backend.llm.audio_preparation import prepare_response_items
+
+        result = prepare_response_items(result)
         return prepare_content_item_kinds(result, enabled=self._content_item_kinds_enabled)
 
     def _responses_tools(self, tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -6041,12 +6635,21 @@ class OpenAIAdapter(LLMAdapter):
             namespace = tool.get("_minicode_namespace")
             destination = result
             if namespace is not None:
-                if namespace["name"] not in namespaces:
-                    entry = {"type": "namespace", "name": namespace["name"],
-                        "description": namespace["description"], "tools": []}
-                    namespaces[namespace["name"]] = entry
+                from backend.tools.base import default_namespace_description
+
+                ns_name = str(namespace["name"])
+                ns_desc = str(namespace.get("description") or "")
+                resolved_ns_desc = (
+                    ns_desc if ns_desc.strip() else default_namespace_description(ns_name)
+                )
+                if ns_name not in namespaces:
+                    entry = {"type": "namespace", "name": ns_name,
+                        "description": resolved_ns_desc, "tools": []}
+                    namespaces[ns_name] = entry
                     result.append(entry)
-                destination = namespaces[namespace["name"]]["tools"]
+                elif ns_desc.strip() and not str(namespaces[ns_name].get("description") or "").strip():
+                    namespaces[ns_name]["description"] = ns_desc
+                destination = namespaces[ns_name]["tools"]
             model_name = namespace["tool_name"] if namespace is not None else func["name"]
             if supports_custom_tools and "_minicode_freeform" in tool:
                 native = tool["_minicode_freeform"]
@@ -6110,7 +6713,7 @@ class OpenAIAdapter(LLMAdapter):
 
     def _chat_completions_url(self) -> str:
         base_url = _normalized_openai_base_url(self._settings.base_url)
-        return f"{base_url}/chat/completions"
+        return self._append_query_params(f"{base_url}/chat/completions")
 
     def _chat_headers(self) -> dict[str, str]:
         headers = self._openai_transport_headers()
@@ -6578,10 +7181,15 @@ class OpenAIAdapter(LLMAdapter):
         openai_messages = _openai_chat_messages(messages)
         request_metadata = sanitize_llm_request_metadata(metadata)
         side_options = context.options if context is not None else None
+        explicit_side_model = str(side_options.model_override or "").strip() if side_options is not None else ""
         model = (
-            self.small_fast_model_id()
-            if side_options is not None and side_options.use_small_fast_model
-            else self._settings.model
+            explicit_side_model
+            if explicit_side_model
+            else (
+                self.small_fast_model_id()
+                if side_options is not None and side_options.use_small_fast_model
+                else self._settings.model
+            )
         )
         prompt_cache_enabled = side_options is None or side_options.enable_prompt_cache
         cache_identity = (
@@ -6695,10 +7303,15 @@ class OpenAIAdapter(LLMAdapter):
     ) -> str:
         """Consume the normal Chat Completions stream to its terminal event."""
         side_options = context.options if context is not None else None
+        explicit_side_model = str(side_options.model_override or "").strip() if side_options is not None else ""
         model = (
-            self.small_fast_model_id()
-            if side_options is not None and side_options.use_small_fast_model
-            else self._settings.model
+            explicit_side_model
+            if explicit_side_model
+            else (
+                self.small_fast_model_id()
+                if side_options is not None and side_options.use_small_fast_model
+                else self._settings.model
+            )
         )
         text_parts: list[str] = []
         usage: UsageInfo | None = None
@@ -6731,6 +7344,7 @@ class OpenAIAdapter(LLMAdapter):
                     for key in (
                         "status_code",
                         "retry_after_seconds",
+                        "retry_after_source",
                         "provider_error_type",
                         "provider_error_code",
                         "provider_error_schema_type",
@@ -6752,6 +7366,7 @@ class OpenAIAdapter(LLMAdapter):
                 context=context,
                 raw_usage=reported_raw_usage,
                 model_cost=getattr(self, '_request_model_costs', {}).get(model),
+                completed=bool(saw_done),
             )
 
         raw_text = "".join(text_parts)

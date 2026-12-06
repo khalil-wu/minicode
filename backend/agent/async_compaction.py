@@ -89,6 +89,8 @@ class AsyncCompaction:
         status = context.context_window_status(state, tool_schemas=tools, messages=messages)
         if status["token_limit_reached"]:
             return  # Foreground compaction already owns the exhausted window.
+        if phase == "post_turn" and status.get("turn_end_compaction_threshold_reached"):
+            return  # Foreground post-turn compaction already owns the turn-end threshold.
         if status["active_context_tokens"] * 100 < limit * threshold_percent(execution.config):
             return
         identity = adapter.compaction_identity()
@@ -103,7 +105,13 @@ class AsyncCompaction:
         captured = deepcopy({"prefix": context._history, "messages": messages, "tools": tools})
         from backend.llm.compaction_v2 import prepare_request
 
-        request = prepare_request(adapter, captured["messages"], tools=captured["tools"], metadata=metadata)
+        request = prepare_request(
+            adapter,
+            captured["messages"],
+            tools=captured["tools"],
+            metadata=metadata,
+            sampled_through=getattr(context, "_sampled_through_timestamp_ms", 0),
+        )
         candidate = CompactionCandidate(history, history.generation, captured["prefix"], identity, adapter)
         self.last_attempt = attempt
         self.current = candidate

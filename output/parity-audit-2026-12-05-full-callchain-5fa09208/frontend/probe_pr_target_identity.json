@@ -1,0 +1,37 @@
+{
+  "boundary": "Actual full navigation/protocol TS modules and exact synthetic initializer/onMerge JSX handler are transpiled in memory. React UI not mounted. HTTP is captured by a stub; no network, gh, merge, store mutation or source changes.",
+  "source_sha256": {
+    "frontend/src.v2/lib/code-review-navigation.ts": "f951dac9aa78470a6d4a8dbcbf9132cf811a92beda4917623b48b4b31566ed51",
+    "frontend/src.v2/protocol/workspace-prs.ts": "f7ebb43f27890388f039ed95f737b19bb45c3533ecc099d916cf801975824b3a",
+    "frontend/src.v2/overlays/CodeReviewPage.tsx": "d334e5a790d0735404c44d2ebe377151cc7265d29f775f2a3d09fb2751d5a3fd"
+  },
+  "selected_gitlab_reference": {
+    "provider": "gitlab",
+    "host": "gitlab.example.com",
+    "owner": "group",
+    "repo": "project",
+    "number": 17,
+    "url": "https://gitlab.example.com/group/project/-/merge_requests/17"
+  },
+  "synthetic_detail": {
+    "number": 17,
+    "title": "group/project !17",
+    "state": "OPEN",
+    "url": "https://gitlab.example.com/group/project/-/merge_requests/17",
+    "headRefName": "mr-17",
+    "baseRefName": "main",
+    "body": "GitLab Merge Request loaded from URL. Use Linked Chat or open in browser to inspect remote diff/comments.",
+    "files": [],
+    "statusCheckRollup": []
+  },
+  "merge_allowed": true,
+  "captured_http": [
+    {
+      "url": "https://fixture.invalid/api/workspace/github/prs/17/merge?workspace_root=%2Ffixture%2Fgithub-workspace-A",
+      "method": "POST",
+      "body": {
+        "method": "merge"
+      }
+    }
+  ]
+}

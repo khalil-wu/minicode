@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { LanguageProvider } from "../i18n";
 import { useAppStore } from "../stores";
+import { useSettingsHostStore } from "../hooks/useSettingsHost";
 import { StorageTab } from "./StorageTab";
 
 const session = vi.hoisted(() => ({ id: "storage-review-session" }));
@@ -232,8 +233,8 @@ it("renders workspace_root folder usage when reported, includes light accent blu
   const { readFileSync } = await import("node:fs");
   const { resolve } = await import("node:path");
   const cssText = readFileSync(resolve(process.cwd(), "src.v2/overlays/StorageTab.css"), "utf8");
-  expect(cssText).toContain('[data-theme="light"] .settings-storage-breakdown');
-  expect(cssText).toContain("--app-color-accent-blue: #0285ff;");
+  expect(cssText).toContain(".settings-storage-breakdown");
+  expect(cssText).toContain("--storage-chat-color:");
   let afterDelete = false;
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const path = new URL(String(input)).pathname;
@@ -534,4 +535,99 @@ it("FE-STORAGE-CLEANUP-SUCCESS-OMITS-COUNTS: includes real deleted, skipped, and
     "success", undefined, undefined, { id: "storage-pending-toast" },
   ));
   partialView.unmount();
+});
+
+it("W10CHK-03 / W10FW12B-01: loads remote host storage via settingsRequest, discards stale host reads, and gates window-local actions", async () => {
+  const openConnection = vi.fn(async () => {});
+  let resolveSlowLocal!: (val: unknown) => void;
+  const slowLocalUsage = new Promise(resolve => { resolveSlowLocal = resolve; });
+  const remoteUsage = {
+    path: "/remote/minicode-data",
+    root_bytes: 51_200,
+    total_bytes: 51_200,
+    categories: [
+      { name: "chats", bytes: 30_000 },
+      { name: "worktrees", bytes: 21_200 },
+    ],
+  };
+  const proxyCalls: Array<[string, string]> = [];
+  const settingsProxy = vi.fn(async (targetHost: string, action: string) => {
+    proxyCalls.push([targetHost, action]);
+    if (targetHost === "local") return slowLocalUsage;
+    return remoteUsage;
+  });
+
+  const prevHosts = useSettingsHostStore.getState();
+  const prevDesktop = (runtime as Record<string, unknown>).desktop;
+  const localHost = { id: "local", displayName: "Local", kind: "local" as const };
+  const remoteHost = { id: "ssh:storage-node", displayName: "Storage Node", kind: "ssh" as const };
+  (runtime as Record<string, unknown>).desktop = {
+    settings: { listHosts: async () => [localHost, remoteHost], request: settingsProxy },
+    connections: { open: openConnection, onChanged: () => () => {} },
+  };
+  useSettingsHostStore.setState({ hosts: [localHost, remoteHost], selectedHostId: "local", error: "" });
+  const fetchSpy = vi.fn();
+  vi.stubGlobal("fetch", fetchSpy);
+  try {
+    render(<StorageTab />);
+    await waitFor(() => expect(proxyCalls).toContainEqual(["local", "read-storage"]));
+
+    // Switch to remote host -> fetches remote usage through settingsRequest and renders breakdown live
+    act(() => useSettingsHostStore.getState().selectHost("ssh:storage-node"));
+    expect(await screen.findByTestId("storage-remote-host-banner")).toBeTruthy();
+    expect(await screen.findByText("/remote/minicode-data")).toBeTruthy();
+    expect(proxyCalls).toContainEqual(["ssh:storage-node", "read-storage"]);
+
+    // Late local response must NOT overwrite remote host usage
+    await act(async () => { resolveSlowLocal({ ...usage, path: "C:/stale-local-data" }); });
+    expect(screen.queryByText("C:/stale-local-data")).toBeNull();
+    expect(screen.getByText("/remote/minicode-data")).toBeTruthy();
+
+    // Window-local actions (Browse folder & Cleanup review) are disabled on mismatch; remote window button opens target host
+    expect(screen.getByRole("button", { name: "浏览 /remote/minicode-data" })).toHaveProperty("disabled", true);
+    expect(screen.getByRole("button", { name: "查看" })).toHaveProperty("disabled", true);
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    const openButtons = screen.getAllByRole("button", { name: "打开 Storage Node 窗口" });
+    fireEvent.click(openButtons[0]);
+    await waitFor(() => expect(openConnection).toHaveBeenCalledExactlyOnceWith("ssh:storage-node"));
+  } finally {
+    useSettingsHostStore.setState(prevHosts);
+    (runtime as Record<string, unknown>).desktop = prevDesktop;
+  }
+});
+
+it("W11SET-11: renders Incomplete scan badge and remote cleanup version gate when cleanup is unsupported", async () => {
+  const prevHosts = useSettingsHostStore.getState();
+  const prevDesktop = (runtime as Record<string, unknown>).desktop;
+  const localHost = { id: "local", displayName: "Local", kind: "local" as const };
+  const remoteHost = { id: "ssh:old-node", displayName: "Old Node", kind: "ssh" as const };
+  try {
+    (runtime as Record<string, unknown>).desktop = {
+      settings: {
+        listHosts: async () => [localHost, remoteHost],
+        request: async () => ({
+          ...usage,
+          incomplete: true,
+          cleanup_supported: false,
+          categories: usage.categories.map((cat, idx) => (idx === 0 ? { ...cat, incomplete: true } : cat)),
+        }),
+      },
+      connections: {
+        open: vi.fn(),
+        onChanged: () => () => {},
+      },
+    };
+    useSettingsHostStore.setState({
+      hosts: [localHost, remoteHost],
+      selectedHostId: "ssh:old-node",
+      error: "",
+    });
+    render(<StorageTab active />);
+    expect(await screen.findByTestId("storage-incomplete-badge")).toBeTruthy();
+    expect(screen.getByTestId("storage-remote-cleanup-version-gate")).toBeTruthy();
+  } finally {
+    useSettingsHostStore.setState(prevHosts);
+    (runtime as Record<string, unknown>).desktop = prevDesktop;
+  }
 });

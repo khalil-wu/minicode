@@ -33,6 +33,10 @@ def test_legacy_active_version_cannot_select_a_manifest_outside_its_plugin(tmp_p
         json.dumps({"version": "../../../outside"}), encoding="utf-8",
     )
 
+    # Fail closed: a poisoned active.json pointing outside the plugin selects nothing.
+    assert _active_versioned_manifests(root) == []
+    # Without a poisoned active.json, the valid local versioned manifest is discovered.
+    (plugin / "active.json").unlink()
     assert _active_versioned_manifests(root) == [local_manifest]
 
 

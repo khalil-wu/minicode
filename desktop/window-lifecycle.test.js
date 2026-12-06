@@ -90,3 +90,73 @@ test("actual rollback preparation orders committed closes, backend exit and trus
   assert.deepEqual(events, ["restarts-disabled", "mini-close-prepared", "mini-drafts-committed-and-window-closed", "drafts-committed-and-windows-closed", "all-owned-resources-exited", "cli"]);
   assert.equal(context.rollbackPreparationInProgress, true);
 });
+
+test("closeWindowsAfterDraftCommit never deadlocks on cancel, renderer crash, or prevented unload timeout", async () => {
+  // 1. User cancels close confirmation -> immediate rejection with ERR_WINDOW_CLOSE_CANCELLED
+  const cancelledWindow = new EventEmitter();
+  cancelledWindow.isDestroyed = () => false;
+  cancelledWindow.close = () => { queueMicrotask(() => cancelledWindow.emit("close-cancelled")); };
+  await assert.rejects(
+    closeWindowsAfterDraftCommit([cancelledWindow], { timeoutMs: 200 }),
+    error => error.code === "ERR_WINDOW_CLOSE_CANCELLED",
+  );
+
+  // 2. Renderer crashes during close -> destroyed and resolved cleanly
+  const crashedWindow = new EventEmitter();
+  let destroyed = false;
+  crashedWindow.webContents = new EventEmitter();
+  crashedWindow.isDestroyed = () => destroyed;
+  crashedWindow.destroy = () => { destroyed = true; crashedWindow.emit("closed"); };
+  crashedWindow.close = () => { queueMicrotask(() => crashedWindow.webContents.emit("render-process-gone", {}, { reason: "crashed" })); };
+  await closeWindowsAfterDraftCommit([crashedWindow], { timeoutMs: 200 });
+  assert.equal(destroyed, true);
+
+  // 3. Unload stays blocked until timeout: forceOnTimeout=false rejects, forceOnTimeout=true destroys and resolves
+  const stuckWindow = new EventEmitter();
+  let stuckDestroyed = false;
+  stuckWindow.webContents = new EventEmitter();
+  stuckWindow.isDestroyed = () => stuckDestroyed;
+  stuckWindow.destroy = () => { stuckDestroyed = true; stuckWindow.emit("closed"); };
+  stuckWindow.close = () => { stuckWindow.webContents.emit("will-prevent-unload", { preventDefault() {} }); };
+  await assert.rejects(
+    closeWindowsAfterDraftCommit([stuckWindow], { timeoutMs: 30, forceOnTimeout: false }),
+    error => error.code === "ERR_WINDOW_CLOSE_TIMEOUT",
+  );
+  assert.equal(stuckDestroyed, false);
+
+  await closeWindowsAfterDraftCommit([stuckWindow], { timeoutMs: 30, forceOnTimeout: true });
+  assert.equal(stuckDestroyed, true);
+});
+
+test("prepareAutomaticRollback resets rollbackPreparationInProgress and restores sidecar/mini state on close cancellation", async () => {
+  const source = fs.readFileSync(path.join(__dirname, "main.js"), "utf8");
+  const prepare = source.slice(source.indexOf("async function prepareAutomaticRollback()"), source.indexOf('app.on("before-quit"'));
+  const events = [];
+  const context = {
+    module: { exports: {} },
+    path,
+    process: { platform: "darwin", resourcesPath: "current-resources" },
+    rollbackPreparationInProgress: false,
+    PYTHON_COMMAND: "python3",
+    app: { isPackaged: false, getPath: () => "current-user-data" },
+    backendSidecar: {
+      requestBackendStop() { events.push("stop-requested"); },
+      resetStopRequested() { events.push("stop-reset"); },
+    },
+    miniQuickChat: {
+      prepareClose() { events.push("mini-prepare"); },
+      cancelClose() { events.push("mini-cancel"); },
+    },
+    windowManager: { getMainWindows: () => ["main-win"], getAuxiliaryWindows: () => [] },
+    async closeWindowsAfterDraftCommit(windows) {
+      if (windows.length > 0) throw Object.assign(new Error("Window close was cancelled by the user."), { code: "ERR_WINDOW_CLOSE_CANCELLED" });
+    },
+    async drainDesktopResources() { events.push("drain-should-not-run"); },
+    getAppRoot: () => "current-resources",
+    updater: { async prepareRollbackData() { events.push("rollback-should-not-run"); } },
+  };
+  vm.runInNewContext(`${prepare}\nmodule.exports=prepareAutomaticRollback;`, context);
+  await assert.rejects(context.module.exports(), /cancelled/i);
+  assert.equal(context.rollbackPreparationInProgress, false);
+  assert.deepEqual(events, ["stop-requested", "mini-prepare", "mini-cancel", "stop-reset"]);
+});

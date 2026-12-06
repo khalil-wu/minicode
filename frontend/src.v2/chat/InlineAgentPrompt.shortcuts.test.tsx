@@ -54,7 +54,7 @@ const receiveComputerApproval = (conversationId = "A") => {
 const computerResponse = (conversationId: string, action = "accept") => ({
   type: "control_response", request_id: `app-${conversationId}`, conversation_id: conversationId,
   turn_id: `turn-${conversationId}`, message_id: `message-${conversationId}`, task_id: `task-${conversationId}`,
-  response: { subtype: "success", response: action === "accept" ? { action, content: { persist: "session" } } : { action } },
+  response: { subtype: "success", response: action === "accept" ? { action, content: {}, _meta: { persist: "session" } } : { action } },
 });
 const KeyboardHarness = () => { useKeyboardShortcuts(); return null; };
 

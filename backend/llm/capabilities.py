@@ -80,6 +80,16 @@ class CapabilityCheck:
     capabilities: ProviderCapabilities | None = None
 
 
+def _safe_hostname(url: str) -> str | None:
+    raw = str(url or "").strip()
+    if not raw:
+        return None
+    try:
+        return urlparse(raw).hostname
+    except ValueError:
+        return None
+
+
 def _normalized_base_url(settings: LLMSettings, wire_api: str) -> str:
     base_url = str(settings.base_url or "").strip()
     if not base_url:
@@ -214,7 +224,7 @@ def capabilities_from_openai_settings(
         native_compaction=(
             wire_api == "responses" and not dedicated_image_model and (
                 settings.native_compaction if settings.native_compaction is not None
-                else urlparse(base_url or "https://api.openai.com/v1").hostname == "api.openai.com"
+                else _safe_hostname(base_url or "https://api.openai.com/v1") in {"api.openai.com", "chatgpt.com"}
             )
         ),
         prompt_caching=False if dedicated_image_model else None,
@@ -227,31 +237,60 @@ def capabilities_from_openai_settings(
     )
 def capabilities_from_settings(settings: LLMSettings, *, provider: str) -> ProviderCapabilities:
     """Describe a declared wire/model contract before a client exists."""
-    if settings.wire_api != "anthropic":
+    wire_api = str(settings.wire_api or "").strip().lower()
+    if wire_api != "anthropic":
         return capabilities_from_openai_settings(settings, provider=provider)
-    configured = settings.reasoning_effort.strip().lower()
-    effective = "" if configured == "off" else configured
+    configured = str(settings.reasoning_effort or "").strip().lower()
+    effective = "" if configured in {"off", "none"} else configured
     supported = bool(configured or settings.reasoning_effort_levels)
     levels = tuple(dict.fromkeys(("off", *settings.reasoning_effort_levels))) if settings.reasoning_effort_levels else tuple(dict.fromkeys(("off", "high", configured))) if configured else ()
     base = capabilities_from_openai_settings(replace(settings, wire_api="responses"), provider=provider)
-    return replace(base, wire_api="anthropic", provider_id=provider, streaming=True, tool_calling=True,
+    preserved_limitations = tuple(
+        item for item in base.limitations if not str(item).startswith("unsupported_openai_wire_api:")
+    )
+    resolved_provider_id = _provider_id(provider, settings, "anthropic")
+    return replace(
+        base,
+        wire_api="anthropic",
+        provider_id=resolved_provider_id,
+        streaming=True,
+        tool_calling=True,
         parallel_tool_calls=True if settings.parallel_tool_calls is None else settings.parallel_tool_calls,
-        json_mode=False, reasoning_effort=bool((settings.thinking_budget if configured != "off" else 0) or effective),
-        reasoning_effort_supported=supported, reasoning_effort_levels=levels,
-        configured_reasoning_effort=configured, effective_reasoning_effort=effective,
-        wire_reasoning_effort="", wire_reasoning_effort_levels=(), reasoning_effort_wire_map={},
-        native_compaction=False, image_generation=False, prompt_caching=True,
-        native_cache_editing=False, cache_deleted_usage=False, confidence="api_contract", limitations=())
+        json_mode=False,
+        reasoning_effort=bool(((settings.thinking_budget if (settings.thinking_budget or 0) > 0 else 0) if configured not in {"off", "none"} else 0) or effective),
+        reasoning_effort_supported=supported,
+        reasoning_effort_levels=levels,
+        configured_reasoning_effort=configured,
+        effective_reasoning_effort=effective,
+        wire_reasoning_effort="",
+        wire_reasoning_effort_levels=(),
+        reasoning_effort_wire_map={},
+        native_compaction=False,
+        image_generation=False,
+        prompt_caching=True,
+        native_cache_editing=False,
+        cache_deleted_usage=False,
+        confidence="api_contract",
+        limitations=preserved_limitations,
+    )
 
 
 def capabilities_from_anthropic_adapter(adapter: Any) -> ProviderCapabilities:
     spec = getattr(adapter, "provider_adapter_spec", None)
     model = str(getattr(adapter, "_model", "") or "").strip()
     base_url = str(getattr(adapter, "_base_url", "") or "").strip()
-    configured_effort = getattr(adapter, "_configured_reasoning_effort", "")
-    effective_effort = getattr(adapter, "_reasoning_effort", "")
+    configured_effort = str(getattr(adapter, "_configured_reasoning_effort", "") or "")
+    effective_effort = str(getattr(adapter, "_reasoning_effort", "") or "")
     declared_efforts = getattr(adapter, "_reasoning_effort_levels", ())
     effort_control = bool(configured_effort or declared_efforts)
+    raw_thinking_budget = getattr(adapter, "_thinking_budget", None)
+    active_thinking_budget = (
+        raw_thinking_budget
+        if configured_effort.strip().lower() not in {"off", "none"}
+        and isinstance(raw_thinking_budget, (int, float))
+        and raw_thinking_budget > 0
+        else 0
+    )
     cache_editing = bool(
         getattr(adapter, "_cache_editing_beta_header", "")
         and not getattr(adapter, "_cache_editing_disabled_reason", "")
@@ -271,7 +310,7 @@ def capabilities_from_anthropic_adapter(adapter: Any) -> ProviderCapabilities:
         ),
         parallel_tool_calls=True if parallel_policy is None else parallel_policy,
         json_mode=False,
-        reasoning_effort=bool(getattr(adapter, "_thinking_budget", None) or effective_effort),
+        reasoning_effort=bool(active_thinking_budget or effective_effort),
         reasoning_effort_levels=adapter.supported_reasoning_efforts() if effort_control else (),
         configured_reasoning_effort=configured_effort,
         effective_reasoning_effort=effective_effort,
@@ -314,7 +353,7 @@ def capabilities_for_adapter(adapter: Any) -> ProviderCapabilities:
     settings = getattr(adapter, "_settings", None)
     if isinstance(settings, LLMSettings):
         provider = str(settings.provider or "custom")
-        return capabilities_from_openai_settings(settings, provider=provider)
+        return capabilities_from_settings(settings, provider=provider)
 
     model_definition = getattr(adapter, "_model", None)
     if model_definition is not None and not isinstance(model_definition, str):

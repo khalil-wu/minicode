@@ -1,19 +1,25 @@
 import type { WorkbenchContextRef } from "../stores/types";
 import { apiBase, authHeaders, fetchWithTimeout } from "../protocol/api";
 import { appendWorkspaceOwner, workspaceRequestOwner } from "../protocol/workspace-owner";
+import { normalizeWorkspacePath, workspacePathWithin, workspaceRootsEqual } from "../lib/workspace-path";
 
 export type WorkbenchContextSource = "problems" | "git" | "terminal" | "codebase";
 
 export const MAX_WORKBENCH_CONTEXT_CHARS = 8000;
 
-let activeTerminalSnapshotReader: (() => string) | null = null;
+const terminalSnapshotReaders: Array<() => string> = [];
 
 export function registerTerminalSnapshotReader(reader: (() => string) | null): () => void {
-  activeTerminalSnapshotReader = reader;
+  if (!reader) {
+    terminalSnapshotReaders.length = 0;
+    return () => {};
+  }
+  const existingIndex = terminalSnapshotReaders.indexOf(reader);
+  if (existingIndex >= 0) terminalSnapshotReaders.splice(existingIndex, 1);
+  terminalSnapshotReaders.push(reader);
   return () => {
-    if (activeTerminalSnapshotReader === reader) {
-      activeTerminalSnapshotReader = null;
-    }
+    const idx = terminalSnapshotReaders.lastIndexOf(reader);
+    if (idx >= 0) terminalSnapshotReaders.splice(idx, 1);
   };
 }
 
@@ -43,27 +49,118 @@ export function workbenchContextReference(
   };
 }
 
-async function collectProblemsSnapshot(): Promise<string> {
+async function collectProblemsSnapshot(workspaceRoot?: string): Promise<string> {
+  let targetRoot = workspaceRoot?.trim() || "";
+  if (!targetRoot) {
+    try {
+      const { useAppStore } = await import("../stores");
+      targetRoot = useAppStore.getState().workingDirectory?.trim() || "";
+    } catch {
+      // Pure unit tests may run without a store.
+    }
+  }
   try {
     const monaco = await import("../panels/monacoRuntime");
+    const lines: string[] = [];
+    const seen = new Set<string>();
+
+    if (targetRoot) {
+      try {
+        const { collectWorkspaceProblems } = await import("../panels/workspaceProblems");
+        const workerProblems = await collectWorkspaceProblems(monaco, targetRoot);
+        for (const item of workerProblems) {
+          if (item.severity !== "error" && item.severity !== "warning") continue;
+          const level = item.severity === "error" ? "Error" : "Warning";
+          const entry = `[${level}] ${item.path}:${item.range.startLineNumber}:${item.range.startColumn} ${item.message.trim()}`;
+          if (!seen.has(entry)) {
+            seen.add(entry);
+            lines.push(entry);
+          }
+        }
+      } catch {
+        // Fall through to Monaco model markers if TS worker is not initialized.
+      }
+    }
+
     const getMarkers = monaco.editor?.getModelMarkers;
-    if (typeof getMarkers !== "function") {
+    if (typeof getMarkers === "function") {
+      const markers = getMarkers({})
+        .filter((marker) => {
+          if (!marker || marker.severity < 4 || typeof marker.message !== "string" || !marker.message.trim()) return false;
+          if (!targetRoot) return true;
+          const markerPath = marker.resource?.fsPath || marker.resource?.path || "";
+          return markerPath ? workspacePathWithin(markerPath, targetRoot) : false;
+        })
+        .sort((a, b) => b.severity - a.severity || String(a.resource).localeCompare(String(b.resource)) || a.startLineNumber - b.startLineNumber);
+      for (const marker of markers) {
+        const level = marker.severity >= 8 ? "Error" : "Warning";
+        const rawPath = marker.resource?.fsPath || marker.resource?.path || marker.resource?.toString?.() || "unknown";
+        const filePath = rawPath === "unknown" ? rawPath : normalizeWorkspacePath(rawPath);
+        const entry = `[${level}] ${filePath}:${marker.startLineNumber}:${marker.startColumn} ${marker.message.trim()}`;
+        if (!seen.has(entry)) {
+          seen.add(entry);
+          lines.push(entry);
+        }
+      }
+    }
+
+    if (lines.length === 0) {
       return "No active diagnostics reported in the workspace.";
     }
-    const markers = getMarkers({})
-      .filter((marker) => marker && marker.severity >= 4 && typeof marker.message === "string" && marker.message.trim())
-      .sort((a, b) => b.severity - a.severity || String(a.resource).localeCompare(String(b.resource)) || a.startLineNumber - b.startLineNumber);
-    if (markers.length === 0) {
-      return "No active diagnostics reported in the workspace.";
-    }
-    const lines = markers.map((marker) => {
-      const level = marker.severity >= 8 ? "Error" : "Warning";
-      const filePath = marker.resource?.path || marker.resource?.toString?.() || "unknown";
-      return `[${level}] ${filePath}:${marker.startLineNumber}:${marker.startColumn} ${marker.message.trim()}`;
-    });
     return truncateWorkbenchSnapshot(lines.join("\n"), MAX_WORKBENCH_CONTEXT_CHARS, "head");
   } catch {
     return "No active diagnostics reported in the workspace.";
+  }
+}
+
+async function fetchRemoteGitSnapshot(targetRoot: string): Promise<string> {
+  if (typeof fetch !== "function") {
+    return "Working tree is clean or not a Git repository.";
+  }
+  try {
+    const owner = workspaceRequestOwner();
+    const statusUrl = new URL("/api/workspace/git/status", apiBase());
+    statusUrl.searchParams.set("workspace_root", targetRoot);
+    appendWorkspaceOwner(statusUrl, owner);
+    const diffUrl = new URL("/api/workspace/git/diff", apiBase());
+    diffUrl.searchParams.set("workspace_root", targetRoot);
+    diffUrl.searchParams.set("source", "uncommitted");
+    appendWorkspaceOwner(diffUrl, owner);
+    const [statusResp, diffResp] = await Promise.all([
+      fetchWithTimeout(statusUrl, { headers: authHeaders() }).catch(() => null),
+      fetchWithTimeout(diffUrl, { headers: authHeaders() }).catch(() => null),
+    ]);
+    const statusData = statusResp?.ok ? await statusResp.json().catch(() => null) : null;
+    const diffData = diffResp?.ok ? await diffResp.json().catch(() => null) : null;
+    if (statusData?.is_git_repo === false || diffData?.is_git_repo === false) {
+      return "Working tree is clean or not a Git repository.";
+    }
+    const sections: string[] = [`Workspace: ${targetRoot}`];
+    if (typeof statusData?.branch === "string" && statusData.branch) {
+      sections.push(`Branch: ${statusData.branch}`);
+    }
+    const files = Array.isArray(diffData?.files) ? diffData.files as Array<{ path?: string; status?: string; additions?: number; deletions?: number; patch?: string }> : [];
+    const seenPatchPaths = new Set<string>();
+    const patches: string[] = [];
+    if (files.length > 0) {
+      sections.push(`Changed files (${files.length}):\n${files.map((f) => `- [${f.status ?? "M"}] ${f.path ?? ""} (+${f.additions ?? 0}/-${f.deletions ?? 0})`).join("\n")}`);
+      for (const file of files) {
+        const key = normalizeWorkspacePath(String(file.path ?? ""));
+        if (key && file.patch && !seenPatchPaths.has(key)) {
+          seenPatchPaths.add(key);
+          patches.push(`--- ${file.path}\n${file.patch}`);
+        }
+      }
+    }
+    const diffText = patches.join("\n\n") || (typeof diffData?.diff === "string" ? diffData.diff : "");
+    if (diffText.trim()) {
+      sections.push(`Diff excerpt:\n${truncateWorkbenchSnapshot(diffText, Math.floor(MAX_WORKBENCH_CONTEXT_CHARS / 2), "head")}`);
+    } else {
+      sections.push("Status: clean (no staged, unstaged, or untracked changes).");
+    }
+    return truncateWorkbenchSnapshot(sections.join("\n\n"), MAX_WORKBENCH_CONTEXT_CHARS, "head");
+  } catch {
+    return "Working tree is clean or not a Git repository.";
   }
 }
 
@@ -76,11 +173,16 @@ async function collectGitSnapshot(workspaceRoot?: string): Promise<string> {
     return "Working tree is clean or not a Git repository.";
   }
   const git = state.gitChanges;
+  const requestedRoot = workspaceRoot?.trim() || "";
+  const storeGitRoot = git.workspaceRoot?.trim() || state.workingDirectory?.trim() || "";
+  if (requestedRoot && storeGitRoot && !workspaceRootsEqual(requestedRoot, storeGitRoot)) {
+    return fetchRemoteGitSnapshot(requestedRoot);
+  }
   if (git.isGitRepo === false) {
     return "Working tree is clean or not a Git repository.";
   }
   const sections: string[] = [];
-  const root = workspaceRoot?.trim() || git.workspaceRoot || state.workingDirectory;
+  const root = requestedRoot || git.workspaceRoot || state.workingDirectory;
   if (root) sections.push(`Workspace: ${root}`);
 
   const activeConversation = state.conversations.find((item) => item.id === state.conversationId);
@@ -97,13 +199,19 @@ async function collectGitSnapshot(workspaceRoot?: string): Promise<string> {
   if (git.untracked.length > 0) {
     sections.push(`Untracked files (${git.untracked.length}):\n${git.untracked.map((file) => `- ${file}`).join("\n")}`);
   }
-  const diffPatches = [
+  const seenPaths = new Set<string>();
+  const diffPatches: string[] = [];
+  for (const file of [
     ...(git.comparison?.files ?? []),
     ...git.staged,
     ...git.workingTree,
-  ]
-    .map((file) => (file.patch ? `--- ${file.path}\n${file.patch}` : ""))
-    .filter(Boolean);
+  ]) {
+    if (!file.patch) continue;
+    const normalizedPath = normalizeWorkspacePath(file.path);
+    if (seenPaths.has(normalizedPath)) continue;
+    seenPaths.add(normalizedPath);
+    diffPatches.push(`--- ${file.path}\n${file.patch}`);
+  }
   const diffPreview = diffPatches.join("\n\n");
   if (diffPreview.trim()) {
     sections.push(`Diff excerpt:\n${truncateWorkbenchSnapshot(diffPreview, Math.floor(MAX_WORKBENCH_CONTEXT_CHARS / 2), "head")}`);
@@ -118,10 +226,43 @@ async function collectGitSnapshot(workspaceRoot?: string): Promise<string> {
   return truncateWorkbenchSnapshot(sections.join("\n\n"), MAX_WORKBENCH_CONTEXT_CHARS, "head");
 }
 
-function collectTerminalSnapshot(): string {
-  const raw = activeTerminalSnapshotReader?.() ?? "";
-  const trimmed = truncateWorkbenchSnapshot(raw, MAX_WORKBENCH_CONTEXT_CHARS, "tail");
-  return trimmed || "No active terminal output available.";
+async function collectTerminalSnapshot(workspaceRoot?: string): Promise<string> {
+  for (let i = terminalSnapshotReaders.length - 1; i >= 0; i -= 1) {
+    try {
+      const raw = terminalSnapshotReaders[i]?.() ?? "";
+      const trimmed = truncateWorkbenchSnapshot(raw, MAX_WORKBENCH_CONTEXT_CHARS, "tail");
+      if (trimmed) return trimmed;
+    } catch {
+      // Try next registered terminal reader or store fallback.
+    }
+  }
+  try {
+    const { useAppStore } = await import("../stores");
+    const state = useAppStore.getState();
+    const targetRoot = workspaceRoot?.trim() || state.workingDirectory?.trim() || "";
+    const activeConvId = state.conversationId?.trim() || "";
+    const snapshots = Object.values(state.terminalSnapshots ?? {})
+      .filter((snap) => Boolean(snap && typeof snap.output === "string" && snap.output.trim()))
+      .filter((snap) => {
+        if (activeConvId && snap.conversationId === activeConvId) return true;
+        if (targetRoot && snap.cwd) {
+          return workspaceRootsEqual(snap.cwd, targetRoot) || workspacePathWithin(snap.cwd, targetRoot);
+        }
+        return !activeConvId && !targetRoot;
+      })
+      .sort((a, b) => (b.capturedAt ?? 0) - (a.capturedAt ?? 0));
+    if (snapshots.length > 0) {
+      const combined = snapshots
+        .slice(0, 3)
+        .map((snap) => (snap.cwd ? `$ [cwd: ${snap.cwd}]\n${snap.output}` : snap.output))
+        .join("\n\n---\n\n");
+      const trimmed = truncateWorkbenchSnapshot(combined, MAX_WORKBENCH_CONTEXT_CHARS, "tail");
+      if (trimmed) return trimmed;
+    }
+  } catch {
+    // Store may be unavailable in pure unit tests.
+  }
+  return "No active terminal output available.";
 }
 
 async function collectCodebaseSnapshot(workspaceRoot?: string, query?: string): Promise<string> {
@@ -177,8 +318,8 @@ export async function collectWorkbenchContextSnapshot(
   workspaceRoot?: string,
   query?: string,
 ): Promise<string> {
-  if (source === "problems") return collectProblemsSnapshot();
+  if (source === "problems") return collectProblemsSnapshot(workspaceRoot);
   if (source === "git") return collectGitSnapshot(workspaceRoot);
   if (source === "codebase") return collectCodebaseSnapshot(workspaceRoot, query);
-  return collectTerminalSnapshot();
+  return collectTerminalSnapshot(workspaceRoot);
 }

@@ -41,7 +41,7 @@ class GuardianReviewerPool:
             raise GuardianReviewError("prompt_build", str(exc)) from exc
 
     async def review(self, *, key: GuardianReviewerReuseKey, runtime_arguments: dict[str, Any], prompt_factory, cancel_event, parent_context,
-        deadline: float, force_fresh: bool = False, preserve_parent_history: bool = False):
+        deadline: float | None, force_fresh: bool = False, preserve_parent_history: bool = False):
         task = asyncio.current_task()
         self.active_tasks.add(task)
         reviewer = None

@@ -166,3 +166,83 @@ def test_latex_compile_validation_and_boundary_errors(tmp_path: Path) -> None:
             json={"path": bad_path},
         )
         assert resp.status_code == 400, f"{bad_path}: {resp.status_code} {resp.text}"
+
+
+def test_fe001_synctex_source_map_parsing_and_workspace_scoping(tmp_path: Path) -> None:
+    import gzip
+    from backend.workspace.latex_compiler import parse_synctex_bytes
+
+    ws = tmp_path / "ws"
+    sections = ws / "sections"
+    sections.mkdir(parents=True)
+    main_tex = ws / "main.tex"
+    intro_tex = sections / "intro.tex"
+    outside_tex = tmp_path / "outside.tex"
+    main_tex.write_text("\\documentclass{article}\n\\begin{document}\nHi\n\\end{document}\n", encoding="utf-8")
+    intro_tex.write_text("Intro text\n", encoding="utf-8")
+    outside_tex.write_text("Secret outside\n", encoding="utf-8")
+
+    sp = 65536
+    raw_synctex = "\n".join([
+        "SyncTeX Version:1",
+        f"Input:1:{main_tex}",
+        f"Input:2:./sections/intro.tex",
+        f"Input:3:{outside_tex}",
+        "Output:pdf",
+        "Magnification:1000",
+        "Unit:1",
+        "X Offset:0",
+        "Y Offset:0",
+        "Content:",
+        "{1",
+        f"[1,12:{72 * sp},{120 * sp}:{400 * sp},{14 * sp},{2 * sp}",
+        f"(2,42:{72 * sp},{300 * sp}:{380 * sp},{12 * sp},{2 * sp}",
+        f"(3,9:{72 * sp},{400 * sp}:{380 * sp},{12 * sp},{2 * sp}",
+        "}1",
+    ]).encode("utf-8")
+
+    parsed = parse_synctex_bytes(
+        gzip.compress(raw_synctex),
+        workspace_root=ws,
+        source_dir=ws,
+        main_relative_path="main.tex",
+    )
+    assert parsed is not None
+    assert parsed["main_file"] == "main.tex"
+    assert parsed["files"] == ["main.tex", "sections/intro.tex"]
+    assert "outside.tex" not in " ".join(parsed["files"])
+    page1 = parsed["pages"]["1"]
+    assert len(page1) == 2
+    assert page1[0]["file"] == 0 and page1[0]["line"] == 12
+    assert page1[1]["file"] == 1 and page1[1]["line"] == 42
+
+
+@pytest.mark.asyncio
+async def test_fe001_real_pdflatex_compile_emits_synctex_source_map(tmp_path: Path, monkeypatch) -> None:
+    from backend.workspace.latex_compiler import compile_latex_file, detect_latex_compiler
+
+    if detect_latex_compiler(preferred_compiler="texlive", preferred_engine="pdflatex") is None:
+        pytest.skip("Host pdflatex not installed")
+
+    monkeypatch.setenv("MINICODE_LATEX_COMPILER", "pdflatex")
+    ws = tmp_path / "latex-ws"
+    sub = ws / "sections"
+    sub.mkdir(parents=True)
+    (sub / "chapter.tex").write_text("Chapter body line one.\n", encoding="utf-8")
+    (ws / "paper.tex").write_text(
+        "\\documentclass{article}\n"
+        "\\begin{document}\n"
+        "Main line three.\n"
+        "\\input{sections/chapter}\n"
+        "\\end{document}\n",
+        encoding="utf-8",
+    )
+
+    res = await compile_latex_file(ws, "paper.tex")
+    assert res["ok"] is True, res
+    assert res.get("compile_id")
+    source_map = res.get("source_map")
+    assert source_map is not None
+    assert "paper.tex" in source_map["files"]
+    assert "sections/chapter.tex" in source_map["files"]
+    assert len(source_map["pages"].get("1", [])) > 0

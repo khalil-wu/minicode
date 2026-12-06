@@ -13,6 +13,10 @@ from backend.tools.embedded_browser_service import EmbeddedBrowserService
 
 
 SOURCE = "builtin:cua_repl-selection"
+_BUNDLED_SYSTEM_CUA_SOURCES = frozenset({
+    "plugin:unified-computer-use@minicode-bundled",
+    "plugin:unified-computer-use@openai-bundled",
+})
 
 
 async def _browser_enabled(warnings) -> bool:
@@ -40,9 +44,19 @@ async def select_cua_config(configs, *, runtime, policy, warnings):
         if not is_configured_cua(selected):
             return None  # The canonical name belongs to an ordinary explicit server.
         selected = runtime.apply_authority(selected)
-        if not selected.enabled or not selected.source.startswith("plugin:") or not is_native_cua(selected):
+        if (
+            not selected.enabled
+            and not selected.disabled_reason
+            and selected.source in _BUNDLED_SYSTEM_CUA_SOURCES
+        ):
+            # The hidden system `unified-computer-use` bundle ships `cua_repl`
+            # disabled by default so desktop computer-use remains opt-in while
+            # lifecycle hooks stay available. Fall through to automatic browser
+            # CUA selection unless policy denies or restricts it.
+            selected = None
+        elif not selected.enabled or not selected.source.startswith("plugin:") or not is_native_cua(selected):
             return selected
-    elif policy.strict_plugin_only:
+    if selected is None and policy.strict_plugin_only:
         return None
 
     attachment = runtime.snapshot.primary()

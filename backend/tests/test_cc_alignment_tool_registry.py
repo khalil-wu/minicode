@@ -123,6 +123,8 @@ _NON_TOOL_DOC_TOKENS = frozenset(
         "file_system",  # Nested additional_permissions payload.
         "output_hint",  # Optional text accompanying generatedImage() output.
         "yield_control",
+        "archived_worktree",  # Attachment type literal listed by list_worktrees.
+        "environment_context",  # XML block tag referenced by environment/permission tools.
     }
 )
 
@@ -202,6 +204,17 @@ def test_tool_descriptions_never_reference_a_nonexistent_tool(tmp_path) -> None:
         llm_provider=_HostedSearchProvider(),
     )
     real_tools = set(registry.list_tools())
+    known_tool_names = set(real_tools)
+    for name in real_tools:
+        tool = registry.get_tool(name)
+        for getter in ("get_schema", "model_schema"):
+            try:
+                schema = getattr(tool, getter)()
+            except Exception:
+                continue
+            ns_name = str(getattr(schema, "namespace_tool_name", "") or "").strip() if schema is not None else ""
+            if ns_name:
+                known_tool_names.add(ns_name)
     vocabulary: set[str] = set()
     for name in real_tools:
         vocabulary |= _schema_vocabulary(registry.get_tool(name))
@@ -210,7 +223,7 @@ def test_tool_descriptions_never_reference_a_nonexistent_tool(tmp_path) -> None:
     for name in sorted(real_tools):
         text = _tool_facing_text(registry.get_tool(name))
         for token in set(re.findall(r"\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b", text)):
-            if token in real_tools or token in vocabulary:
+            if token in known_tool_names or token in vocabulary:
                 continue
             if token in _NON_TOOL_DOC_TOKENS:
                 continue

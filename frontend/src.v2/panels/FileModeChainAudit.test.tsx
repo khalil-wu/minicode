@@ -31,7 +31,7 @@ vi.mock("../chat/diff/git-review-options", () => ({ readGitReviewOptions: vi.fn(
   is_git_repo: true, current_branch: "feature", default_base_branch: null, branches: [],
   merge_base_sha: null, commits: [], comparison_status: "expected", reason: "default_branch_unavailable",
 })) }));
-vi.mock("../desktop/runtime", () => ({ isDesktop: () => false, desktop: () => null }));
+vi.mock("../desktop/runtime", () => ({ isDesktop: () => false, desktop: () => null, runtime: () => undefined }));
 vi.mock("../components/MonacoDiffView", () => ({ MonacoDiffView: () => null }));
 vi.mock("../lib/monaco-colorize", () => ({
   useColorizedLines: () => [], extractFilePathFromDiff: () => "", guessLanguageFromPath: () => "text",

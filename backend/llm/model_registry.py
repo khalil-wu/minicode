@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from backend.async_cleanup import to_thread_cancel_safe
+from backend.secret_redaction import redact_secrets
 from backend.services.llm_adapter_factory import (
     build_provider_adapter,
     create_session_llm,
@@ -49,9 +51,13 @@ class ModelRegistry:
     async def get_api_key_and_headers(self, model: ModelDefinition) -> dict[str, Any]:
         try:
             await self.runtime.refresh_provider_auth(model.provider)
-            spec = self.runtime.resolve_adapter_spec(model.provider, model.id)
+            spec = await to_thread_cancel_safe(
+                self.runtime.resolve_adapter_spec,
+                model.provider,
+                model.id,
+            )
         except Exception as exc:
-            return {"ok": False, "error": str(exc)}
+            return {"ok": False, "error": redact_secrets(str(exc))}
         return {
             "ok": True,
             "api_key": spec.api_key or None,
@@ -71,11 +77,11 @@ class ModelRegistry:
 
     async def get_provider_auth(self, provider: str) -> dict[str, Any] | None:
         await self.runtime.refresh_provider_auth(provider)
-        return self.runtime.resolve_provider_auth(provider)
+        return await to_thread_cancel_safe(self.runtime.resolve_provider_auth, provider)
 
     async def get_api_key_for_provider(self, provider: str) -> str | None:
         await self.runtime.refresh_provider_auth(provider)
-        result = self.runtime.resolve_provider_auth(provider)
+        result = await to_thread_cancel_safe(self.runtime.resolve_provider_auth, provider)
         auth = result.get("auth") if isinstance(result, dict) else None
         return (
             str(auth.get("api_key") or "") or None

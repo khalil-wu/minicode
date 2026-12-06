@@ -72,13 +72,21 @@ describe("fileIcon", () => {
     expect(iconData("run.sh")).toBe(consoleIcon);
     const closed = folderIcon(false);
     const open = folderIcon(true);
-    const closedSrc = isValidElement<{ src?: string }>(closed) ? closed.props.src : "";
-    const openSrc = isValidElement<{ src?: string }>(open) ? open.props.src : "";
-    expect(closedSrc).toContain("data:image/svg+xml");
-    expect(openSrc).toContain("data:image/svg+xml");
-    expect(openSrc).not.toBe(closedSrc);
-    const cssFolder = folderIcon(false, 18, "styles/css");
-    expect(isValidElement<{ src?: string }>(cssFolder) ? cssFolder.props.src : "").not.toBe(closedSrc);
+    const folderPath = (node: unknown) => {
+      if (!isValidElement<{ children?: unknown }>(node)) return "";
+      const child = node.props.children;
+      return isValidElement<{ d?: string }>(child) ? child.props.d ?? "" : "";
+    };
+    expect(isValidElement<{ "data-folder-state"?: string }>(closed) && closed.type === "svg").toBe(true);
+    expect(isValidElement<{ "data-folder-state"?: string }>(open) && open.type === "svg").toBe(true);
+    expect(isValidElement<{ "data-folder-state"?: string }>(closed) ? closed.props["data-folder-state"] : "").toBe("closed");
+    expect(isValidElement<{ "data-folder-state"?: string }>(open) ? open.props["data-folder-state"] : "").toBe("open");
+    expect(folderPath(closed)).toBeTruthy();
+    expect(folderPath(open)).toBeTruthy();
+    expect(folderPath(open)).not.toBe(folderPath(closed));
+    const sizedFolder = folderIcon(false, 18, "styles/css");
+    expect(isValidElement<{ width?: number; height?: number }>(sizedFolder) ? sizedFolder.props.width : 0).toBe(18);
+    expect(isValidElement<{ width?: number; height?: number }>(sizedFolder) ? sizedFolder.props.height : 0).toBe(18);
   });
 });
 

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from "vitest";
-import { DEFAULT_SHORTCUT_BINDINGS, allowsShortcutSequences, findShortcutConflict, findShortcutConflicts, formatShortcut, formatShortcutForDisplay, isCodeShortcut, matchesShortcut, nativeMenuAccelerators, nativeMenuBindings, nativeShortcutAction, shortcutFromEvent, shortcutsEqual, toElectronAccelerator } from "./keyboard-shortcuts";
+import { DEFAULT_SHORTCUT_BINDINGS, SHORTCUT_COEXISTENCE_GROUPS, SHORTCUT_DEFINITIONS, allowsShortcutSequences, canShortcutsCoexist, findShortcutConflict, findShortcutConflicts, formatShortcut, formatShortcutForDisplay, isCodeShortcut, matchesShortcut, nativeMenuAccelerators, nativeMenuBindings, nativeShortcutAction, shortcutFromEvent, shortcutsEqual, toElectronAccelerator } from "./keyboard-shortcuts";
 import { initialShortcutBindings, initialShortcutKeymap, LS } from "../stores/shared-helpers";
 import { resolveShortcutKeymap, shortcutKeymapActions, updateShortcutKeymap } from "./shortcut-keymap";
 import { useAppStore } from "../stores";
@@ -142,5 +142,37 @@ describe("Source shortcut settings and native accelerator contract", () => {
     const reassigned = updateShortcutKeymap(original, "permissionMenu", { type: "set", accelerator: "Alt+H" });
     expect(reassigned).toEqual([{ command: "permissionMenu", key: "Alt+H" }]);
     expect(resolveShortcutKeymap(reassigned).modelMenu).toEqual(DEFAULT_SHORTCUT_BINDINGS.modelMenu);
+  });
+
+  it("W11DESK-16: registers goToLine in SHORTCUT_DEFINITIONS and enforces Codex 5-group context coexistence matrix", () => {
+    const goToLineDef = SHORTCUT_DEFINITIONS.find((d) => d.id === "goToLine");
+    expect(goToLineDef).toBeTruthy();
+    expect(DEFAULT_SHORTCUT_BINDINGS.goToLine).toEqual(["Mod+L"]);
+    expect(SHORTCUT_COEXISTENCE_GROUPS).toHaveLength(5);
+
+    expect(canShortcutsCoexist("goToLine", "browserAddress")).toBe(true);
+    expect(canShortcutsCoexist("goToLine", "focusBrowserAddressBar")).toBe(true);
+    expect(findShortcutConflicts(DEFAULT_SHORTCUT_BINDINGS, "goToLine", "Mod+L")).toEqual([]);
+    expect(findShortcutConflicts(DEFAULT_SHORTCUT_BINDINGS, "browserAddress", "Mod+L")).toEqual([]);
+
+    expect(canShortcutsCoexist("closeTab", "closeWindow")).toBe(true);
+    expect(canShortcutsCoexist("browser.bookmarkPage", "presentation.duplicateSelection")).toBe(true);
+    expect(canShortcutsCoexist("file.goToDefinition", "navigateForward")).toBe(true);
+    expect(canShortcutsCoexist("composer.toggleDictation", "globalDictationHold")).toBe(true);
+    expect(canShortcutsCoexist("composer.toggleDictation", "globalDictationSingleTap")).toBe(true);
+    expect(canShortcutsCoexist("globalDictationHold", "globalDictationSingleTap")).toBe(false);
+  });
+
+  it("W6FE2-09: displaces multi-chord prefix conflicts and never resurrects explicitly cleared shortcuts", () => {
+    const multi = updateShortcutKeymap([], "modelMenu", { type: "set", accelerator: "Alt+K Alt+S" });
+    const prefixDisplaced = updateShortcutKeymap(multi, "permissionMenu", { type: "set", accelerator: "Alt+K" });
+    expect(resolveShortcutKeymap(prefixDisplaced).permissionMenu).toEqual(["Alt+K"]);
+    expect(resolveShortcutKeymap(prefixDisplaced).modelMenu).toEqual(DEFAULT_SHORTCUT_BINDINGS.modelMenu);
+
+    const cleared = updateShortcutKeymap([], "settings", { type: "clear" });
+    expect(resolveShortcutKeymap(cleared).settings).toEqual([]);
+    const assignedElsewhere = updateShortcutKeymap(cleared, "modelMenu", { type: "set", accelerator: "Mod+Comma" });
+    const releasedElsewhere = updateShortcutKeymap(assignedElsewhere, "modelMenu", { type: "set", accelerator: "Alt+H" });
+    expect(resolveShortcutKeymap(releasedElsewhere).settings).toEqual([]);
   });
 });

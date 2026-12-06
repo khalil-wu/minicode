@@ -3,11 +3,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { handleControlEvent } from "./controlEvents";
 import { useAppStore } from "../stores";
 import type { ServerEvent } from "../protocol/events";
-import { isDesktop, ptyKillConversation, ptyList, embeddedBrowserCloseConversation, embeddedBrowserList, fsWriteFile } from "../desktop/runtime";
+import { isDesktop, desktop, desktopNotificationConversationVisible, ptyKillConversation, ptyList, embeddedBrowserCloseConversation, embeddedBrowserList, fsWriteFile } from "../desktop/runtime";
 import { sendPromptResponseCommand } from "../protocol/ws-outbox";
 
 vi.mock("../desktop/runtime", () => ({
-  desktop: () => undefined,
+  desktop: vi.fn(() => undefined),
+  desktopNotificationConversationVisible: vi.fn((cid: string, active: string | null, settingsOpen: boolean) => Boolean(cid && cid === active && !settingsOpen)),
   isDesktop: vi.fn(() => false),
   ptyKillConversation: vi.fn(async () => 1),
   ptyList: vi.fn(async () => []),
@@ -676,5 +677,98 @@ describe("handleControlEvent", () => {
 
       conversationId: "conv-other",
     });
+  });
+
+  it("W10UX-11, W9FDR-16 (W10FW9B-01) & FE-01: embeds requestId in target, falls back to dot without colliding requestId only when primary returns false, and records strict diff policies", async () => {
+    const { getDiffReviewApprovalPolicy } = await import("./controlEvents");
+    const { setDotNotificationsEnabled } = await import("./completionNotifications");
+    const notify = vi.fn();
+    vi.mocked(isDesktop).mockReturnValue(true);
+    vi.mocked(desktop).mockReturnValue({ notify, hideNotifications: vi.fn() } as never);
+    vi.mocked(desktopNotificationConversationVisible).mockReturnValue(false);
+    setDotNotificationsEnabled(true);
+    useAppStore.setState({
+      conversationId: "conv-active",
+      conversations: [{ id: "conv-bg", title: "Background review", updatedAt: "2026-10-14" }],
+    });
+    try {
+      // Case 1: Primary permission notification returns true -> must NOT double-notify with kind="dot".
+      notify.mockResolvedValueOnce(true);
+      handleControlEvent({
+        type: "control_request",
+        request_id: "diff-primary-delivered",
+        conversation_id: "conv-bg",
+        turn_id: "turn-8",
+        request: {
+          subtype: "diff_review",
+          tool_name: "edit_file",
+          diff: "@@ -1 +1 @@\n-a\n+b",
+        },
+      } as unknown as ServerEvent);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(notify).toHaveBeenCalledTimes(1);
+      expect(notify).toHaveBeenCalledWith(expect.objectContaining({
+        kind: "permission",
+        requestId: "diff-primary-delivered",
+      }));
+
+      // Case 2: Primary returns false (e.g. permissionNotifications=false while dotNotifications=true) ->
+      // falls back to kind="dot" with unique dotId and NO colliding top-level requestId.
+      notify.mockClear();
+      notify.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+      handleControlEvent({
+        type: "control_request",
+        request_id: "diff-human-retry-1",
+        conversation_id: "conv-bg",
+        turn_id: "turn-9",
+        request: {
+          subtype: "diff_review",
+          tool_name: "edit_file",
+          diff: "@@ -1 +1 @@\n-a\n+b",
+          requires_human_approval: true,
+          is_retry: true,
+          request_digest: "digest-abc",
+        },
+      } as unknown as ServerEvent);
+
+      expect(getDiffReviewApprovalPolicy("diff-human-retry-1")).toMatchObject({
+        requiresHumanApproval: true,
+        isRetry: true,
+        requestDigest: "digest-abc",
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(notify).toHaveBeenCalledTimes(2);
+      expect(notify.mock.calls[0]?.[0]).toMatchObject({
+        kind: "permission",
+        requestId: "diff-human-retry-1",
+        turnId: "turn-9",
+        target: expect.objectContaining({
+          kind: "conversation",
+          conversationId: "conv-bg",
+          requestId: "diff-human-retry-1",
+          approvalId: "diff-human-retry-1",
+          turnId: "turn-9",
+          focusPrompt: true,
+        }),
+      });
+      const dotPayload = notify.mock.calls[1]?.[0] as Record<string, unknown>;
+      expect(dotPayload).toMatchObject({
+        kind: "dot",
+        conversationId: "conv-bg",
+        dotId: "dot-req-diff-human-retry-1",
+        target: expect.objectContaining({
+          kind: "conversation",
+          conversationId: "conv-bg",
+          requestId: "diff-human-retry-1",
+          focusPrompt: true,
+        }),
+      });
+      expect("requestId" in dotPayload).toBe(false);
+    } finally {
+      setDotNotificationsEnabled(true);
+      vi.mocked(desktop).mockReturnValue(undefined);
+    }
   });
 });

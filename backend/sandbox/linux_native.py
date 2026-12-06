@@ -59,7 +59,9 @@ def permission_profile(resolved: ResolvedSandboxPolicy) -> dict:
 
 
 def supports_legacy_landlock(resolved: ResolvedSandboxPolicy) -> tuple[bool, str]:
-    """Match Codex `ensure_legacy_landlock_mode_supports_policy` constraints."""
+    """Match Codex `ensure_legacy_landlock_mode_supports_policy` (`linux_run_main.rs:386-393`)."""
+    if not resolved.full_disk_write:
+        return False, "filesystem-restricted execution requires bubblewrap to isolate app-server sockets"
     if resolved.unreadable_globs:
         return False, "Legacy Landlock does not support deny-read glob patterns"
     if any(entry.access is FileSystemAccessMode.DENY for entry in resolved.entries):

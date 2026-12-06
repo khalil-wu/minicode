@@ -1,0 +1,32 @@
+{
+  "sourceHashes": {
+    "desktop/thread-catalog-worker.js": "3db9e373938b5ca6e40c131c5667e788e3fc0ac4dbc175ebdbd3cdca5e314754",
+    "frontend/src.v2/desktop/threadCatalogSync.ts": "6729f5d7cdc1b07e386cbb32213142797c573ad5fd7be97d2efe51789e836ac2",
+    "referenceMain": "8cf69aecc1b09a8796ae3608ae5843594b2cce7bf2e3a9682527273f20774520"
+  },
+  "local": {
+    "initialRows": [
+      "deleted-thread"
+    ],
+    "upsertCalls": [
+      {
+        "hostId": "ssh:fixture",
+        "threadIds": [
+          "deleted-thread"
+        ]
+      }
+    ],
+    "rowsAfterAuthoritativeEmptyList": [
+      "deleted-thread"
+    ],
+    "hydrated": 1,
+    "resurrectedIds": [
+      "deleted-thread"
+    ]
+  },
+  "referenceActualNotificationMethodsWithMemoryStore": {
+    "removedId": "deleted-thread",
+    "rows": []
+  },
+  "limits": "No Electron window, backend connection, disk SQLite, filesystem mutation or personal data. Original store is a fixture; original notification and removal methods are executed unchanged."
+}

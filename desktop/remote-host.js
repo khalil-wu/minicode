@@ -12,8 +12,177 @@ const { atomicWriteTextSync } = require("./utils");
 
 const MAX_FRAME_BYTES = 1024 * 1024;
 const CHUNK_BYTES = 64 * 1024;
+const GRACEFUL_CLOSE_TIMEOUT_MS = 5_000;
+const FORCE_KILL_TIMEOUT_MS = 2_000;
+const MIN_APP_SERVER_VERSION = "0.1.0";
+const SSH_AUTH_ERROR_PATTERN = /permission denied|authentication failed|host key verification failed|too many authentication failures|no supported authentication methods|publickey/i;
+const REMOTE_LOGIN_REQUIRED_PATTERN = /login required|not logged in|authentication required|unauthenticated|session expired|auth token.*missing|authenticate.*cli/i;
 const exec = promisify(execFile);
 const quote = (value) => "'" + String(value).replace(/'/g, "'\\''") + "'";
+
+function isSshAuthenticationError(errorOrText) {
+  const message = errorOrText instanceof Error ? errorOrText.message : String(errorOrText || "");
+  return SSH_AUTH_ERROR_PATTERN.test(message);
+}
+
+function isRemoteLoginRequiredError(errorOrText) {
+  if (errorOrText && typeof errorOrText === "object") {
+    if (errorOrText.code === "ERR_REMOTE_LOGIN_REQUIRED" || errorOrText.status === 401 || errorOrText.httpStatus === 401) {
+      return true;
+    }
+  }
+  const message = errorOrText instanceof Error ? errorOrText.message : String(errorOrText || "");
+  return REMOTE_LOGIN_REQUIRED_PATTERN.test(message);
+}
+
+function parseSemver(raw) {
+  if (typeof raw !== "string") return null;
+  const match = raw.match(/(?:^|[^0-9A-Za-z])v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:[^0-9A-Za-z]|$)/);
+  if (!match) return null;
+  return {
+    major: Number.parseInt(match[1], 10),
+    minor: Number.parseInt(match[2], 10),
+    patch: Number.parseInt(match[3], 10),
+    prerelease: match[4] || "",
+    raw: `${match[1]}.${match[2]}.${match[3]}${match[4] ? `-${match[4]}` : ""}`,
+  };
+}
+
+function compareSemver(left, right) {
+  const a = typeof left === "string" ? parseSemver(left) : left;
+  const b = typeof right === "string" ? parseSemver(right) : right;
+  if (!a || !b) return 0;
+  if (a.major !== b.major) return a.major < b.major ? -1 : 1;
+  if (a.minor !== b.minor) return a.minor < b.minor ? -1 : 1;
+  if (a.patch !== b.patch) return a.patch < b.patch ? -1 : 1;
+  if (!a.prerelease && b.prerelease) return 1;
+  if (a.prerelease && !b.prerelease) return -1;
+  if (a.prerelease === b.prerelease) return 0;
+  return a.prerelease < b.prerelease ? -1 : 1;
+}
+
+function checkRemoteVersionCompatibility(versionStr, connection = {}, minRequiredVersion = null) {
+  const effectiveMin = String(
+    minRequiredVersion
+      || process.env.MINICODE_MIN_REMOTE_APP_SERVER_VERSION
+      || MIN_APP_SERVER_VERSION,
+  ).trim() || MIN_APP_SERVER_VERSION;
+  const rawCurrent = typeof versionStr === "string" ? versionStr.trim() : "";
+  const parsedCurrent = parseSemver(rawCurrent);
+  const parsedMin = parseSemver(effectiveMin);
+  const currentVersion = parsedCurrent ? parsedCurrent.raw : rawCurrent;
+  const updateRequired = Boolean(parsedCurrent && parsedMin && compareSemver(parsedCurrent, parsedMin) < 0);
+  const isWsl = connection?.kind === "wsl";
+  const distribution = typeof connection?.distribution === "string" ? connection.distribution.trim() : "";
+  const upgradeCommand = isWsl && distribution
+    ? `wsl.exe -d ${distribution} -- minicode-host upgrade`
+    : "minicode-host upgrade";
+  const wslTooltip = isWsl
+    ? `Open the ${distribution || "WSL"} distribution and upgrade MiniCode CLI to ${effectiveMin} or newer.`
+    : null;
+  const versionTooltip = currentVersion
+    ? `Remote app-server version ${currentVersion} is below the minimum required version ${effectiveMin}.`
+    : `Minimum required remote app-server version is ${effectiveMin}.`;
+  return {
+    compatible: !updateRequired,
+    updateRequired,
+    currentVersion: currentVersion || null,
+    minRequiredVersion: effectiveMin,
+    upgradeCommand,
+    wslTooltip,
+    versionTooltip,
+  };
+}
+
+function createVersionTooLowError(compat, connection = {}) {
+  const isWsl = connection?.kind === "wsl";
+  const hint = isWsl && compat.wslTooltip ? compat.wslTooltip : `Run \`${compat.upgradeCommand}\` on the remote host to upgrade.`;
+  const error = new Error(
+    `Remote MiniCode CLI version (${compat.currentVersion || "unknown"}) is too old; minimum required is ${compat.minRequiredVersion}. ${hint}`,
+  );
+  error.code = "ERR_REMOTE_APP_SERVER_UPDATE_REQUIRED";
+  error.details = {
+    ...compat,
+    kind: connection?.kind || "ssh",
+    ...(connection?.distribution ? { distribution: connection.distribution } : {}),
+  };
+  return error;
+}
+
+function validateRemoteProjectPath(rawPath, { platform = "linux", connected = true, home = "" } = {}) {
+  if (!connected) {
+    return {
+      valid: false,
+      code: "connect_first",
+      error: "Connect to this remote host before choosing a remote project path.",
+    };
+  }
+  if (typeof rawPath !== "string") {
+    return {
+      valid: false,
+      code: "invalid",
+      error: "Remote project path must be a non-empty string.",
+    };
+  }
+  const trimmed = rawPath.trim();
+  if (!trimmed) {
+    return {
+      valid: false,
+      code: "invalid",
+      error: "Remote project path cannot be empty.",
+    };
+  }
+  // Reject NUL bytes and ASCII control characters (0x00-0x1F, 0x7F).
+  if (/[\x00-\x1f\x7f]/.test(trimmed)) {
+    return {
+      valid: false,
+      code: "invalid",
+      error: "Remote project path contains illegal control characters.",
+    };
+  }
+  const isWin = platform === "win32" || platform === "windows";
+  const pathApi = isWin ? path.win32 : path.posix;
+  let candidate = trimmed;
+  if (!isWin && (candidate === "~" || candidate.startsWith("~/"))) {
+    const cleanHome = typeof home === "string" ? home.trim() : "";
+    if (!cleanHome || !cleanHome.startsWith("/")) {
+      return {
+        valid: false,
+        code: "invalid",
+        error: "Remote project path must be an absolute path.",
+      };
+    }
+    candidate = candidate === "~" ? cleanHome : `${cleanHome.replace(/\/+$/, "")}/${candidate.slice(2)}`;
+  }
+  const rawSegments = candidate.split(/[\\/]+/);
+  if (rawSegments.includes("..")) {
+    return {
+      valid: false,
+      code: "invalid",
+      error: "Remote project path cannot contain parent directory traversal ('..').",
+    };
+  }
+  if (isWin) {
+    const isDrive = /^[A-Za-z]:[\\/]/.test(candidate);
+    const isUnc = /^\\\\[^\\/]+\\[^\\/]+/.test(candidate);
+    if (!isDrive && !isUnc) {
+      return {
+        valid: false,
+        code: "invalid",
+        error: "Remote Windows project path must be an absolute drive or UNC path.",
+      };
+    }
+    return { valid: true, normalizedPath: pathApi.normalize(candidate), platform: "win32" };
+  }
+  if (!candidate.startsWith("/")) {
+    return {
+      valid: false,
+      code: "invalid",
+      error: "Remote project path must be an absolute POSIX path starting with '/'.",
+    };
+  }
+  return { valid: true, normalizedPath: pathApi.normalize(candidate), platform: platform || "linux" };
+}
 
 function sshConfigValue(raw, multiple = false) {
   const values = [];
@@ -124,21 +293,32 @@ function transportCommand(connection, desktopId, marker) {
 }
 
 class RemoteHost extends EventEmitter {
-  constructor(connection, desktopId, { spawnTransport = spawn, bridgeEndpoint } = {}) {
+  constructor(connection, desktopId, { spawnTransport = spawn, bridgeEndpoint, gracefulCloseTimeoutMs = GRACEFUL_CLOSE_TIMEOUT_MS, minAppServerVersion = null } = {}) {
     super();
     this.connection = connection;
     this.desktopId = desktopId;
     this.spawnTransport = spawnTransport;
     this.bridgeEndpoint = bridgeEndpoint;
+    this.gracefulCloseTimeoutMs = gracefulCloseTimeoutMs;
+    this.minAppServerVersion = minAppServerVersion;
     this.streams = new Map();
     this.servers = new Map();
     this.nativeRequests = new Set();
     this.nextId = 1;
     this.closed = false;
     this.status = "disconnected";
+    this.sshAuthPaused = false;
+    this.authState = "unknown";
+    this.authMessage = "";
+    this.versionCompatibility = null;
+    this.systemSuspended = false;
     this.queue = Promise.resolve();
     this.inputQueue = Promise.resolve();
     this.buffer = Buffer.alloc(0);
+  }
+
+  setSystemSuspended(suspended) {
+    this.systemSuspended = Boolean(suspended);
   }
 
   async connect() {
@@ -151,6 +331,11 @@ class RemoteHost extends EventEmitter {
         const version = await this.runSshCommand("minicode-host --version", "MiniCode host version check");
         if (version.code !== 0) throw new Error(`SSH MiniCode host version check exited (${version.signal || version.code}): ${version.stderr || version.stdout}`);
         this.installedVersion = version.stdout;
+        const cliCompat = checkRemoteVersionCompatibility(version.stdout, this.connection, this.minAppServerVersion);
+        this.versionCompatibility = cliCompat;
+        if (cliCompat.updateRequired) {
+          throw createVersionTooLowError(cliCompat, this.connection);
+        }
       } catch (error) {
         await this.close(error);
         throw error;
@@ -192,6 +377,22 @@ class RemoteHost extends EventEmitter {
             if (frame.type === "ready") {
               if (this.ready || frame.protocol !== 1 || frame.stream_window_bytes !== 262144
                 || frame.stream_chunk_bytes !== CHUNK_BYTES) throw new Error("Remote MiniCode desktop protocol is incompatible");
+              const readyCompat = checkRemoteVersionCompatibility(
+                frame.version || this.installedVersion || "",
+                this.connection,
+                this.minAppServerVersion,
+              );
+              this.versionCompatibility = readyCompat;
+              if (readyCompat.updateRequired) {
+                throw createVersionTooLowError(readyCompat, this.connection);
+              }
+              if (frame.auth_status === "login_required" || frame.authenticated === false || frame.login_required === true) {
+                this.authState = "login_required";
+                this.authMessage = String(frame.auth_message || "Login required: Authenticate the MiniCode CLI on this remote machine to continue.");
+              } else {
+                this.authState = "authenticated";
+                this.authMessage = "";
+              }
               this.ready = frame;
               resolveReady(frame);
             } else await this.receive(frame);
@@ -214,15 +415,20 @@ class RemoteHost extends EventEmitter {
     this.process = child;
     return new Promise((resolve, reject) => {
       let stdout = "", stderr = "";
+      const clearCurrent = () => {
+        if (this.process === child) this.process = null;
+      };
       const timeout = setTimeout(() => {
         child.kill();
+        clearCurrent();
         reject(new Error(`SSH ${operation} timed out after 60 seconds: ${stderr.trim()}`));
       }, 60_000);
       child.stdout.on("data", chunk => { stdout = (stdout + chunk.toString("utf8")).slice(-16_384); });
       child.stderr.on("data", chunk => { stderr = (stderr + chunk.toString("utf8")).slice(-16_384); });
-      child.once("error", error => { clearTimeout(timeout); reject(error); });
+      child.once("error", error => { clearTimeout(timeout); clearCurrent(); reject(error); });
       child.once("close", (code, signal) => {
         clearTimeout(timeout);
+        clearCurrent();
         if (this.closed) reject(new Error(`SSH ${operation} was disconnected`));
         else resolve({ code, signal, stdout: stdout.trim(), stderr: stderr.trim() });
       });
@@ -366,11 +572,103 @@ class RemoteHost extends EventEmitter {
         body: JSON.stringify({ window_instance_id: record.windowInstanceId, window_owner_id: record.windowOwnerId,
           window_binding_token: record.windowBindingToken || "", channel, args }), signal: AbortSignal.timeout(30_000),
       });
-      if (!response.ok) throw new Error(`Remote desktop operation ${channel}: HTTP ${response.status} ${await response.text()}`);
+      if (!response.ok) {
+        const text = await response.text();
+        if (response.status === 401 || isRemoteLoginRequiredError(text)) {
+          this.authState = "login_required";
+          this.authMessage = text.trim() || "Login required: Authenticate the MiniCode CLI on this remote machine to continue.";
+          this.emit("authChanged", this.getAuthSnapshot());
+        }
+        const err = new Error(`Remote desktop operation ${channel}: HTTP ${response.status} ${text}`);
+        if (response.status === 401 || isRemoteLoginRequiredError(text)) {
+          err.code = "ERR_REMOTE_LOGIN_REQUIRED";
+          err.httpStatus = response.status;
+        }
+        throw err;
+      }
       return response.json();
     })().finally(() => this.nativeRequests.delete(operation));
     this.nativeRequests.add(operation);
     return operation.task;
+  }
+
+  getAuthSnapshot() {
+    const loginRequired = this.authState === "login_required";
+    return {
+      authenticated: this.authState === "authenticated",
+      loginRequired,
+      status: this.authState,
+      ...(loginRequired ? { message: this.authMessage || "Login required: Authenticate the MiniCode CLI on this remote machine to continue." } : {}),
+    };
+  }
+
+  async checkAuthStatus({ fetchImpl = fetch } = {}) {
+    if (this.closed || this.status !== "connected" || !this.backendPort || !this.ready) {
+      return this.getAuthSnapshot();
+    }
+    try {
+      const response = await fetchImpl(`${this.runtime().apiBaseUrl}/api/settings/auth/status`, {
+        method: "GET",
+        headers: { "X-MiniCode-Token": this.ready.runtime_token },
+        signal: AbortSignal.timeout(5_000),
+      });
+      if (response.status === 401 || response.status === 403) {
+        const text = (await response.text().catch(() => "")).trim();
+        this.authState = "login_required";
+        this.authMessage = text || "Login required: Authenticate the MiniCode CLI on this remote machine to continue.";
+        this.emit("authChanged", this.getAuthSnapshot());
+        return this.getAuthSnapshot();
+      }
+      if (response.ok) {
+        const payload = await response.json().catch(() => ({}));
+        if (payload?.loginRequired === true || payload?.login_required === true || payload?.authenticated === false || payload?.status === "login_required") {
+          this.authState = "login_required";
+          this.authMessage = String(payload?.message || payload?.error || "Login required: Authenticate the MiniCode CLI on this remote machine to continue.");
+        } else {
+          this.authState = "authenticated";
+          this.authMessage = "";
+        }
+        this.emit("authChanged", this.getAuthSnapshot());
+      }
+    } catch (error) {
+      if (isRemoteLoginRequiredError(error)) {
+        this.authState = "login_required";
+        this.authMessage = error.message;
+        this.emit("authChanged", this.getAuthSnapshot());
+      }
+    }
+    return this.getAuthSnapshot();
+  }
+
+  async logout({ fetchImpl = fetch, runRemoteCli = false } = {}) {
+    if (!this.closed && this.status === "connected" && this.backendPort && this.ready) {
+      try {
+        await fetchImpl(`${this.runtime().apiBaseUrl}/api/settings/auth/logout`, {
+          method: "POST",
+          headers: { "X-MiniCode-Token": this.ready.runtime_token, "content-type": "application/json" },
+          body: "{}",
+          signal: AbortSignal.timeout(5_000),
+        });
+      } catch {
+        // Proceed with local session teardown even if remote HTTP logout route is unavailable.
+      }
+    }
+    if (runRemoteCli && this.connection?.kind === "ssh") {
+      try {
+        await this.runSshCommand("minicode-host logout", "MiniCode host logout");
+      } catch {
+        // Non-fatal: transport disconnect still clears the active desktop attachment.
+      }
+    }
+    this.authState = "login_required";
+    this.authMessage = "Logged out from remote host. Authenticate the MiniCode CLI to reconnect.";
+    await this.close();
+    this.emit("authChanged", this.getAuthSnapshot());
+    return {
+      id: this.connection?.id || null,
+      loggedOut: true,
+      authStatus: "login_required",
+    };
   }
 
   async waitForNativeRequests(windowInstanceId) {
@@ -397,27 +695,50 @@ class RemoteHost extends EventEmitter {
     const graceful = this.status === "connected" && !error;
     this.closed = true;
     this.status = "disconnected";
+    if (error && this.connection?.kind === "ssh" && isSshAuthenticationError(error)) {
+      this.sshAuthPaused = true;
+    }
     for (const stream of this.streams.values()) stream.socket.destroy();
     this.streams.clear();
     const closing = [...this.servers.values()].map((server) => new Promise((resolve) => server.close(resolve)));
     this.servers.clear();
+    const proc = this.process;
     let transportClosed;
-    if (this.process) {
-      if (this.process.pid && this.process.exitCode === null && this.process.signalCode === null) {
-        transportClosed = once(this.process, "close");
+    if (proc) {
+      if (proc.pid && proc.exitCode === null && proc.signalCode === null) {
+        transportClosed = once(proc, "close");
       }
-      this.process.stdin.end(); // EOF detaches; it does not stop the persistent MiniCode host.
-      if (transportClosed && !graceful) this.process.kill();
+      try { proc.stdin?.end(); } catch {} // EOF detaches; it does not stop the persistent MiniCode host.
+      if (transportClosed && !graceful) {
+        try { proc.kill(); } catch {}
+      }
     }
     await Promise.all(closing);
     if (transportClosed) {
-      const [code, signal] = await transportClosed;
-      if (graceful && code !== 0) {
+      let exitResult = null;
+      const waitClosed = (ms) => new Promise((resolve) => {
+        const timer = setTimeout(() => resolve(null), ms);
+        timer.unref?.();
+        transportClosed.then((res) => { clearTimeout(timer); resolve(res); }, () => { clearTimeout(timer); resolve([1, null]); });
+      });
+      exitResult = await waitClosed(this.gracefulCloseTimeoutMs);
+      if (exitResult === null && proc && proc.exitCode === null && proc.signalCode === null) {
+        // Bound graceful shutdown so a wedged SSH/network pipe never hangs app.quit().
+        try { proc.kill("SIGTERM"); } catch {}
+        exitResult = await waitClosed(FORCE_KILL_TIMEOUT_MS);
+        if (exitResult === null && proc.exitCode === null && proc.signalCode === null) {
+          try { proc.kill("SIGKILL"); } catch {}
+          exitResult = await waitClosed(1000);
+        }
+      }
+      if (graceful && exitResult && exitResult[0] !== 0) {
+        const [code, signal] = exitResult;
         const failure = new Error(`Remote MiniCode transport exited (${signal || code}): ${this.stderr.trim()}`);
         this.emit("status", this.status, failure);
         throw failure;
       }
     }
+    if (this.process === proc) this.process = null;
     this.emit("status", this.status, error);
   }
 }
@@ -544,4 +865,16 @@ class RemoteHosts {
   }
 }
 
-module.exports = { RemoteHost, RemoteHosts, transportCommand };
+module.exports = {
+  RemoteHost,
+  RemoteHosts,
+  transportCommand,
+  isSshAuthenticationError,
+  isRemoteLoginRequiredError,
+  MIN_APP_SERVER_VERSION,
+  parseSemver,
+  compareSemver,
+  checkRemoteVersionCompatibility,
+  createVersionTooLowError,
+  validateRemoteProjectPath,
+};

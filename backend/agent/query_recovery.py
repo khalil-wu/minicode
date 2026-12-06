@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from pathlib import Path
 import logging
 from typing import Any, TYPE_CHECKING
@@ -22,8 +22,9 @@ from backend.agent.state import AgentState, ToolCallRecord
 
 logger = logging.getLogger(__name__)
 
-_RESERVED_RESUME_KEYS = {
+_RESERVED_RESUME_KEYS = frozenset({
     "run_id",
+    "turn_id",
     "conversation_id",
     "agent_runtime",
     "parent_run_id",
@@ -32,7 +33,41 @@ _RESERVED_RESUME_KEYS = {
     "task_id",
     "role",
     "agent_role",
-}
+    "commit_turn_admission",
+    "report_turn_admission",
+    "publish_turn_admission",
+    "resume_from_checkpoint",
+    "resume_checkpoint_session_id",
+    "resume_checkpoint_run_id",
+    "user_message_id",
+    "assistant_message_id",
+    "workspace_root",
+    "checkpoint_origin",
+})
+
+_TOOL_CALL_RECORD_FIELDS = frozenset(field.name for field in fields(ToolCallRecord))
+
+
+def _restore_tool_call_records(raw_records: Any) -> list[ToolCallRecord]:
+    if not isinstance(raw_records, list):
+        return []
+    restored: list[ToolCallRecord] = []
+    for record in raw_records:
+        if not isinstance(record, dict):
+            continue
+        filtered = {
+            key: value
+            for key, value in record.items()
+            if key in _TOOL_CALL_RECORD_FIELDS
+        }
+        tool_name = filtered.get("tool_name")
+        if not isinstance(tool_name, str) or not tool_name.strip():
+            continue
+        try:
+            restored.append(ToolCallRecord(**filtered))
+        except TypeError:
+            logger.warning("Skipping incompatible checkpoint tool call record: %s", tool_name)
+    return restored
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,7 +135,7 @@ def prepare_query_recovery(
     state.disabled_tools = set(checkpoint.disabled_tools)
     state.loaded_deferred_tools = set(checkpoint.loaded_deferred_tools)
     state._last_mutation_index = checkpoint.last_mutation_index
-    state.tool_calls = [ToolCallRecord(**record) for record in checkpoint.tool_calls]
+    state.tool_calls = _restore_tool_call_records(checkpoint.tool_calls)
     state.rebuild_tool_call_accounting()
     raw_snapshot = checkpoint.context_snapshot
     has_context_snapshot = isinstance(raw_snapshot, dict) and bool(raw_snapshot)
@@ -148,9 +183,16 @@ def prepare_query_recovery(
     # turn-scoped input, not persistent session state.
     _ = skill_manager
 
-    resume_payload = checkpoint.resume_payload or {}
+    resume_payload = checkpoint.resume_payload if isinstance(checkpoint.resume_payload, dict) else {}
     for key, value in resume_payload.items():
-        if key in _RESERVED_RESUME_KEYS or key.startswith("_query_engine_"):
+        if (
+            not isinstance(key, str)
+            or key in _RESERVED_RESUME_KEYS
+            or key.startswith("_query_engine_")
+            or key.startswith("_")
+            or callable(metadata.get(key))
+            or callable(value)
+        ):
             continue
         metadata[key] = value
     if selected_plugins := resume_payload.get("selected_plugins"):

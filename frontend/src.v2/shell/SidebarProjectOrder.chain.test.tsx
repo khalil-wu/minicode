@@ -111,6 +111,8 @@ it("both actual Source options menus share the same sort action and expose real 
   expect(manual.getAttribute("aria-checked")).toBe("true");
   manual.focus();
   fireEvent.keyDown(manual, { key: "ArrowUp" });
+  expect(document.activeElement).toBe(screen.getByRole("menuitemradio", { name: "按创建时间" }));
+  fireEvent.keyDown(document.activeElement!, { key: "ArrowUp" });
   expect(document.activeElement).toBe(screen.getByRole("menuitemradio", { name: "最近活动" }));
   fireEvent.keyDown(document.activeElement!, { key: "Escape" });
   expect(document.activeElement).toBe(screen.getByRole("button", { name: "聊天侧栏选项" }));

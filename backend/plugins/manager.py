@@ -6,20 +6,26 @@ import asyncio
 import hashlib
 import json
 import os
+import shutil
 import tempfile
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
+import tomlkit
 from filelock import FileLock, Timeout
 from backend.async_cleanup import to_thread_cancel_safe
+from backend.atomic_io import atomic_write_text, file_mutation_locks
 
 from .identity import normalize_plugin_id, parse_plugin_id, plugin_id
-from .layout import PLUGIN_MANIFEST_DIRECTORY, MARKETPLACE_MANIFEST_FILENAME, plugin_manifest_path
+from .layout import PLUGIN_MANIFEST_DIRECTORY, MARKETPLACE_MANIFEST_FILENAME, find_plugin_manifest_path, plugin_manifest_path
 from .materializer import (
     MaterializationError,
     MaterializedSource,
+    _git_head,
+    git_remote_revision,
     is_safe_marketplace_name,
     materialize_source,
     parse_marketplace_source,
@@ -28,6 +34,115 @@ from .materializer import (
 
 BUNDLED_MARKETPLACE_ROOT = Path(__file__).parent / "bundled"
 PUBLIC_CATALOG_FILE = Path(__file__).parent / "api-public-catalog.json"
+_INSTALLED_METADATA_FILENAME = ".minicode-installed-marketplace.json"
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _checkout_inputs_dict(
+    *,
+    configured_name: str,
+    source_locator: str,
+    ref_name: str | None,
+    sparse_paths: Iterable[str],
+    revision: str,
+) -> dict[str, Any]:
+    return {
+        "configured_name": configured_name,
+        "source_sha256": hashlib.sha256(source_locator.encode("utf-8")).hexdigest(),
+        "ref_name": ref_name or None,
+        "sparse_paths": [str(item) for item in sparse_paths],
+        "revision": revision,
+    }
+
+
+def _read_installed_marketplace_metadata(root: Path) -> dict[str, Any] | None:
+    meta_path = root / _INSTALLED_METADATA_FILENAME
+    try:
+        payload = json.loads(meta_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    return dict(payload) if isinstance(payload, Mapping) else None
+
+
+def _write_installed_marketplace_metadata(root: Path, inputs: Mapping[str, Any]) -> None:
+    atomic_write_text(
+        root / _INSTALLED_METADATA_FILENAME,
+        json.dumps(dict(inputs), ensure_ascii=False, indent=2) + "\n",
+    )
+
+
+def _has_symlinked_marketplace_manifest(root: Path) -> bool:
+    for layout in _MARKETPLACE_MANIFEST_LAYOUTS:
+        candidate = root.joinpath(*layout)
+        if not candidate.exists() and not candidate.is_symlink():
+            continue
+        cursor = candidate
+        while True:
+            if cursor.is_symlink():
+                return True
+            if cursor == root or cursor.parent == cursor:
+                break
+            cursor = cursor.parent
+    return False
+
+
+def _config_entry_to_source_descriptor(config: Mapping[str, Any]) -> dict[str, Any]:
+    source_type = str(config.get("source_type") or config.get("sourceType") or "").strip().lower()
+    raw_source = str(config.get("source") or "").strip()
+    ref = str(config.get("ref") or config.get("ref_name") or "").strip()
+    sparse = [str(item) for item in (config.get("sparse_paths") or ()) if str(item).strip()]
+    sha = str(config.get("sha") or "").strip()
+    registry = str(config.get("registry") or "").strip()
+    if source_type in {"local", "directory"}:
+        return {"source": "directory", "path": str(Path(raw_source).expanduser())}
+    if source_type == "git":
+        desc: dict[str, Any] = {"source": "git", "url": raw_source}
+        if ref:
+            desc["ref"] = ref
+        if sparse:
+            desc["sparse_paths"] = sparse
+        if sha:
+            desc["sha"] = sha
+        return desc
+    if source_type == "npm":
+        desc = {"source": "npm", "package": raw_source}
+        if ref:
+            desc["version"] = ref
+        if registry:
+            desc["registry"] = registry
+        return desc
+    if source_type in {"file", "url"}:
+        key = "path" if source_type == "file" else "url"
+        desc = {"source": source_type, key: raw_source}
+        if ref:
+            desc["ref"] = ref
+        return desc
+    return dict(config)
+
+
+def _descriptor_to_toml_entry(
+    descriptor: Mapping[str, Any],
+    *,
+    last_revision: str = "",
+) -> dict[str, Any]:
+    parsed = parse_marketplace_source(descriptor)
+    entry: dict[str, Any] = {
+        "source_type": "local" if parsed.kind == "directory" else parsed.kind,
+        "source": parsed.locator,
+        "last_updated": _utc_now_iso(),
+    }
+    if parsed.ref:
+        entry["ref"] = parsed.ref
+    if parsed.sparse_paths:
+        entry["sparse_paths"] = list(parsed.sparse_paths)
+    if parsed.registry:
+        entry["registry"] = parsed.registry
+    if last_revision:
+        entry["last_revision"] = last_revision
+    return entry
 
 
 def _effective_marketplace_policy(policy: Any | None) -> Any:
@@ -101,7 +216,17 @@ class PluginManager:
         return self._snapshot
 
     def enabled(self) -> tuple[Mapping[str, Any], ...]:
-        return self.snapshot().enabled_plugins
+        from backend.plugins.bundled_policy import is_plugin_excluded_for_surface
+
+        return tuple(
+            item
+            for item in self.snapshot().enabled_plugins
+            if not is_plugin_excluded_for_surface(
+                str(item.get("name") or item.get("id") or ""),
+                str(item.get("marketplace") or ""),
+                surface="executor",
+            )
+        )
 
     def resolve(self, mention: str, *, require_enabled: bool = True) -> Mapping[str, Any] | None:
         if require_enabled and self.snapshot().get("plugins_enabled") is False:
@@ -274,6 +399,11 @@ class PluginManager:
                 },
             }
         self._snapshot = None
+        try:
+            from backend.plugins.bundled_policy import clear_dismissed_bundled_plugin
+            clear_dismissed_bundled_plugin(str(plugin["id"]))
+        except Exception:
+            pass
         return result
 
     async def update_local(
@@ -308,6 +438,11 @@ class PluginManager:
             settings_file=settings_file or SETTINGS_FILE,
             config_change_hook=config_change_hook or run_config_change_hook,
         )
+        try:
+            from backend.plugins.bundled_policy import record_dismissed_bundled_plugin
+            record_dismissed_bundled_plugin(identity)
+        except Exception:
+            pass
         self._snapshot = None
         return result
 
@@ -424,8 +559,8 @@ def _read_marketplace_plugins(root: Path, marketplace: str) -> list[dict[str, An
             from backend.skills.loader import SkillLoader
 
             plugin_root = Path(item["resolved_path"])
-            manifest_path = plugin_manifest_path(plugin_root)
-            if manifest_path.is_file():
+            manifest_path = find_plugin_manifest_path(plugin_root)
+            if manifest_path is not None:
                 loaded = _load_plugin_manifest(manifest_path)
                 if loaded is not None:
                     manifest = loaded.payload
@@ -641,16 +776,268 @@ class MarketplaceRegistry:
     """
 
     def __init__(self, path: Path | None = None, *, config_stack: Any | None = None,
-                 workspace_root: Path | None = None, include_bundled: bool = False) -> None:
+                 workspace_root: Path | None = None, include_bundled: bool = False,
+                 user_config_path: Path | None = None) -> None:
         self.path = Path(path or _registry_path()).expanduser()
         self.config_stack = config_stack
         self.workspace_root = workspace_root
         self.include_bundled = include_bundled
+        self._explicit_user_config_path = Path(user_config_path).expanduser() if user_config_path is not None else None
+        self._removed_user_config_names: set[str] = set()
         self._read_error: str = ""
         # MiniCode serializes marketplace sync across processes.  Registry
         # instances are short-lived here, so the lock must be path-based.
         lock_path = (self.path.parent / ".marketplaces.sync.lock").absolute()
         self._mutation_lock = FileLock(str(lock_path), timeout=60)
+
+    def _is_default_registry_path(self) -> bool:
+        try:
+            return self.path.resolve() == _registry_path().resolve()
+        except OSError:
+            return False
+
+    def _user_config_toml_path(self) -> Path:
+        if self._explicit_user_config_path is not None:
+            return self._explicit_user_config_path
+        if self._is_default_registry_path():
+            from backend.config import STATE_ROOT
+            return Path(STATE_ROOT).expanduser() / "config.toml"
+        return self.path.parent / "config.toml"
+
+    def _cache_root(self) -> Path:
+        if self._is_default_registry_path():
+            from backend.config import STATE_ROOT
+            return Path(STATE_ROOT).expanduser() / "cache"
+        return self.path.parent / ".cache"
+
+    def _configured_install_root(self, name: str) -> Path:
+        if self._is_default_registry_path():
+            from backend.config import STATE_ROOT
+            root = Path(STATE_ROOT).expanduser() / ".tmp" / "marketplaces" / name
+            root.parent.mkdir(parents=True, exist_ok=True)
+            return root
+        return self._materialized_root(name)
+
+    def _read_user_config_marketplaces(self) -> dict[str, dict[str, Any]]:
+        toml_path = self._user_config_toml_path()
+        if not toml_path.is_file():
+            return {}
+        try:
+            doc = tomlkit.parse(toml_path.read_text(encoding="utf-8"))
+        except Exception:
+            return {}
+        raw_table = doc.get("marketplaces")
+        if not isinstance(raw_table, Mapping):
+            return {}
+        out: dict[str, dict[str, Any]] = {}
+        for key, value in raw_table.items():
+            if isinstance(key, str) and key.strip() and isinstance(value, Mapping):
+                out[key.strip()] = {k: v.unwrap() if hasattr(v, "unwrap") else v for k, v in value.items()}
+        return out
+
+    def _record_user_marketplace_toml(
+        self,
+        name: str,
+        descriptor: Mapping[str, Any],
+        *,
+        last_revision: str = "",
+    ) -> None:
+        toml_path = self._user_config_toml_path()
+        toml_path.parent.mkdir(parents=True, exist_ok=True)
+        entry = _descriptor_to_toml_entry(descriptor, last_revision=last_revision)
+        with file_mutation_locks([toml_path]):
+            doc = tomlkit.parse(toml_path.read_text(encoding="utf-8")) if toml_path.is_file() else tomlkit.document()
+            table = doc.get("marketplaces")
+            if not isinstance(table, Mapping):
+                table = tomlkit.table()
+                doc["marketplaces"] = table
+            # Replace any case-equivalent key to keep canonical spelling.
+            existing_key = next((k for k in list(table.keys()) if str(k).casefold() == name.casefold()), None)
+            if existing_key is not None and existing_key != name:
+                del table[existing_key]
+            sub = tomlkit.table()
+            for field_name, field_value in entry.items():
+                sub[field_name] = tomlkit.item(field_value)
+            table[name] = sub
+            atomic_write_text(toml_path, tomlkit.dumps(doc))
+        self._removed_user_config_names.discard(name.casefold())
+
+    def _remove_user_marketplace_toml(self, name: str) -> tuple[str, str | None]:
+        """Remove `[marketplaces.<name>]` from user config.toml (exact case check)."""
+        toml_path = self._user_config_toml_path()
+        if not toml_path.is_file():
+            return "not_found", None
+        with file_mutation_locks([toml_path]):
+            if not toml_path.is_file():
+                return "not_found", None
+            doc = tomlkit.parse(toml_path.read_text(encoding="utf-8"))
+            table = doc.get("marketplaces")
+            if not isinstance(table, Mapping):
+                return "not_found", None
+            exact = name if name in table else None
+            if exact is None:
+                ci_match = next((str(k) for k in table.keys() if str(k).casefold() == name.casefold()), None)
+                if ci_match is not None:
+                    return "name_case_mismatch", ci_match
+                return "not_found", None
+            del table[exact]
+            if not table:
+                del doc["marketplaces"]
+            atomic_write_text(toml_path, tomlkit.dumps(doc))
+            self._removed_user_config_names.add(exact.casefold())
+            return "removed", exact
+
+    def _blocking_config_layer(self, name: str) -> str | None:
+        """Return source description if any enabled non-user-toml config layer defines *name*."""
+        if self.config_stack is None:
+            return None
+        key_cf = str(name or "").strip().casefold()
+        if not key_cf:
+            return None
+        try:
+            layers = self.config_stack.get_layers(include_disabled=False)
+        except TypeError:
+            layers = [
+                layer
+                for layer in self.config_stack.get_layers()
+                if not getattr(layer, "disabled", False)
+            ]
+        for layer in reversed(layers):
+            source = getattr(layer, "source", None)
+            kind = getattr(source, "kind", "")
+            profile = getattr(source, "profile", None)
+            raw_markets = layer.config.get("marketplaces") if isinstance(layer.config, Mapping) else None
+            if not isinstance(raw_markets, Mapping):
+                continue
+            matched = any(str(k).strip().casefold() == key_cf for k in raw_markets.keys())
+            if not matched:
+                continue
+            if kind == "user" and not profile:
+                # The user layer merges user `config.toml` + `settings.json`.
+                # Only block if `settings.json` itself explicitly pins this marketplace.
+                settings_file = getattr(source, "file", "")
+                if settings_file and Path(settings_file).suffix.lower() == ".json":
+                    try:
+                        raw_json = json.loads(Path(settings_file).read_text(encoding="utf-8"))
+                    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+                        raw_json = {}
+                    json_markets = raw_json.get("marketplaces") if isinstance(raw_json, Mapping) else None
+                    if isinstance(json_markets, Mapping) and any(
+                        str(k).strip().casefold() == key_cf for k in json_markets.keys()
+                    ):
+                        return f"user settings ({settings_file})"
+                continue
+            desc_fn = getattr(source, "describe", None)
+            return str(desc_fn()) if callable(desc_fn) else str(kind or "configuration layer")
+        return None
+
+    def _all_configured_marketplaces(self) -> dict[str, dict[str, Any]]:
+        merged: dict[str, dict[str, Any]] = {}
+        user_toml_markets = self._read_user_config_marketplaces()
+        for name, cfg in user_toml_markets.items():
+            merged[name] = dict(cfg)
+        if self.config_stack is not None:
+            stack_markets = self.config_stack.effective_config().get("marketplaces")
+            if isinstance(stack_markets, Mapping):
+                for name, cfg in stack_markets.items():
+                    if not isinstance(name, str) or not name.strip() or not isinstance(cfg, Mapping):
+                        continue
+                    clean = name.strip()
+                    # Skip entries removed from user config.toml during this registry
+                    # instance's lifetime unless another layer still configures them.
+                    if (
+                        clean.casefold() in self._removed_user_config_names
+                        and not any(k.casefold() == clean.casefold() for k in user_toml_markets)
+                        and self._blocking_config_layer(clean) is None
+                    ):
+                        continue
+                    merged[clean] = dict(cfg)
+        return merged
+
+    def _find_configured_marketplace(self, name: str) -> tuple[str, dict[str, Any]] | None:
+        key_cf = str(name or "").strip().casefold()
+        for cfg_name, cfg in self._all_configured_marketplaces().items():
+            if cfg_name.casefold() == key_cf:
+                return cfg_name, cfg
+        return None
+
+    def _is_managed_cache_path(self, candidate: Path) -> bool:
+        resolved = candidate.expanduser().absolute()
+        managed_roots = [(self.path.parent / ".marketplaces").expanduser().absolute()]
+        if self._is_default_registry_path():
+            from backend.config import STATE_ROOT
+            managed_roots.append((Path(STATE_ROOT).expanduser() / ".tmp" / "marketplaces").absolute())
+        for root in managed_roots:
+            try:
+                rel = resolved.relative_to(root)
+            except ValueError:
+                continue
+            if rel.parts and rel != Path("."):
+                return True
+        return False
+
+    def _delete_managed_materialized_roots(
+        self,
+        name: str,
+        *,
+        target_record: Mapping[str, Any] | None,
+        remaining_records: Iterable[Mapping[str, Any]],
+    ) -> list[str]:
+        """Recursively delete MiniCode-owned cache roots for *name* if unreferenced."""
+        referenced: set[Path] = set()
+        for item in remaining_records:
+            raw_mp = str(item.get("materialized_path") or "").strip()
+            if raw_mp:
+                referenced.add(Path(raw_mp).expanduser().absolute())
+        for cfg_name, cfg in self._all_configured_marketplaces().items():
+            if cfg_name.casefold() == name.casefold():
+                continue
+            st = str(cfg.get("source_type") or "").strip().lower()
+            if st != "local":
+                referenced.add(self._configured_install_root(cfg_name).expanduser().absolute())
+
+        candidates: list[Path] = []
+        if isinstance(target_record, Mapping):
+            raw_target_mp = str(target_record.get("materialized_path") or "").strip()
+            if raw_target_mp:
+                candidates.append(Path(raw_target_mp).expanduser().absolute())
+        try:
+            candidates.append(self._materialized_root(name).expanduser().absolute())
+        except MaterializationError:
+            pass
+        try:
+            candidates.append(self._configured_install_root(name).expanduser().absolute())
+        except MaterializationError:
+            pass
+
+        removed_paths: list[str] = []
+        seen: set[Path] = set()
+        for candidate in candidates:
+            if candidate in seen or candidate in referenced:
+                continue
+            seen.add(candidate)
+            if not self._is_managed_cache_path(candidate):
+                continue
+            if not candidate.exists() and not candidate.is_symlink():
+                continue
+            mat_lock = FileLock(str(candidate.parent / f".{candidate.name}.materialization.lock"), timeout=0)
+            try:
+                mat_lock.acquire()
+            except Timeout:
+                # An active refresh/materialization currently owns this destination;
+                # never delete the directory out from under an in-flight transaction.
+                continue
+            try:
+                if not candidate.exists() and not candidate.is_symlink():
+                    continue
+                if candidate.is_symlink() or candidate.is_file():
+                    candidate.unlink(missing_ok=True)
+                else:
+                    shutil.rmtree(candidate)
+                removed_paths.append(str(candidate))
+            finally:
+                mat_lock.release()
+        return removed_paths
 
     @contextmanager
     def _registry_scope(self):
@@ -676,13 +1063,15 @@ class MarketplaceRegistry:
         finally:
             lock.release()
 
-    def list(self, *, policy: Any | None = None) -> list[dict[str, Any]]:
+    def list(self, *, policy: Any | None = None, surface: str = "executor") -> list[dict[str, Any]]:
         effective_policy = _effective_marketplace_policy(policy)
         effective_policy.assert_policy_valid()
         if self.include_bundled and self.config_stack is not None and not _plugins_enabled(self.config_stack):
             return []
+        from backend.plugins.bundled_policy import filter_plugins_for_surface
         from backend.plugins.policy import PluginSettingsError
 
+        effective_surface = "ui" if surface == "ui" else "executor"
         payload = self._catalog_records()
         result: list[dict[str, Any]] = []
         names: set[str] = set()
@@ -699,15 +1088,63 @@ class MarketplaceRegistry:
             if name in names:
                 continue
             names.add(name)
-            result.append(dict(item))
+            entry = dict(item)
+            raw_plugins = entry.get("plugins")
+            if isinstance(raw_plugins, list):
+                entry["plugins"] = filter_plugins_for_surface(
+                    raw_plugins,
+                    surface=effective_surface,
+                    default_marketplace=str(entry.get("name") or ""),
+                )
+            result.append(entry)
         return result
 
     def _catalog_records(self) -> list[dict[str, Any]]:
         records = self._raw_records()
         if self._read_error:
             raise MaterializationError(f"Marketplace registry is corrupt: {self._read_error}")
+        user_toml_markets = self._read_user_config_marketplaces()
+        configured_markets = self._all_configured_marketplaces()
         if not self.include_bundled:
-            return records
+            seen_names = {str(item.get("name") or "").casefold() for item in records}
+            extra_configured: list[dict[str, Any]] = []
+            for cfg_name, cfg in configured_markets.items():
+                if cfg_name.casefold() in seen_names:
+                    continue
+                descriptor = _config_entry_to_source_descriptor(cfg)
+                source_type = str(cfg.get("source_type") or "").strip().lower()
+                root = (
+                    Path(str(cfg.get("source") or "")).expanduser()
+                    if source_type in {"local", "directory"}
+                    else self._configured_install_root(cfg_name)
+                )
+                in_user_toml = any(k.casefold() == cfg_name.casefold() for k in user_toml_markets)
+                can_manage = in_user_toml and self._blocking_config_layer(cfg_name) is None
+                entry: dict[str, Any] = {
+                    "name": cfg_name,
+                    "interface": {},
+                    "source": descriptor,
+                    "materialized_path": str(root.resolve()) if root.exists() else str(root),
+                    "plugins": [],
+                    "status": "registered",
+                    "error": "",
+                    "directory": "personal",
+                    "isBuiltIn": False,
+                    "isConfigured": True,
+                    "canManage": can_manage,
+                }
+                if root.is_dir():
+                    try:
+                        _, payload = _read_marketplace_manifest(root)
+                        entry["interface"] = dict(payload.get("interface") or {})
+                        entry["plugins"] = _read_marketplace_plugins(root, cfg_name)
+                        entry["status"] = "ready"
+                    except ValueError as exc:
+                        entry["status"] = "error"
+                        entry["error"] = str(exc)
+                extra_configured.append(entry)
+                seen_names.add(cfg_name.casefold())
+            return [*records, *extra_configured]
 
         discovered: list[dict[str, Any]] = []
         public = json.loads(PUBLIC_CATALOG_FILE.read_text(encoding="utf8"))
@@ -720,26 +1157,33 @@ class MarketplaceRegistry:
             except MaterializationError as exc:
                 plugin["installation"] = {"available": False, "reason": str(exc)}
         discovered.append(public)
-        roots: list[tuple[Path, dict[str, Any], bool, bool]] = []
+        roots: list[tuple[Path, dict[str, Any], bool, bool, str | None, bool]] = []
         bundled = BUNDLED_MARKETPLACE_ROOT
-        roots.append((bundled, {"source": "directory", "path": str(bundled.resolve())}, True, False))
+        roots.append((bundled, {"source": "directory", "path": str(bundled.resolve())}, True, False, None, False))
         home = Path.home()
-        roots.append((home, {"source": "directory", "path": str(home)}, False, False))
+        roots.append((home, {"source": "directory", "path": str(home)}, False, False, None, False))
         if self.workspace_root is not None:
             workspace = self.workspace_root.resolve()
             repo = next((path for path in (workspace, *workspace.parents) if (path / ".git").exists()), workspace)
-            roots.append((workspace, {"source": "directory", "path": str(workspace)}, False, False))
+            roots.append((workspace, {"source": "directory", "path": str(workspace)}, False, False, None, False))
             if repo != workspace:
-                roots.append((repo, {"source": "directory", "path": str(repo)}, False, False))
-        if self.config_stack is not None:
-            from backend.config import STATE_ROOT
-            for name, config in self.config_stack.effective_config().get("marketplaces", {}).items():
-                source_type, source = config.get("source_type"), config.get("source")
-                root = Path(source).expanduser() if source_type == "local" else STATE_ROOT / ".tmp" / "marketplaces" / name
-                descriptor = {"source": "directory", "path": str(root.resolve())} if source_type == "local" else {"source": "git", "url": source}
-                roots.append((root, descriptor, False, True))
+                roots.append((repo, {"source": "directory", "path": str(repo)}, False, False, None, False))
+        for cfg_name, config in configured_markets.items():
+            source_type, source = config.get("source_type"), config.get("source")
+            descriptor = _config_entry_to_source_descriptor(config)
+            in_user_toml = any(k.casefold() == cfg_name.casefold() for k in user_toml_markets)
+            can_manage = in_user_toml and self._blocking_config_layer(cfg_name) is None
+            if source_type in {"local", "directory"}:
+                root = Path(str(source or "")).expanduser()
+            else:
+                # Prefer legacy materialized_path if already registered under same name,
+                # else canonical configured install root.
+                legacy = next((r for r in records if str(r.get("name") or "").casefold() == cfg_name.casefold()), None)
+                legacy_mp = str(legacy.get("materialized_path") or "").strip() if isinstance(legacy, Mapping) else ""
+                root = Path(legacy_mp) if legacy_mp and Path(legacy_mp).is_dir() else self._configured_install_root(cfg_name)
+            roots.append((root, descriptor, False, True, cfg_name, can_manage))
         seen_paths: set[Path] = set()
-        for root, source, built_in, configured in roots:
+        for root, source, built_in, configured, configured_name, can_manage in roots:
             manifest = next((root.joinpath(*layout) for layout in _MARKETPLACE_MANIFEST_LAYOUTS if root.joinpath(*layout).is_file()), None)
             if manifest is None or manifest.resolve() in seen_paths:
                 continue
@@ -750,11 +1194,11 @@ class MarketplaceRegistry:
                 discovered.append({"name": name, "interface": dict(payload.get("interface") or {}),
                     "source": source, "materialized_path": str(root.resolve()), "plugins": _read_marketplace_plugins(root, name),
                     "status": "ready", "error": "", "directory": "public" if built_in else "personal",
-                    "isBuiltIn": built_in, "isConfigured": configured, "canManage": False})
+                    "isBuiltIn": built_in, "isConfigured": configured, "canManage": can_manage})
             except ValueError as exc:
-                discovered.append({"name": root.name, "source": source, "materialized_path": str(root.resolve()),
+                discovered.append({"name": configured_name or root.name, "source": source, "materialized_path": str(root.resolve()),
                     "plugins": [], "status": "error", "error": str(exc), "directory": "public" if built_in else "personal",
-                    "isBuiltIn": built_in, "isConfigured": configured, "canManage": False})
+                    "isBuiltIn": built_in, "isConfigured": configured, "canManage": can_manage})
 
         # Registered materializations can outlive the process that created them;
         # read their active manifests instead of presenting the old snapshot.
@@ -856,6 +1300,22 @@ class MarketplaceRegistry:
             def commit(materialized: MaterializedSource) -> None:
                 records, current = current_records()
                 name = identity["name"]
+                if parsed.kind == "git" and materialized.resolved_sha:
+                    _write_installed_marketplace_metadata(
+                        materialized.path,
+                        _checkout_inputs_dict(
+                            configured_name=name,
+                            source_locator=parsed.locator,
+                            ref_name=parsed.ref or None,
+                            sparse_paths=parsed.sparse_paths,
+                            revision=materialized.resolved_sha,
+                        ),
+                    )
+                self._record_user_marketplace_toml(
+                    name,
+                    descriptor,
+                    last_revision=materialized.resolved_sha,
+                )
                 record = {
                     "name": name, "interface": identity["interface"], "source": descriptor, "declared_source": descriptor,
                     "materialized_path": str(materialized.path),
@@ -919,6 +1379,7 @@ class MarketplaceRegistry:
         }
         records = [item for item in self._raw_records() if str(item.get("name") or "").casefold() != clean_name.casefold()]
         records.append(record)
+        self._record_user_marketplace_toml(clean_name, parsed_source.to_dict())
         self._write(records)
         return record
 
@@ -938,44 +1399,329 @@ class MarketplaceRegistry:
         *,
         policy: Any | None = None,
     ) -> dict[str, Any] | None:
+        clean_name = str(name or "").strip()
+        if not clean_name or not is_safe_marketplace_name(clean_name):
+            raise ValueError("marketplace name is required")
         effective_policy = _effective_marketplace_policy(policy)
         effective_policy.assert_policy_valid()
-        target = self._get_raw(name)
+        # Scan all enabled config layers before removing user entry or disk root
+        # (1:1 with codex-rs/core-plugins/src/marketplace_remove.rs:58-79).
+        blocking_layer = self._blocking_config_layer(clean_name)
+        if blocking_layer is not None:
+            raise ValueError(
+                f"marketplace `{clean_name}` is configured in {blocking_layer}; "
+                "remove it from that configuration source instead"
+            )
+        target = self._get_raw(clean_name)
         if self._read_error:
             raise ValueError(f"Marketplace registry is corrupt: {self._read_error}")
-        if target is None:
-            return None
-        target_name = str(target.get("name") or name).casefold()
-        records = [
-            item
-            for item in self._raw_records()
-            if str(item.get("name") or "").casefold() != target_name
-        ]
-        self._write(records)
-        return target
 
-    def refresh(self, name: str, *, policy: Any | None = None) -> dict[str, Any]:
+        toml_outcome, toml_matched = self._remove_user_marketplace_toml(clean_name)
+        if toml_outcome == "name_case_mismatch" and target is None:
+            raise ValueError(
+                f"marketplace `{clean_name}` does not match configured marketplace `{toml_matched}` exactly"
+            )
+        removed_toml = toml_outcome == "removed"
+        if toml_outcome == "name_case_mismatch" and target is not None and toml_matched is not None:
+            # Legacy case-insensitive record also existed in config.toml under exact spelling.
+            self._remove_user_marketplace_toml(toml_matched)
+            removed_toml = True
+
+        records_before = self._raw_records()
+        target_name = str(target.get("name") or clean_name) if target is not None else clean_name
+        remaining_records = [
+            item
+            for item in records_before
+            if str(item.get("name") or "").casefold() != target_name.casefold()
+        ]
+        if target is not None:
+            self._write(remaining_records)
+
+        removed_roots = self._delete_managed_materialized_roots(
+            target_name,
+            target_record=target,
+            remaining_records=remaining_records,
+        )
+        if target is None and not removed_toml and not removed_roots:
+            return None
+        removed_payload = dict(target) if target is not None else {"name": target_name}
+        if removed_roots:
+            removed_payload["removed_installed_roots"] = removed_roots
+        return removed_payload
+
+    def _mismatch_cache_path(self, marketplace_name: str) -> Path:
+        safe = "".join(c if c.isalnum() or c in "._-" else "_" for c in marketplace_name).strip(".") or "marketplace"
+        return self._cache_root() / "marketplaces" / f"{safe}.json"
+
+    def _check_cached_name_mismatch(self, marketplace_name: str, inputs: Mapping[str, Any]) -> str | None:
+        cache_path = self._mismatch_cache_path(marketplace_name)
+        if not cache_path.is_file():
+            return None
+        try:
+            cached = json.loads(cache_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            return None
+        if not isinstance(cached, Mapping):
+            return None
+        if cached.get("inputs") == dict(inputs) and isinstance(cached.get("found_name"), str):
+            return cached["found_name"]
+        return None
+
+    def _record_cached_name_mismatch(self, marketplace_name: str, inputs: Mapping[str, Any], found_name: str) -> None:
+        cache_path = self._mismatch_cache_path(marketplace_name)
+        try:
+            cache_path.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write_text(
+                cache_path,
+                json.dumps({"inputs": dict(inputs), "found_name": found_name}, ensure_ascii=False, indent=2) + "\n",
+            )
+        except OSError:
+            pass
+
+    def _git_reference_for_existing(
+        self,
+        destination: Path,
+        *,
+        source_locator: str,
+    ) -> tuple[Path | None, str]:
+        git_dir = destination / ".git"
+        if not git_dir.is_dir():
+            return None, ""
+        meta = _read_installed_marketplace_metadata(destination)
+        expected_sha256 = hashlib.sha256(source_locator.encode("utf-8")).hexdigest()
+        if isinstance(meta, Mapping) and meta.get("source_sha256") == expected_sha256:
+            rev = str(meta.get("revision") or "").strip()
+            if rev:
+                return git_dir, rev
+        try:
+            head = _git_head(destination)
+        except Exception:
+            head = ""
+        return (git_dir, head) if head else (None, "")
+
+    def refresh(
+        self,
+        name: str,
+        *,
+        policy: Any | None = None,
+        automatic: bool = False,
+        command_runner: Any | None = None,
+    ) -> dict[str, Any]:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         effective_policy = _effective_marketplace_policy(policy)
         effective_policy.assert_policy_valid()
+        configured_target: tuple[str, dict[str, Any]] | None = None
         with self._registry_scope():
             target = self._get_raw(name)
             if self._read_error:
                 raise ValueError(f"Marketplace registry is corrupt: {self._read_error}")
-            if target is None:
-                target = self.get(name, policy=effective_policy)
-                if target is None:
-                    raise KeyError(name)
-                return target
-            marketplace_name = str(target.get("name") or name)
-            materialized_root = self._materialized_root(marketplace_name)
-            expected_record = _source_fingerprint(target)
+            if target is not None:
+                marketplace_name = str(target.get("name") or name)
+                materialized_root = self._materialized_root(marketplace_name)
+                expected_record = _source_fingerprint(target)
+            else:
+                configured = self._find_configured_marketplace(name)
+                if configured is not None:
+                    configured_target = configured
+                else:
+                    fallback = self.get(name, policy=effective_policy)
+                    if fallback is None:
+                        raise KeyError(name)
+                    return fallback
+        if configured_target is not None:
+            cfg_name, cfg_entry = configured_target
+            return self._refresh_configured(
+                cfg_name,
+                cfg_entry,
+                policy=effective_policy,
+                automatic=automatic,
+                command_runner=command_runner,
+            )
         with self._materialization_scope(materialized_root):
-            return self._refresh_materialized(name, marketplace_name, materialized_root,
-                                              expected_record=expected_record, policy=effective_policy)
+            return self._refresh_materialized(
+                name,
+                marketplace_name,
+                materialized_root,
+                expected_record=expected_record,
+                policy=effective_policy,
+                automatic=automatic,
+                command_runner=command_runner,
+            )
 
-    def _refresh_materialized(self, name: str, marketplace_name: str, materialized_root: Path,
-                              *, expected_record: str, policy: Any) -> dict[str, Any]:
+    def _refresh_configured(
+        self,
+        marketplace_name: str,
+        cfg_entry: Mapping[str, Any],
+        *,
+        policy: Any,
+        automatic: bool = False,
+        command_runner: Any | None = None,
+    ) -> dict[str, Any]:
+        """Upgrade a config-layer `[marketplaces.<name>]` source (never a NO-OP for Git)."""
+        if not is_safe_marketplace_name(marketplace_name):
+            raise ValueError(f"invalid configured marketplace name: {marketplace_name}")
+        descriptor = _config_entry_to_source_descriptor(cfg_entry)
+        parsed = parse_marketplace_source(descriptor)
+        policy.assert_source_allowed(parsed.to_dict())
+
+        if parsed.kind == "directory":
+            root = Path(parsed.locator).expanduser().resolve()
+            if not root.is_dir():
+                raise MaterializationError(f"configured local marketplace directory does not exist: {root}")
+            _, manifest = _read_marketplace_manifest(root)
+            declared = str(manifest["name"]).strip()
+            if declared.casefold() != marketplace_name.casefold():
+                raise MaterializationError(
+                    f"marketplace manifest name '{declared}' does not match configured '{marketplace_name}'"
+                )
+            plugins = _read_marketplace_plugins(root, marketplace_name)
+            return {
+                "name": marketplace_name,
+                "interface": dict(manifest.get("interface") or {}),
+                "source": descriptor,
+                "materialized_path": str(root),
+                "plugins": plugins,
+                "status": "ready",
+                "error": "",
+                "isConfigured": True,
+                "refreshed_at": __import__("time").time(),
+            }
+
+        destination = self._configured_install_root(marketplace_name)
+        with self._materialization_scope(destination):
+            remote_revision = ""
+            inputs: dict[str, Any] | None = None
+            ref_git_dir: Path | None = None
+            ref_revision = ""
+            if parsed.kind == "git":
+                remote_revision = git_remote_revision(parsed, command_runner=command_runner)
+                inputs = _checkout_inputs_dict(
+                    configured_name=marketplace_name,
+                    source_locator=parsed.locator,
+                    ref_name=parsed.ref or None,
+                    sparse_paths=parsed.sparse_paths,
+                    revision=remote_revision,
+                )
+                prev_meta = _read_installed_marketplace_metadata(destination)
+                if destination.is_dir() and prev_meta == inputs:
+                    try:
+                        _, manifest = _read_marketplace_manifest(destination)
+                        if str(manifest["name"]).strip() == marketplace_name:
+                            plugins = _read_marketplace_plugins(destination, marketplace_name)
+                            return {
+                                "name": marketplace_name,
+                                "interface": dict(manifest.get("interface") or {}),
+                                "source": {**descriptor, "materialized_path": str(destination)},
+                                "materialized_path": str(destination),
+                                "plugins": plugins,
+                                "status": "ready",
+                                "error": "",
+                                "isConfigured": True,
+                                "resolved_sha": remote_revision,
+                                "skipped": True,
+                                "refreshed_at": __import__("time").time(),
+                            }
+                    except ValueError:
+                        pass
+                if automatic:
+                    cached_found = self._check_cached_name_mismatch(marketplace_name, inputs)
+                    if cached_found is not None:
+                        raise MaterializationError(
+                            f"upgraded marketplace name `{cached_found}` does not match configured marketplace `{marketplace_name}`"
+                        )
+                ref_git_dir, ref_revision = self._git_reference_for_existing(
+                    destination,
+                    source_locator=parsed.locator,
+                )
+
+            committed: dict[str, dict[str, Any]] = {}
+            expected_cfg_fp = _source_fingerprint(dict(cfg_entry))
+
+            @contextmanager
+            def activation_scope():
+                with self._registry_scope():
+                    current = self._find_configured_marketplace(marketplace_name)
+                    if current is None or _source_fingerprint(current[1]) != expected_cfg_fp:
+                        raise MaterializationError(
+                            f"configured marketplace '{marketplace_name}' changed while upgrade was in flight"
+                        )
+                    yield
+
+            def validate_staged(staged_root: Path) -> None:
+                if _has_symlinked_marketplace_manifest(staged_root):
+                    raise MaterializationError("marketplace manifest must not be a symbolic link")
+                _, manifest = _read_marketplace_manifest(staged_root)
+                found_name = str(manifest["name"]).strip()
+                if found_name != marketplace_name:
+                    if automatic and inputs is not None:
+                        staged_sha = _git_head(staged_root) if (staged_root / ".git").is_dir() else ""
+                        if staged_sha == remote_revision:
+                            self._record_cached_name_mismatch(marketplace_name, inputs, found_name)
+                    raise MaterializationError(
+                        f"upgraded marketplace name `{found_name}` does not match configured marketplace `{marketplace_name}`"
+                    )
+                _read_marketplace_plugins(staged_root, marketplace_name)
+
+            def after_activate(materialized: MaterializedSource) -> None:
+                activated_sha = materialized.resolved_sha or remote_revision
+                if parsed.kind == "git":
+                    _write_installed_marketplace_metadata(
+                        materialized.path,
+                        _checkout_inputs_dict(
+                            configured_name=marketplace_name,
+                            source_locator=parsed.locator,
+                            ref_name=parsed.ref or None,
+                            sparse_paths=parsed.sparse_paths,
+                            revision=activated_sha,
+                        ),
+                    )
+                if any(k.casefold() == marketplace_name.casefold() for k in self._read_user_config_marketplaces()):
+                    self._record_user_marketplace_toml(
+                        marketplace_name,
+                        descriptor,
+                        last_revision=activated_sha,
+                    )
+                _, manifest = _read_marketplace_manifest(materialized.path)
+                plugins = _read_marketplace_plugins(materialized.path, marketplace_name)
+                committed["record"] = {
+                    "name": marketplace_name,
+                    "interface": dict(manifest.get("interface") or {}),
+                    "source": {**descriptor, "materialized_path": str(materialized.path)},
+                    "materialized_path": str(materialized.path),
+                    "plugins": plugins,
+                    "status": "ready",
+                    "error": "",
+                    "isConfigured": True,
+                    "resolved_sha": activated_sha,
+                    "skipped": False,
+                    "refreshed_at": __import__("time").time(),
+                }
+
+            materialize_source(
+                parsed,
+                destination,
+                command_runner=command_runner,
+                validate=validate_staged,
+                after_activate=after_activate,
+                activation_scope=activation_scope,
+                reference_git_dir=ref_git_dir,
+                reference_revision=ref_revision,
+            )
+            if "record" not in committed:
+                raise MaterializationError("configured marketplace activation did not commit metadata")
+            return committed["record"]
+
+    def _refresh_materialized(
+        self,
+        name: str,
+        marketplace_name: str,
+        materialized_root: Path,
+        *,
+        expected_record: str,
+        policy: Any,
+        automatic: bool = False,
+        command_runner: Any | None = None,
+    ) -> dict[str, Any]:
         effective_policy = policy
         effective_policy.assert_policy_valid()
         with self._registry_scope():
@@ -988,6 +1734,54 @@ class MarketplaceRegistry:
             source = target.get("source") if isinstance(target.get("source"), Mapping) else {}
             parsed = parse_marketplace_source(source)
             effective_policy.assert_source_allowed(parsed.to_dict())
+
+        remote_revision = ""
+        inputs: dict[str, Any] | None = None
+        ref_git_dir: Path | None = None
+        ref_revision = ""
+        if parsed.kind == "git":
+            try:
+                remote_revision = git_remote_revision(parsed, command_runner=command_runner)
+            except MaterializationError:
+                remote_revision = ""
+            if remote_revision:
+                inputs = _checkout_inputs_dict(
+                    configured_name=marketplace_name,
+                    source_locator=parsed.locator,
+                    ref_name=parsed.ref or None,
+                    sparse_paths=parsed.sparse_paths,
+                    revision=remote_revision,
+                )
+                prev_meta = _read_installed_marketplace_metadata(materialized_root)
+                if materialized_root.is_dir() and prev_meta == inputs:
+                    try:
+                        _, manifest = _read_marketplace_manifest(materialized_root)
+                        if str(manifest["name"]).strip().casefold() == marketplace_name.casefold():
+                            plugins = _read_marketplace_plugins(materialized_root, marketplace_name)
+                            return {
+                                **dict(target),
+                                "interface": dict(manifest.get("interface") or {}),
+                                "materialized_path": str(materialized_root),
+                                "plugins": plugins,
+                                "status": "ready",
+                                "error": "",
+                                "resolved_sha": remote_revision,
+                                "skipped": True,
+                                "refreshed_at": __import__("time").time(),
+                            }
+                    except ValueError:
+                        pass
+                if automatic:
+                    cached_found = self._check_cached_name_mismatch(marketplace_name, inputs)
+                    if cached_found is not None:
+                        raise MaterializationError(
+                            f"marketplace manifest name '{cached_found}' does not match registered '{marketplace_name}'"
+                        )
+                ref_git_dir, ref_revision = self._git_reference_for_existing(
+                    materialized_root,
+                    source_locator=parsed.locator,
+                )
+
         committed: dict[str, dict[str, Any]] = {}
 
         @contextmanager
@@ -1004,6 +1798,18 @@ class MarketplaceRegistry:
             # Root-level validation must finish before the active cache moves.
             # The returned plugin paths point into staging and are deliberately
             # discarded; they are rebased by re-reading the activated root.
+            if _has_symlinked_marketplace_manifest(root):
+                raise MaterializationError("marketplace manifest must not be a symbolic link")
+            _, manifest = _read_marketplace_manifest(root)
+            found_name = str(manifest["name"]).strip()
+            if found_name.casefold() != marketplace_name.casefold():
+                if automatic and inputs is not None:
+                    staged_sha = _git_head(root) if (root / ".git").is_dir() else ""
+                    if staged_sha == remote_revision:
+                        self._record_cached_name_mismatch(marketplace_name, inputs, found_name)
+                raise MaterializationError(
+                    f"marketplace manifest name '{found_name}' does not match registered '{marketplace_name}'"
+                )
             _read_marketplace_plugins(root, marketplace_name)
 
         def persist_activated(materialized: MaterializedSource) -> None:
@@ -1021,6 +1827,24 @@ class MarketplaceRegistry:
             if current is None or _source_fingerprint(current) != expected_record:
                 raise MaterializationError(
                     f"marketplace '{marketplace_name}' changed while refresh was in flight"
+                )
+
+            if parsed.kind == "git":
+                activated_sha = materialized.resolved_sha or remote_revision
+                _write_installed_marketplace_metadata(
+                    materialized.path,
+                    _checkout_inputs_dict(
+                        configured_name=marketplace_name,
+                        source_locator=parsed.locator,
+                        ref_name=parsed.ref or None,
+                        sparse_paths=parsed.sparse_paths,
+                        revision=activated_sha,
+                    ),
+                )
+                self._record_user_marketplace_toml(
+                    marketplace_name,
+                    parsed.to_dict(),
+                    last_revision=activated_sha,
                 )
 
             # Re-read after activation so every resolved local path is rooted
@@ -1056,9 +1880,12 @@ class MarketplaceRegistry:
         materialize_source(
             parsed,
             materialized_root,
+            command_runner=command_runner,
             validate=validate_staged,
             after_activate=persist_activated,
             activation_scope=activation_scope,
+            reference_git_dir=ref_git_dir,
+            reference_revision=ref_revision,
         )
         if "record" not in committed:  # pragma: no cover - callback contract guard
             raise MaterializationError("marketplace activation did not commit registry metadata")

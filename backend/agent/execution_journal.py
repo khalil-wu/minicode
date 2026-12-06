@@ -32,19 +32,22 @@ logger = logging.getLogger(__name__)
 
 
 def _tail_lines(path: Path, *, limit: int = 8) -> list[str]:
-    """Return up to ``limit`` trailing lines, newest last, without a full read."""
+    """Return up to ``limit`` trailing lines, newest last, in O(S) bytes copied."""
     with path.open("rb") as handle:
         handle.seek(0, os.SEEK_END)
         offset = handle.tell()
         if offset == 0:
             return []
-        buffer = b""
-        while offset > 0 and buffer.count(b"\n") <= limit:
+        chunks: list[bytes] = []
+        newlines = 0
+        while offset > 0 and newlines <= limit:
             step = min(4096, offset)
             offset -= step
             handle.seek(offset)
-            buffer = handle.read(step) + buffer
-    text = buffer.decode("utf-8", errors="replace")
+            chunk = handle.read(step)
+            chunks.append(chunk)
+            newlines += chunk.count(b"\n")
+    text = b"".join(reversed(chunks)).decode("utf-8", errors="replace")
     return text.split("\n")[-(limit + 1):]
 
 
@@ -420,14 +423,13 @@ class ExecutionJournal:
         self._context_heads: dict[str, tuple[str, dict[str, Any], int]] = {}
         self.unacknowledged_tail_records = 0
         self.unacknowledged_tail_path: Path | None = None
+        self._appends_since_compaction = 0
         key = self._path_key
         with self._locked():
             self._isolate_incomplete_tail_unlocked()
             compact_journal_file(self.path)
-            current = _WRITE_SEQUENCES.get(key)
-            if current is None:
-                current = self._load_last_seq()
-                _WRITE_SEQUENCES[key] = current
+            current = self._load_last_seq()
+            _WRITE_SEQUENCES[key] = current
             self._seq = current
 
     @contextmanager
@@ -442,7 +444,7 @@ class ExecutionJournal:
         return self._seq
 
     def _isolate_incomplete_tail_unlocked(self) -> None:
-        """Move a crash-truncated final JSONL fragment out of the live chain."""
+        """Move crash-truncated, NUL-padded, or unparseable trailing JSONL fragments out of the live chain."""
 
         if not self.path.exists():
             return
@@ -451,21 +453,56 @@ class ExecutionJournal:
             size = handle.tell()
             if size == 0:
                 return
-            handle.seek(size - 1)
-            if handle.read(1) == b"\n":
-                return
 
-            offset = size
-            boundary = 0
-            while offset > 0:
-                step = min(4096, offset)
-                offset -= step
-                handle.seek(offset)
-                chunk = handle.read(step)
-                newline = chunk.rfind(b"\n")
-                if newline >= 0:
-                    boundary = offset + newline + 1
+            def _line_start(end_pos: int) -> int:
+                scan = end_pos
+                while scan > 0:
+                    step = min(4096, scan)
+                    scan -= step
+                    handle.seek(scan)
+                    chunk = handle.read(step)
+                    nl = chunk.rfind(b"\n")
+                    if nl >= 0:
+                        return scan + nl + 1
+                return 0
+
+            def _is_corrupt_tail_line(raw_line: bytes) -> bool:
+                if b"\x00" in raw_line:
+                    return True
+                stripped = raw_line.strip()
+                if not stripped:
+                    return False
+                try:
+                    parsed = json.loads(stripped.decode("utf-8"))
+                except (UnicodeDecodeError, json.JSONDecodeError):
+                    return True
+                return not isinstance(parsed, dict)
+
+            boundary = size
+            removed_records = 0
+
+            # 1. Unterminated final fragment (missing trailing '\n').
+            handle.seek(boundary - 1)
+            if handle.read(1) != b"\n":
+                boundary = _line_start(boundary)
+                removed_records += 1
+
+            # 2. Newline-terminated crash-corrupted / NUL-padded tail lines.
+            while boundary > 0:
+                line_end = boundary - 1  # position of '\n'
+                line_start = _line_start(line_end)
+                handle.seek(line_start)
+                raw_line = handle.read(line_end - line_start)
+                if not raw_line.strip() and b"\x00" not in raw_line:
                     break
+                if _is_corrupt_tail_line(raw_line):
+                    boundary = line_start
+                    removed_records += 1
+                    continue
+                break
+
+            if boundary == size:
+                return
 
             handle.seek(boundary)
             fragment = handle.read(size - boundary)
@@ -483,7 +520,7 @@ class ExecutionJournal:
             handle.flush()
             os.fsync(handle.fileno())
 
-        self.unacknowledged_tail_records = 1
+        self.unacknowledged_tail_records = max(1, removed_records)
         self.unacknowledged_tail_path = quarantine
         logger.error(
             "Execution journal for %s ended in an incomplete JSONL fragment; "
@@ -789,10 +826,9 @@ class ExecutionJournal:
         # force full validation before another append.
         durable_events = self._validated_events_unlocked()
         durable_seq = durable_events[-1].seq if durable_events else 0
-        if not self.path.exists():
-            self._seq = 0
-            _WRITE_SEQUENCES[key] = 0
-        next_seq = max(self._seq, _WRITE_SEQUENCES.get(key, 0), durable_seq) + 1
+        self._seq = durable_seq
+        _WRITE_SEQUENCES[key] = durable_seq
+        next_seq = durable_seq + 1
         event = JournalEvent(
             event_type=clean_type,
             agent_id=self.agent_id,
@@ -838,6 +874,16 @@ class ExecutionJournal:
         for _ in self._expanded_projection_events((event,), self._projection_heads):
             pass
         self._event_cache_signature = self._file_signature_unlocked()
+        self._appends_since_compaction += 1
+        if (
+            self._appends_since_compaction >= 64
+            and self._event_cache_signature is not None
+            and self._event_cache_signature[0] >= 4 * 1024 * 1024
+        ):
+            self._appends_since_compaction = 0
+            if compact_journal_file(self.path) > 0:
+                self._event_cache = None
+                self._event_cache_signature = None
         if os.name != "nt":
             with suppress(OSError):
                 self.path.chmod(0o600)
@@ -944,8 +990,20 @@ class ExecutionJournal:
             state = self._tool_states.get(call_id)
             if state is None or state[0] != 'open':
                 return None
-            previous = state[1].payload['tool_call']
-            if 'command_presentation' not in previous:
+            previous = state[1].payload.get('tool_call')
+            if not isinstance(previous, dict):
+                tool_calls = state[1].payload.get('tool_calls')
+                if isinstance(tool_calls, list):
+                    previous = next(
+                        (
+                            item
+                            for item in tool_calls
+                            if isinstance(item, dict)
+                            and str(item.get('id') or '').strip() == call_id
+                        ),
+                        None,
+                    )
+            if not isinstance(previous, dict) or 'command_presentation' not in previous:
                 return None
             if any(previous.get(field) != event_data.get(field) for field in ('turn_id', 'iteration_id')):
                 return None
@@ -1674,8 +1732,13 @@ class ExecutionJournal:
             if count:
                 snapshot["extension_state"] = state
                 snapshot["extension_cursor"] = cursor
-                if "context_delta" in projection:
-                    projection["context_delta"]["set"].update(extension_state=state, extension_cursor=cursor)
+                context_delta = projection.get("context_delta")
+                if isinstance(context_delta, dict):
+                    delta_set = context_delta.get("set")
+                    if not isinstance(delta_set, dict):
+                        delta_set = {}
+                        context_delta["set"] = delta_set
+                    delta_set.update(extension_state=state, extension_cursor=cursor)
         return projections
 
 

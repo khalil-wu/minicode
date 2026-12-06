@@ -79,6 +79,22 @@ def project_public_usage(value: Any) -> dict[str, Any]:
         if math.isfinite(cost) and cost >= 0:
             projected["cost_usd"] = cost
 
+    if "codex_rollout_budget_units" in source and not isinstance(
+        source.get("codex_rollout_budget_units"), bool
+    ):
+        raw_budget_units = source.get("codex_rollout_budget_units")
+        if raw_budget_units is not None:
+            try:
+                budget_units = float(raw_budget_units)
+            except (TypeError, ValueError):
+                budget_units = -1.0
+            if math.isfinite(budget_units) and budget_units >= 0:
+                projected["codex_rollout_budget_units"] = (
+                    raw_budget_units
+                    if isinstance(raw_budget_units, int)
+                    else budget_units
+                )
+
     if "prompt_cache_hit_rate" in source and not isinstance(
         source.get("prompt_cache_hit_rate"), bool
     ):

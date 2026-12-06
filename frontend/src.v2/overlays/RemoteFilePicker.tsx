@@ -20,7 +20,10 @@ export function showRemoteFilePicker({ signal, ...options }: PickerOptions): Pro
     const container = document.createElement("div");
     document.body.appendChild(container);
     const root = createRoot(container);
+    let settled = false;
     const finish = (paths: string[] | null) => {
+      if (settled) return;
+      settled = true;
       signal.removeEventListener("abort", abort);
       root.unmount(); container.remove(); resolve(paths);
     };
@@ -33,7 +36,7 @@ export function showRemoteFilePicker({ signal, ...options }: PickerOptions): Pro
 export function RemoteFilePicker({ initialDirectoryPath, platform, listDirectory, onResult }: Omit<PickerOptions, "signal"> & { onResult(paths: string[] | null): void }) {
   const { t: tr } = useI18n();
   const focus = useFocusTrap(true);
-  const [directory, setDirectory] = useState(initialDirectoryPath);
+  const [directory, setDirectory] = useState(() => initialDirectoryPath.trim());
   const [selectedPaths, setSelectedPaths] = useState<string[]>([]);
   const [data, setData] = useState<RemoteDirectoryEntries>();
   const [loading, setLoading] = useState(true);

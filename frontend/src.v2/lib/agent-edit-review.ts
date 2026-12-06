@@ -17,6 +17,8 @@ export interface AgentEditBlock {
   /** When a diff EOF marker establishes the removed side's newline state. */
   removedFinalNewline?: boolean;
   removedEol?: "\n" | "\r\n";
+  /** True when the originating hunk carried no new-side context lines (pure zero-context deletion). */
+  zeroContext?: boolean;
 }
 
 export interface AgentEditReview {
@@ -44,11 +46,16 @@ const stripCr = (line: string): string => (line.endsWith("\r") ? line.slice(0, -
 
 /** Parse the hunks of a single-file unified patch. */
 export function parsePatchHunks(patch: string): PatchHunk[] {
+  const rawLines = patch.split("\n");
+  const terminatedLines = rawLines.slice(0, -1);
+  // If the entire patch transport uses CRLF on every header/hunk/body line,
+  // treat those CRLFs as transport serialization rather than forcing CRLF onto LF buffers.
+  const uniformCrlfTransport = terminatedLines.length > 0 && terminatedLines.every((raw) => raw.endsWith("\r"));
   const hunks: PatchHunk[] = [];
   let current: PatchHunk | null = null;
   let oldRemaining = 0;
   let newRemaining = 0;
-  for (const raw of patch.split("\n")) {
+  for (const raw of rawLines) {
     const line = stripCr(raw);
     if (line === "\\ No newline at end of file" && current?.lines.length) {
       current.lines[current.lines.length - 1].noNewline = true;
@@ -64,7 +71,11 @@ export function parsePatchHunks(patch: string): PatchHunk[] {
         current.lines.push({ kind: "add", text });
         newRemaining -= 1;
       } else if (marker === "-") {
-        current.lines.push({ kind: "del", text, eol: raw.endsWith("\r") ? "\r\n" : "\n" });
+        current.lines.push({
+          kind: "del",
+          text,
+          ...(uniformCrlfTransport ? {} : { eol: raw.endsWith("\r") ? "\r\n" : "\n" }),
+        });
         oldRemaining -= 1;
       } else if (marker === " " || line === "") {
         current.lines.push({ kind: "context", text });
@@ -133,22 +144,29 @@ export function reviewAgentEdits(patch: string, content: string): AgentEditRevie
   for (const hunk of parsePatchHunks(patch)) {
     if (!hunk.lines.some((line) => line.kind !== "context")) continue;
     const newSide = hunk.lines.filter((line) => line.kind !== "del").map((line) => line.text);
+    const delSide = hunk.lines.filter((line) => line.kind === "del").map((line) => line.text);
     // An empty new side ("+N,0") is positioned after new line N, not at it.
     const anchor = Math.max(0, newSide.length === 0 ? hunk.newStart : hunk.newStart - 1);
     const found = newSide.length === 0 && hunk.newStart === 0 && lines.length > 0
       ? -1 : locate(lines, newSide, anchor + drift);
-    if (found < 0) {
+    // Zero-context pure deletion: once restored in-place, drop the hunk instead of allowing duplicate re-insertion.
+    const alreadyRestored = newSide.length === 0 && hunk.newStart > 0 && delSide.length > 0
+      && found >= 0 && matchesAt(lines, found, delSide);
+    if (found < 0 || alreadyRestored) {
       unmatchedHunks += 1;
       continue;
     }
     drift = found - anchor;
     let cursor = found;
     let oldLine = hunk.oldStart;
-    let pending: { oldLine: number; line: number; added: string[]; removed: string[]; removedFinalNewline?: boolean; removedEol?: "\n" | "\r\n" } | null = null;
+    let pending: { oldLine: number; line: number; added: string[]; removed: string[]; removedFinalNewline?: boolean; removedEol?: "\n" | "\r\n"; zeroContext?: boolean } | null = null;
     const flush = () => {
       if (!pending) return;
-      if (newSide.length === 0 && hunk.newStart === 0 && pending.removedFinalNewline === undefined) {
-        pending.removedFinalNewline = true;
+      if (newSide.length === 0) {
+        pending.zeroContext = true;
+        if (hunk.newStart === 0 && pending.removedFinalNewline === undefined) {
+          pending.removedFinalNewline = true;
+        }
       }
       const identity = hashText(`${pending.removed.join("\n")}\u0000${pending.added.join("\n")}\u0000${pending.removedFinalNewline ?? ""}\u0000${pending.removedEol ?? ""}`);
       const { oldLine, ...block } = pending;
@@ -203,6 +221,12 @@ export function revertAgentEditBlock(content: string, block: AgentEditBlock): st
   if (start < 0 || start + block.added.length > segments.length) return null;
   for (let offset = 0; offset < block.added.length; offset += 1) {
     if (stripCr(bodyOf(segments[start + offset])) !== block.added[offset]) return null;
+  }
+  if (block.added.length === 0 && block.zeroContext && block.removed.length > 0) {
+    const existing = segments.slice(start, start + block.removed.length).map((segment) => stripCr(bodyOf(segment)));
+    if (existing.length === block.removed.length && existing.every((text, idx) => text === block.removed[idx])) {
+      return null;
+    }
   }
   const eol = block.removedEol ?? (content.includes("\r\n") ? "\r\n" : "\n");
   const replaced = segments.slice(start, start + block.added.length);

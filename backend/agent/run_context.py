@@ -57,6 +57,7 @@ SUSPEND_CANCEL_REASONS: frozenset[str] = frozenset(
         "execution_host_idle",
         "disconnect_timeout",
         "application_shutdown",
+        "turn_suspended",
     }
 )
 
@@ -107,6 +108,7 @@ class RunContext:
     # Its owner drains the turn before publishing the captured response.
     response_capture: Any | None = None
     mcp_servers_disabled: bool = False
+    disabled_plugin_ids: tuple[str, ...] = ()
     is_subagent: bool = False
     thread_environments: ThreadEnvironments | None = None
     retain_thread_environments: bool = False
@@ -118,10 +120,12 @@ class RunContext:
     captured_turn_context_item: dict[str, Any] | None = None
     turn_environments: TurnEnvironmentSnapshot | None = None
     context_builder: ContextBuilder | None = None
+    on_external_context_pollution: Callable[[list[str]], Awaitable[None]] | None = None
     capture_context_snapshot: Callable[[], dict[str, Any]] | None = None
     inject_passive_context: Callable[[Any], Awaitable[None]] | None = None
     passive_context_key_to_commit: str | None = None
     realtime_history_fragments: list[tuple[str, str]] = field(default_factory=list)
+    pending_untrusted_turn_context: list[tuple[str, str, str]] = field(default_factory=list)
     extension_actions: ExtensionExecutionActions | None = None
     enqueue_extension_followup: Callable[[UserCommand], Any] | None = None
     extension_name_setter: Callable[[str], Any] | None = None
@@ -176,11 +180,13 @@ class RunContext:
     turn_terminal_receipt: asyncio.Future[dict[str, Any]] | None = None
     turn_started_receipt: asyncio.Future[dict[str, Any]] | None = None
     active_final_output_json_schema: dict[str, Any] | None = None
+    apply_pending_turn_settings: Callable[[], Awaitable[None]] | None = None
     conversation_revision: int | None = None
     close_turn_inputs: Callable[[], None] | None = None
     initial_scheduled_input: ScheduledInputCommand | RealtimeDelegationCommand | None = None
     persist_consumed_turn_input: Callable[..., Any] | None = None
     acknowledge_consumed_turn_input: Callable[..., Any] | None = None
+    staged_pending_turn_inputs: list[Any] = field(default_factory=list)
     previous_turn_aborted: bool = False
     toolset_policy: ToolsetPolicy | None = None
     session_toolset_policy: ToolsetPolicy | None = None
@@ -202,6 +208,9 @@ class RunContext:
     user_stop_receipt: dict[str, Any] | None = None
     user_stop_acceptance: asyncio.Future[None] | None = None
     exec_policy_owner: Any | None = None
+    time_provider: Any | None = None
+    clock_source: str = "system"
+    nonfatal_clock_read_errors: bool = False
 
     @property
     def elicitations(self):

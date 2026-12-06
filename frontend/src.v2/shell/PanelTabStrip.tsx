@@ -8,6 +8,9 @@ const ease = [1 / 3, 2 / 3, 2 / 3, 1] as const;
 const enter = { duration: 0.2, ease };
 const exit = { duration: 0.1, ease };
 const instant = { duration: 0 };
+const MIN_TAB_WIDTH = 124;
+const singleTabMaxWidth = (available: number | null) =>
+  available === null ? 280 : Math.max(MIN_TAB_WIDTH, Math.min(320, available));
 const MotionEnvironment = createContext({ reducedMotion: false, dragging: false });
 
 export type PanelTabItem = { key: string; active: boolean; className?: string; render: (disabled: boolean) => ReactNode };
@@ -64,7 +67,7 @@ export const PanelTabStrip = forwardRef<HTMLDivElement, {
   const changingScope = history.scope !== scope;
   if (tabs.length && lock?.pendingClose && !tabs.some(tab => tab.key === lock.pendingClose!.key)) {
     const tail = lock.pendingClose.wasLast && lock.leadingSpace + lock.pendingClose.width >= lock.scrollOffset;
-    const maxTabWidth = tabs.length === 1 ? 168 : 240;
+    const maxTabWidth = tabs.length === 1 ? singleTabMaxWidth(measurement.available) : 240;
     setLock({ ...lock, pendingClose: null, count: tail ? tabs.length : lock.count,
       width: tail ? Math.min(maxTabWidth, (tabs.length * lock.width + lock.pendingClose.width + lock.leadingSpace - lock.scrollOffset) / tabs.length) : lock.width,
       leadingSpace: tail ? lock.scrollOffset : lock.leadingSpace + (lock.pendingClose.wasLast ? lock.pendingClose.width : 0) });
@@ -76,9 +79,9 @@ export const PanelTabStrip = forwardRef<HTMLDivElement, {
     if (opening || changingScope) setCompletedCount(tabs.length);
   }
   if (lock && (dragging || tabs.length === 0)) release();
-  const maxTabWidth = tabs.length === 1 ? 168 : 240;
-  const commonWidth = measurement.available === null ? maxTabWidth : Math.max(90, Math.min(maxTabWidth, measurement.available / Math.max(1, tabs.length)));
-  const width = Math.max(90, lock?.width ?? commonWidth);
+  const maxTabWidth = tabs.length === 1 ? singleTabMaxWidth(measurement.available) : 240;
+  const commonWidth = measurement.available === null ? maxTabWidth : Math.max(MIN_TAB_WIDTH, Math.min(maxTabWidth, measurement.available / Math.max(1, tabs.length)));
+  const width = Math.max(MIN_TAB_WIDTH, lock?.width ?? commonWidth);
   const scrollerWidth = Math.max(0, width * tabs.length + (lock?.leadingSpace ?? 0) + (lock?.scrollerExtraWidth ?? 0) - (lock?.scrollOffset ?? 0));
   const [layout, setLayout] = useState({ scope, available: measurement.available, width, scrollerWidth, count: tabs.length, animate: false });
   if (layout.scope !== scope || layout.available !== measurement.available || layout.width !== width || layout.scrollerWidth !== scrollerWidth || layout.count !== tabs.length) {
@@ -106,7 +109,7 @@ export const PanelTabStrip = forwardRef<HTMLDivElement, {
       const available = total > 0 ? Math.round(total - parseFloat(style.width)) : null;
       const chooser = controls.querySelector<HTMLElement>("[data-panel-tab-overflow]");
       const chooserWidth = chooser ? parseFloat(getComputedStyle(chooser).width) + parseFloat(style.columnGap) : 0;
-      const overflow = available === null ? scroller.scrollWidth > scroller.clientWidth : tabs.length * 90 > available + chooserWidth;
+      const overflow = available === null ? scroller.scrollWidth > scroller.clientWidth : tabs.length * MIN_TAB_WIDTH > available + chooserWidth;
       if (available !== measured.current.available || overflow !== measured.current.overflow) {
         measured.current = { available, overflow };
         setMeasurement(measured.current);

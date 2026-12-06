@@ -1,0 +1,48 @@
+{
+  "issue_id": "AUDIT261205-SVC-004",
+  "source_sha256": "196de21aa119ca13d4e6488d42116139c9ce102e70ec17575f8c7dcf79d3072a",
+  "validation_scope": "Production service functions with identical owner-scoped in-memory fixture; only archived changes. Reference UI/HTTP server not run.",
+  "observed": [
+    {
+      "archived": false,
+      "operation": "preview",
+      "status": 200,
+      "content_matches": true,
+      "owner_scoped_store_reads": 1
+    },
+    {
+      "archived": false,
+      "operation": "native",
+      "status": 200,
+      "content_matches": true,
+      "owner_scoped_store_reads": 1
+    },
+    {
+      "archived": true,
+      "operation": "preview",
+      "status": 404,
+      "detail": "The attachment conversation is not available.",
+      "owner_scoped_store_reads": 0
+    },
+    {
+      "archived": true,
+      "operation": "native",
+      "status": 404,
+      "detail": "The attachment conversation is not available.",
+      "owner_scoped_store_reads": 0
+    }
+  ],
+  "store_read_requests": [
+    {
+      "artifact_id": "audit-attachment",
+      "conversation_id": "audit-archived-conversation",
+      "workspace_root": "/audit-in-memory-workspace"
+    },
+    {
+      "artifact_id": "audit-attachment",
+      "conversation_id": "audit-archived-conversation",
+      "workspace_root": "/audit-in-memory-workspace"
+    }
+  ],
+  "fixture_policy": "No real conversation, network, filesystem store, or product mutation. Only this evidence JSON is written."
+}

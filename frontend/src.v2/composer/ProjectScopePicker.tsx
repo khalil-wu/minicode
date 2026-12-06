@@ -1,7 +1,10 @@
 import { useI18n } from "../i18n";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { Check, Folder, GitBranch, Laptop, Plus, Search, X } from "../lib/icons";
+import { Check, Folder, FolderPlus, GitBranch, Laptop, LoaderCircle, MoreHorizontal, Search, X } from "../lib/icons";
+import { openWorkspaceGitView } from "../shell/codeSidebarStore";
+import { openSettings } from "../lib/settings-navigation";
+import { openCodeReview } from "../lib/code-review-navigation";
 import { Tip } from "../components/Tooltip";
 import { useAppStore } from "../stores";
 import * as workspaceFolder from "../workspace/openWorkspaceFolder";
@@ -10,6 +13,11 @@ import { canonicalWorkspacePath, workspaceDisplayName } from "../lib/workspace-d
 import { workspaceRootsEqual } from "../lib/workspace-path";
 import { isDesktop } from "../desktop/runtime";
 import { usePanelVisible } from "../shell/panelVisibility";
+import { handoffConversationWorktree } from "../lib/handoff-worktree";
+import { commandResultSucceeded, LONG_COMMAND_RESULT_TIMEOUT_MS, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
+import { toBackendPermissionMode } from "../protocol/permissions";
+import { fetchWorkspaceGitWorktree, switchWorkspaceGitWorktree, type WorkspaceGitWorktreeResponse } from "../protocol/workspace";
+import { pushToast } from "../overlays/ToastContainer";
 
 const projectName = (root: string) => workspaceDisplayName(canonicalWorkspacePath(root));
 type ProjectMenuPosition = { left: number; top: number; minWidth: number; maxWidth: number; maxHeight: number; side: "top" | "bottom" };
@@ -27,7 +35,8 @@ const focusComposerInput = () => {
 };
 
 export function ProjectScopePicker({ variant = "composer" }: ProjectScopePickerProps = {}) {
-  const { t: tr } = useI18n();
+  const { t: tr, locale } = useI18n();
+  const isEn = locale === "en-US";
   const visible = usePanelVisible();
   const align = variant === "hero" ? "center" : "start";
   const workingDirectory = useAppStore(state => state.workingDirectory);
@@ -39,6 +48,20 @@ export function ProjectScopePicker({ variant = "composer" }: ProjectScopePickerP
   const draftId = useAppStore(state => state.activeConversationDraftId);
   const workspaceRoot = conversation?.executionCwd && !conversation.workspaceRoot && !conversation.worktreePath ? "" : workingDirectory;
   const [open, setOpen] = useState(false);
+  const [targetOpen, setTargetOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const moreTriggerRef = useRef<HTMLButtonElement>(null);
+  const moreMenuRef = useRef<HTMLDivElement>(null);
+  const moreMenuId = useId();
+  const [targetLoading, setTargetLoading] = useState(false);
+  const [targetBusyStage, setTargetBusyStage] = useState<string | null>(null);
+  const [targetError, setTargetError] = useState<string>("");
+  const [worktreeInfo, setWorktreeInfo] = useState<WorkspaceGitWorktreeResponse | null>(null);
+  const [selectedBaseBranch, setSelectedBaseBranch] = useState<string>("");
+  const targetTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const targetMenuRef = useRef<HTMLDivElement | null>(null);
+  const [targetPos, setTargetPos] = useState<{ left: number; top: number } | null>(null);
+  const targetMenuId = useId();
   const [query, setQuery] = useState("");
   const [menuPosition, setMenuPosition] = useState<ProjectMenuPosition | null>(null);
   const menuReady = menuPosition !== null;
@@ -61,7 +84,52 @@ export function ProjectScopePicker({ variant = "composer" }: ProjectScopePickerP
     window.addEventListener("composer:open-project-picker", openPicker);
     return () => window.removeEventListener("composer:open-project-picker", openPicker);
   }, [variant, visible]);
-  useEffect(() => { setOpen(false); }, [workspaceRoot, draftId, conversation?.id, visible]);
+  useEffect(() => { setOpen(false); setTargetOpen(false); setTargetError(""); }, [workspaceRoot, draftId, conversation?.id, visible]);
+  useEffect(() => {
+    if (!targetOpen || !visible || !workspaceRoot) return;
+    let cancelled = false;
+    setTargetLoading(true);
+    setTargetError("");
+    void fetchWorkspaceGitWorktree(workspaceRoot)
+      .then((info) => {
+        if (cancelled) return;
+        setWorktreeInfo(info);
+        if (info.current_branch) {
+          setSelectedBaseBranch((current) => current || info.current_branch || "");
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setWorktreeInfo(null);
+      })
+      .finally(() => {
+        if (!cancelled) setTargetLoading(false);
+      });
+    const rect = targetTriggerRef.current?.getBoundingClientRect();
+    if (rect) {
+      const top = Math.max(8, rect.top - 230 > 8 ? rect.top - 230 : rect.bottom + 6);
+      const left = Math.max(8, Math.min(rect.left, (window.innerWidth || 1024) - 310));
+      setTargetPos({ left, top });
+    }
+    const outside = (event: MouseEvent) => {
+      if (event.target instanceof Node && !targetTriggerRef.current?.contains(event.target) && !targetMenuRef.current?.contains(event.target)) {
+        setTargetOpen(false);
+      }
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setTargetOpen(false);
+        targetTriggerRef.current?.focus({ preventScroll: true });
+      }
+    };
+    document.addEventListener("mousedown", outside);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      cancelled = true;
+      document.removeEventListener("mousedown", outside);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [targetOpen, visible, workspaceRoot]);
   useLayoutEffect(() => {
     if (!open || !visible) { setMenuPosition(null); return; }
     const place = () => {
@@ -177,7 +245,7 @@ export function ProjectScopePicker({ variant = "composer" }: ProjectScopePickerP
       {!filtered.length && <p className="composer-add-status">{tr("没有匹配的项目")}</p>}
     </div>
     <div className="composer-project-actions">
-      <button type="button" onClick={() => { close(); useAppStore.setState({ projectEditTarget: "create" }); }}><Plus size={16} /><span>{tr("新建项目")}</span></button>
+      <button type="button" onClick={() => { close(); useAppStore.setState({ projectEditTarget: "create" }); }}><FolderPlus size={16} /><span>{tr("新建项目")}</span></button>
       <button type="button" aria-pressed={!workspaceRoot} onClick={clearProject}><X size={16} /><span>{tr("不在项目中工作")}</span></button>
     </div>
   </div>, document.body) : null;
@@ -206,11 +274,291 @@ export function ProjectScopePicker({ variant = "composer" }: ProjectScopePickerP
     );
   }
 
-  // The current runtime has no execution-target picker; keep this status read-only.
+  const createIsolatedWorktreeSession = async () => {
+    if (!workspaceRoot || targetBusyStage) return;
+    setTargetError("");
+    if (conversationId) {
+      setTargetBusyStage(isEn ? "Handing off chat to worktree…" : "正在将当前会话移交至隔离工作树…");
+      try {
+        const ok = await handoffConversationWorktree(
+          conversationId,
+          conversation?.title || tr("新聊天"),
+          "worktree",
+          { throwOnError: true },
+        );
+        if (ok) setTargetOpen(false);
+      } catch (reason) {
+        setTargetError(reason instanceof Error ? reason.message : String(reason));
+      } finally {
+        setTargetBusyStage(null);
+      }
+      return;
+    }
+    setTargetBusyStage(isEn ? "Preparing isolated worktree…" : "正在创建隔离 Worktree…");
+    try {
+      const state = useAppStore.getState();
+      const result = await sendClientCommandAwaitResult(
+        {
+          type: "conversation.create",
+          conversation_type: "main",
+          git_isolated: true,
+          workspace_root: workspaceRoot,
+          permission_mode: toBackendPermissionMode(state.permissionMode),
+          ...(selectedBaseBranch ? { base_branch: selectedBaseBranch } : {}),
+        },
+        "conversation.create",
+        { timeoutMs: LONG_COMMAND_RESULT_TIMEOUT_MS, silent: true },
+      );
+      if (!commandResultSucceeded(result)) {
+        throw new Error(result.message || (isEn ? "Worktree setup failed" : "创建隔离 Worktree 失败"));
+      }
+      setTargetOpen(false);
+      pushToast(isEn ? "Isolated worktree ready" : "已切换到新隔离 Worktree", "success");
+    } catch (reason) {
+      setTargetError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setTargetBusyStage(null);
+    }
+  };
+
+  const handoffToLocalWorkspace = async () => {
+    if (!conversationId || targetBusyStage) return;
+    setTargetError("");
+    setTargetBusyStage(isEn ? "Moving chat back to local checkout…" : "正在移回本地工作区…");
+    try {
+      const ok = await handoffConversationWorktree(
+        conversationId,
+        conversation?.title || tr("新聊天"),
+        "local",
+        { throwOnError: true },
+      );
+      if (ok) setTargetOpen(false);
+    } catch (reason) {
+      setTargetError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setTargetBusyStage(null);
+    }
+  };
+
+  const switchToExistingWorktree = async (targetPath: string) => {
+    if (!workspaceRoot || targetBusyStage) return;
+    setTargetError("");
+    const mainPath = worktreeInfo?.main_repo_path || conversation?.workspaceRoot;
+    if (conversationId && (worktree || conversation?.gitIsolated) && mainPath && workspaceRootsEqual(targetPath, mainPath)) {
+      await handoffToLocalWorkspace();
+      return;
+    }
+    setTargetBusyStage(isEn ? "Switching worktree…" : "正在切换工作树…");
+    try {
+      const switched = await switchWorkspaceGitWorktree(workspaceRoot, targetPath);
+      if (!switched || switched.success === false) {
+        throw new Error(switched?.error || (isEn ? "Unable to switch worktree" : "无法切换工作树"));
+      }
+      await workspaceFolder.activateWorkspaceFolder(targetPath, appMode === "code" ? "code" : "cowork");
+      setTargetOpen(false);
+    } catch (reason) {
+      setTargetError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setTargetBusyStage(null);
+    }
+  };
+
+  const baseBranchOptions = Array.from(new Set([
+    ...(branch ? [branch] : []),
+    ...(worktreeInfo?.current_branch ? [worktreeInfo.current_branch] : []),
+    ...((worktreeInfo?.worktrees ?? []).map((wt) => wt.branch).filter((b): b is string => Boolean(b))),
+  ]));
+  const existingWorktrees = (worktreeInfo?.worktrees ?? []).filter((wt) => wt.path && !workspaceRootsEqual(wt.path, workspaceRoot));
+
+  const targetDropdown = targetOpen && visible && workspaceRoot ? createPortal(
+    <div
+      ref={targetMenuRef}
+      id={targetMenuId}
+      className="mc-dropdown-menu composer-project-menu"
+      role="dialog"
+      aria-label={isEn ? "Execution target" : "选择执行目标"}
+      data-testid="execution-target-menu"
+      style={{
+        position: "fixed",
+        left: targetPos?.left ?? 16,
+        top: targetPos?.top ?? 120,
+        minWidth: "290px",
+        maxWidth: "340px",
+        padding: "8px",
+        display: "flex",
+        flexDirection: "column",
+        gap: "8px",
+      }}
+    >
+      <div style={{ fontSize: "12px", fontWeight: 600, color: "var(--text-secondary)", padding: "2px 4px" }}>
+        {isEn ? "Execution target" : "执行目标（本地 / Worktree）"}
+      </div>
+      <div className="composer-project-options" style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+        <button
+          type="button"
+          aria-pressed={!worktree}
+          disabled={Boolean(targetBusyStage)}
+          onClick={() => {
+            if (!worktree && !conversation?.gitIsolated) { setTargetOpen(false); return; }
+            if (conversationId) {
+              void handoffToLocalWorkspace();
+              return;
+            }
+            const mainPath = worktreeInfo?.main_repo_path || conversation?.workspaceRoot;
+            if (mainPath) void switchToExistingWorktree(mainPath);
+            else setTargetOpen(false);
+          }}
+        >
+          <Laptop size={15} aria-hidden="true" />
+          <span>{isEn ? "Local checkout" : "本地工作区"}</span>
+          {!worktree && <Check size={14} className="composer-project-selected" aria-hidden="true" />}
+        </button>
+        <button
+          type="button"
+          aria-pressed={worktree}
+          disabled={Boolean(targetBusyStage)}
+          data-target-action="create-worktree"
+          onClick={() => void createIsolatedWorktreeSession()}
+        >
+          <GitBranch size={15} aria-hidden="true" />
+          <span>
+            {conversationId
+              ? (isEn ? "Hand off to new worktree" : "移交至新隔离 Worktree")
+              : (isEn ? "New isolated worktree" : "新建隔离 Worktree")}
+          </span>
+          {worktree && <Check size={14} className="composer-project-selected" aria-hidden="true" />}
+        </button>
+      </div>
+      {!conversationId && baseBranchOptions.length > 0 && (
+        <label style={{ display: "flex", flexDirection: "column", gap: "4px", fontSize: "11px", color: "var(--text-muted)", padding: "0 4px" }}>
+          <span>{isEn ? "Base branch" : "起始基线分支"}</span>
+          <select
+            aria-label={isEn ? "Base branch" : "起始基线分支"}
+            value={selectedBaseBranch || baseBranchOptions[0] || ""}
+            disabled={Boolean(targetBusyStage)}
+            onChange={(event) => setSelectedBaseBranch(event.target.value)}
+            style={{
+              padding: "4px 6px",
+              borderRadius: "6px",
+              border: "1px solid var(--border-subtle)",
+              background: "var(--surface-base)",
+              color: "var(--text-primary)",
+              fontSize: "12px",
+            }}
+          >
+            {baseBranchOptions.map((item) => (
+              <option key={item} value={item}>{item}</option>
+            ))}
+          </select>
+        </label>
+      )}
+      {targetLoading && (
+        <div role="status" style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "11px", color: "var(--text-muted)", padding: "2px 4px" }}>
+          <LoaderCircle size={12} className="animate-spin" aria-hidden="true" />
+          <span>{isEn ? "Loading worktrees…" : "正在加载工作树…"}</span>
+        </div>
+      )}
+      {existingWorktrees.length > 0 && (
+        <div style={{ display: "flex", flexDirection: "column", gap: "3px", borderTop: "1px solid var(--border-subtle)", paddingTop: "6px" }}>
+          <span style={{ fontSize: "11px", color: "var(--text-muted)", padding: "0 4px" }}>
+            {isEn ? "Existing worktrees" : "已有工作树"}
+          </span>
+          {existingWorktrees.slice(0, 5).map((wt) => (
+            <button
+              key={wt.path}
+              type="button"
+              disabled={Boolean(targetBusyStage)}
+              title={wt.path}
+              onClick={() => void switchToExistingWorktree(wt.path)}
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: "6px",
+                padding: "5px 6px",
+                borderRadius: "6px",
+                border: "none",
+                background: "transparent",
+                color: "var(--text-primary)",
+                fontSize: "12px",
+                cursor: "pointer",
+                textAlign: "left",
+              }}
+            >
+              <GitBranch size={13} aria-hidden="true" />
+              <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                {wt.branch || projectName(wt.path)}
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
+      {targetBusyStage && (
+        <div role="status" data-worktree-progress="true" style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "12px", color: "var(--text-info, var(--accent-primary))", padding: "4px" }}>
+          <LoaderCircle size={13} className="animate-spin" aria-hidden="true" />
+          <span>{targetBusyStage}</span>
+        </div>
+      )}
+      {targetError && (
+        <div role="alert" data-worktree-error="true" style={{ display: "flex", flexDirection: "column", gap: "6px", padding: "6px 8px", borderRadius: "8px", border: "1px solid var(--border-subtle)", background: "var(--surface-base)", fontSize: "12px" }}>
+          <span style={{ color: "var(--text-danger, #ef4444)" }}>{targetError}</span>
+          <div style={{ display: "flex", gap: "6px" }}>
+            <button type="button" className="mc-dialog-btn" data-variant="ghost" style={{ padding: "3px 8px", fontSize: "11px" }} onClick={() => { setTargetError(""); setTargetOpen(false); }}>
+              {isEn ? "Use local workspace" : "改用本地工作区"}
+            </button>
+          </div>
+        </div>
+      )}
+    </div>,
+    document.body,
+  ) : null;
+
+  useEffect(() => {
+    if (!moreOpen || !visible) return;
+    const onOutside = (event: MouseEvent) => {
+      if (event.target instanceof Node && !moreTriggerRef.current?.contains(event.target) && !moreMenuRef.current?.contains(event.target)) {
+        setMoreOpen(false);
+      }
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setMoreOpen(false);
+    };
+    document.addEventListener("mousedown", onOutside);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onOutside);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [moreOpen, visible]);
+
+  const canSwitchTarget = Boolean(workspaceRoot);
+  const locationLabel = localCoworkHome ? tr("此计算机") : worktree ? tr("工作树") : tr("本地");
   const location = localDesktop && (localCoworkHome || workspaceRoot)
-    ? <span className="composer-scope-location" data-location-kind={worktree ? "worktree" : "local"}>
-      <Laptop size={16} aria-hidden="true" /><span>{localCoworkHome ? tr("此计算机") : worktree ? tr("工作树") : tr("本地")}</span>
-    </span> : null;
+    ? canSwitchTarget
+      ? (
+        <button
+          ref={targetTriggerRef}
+          type="button"
+          className="composer-scope-location"
+          data-location-kind={worktree ? "worktree" : "local"}
+          aria-expanded={targetOpen && visible}
+          aria-controls={targetOpen && visible ? targetMenuId : undefined}
+          aria-haspopup="dialog"
+          disabled={Boolean(targetBusyStage)}
+          title={isEn ? "Switch execution target (Local / Worktree)" : "切换执行目标（本地 / Worktree）"}
+          onClick={() => { setOpen(false); setTargetOpen((value) => !value); }}
+        >
+          {targetBusyStage
+            ? <LoaderCircle size={15} className="animate-spin" aria-hidden="true" />
+            : worktree ? <GitBranch size={15} aria-hidden="true" /> : <Laptop size={16} aria-hidden="true" />}
+          <span>{locationLabel}</span>
+        </button>
+      )
+      : (
+        <span className="composer-scope-location" data-location-kind={worktree ? "worktree" : "local"}>
+          <Laptop size={16} aria-hidden="true" /><span>{locationLabel}</span>
+        </span>
+      )
+    : null;
   return <div ref={picker as RefObject<HTMLDivElement>} className="composer-project-scope">
     {localCoworkHome && location}
     <div className="composer-project-trigger-wrapper" data-clear-selector-available={clearAvailable ? "" : undefined}
@@ -220,7 +568,7 @@ export function ProjectScopePicker({ variant = "composer" }: ProjectScopePickerP
       }}>
       <button ref={trigger} type="button" className="composer-project-trigger" aria-label={tr("选择项目")} aria-describedby={selectedValueId}
         aria-expanded={open && visible} aria-controls={open && visible ? menuId : undefined} aria-haspopup="dialog" data-composer-navigation-target="workspace-project" title={workspaceRoot}
-        onClick={() => { setOpen(value => !value); setQuery(""); }}>
+        onClick={() => { setTargetOpen(false); setOpen(value => !value); setQuery(""); }}>
         <Folder size={16} className="composer-project-icon" data-clear-selector-icon="" aria-hidden="true" />
         <span id={selectedValueId} className="composer-project-label">{selectedLabel || tr("选择项目")}</span>
       </button>
@@ -231,8 +579,65 @@ export function ProjectScopePicker({ variant = "composer" }: ProjectScopePickerP
         </button>
       </Tip>}
       {dropdownMenu}
+      {targetDropdown}
     </div>
     {!localCoworkHome && location}
-    {branch && <button type="button" className="composer-scope-branch" aria-label={tr("查看分支 {branch}", { branch })} title={branch} onClick={() => useAppStore.getState().openBottomTab("git")}><GitBranch size={16} /><span>{branch}</span></button>}
+    {branch && <button type="button" className="composer-scope-branch" aria-label={tr("查看分支 {branch}", { branch })} title={branch} onClick={() => openWorkspaceGitView()}><GitBranch size={16} /><span>{branch}</span></button>}
+    <button
+      ref={moreTriggerRef}
+      type="button"
+      className="composer-scope-more"
+      data-testid="composer-scope-more"
+      aria-label={isEn ? "More workspace actions" : "更多工作区操作"}
+      aria-haspopup="menu"
+      aria-expanded={moreOpen && visible}
+      aria-controls={moreOpen && visible ? moreMenuId : undefined}
+      title={isEn ? "Worktrees, environments, and code review" : "工作树、本地环境与代码审查"}
+      onClick={() => { setOpen(false); setTargetOpen(false); setMoreOpen((v) => !v); }}
+    >
+      <MoreHorizontal size={15} aria-hidden="true" />
+    </button>
+    {moreOpen && visible && moreTriggerRef.current && createPortal(
+      <div
+        ref={moreMenuRef}
+        id={moreMenuId}
+        role="menu"
+        className="mc-dropdown-menu composer-project-menu"
+        style={{
+          position: "fixed",
+          left: Math.max(8, Math.min(window.innerWidth - 220, moreTriggerRef.current.getBoundingClientRect().right - 208)),
+          top: Math.max(8, moreTriggerRef.current.getBoundingClientRect().bottom + 6),
+          minWidth: 208,
+        }}
+      >
+        {canSwitchTarget && (
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => { setMoreOpen(false); setTargetOpen(true); }}
+          >
+            <GitBranch size={15} aria-hidden="true" />
+            <span>{isEn ? "Worktree / target…" : "切换 Worktree / 目标…"}</span>
+          </button>
+        )}
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => { setMoreOpen(false); openSettings("workspaceGit"); }}
+        >
+          <Laptop size={15} aria-hidden="true" />
+          <span>{isEn ? "Local environments" : "本地环境设置"}</span>
+        </button>
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => { setMoreOpen(false); openCodeReview(); }}
+        >
+          <Folder size={15} aria-hidden="true" />
+          <span>{isEn ? "Open Code Review" : "打开代码审查工作区"}</span>
+        </button>
+      </div>,
+      document.body,
+    )}
   </div>;
 }

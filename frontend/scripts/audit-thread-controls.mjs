@@ -33,7 +33,7 @@ export async function auditThreadControls({ page, app, wire, capture, checks }) 
   };
   for (const pinned of [!owner.pinned, owner.pinned]) {
     const since = wire.length;
-    await page.keyboard.press("Control+Alt+P");
+    await page.keyboard.press(process.platform === "darwin" ? "Meta+Alt+P" : "Control+Alt+P");
     await page.waitForFunction(({ id, pinned }) => window.__zustandStore.getState().conversations.find(item => item.id === id)?.pinned === pinned, { id: owner.id, pinned });
     const requests = messages("client", "conversation.pin.set", since);
     assert.equal(requests.length, 1);
@@ -49,7 +49,7 @@ export async function auditThreadControls({ page, app, wire, capture, checks }) 
   const actions = page.getByRole("button", { name: "聊天操作", exact: true });
   await actions.click();
   await page.getByRole("menuitem", { name: "添加定时任务…", exact: true }).click();
-  const panel = page.locator(`[id="right-panel-automation:draft:${owner.id}"]`);
+  let panel = page.locator(`[id="right-panel-automation:draft:${owner.id}"]`);
   await panel.waitFor();
   const geometry = async () => {
     const actual = await panel.locator(".thread-automation-panel").evaluate(element => {
@@ -65,7 +65,7 @@ export async function auditThreadControls({ page, app, wire, capture, checks }) 
         paneGap: element.closest('[role="tabpanel"]').getBoundingClientRect().bottom - element.getBoundingClientRect().bottom };
     });
     const { titleWeight, titleLeading, ...layout } = actual;
-    assert.equal(titleWeight, "400");
+    assert.equal(titleWeight, "430");
     assert(Math.abs(titleLeading - 1.25) < .01);
     // Source vt: independent flex scroll, shrink-0 footer with border-t/gap-2/p-panel.
     // app-shared-295ec67e1c5d.css: Electron p-panel = spacing(.25rem) * 3 = 12px.
@@ -106,7 +106,7 @@ export async function auditThreadControls({ page, app, wire, capture, checks }) 
     return actual;
   };
   await panel.locator(".thread-automation-footer").waitFor();
-  assert.deepEqual((await panel.locator(".thread-automation-footer").getByRole("button").allTextContents()).map(text => text.trim()), ["取消", "创建定时任务"]);
+  assert.deepEqual((await panel.locator(".thread-automation-footer").getByRole("button").allTextContents()).map(text => text.trim()), ["取消", "保存并立即运行", "创建定时任务"]);
   assert.equal(await panel.getByRole("button", { name: "取消", exact: true }).evaluate(element => getComputedStyle(element).borderTopColor), "rgba(0, 0, 0, 0)");
   assert.equal(await panel.getByRole("button", { name: "创建定时任务", exact: true }).evaluate(element => getComputedStyle(element).color),
     await panel.locator(".thread-automation-panel").evaluate(element => getComputedStyle(element).color));
@@ -200,6 +200,7 @@ export async function auditThreadControls({ page, app, wire, capture, checks }) 
   const added = await mutation("scheduler.add", addedAt);
   const task = added.receipt.data.task;
   assert(task.id);
+  panel = page.locator(`[id="right-panel-automation:${task.id}"]`);
   assert.equal(task.conversation_id, owner.id);
   assert.equal(task.workspace_root, owner.workspace);
   assert.deepEqual([task.name, task.prompt, task.isolation], [name, prompt, "workspace"]);
@@ -242,7 +243,7 @@ export async function auditThreadControls({ page, app, wire, capture, checks }) 
   for (const [label, enabled, nextLabel] of [["暂停", false, "恢复"], ["恢复", true, "暂停"]]) {
     await operations.click();
     await operationMenu.waitFor();
-    assert.deepEqual((await operationMenu.getByRole("menuitem").allTextContents()).map(text => text.trim()), [label, "删除"]);
+    assert.deepEqual((await operationMenu.getByRole("menuitem").allTextContents()).map(text => text.trim()), ["立即运行", label, "删除"]);
     assert.equal(await operationMenu.getByRole("separator").count(), 0);
     const since = wire.length;
     await operationMenu.getByRole("menuitem", { name: label, exact: true }).click();

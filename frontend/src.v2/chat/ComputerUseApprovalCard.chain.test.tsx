@@ -49,7 +49,7 @@ describe("Source Computer Use approval from real elicitation metadata", () => {
     fireEvent.click(screen.getByRole("button", { name: choice === "always" ? "始终允许" : choice === "decline" ? /拒绝/ : /允许此对话/ }));
     await waitFor(() => expect(mocks.response).toHaveBeenCalledWith({ type: "control_response", request_id: "native-approval",
       conversation_id: "native-conversation", turn_id: "native-turn", message_id: "native-message", task_id: "native-task",
-      response: { subtype: "success", response: choice === "decline" ? { action: "decline" } : { action: "accept", content: { persist: choice } } } }));
+      response: { subtype: "success", response: choice === "decline" ? { action: "decline" } : { action: "accept", content: {}, _meta: { persist: choice } } } }));
     await waitFor(() => expect(useAppStore.getState().pendingAskUser?.conversationId).toBe("another-conversation"));
     expect(useAppStore.getState().draft).toBe("unsent app task");
     expect(useAppStore.getState().attachments).toEqual([{ id: "original-attachment", name: "original.png" }]);
@@ -63,7 +63,7 @@ describe("Source Computer Use approval from real elicitation metadata", () => {
     expect(screen.queryByRole("button", { name: "始终允许" })).toBeNull();
     fireEvent.keyDown(document.body, { key: "Enter" });
     await waitFor(() => expect(mocks.response).toHaveBeenCalledOnce());
-    expect(mocks.response.mock.calls[0][0].response.response).toEqual({ action: "accept", content: { persist: "session" } });
+    expect(mocks.response.mock.calls[0][0].response.response).toEqual({ action: "accept", content: {}, _meta: { persist: "session" } });
   });
   it("keeps the pending application request and local drafts on semantic refusal", async () => {
     mocks.response.mockResolvedValueOnce({ type: "command.result", command: "control_response", level: "error", message: "Application approval was replaced", data: {} });

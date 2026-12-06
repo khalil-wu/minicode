@@ -9,10 +9,14 @@ from dataclasses import dataclass, field
 
 @dataclass
 class _ToolLease:
-    read_only: bool
+    parallel: bool
     acquired: bool = True
     alive: bool = True
     nested: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+    @property
+    def read_only(self) -> bool:
+        return self.parallel
 
 
 class ToolExecutionGate:
@@ -37,9 +41,9 @@ class ToolExecutionGate:
     def complete(self, call_id: str) -> None:
         self.inflight.discard(call_id)
 
-    async def _acquire(self, read_only: bool):
+    async def _acquire(self, parallel: bool):
         async with self._condition:
-            if read_only:
+            if parallel:
                 await self._condition.wait_for(lambda: not self._writer and not self._waiting_writers)
                 self._readers += 1
             else:
@@ -50,18 +54,20 @@ class ToolExecutionGate:
                 finally:
                     self._waiting_writers -= 1
                     self._condition.notify_all()
-    async def _release(self, read_only: bool):
+
+    async def _release(self, parallel: bool):
         async with self._condition:
-            if read_only:
+            if parallel:
                 self._readers -= 1
             else:
                 self._writer = False
             self._condition.notify_all()
 
     @asynccontextmanager
-    async def hold(self, *, read_only: bool):
-        await self._acquire(read_only)
-        lease = _ToolLease(read_only)
+    async def hold(self, *, parallel: bool | None = None, read_only: bool | None = None):
+        allow_parallel = bool(parallel) if parallel is not None else bool(read_only)
+        await self._acquire(allow_parallel)
+        lease = _ToolLease(allow_parallel)
         token = self._lease.set(lease)
         try:
             yield
@@ -69,7 +75,7 @@ class ToolExecutionGate:
             lease.alive = False
             self._lease.reset(token)
             if lease.acquired:
-                await self._release(read_only)
+                await self._release(allow_parallel)
 
     @asynccontextmanager
     async def suspend(self):
@@ -88,13 +94,13 @@ class ToolExecutionGate:
                 raise asyncio.CancelledError
             token = self._lease.set(None)
             try:
-                await self._release(lease.read_only)
+                await self._release(lease.parallel)
                 lease.acquired = False
                 try:
                     yield
                 finally:
                     if lease.alive and not asyncio.current_task().cancelling():
-                        await self._acquire(lease.read_only)
+                        await self._acquire(lease.parallel)
                         lease.acquired = True
             finally:
                 self._lease.reset(token)

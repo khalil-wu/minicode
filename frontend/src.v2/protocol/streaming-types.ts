@@ -96,6 +96,10 @@ export type StreamingServerEventType =
   | "agent.item.delta"
   | "guardian_assessment"
   | "guardian_warning"
+  | "network_approval_resolved"
+  | "elicitation_abandoned"
+  | "patch_apply_updated"
+  | "private_session_event"
   | "agent.progress"
   | "runtime.span"
   | "task.update"
@@ -262,6 +266,13 @@ export type CommandAction =
   | { type: "listFiles"; command: string; path?: string | null }
   | { type: "unknown"; command: string };
 
+export interface TerminalInteractionRecord {
+  stdin: string;
+  process_id?: string;
+  processId?: string;
+  timestamp?: number;
+}
+
 export interface ToolCallEvent {
   mcp_source?: import("./mcp-tool-source").McpToolSource;
   mcp_app_resource_uri?: string;
@@ -271,7 +282,9 @@ export interface ToolCallEvent {
   name: string;
   args: Record<string, unknown>;
   call_source?: ToolCallSourcePayload;
+  command_id?: string;
   command_actions?: CommandAction[];
+  terminal_interactions?: TerminalInteractionRecord[];
   streaming_announcement?: boolean;
   command_presentation?: { command: string; cwd: string; started_at_ms: number };
   execution_started_at?: number;
@@ -324,7 +337,9 @@ export interface ToolResultEvent {
   recipient_id?: string;
   recipient_ids?: string[];
   call_source?: ToolCallSourcePayload;
+  command_id?: string;
   command_actions?: CommandAction[];
+  terminal_interactions?: TerminalInteractionRecord[];
   artifact_id?: string;
   /** Metadata for a tool-owned artifact; the binary body stays off the WS. */
   artifact_kind?: "file" | "diff" | "image" | "json" | "code" | "text" | string;
@@ -336,7 +351,7 @@ export interface ToolResultEvent {
   extraction_status?: "ok" | "partial" | "failed" | string;
   content_preview?: string;
   evidence_type?: "candidate" | "fetched" | "artifact" | "command" | "file" | string;
-  status?: "success" | "failed" | "blocked" | "partial" | "timeout" | string;
+  status?: "success" | "failed" | "blocked" | "partial" | "timeout" | "cancelled" | string;
   duration_ms?: number;
   completed_at_ms?: number;
   cleanup_receipt?: Record<string, unknown>;
@@ -423,7 +438,7 @@ export interface AgentItemEvent {
   kind: "process_text" | "observation" | "status" | "plan" | "tool_group" | string;
   source?: "model" | "runtime" | "system" | "tool" | string;
   role?: "assistant" | "runtime" | string;
-  status?: "running" | "completed" | "failed" | "info" | string;
+  status?: "running" | "completed" | "failed" | "info" | "partial" | "cancelled" | "retracted" | string;
   title?: string;
   content?: string;
   summary?: string;
@@ -447,12 +462,12 @@ export interface AgentProgressEvent {
   message_id: string;
   id: string;
   stage: AgentProgressStage;
-  phase?: AgentProgressPhase;
+  phase: AgentProgressPhase;
   status: AgentProgressStatus;
   message: string;
   label?: string;
   summary?: string;
-  visibility?: "timeline" | "compact" | "debug";
+  visibility: "timeline" | "compact" | "debug";
   detail?: string;
   tool_call_id?: string;
   tool_name?: string;
@@ -551,6 +566,76 @@ export interface ApprovalCancelledEvent {
   conversation_id: string;
   request_ids: string[];
   reason?: string;
+}
+
+export interface NetworkApprovalResolvedEvent {
+  type: "network_approval_resolved";
+  approval_id: string;
+  reason: string;
+  execution_id?: string;
+  host?: string;
+  protocol?: "http" | "https" | "socks5_tcp" | "socks5_udp" | string;
+  port?: number;
+  conversation_id?: string;
+  turn_id?: string;
+  message_id?: string;
+}
+
+export interface ElicitationAbandonedEvent {
+  type: "elicitation_abandoned";
+  server_name: string;
+  id?: string | number;
+  request_id: string;
+  reason: string;
+  conversation_id?: string;
+  turn_id?: string;
+  message_id?: string;
+}
+
+export type PatchApplyFileChangeKind =
+  | { type: "add" }
+  | { type: "delete" }
+  | { type: "update"; move_path?: string | null };
+
+export interface PatchApplyFileChange {
+  path: string;
+  kind: PatchApplyFileChangeKind;
+  diff: string;
+}
+
+export interface PatchApplyUpdatedEvent {
+  type: "patch_apply_updated";
+  id: string;
+  call_id: string;
+  tool_call_id: string;
+  tool_name: string;
+  changes: PatchApplyFileChange[];
+  iteration_id?: string;
+  conversation_id?: string;
+  turn_id?: string;
+  message_id?: string;
+}
+
+export interface PrivateSessionAbortedPayload {
+  root_turn_id?: string | null;
+  reason?: string;
+  error?: { message: string } | null;
+  started_at?: number;
+  completed_at?: number;
+  duration_ms?: number;
+}
+
+export interface PrivateSessionEvent {
+  type: "private_session_event";
+  thread_id: string;
+  payload_type: "recorded_item" | "turn_aborted" | string;
+  turn_id?: string;
+  parent_thread_id?: string;
+  parent_turn_id?: string;
+  item?: Record<string, unknown>;
+  aborted?: PrivateSessionAbortedPayload;
+  conversation_id?: string;
+  message_id?: string;
 }
 
 export interface LifecycleCleanupReceipt {

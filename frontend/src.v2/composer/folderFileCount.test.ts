@@ -135,3 +135,27 @@ it("resumes the existing retry when a new hover fetch observes the same in-fligh
   expect(folder.getSnapshot()).toEqual({ data: 8, error: null, failureReason: null, failureCount: 0 });
   unsubscribeAgain();
 });
+
+it("W10SELF-05: scopes folder file count cache entries by active remote host id", async () => {
+  const sharedPath = "/shared/workspace/src";
+  try {
+    window.__MINICODE_RUNTIME__ = {
+      remoteHost: { id: "ssh-host-a", displayName: "Host A", kind: "ssh", platform: "linux", home: "/home/a", generation: "1" },
+    };
+    const hostAQuery = folderFileCountQuery(sharedPath);
+    mocks.count.mockResolvedValueOnce(11);
+    await expect(hostAQuery.fetch()).resolves.toBe(11);
+
+    window.__MINICODE_RUNTIME__ = {
+      remoteHost: { id: "ssh-host-b", displayName: "Host B", kind: "ssh", platform: "linux", home: "/home/b", generation: "1" },
+    };
+    const hostBQuery = folderFileCountQuery(sharedPath);
+    expect(hostBQuery).not.toBe(hostAQuery);
+    mocks.count.mockResolvedValueOnce(22);
+    await expect(hostBQuery.fetch()).resolves.toBe(22);
+    expect(hostAQuery.getSnapshot().data).toBe(11);
+    expect(hostBQuery.getSnapshot().data).toBe(22);
+  } finally {
+    window.__MINICODE_RUNTIME__ = undefined;
+  }
+});

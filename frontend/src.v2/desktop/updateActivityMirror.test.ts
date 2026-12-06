@@ -278,4 +278,37 @@ describe("update activity snapshot", () => {
       await vi.waitFor(() => expect(reportActivity.mock.calls.at(-1)?.[0].draftStates).toContain(JSON.stringify(["primary", "side", "side-idle"])));
     } finally { collect.mockRestore(); stop(); }
   });
+
+  it("W4FE2-11: publishes editor-commit immediately on persistEditorDrafts transitions without waiting for the 5s heartbeat", async () => {
+    const { persistEditorDrafts } = await import("../stores/editor-drafts");
+    const reportActivity = vi.fn().mockResolvedValue({ accepted: true });
+    window.__MINICODE_RUNTIME__ = {
+      windowOwnerId: "primary",
+      desktop: { updates: { reportActivity, onActivityRequest: () => () => {} } } as never,
+    };
+
+    const stop = startUpdateActivityMirror();
+    await vi.waitFor(() => expect(reportActivity).toHaveBeenCalledTimes(1));
+    expect(reportActivity.mock.calls[0]?.[0].pendingDrafts).not.toContain("primary:editor-commit");
+
+    try {
+      const tab = { id: "ed-1", path: "app.ts", content: "updated", original: "orig", loading: false };
+      persistEditorDrafts("C:/proj", [tab], [], "legacy-key", {
+        workspace: "C:/proj",
+        paths: ["app.ts"],
+        metadata: { "app.ts": {} },
+        activeTabPath: "app.ts",
+        activeEditorPath: "app.ts",
+      });
+      await vi.waitFor(() => {
+        expect(reportActivity.mock.calls.some(([snap]) => snap.pendingDrafts.includes("primary:editor-commit"))).toBe(true);
+      });
+      await flushEditorDrafts().catch(() => {});
+      await vi.waitFor(() => {
+        expect(reportActivity.mock.calls.at(-1)?.[0].pendingDrafts).not.toContain("primary:editor-commit");
+      });
+    } finally {
+      stop();
+    }
+  });
 });

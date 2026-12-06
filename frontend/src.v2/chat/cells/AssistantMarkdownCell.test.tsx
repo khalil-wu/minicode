@@ -27,7 +27,7 @@ const { sendMock, openPathMock, revealPathMock, openArtifactPreviewMock, openWor
     revealPathMock: vi.fn(),
     openArtifactPreviewMock: vi.fn(() => true),
     openWorkspaceFilePreviewMock: vi.fn(() => true),
-    transport: { sessionId: "session-image-test" },
+    transport: { sessionId: "session-image-test", nextAwaitData: null as Record<string, unknown> | null },
   };
 });
 
@@ -40,7 +40,9 @@ vi.mock("../../protocol/ws-outbox", async original => ({
   sendClientCommand: sendMock,
   sendClientCommandAwaitResult: async (command: { type: string }) => {
     sendMock(command);
-    return { type: "command.result", command: command.type, level: "success", message: "", data: {} };
+    const data = transport.nextAwaitData ?? {};
+    transport.nextAwaitData = null;
+    return { type: "command.result", command: command.type, level: "success", message: "", data };
   },
   commandResultSucceeded: (result: { level: string }) => result.level === "success",
 }));
@@ -58,7 +60,8 @@ vi.mock("../openAttachmentPreview", () => ({
   openWorkspaceFilePreview: openWorkspaceFilePreviewMock,
 }));
 
-vi.mock("../../overlays/DialogService", () => ({
+vi.mock("../../overlays/DialogService", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../overlays/DialogService")>(),
   showConfirm: vi.fn(async () => true),
 }));
 
@@ -1064,5 +1067,275 @@ describe("AssistantMarkdownCell semantic selection copy", () => {
     const html = document.createElement("div"); html.innerHTML = result.get("text/html")!;
     expect(html.querySelector("ol")?.getAttribute("start")).toBe("3");
     expect(Array.from(html.querySelectorAll("ol > li")).map(item => item.textContent)).toEqual(["HIRD", "FOU"]);
+  });
+
+  it("W10UX-01: keeps Quote and Regenerate actions available in code and cowork modes and renders clickable :codex-annotation badges", async () => {
+    const { addSelectionQuote, clearSelectionQuotes, formatSelectionQuotesForBackend, selectionQuoteOwnerKey } = await import("../selectionQuoteStore");
+    for (const mode of ["code", "cowork"] as const) {
+      useAppStore.setState({
+        appMode: mode,
+        conversationId: `conv-${mode}`,
+        workingDirectory: "",
+        messages: [
+          { id: "u1", role: "user", content: "question", artifacts: [], timestamp: 1 },
+          { id: "a1", role: "assistant", content: "answer", artifacts: [], timestamp: 2 },
+        ],
+        conversationMessages: {
+          [`conv-${mode}`]: [
+            { id: "u1", role: "user", content: "question", artifacts: [], timestamp: 1 },
+            { id: "a1", role: "assistant", content: "answer", artifacts: [], timestamp: 2 },
+          ],
+        },
+      });
+      const view = render(
+        <AssistantMarkdownCell
+          cell={cell({
+            id: `cell-${mode}`,
+            messageId: "a1",
+            markdownSource: 'See annotation :codex-annotation{index="1" id="ann-1"} for details.',
+          })}
+          conversationId={`conv-${mode}`}
+          workspaceRoot=""
+        />,
+      );
+      expect(screen.getByRole("button", { name: "引用回复" }), mode).toBeTruthy();
+      expect(screen.getByRole("button", { name: "重新生成" }), mode).toBeTruthy();
+      const badge = view.container.querySelector<HTMLButtonElement>(".mc-codex-annotation-badge");
+      expect(badge, mode).toBeTruthy();
+      expect(badge?.getAttribute("data-codex-annotation-id")).toBe("ann-1");
+      expect(badge?.textContent).toBe("1");
+      view.unmount();
+    }
+
+    const ownerKey = selectionQuoteOwnerKey("conv-multi-quote", null);
+    clearSelectionQuotes(ownerKey);
+    addSelectionQuote(ownerKey, { kind: "chat_quote", text: "first excerpt", sourceLabel: "助手回复", messageId: "a1" });
+    addSelectionQuote(ownerKey, { kind: "file_comment", text: "const x = 1;", comment: "rename x", sourceLabel: "app.ts:L10", filePath: "app.ts", startLine: 10, endLine: 10 });
+    const serialized = formatSelectionQuotesForBackend(useAppStore.getState ? (await import("../selectionQuoteStore")).useSelectionQuoteStore.getState().byOwner[ownerKey] : []);
+    expect(serialized).toContain("responseTextAnnotations");
+    expect(serialized).toContain(':codex-annotation{index="N" id="ID"}');
+    expect(serialized).toContain("first excerpt");
+    expect(serialized).toContain("app.ts:L10");
+    expect(serialized).toContain("Comment: rename x");
+    clearSelectionQuotes(ownerKey);
+  });
+
+  it("W10UX-03: prompts ForkFromTurnDialog on git repo conversation and forks into an isolated worktree", async () => {
+    const handoffMod = await import("../../lib/handoff-worktree");
+    const handoffSpy = vi.spyOn(handoffMod, "handoffConversationWorktree").mockResolvedValue(true);
+    try {
+      sendMock.mockClear();
+      useAppStore.setState({
+        appMode: "code",
+        conversationId: "conv-git-fork",
+        workingDirectory: "C:/repo",
+        workspaceGit: { branch: "main", isWorktree: false, currentPath: "C:/repo" },
+        conversations: [{ id: "conv-git-fork", title: "Git Thread", updatedAt: "", workspaceRoot: "C:/repo", gitBranch: "main" }],
+        messages: [
+          { id: "u1", role: "user", content: "prompt", artifacts: [], timestamp: 1 },
+          { id: "a-target", role: "assistant", content: "reply", artifacts: [], timestamp: 2 },
+        ],
+        conversationMessages: {
+          "conv-git-fork": [
+            { id: "u1", role: "user", content: "prompt", artifacts: [], timestamp: 1 },
+            { id: "a-target", role: "assistant", content: "reply", artifacts: [], timestamp: 2 },
+          ],
+        },
+      });
+
+      render(
+        <AssistantMarkdownCell
+          cell={cell({ id: "cell-git-fork", messageId: "a-target", markdownSource: "reply" })}
+          conversationId="conv-git-fork"
+          workspaceRoot="C:/repo"
+        />,
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: "从此处分支" }));
+      const dialog = await screen.findByRole("dialog", { name: "从此处分支聊天" });
+      expect(within(dialog).getByRole("radio", { name: /创建新的隔离 Worktree/ })).toBeTruthy();
+      fireEvent.click(within(dialog).getByRole("button", { name: "在新 Worktree 中分支" }));
+
+      await waitFor(() => expect(sendMock).toHaveBeenCalledWith(expect.objectContaining({
+        type: "context.fork",
+        conversation_id: "conv-git-fork",
+        message_id: "a-target",
+        create_branch: true,
+        activate: true,
+      })));
+      // W10FW3-08: When context.fork returns empty data (branch_created !== true), MUST NOT handoff source conversation
+      expect(handoffSpy).not.toHaveBeenCalled();
+
+      // W10FW3-08: When context.fork returns branch_created: false OR superseded: true, MUST NOT handoff
+      transport.nextAwaitData = { conversation_id: "conv-git-fork", branch_conversation_id: "branch-sup", branch_created: true, superseded: true };
+      fireEvent.click(screen.getByRole("button", { name: "从此处分支" }));
+      fireEvent.click(within(await screen.findByRole("dialog", { name: "从此处分支聊天" })).getByRole("button", { name: "在新 Worktree 中分支" }));
+      await waitFor(() => expect(sendMock).toHaveBeenCalledTimes(2));
+      expect(handoffSpy).not.toHaveBeenCalled();
+
+      // W10FW3-08: Only when branch_created === true && !superseded && distinct branch_conversation_id -> handoff NEW branch
+      transport.nextAwaitData = { conversation_id: "conv-git-fork", branch_conversation_id: "branch-new-1", branch_created: true };
+      fireEvent.click(screen.getByRole("button", { name: "从此处分支" }));
+      fireEvent.click(within(await screen.findByRole("dialog", { name: "从此处分支聊天" })).getByRole("button", { name: "在新 Worktree 中分支" }));
+      await waitFor(() => expect(handoffSpy).toHaveBeenCalledWith("branch-new-1", expect.any(String), "worktree"));
+    } finally {
+      handoffSpy.mockRestore();
+    }
+  });
+
+  it("W10FW3-05: transfers __draft__ quotes across startConversationDraft, builds visible quote summary, supports file/PDF anchors and caps anchor registry LRU", async () => {
+    const quoteStore = await import("../selectionQuoteStore");
+    quoteStore.clearSelectionQuotes("__draft__");
+    useAppStore.setState({
+      conversationId: null,
+      activeConversationDraftId: null,
+      workingDirectory: "C:/repo",
+      appMode: "code",
+    });
+    quoteStore.addSelectionQuote("__draft__", {
+      kind: "file_comment",
+      text: "const answer = 42;",
+      comment: "explain",
+      sourceLabel: "src/main.ts:L12",
+      filePath: "src/main.ts",
+      startLine: 12,
+      endLine: 14,
+    });
+    const draftId = useAppStore.getState().startConversationDraft({ appMode: "code", workspaceRoot: "C:/repo", bindWorkspace: true });
+    expect(quoteStore.useSelectionQuoteStore.getState().byOwner["__draft__"] ?? []).toHaveLength(0);
+    const transferred = quoteStore.useSelectionQuoteStore.getState().byOwner[draftId] ?? [];
+    expect(transferred).toHaveLength(1);
+    expect(transferred[0].filePath).toBe("src/main.ts");
+    expect(quoteStore.summarizeSelectionQuotesForDisplay(transferred).quoteSummary).toContain("src/main.ts:L12");
+
+    // File & PDF source anchor navigation via real addSelectionQuote registration
+    const pdfEvents: CustomEvent[] = [];
+    const onPdfGoto = (event: Event) => pdfEvents.push(event as CustomEvent);
+    window.addEventListener("pdf-viewer:goto-page", onPdfGoto);
+    try {
+      const fileItem = quoteStore.addSelectionQuote(draftId, {
+        id: "ann-file-1",
+        kind: "file_quote",
+        text: "const answer = 42;",
+        sourceLabel: "src/main.ts:L12",
+        filePath: "src/main.ts",
+        startLine: 12,
+        endLine: 14,
+      });
+      const pdfItem = quoteStore.addSelectionQuote(draftId, {
+        id: "ann-pdf-1",
+        kind: "pdf_quote",
+        text: "PDF excerpt",
+        sourceLabel: "paper.pdf · p.7",
+        pageNumber: 7,
+      });
+      expect(quoteStore.focusQuotedSourceAnchor({ id: fileItem.id })).toBe(true);
+      await waitFor(() => expect(openWorkspaceFilePreviewMock).toHaveBeenCalledWith(expect.objectContaining({
+        path: "src/main.ts",
+        line: 12,
+        endLine: 14,
+      })));
+      expect(quoteStore.focusQuotedSourceAnchor({ id: pdfItem.id })).toBe(true);
+      expect(pdfEvents.at(-1)?.detail).toEqual({ pageNumber: 7, sourceLabel: "paper.pdf · p.7" });
+
+      // LRU bound <= 500 entries: registering 520 anchors evicts the oldest ones
+      for (let i = 0; i < 520; i += 1) {
+        quoteStore.addSelectionQuote("lru-owner", {
+          id: `lru-${i}`,
+          kind: "pdf_quote",
+          text: `page ${i + 1}`,
+          sourceLabel: `doc.pdf · p.${i + 1}`,
+          pageNumber: i + 1,
+        });
+      }
+      expect(quoteStore.focusQuotedSourceAnchor({ id: "lru-0" })).toBe(false);
+      expect(quoteStore.focusQuotedSourceAnchor({ id: "lru-519" })).toBe(true);
+    } finally {
+      window.removeEventListener("pdf-viewer:goto-page", onPdfGoto);
+      quoteStore.clearSelectionQuotes(draftId);
+      quoteStore.clearSelectionQuotes("lru-owner");
+    }
+  });
+
+  it("AUDIT261204-W10ICO-11: renders hover-revealed sentAtMs timestamp and unifies all footer action icons to 16px Codex semantics", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { resolve } = await import("node:path");
+    const fixedNow = Date.UTC(2026, 11, 4, 15, 45, 0);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(fixedNow);
+    try {
+      useAppStore.setState({
+        appMode: "chat",
+        conversationId: "conv-ico11",
+        workingDirectory: "/work/project",
+        isConnected: true,
+        messages: [
+          { id: "u1", role: "user", content: "hi", timestamp: fixedNow - 10_000 },
+          { id: "a1", role: "assistant", content: "hello", timestamp: fixedNow - 5_000, completedAt: fixedNow },
+        ],
+      });
+
+      const { container, rerender } = render(
+        <AssistantMarkdownCell
+          conversationId="conv-ico11"
+          workspaceRoot="/work/project"
+          cell={cell({
+            id: "a1-final",
+            messageId: "a1",
+            markdownSource: "hello",
+            copyable: true,
+            createdAt: fixedNow - 5_000,
+            completedAt: fixedNow,
+            turnDiagnostics: {
+              autoReviews: [],
+              hooks: [{ title: "lint", status: "ok" }],
+              memoryCitations: [],
+              skills: [],
+            },
+          })}
+        />,
+      );
+
+      // All action buttons use uniform 16px icons
+      const actionBar = container.querySelector(".assistant-cell-action-buttons")!;
+      const svgs = Array.from(actionBar.querySelectorAll("button svg"));
+      expect(svgs.length).toBeGreaterThanOrEqual(5);
+      for (const svg of svgs) {
+        expect(svg.getAttribute("width")).toBe("16");
+        expect(svg.getAttribute("height")).toBe("16");
+      }
+      // Regenerate uses Codex native arrows-clockwise-rotate-lg-light-16
+      expect(actionBar.querySelector('button[aria-label="重新生成"] svg[data-source-icon="arrows-clockwise-rotate-lg-light-16"]')).toBeTruthy();
+
+      // sentAtMs renders <time> with full date/time tooltip
+      const sentAt = screen.getByTestId("assistant-sent-at");
+      expect(sentAt.tagName).toBe("TIME");
+      expect(sentAt.getAttribute("dateTime")).toBe(new Date(fixedNow).toISOString());
+      expect(sentAt.getAttribute("title")).toBeTruthy();
+      expect(sentAt.textContent?.trim().length).toBeGreaterThan(0);
+
+      // Older reply (> 7 days) formats with month/day
+      const olderMs = fixedNow - 10 * 86_400_000;
+      rerender(
+        <AssistantMarkdownCell
+          conversationId="conv-ico11"
+          workspaceRoot="/work/project"
+          cell={cell({
+            id: "a1-final",
+            messageId: "a1",
+            markdownSource: "hello",
+            copyable: true,
+            createdAt: olderMs,
+          })}
+        />,
+      );
+      expect(screen.getByTestId("assistant-sent-at").getAttribute("dateTime")).toBe(new Date(olderMs).toISOString());
+
+      const cellsCss = readFileSync(resolve(__dirname, "./cells.css"), "utf8");
+      expect(cellsCss).toContain(".assistant-cell-sent-at");
+      expect(cellsCss).toContain('html[data-reduced-motion="true"] .assistant-cell-action-buttons');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

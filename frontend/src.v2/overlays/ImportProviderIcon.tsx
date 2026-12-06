@@ -4,6 +4,7 @@ const paths = {
   "cursor": "m19.002 19.952.135 9.275c.008.509.682.682.934.24l8.683-15.202a.5.5 0 0 0-.434-.748l-17.484-.015c-.51 0-.693.672-.254.93l7.928 4.673a1 1 0 0 1 .492.847"
 } as const;
 
-export function ImportProviderIcon({ provider, size = 44 }: { provider: "claude" | "cursor"; size?: number }) {
-  return <svg width={size} height={size} viewBox="0 0 40 40" fill="currentColor" aria-hidden="true"><path d={paths[provider]} /></svg>;
+export function ImportProviderIcon({ provider, size = 44 }: { provider: "claude" | "claude_cowork" | "claude-cowork" | "cursor" | string; size?: number }) {
+  const key = provider === "cursor" ? "cursor" : "claude";
+  return <svg width={size} height={size} viewBox="0 0 40 40" fill="currentColor" aria-hidden="true"><path d={paths[key]} /></svg>;
 }

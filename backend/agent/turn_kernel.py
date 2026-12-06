@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import inspect
 import logging
+import time
 from dataclasses import dataclass
 from typing import Any, Callable
 
@@ -329,6 +330,28 @@ class TurnKernel:
         })
         return self._completion_event
 
+    def defer_mailbox_preemption_enabled(self) -> bool:
+        model_exec = getattr(self.run_context, "model_execution", None)
+        cfg = getattr(model_exec, "config", None)
+        flags = getattr(cfg, "feature_flags", None)
+        if flags is not None and callable(getattr(flags, "enabled", None)):
+            return bool(flags.enabled("defer_mailbox_preemption", False))
+        return False
+
+    def should_preempt_sampling_for_mailbox(self) -> bool:
+        """Return False when Feature::DeferMailboxPreemption defers delivery to the next turn step."""
+        if self.defer_mailbox_preemption_enabled():
+            return False
+        if not self._turn_input_queue.mailbox_deliverable(self.run_record.run_id):
+            return False
+        return bool(
+            self.runtime.has_pending_agent_input(
+                agent_id=coordination_agent_id(self.metadata),
+                conversation_id=self.run_record.conversation_id,
+                trigger_turn_only=False,
+            )
+        )
+
     def defer_mailbox_to_next_turn(self) -> bool:
         pending_trigger = self.runtime.has_pending_agent_input(
             agent_id=coordination_agent_id(self.metadata), conversation_id=self.run_record.conversation_id,
@@ -348,9 +371,20 @@ class TurnKernel:
             return False
         return self.defer_mailbox_to_next_turn()
 
+    def accept_mailbox_for_current_turn(self) -> bool:
+        """Reopen mailbox delivery for this active turn when continuing sampling."""
+        return self._turn_input_queue.accept_mailbox_delivery_for_current_turn(self.run_record.run_id)
+
     def accept_mailbox_after_tool_item(self) -> bool:
         """Mirror Codex's accepted tool receipt without opening a new epoch."""
-        return self._turn_input_queue.accept_mailbox_delivery_for_current_turn(self.run_record.run_id)
+        return self.accept_mailbox_for_current_turn()
+
+    def has_pending_input(self) -> bool:
+        """Return True when the active turn queue still holds queued user or board input."""
+        return bool(
+            self._turn_input_queue.pending_count() > 0
+            or self._turn_input_queue.has_message_board_notifications()
+        )
 
     def complete_for_terminal_reason(self, reason: str | None) -> AgentEvent | None:
         terminal_status = self.state.terminal_status
@@ -509,6 +543,11 @@ class TurnKernel:
         except TerminalCommitError as exc:
             logger.warning("Runtime suspend bookkeeping failed for %s: %s", self.run_record.run_id, exc)
             return
+        finally:
+            try:
+                self._flush_turn_critical_path_trace(session_id=session_id, state=self.state)
+            except Exception as exc:
+                logger.debug("Turn critical path export skipped on suspend: %s", exc)
         if record is not None:
             self.run_record = record
 
@@ -600,6 +639,7 @@ class TurnKernel:
             ui_visible=ui_visible,
             debug_only=debug_only,
             data=data,
+            clamp_clock_skew=True,
         )
         await self.emit_event(event_value.type, dict(event_value.data))
 
@@ -728,11 +768,16 @@ class TurnKernel:
         observed_at: int | None = None,
     ) -> int | None:
         if attempt.first_byte_at is None:
-            attempt.first_byte_at = observed_at if observed_at is not None else epoch_ms()
+            observed = observed_at if observed_at is not None else epoch_ms()
+            if observed < attempt.started_at:
+                monotonic_elapsed = max(0, int((time.monotonic() - attempt.started_monotonic) * 1000))
+                observed = attempt.started_at + monotonic_elapsed
+            attempt.first_byte_at = observed
         if attempt.first_event_reported:
             return None
         attempt.first_event_reported = True
-        wait_ms = max(0, attempt.first_byte_at - progress_origin_ms)
+        resolved_first_byte_at = max(attempt.started_at, attempt.first_byte_at)
+        wait_ms = max(0, resolved_first_byte_at - progress_origin_ms)
         await self.emit_provider_progress(
             (
                 "已连接，模型正在响应"
@@ -759,8 +804,8 @@ class TurnKernel:
             label="provider",
             summary=f"First provider event after {wait_ms}ms",
             started_at=attempt.started_at,
-            ended_at=attempt.first_byte_at,
-            duration_ms=max(0, attempt.first_byte_at - attempt.started_at),
+            ended_at=resolved_first_byte_at,
+            duration_ms=max(0, resolved_first_byte_at - attempt.started_at),
             ui_visible=False,
             data={
                 "stream_attempt": attempt.attempt_number,
@@ -785,6 +830,9 @@ class TurnKernel:
             return False
         attempt.closed = True
         resolved_ended_at = ended_at if ended_at is not None else epoch_ms()
+        if resolved_ended_at < attempt.started_at:
+            monotonic_elapsed = max(0, int((time.monotonic() - attempt.started_monotonic) * 1000))
+            resolved_ended_at = attempt.started_at + monotonic_elapsed
         resolved_event = event or (
             "provider.request.completed"
             if status == "completed"
@@ -942,6 +990,11 @@ class TurnKernel:
                     "Failed to persist the steered user message before delivery"
                 ) from exc
         self.schedule_user_input(item.content, item.attachments, steer=item)
+        if item.original_command is not None and not any(
+            existing is item.original_command
+            for existing in self.run_context.staged_pending_turn_inputs
+        ):
+            self.run_context.staged_pending_turn_inputs.append(item.original_command)
 
     async def take_boundary_input(self, *, initial_turn_pending: bool) -> TurnBoundaryInput:
         if (
@@ -981,6 +1034,12 @@ class TurnKernel:
         item = boundary_input.consumed_steer
         if item is None:
             return
+        if item.original_command is not None:
+            self.run_context.staged_pending_turn_inputs = [
+                existing
+                for existing in self.run_context.staged_pending_turn_inputs
+                if existing is not item.original_command
+            ]
         acknowledge = self.run_context.acknowledge_consumed_turn_input
         if not callable(acknowledge):
             return
@@ -999,7 +1058,14 @@ class TurnKernel:
             return
         trace = turn_trace_pop(f"turn[{conv_id}]")
         if trace is not None and trace._spans and isinstance(getattr(self, "runtime", None), AgentRuntime):
-            self.runtime.record_turn_critical_path(trace)
+            turn_id = str(getattr(state, "turn_id", "") or getattr(self.run_record, "turn_id", "") or self.run_record.run_id or "")
+            otlp_spans = [trace.root_span(), *trace._spans]
+            self.runtime.record_turn_critical_path(
+                conversation_id=conv_id,
+                turn_id=turn_id,
+                summary=trace,
+                spans=otlp_spans,
+            )
 
     def finalize_checkpoint(
         self,
@@ -1009,6 +1075,7 @@ class TurnKernel:
         state: AgentState,
         context_builder: ContextBuilder,
         defer_completed_clear: bool = False,
+        flush_trace: bool | None = None,
     ) -> str:
         status = self._finalize_checkpoint_state(
             session_id=session_id,
@@ -1017,7 +1084,8 @@ class TurnKernel:
             context_builder=context_builder,
             defer_completed_clear=defer_completed_clear,
         )
-        if not defer_completed_clear:
+        should_flush = (not defer_completed_clear) if flush_trace is None else bool(flush_trace)
+        if should_flush:
             try:
                 self._flush_turn_critical_path_trace(session_id=session_id, state=state)
             except Exception as exc:

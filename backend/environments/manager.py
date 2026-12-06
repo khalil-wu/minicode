@@ -27,10 +27,11 @@ class Environment:
     # provisioning (and its ReadyInfo) belongs to the excluded Noise provider.
     registration_kind = "ordinary"
 
-    def __init__(self, spec: EnvironmentSpec, *, client_name: str, inbound_request=None):
+    def __init__(self, spec: EnvironmentSpec, *, client_name: str, inbound_request=None, on_connection_change=None):
         self.id = spec.id
         self.required_skills = spec.required_skills
         self.client = ExecutorClient(spec, client_name=client_name, inbound_request=inbound_request)
+        self.client.on_connection_change = on_connection_change
         self.filesystem = ExecutorFileSystem(self)
         self.process = ProcessBackend(self)
         self.http = ExecutorHttpClient(self)
@@ -39,6 +40,7 @@ class Environment:
         self.closed = False
         self.borrowers = 0
         self.close_task: asyncio.Task | None = None
+        self.on_closed = None
         self.client.on_idle = self.close_if_unborrowed
 
     def close_if_unborrowed(self):
@@ -53,7 +55,12 @@ class Environment:
         self.closed = True
         self.close_task = asyncio.create_task(client.close(), name=f"retired-environment-close-{self.id}")
         # Host close awaits this same receipt, including any cleanup error.
-        self.close_task.add_done_callback(lambda task: None if task.cancelled() else task.exception())
+        def _on_retired_closed(task: asyncio.Task) -> None:
+            if not task.cancelled():
+                err = task.exception()
+                if err is None and self.on_closed is not None:
+                    self.on_closed(self)
+        self.close_task.add_done_callback(_on_retired_closed)
         return self.close_task
 
     def borrow(self):
@@ -170,19 +177,26 @@ class EnvironmentLease:
 
 class EnvironmentManager:
     def __init__(self, config_dir: Path, *, local_backend: LocalEnvironmentBackend | None = None,
-                 environ: Mapping[str, str] | None = None, client_name: str = "minicode-environment", inbound_request=None):
+                 environ: Mapping[str, str] | None = None, client_name: str = "minicode-environment", inbound_request=None,
+                 on_connection_change=None):
         self.config_dir = Path(config_dir)
         self.snapshot = load_environment_snapshot(self.config_dir, environ=environ)
         self.default_environment_id = self.snapshot.default_environment_id
         self.client_name = client_name
         self.inbound_request = inbound_request
+        self.on_connection_change = on_connection_change
         self.environments: dict[str, Environment | LocalEnvironment] = {}
         if self.snapshot.include_local:
             if local_backend is None:
                 raise ExecutorProtocolError("include_local requires the host's explicit local environment backend")
             self.environments["local"] = LocalEnvironment(local_backend)
         for spec in self.snapshot.environments:
-            self.environments[spec.id] = Environment(spec, client_name=client_name, inbound_request=inbound_request)
+            self.environments[spec.id] = Environment(
+                spec,
+                client_name=client_name,
+                inbound_request=inbound_request,
+                on_connection_change=on_connection_change,
+            )
         # A replaced registry entry may still be borrowed by a thread/process.
         # Keep that exact object until host close; never migrate its handles.
         self.replaced_environments: list[Environment] = []
@@ -233,15 +247,41 @@ class EnvironmentManager:
             return {"status": "unknown", "error": f"unknown environment id `{environment_id}`"}
         return await environment.status()
 
+    def _prune_replaced_environments(self, completed: Environment | None = None) -> None:
+        if completed is not None:
+            self.replaced_environments = [
+                env for env in self.replaced_environments if env is not completed
+            ]
+            return
+        retained: list[Environment] = []
+        for env in self.replaced_environments:
+            if (
+                env.closed
+                and env.close_task is not None
+                and env.close_task.done()
+                and not env.close_task.cancelled()
+                and env.close_task.exception() is None
+            ):
+                continue
+            retained.append(env)
+        self.replaced_environments = retained
+
     def upsert(self, data: Mapping[str, object]) -> Environment:
         if self.closed:
             raise ExecutorClosed("environment manager is closed")
+        self._prune_replaced_environments()
         spec = parse_environment_spec(data, self.config_dir)
-        environment = Environment(spec, client_name=self.client_name, inbound_request=self.inbound_request)
+        environment = Environment(
+            spec,
+            client_name=self.client_name,
+            inbound_request=self.inbound_request,
+            on_connection_change=self.on_connection_change,
+        )
         previous = self.environments.get(spec.id)
         self.environments[spec.id] = environment
         if previous is not None:
             previous.retired = True
+            previous.on_closed = self._prune_replaced_environments
             self.replaced_environments.append(previous)
             previous.close_if_unborrowed()
         environment.start_connecting()

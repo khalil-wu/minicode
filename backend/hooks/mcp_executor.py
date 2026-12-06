@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Mapping
 import json
 import re
 import time
@@ -10,8 +11,19 @@ from dataclasses import dataclass
 from typing import Any
 
 from backend.hooks.runners import HookExecutionError
+from backend.mcp.node_repl import SOURCE_PREFIX as _NODE_REPL_SOURCE_PREFIX
 
 _PLACEHOLDER = re.compile(r"\$\{([^{}]+)\}")
+
+
+def _is_builtin_lifecycle_hook_tool(server: str, tool: str, config: Any) -> bool:
+    """Allow built-in hidden lifecycle hook tools (not advertised in tools/list)."""
+    source = str(getattr(config, "source", "") or "")
+    if server == "node_repl" and tool == "turn_ended" and source.startswith(_NODE_REPL_SOURCE_PREFIX):
+        return True
+    from backend.mcp.cua_repl import SOURCE_PREFIX as _CUA_REPL_SOURCE_PREFIX
+
+    return server == "cua_repl" and tool == "turn_ended" and source.startswith(_CUA_REPL_SOURCE_PREFIX)
 
 
 @dataclass(frozen=True)
@@ -52,12 +64,48 @@ def expand_mcp_input(template: dict[str, Any], hook_input: dict[str, Any]) -> di
     return resolve(template)
 
 
+async def _await_with_cancel(awaitable: Awaitable[Any], cancel_event: asyncio.Event | None) -> Any:
+    if not isinstance(cancel_event, asyncio.Event):
+        return await awaitable
+    if cancel_event.is_set():
+        close = getattr(awaitable, "close", None)
+        if callable(close):
+            close()
+        raise asyncio.CancelledError
+    work_task = asyncio.create_task(awaitable)
+    cancel_task = asyncio.create_task(cancel_event.wait())
+    try:
+        done, _ = await asyncio.wait(
+            {work_task, cancel_task},
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        if cancel_task in done and cancel_event.is_set():
+            work_task.cancel()
+            await asyncio.gather(work_task, return_exceptions=True)
+            raise asyncio.CancelledError
+        return await work_task
+    finally:
+        cancel_task.cancel()
+        await asyncio.gather(cancel_task, return_exceptions=True)
+        if not work_task.done():
+            work_task.cancel()
+            await asyncio.gather(work_task, return_exceptions=True)
+
+
 class HookMcpExecutor:
     def __init__(self, manager: Any):
         self.manager = manager
 
     async def execute(
-        self, *, server: str, tool: str, input: dict[str, Any], timeout: float, tool_context: Any,
+        self,
+        *,
+        server: str,
+        tool: str,
+        input: dict[str, Any],
+        timeout: float,
+        tool_context: Any,
+        metadata: Mapping[str, Any] | None = None,
+        environment_id: str | None = None,
     ) -> HookMcpOutput:
         config = self.manager.get_server_config(server)
         if config is None or not config.enabled:
@@ -73,27 +121,7 @@ class HookMcpExecutor:
             raise HookExecutionError(f"MCP hook timed out after {timeout:g}s")
         try:
             async with asyncio.timeout(remaining):
-                if isinstance(cancel_event, asyncio.Event):
-                    prepare_task = asyncio.create_task(self.manager.prepare_server_call(server))
-                    cancel_task = asyncio.create_task(cancel_event.wait())
-                    try:
-                        done, _ = await asyncio.wait(
-                            {prepare_task, cancel_task},
-                            return_when=asyncio.FIRST_COMPLETED,
-                        )
-                        if cancel_task in done and cancel_event.is_set():
-                            prepare_task.cancel()
-                            await asyncio.gather(prepare_task, return_exceptions=True)
-                            raise asyncio.CancelledError
-                        await prepare_task
-                    finally:
-                        cancel_task.cancel()
-                        await asyncio.gather(cancel_task, return_exceptions=True)
-                        if not prepare_task.done():
-                            prepare_task.cancel()
-                            await asyncio.gather(prepare_task, return_exceptions=True)
-                else:
-                    await self.manager.prepare_server_call(server)
+                await _await_with_cancel(self.manager.prepare_server_call(server), cancel_event)
         except TimeoutError as error:
             raise HookExecutionError(f"MCP hook timed out after {timeout:g}s") from error
         except ConnectionError as error:
@@ -101,52 +129,80 @@ class HookMcpExecutor:
         client = self.manager.get_client(server)
         if client is None:
             raise HookExecutionError(f"MCP hook server is not connected: {server}")
-        if not any(item.name == tool for item in self.manager.get_all_tools().get(server, ())):
+        if (
+            not any(item.name == tool for item in self.manager.get_all_tools().get(server, ()))
+            and not _is_builtin_lifecycle_hook_tool(server, tool, config)
+        ):
             raise HookExecutionError(f"MCP hook tool is not enabled: {server}/{tool}")
-        registry = tool_context.tool_registry
-        mcp_registry = registry.mcp_tool_registry if registry is not None else None
+        registry = getattr(tool_context, "tool_registry", None)
+        mcp_registry = getattr(registry, "mcp_tool_registry", None) if registry is not None else None
         namespace = mcp_registry.source_tool_namespace(server, tool, manager=self.manager) if mcp_registry is not None else None
         context = tool_context
-        run = context.run_context
-        capabilities = run.environment_capabilities
-        environment_runtime = capabilities.runtime if capabilities is not None else None
-        scope = environment_runtime.permission_scope(config.environment_id) if environment_runtime is not None else None
+        run = getattr(context, "run_context", None) if context is not None else None
+        capabilities = getattr(run, "environment_capabilities", None) if run is not None else None
+        environment_runtime = getattr(capabilities, "runtime", None) if capabilities is not None else None
+        effective_env_id = str(environment_id or getattr(config, "environment_id", None) or "local").strip() or "local"
+        scope = (
+            environment_runtime.permission_scope(effective_env_id)
+            if environment_runtime is not None
+            else None
+        )
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise HookExecutionError(f"MCP hook timed out after {timeout:g}s")
+        ctx_metadata = getattr(context, "metadata", None) if context is not None else None
+        ctx_metadata = ctx_metadata if isinstance(ctx_metadata, Mapping) else {}
+        ctx_permission = getattr(context, "permission", None) if context is not None else None
+        ctx_sandbox = getattr(context, "sandbox_policy", None) if context is not None else None
+        ctx_workspace = getattr(context, "workspace_root", None) if context is not None else None
+        ctx_conversation_id = str(getattr(context, "conversation_id", "") or "") if context is not None else ""
+        permission_provider = getattr(run, "permission_context_provider", None) if run is not None else None
         owner = {
-            "session_id": run.mcp_owner_session_id or context.session_id,
-            "conversation_id": context.conversation_id,
-            "task_id": context.task_id,
-            "turn_id": context.turn_id,
-            "run_id": str(context.metadata.get("run_id") or ""),
-            "conversation_run_generation": context.metadata.get("conversation_run_generation"),
-            "rollout_budget": context.metadata.get("_rollout_budget"),
+            "session_id": (getattr(run, "mcp_owner_session_id", None) if run is not None else None)
+            or (getattr(context, "session_id", None) if context is not None else None),
+            "conversation_id": ctx_conversation_id,
+            "task_id": getattr(context, "task_id", None) if context is not None else None,
+            "turn_id": getattr(context, "turn_id", None) if context is not None else None,
+            "run_id": str(ctx_metadata.get("run_id") or ""),
+            "conversation_run_generation": ctx_metadata.get("conversation_run_generation"),
+            "rollout_budget": ctx_metadata.get("_rollout_budget"),
             "mcp_manager": self.manager,
-            "hook_manager": run.hook_manager,
-            "cancel_event": context.cancel_event,
-            "permission_context_provider": run.permission_context_provider or (lambda: context.permission),
+            "hook_manager": getattr(run, "hook_manager", None) if run is not None else None,
+            "cancel_event": cancel_event,
+            "permission_context_provider": permission_provider or (lambda: ctx_permission),
             "mcp_permission_profile": (
-                context.sandbox_policy.resolve(cwd=context.workspace_root)
-                if config.environment_id == "local" and scope is None
-                and context.sandbox_policy is not None else None
+                ctx_sandbox.resolve(cwd=ctx_workspace)
+                if effective_env_id == "local" and scope is None and ctx_sandbox is not None
+                else None
             ),
             "mcp_permission_scope": scope,
+            "environment_id": effective_env_id,
             "deadline_monotonic": deadline,
             "mcp_tool_timeout_sec": remaining,
         }
+        request_meta: dict[str, Any] = dict(metadata) if isinstance(metadata, Mapping) else {}
+        request_meta["threadId"] = ctx_conversation_id
         try:
             async with asyncio.timeout(remaining):
-                result = await client.call_tool(
-                    tool, input, request_owner=owner,
-                    request_meta={"threadId": context.conversation_id},
+                result = await _await_with_cancel(
+                    client.call_tool(
+                        tool,
+                        input,
+                        request_owner=owner,
+                        request_meta=request_meta,
+                    ),
+                    cancel_event,
                 )
         except TimeoutError as error:
             raise HookExecutionError(f"MCP hook timed out after {timeout:g}s") from error
+        raw_content = getattr(result, "content", None) or ()
         text = "\n".join(
-            item["text"] for item in result.content
-            if item.get("type") == "text" and isinstance(item.get("text"), str)
+            item["text"]
+            for item in raw_content
+            if isinstance(item, Mapping)
+            and item.get("type") == "text"
+            and isinstance(item.get("text"), str)
         )
-        if result.is_error:
+        if getattr(result, "is_error", False):
             raise HookExecutionError(f"MCP tool returned an error: {text}")
         return HookMcpOutput(text, namespace)

@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from dataclasses import dataclass
 from typing import Any, Callable
 
 from backend.atomic_io import await_task_despite_cancellation
+
+logger = logging.getLogger(__name__)
 
 from backend.agent.message import AgentEvent
 from backend.agent.run_context import is_turn_suspension_cancel
@@ -167,16 +170,20 @@ def terminal_status_and_reason(
 
 async def finish_loop_resources(state: Any, run_context: Any) -> None:
     """Release the loop's code resources after its terminal boundary settles."""
-    if state.terminal_status != "completed" and (
-        state.stopped_reason in {"user_interrupted", "interrupted", "user_regenerated"}
+    if run_context is None:
+        return
+    terminal_status = getattr(state, "terminal_status", "") if state is not None else ""
+    stopped_reason = getattr(state, "stopped_reason", "") if state is not None else ""
+    if terminal_status != "completed" and (
+        stopped_reason in {"user_interrupted", "interrupted", "user_regenerated"}
         or getattr(run_context, "cancel_reason", "") in {"user_interrupted", "user_regenerated"}
     ) and getattr(run_context, "code_store", None) is not None:
         await await_task_despite_cancellation(asyncio.ensure_future(run_context.code_store.interrupt_active_cells()))
-    if run_context.code_execution is not None:
-        if state.terminal_status == "completed":
+    if getattr(run_context, "code_execution", None) is not None:
+        if terminal_status == "completed":
             run_context.code_execution.finish_turn()
         else:
-            await run_context.code_execution.aclose()
+            await await_task_despite_cancellation(asyncio.ensure_future(run_context.code_execution.aclose()))
 
 
 async def terminal_boundary_events(
@@ -203,7 +210,10 @@ async def terminal_boundary_events(
     if is_user_interrupt and code_store is not None:
         await await_task_despite_cancellation(asyncio.ensure_future(code_store.interrupt_active_cells()))
     if code_execution is not None and status != "completed":
-        await code_execution.aclose()
+        try:
+            await await_task_despite_cancellation(asyncio.ensure_future(code_execution.aclose()))
+        except Exception:
+            logger.warning("Failed while closing code execution runtime at terminal boundary", exc_info=True)
 
     checkpoint_status = await to_thread_cancel_safe(turn_kernel.finalize_checkpoint,
         session_id=session_id,
@@ -211,6 +221,7 @@ async def terminal_boundary_events(
         state=state,
         context_builder=context_builder,
         defer_completed_clear=True,
+        flush_trace=(status != "completed"),
     )
     if status == "completed" and checkpoint_status == "save_failed":
         # Only a completed turn borrows the retained-checkpoint failure as its
@@ -222,6 +233,7 @@ async def terminal_boundary_events(
         status = "partial" if downgraded_reply else "failed"
         reason = "checkpoint_save_failed"
         _set_terminal_reason(state, reason, status=status)
+        turn_kernel._flush_turn_critical_path_trace(session_id=session_id, state=state)
     checkpoint = turn_kernel.checkpoint_evidence()
     events: list[AgentEvent] = []
     events.append(
@@ -270,6 +282,7 @@ async def close_terminal_boundary(
             stream_text=stream_text,
             reason=str(getattr(run_context, "cancel_reason", "") or "").strip() or "session_shutdown",
         )
+        turn_kernel._flush_turn_critical_path_trace(session_id=session_id, state=state)
         return
 
     # Closing a query iterator is also an interruption. Resource cleanup alone
@@ -286,3 +299,70 @@ async def close_terminal_boundary(
         state=state,
         context_builder=context_builder,
     )
+
+
+async def settle_loop_cancellation(
+    *,
+    turn_kernel: Any,
+    run_context: Any,
+    session_id: str,
+    user_message: str,
+    context_builder: Any,
+    stream_text: Any,
+    scrub_text: Callable[[str], str],
+) -> tuple[bool, list[AgentEvent]]:
+    """Suspend or interrupt an active turn on cancellation; returns ``(suspended, events)``."""
+    if is_turn_suspension_cancel(run_context):
+        from backend.async_cleanup import to_thread_cancel_safe
+
+        await to_thread_cancel_safe(
+            turn_kernel.suspend,
+            session_id=session_id,
+            user_message=user_message,
+            context_builder=context_builder,
+            stream_text=stream_text,
+            reason=str(getattr(run_context, "cancel_reason", "") or "").strip() or "session_shutdown",
+        )
+        return True, []
+    events = list(
+        turn_kernel.interrupt(
+            context_builder=context_builder,
+            stream_text=stream_text,
+            scrub_text=scrub_text,
+        )
+    )
+    return False, events
+
+
+async def settle_loop_failure(
+    exc: Exception,
+    *,
+    turn_kernel: Any,
+    session_id: str,
+    user_message: str,
+    state: Any,
+    context_builder: Any,
+    usage: UsageInfo,
+    terminal_projection: TurnTerminalProjection | None,
+) -> list[AgentEvent]:
+    """Log an unhandled loop failure and emit canonical terminal failure events."""
+    reason, failure_event = terminal_failure_event(exc)
+    if failure_event.data["recoverable"]:
+        logger.warning("Stopping turn after execution authority or provider context failure: %s", exc)
+    else:
+        logger.exception("Unhandled MiniCode agent-loop failure")
+    if turn_kernel.completion_emitted:
+        return []
+    _set_terminal_reason(state, reason, status="failed")
+    boundary = await terminal_boundary_events(
+        turn_kernel=turn_kernel,
+        session_id=session_id,
+        user_message=user_message,
+        state=state,
+        context_builder=context_builder,
+        usage=usage,
+        terminal_projection=terminal_projection,
+        status="failed",
+        reason=reason,
+    )
+    return [failure_event, *boundary]

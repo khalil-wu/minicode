@@ -83,7 +83,7 @@ async def test_semantic_function_without_provider_items_uses_same_source_cost(ad
     items = captured_function()
     calls = _responses_tool_calls_from_provider_items(items)
     message = LLMMessage("assistant", tool_calls=calls)
-    wire = [{"type": "function_call", "id": "call-fixture", "call_id": "call-fixture",
+    wire = [{"type": "function_call", "call_id": "call-fixture",
         "name": "run_command", "arguments": items[0]["arguments"]}]
     assert_history_request_and_wire(adapter, message, 1314, wire)
 
@@ -156,7 +156,7 @@ async def test_unmatched_semantic_call_remains_in_estimate_and_wire(adapter, has
     original_arguments = deepcopy(unmatched.arguments)
     calls = [*_responses_tool_calls_from_provider_items(items), unmatched]
     message = LLMMessage("assistant", provider_items=items, tool_calls=calls)
-    second_wire = {"type": "function_call", "id": "second-call", "call_id": "second-call",
+    second_wire = {"type": "function_call", "call_id": "second-call",
         "name": "run", "namespace": "mcp", "arguments": '{"a":"x","b":"中文"}'}
     # The second call has 28 visible UTF-8 bytes, including its native name and namespace.
     expected = 1321 if has_authoritative_items else 7

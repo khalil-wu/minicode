@@ -177,7 +177,10 @@ def test_plan_mode_streams_plan_deltas_and_persists_typed_plan_item(tmp_path: Pa
         if n["method"] == "item/started" and n["params"]["item"]["type"] == "plan"
     ]
     assert len(plan_started) == 1
-    assert plan_started[0]["params"]["item"] == {"id": expected_plan_id, "type": "plan", "text": ""}
+    assert isinstance(plan_started[0]["params"].get("startedAtMs"), int)
+    started_item = plan_started[0]["params"]["item"]
+    assert {k: started_item[k] for k in ("id", "type", "text")} == {"id": expected_plan_id, "type": "plan", "text": ""}
+    assert isinstance(started_item.get("startedAtMs"), int)
 
     plan_deltas = [n for n in notifications if n["method"] == "item/plan/delta"]
     assert len(plan_deltas) >= 2
@@ -191,11 +194,14 @@ def test_plan_mode_streams_plan_deltas_and_persists_typed_plan_item(tmp_path: Pa
         if n["method"] == "item/completed" and n["params"]["item"]["type"] == "plan"
     ]
     assert len(plan_completed) == 1
-    assert plan_completed[0]["params"]["item"] == {
+    assert isinstance(plan_completed[0]["params"].get("completedAtMs"), int)
+    completed_item = plan_completed[0]["params"]["item"]
+    assert {k: completed_item[k] for k in ("id", "type", "text")} == {
         "id": expected_plan_id,
         "type": "plan",
         "text": expected_plan,
     }
+    assert isinstance(completed_item.get("completedAtMs"), int)
 
     agent_deltas = [n for n in notifications if n["method"] == "item/agentMessage/delta"]
     assert "".join(n["params"]["delta"] for n in agent_deltas) == expected_prose
@@ -233,11 +239,14 @@ def test_plan_mode_plan_only_reply_omits_empty_agent_message(tmp_path: Path) -> 
         if n["method"] == "item/completed" and n["params"]["item"]["type"] == "plan"
     ]
     assert len(plan_completed) == 1
-    assert plan_completed[0]["params"]["item"] == {
+    assert isinstance(plan_completed[0]["params"].get("completedAtMs"), int)
+    completed_item = plan_completed[0]["params"]["item"]
+    assert {k: completed_item[k] for k in ("id", "type", "text")} == {
         "id": f"{turn_id}-plan",
         "type": "plan",
         "text": "# Only Plan\n\n1. Step one.\n",
     }
+    assert isinstance(completed_item.get("completedAtMs"), int)
     for payload in (read_res, reopened_read):
         items = payload["thread"]["turns"][0]["items"]
         assert [i for i in items if i["type"] == "agentMessage"] == []

@@ -1,10 +1,11 @@
-"""Deferred executor readiness tool: waits for pending turn environments."""
+"""Deferred executor readiness tool: waits for a starting turn environment."""
 
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass
 import json
-import time
+import logging
 from typing import Any
 
 from backend.agent.environment_selection import (
@@ -15,51 +16,102 @@ from backend.agent.environment_selection import (
 from backend.tools.base import BaseTool, PermissionLevel, ToolResult, ToolSchema
 from backend.tools.contracts import ToolSpec
 
+logger = logging.getLogger(__name__)
 
-def _describe_ready(item: TurnEnvironment) -> dict[str, Any]:
-    return {
-        "environment_id": item.selection.environment_id,
-        "status": "ready",
-        "cwd": item.selection.cwd,
-        "is_remote": item.is_remote,
-    }
+WAIT_FOR_ENVIRONMENT_TOOL_NAME = "wait_for_environment"
+DEFAULT_TOOL_DESCRIPTION = (
+    "Wait for a selected execution environment marked as `starting` to become available. "
+    "Use this when the current task needs that environment's files, commands, or installed capabilities. "
+    "Do not wait if the task can be completed using tools already available, such as connectors. "
+    "Waiting may take several minutes and blocks other tool calls. "
+    "If startup fails, continue without that environment."
+)
+DEFAULT_ENVIRONMENT_ID_DESCRIPTION = (
+    "The exact environment ID marked as `starting` in `<environment_context>`."
+)
+MAX_COMBINED_DESCRIPTION_BYTES = 1_024
+MAX_SERIALIZED_TOOL_SPEC_BYTES = 1_000
+MAX_ERROR_BYTES = 256
 
 
-def _describe_failed(env_id: str, error: str) -> dict[str, Any]:
-    return {
-        "environment_id": env_id,
-        "status": "failed",
-        "error": error,
-    }
+@dataclass(frozen=True)
+class WaitForEnvironmentToolConfig:
+    tool_description: str
+    environment_id_description: str
+
+
+def _truncate_utf8_bytes(text: str, max_bytes: int = MAX_ERROR_BYTES) -> str:
+    encoded = text.encode("utf-8")
+    if len(encoded) <= max_bytes:
+        return text
+    return encoded[:max_bytes].decode("utf-8", errors="ignore")
+
+
+def _environment_failure(environment_id: str, error: str) -> ToolResult:
+    reason = _truncate_utf8_bytes(str(error or ""), MAX_ERROR_BYTES)
+    return ToolResult(
+        f"Environment `{environment_id}` failed to start: {reason}",
+        is_error=True,
+    )
+
+
+def _ready_result(environment_id: str) -> ToolResult:
+    return ToolResult(
+        json.dumps(
+            {
+                "environment_id": environment_id,
+                "status": "ready",
+            },
+            ensure_ascii=False,
+        ),
+        is_error=False,
+    )
 
 
 class WaitForEnvironmentTool(BaseTool):
-    name = "wait_for_environment"
-    description = (
-        "Wait for starting execution environments attached to this turn to become ready. "
-        "Optionally target a specific environment_id and timeout_seconds."
-    )
+    name = WAIT_FOR_ENVIRONMENT_TOOL_NAME
+    description = DEFAULT_TOOL_DESCRIPTION
     requires_execution_environment = False
     mutates_workspace = False
     permission = PermissionLevel.AUTO
     display_label = "Wait for environment"
 
+    def __init__(self, config: WaitForEnvironmentToolConfig | None = None) -> None:
+        self.tool_description = DEFAULT_TOOL_DESCRIPTION
+        self.environment_id_description = DEFAULT_ENVIRONMENT_ID_DESCRIPTION
+        if config is not None:
+            combined_bytes = len(config.tool_description.encode("utf-8")) + len(
+                config.environment_id_description.encode("utf-8")
+            )
+            if combined_bytes <= MAX_COMBINED_DESCRIPTION_BYTES:
+                self.tool_description = config.tool_description
+                self.environment_id_description = config.environment_id_description
+                serialized = json.dumps(self.get_schema().to_openai_tool(), ensure_ascii=False).encode("utf-8")
+                if len(serialized) > MAX_SERIALIZED_TOOL_SPEC_BYTES:
+                    logger.warning(
+                        "oversized wait_for_environment tool configuration; falling back to Core defaults"
+                    )
+                    self.tool_description = DEFAULT_TOOL_DESCRIPTION
+                    self.environment_id_description = DEFAULT_ENVIRONMENT_ID_DESCRIPTION
+            else:
+                logger.warning(
+                    "oversized wait_for_environment tool configuration; falling back to Core defaults"
+                )
+        self.description = self.tool_description
+
     def get_schema(self) -> ToolSchema:
         return ToolSchema(
             self.name,
-            self.description,
+            self.tool_description,
             {
                 "type": "object",
                 "properties": {
                     "environment_id": {
                         "type": "string",
-                        "description": "Optional target environment ID. If omitted, checks all attached turn environments.",
-                    },
-                    "timeout_seconds": {
-                        "type": "number",
-                        "description": "Maximum seconds to wait for starting environments (default 30, clamped to 0.1..300).",
+                        "description": self.environment_id_description,
                     },
                 },
+                "required": ["environment_id"],
                 "additionalProperties": False,
             },
         )
@@ -69,15 +121,22 @@ class WaitForEnvironmentTool(BaseTool):
             self.name,
             capability="environment.wait",
             toolset="core",
+            required_args=("environment_id",),
         )
 
     async def execute(self, args: dict[str, Any], context: Any = None) -> ToolResult:
-        requested_id = str(args.get("environment_id") or "").strip() or None
-        raw_timeout = args.get("timeout_seconds", 30.0)
-        try:
-            timeout_seconds = max(0.1, min(float(raw_timeout), 300.0))
-        except (TypeError, ValueError):
-            return ToolResult("timeout_seconds must be a number", is_error=True)
+        if not isinstance(args, dict):
+            return ToolResult("wait_for_environment requires an object arguments payload", is_error=True)
+        unexpected = sorted(set(args.keys()) - {"environment_id"})
+        if unexpected:
+            return ToolResult(
+                f"wait_for_environment received unsupported argument(s): {', '.join(unexpected)}",
+                is_error=True,
+            )
+        raw_id = args.get("environment_id")
+        if not isinstance(raw_id, str) or not raw_id.strip():
+            return ToolResult("environment_id must be a non-empty string", is_error=True)
+        environment_id = raw_id.strip()
 
         snapshot = getattr(getattr(context, "environment_bindings", None), "snapshot", None)
         if snapshot is not None:
@@ -87,62 +146,77 @@ class WaitForEnvironmentTool(BaseTool):
         else:
             items = []
 
-        if requested_id is not None:
-            items = [item for item in items if item.selection.environment_id == requested_id]
-            if not items:
-                return ToolResult(f"unknown turn environment id `{requested_id}`", is_error=True)
+        target = next(
+            (item for item in items if item.selection.environment_id == environment_id),
+            None,
+        )
+        if isinstance(target, TurnEnvironment):
+            return _ready_result(environment_id)
+        if isinstance(target, FailedTurnEnvironment):
+            return _environment_failure(environment_id, target.error)
+        if not isinstance(target, StartingTurnEnvironment):
+            return ToolResult(
+                f"environment `{environment_id}` is neither ready nor starting",
+                is_error=True,
+            )
 
-        deadline = time.monotonic() + timeout_seconds
-        results: list[dict[str, Any]] = []
-        has_error = False
+        cancel_event = getattr(context, "cancel_event", None) if context is not None else None
+        if cancel_event is not None and cancel_event.is_set():
+            raise asyncio.CancelledError("wait_for_environment cancelled")
 
-        for item in items:
-            env_id = item.selection.environment_id
-            if isinstance(item, TurnEnvironment):
-                results.append(_describe_ready(item))
-            elif isinstance(item, FailedTurnEnvironment):
-                has_error = True
-                results.append(_describe_failed(env_id, item.error))
-            elif isinstance(item, StartingTurnEnvironment):
-                remaining = max(0.05, deadline - time.monotonic())
-                try:
-                    await asyncio.wait_for(item.wait_until_ready(), timeout=remaining)
-                except asyncio.TimeoutError:
-                    results.append(
-                        {
-                            "environment_id": env_id,
-                            "status": "starting",
-                            "timed_out": True,
-                        }
-                    )
-                except Exception as exc:
-                    has_error = True
-                    results.append(_describe_failed(env_id, str(exc)))
-                else:
-                    refreshed = (
-                        snapshot.refresh_readiness().environments
-                        if snapshot is not None
-                        else ()
-                    )
-                    resolved = next(
-                        (cand for cand in refreshed if cand.selection.environment_id == env_id),
-                        None,
-                    )
-                    if isinstance(resolved, TurnEnvironment):
-                        results.append(_describe_ready(resolved))
-                    elif isinstance(resolved, FailedTurnEnvironment):
-                        has_error = True
-                        results.append(_describe_failed(env_id, resolved.error))
-                    else:
-                        results.append(
-                            {
-                                "environment_id": env_id,
-                                "status": "ready",
-                                "cwd": item.selection.cwd,
-                            }
-                        )
+        wait_task = asyncio.create_task(target.wait_until_ready())
+        cancel_task = asyncio.create_task(cancel_event.wait()) if cancel_event is not None else None
+        try:
+            if cancel_task is not None:
+                done, _ = await asyncio.wait(
+                    [wait_task, cancel_task],
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                if cancel_task in done or (cancel_event is not None and cancel_event.is_set()):
+                    raise asyncio.CancelledError("wait_for_environment cancelled")
+                wait_task.result()
+            else:
+                await wait_task
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            return _environment_failure(environment_id, str(exc))
+        finally:
+            for task in (wait_task, cancel_task):
+                if task is not None and not task.done():
+                    task.cancel()
+            await asyncio.gather(
+                *(task for task in (wait_task, cancel_task) if task is not None),
+                return_exceptions=True,
+            )
 
+        if snapshot is not None:
+            refreshed = snapshot.refresh_readiness().environments
+            resolved = next(
+                (cand for cand in refreshed if cand.selection.environment_id == environment_id),
+                None,
+            )
+            if isinstance(resolved, TurnEnvironment):
+                return _ready_result(environment_id)
+            if isinstance(resolved, FailedTurnEnvironment):
+                return _environment_failure(environment_id, resolved.error)
+            if isinstance(resolved, StartingTurnEnvironment):
+                return _environment_failure(environment_id, "environment did not become ready")
+            return ToolResult(
+                f"environment `{environment_id}` is neither ready nor starting",
+                is_error=True,
+            )
+
+        # Without a snapshot refresh handle, verify resolution completed cleanly (never lie on missing/failed).
+        current_env = getattr(context, "turn_environment", None)
+        if isinstance(current_env, TurnEnvironment) and current_env.selection.environment_id == environment_id:
+            return _ready_result(environment_id)
+        if isinstance(current_env, FailedTurnEnvironment) and current_env.selection.environment_id == environment_id:
+            return _environment_failure(environment_id, current_env.error)
+        resolution = getattr(target, "resolution", None)
+        if resolution is not None and resolution.done() and not resolution.cancelled() and resolution.exception() is None:
+            return _ready_result(environment_id)
         return ToolResult(
-            json.dumps({"environments": results}, ensure_ascii=False),
-            is_error=has_error,
+            f"environment `{environment_id}` is neither ready nor starting",
+            is_error=True,
         )

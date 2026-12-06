@@ -40,6 +40,7 @@ vi.mock("./openAttachmentPreview", () => ({
   openAttachmentPreview: vi.fn(), openLocalFilePreview: vi.fn(),
 }));
 vi.mock("../desktop/runtime", () => ({
+  runtime: () => (typeof window !== "undefined" ? window.__MINICODE_RUNTIME__ : undefined),
   isDesktop: () => true, desktop: () => ({ preferences: sidebarWidthHost, openPreferredPath: mocks.openPreferredPath, hideNotifications: vi.fn(async () => {}) }),
   openPath: vi.fn(), revealPath: vi.fn(),
   ptyKillConversation: mocks.kill, embeddedBrowserCloseConversation: mocks.closeBrowser,
@@ -57,6 +58,7 @@ const usage = { input_tokens: 100, output_tokens: 20, cache_creation_input_token
 
 beforeEach(() => {
   vi.clearAllMocks();
+  window.localStorage.clear();
   clearEditorWorkspaceBufferCacheForTests();
   useAppStore.setState(initial, true);
   useAppStore.setState({

@@ -1,4 +1,4 @@
-# Codex V2 Pet Contract
+# MiniCode V2 Pet Contract
 
 ## Sprite Atlas
 
@@ -26,7 +26,7 @@ The 8x9 `1536x1872` atlas is an intermediate assembly artifact only. Never packa
 Place files under:
 
 ```text
-${CODEX_HOME:-$HOME/.codex}/pets/<pet-name>/
+${MINICODE_CONFIG_DIR:-$HOME/.minicode}/pets/<pet-name>/
 ├── pet.json
 └── spritesheet.webp
 ```

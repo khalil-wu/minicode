@@ -4,6 +4,8 @@ from __future__ import annotations
 import asyncio
 import logging
 from pathlib import Path
+import shutil
+import site
 import sys
 from uuid import uuid4
 from weakref import WeakKeyDictionary
@@ -11,10 +13,105 @@ from weakref import WeakKeyDictionary
 from backend.agent.code_host_protocol import PROTOCOL_VERSION, encode_frame, read_frame
 from backend.atomic_io import await_task_despite_cancellation
 from backend.runtime_env import sanitized_subprocess_env
+from backend.sandbox.seatbelt_defaults import (
+    MACOS_MACH_LOOKUP_DEFAULTS,
+    MACOS_READ_ONLY_PLATFORM_DEFAULTS,
+)
 from backend.subprocesses import spawn_exec, terminate_process_tree
 
 logger = logging.getLogger(__name__)
 HOST_REQUEST_TIMEOUT_SECONDS = 60
+HOST_CANCEL_GRACE_SECONDS = 2.0
+_REQUIRED_CAPABILITIES = frozenset({"cancel", "session_isolation"})
+_MACOS_SEATBELT_EXECUTABLE = "/usr/bin/sandbox-exec"
+
+
+def _consume_future_exception(done: asyncio.Future) -> None:
+    if not done.cancelled():
+        try:
+            done.exception()
+        except Exception:
+            pass
+
+
+def _escape_seatbelt_path(path: Path) -> str:
+    return str(path).replace("\\", "\\\\").replace('"', '\\"')
+
+
+def _build_macos_worker_seatbelt_profile(worker_path: Path) -> str:
+    backend_root = worker_path.resolve().parents[1]
+    repo_root = backend_root.parent
+    read_roots: set[Path] = set()
+    candidates: list[Path] = [
+        backend_root,
+        Path(sys.prefix),
+        Path(sys.base_prefix),
+        Path(sys.exec_prefix),
+        Path(sys.base_exec_prefix),
+        Path(sys.executable).parent.parent,
+    ]
+    try:
+        for entry in site.getsitepackages():
+            candidates.append(Path(entry))
+    except Exception:
+        pass
+    for candidate in candidates:
+        for variant in (candidate, candidate.resolve(strict=False)):
+            if str(variant) and str(variant) != "/":
+                read_roots.add(variant)
+
+    rules = [
+        "(version 1)",
+        "(deny default)",
+        "(allow process-exec)",
+        "(allow process-fork)",
+        "(allow signal (target same-sandbox))",
+        "(allow process-info* (target same-sandbox))",
+        "(allow ipc-posix-sem)",
+        "(allow pseudo-tty)",
+        "(allow dynamic-code-generation)",
+        "(allow sysctl-read)",
+        "(allow file-map-executable)",
+        MACOS_MACH_LOOKUP_DEFAULTS,
+        MACOS_READ_ONLY_PLATFORM_DEFAULTS,
+        "(allow file-read-metadata)",
+        f'(allow file-read* (literal "{_escape_seatbelt_path(repo_root)}"))',
+    ]
+    for root in sorted(read_roots, key=str):
+        escaped = _escape_seatbelt_path(root)
+        rules.append(f'(allow file-read* (literal "{escaped}") (subpath "{escaped}"))')
+    # Last-match-wins: enforce no network and no filesystem writes beyond /dev/null.
+    rules.append("(deny network*)")
+    rules.append("(deny file-write*)")
+    rules.append(
+        '(allow file-write-data (require-all (path "/dev/null") (vnode-type CHARACTER-DEVICE)))'
+    )
+    return "\n".join(rules)
+
+
+def _build_worker_command(worker_path: Path) -> tuple[str, ...]:
+    base = (sys.executable, "-I", str(worker_path))
+    if sys.platform == "darwin" and Path(_MACOS_SEATBELT_EXECUTABLE).is_file():
+        profile = _build_macos_worker_seatbelt_profile(worker_path)
+        return (_MACOS_SEATBELT_EXECUTABLE, "-p", profile, *base)
+    if sys.platform.startswith("linux"):
+        bwrap = shutil.which("bwrap")
+        if bwrap:
+            return (
+                bwrap,
+                "--ro-bind",
+                "/",
+                "/",
+                "--dev",
+                "/dev",
+                "--proc",
+                "/proc",
+                "--unshare-net",
+                "--die-with-parent",
+                "--",
+                *base,
+            )
+    return base
 
 
 class CodeHostError(RuntimeError):
@@ -26,8 +123,11 @@ class CodeHostDisconnected(CodeHostError):
 
 
 class _Connection:
-    def __init__(self, process):
+    def __init__(self, process, *, capabilities: frozenset[str] | None = None):
         self.process = process
+        self.capabilities: frozenset[str] = (
+            frozenset(capabilities) if capabilities is not None else _REQUIRED_CAPABILITIES
+        )
         self.closed = asyncio.Event()
         self.failure: CodeHostDisconnected | None = None
         self._closing = False
@@ -41,21 +141,36 @@ class _Connection:
 
     @classmethod
     async def start(cls):
-        process = await spawn_exec(sys.executable, "-I", str(Path(__file__).with_name("code_host_worker.py")),
-            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-            env=sanitized_subprocess_env())
+        worker_path = Path(__file__).with_name("code_host_worker.py")
+        cmd = _build_worker_command(worker_path)
+        process = await spawn_exec(
+            *cmd,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            env=sanitized_subprocess_env(),
+        )
         try:
             async with asyncio.timeout(30):
                 process.stdin.write(encode_frame({"hello": PROTOCOL_VERSION}))
                 await process.stdin.drain()
                 hello = await read_frame(process.stdout)
-                if hello != {"ready": PROTOCOL_VERSION, "capabilities": ["cancel", "session_isolation"]}:
+                raw_caps = hello.get("capabilities") if isinstance(hello, dict) else None
+                if (
+                    not isinstance(hello, dict)
+                    or hello.get("ready") != PROTOCOL_VERSION
+                    or not isinstance(raw_caps, list)
+                    or not all(isinstance(cap, str) for cap in raw_caps)
+                ):
+                    raise CodeHostError("Code host rejected the protocol handshake")
+                capabilities = frozenset(raw_caps)
+                if not _REQUIRED_CAPABILITIES.issubset(capabilities):
                     raise CodeHostError("Code host rejected the protocol handshake")
         except BaseException:
             if not await terminate_process_tree(process):
                 raise CodeHostError(f"Code host startup cleanup remains pending (pid {process.pid})")
             raise
-        return cls(process)
+        return cls(process, capabilities=capabilities)
 
     @property
     def alive(self) -> bool:
@@ -71,7 +186,10 @@ class _Connection:
         try:
             while True:
                 message = await read_frame(self.process.stdout)
-                future = self._pending.pop(message["id"])
+                request_id = message.get("id") if isinstance(message, dict) else None
+                future = self._pending.pop(request_id, None)
+                if future is None or future.done():
+                    continue
                 if "error" in message:
                     future.set_exception(CodeHostError(message["error"]))
                 else:
@@ -84,16 +202,20 @@ class _Connection:
         finally:
             self.failure = CodeHostDisconnected(reason + "; live cells cannot be resumed. Inspect tool outcomes before retrying writes.")
             self.closed.set()
-            for future in self._pending.values():
-                future.set_exception(self.failure)
+            for future in list(self._pending.values()):
+                if not future.done():
+                    future.set_exception(self.failure)
             self._pending.clear()
-            self.process.stdin.close()
+            try:
+                self.process.stdin.close()
+            except Exception:
+                pass
             try:
                 await asyncio.wait_for(self.process.wait(), 5)
             except TimeoutError:
                 if not await terminate_process_tree(self.process):
                     raise CodeHostError(f"Code host cleanup remains pending (pid {self.process.pid})")
-            await self._stderr_task
+            await asyncio.gather(self._stderr_task, return_exceptions=True)
             if not self._closing and self.stderr:
                 logger.warning("Code host stderr: %s", self.stderr.decode("utf-8", errors="replace"))
             logger.info("Code host stopped (pid %s, exit %s)", self.process.pid, self.process.returncode)
@@ -121,8 +243,31 @@ class _Connection:
                     await self.process.stdin.drain()
                 return await asyncio.shield(future)
         except TimeoutError:
-            future.add_done_callback(lambda done: done.exception())
-            self.process.stdin.close()
+            future.add_done_callback(_consume_future_exception)
+            # For a slow/hung single cell step, attempt targeted cancellation first so
+            # unrelated sessions sharing the worker are not terminated. Only reap the
+            # worker process if it fails to respond to cancellation (frozen host).
+            if method == "step" and sent and self.alive:
+                grace = min(HOST_CANCEL_GRACE_SECONDS, max(0.05, float(HOST_REQUEST_TIMEOUT_SECONDS)))
+                try:
+                    async with asyncio.timeout(grace):
+                        await self._write({"cancel": request_id})
+                        try:
+                            await asyncio.shield(future)
+                        except CodeHostError:
+                            pass
+                    if self.alive:
+                        raise CodeHostError(
+                            "Code host cell step timed out and was cancelled without interrupting other sessions."
+                        )
+                except CodeHostError:
+                    raise
+                except (TimeoutError, OSError):
+                    pass
+            try:
+                self.process.stdin.close()
+            except Exception:
+                pass
             if not await terminate_process_tree(self.process):
                 raise CodeHostError(f"Unresponsive code host cleanup remains pending (pid {self.process.pid})")
             await asyncio.shield(self._reader)
@@ -131,20 +276,26 @@ class _Connection:
             # Keep the reply owned after the caller stops observing it. The
             # subsequent cell close waits for V8 cancellation to complete.
             if not sent:
-                self._pending.pop(request_id)
+                self._pending.pop(request_id, None)
                 raise
-            future.add_done_callback(lambda done: done.exception())
+            future.add_done_callback(_consume_future_exception)
             if self.alive and method == "step":
                 await self._write({"cancel": request_id})
             raise
         except OSError:
-            future.add_done_callback(lambda done: done.exception())
-            self.process.stdin.close()
+            future.add_done_callback(_consume_future_exception)
+            try:
+                self.process.stdin.close()
+            except Exception:
+                pass
             raise
 
     async def aclose(self) -> None:
         self._closing = True
-        self.process.stdin.close()
+        try:
+            self.process.stdin.close()
+        except Exception:
+            pass
         await asyncio.shield(self._reader)
 
 
@@ -168,7 +319,7 @@ class CodeHost:
         return await asyncio.shield(self._connecting)
 
     async def release(self, session: CodeHostSession) -> None:
-        self.sessions.remove(session)
+        self.sessions.discard(session)
         if not self.sessions:
             if self._connecting is not None:
                 await asyncio.gather(self._connecting, return_exceptions=True)
@@ -184,9 +335,10 @@ _hosts: WeakKeyDictionary = WeakKeyDictionary()
 
 
 class CodeHostSession:
-    def __init__(self):
+    def __init__(self, *, limits: dict | None = None):
         self.host = _hosts.setdefault(asyncio.get_running_loop(), CodeHost())
         self.host.sessions.add(self)
+        self._limits: dict | None = dict(limits) if limits else None
         self._binding: tuple[_Connection, str] | None = None
         self._lock = asyncio.Lock()
         self._close_task: asyncio.Task | None = None
@@ -201,16 +353,25 @@ class CodeHostSession:
                 # Retain the binding before dispatch so cancellation also
                 # closes a remotely accepted, locally unobserved open.
                 self._binding = (connection, session_id)
-                opening = asyncio.create_task(connection.request("open", session=session_id), name="code-host-session-open")
+                open_payload: dict = {"session": session_id}
+                if self._limits and "session_resource_limits" in connection.capabilities:
+                    open_payload["limits"] = dict(self._limits)
+                opening = asyncio.create_task(connection.request("open", **open_payload), name="code-host-session-open")
                 try:
                     await asyncio.shield(opening)
                 except asyncio.CancelledError:
-                    await await_task_despite_cancellation(opening)
+                    try:
+                        await await_task_despite_cancellation(opening)
+                    except BaseException:
+                        self._binding = None
+                    raise
+                except BaseException:
+                    self._binding = None
                     raise
             return self._binding
 
-    def cell(self) -> HostedCodeVM:
-        return HostedCodeVM(self)
+    def cell(self, *, limits: dict | None = None) -> HostedCodeVM:
+        return HostedCodeVM(self, limits=limits)
 
     async def _close(self) -> None:
         async with self._lock:
@@ -235,9 +396,10 @@ class CodeHostSession:
 
 
 class HostedCodeVM:
-    def __init__(self, session: CodeHostSession):
+    def __init__(self, session: CodeHostSession, *, limits: dict | None = None):
         self.session = session
         self.id = "isolate_" + uuid4().hex
+        self._limits: dict | None = dict(limits) if limits else None
         self._binding: tuple[_Connection, str] | None = None
         self._closed = False
         self._close_task: asyncio.Task | None = None
@@ -246,7 +408,15 @@ class HostedCodeVM:
     async def _prepare(self) -> None:
         self._binding = await self.session.binding()
         connection, session_id = self._binding
-        await connection.request("create", session=session_id, cell=self.id)
+        create_payload: dict = {"session": session_id, "cell": self.id}
+        if self._limits and "session_resource_limits" in connection.capabilities:
+            create_payload["limits"] = dict(self._limits)
+        try:
+            await connection.request("create", **create_payload)
+        except BaseException:
+            if not self._created:
+                self._binding = None
+            raise
         self._created = True
 
     async def step(self, operation: str = "", payload=None) -> dict:

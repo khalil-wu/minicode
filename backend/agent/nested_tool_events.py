@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 from collections.abc import AsyncIterator
 from contextlib import aclosing
 from dataclasses import asdict, dataclass
@@ -33,6 +34,7 @@ async def publish_tool_event(run_context, event, source):
 class _QueuedEvent:
     event: AgentEvent
     acknowledged: asyncio.Future[None]
+    delivered: bool = False
 
 
 @dataclass
@@ -46,8 +48,12 @@ class NestedToolEvents:
         self.run_context = run_context
         self.llm = llm
         self.background_emit = background_emit
-        self._queue: asyncio.Queue[_QueuedEvent | BaseException | None] = asyncio.Queue()
+        self._main_items: deque[_QueuedEvent | BaseException | None] = deque()
+        self._nested_items: deque[_QueuedEvent] = deque()
+        self._stream_wakeup = asyncio.Event()
+        self._nested_wakeup = asyncio.Event()
         self._closed = False
+        self._streaming = False
 
     def _retained_code_cell(self, event: AgentEvent) -> bool:
         source = event.data.get("call_source") or {}
@@ -64,6 +70,27 @@ class NestedToolEvents:
         if self.background_emit is not None:
             await self.background_emit(event.type, event.data)
 
+    def _enqueue_main(self, item: _QueuedEvent | BaseException | None) -> None:
+        self._main_items.append(item)
+        self._stream_wakeup.set()
+
+    def _enqueue_nested(self, item: _QueuedEvent) -> None:
+        self._nested_items.append(item)
+        self._nested_wakeup.set()
+        self._stream_wakeup.set()
+
+    async def _publish_main(self, event: AgentEvent) -> None:
+        mark_model_only_tool_event(event, self.run_context.active_tool_registry)
+        await self.journal.record_event_async(event)
+        if self._closed:
+            await self._publish_background(event)
+            return
+        pending = _QueuedEvent(event, asyncio.get_running_loop().create_future())
+        self._enqueue_main(pending)
+        await pending.acknowledged
+        if self._closed and not pending.delivered:
+            await self._publish_background(event)
+
     async def publish(self, event: AgentEvent) -> None:
         # Recording stays available during cleanup, after the consumer closes.
         # A tool must not overtake its durable claim even if its UI is slow.
@@ -73,9 +100,9 @@ class NestedToolEvents:
             await self._publish_background(event)
             return
         pending = _QueuedEvent(event, asyncio.get_running_loop().create_future())
-        await self._queue.put(pending)
+        self._enqueue_nested(pending)
         await pending.acknowledged
-        if self._closed:
+        if self._closed and not pending.delivered:
             await self._publish_background(event)
 
     async def run_callback(self, callback):
@@ -84,48 +111,62 @@ class NestedToolEvents:
         This keeps approvals and execution claims observable before the
         callback finishes, with the same acknowledgement contract as model
         tools. It also prevents an observer from waiting on its own consumer.
+        Reads strictly from the isolated nested-event queue so main runner
+        events and the stream EOF sentinel can never be stolen or misclassified.
         """
         task = asyncio.ensure_future(callback)
         try:
             while not task.done():
-                next_event = asyncio.create_task(self._queue.get())
+                if self._nested_items:
+                    queued = self._nested_items.popleft()
+                    if not self._nested_items:
+                        self._nested_wakeup.clear()
+                    try:
+                        queued.delivered = True
+                        yield queued.event
+                    except BaseException:
+                        task.cancel()
+                        raise
+                    finally:
+                        if not queued.acknowledged.done():
+                            queued.acknowledged.set_result(None)
+                    continue
+                if self._closed:
+                    raise asyncio.CancelledError
+                self._nested_wakeup.clear()
+                if self._nested_items:
+                    continue
+                waiter = asyncio.create_task(self._nested_wakeup.wait())
                 try:
-                    await asyncio.wait({task, next_event}, return_when=asyncio.FIRST_COMPLETED)
-                    if next_event.done():
-                        queued = next_event.result()
-                        if queued is None:
-                            raise asyncio.CancelledError
-                        if isinstance(queued, BaseException):
-                            raise queued
-                        try:
-                            yield queued.event
-                        except BaseException:
-                            task.cancel()
-                            raise
-                        finally:
-                            if not queued.acknowledged.done():
-                                queued.acknowledged.set_result(None)
+                    await asyncio.wait({task, waiter}, return_when=asyncio.FIRST_COMPLETED)
                 finally:
-                    next_event.cancel()
-                    await asyncio.gather(next_event, return_exceptions=True)
+                    waiter.cancel()
+                    await asyncio.gather(waiter, return_exceptions=True)
             yield CallbackCompleted(task.result())
         finally:
             if not task.done():
-                self.close()
+                if not self._streaming:
+                    self.close()
                 await self.run_context.drain_lifecycle_task(
                     task, timeout=_CALLBACK_DRAIN_TIMEOUT_SECONDS,
                     label="query lifecycle callback", llm=self.llm,
                 )
 
-    def close(self) -> None:
-        self._closed = True
-        while not self._queue.empty():
-            queued = self._queue.get_nowait()
+    def _drain_queue_on_close(self, items: deque) -> None:
+        while items:
+            queued = items.popleft()
             if isinstance(queued, _QueuedEvent) and not queued.acknowledged.done():
                 if self._retained_code_cell(queued.event):
                     queued.acknowledged.set_result(None)
                 else:
                     queued.acknowledged.cancel()
+
+    def close(self) -> None:
+        self._closed = True
+        self._drain_queue_on_close(self._nested_items)
+        self._drain_queue_on_close(self._main_items)
+        self._nested_wakeup.set()
+        self._stream_wakeup.set()
 
     async def stream(self, runner: AsyncIterator[AgentEvent]) -> AsyncIterator[AgentEvent]:
         async def produce():
@@ -134,26 +175,54 @@ class NestedToolEvents:
                 # provider/extension ContextVars never cross task ownership.
                 async with aclosing(runner):
                     async for event in runner:
-                        await self.publish(event)
+                        await self._publish_main(event)
             except BaseException as error:
-                await self._queue.put(error)
+                self._enqueue_main(error)
             finally:
-                await self._queue.put(None)
+                self._enqueue_main(None)
 
+        self._streaming = True
         producer = asyncio.create_task(produce(), name="query-tool-events")
         try:
             while True:
-                queued = await self._queue.get()
-                if queued is None:
-                    break
-                if isinstance(queued, BaseException):
-                    raise queued
-                try:
-                    yield queued.event
-                finally:
-                    if not queued.acknowledged.done():
-                        queued.acknowledged.set_result(None)
+                if self._nested_items:
+                    queued = self._nested_items.popleft()
+                    if not self._nested_items:
+                        self._nested_wakeup.clear()
+                    try:
+                        queued.delivered = True
+                        yield queued.event
+                    finally:
+                        if not queued.acknowledged.done():
+                            queued.acknowledged.set_result(None)
+                    continue
+                if self._main_items:
+                    queued = self._main_items.popleft()
+                    if queued is None:
+                        while self._nested_items:
+                            nested = self._nested_items.popleft()
+                            try:
+                                nested.delivered = True
+                                yield nested.event
+                            finally:
+                                if not nested.acknowledged.done():
+                                    nested.acknowledged.set_result(None)
+                        break
+                    if isinstance(queued, BaseException):
+                        raise queued
+                    try:
+                        queued.delivered = True
+                        yield queued.event
+                    finally:
+                        if not queued.acknowledged.done():
+                            queued.acknowledged.set_result(None)
+                    continue
+                self._stream_wakeup.clear()
+                if self._nested_items or self._main_items:
+                    continue
+                await self._stream_wakeup.wait()
         finally:
+            self._streaming = False
             self.close()
             await self.run_context.drain_lifecycle_task(
                 producer, timeout=_CALLBACK_DRAIN_TIMEOUT_SECONDS,

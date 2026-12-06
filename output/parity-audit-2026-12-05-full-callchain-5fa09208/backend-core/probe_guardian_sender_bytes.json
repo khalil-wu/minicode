@@ -1,0 +1,58 @@
+{
+  "cases": [
+    {
+      "case": "ascii_within_budget",
+      "user_rendered_characters": 857,
+      "user_rendered_bytes": 857,
+      "assistant_rendered_bytes": 0,
+      "reference_user_within_900_bytes": true,
+      "reference_complete_exchange_within_900_bytes": true,
+      "actual_user_in_reviewer_model_input": true,
+      "actual_assistant_in_reviewer_model_input": null,
+      "actual_omission_notice": false,
+      "reviewer_final_status": "approved"
+    },
+    {
+      "case": "chinese_user_over_bytes",
+      "user_rendered_characters": 407,
+      "user_rendered_bytes": 1207,
+      "assistant_rendered_bytes": 0,
+      "reference_user_within_900_bytes": false,
+      "reference_complete_exchange_within_900_bytes": false,
+      "actual_user_in_reviewer_model_input": true,
+      "actual_assistant_in_reviewer_model_input": null,
+      "actual_omission_notice": false,
+      "reviewer_final_status": "approved"
+    },
+    {
+      "case": "emoji_user_over_bytes",
+      "user_rendered_characters": 237,
+      "user_rendered_bytes": 927,
+      "assistant_rendered_bytes": 0,
+      "reference_user_within_900_bytes": false,
+      "reference_complete_exchange_within_900_bytes": false,
+      "actual_user_in_reviewer_model_input": true,
+      "actual_assistant_in_reviewer_model_input": null,
+      "actual_omission_notice": false,
+      "reviewer_final_status": "approved"
+    },
+    {
+      "case": "chinese_assistant_exchange_over_bytes",
+      "user_rendered_characters": 10,
+      "user_rendered_bytes": 10,
+      "assistant_rendered_bytes": 912,
+      "reference_user_within_900_bytes": true,
+      "reference_complete_exchange_within_900_bytes": false,
+      "actual_user_in_reviewer_model_input": true,
+      "actual_assistant_in_reviewer_model_input": true,
+      "actual_omission_notice": false,
+      "reviewer_final_status": "approved"
+    }
+  ],
+  "scope": "Production sender capture, owner record/snapshot, service/pool/GuardianRuntime/QueryEngine to synthetic reviewer model input; active sender lookup and model reply are fixtures. No full admission, real cross-thread transport, provider, shell or UI.",
+  "sha256": {
+    "backend/agent/guardian/sender_evidence.py": "180ced9f4fac09c7bbdd42df744006af36c668715d5e5e7d9dd9e126e2f5fb64",
+    "backend/agent/guardian/sender_context.py": "0e59ea9716337edffccb124bda23a6ff17a9455c584e13d36e0c3a94be270d20",
+    ".tmp/codex-src/codex-rs/core/src/context/guardian_sender_messages.rs": "fd7acc965f9dc83463e447307c131c0645e26edb1a5c6f436b472b987117a053"
+  }
+}

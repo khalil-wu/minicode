@@ -171,10 +171,19 @@ def _diff_session(root: Path):
     )
 
 
+def _trust_workspace(monkeypatch, workspace: Path) -> None:
+    import json
+
+    trust_file = workspace.parent / f".trusted-{workspace.name}.json"
+    trust_file.write_text(json.dumps([str(workspace.resolve())]), encoding="utf-8")
+    monkeypatch.setattr("backend.workspace.trust.TRUSTED_WORKSPACES_FILE", trust_file)
+
+
 def test_automatic_git_diff_reads_skip_plain_folders_without_command_errors(tmp_path: Path, monkeypatch) -> None:
     from backend.diff import git_integration
     from backend.ws.handlers.diff import handle_diff_git_working_tree, handle_diff_git_staged
 
+    _trust_workspace(monkeypatch, tmp_path)
     session = _diff_session(tmp_path)
     commands = []
     run_git = git_integration._run_git
@@ -228,6 +237,7 @@ def test_automatic_git_diff_reads_still_report_real_failures(tmp_path: Path, mon
         raise failure
 
     monkeypatch.setattr(git_integration, "_run_git", fail)
+    _trust_workspace(monkeypatch, tmp_path)
     session = _diff_session(tmp_path)
 
     async def scenario():

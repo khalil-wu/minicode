@@ -311,7 +311,7 @@ describe("toolCallReducer", () => {
     });
   });
 
-  it("result on an unknown id is a no-op (map stays equal)", () => {
+  it("W4FE2-14: synthesizes a settled record for an out-of-order unknown tool_result without disturbing known entries", () => {
     fc.assert(
       fc.property(
         fc.string({ minLength: 1, maxLength: 6 }),
@@ -327,9 +327,14 @@ describe("toolCallReducer", () => {
           const m2 = reduceToolCallResult(m1, {
             type: "tool_result",
             id: unknownId,
-            summary: "irrelevant",
+            summary: "out-of-order",
           });
-          return m1.size === m2.size && m2.get(knownId)?.status === "running";
+          return (
+            m2.size === m1.size + 1
+            && m2.get(knownId)?.status === "running"
+            && m2.get(unknownId)?.status === "success"
+            && m2.get(unknownId)?.summary === "out-of-order"
+          );
         },
       ),
     );
@@ -544,5 +549,65 @@ describe("toolCallReducer", () => {
     expect(isImageViewToolRecord({ name: "custom", activityKind: "imageView" })).toBe(true);
     expect(isImageViewToolRecord({ name: "custom", resultKind: "image_view" })).toBe(true);
     expect(isImageViewToolRecord({ name: "browser_control", activityKind: "browser" })).toBe(false);
+  });
+
+  it("W4FE2-14: synthesizes out-of-order tool_result, keeps approval wait on duplicate start without running status, and preserves non-error partial diff", () => {
+    const orphanMap = reduceToolCallResult(new Map(), {
+      type: "tool_result", id: "orphan-1", summary: "Completed out of order", status: "success",
+    }, 500);
+    expect(orphanMap.get("orphan-1")).toMatchObject({ id: "orphan-1", status: "success", summary: "Completed out of order", finishedAt: 500 });
+
+    const waiting: ToolCallRecord = {
+      id: "wait-1", name: "run_command", args: {}, startedAt: 1, seq: 1,
+      status: "pending", transition: "waiting_approval", waitingOn: "approval", blockingReason: "Need confirmation",
+    };
+    const waitingMap = new Map([[waiting.id, waiting]]);
+    const staleMap = reduceToolCallStart(waitingMap, { type: "tool_call", id: "wait-1", name: "run_command", args: {}, seq: 1 });
+    expect(staleMap).toBe(waitingMap);
+    const dupMap = reduceToolCallStart(waitingMap, { type: "tool_call", id: "wait-1", name: "run_command", args: { cmd: "ls" }, seq: 2 });
+    expect(dupMap.get("wait-1")).toMatchObject({ transition: "waiting_approval", waitingOn: "approval", blockingReason: "Need confirmation" });
+
+    const partialProposal: ToolCallRecord = { id: "edit-1", name: "apply_patch", args: {}, status: "running", diff: { plus: 5, minus: 1 } };
+    const partialRes = reduceToolCallResult(new Map([[partialProposal.id, partialProposal]]), {
+      type: "tool_result", id: "edit-1", summary: "partial applied", status: "partial", is_error: false,
+    });
+    expect(partialRes.get("edit-1")?.diff).toEqual({ plus: 5, minus: 1 });
+  });
+
+  it("W9FDR-14: preserves command_id and terminal_interactions across start/result and back-attaches monitor stdin to matching run_command", () => {
+    let records = reduceToolCallStart(new Map(), {
+      type: "tool_call",
+      id: "run-1",
+      name: "run_command",
+      args: { command: "python3 repl.py", run_in_background: true },
+    }, 100);
+    records = reduceToolCallResult(records, {
+      type: "tool_result",
+      id: "run-1",
+      summary: "Background command cmd-42 started",
+      command_id: "cmd-42",
+      status: "success",
+    }, 150);
+    records = reduceToolCallStart(records, {
+      type: "tool_call",
+      id: "mon-1",
+      name: "monitor",
+      args: { action: "write_stdin", command_id: "cmd-42", chars: "print(2+2)\n" },
+    }, 200);
+    records = reduceToolCallResult(records, {
+      type: "tool_result",
+      id: "mon-1",
+      summary: "4",
+      command_id: "cmd-42",
+      terminal_interactions: [{ stdin: "print(2+2)\n", process_id: "cmd-42", timestamp: 205 }],
+      status: "success",
+    }, 250);
+
+    expect(records.get("mon-1")?.terminalInteractions).toEqual([
+      { stdin: "print(2+2)\n", processId: "cmd-42", timestamp: 205 },
+    ]);
+    expect(records.get("run-1")?.terminalInteractions).toEqual([
+      { stdin: "print(2+2)\n", processId: "cmd-42", timestamp: 205 },
+    ]);
   });
 });

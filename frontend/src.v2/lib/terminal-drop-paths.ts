@@ -1,9 +1,33 @@
+import { desktop } from "../desktop/runtime";
 import { normalizeWorkspacePath, workspacePathWithin } from "./workspace-path";
 
-export function quoteShellPath(rawPath: string): string {
+export interface ShellQuoteOptions {
+  platform?: string;
+  shell?: "posix" | "powershell" | "pwsh" | "cmd" | "gitBash" | "wsl" | "system";
+}
+
+function isWindowsShell(rawPath: string, options?: ShellQuoteOptions): boolean {
+  if (options?.shell === "posix" || options?.shell === "gitBash" || options?.shell === "wsl") return false;
+  if (options?.shell === "powershell" || options?.shell === "pwsh" || options?.shell === "cmd") return true;
+  const platform = options?.platform ?? desktop()?.platformInfo?.platform;
+  if (platform === "win32") return true;
+  if (platform) return false;
+  return /^[A-Za-z]:\\/.test(rawPath) || /^\\\\[^\\]/.test(rawPath);
+}
+
+export function quoteShellPath(rawPath: string, options?: ShellQuoteOptions): string {
   const clean = rawPath.trim();
   if (!clean) return "";
-  if (/^[a-zA-Z0-9_./:~=+-]+$/.test(clean)) return clean;
+  if (isWindowsShell(clean, options)) {
+    const safeWin = !clean.startsWith("~") && /^[a-zA-Z0-9_./\\:=+-]+$/.test(clean);
+    if (safeWin) return clean;
+    if (options?.shell === "cmd") {
+      return `"${clean.replace(/"/g, '""')}"`;
+    }
+    return `'${clean.replace(/'/g, "''")}'`;
+  }
+  // Never allow unquoted leading `~` (home-dir expansion) or `~` in general.
+  if (!clean.startsWith("~") && /^[a-zA-Z0-9_./:=+-]+$/.test(clean)) return clean;
   return `'${clean.replace(/'/g, "'\\''")}'`;
 }
 
@@ -17,11 +41,16 @@ function toDisplayDropPath(rawPath: string, workingDirectory?: string): string {
   return rel || ".";
 }
 
-function decodeFileUri(uri: string): string | null {
+export function decodeFileUri(uri: string): string | null {
   if (!/^file:\/\//i.test(uri)) return null;
   try {
     const parsed = new URL(uri);
+    const rawHost = parsed.hostname ? decodeURIComponent(parsed.hostname) : "";
     let path = decodeURIComponent(parsed.pathname);
+    if (rawHost && rawHost.toLowerCase() !== "localhost") {
+      const normalizedSharePath = path.replace(/\//g, "\\");
+      return `\\\\${rawHost}${normalizedSharePath}`;
+    }
     if (/^\/[A-Za-z]:\//.test(path)) path = path.slice(1);
     return path || null;
   } catch {
@@ -47,6 +76,22 @@ export function hasDroppedFilePayload(dataTransfer: DropDataTransferLike | null 
   return false;
 }
 
+function resolveElectronFilePath(file: File | { path?: unknown } | undefined): string {
+  if (!file) return "";
+  const nativeApi = desktop();
+  const resolver = nativeApi?.webUtils?.getPathForFile ?? nativeApi?.fs?.getPathForFile;
+  if (typeof resolver === "function") {
+    try {
+      const resolved = resolver(file as File);
+      if (typeof resolved === "string" && resolved.trim()) return resolved.trim();
+    } catch {
+      // Fall through to legacy File.path if preload bridge rejects synthetic objects.
+    }
+  }
+  const legacyPath = (file as { path?: unknown }).path;
+  return typeof legacyPath === "string" ? legacyPath.trim() : "";
+}
+
 export function extractDroppedFilePaths(
   dataTransfer: DropDataTransferLike | null | undefined,
 ): string[] {
@@ -63,10 +108,8 @@ export function extractDroppedFilePaths(
 
   if (dataTransfer.files) {
     for (let i = 0; i < dataTransfer.files.length; i++) {
-      const file = dataTransfer.files[i] as { path?: unknown } | undefined;
-      if (typeof file?.path === "string" && file.path.trim()) {
-        pushUnique(file.path);
-      }
+      const resolved = resolveElectronFilePath(dataTransfer.files[i]);
+      if (resolved) pushUnique(resolved);
     }
   }
 
@@ -87,9 +130,10 @@ export function extractDroppedFilePaths(
 export function formatDroppedPathsForShell(
   paths: readonly string[],
   workingDirectory?: string,
+  options?: ShellQuoteOptions,
 ): string {
   return paths
-    .map((path) => quoteShellPath(toDisplayDropPath(path, workingDirectory)))
+    .map((path) => quoteShellPath(toDisplayDropPath(path, workingDirectory), options))
     .filter(Boolean)
     .join(" ");
 }

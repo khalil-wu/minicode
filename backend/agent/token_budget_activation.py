@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -120,9 +121,12 @@ def resolve_model_context_window_config(config: Any, model_info: Any = None) -> 
     values = {
         name: settings[name] if name in settings else getattr(configured, name)
         for name in (
-            "model_context_window", "model_auto_compact_token_limit",
+            "model_context_window",
+            "model_auto_compact_token_limit",
             "model_auto_compact_token_limit_scope",
-        ) if name in settings or configured is not None
+            "model_post_turn_compact_threshold_percent",
+        )
+        if name in settings or configured is not None
     }
     resolved = ContextWindowConfig(**values)
     resolved.validate()
@@ -152,20 +156,62 @@ def config_for_model_switch(previous: Any, selected: Any) -> Any:
     return _enable(config, previous.feature_flags.enabled("token_budget"))
 
 
-def register_context_window_tools(registry: Any, config: ContextWindowConfig | None) -> None:
+def resolve_context_window_tool_message(model_messages: Any, tool_name: str) -> str | None:
+    """Resolve an optional catalog tool message override for context-window tools."""
+    if not isinstance(model_messages, Mapping):
+        return None
+    tools_section = model_messages.get("tools")
+    if not isinstance(tools_section, Mapping):
+        return None
+    for candidate in (
+        tools_section.get(tool_name),
+        (tools_section.get("context_window") or {}).get(tool_name)
+        if isinstance(tools_section.get("context_window"), Mapping)
+        else None,
+    ):
+        if isinstance(candidate, str) and candidate.strip():
+            return candidate
+        if isinstance(candidate, Mapping):
+            desc = candidate.get("description") or candidate.get("message")
+            if isinstance(desc, str) and desc.strip():
+                return desc
+    return None
+
+
+def register_context_window_tools(
+    registry: Any,
+    config: ContextWindowConfig | None,
+    *,
+    model_messages: Any = None,
+) -> None:
     from backend.tools.context_window_tools import (
         GetContextRemainingTool,
         NewContextTool,
     )
 
     if config is None:
-        registry.unregister("new_context")
-        registry.unregister("get_context_remaining")
+        for tool_name in ("new_context", "get_context_remaining"):
+            get_owner = getattr(registry, "get_tool_owner", None)
+            if not callable(get_owner) or get_owner(tool_name) == "codex-token-budget":
+                registry.unregister(tool_name)
         return
+    new_ctx_msg = resolve_context_window_tool_message(model_messages, "new_context")
+    rem_ctx_msg = resolve_context_window_tool_message(model_messages, "get_context_remaining")
     existing = registry.get_tool("new_context")
-    if existing is None or existing.config != config:
-        registry.register(NewContextTool(config), replace=existing is not None, owner="codex-token-budget")
+    if existing is None or existing.config != config or (new_ctx_msg and existing.description != new_ctx_msg):
+        registry.register(
+            NewContextTool(config, tool_message=new_ctx_msg),
+            replace=existing is not None,
+            owner="codex-token-budget",
+        )
     elif registry.get_tool_owner("new_context") != "codex-token-budget":
         registry.register(existing, replace=True, owner="codex-token-budget")
-    if registry.get_tool("get_context_remaining") is None:
-        registry.register(GetContextRemainingTool(), owner="codex-token-budget")
+    existing_rem = registry.get_tool("get_context_remaining")
+    if existing_rem is None or (rem_ctx_msg and existing_rem.description != rem_ctx_msg):
+        registry.register(
+            GetContextRemainingTool(tool_message=rem_ctx_msg),
+            replace=existing_rem is not None,
+            owner="codex-token-budget",
+        )
+    elif registry.get_tool_owner("get_context_remaining") != "codex-token-budget":
+        registry.register(existing_rem, replace=True, owner="codex-token-budget")

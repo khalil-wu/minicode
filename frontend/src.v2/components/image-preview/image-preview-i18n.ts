@@ -92,6 +92,10 @@ const IMAGE_PREVIEW_MESSAGES = {
   "你的更改将不会被保存": "Your changes won't be saved",
   "继续编辑": "Keep editing",
   "丢弃更改": "Discard changes",
+  "放弃评论？": "Discard comments?",
+  "你的评论将不会被保存": "Your comments won't be saved",
+  "继续评论": "Keep commenting",
+  "放弃评论": "Discard comments",
   "无法复制图片": "Could not copy image",
 } as const;
 

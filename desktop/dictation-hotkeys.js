@@ -5,26 +5,98 @@ const path = require("node:path");
 const { spawn } = require("node:child_process");
 const { randomUUID } = require("node:crypto");
 const { createInterface } = require("node:readline");
-const { atomicWriteTextSync } = require("./utils");
+const { atomicWriteTextSync, readJsonFileWithRecovery } = require("./utils");
 
 const WINDOWS_MODIFIERS = { Alt: 1, Ctrl: 2, Shift: 4, Win: 8 };
-const MAC_MODIFIERS = { Alt: 1, Ctrl: 2, Shift: 4, Cmd: 8, Fn: 16 };
+const WINDOWS_BARE_MODIFIER_BITS = {
+  Alt: 1, LeftAlt: 1, RightAlt: 1,
+  Ctrl: 2, LeftControl: 2, LeftCtrl: 2, RightControl: 2, RightCtrl: 2,
+  Shift: 4, LeftShift: 4, RightShift: 4,
+  Win: 8, LeftWin: 8, RightWin: 8,
+};
+const WINDOWS_SIDE_SPECIFIC_KEYS = new Set([
+  "LeftShift", "RightShift",
+  "LeftControl", "LeftCtrl", "RightControl", "RightCtrl",
+  "LeftAlt", "RightAlt",
+  "LeftWin", "RightWin",
+]);
+const MAC_MODIFIERS = { Alt: 1, Option: 1, Ctrl: 2, Control: 2, Shift: 4, Cmd: 8, Command: 8, Fn: 16 };
+const MAC_BARE_MODIFIER_BITS = {
+  Alt: 1, Option: 1, LeftAlt: 1, RightAlt: 1, LeftOption: 1, RightOption: 1,
+  Ctrl: 2, Control: 2, LeftCtrl: 2, RightCtrl: 2, LeftControl: 2, RightControl: 2,
+  Shift: 4, LeftShift: 4, RightShift: 4,
+  Cmd: 8, Command: 8, LeftCmd: 8, RightCmd: 8, LeftCommand: 8, RightCommand: 8,
+  Fn: 16,
+};
+const MAC_SIDE_SPECIFIC_KEYS = new Set([
+  "LeftAlt", "RightAlt", "LeftOption", "RightOption",
+  "LeftCtrl", "RightCtrl", "LeftControl", "RightControl",
+  "LeftShift", "RightShift",
+  "LeftCmd", "RightCmd", "LeftCommand", "RightCommand",
+]);
+const MAC_ELECTRON_KEY_MAP = {
+  ArrowLeft: "Left", ArrowRight: "Right", ArrowUp: "Up", ArrowDown: "Down",
+  Period: ".", Comma: ",", Slash: "/", Backslash: "\\", Semicolon: ";",
+  Quote: "'", Backquote: "`", Minus: "-", Equal: "=", BracketLeft: "[", BracketRight: "]",
+  Enter: "Return", Space: "Space", Tab: "Tab", Backspace: "Backspace", Delete: "Delete",
+  Home: "Home", End: "End", PageUp: "PageUp", PageDown: "PageDown",
+};
+const MAC_ELECTRON_MODIFIER_MAP = {
+  Cmd: "Command", Command: "Command",
+  Ctrl: "Control", Control: "Control",
+  Alt: "Alt", Option: "Alt",
+  Shift: "Shift",
+};
 const WINDOWS_KEYS = { Space: 32, Enter: 13, Tab: 9, Backspace: 8, Delete: 46, Insert: 45, Home: 36, End: 35,
   PageUp: 33, PageDown: 34, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40,
-  Ctrl: 17, Shift: 16, Alt: 18, Win: 91, Backquote: 192, Minus: 189, Equal: 187, BracketLeft: 219,
+  Ctrl: 17, Shift: 16, Alt: 18, Win: 91,
+  LeftShift: 160, RightShift: 161, LeftControl: 162, LeftCtrl: 162, RightControl: 163, RightCtrl: 163,
+  LeftAlt: 164, RightAlt: 165, LeftWin: 91, RightWin: 92,
+  Backquote: 192, Minus: 189, Equal: 187, BracketLeft: 219,
   BracketRight: 221, Backslash: 220, Semicolon: 186, Quote: 222, Comma: 188, Period: 190, Slash: 191 };
 const MAC_KEYS = { A: 0, S: 1, D: 2, F: 3, H: 4, G: 5, Z: 6, X: 7, C: 8, V: 9, B: 11,
   Q: 12, W: 13, E: 14, R: 15, Y: 16, T: 17, 1: 18, 2: 19, 3: 20, 4: 21, 6: 22, 5: 23,
   Equal: 24, 9: 25, 7: 26, Minus: 27, 8: 28, 0: 29, BracketRight: 30, O: 31, U: 32,
   BracketLeft: 33, I: 34, P: 35, Enter: 36, L: 37, J: 38, Quote: 39, K: 40, Semicolon: 41,
   Backslash: 42, Comma: 43, Slash: 44, N: 45, M: 46, Period: 47, Tab: 48, Space: 49,
-  Backquote: 50, Backspace: 51, Cmd: 55, Shift: 56, Alt: 58, Ctrl: 59, Fn: 63,
+  Backquote: 50, Backspace: 51,
+  Cmd: 55, Command: 55, LeftCmd: 55, LeftCommand: 55, RightCmd: 54, RightCommand: 54,
+  Shift: 56, LeftShift: 56, RightShift: 60,
+  Alt: 58, Option: 58, LeftAlt: 58, LeftOption: 58, RightAlt: 61, RightOption: 61,
+  Ctrl: 59, Control: 59, LeftCtrl: 59, LeftControl: 59, RightCtrl: 62, RightControl: 62,
+  Fn: 63,
   F17: 64, F18: 79, F19: 80, F20: 90, F5: 96, F6: 97, F7: 98, F3: 99, F8: 100, F9: 101,
   F11: 103, F13: 105, F16: 106, F14: 107, F10: 109, F12: 111, F15: 113, Home: 115,
   PageUp: 116, Delete: 117, F4: 118, End: 119, F2: 120, PageDown: 121, F1: 122,
   ArrowLeft: 123, ArrowRight: 124, ArrowDown: 125, ArrowUp: 126 };
 const MAC_CAPTURE_KEYS = new Map(Object.entries(MAC_KEYS).map(([key, code]) => [code, key]));
-for (const [code, key] of [[54, "Cmd"], [60, "Shift"], [61, "Alt"], [62, "Ctrl"]]) MAC_CAPTURE_KEYS.set(code, key);
+for (const [code, key] of [
+  [55, "LeftCommand"], [54, "RightCommand"],
+  [56, "LeftShift"], [60, "RightShift"],
+  [58, "LeftOption"], [61, "RightOption"],
+  [59, "LeftControl"], [62, "RightControl"],
+]) MAC_CAPTURE_KEYS.set(code, key);
+
+function toElectronMacAccelerator(value) {
+  if (!value || typeof value !== "string") return null;
+  const shortcut = parseDictationShortcut(value, "darwin");
+  if (!shortcut || shortcut.bare || (shortcut.modifiers & MAC_MODIFIERS.Fn)) return null;
+  const parts = value.split("+").map(part => part.trim()).filter(Boolean);
+  if (parts.length === 0) return null;
+  const rawKey = parts.pop();
+  const modifiers = [];
+  for (const mod of parts) {
+    const mapped = MAC_ELECTRON_MODIFIER_MAP[mod];
+    if (!mapped) return null;
+    modifiers.push(mapped);
+  }
+  const mappedKey = MAC_ELECTRON_KEY_MAP[rawKey]
+    ?? (/^[A-Z0-9]$/.test(rawKey) || /^F(?:[1-9]|1\d|20)$/.test(rawKey) ? rawKey : null);
+  if (!mappedKey) return null;
+  // Require at least one non-modifier key (or F1..F20); never register bare modifiers with Electron globalShortcut
+  if (modifiers.length === 0 && !/^F(?:[1-9]|1\d|20)$/.test(mappedKey)) return null;
+  return [...modifiers, mappedKey].join("+");
+}
 
 function shortcutError(message, code) { return Object.assign(new Error(message), { code }); }
 
@@ -37,13 +109,21 @@ function parseDictationShortcut(value, platform = process.platform) {
     if (!modifierKeys[part] || mask & modifierKeys[part]) throw new Error("Invalid dictation shortcut modifiers");
     return mask | modifierKeys[part];
   }, 0);
-  const bare = Boolean(modifierKeys[key]);
+  const bareBit = platform === "darwin" ? (MAC_BARE_MODIFIER_BITS[key] || 0) : (WINDOWS_BARE_MODIFIER_BITS[key] || 0);
+  const bare = Boolean(bareBit);
   const code = platform === "darwin" ? MAC_KEYS[key] : WINDOWS_KEYS[key]
     ?? (/^[A-Z0-9]$/.test(key) ? key.charCodeAt(0) : /^F(?:[1-9]|1\d|2[0-4])$/.test(key) ? 111 + Number(key.slice(1)) : null);
-  if (code === undefined || code === null || (!bare && !modifiers && !/^F\d+$/.test(key)) || bare && modifiers & modifierKeys[key]) {
+  if (code === undefined || code === null || (!bare && !modifiers && !/^F\d+$/.test(key)) || bare && (modifiers & bareBit)) {
     throw new Error("Use a modifier key or function key for dictation");
   }
-  return platform === "darwin" ? { keyCode: code, modifiers, bare } : { vk: code, modifiers, bare };
+  if (platform === "darwin") {
+    return MAC_SIDE_SPECIFIC_KEYS.has(key)
+      ? { keyCode: code, modifiers, bare, sideSpecific: true }
+      : { keyCode: code, modifiers, bare };
+  }
+  return WINDOWS_SIDE_SPECIFIC_KEYS.has(key)
+    ? { vk: code, modifiers, bare, sideSpecific: true }
+    : { vk: code, modifiers, bare };
 }
 
 function capturedMacShortcut(event) {
@@ -51,7 +131,8 @@ function capturedMacShortcut(event) {
   const key = MAC_CAPTURE_KEYS.get(event.keyCode);
   if (!key) throw new Error("macOS reported an unsupported dictation shortcut key (" + event.keyCode + ")");
   if (!event.modifiers && ["Backspace", "Delete"].includes(key)) return "";
-  const modifiers = Object.entries(MAC_MODIFIERS).filter(([, bit]) => event.modifiers & bit).map(([name]) => name);
+  const canonicalMacModifierNames = [["Alt", 1], ["Ctrl", 2], ["Shift", 4], ["Cmd", 8], ["Fn", 16]];
+  const modifiers = canonicalMacModifierNames.filter(([, bit]) => event.modifiers & bit).map(([name]) => name);
   const value = [...modifiers, key].join("+");
   parseDictationShortcut(value, "darwin");
   return value;
@@ -124,11 +205,58 @@ class DictationGestures {
 }
 
 function createDictationHotkeys({ app, globalShortcut, systemPreferences, shell, getMainWindows, getFocusedMainWindow, getFocusedWebContents,
-  openSetupWindow, spawnWorker = spawn, platform = process.platform, timers = globalThis, now = Date.now, ownerProcessId = process.pid, helperPath }) {
+  openSetupWindow, onDictationActiveChanged = null, preferences = null, spawnWorker = spawn, platform = process.platform, timers = globalThis, now = Date.now, ownerProcessId = process.pid, helperPath,
+  recoveryBaseDelayMs = 500, recoveryMaxDelayMs = 15_000, maxRecoveryAttempts = 6 }) {
   const file = () => path.join(app.getPath("userData"), "dictation-hotkeys.json");
   const parse = value => parseDictationShortcut(value, platform);
+  const readKeymapHotkeys = () => {
+    const keymap = preferences?.getShortcutKeymap?.() || preferences?.getPreferences?.()?.shortcutKeymap;
+    if (!keymap || typeof keymap !== "object") return null;
+    const pick = (key) => {
+      const raw = keymap[key];
+      if (typeof raw === "string") return raw.trim();
+      if (Array.isArray(raw) && typeof raw[0] === "string") return raw[0].trim();
+      return "";
+    };
+    const hasHold = Object.hasOwn(keymap, "globalDictationHold");
+    const hasToggle = Object.hasOwn(keymap, "globalDictationSingleTap");
+    if (!hasHold && !hasToggle) return null;
+    return {
+      holdHotkey: hasHold ? pick("globalDictationHold") : "",
+      toggleHotkey: hasToggle ? pick("globalDictationSingleTap") : "",
+    };
+  };
+  const syncKeymapHotkeys = (values) => {
+    if (!preferences || typeof preferences.updateShortcutKeymap !== "function") return;
+    try {
+      preferences.updateShortcutKeymap({
+        globalDictationHold: values.holdHotkey || null,
+        globalDictationSingleTap: values.toggleHotkey || null,
+      });
+    } catch { /* ignore secondary preference sync errors */ }
+  };
+  const deduplicateDictationPair = (values) => {
+    const next = {
+      holdHotkey: typeof values.holdHotkey === "string" ? values.holdHotkey.trim() : "",
+      toggleHotkey: typeof values.toggleHotkey === "string" ? values.toggleHotkey.trim() : "",
+    };
+    if (next.holdHotkey && next.toggleHotkey) {
+      try {
+        const hold = parse(next.holdHotkey);
+        const toggle = parse(next.toggleHotkey);
+        const key = platform === "darwin" ? "keyCode" : "vk";
+        if (hold && toggle && hold[key] === toggle[key] && hold.modifiers === toggle.modifiers) {
+          // Deduplicate colliding legacy hold/single-tap bindings so initialization never deadlocks.
+          next.toggleHotkey = "";
+        }
+      } catch { /* keep as-is; validation will report malformed entries */ }
+    }
+    return next;
+  };
   let configuration = { holdHotkey: "", toggleHotkey: "" };
   let configurationLoaded = false;
+  let activationListenersAttached = false;
+  let onMacActivation = null;
   let processHandle;
   let initialization;
   let recovery;
@@ -140,7 +268,14 @@ function createDictationHotkeys({ app, globalShortcut, systemPreferences, shell,
   let setupFocused = false;
   let capturingOwner;
   let session;
+  let dictationActiveNotified = false;
   let sequence = 0;
+  const notifyDictationActive = active => {
+    const next = Boolean(active);
+    if (dictationActiveNotified === next) return;
+    dictationActiveNotified = next;
+    try { onDictationActiveChanged?.(next); } catch { /* ignore voice mute callback errors */ }
+  };
   let disposed = false;
   let disposal;
   let registrationInProgress = false;
@@ -186,9 +321,10 @@ function createDictationHotkeys({ app, globalShortcut, systemPreferences, shell,
     const desired = new Map();
     for (const [mode, value] of [["hold", values.holdHotkey], ["toggle", values.toggleHotkey]]) {
       if (!value) continue;
-      const shortcut = parse(value);
-      if (shortcut.bare || shortcut.modifiers & MAC_MODIFIERS.Fn) continue;
-      const accelerator = value.replace(/Cmd/g, "Command").replace(/Ctrl/g, "Control");
+      // NAT-12: Translate DOM key names (ArrowLeft/Period/Slash/BracketLeft/etc.) into valid
+      // Electron accelerators and skip bare modifiers / Fn chords (handled by native CGEventTap).
+      const accelerator = toElectronMacAccelerator(value);
+      if (!accelerator) continue;
       desired.set(accelerator, mode);
     }
     const added = [];
@@ -212,6 +348,7 @@ function createDictationHotkeys({ app, globalShortcut, systemPreferences, shell,
     if (session !== current) return sessionCleanup;
     current.acknowledge?.(false);
     session = undefined; gestures.sessionEnded();
+    notifyDictationActive(false);
     sessionCleanup = available && current.targetKind !== "trial" ? command("active", { value: false, target: current.target }) : Promise.resolve();
     void sessionCleanup.catch(reportOperation);
     return sessionCleanup;
@@ -221,6 +358,7 @@ function createDictationHotkeys({ app, globalShortcut, systemPreferences, shell,
     if (!current) return;
     if (!current.recording) { if (cancelled) { send("cancel", current); clearSession(current); } return; }
     current.recording = false; current.acknowledge?.(false);
+    notifyDictationActive(false);
     if (cancelled) { send("cancel", current); clearSession(current); }
     else if (platform === "darwin" && current.targetKind !== "trial") {
       void command("stopped", { target: current.target }).then(() => { if (session === current) send("stop", current); }).catch(reportOperation);
@@ -251,14 +389,48 @@ function createDictationHotkeys({ app, globalShortcut, systemPreferences, shell,
       current.acknowledge = value => { timers.clearTimeout(timer); current.acknowledge = undefined; resolve(value); };
       send("start", current);
     });
+    if (accepted && session === current && current.targetKind !== "trial") {
+      notifyDictationActive(true);
+    }
     return accepted && session === current;
   };
   const gestures = new DictationGestures({ getSession: () => session, start, confirm: generation => {
     if (session?.generation === generation && session.recording) send("confirm");
   }, stop: generation => { if (session?.generation === generation) finish(false); }, cancel: () => finish(true) }, timers, now);
+  let recoveryTimer = null;
+  let recoveryAttempts = 0;
+  const resetAutoRecovery = () => {
+    recoveryAttempts = 0;
+    if (recoveryTimer) {
+      timers.clearTimeout(recoveryTimer);
+      recoveryTimer = null;
+    }
+  };
   const onInput = event => {
     if (event.kind === "listener") {
-      listenerStatus = event.status; error = event.error; gestures.cancel(); publish(); return;
+      listenerStatus = event.status;
+      error = event.error || "";
+      if (event.status === "ready") {
+        resetAutoRecovery();
+      } else {
+        gestures.cancel();
+      }
+      publish();
+      // NAT-12 / W10DW4-06: If macOS stopped the listener unexpectedly (not permission revoked),
+      // schedule bounded exponential-backoff recheck() recovery (500ms -> 1s -> 2s -> 4s -> 8s -> 15s,
+      // capped at maxRecoveryAttempts) so Secure Event Input never spins at 2x/sec forever.
+      if (event.status === "stopped" && platform === "darwin" && !disposed
+        && (configuration.holdHotkey || configuration.toggleHotkey)
+        && !recoveryTimer && recoveryAttempts < maxRecoveryAttempts) {
+        const delay = Math.min(recoveryMaxDelayMs, Math.max(10, recoveryBaseDelayMs) * (2 ** recoveryAttempts));
+        recoveryAttempts += 1;
+        recoveryTimer = timers.setTimeout(() => {
+          recoveryTimer = null;
+          if (!disposed) void api.recheck({ fromAutoRecovery: true }).catch(() => {});
+        }, delay);
+        recoveryTimer?.unref?.();
+      }
+      return;
     }
     if (event.kind === "input-error") { reportOperation(new Error(event.error)); return; }
     if (event.kind === "capture") {
@@ -326,7 +498,39 @@ function createDictationHotkeys({ app, globalShortcut, systemPreferences, shell,
     if (!["win32", "darwin"].includes(platform) || disposed) return snapshot();
     if (initialization) return initialization;
     initialization = (async () => {
-      if (!configurationLoaded) { if (fs.existsSync(file())) configuration = JSON.parse(fs.readFileSync(file(), "utf8")); configurationLoaded = true; }
+      if (!configurationLoaded) {
+        let loadedFromFile = null;
+        if (fs.existsSync(file())) {
+          const { value: loaded } = readJsonFileWithRecovery(file(), {
+            fallback: () => ({ holdHotkey: "", toggleHotkey: "" }),
+            validate: parsed => Boolean(parsed && typeof parsed === "object" && !Array.isArray(parsed)),
+          });
+          loadedFromFile = {
+            holdHotkey: typeof loaded.holdHotkey === "string" ? loaded.holdHotkey : "",
+            toggleHotkey: typeof loaded.toggleHotkey === "string" ? loaded.toggleHotkey : "",
+          };
+        }
+        const fromKeymap = readKeymapHotkeys();
+        if (fromKeymap) {
+          configuration = deduplicateDictationPair(fromKeymap);
+        } else if (loadedFromFile) {
+          configuration = deduplicateDictationPair(loadedFromFile);
+          if (configuration.holdHotkey || configuration.toggleHotkey) {
+            syncKeymapHotkeys(configuration);
+          }
+        }
+        configurationLoaded = true;
+      }
+      if (platform === "darwin" && !activationListenersAttached && typeof app?.on === "function") {
+        activationListenersAttached = true;
+        onMacActivation = () => {
+          if (!disposed && (configuration.holdHotkey || configuration.toggleHotkey)) {
+            void api.recheck().catch(() => {});
+          }
+        };
+        app.on("activate", onMacActivation);
+        app.on("browser-window-focus", onMacActivation);
+      }
       const executable = platform === "darwin" ? helperPath ?? (app.isPackaged ? path.join(process.resourcesPath, "dictation", "dictation-macos") : path.join(__dirname, "dictation-runtime", "dictation-macos")) : "powershell.exe";
       const script = app.isPackaged ? path.join(process.resourcesPath, "dictation", "dictation-keyboard.ps1") : path.join(__dirname, "scripts", "dictation-keyboard.ps1");
       await new Promise((resolve, reject) => {
@@ -421,11 +625,41 @@ function createDictationHotkeys({ app, globalShortcut, systemPreferences, shell,
           catch (rollback) { reason.message += " Restoring the previous dictation registration also failed: " + rollback.message; }
           error = reason.message; publish(); throw reason;
         }
-        configuration = next; error = ""; publish(); return snapshot();
+        configuration = next;
+        syncKeymapHotkeys(next);
+        error = ""; resetAutoRecovery(); publish(); return snapshot();
       });
     },
-    async recheck() {
+    async syncFromKeymap(keymap = {}, { replaceAll = true } = {}) {
+      if (!keymap || typeof keymap !== "object") return snapshot();
+      const hasHold = Object.hasOwn(keymap, "globalDictationHold");
+      const hasToggle = Object.hasOwn(keymap, "globalDictationSingleTap");
+      if (!replaceAll && !hasHold && !hasToggle) return snapshot();
+      const normalizeEntry = (raw) => {
+        if (typeof raw === "string") return raw.trim();
+        if (Array.isArray(raw) && typeof raw[0] === "string") return raw[0].trim();
+        return "";
+      };
+      const nextHold = hasHold
+        ? normalizeEntry(keymap.globalDictationHold)
+        : (replaceAll ? "" : configuration.holdHotkey);
+      const nextToggle = hasToggle
+        ? normalizeEntry(keymap.globalDictationSingleTap)
+        : (replaceAll ? "" : configuration.toggleHotkey);
+      if (["win32", "darwin"].includes(platform) && !configurationLoaded && (fs.existsSync(file()) || nextHold || nextToggle)) {
+        await initialize();
+      }
+      if (nextHold === configuration.holdHotkey && nextToggle === configuration.toggleHotkey) {
+        return snapshot();
+      }
+      return api.configure({ holdHotkey: nextHold, toggleHotkey: nextToggle });
+    },
+    async recheck(options = {}) {
       if (platform !== "darwin" || disposed || !configuration.holdHotkey && !configuration.toggleHotkey) return snapshot();
+      if (!options?.fromAutoRecovery) {
+        // Explicit user/window activation resets backoff budget for a fresh recovery attempt.
+        resetAutoRecovery();
+      }
       if (recovery) return recovery;
       recovery = (async () => {
         await initialize(); if (!available) return snapshot();
@@ -433,6 +667,7 @@ function createDictationHotkeys({ app, globalShortcut, systemPreferences, shell,
           if (disposed) return snapshot();
           const native = await command("permissions"); listenerStatus = native.listenerStatus;
           if (listenerStatus !== "ready") await applyRegistration(configuration);
+          if (listenerStatus === "ready") resetAutoRecovery();
           error = ""; publish(); return snapshot();
         });
       })()
@@ -507,6 +742,14 @@ function createDictationHotkeys({ app, globalShortcut, systemPreferences, shell,
     dispose() {
       if (disposal) return disposal;
       disposed = true;
+      if (activationListenersAttached && onMacActivation && typeof app?.removeListener === "function") {
+        app.removeListener("activate", onMacActivation);
+        app.removeListener("browser-window-focus", onMacActivation);
+      }
+      activationListenersAttached = false;
+      onMacActivation = null;
+      if (recoveryTimer) { timers.clearTimeout(recoveryTimer); recoveryTimer = null; }
+      notifyDictationActive(false);
       gestures.cancel(); gestures.reset();
       if (platform === "darwin") pauseMacRegistrations();
       setupWindow?.destroy();
@@ -528,4 +771,4 @@ function createDictationHotkeys({ app, globalShortcut, systemPreferences, shell,
   return api;
 }
 
-module.exports = { createDictationHotkeys, parseDictationShortcut, capturedMacShortcut, DictationGestures };
+module.exports = { createDictationHotkeys, parseDictationShortcut, capturedMacShortcut, toElectronMacAccelerator, DictationGestures };

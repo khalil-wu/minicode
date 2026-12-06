@@ -394,6 +394,9 @@ def test_agent_editor_saved_project_role_exposed_in_model_schema_and_revision(tm
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     monkeypatch.setenv("MINICODE_CONFIG_DIR", str(tmp_path / "user-config"))
+    from backend.workspace.trust import trust_created_task_directory
+
+    trust_created_task_directory(workspace)
     saved = upsert_agent(
         AgentUpsertPayload(
             name="owned-audit-reader",

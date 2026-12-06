@@ -7,6 +7,10 @@ import { showConfirm } from "./DialogService";
 import { environmentRequest, isEnvironmentConflictError, type EnvironmentDocument, type EnvironmentScript, type LocalEnvironment, type LocalEnvironmentAction, type ProjectEnvironments } from "../protocol/local-environments";
 import { openPreferredWebLink } from "../lib/open-preferred-target";
 import { SettingsSourceIcon } from "./SettingsSourceIcon";
+import { consumePendingSettingsDeepLink, type SettingsDeepLinkIntent } from "../lib/settings-navigation";
+import { currentSettingsHost } from "../protocol/settings-host";
+import { useSettingsHost } from "../hooks/useSettingsHost";
+import { RemoteHostMismatchCard } from "./settingsShared";
 import "./SourceEnvironmentsTab.css";
 
 const LazyAdvancedTab = lazy(() =>
@@ -22,7 +26,7 @@ type ProjectEnvironmentEntry = EnvironmentDocument & {
   distance?: number;
   inherited?: boolean;
   config_dir_kind?: "minicode" | "codex";
-  error?: { code?: string; message?: string };
+  error?: { code?: string; message?: string } | null;
 };
 type ProjectEnvironmentsWithDiscovery = ProjectEnvironments & {
   project_environments?: ProjectEnvironmentEntry[];
@@ -34,6 +38,7 @@ type Draft = EnvironmentDocument & {
   initial: LocalEnvironment;
   selectionWorktree: string;
   conflict?: boolean;
+  parseError?: { code?: string; message?: string } | null;
 };
 const platforms = ["default", "darwin", "linux", "win32"] as const;
 const actionIcons = { tool: Settings2, run: Play, debug: Bug, test: FlaskConical };
@@ -62,10 +67,27 @@ const normalizeEnvironment = (value: LocalEnvironment) => ({
 const areEnvironmentsEqual = (left: LocalEnvironment, right: LocalEnvironment): boolean =>
   JSON.stringify(normalizeEnvironment(left)) === JSON.stringify(normalizeEnvironment(right));
 
-export function SourceEnvironmentsTab({ active = true, hideIntroDescription = false }: { active?: boolean; hideIntroDescription?: boolean }) {
-  const { t } = useI18n();
+export function SourceEnvironmentsTab({
+  active = true,
+  hideIntroDescription = false,
+  deepLinkIntent = null,
+  onDeepLinkHandled,
+}: {
+  active?: boolean;
+  hideIntroDescription?: boolean;
+  deepLinkIntent?: SettingsDeepLinkIntent | null;
+  onDeepLinkHandled?: () => void;
+}) {
+  const { t, locale } = useI18n();
+  const isEn = locale === "en-US";
+  const { hostId, selectedHost, selectHost } = useSettingsHost(active);
+  const windowHost = currentSettingsHost();
+  const hostMismatch = hostId !== windowHost.id;
+  const effectiveActive = active && !hostMismatch;
   const currentRoot = useAppStore(state => state.workingDirectory);
   const recent = useAppStore(state => state.recentWorkspaces);
+  const [vaultIntent, setVaultIntent] = useState<{ type?: string; name?: string } | null>(null);
+  const [vaultExpanded, setVaultExpanded] = useState(false);
   const [projects, setProjects] = useState<Project[]>([]);
   const [projectsStatus, setProjectsStatus] = useState<"loading" | "ready" | "error">("loading");
   const [projectsError, setProjectsError] = useState("");
@@ -86,6 +108,30 @@ export function SourceEnvironmentsTab({ active = true, hideIntroDescription = fa
   const draft = editPath ? drafts[editPath] : null;
   useEffect(() => {
     if (!active) return;
+    const applyDeepLink = (intent: SettingsDeepLinkIntent | null | undefined) => {
+      if (!intent || intent.section !== "advanced") return;
+      if (intent.params?.view === "personal-vault") {
+        setVaultIntent({ type: intent.params.type, name: intent.params.name });
+        setVaultExpanded(true);
+        onDeepLinkHandled?.();
+      }
+    };
+    if (deepLinkIntent?.section === "advanced") {
+      applyDeepLink(deepLinkIntent);
+    } else {
+      const pending = consumePendingSettingsDeepLink();
+      if (pending?.section === "advanced") applyDeepLink(pending);
+    }
+    const onDeepLink = (event: Event) => {
+      const detail = (event as CustomEvent<SettingsDeepLinkIntent>).detail ?? null;
+      if (detail?.section === "advanced") applyDeepLink(detail);
+    };
+    window.addEventListener("settings:deep-link", onDeepLink);
+    return () => window.removeEventListener("settings:deep-link", onDeepLink);
+  }, [active, deepLinkIntent, onDeepLinkHandled]);
+
+  useEffect(() => {
+    if (!effectiveActive) return;
     const controller = new AbortController();
     setProjectsStatus("loading"); setProjectsError("");
     void environmentRequest<{ projects?: Project[] }>({}, undefined, "", controller.signal).then(result => {
@@ -93,18 +139,18 @@ export function SourceEnvironmentsTab({ active = true, hideIntroDescription = fa
       setProjects(Array.isArray(result?.projects) ? result.projects : []); setProjectsStatus("ready");
     }).catch(reason => { if (!controller.signal.aborted) { setProjectsError(String(reason)); setProjectsStatus("error"); } });
     return () => controller.abort();
-  }, [active, recent, projectsRevision]);
+  }, [effectiveActive, recent, projectsRevision]);
   useEffect(() => {
-    if (!active || !project) return;
+    if (!effectiveActive || !project) return;
     const controller = new AbortController();
     setInfo(null); setError("");
     void environmentRequest<ProjectEnvironmentsWithDiscovery>({ workspace_root: project.path, execution_root: currentRoot }, undefined, "", controller.signal).then(result => { if (!controller.signal.aborted) setInfo(result); }).catch(reason => { if (!controller.signal.aborted) setError(String(reason)); });
     return () => controller.abort();
-  }, [active, project, currentRoot, revision]);
+  }, [effectiveActive, project, currentRoot, revision]);
   useEffect(() => {
-    if (!active) { readOperation.current?.abort(); if (!writePending.current) setBusy(false); }
+    if (!effectiveActive) { readOperation.current?.abort(); if (!writePending.current) setBusy(false); }
     return () => readOperation.current?.abort();
-  }, [active, project?.path]);
+  }, [effectiveActive, project?.path]);
   useEffect(() => {
     if (info && createOnLoad) { setCreateOnLoad(false); createEnvironment(); }
   }, [info, createOnLoad]);
@@ -128,6 +174,7 @@ export function SourceEnvironmentsTab({ active = true, hideIntroDescription = fa
           initial,
           selectionWorktree: worktreePath,
           conflict: false,
+          parseError: document.error ?? null,
         },
       }));
       setEditPath(configPath);
@@ -221,7 +268,45 @@ export function SourceEnvironmentsTab({ active = true, hideIntroDescription = fa
     ? t("此环境文件已在外部被修改。继续重新读取将放弃当前未保存的编辑。")
     : error;
 
-  return <section className={`source-environments${project ? " source-environment-detail" : ""}${draft ? " source-environment-editor" : ""}`} aria-label={t("本地环境")}>
+  if (hostMismatch && selectedHost) {
+    return (
+      <RemoteHostMismatchCard
+        selectedHost={selectedHost}
+        windowHost={windowHost}
+        locale={locale}
+        sectionLabel={isEn ? "local environments" : "本地环境"}
+        onSelectHost={selectHost}
+      />
+    );
+  }
+  return <section className={`source-environments${project ? " source-environment-detail" : ""}${draft ? " source-environment-editor" : ""}`} aria-label={t("本地环境")} data-settings-anchor="local-environments">
+    {vaultIntent && (
+      <div
+        role="status"
+        data-personal-vault-banner="true"
+        data-settings-anchor="personal-vault"
+        className="settings-card"
+        style={{ padding: "10px 12px", marginBottom: "12px", display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px", fontSize: "12px" }}
+      >
+        <div>
+          <div style={{ fontWeight: 600 }}>
+            {isEn ? "Personal vault & local environment secrets" : "个人保险库与本地环境变量"}
+          </div>
+          <div style={{ color: "var(--text-muted)", marginTop: "2px" }}>
+            {vaultIntent.name
+              ? (isEn
+                ? `Requested ${vaultIntent.type || "entry"}: ${vaultIntent.name}. Manage local environment variables below.`
+                : `定位条目（${vaultIntent.type || "凭据"}）：${vaultIntent.name}。请在下方高级环境工具中管理本地环境变量。`)
+              : (isEn
+                ? "Manage local environment variables and secrets in the expanded panel below."
+                : "已在下方展开高级环境与环境变量面板，可管理本地凭据与配置。")}
+          </div>
+        </div>
+        <button type="button" className="settings-action-button" onClick={() => setVaultIntent(null)}>
+          {isEn ? "Dismiss" : "关闭"}
+        </button>
+      </div>
+    )}
     {project && <nav className="source-environment-breadcrumb" aria-label={t("设置导航")}><button type="button" disabled={busy} onClick={() => { if (draft) { void navigateFromEditor("root"); } else { setEditPath(null); setProject(null); setInfo(null); } }}>{t("环境")}</button><ChevronRight size={14} /><button type="button" disabled={busy} onClick={() => { if (draft) { void navigateFromEditor("project"); } else { setEditPath(null); } }}>{project.name}</button>{draft && <><ChevronRight size={14} /><span>{t("编辑")}</span></>}</nav>}
     {displayedError && <p className="source-environment-error" role="alert">{displayedError}</p>}
     {!project ? <>
@@ -231,9 +316,20 @@ export function SourceEnvironmentsTab({ active = true, hideIntroDescription = fa
         : projectsStatus === "error" ? <div className="settings-card source-environment-project-state"><div role="alert"><span>{t("无法加载项目")}</span><p>{projectsError}</p></div><button type="button" className="settings-action-button" onClick={() => setProjectsRevision(value => value + 1)}>{t("重试")}</button></div>
         : projects.length === 0 ? <div className="settings-card source-environment-project-state source-environment-project-empty"><p>{t("尚无项目。添加项目以配置本地环境。")}</p><button type="button" className="settings-action-button" data-primary="true" onClick={() => useAppStore.setState({ projectEditTarget: "create" })}>{t("添加项目")}</button></div>
         : <div className="source-environment-projects" role="list" aria-label={t("可用项目")}>{projects.map(item => <ProjectEnvironmentGroup key={item.path} project={item} active={active} executionRoot={currentRoot} onOpen={(discovery, configPath, create) => navigate(item, discovery, configPath, create)} />)}</div>}
-      <EnvironmentAdvancedTools active={active} />
+      <EnvironmentAdvancedTools active={active} forceExpanded={vaultExpanded} />
     </> : draft ? <div key={`${draft.config_path}:${editorInstanceKey}`}>
       <header className="settings-page-heading"><h2>{t("编辑本地环境")}</h2></header>
+      {draft.parseError && (
+        <div className="settings-card source-environment-project-state source-environment-project-error" role="alert" data-testid="invalid-environment-warning">
+          <span>
+            {locale === "en-US"
+              ? "This environment file is invalid. Saving will replace its contents."
+              : "此环境文件无效，保存将覆盖其内容。"}
+          </span>
+          {draft.parseError.message && <p>{draft.parseError.message}</p>}
+          <code>{draft.config_path}</code>
+        </div>
+      )}
       <div className="settings-card source-environment-name"><label>{t("名称")}<input aria-label={t("环境名称")} value={draft.environment.name} disabled={busy} onChange={event => updateDraft({ ...draft.environment, name: event.target.value })} /></label></div>
       <ScriptEditor kind="setup" value={draft.environment.setup} disabled={busy} onChange={setup => updateDraft({ ...draft.environment, setup })} />
       <ScriptEditor kind="cleanup" value={draft.environment.cleanup} disabled={busy} onChange={cleanup => updateDraft({ ...draft.environment, cleanup })} />
@@ -246,7 +342,7 @@ export function SourceEnvironmentsTab({ active = true, hideIntroDescription = fa
           : <button type="button" className="settings-action-button" disabled={busy || Boolean(saveDisabledReason)} title={saveDisabledReason || undefined} aria-describedby={showNoChangesHint ? saveHintId : undefined} onClick={() => void save()}>{busy ? t("正在保存…") : t("保存")}</button>}
       </div>
     </div> : info ? <>
-      <header className="source-environment-section-heading source-environment-summary-heading"><h2>{document?.environment?.name || project.name}</h2><button type="button" className="settings-action-button" disabled={busy} aria-label={document?.environment ? t("编辑环境 {name}", { name: document.environment.name }) : undefined} onClick={() => document ? void openEditor(document.config_path) : createEnvironment()}>{document?.environment ? <><Pencil size={14} />{t("编辑")}</> : t("创建本地环境")}</button></header>
+      <header className="source-environment-section-heading source-environment-summary-heading"><h2>{document?.environment?.name || project.name}</h2><button type="button" className="settings-action-button" disabled={busy} aria-label={document?.environment ? t("编辑环境 {name}", { name: document.environment.name }) : undefined} onClick={() => document ? void openEditor(document.config_path) : createEnvironment()}>{(document?.environment || document?.error) ? <><Pencil size={14} />{t("编辑")}</> : t("创建本地环境")}</button></header>
       {document?.error ? <div className="settings-card source-environment-project-state source-environment-project-error" role="alert"><span>{document.file_name || document.config_path}</span><p>{document.error.message || document.error.code}</p><code>{document.config_path}</code></div> : document?.environment ? <div className="source-environment-summary" key={document.config_path}>
         <ScriptSummary kind="setup" value={document.environment.setup} />
         <ScriptSummary kind="cleanup" value={document.environment.cleanup} />
@@ -257,14 +353,19 @@ export function SourceEnvironmentsTab({ active = true, hideIntroDescription = fa
   </section>;
 }
 
-function EnvironmentAdvancedTools({ active }: { active: boolean }) {
+function EnvironmentAdvancedTools({ active, forceExpanded = false }: { active: boolean; forceExpanded?: boolean }) {
   const { t } = useI18n();
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(forceExpanded);
+  useEffect(() => {
+    if (forceExpanded) setExpanded(true);
+  }, [forceExpanded]);
   return (
     <details
       className="settings-import-history"
+      data-settings-anchor="personal-vault"
+      open={expanded || undefined}
       onToggle={(event) => {
-        if ((event.currentTarget as HTMLDetailsElement).open) setExpanded(true);
+        setExpanded((event.currentTarget as HTMLDetailsElement).open);
       }}
     >
       <summary>

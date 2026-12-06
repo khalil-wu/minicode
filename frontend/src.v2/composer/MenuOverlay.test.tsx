@@ -30,6 +30,7 @@ import { ComposerAddMenu } from "./ComposerAddMenu";
 import { applyTextScale, applyTheme } from "../stores/shared-helpers";
 import { __clearMentionFileCacheForTests } from "./mentionCache";
 import { pluginAssetResourceUrlWithToken } from "../protocol/api";
+import { rankComposerSuggestions } from "./composer-suggestion-match";
 
 describe("MenuOverlay mentions", () => {
   beforeEach(() => {
@@ -90,10 +91,10 @@ describe("MenuOverlay mentions", () => {
     render(<MenuOverlay open kind="slash" filter="/" onSelect={onSelect} />);
     const mcp = screen.getByRole("option", { name: /\/mcp MCP command/ });
     const init = screen.getByRole("option", { name: /\/init Initialize instructions/ });
-    expect(mcp.querySelector(source === "builtin" ? ".lucide-paperclip" : ".lucide-file-text")).toBeTruthy();
-    expect(init.querySelector(".lucide-file")).toBeTruthy();
+    expect(mcp.querySelector(source === "builtin" ? '[data-source-icon="paperclip-light-16"]' : '[data-source-icon="document-text-light-16"]')).toBeTruthy();
+    expect(init.querySelector('[data-source-icon="document-light-16"]')).toBeTruthy();
     expect(mcp.querySelector(".lucide-command")).toBeNull();
-    expect(init.querySelector(".lucide-file-text")).toBeNull();
+    expect(init.querySelector('[data-source-icon="document-text-light-16"]')).toBeNull();
     fireEvent.keyDown(document, { key: "Enter" });
     expect(onSelect).toHaveBeenCalledWith("/mcp");
   });
@@ -107,7 +108,7 @@ describe("MenuOverlay mentions", () => {
     const ring = option.querySelector<SVGElement>(".mc-context-usage-glyph")!;
     const progress = ring.querySelector(".mc-context-usage-progress")!;
     expect(progress.getAttribute("stroke-dashoffset")).toBe("50");
-    expect(option.querySelector(".mc-usage-ring-label, .mc-usage-details, .lucide-loader-circle")).toBeNull();
+    expect(option.querySelector('.mc-usage-ring-label, .mc-usage-details, [data-source-icon="loading-indicator-24"]')).toBeNull();
     act(() => useAppStore.setState({ contextUsage: { used: 75, limit: 100 } }));
     expect(progress.getAttribute("stroke-dashoffset")).toBe("25");
     act(() => useAppStore.setState({ contextUsage: null }));
@@ -121,7 +122,7 @@ describe("MenuOverlay mentions", () => {
     ] });
     render(<MenuOverlay open kind="slash" filter="/compact" onSelect={vi.fn()} />);
     const option = screen.getByRole("option", { name: /\/compact Project prompt/ });
-    expect(option.querySelector(".lucide-file-text")).toBeTruthy();
+    expect(option.querySelector('[data-source-icon="document-text-light-16"]')).toBeTruthy();
     expect(option.querySelector(".mc-context-usage-glyph")).toBeNull();
   });
 
@@ -229,6 +230,41 @@ describe("MenuOverlay mentions", () => {
     expect(select).not.toHaveBeenCalled();
     fireEvent.keyDown(screen.getByRole("textbox", { name: "Draft" }), { key: "Enter" });
     expect(select).toHaveBeenCalledWith("/help");
+  });
+
+  it("scopes inline user-message editor menus to .user-cell-editor-shell so external inputs are never hijacked", () => {
+    const select = vi.fn();
+    useAppStore.setState({ slashCommands: [{ name: "help", command: "help", label: "/help", type: "local", description: "Help" }] });
+    render(
+      <>
+        <div className="user-cell-editor-shell">
+          <textarea aria-label="Inline Edit" />
+          <MenuOverlay open kind="slash" filter="/help" onSelect={select} />
+        </div>
+        <input aria-label="External Search" />
+      </>,
+    );
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "External Search" }), { key: "Enter" });
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "External Search" }), { key: "ArrowDown" });
+    expect(select).not.toHaveBeenCalled();
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Inline Edit" }), { key: "Enter" });
+    expect(select).toHaveBeenCalledWith("/help");
+  });
+
+  it("W9FDR-04: does not hijack keyboard events from external inputs even when MenuOverlay lacks a composer wrapper", () => {
+    const select = vi.fn();
+    useAppStore.setState({ slashCommands: [{ name: "help", command: "help", label: "/help", type: "local", description: "Help" }] });
+    render(
+      <>
+        <div className="unwrapped-host">
+          <MenuOverlay open kind="slash" filter="/help" onSelect={select} />
+        </div>
+        <input aria-label="Unrelated Input" />
+      </>,
+    );
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Unrelated Input" }), { key: "Enter" });
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Unrelated Input" }), { key: "ArrowDown" });
+    expect(select).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -814,5 +850,69 @@ describe("composer native surfaces after the production stylesheet chain", () =>
       expect(screen.queryByRole("listbox", { name: "更改权限" })).toBeNull();
       await waitFor(() => expect(document.activeElement).toBe(trigger));
     } finally { style.remove(); }
+  });
+
+  it("W5FE1-08: filters non-source-ranked context threads by query in work ranking context", () => {
+    const sections = [
+      {
+        id: "threads",
+        title: "聊天",
+        showTitle: true,
+        items: [
+          { key: "thread:1", label: "Fix billing timeout", detail: "Payments", data: "1" },
+          { key: "thread:2", label: "Design landing hero", detail: "Marketing", data: "2" },
+        ],
+      },
+      {
+        id: "files",
+        title: "文件",
+        showTitle: true,
+        queryMatchMode: "source-ranked" as const,
+        items: [
+          { key: "file:1", label: "src/app.ts", detail: "src/app.ts", data: "src/app.ts" },
+        ],
+      },
+    ];
+    const ranked = rankComposerSuggestions(sections, "billing", [], "work", "en", false);
+    const threadItems = ranked.find((section) => section.id === "threads")?.items ?? [];
+    const fileItems = ranked.find((section) => section.id === "files")?.items ?? [];
+    expect(threadItems.map((item) => item.key)).toEqual(["thread:1"]);
+    expect(fileItems.map((item) => item.key)).toEqual(["file:1"]);
+
+    const unmatched = rankComposerSuggestions(sections, "zzzz-no-match", [], "work", "en", false);
+    expect(unmatched.find((section) => section.id === "threads")?.items ?? []).toEqual([]);
+  });
+
+  it("W14A-HOLD-06 (W11UI-13): Tab cycles mention category tabs all -> files -> threads -> all without selecting, while Enter selects", async () => {
+    const onSelect = vi.fn();
+    useAppStore.setState({
+      workingDirectory: "/repo",
+      conversations: [
+        { id: "conv-tab-1", title: "Billing retry thread", updatedAt: new Date().toISOString() },
+      ],
+      mentionResults: [
+        { name: "app.ts", path: "src/app.ts", kind: "file" },
+      ],
+    });
+    render(<MenuOverlay open kind="mention" filter="" onSelect={onSelect} />);
+    const allTab = screen.getByRole("tab", { name: "全部" });
+    const filesTab = screen.getByRole("tab", { name: "文件" });
+    const threadsTab = screen.getByRole("tab", { name: "聊天" });
+    expect(allTab.getAttribute("aria-selected")).toBe("true");
+
+    fireEvent.keyDown(document, { key: "Tab" });
+    await waitFor(() => expect(filesTab.getAttribute("aria-selected")).toBe("true"));
+    expect(onSelect).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(document, { key: "Tab" });
+    await waitFor(() => expect(threadsTab.getAttribute("aria-selected")).toBe("true"));
+    expect(onSelect).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(document, { key: "Tab" });
+    await waitFor(() => expect(allTab.getAttribute("aria-selected")).toBe("true"));
+    expect(onSelect).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(document, { key: "Enter" });
+    expect(onSelect).toHaveBeenCalledTimes(1);
   });
 });

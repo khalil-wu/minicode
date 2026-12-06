@@ -819,7 +819,7 @@ button.user-cell-attachment-chip:hover {
 
 .assistant-cell-image-lightbox {
   position: fixed;
-  z-index: 10000;
+  z-index: var(--z-modal);
   inset: 0;
   display: grid;
   place-items: center;
@@ -1057,6 +1057,26 @@ button.user-cell-attachment-chip:hover {
 .assistant-cell-wrap:focus-within .assistant-cell-action-buttons {
   opacity: 1;
   pointer-events: auto;
+}
+
+.assistant-cell-sent-at {
+  margin-inline-start: 6px;
+  color: var(--text-tertiary);
+  font-size: var(--text-xs);
+  line-height: 20px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  user-select: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html:not([data-reduced-motion="false"]) .assistant-cell-action-buttons {
+    transition: none;
+  }
+}
+
+html[data-reduced-motion="true"] .assistant-cell-action-buttons {
+  transition: none;
 }
 
 /* ════════════════════════════════════════════════════════
@@ -3033,7 +3053,7 @@ button.diff-cell-file-path:hover {
   max-width: max(100%, min(var(--wide-block-container-max-width), calc((100% + var(--wide-block-panel-max-width)) / 2)));
 }
 
-.md-table-scroller { overflow-x: auto; scrollbar-width: thin; }
+.md-table-scroller { overflow-x: auto; }
 .md-table-wrap[data-wide-block] .md-table-scroller { display: flex; }
 .md-table-content { flex-shrink: 0; width: fit-content; min-width: 100%; pointer-events: auto; }
 

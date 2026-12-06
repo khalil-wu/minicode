@@ -2,7 +2,8 @@
 .source-environments > .settings-section-description { margin: 0 0 16px; font-size: var(--text-sm); line-height: 20px; }
 .source-environment-error { margin: 0; color: var(--color-text-danger, var(--state-danger)); font-size: var(--text-xs); line-height: 16px; }
 .source-environment-loading { margin: 0; color: var(--text-secondary); font-size: var(--text-sm); line-height: 20px; }
-.source-environment-learn { padding: 0; border: 0; background: transparent; color: var(--text-info); cursor: pointer; font: inherit; }
+.source-environment-learn { padding: 0; border: 0; background: transparent; color: var(--codex-link-primary-text); cursor: pointer; font: inherit; }
+.source-environment-learn:hover { color: var(--codex-link-primary-text-hover, var(--codex-link-primary-text)); text-decoration: underline; }
 .source-environment-projects { display: grid; gap: 12px; }
 .source-environment-project-loading { display: flex; align-items: center; gap: 8px; margin: 0; color: var(--text-secondary); font-size: var(--mc-font-secondary); }
 .source-environment-project-loading > svg { animation: spin var(--duration-spin) linear infinite; }
@@ -94,3 +95,5 @@
 .source-environment-action-summary > div > svg { color: var(--text-secondary); flex-shrink: 0; }
 .source-environment-action-summary > div > code { margin-left: auto; max-width: 55%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-xs); }
 .source-environment-action-summary > pre { padding: 0 16px 16px 44px; overflow-wrap: anywhere; font-size: var(--text-xs); }
+@media (prefers-reduced-motion: reduce) { html:not([data-reduced-motion="false"]) .source-environment-project-loading > svg { animation: none; } }
+html[data-reduced-motion="true"] .source-environment-project-loading > svg { animation: none; }

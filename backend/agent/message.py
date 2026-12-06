@@ -254,6 +254,119 @@ class AgentEvent:
             "message_id": message_id, "turn_id": turn_id, "interruption": interruption})
 
     @classmethod
+    def network_approval_resolved(
+        cls,
+        approval_id: str,
+        *,
+        reason: str = "resolved",
+        execution_id: str = "",
+        host: str = "",
+        protocol: str = "",
+        port: int | None = None,
+        conversation_id: str = "",
+        turn_id: str = "",
+        message_id: str = "",
+    ) -> AgentEvent:
+        payload: dict[str, Any] = {
+            "approval_id": str(approval_id or ""),
+            "reason": str(reason or "resolved"),
+        }
+        if execution_id:
+            payload["execution_id"] = execution_id
+        if host:
+            payload["host"] = host
+        if protocol:
+            payload["protocol"] = protocol
+        if port is not None:
+            payload["port"] = port
+        if conversation_id:
+            payload["conversation_id"] = conversation_id
+        if turn_id:
+            payload["turn_id"] = turn_id
+        if message_id:
+            payload["message_id"] = message_id
+        return cls("network_approval_resolved", payload)
+
+    @classmethod
+    def elicitation_abandoned(
+        cls,
+        server_name: str,
+        request_id: str | int,
+        *,
+        reason: str = "abandoned",
+        conversation_id: str = "",
+        turn_id: str = "",
+        message_id: str = "",
+    ) -> AgentEvent:
+        payload: dict[str, Any] = {
+            "server_name": str(server_name or ""),
+            "id": request_id,
+            "request_id": str(request_id),
+            "reason": str(reason or "abandoned"),
+        }
+        if conversation_id:
+            payload["conversation_id"] = conversation_id
+        if turn_id:
+            payload["turn_id"] = turn_id
+        if message_id:
+            payload["message_id"] = message_id
+        return cls("elicitation_abandoned", payload)
+
+    @classmethod
+    def patch_apply_updated(
+        cls,
+        call_id: str,
+        changes: list[dict[str, Any]],
+        *,
+        tool_name: str = "apply_patch",
+        iteration_id: str = "",
+    ) -> AgentEvent:
+        payload: dict[str, Any] = {
+            "id": call_id,
+            "call_id": call_id,
+            "tool_call_id": call_id,
+            "tool_name": tool_name,
+            "changes": deepcopy(list(changes)),
+        }
+        if iteration_id:
+            payload["iteration_id"] = iteration_id
+        return cls("patch_apply_updated", payload)
+
+    @classmethod
+    def private_session_event(
+        cls,
+        thread_id: str,
+        payload_type: str,
+        *,
+        turn_id: str = "",
+        parent_thread_id: str = "",
+        parent_turn_id: str = "",
+        item: dict[str, Any] | None = None,
+        aborted: dict[str, Any] | None = None,
+        conversation_id: str = "",
+        message_id: str = "",
+    ) -> AgentEvent:
+        payload: dict[str, Any] = {
+            "thread_id": str(thread_id or ""),
+            "payload_type": str(payload_type or ""),
+        }
+        if turn_id:
+            payload["turn_id"] = turn_id
+        if parent_thread_id:
+            payload["parent_thread_id"] = parent_thread_id
+        if parent_turn_id:
+            payload["parent_turn_id"] = parent_turn_id
+        if item is not None:
+            payload["item"] = deepcopy(item)
+        if aborted is not None:
+            payload["aborted"] = deepcopy(aborted)
+        if conversation_id:
+            payload["conversation_id"] = conversation_id
+        if message_id:
+            payload["message_id"] = message_id
+        return cls("private_session_event", payload)
+
+    @classmethod
     def user_message_queue_updated(
         cls,
         *,

@@ -36,6 +36,85 @@ MAX_TIMEOUT_MS = 600_000
 MAX_TIMEOUT_SECONDS = MAX_TIMEOUT_MS / 1000
 DEFAULT_COMMAND_YIELD_MS = 10_000
 MAX_COMMAND_YIELD_MS = 60_000
+DEFAULT_MAX_OUTPUT_TOKENS = 10_000
+MAX_OUTPUT_TOKENS_CEILING = 200_000
+
+UNIFIED_EXEC_OUTPUT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "chunk_id": {
+            "type": "string",
+            "description": "Chunk identifier included when the response reports one.",
+        },
+        "wall_time_seconds": {
+            "type": "number",
+            "description": "Elapsed wall time spent waiting for output in seconds.",
+        },
+        "exit_code": {
+            "type": "number",
+            "description": "Process exit code when the command finished during this call.",
+        },
+        "session_id": {
+            "type": "number",
+            "description": "Session identifier to pass to write_stdin when the process is still running.",
+        },
+        "original_token_count": {
+            "type": "number",
+            "description": "Approximate token count before output truncation.",
+        },
+        "output": {
+            "type": "string",
+            "description": "Command output text, possibly truncated.",
+        },
+    },
+    "required": ["wall_time_seconds", "output"],
+    "additionalProperties": False,
+}
+
+
+def approx_token_count(text: str) -> int:
+    """Codex approx_token_count parity (ceil(utf8_bytes / 4))."""
+    if not text:
+        return 0
+    return (len(text.encode("utf-8")) + 3) // 4
+
+
+def parse_max_output_tokens(
+    value: Any,
+    *,
+    default: int | None = None,
+    cap: int = MAX_OUTPUT_TOKENS_CEILING,
+) -> int | None:
+    """Validate Codex max_output_tokens parameter (defaults to 10000 tokens)."""
+    if value is None:
+        return default
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ValueError("max_output_tokens must be a positive integer")
+    if value != int(value) or int(value) < 1:
+        raise ValueError("max_output_tokens must be a positive integer")
+    return min(int(value), max(1, int(cap)))
+
+
+def truncate_output_to_token_budget(
+    text: str,
+    max_output_tokens: int,
+) -> tuple[str, int, bool]:
+    """Truncate output to an approximate token budget preserving head and tail."""
+    original_tokens = approx_token_count(text)
+    budget_tokens = max(1, int(max_output_tokens))
+    if original_tokens <= budget_tokens:
+        return text, original_tokens, False
+    # Codex ~4 bytes/token budget split evenly between head and tail.
+    budget_bytes = budget_tokens * 4
+    encoded = text.encode("utf-8")
+    if len(encoded) <= budget_bytes:
+        return text, original_tokens, False
+    half = max(1, budget_bytes // 2)
+    head = encoded[:half].decode("utf-8", errors="ignore")
+    tail = encoded[-half:].decode("utf-8", errors="ignore")
+    omitted_tokens = max(1, original_tokens - approx_token_count(head) - approx_token_count(tail))
+    truncated = f"{head}\n…{omitted_tokens} tokens truncated…\n{tail}"
+    return truncated, original_tokens, True
 
 
 def command_wait_ms(value: Any, *, default: int = DEFAULT_COMMAND_YIELD_MS) -> int:
@@ -379,23 +458,45 @@ def apply_optional_credential_masking(
     *,
     broker: Any = None,
     proxy_url: str = "",
+    start_proxy: bool = True,
+    is_remote: bool = False,
 ) -> dict[str, str]:
-    """Mask configured credentials in child env when credential masking is enabled."""
-    if not getattr(config, "enable_network_credential_masking", False):
+    """Mask configured credentials in child env and attach live loopback proxy when enabled."""
+    if is_remote or not getattr(config, "enable_network_credential_masking", False):
         return env
     from backend.network.credential_broker import (
         CredentialBroker,
+        _extract_policy_allowed_hosts,
         build_rules_from_config,
+        ensure_credential_masking_proxy_session,
         prepare_masked_process_env,
     )
 
     active_broker = broker
     if active_broker is None:
-        rules = build_rules_from_config(config, env)
+        rules = build_rules_from_config(config, env, inherit_os_env=True)
         if not rules:
             return env
         active_broker = CredentialBroker(rules)
-    return prepare_masked_process_env(env, broker=active_broker, proxy_url=proxy_url)
+    resolved_proxy_url = proxy_url
+    ca_cert_path = ""
+    if not resolved_proxy_url and start_proxy:
+        policy_allowed = _extract_policy_allowed_hosts(config)
+        resolved_proxy_url, bound_broker, ca_cert_path = ensure_credential_masking_proxy_session(
+            active_broker,
+            policy_allowed_hosts=policy_allowed,
+        )
+        # Always bind the child process's dummy tokens to the exact broker held
+        # by the cached proxy so 2nd+ commands never hit mismatched placeholders.
+        if bound_broker is not None:
+            active_broker = bound_broker
+    return prepare_masked_process_env(
+        env,
+        broker=active_broker,
+        proxy_url=resolved_proxy_url,
+        ca_cert_path=ca_cert_path,
+        mask_inherited=True,
+    )
 
 
 def current_terminal_policy(context: Any) -> SandboxPolicy:
@@ -404,8 +505,13 @@ def current_terminal_policy(context: Any) -> SandboxPolicy:
         from backend.permissions.grants import current_granted_permissions
 
         scope = context.permission.environment_scope.with_additional_permissions(current_granted_permissions(context))
+        env_overrides = apply_optional_credential_masking(
+            {},
+            context.turn_environment.config,
+            is_remote=bool(getattr(context.turn_environment, "is_remote", False)),
+        )
         return EnvironmentCommandPolicy(scope, context.turn_environment,
-            context.turn_environment.config.shell_environment_policy, {}, None, context.permission.allow_unsandboxed_commands)
+            context.turn_environment.config.shell_environment_policy, env_overrides, None, context.permission.allow_unsandboxed_commands)
     from backend.sandbox.policy import sandbox_policy_for_permission_context
 
     run_context = context.run_context

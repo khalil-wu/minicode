@@ -21,12 +21,26 @@ function nativeBridge(holdHotkey = "Ctrl+Shift+Space") {
     onCapture: vi.fn((listener: NonNullable<typeof nativeCapture>) => { nativeCapture = listener; return () => { nativeCapture = undefined; }; }) };
 }
 var bridge: ReturnType<typeof nativeBridge> | undefined;
-vi.mock("../desktop/runtime", async original => ({ ...await original<typeof import("../desktop/runtime")>(), desktop: () => bridge ? { dictation: bridge } : undefined }));
+var preferencesBridge: { get: ReturnType<typeof vi.fn>; set: ReturnType<typeof vi.fn>; onChanged: ReturnType<typeof vi.fn> } | undefined;
+var desktopMock: { dictation?: ReturnType<typeof nativeBridge>; preferences?: typeof preferencesBridge } | undefined;
+function syncDesktopMock() {
+  desktopMock = (bridge || preferencesBridge)
+    ? { ...(bridge ? { dictation: bridge } : {}), ...(preferencesBridge ? { preferences: preferencesBridge } : {}) }
+    : undefined;
+}
+vi.mock("../desktop/runtime", async original => ({
+  ...await original<typeof import("../desktop/runtime")>(),
+  desktop: () => {
+    if (!desktopMock && (bridge || preferencesBridge)) syncDesktopMock();
+    if (desktopMock && ((desktopMock.dictation !== bridge) || (desktopMock.preferences !== preferencesBridge))) syncDesktopMock();
+    return desktopMock;
+  },
+}));
 vi.mock("./ToastContainer", () => ({ pushToast: vi.fn() }));
 let mediaDevices: EventTarget & { enumerateDevices: ReturnType<typeof vi.fn>; getUserMedia: ReturnType<typeof vi.fn> };
 let stopMicrophone: ReturnType<typeof vi.fn>;
 beforeEach(() => {
-  bridge = undefined; nativeCapture = undefined;
+  bridge = undefined; preferencesBridge = undefined; desktopMock = undefined; nativeCapture = undefined;
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
   recordings = [recording];
   service = supported;
@@ -470,7 +484,7 @@ it("aligns dictionary and capture input surfaces without global 2px glow or mobi
   const polishCss = readFileSync(resolve(process.cwd(), "src.v2/styles/ui-polish.css"), "utf8");
   expect(voiceCss).toContain("var(--codex-background-control)");
   expect(voiceCss).toContain("var(--border-strong)");
-  expect(voiceCss).toContain("var(--codex-ring-secondary)");
+  expect(voiceCss).toContain("var(--focus-ring)");
   expect(voiceCss).toContain("box-shadow: none");
   expect(polishCss).toContain(".voice-dictionary-entry input");
   expect(polishCss).toContain(".voice-shortcut-capture-input");
@@ -558,4 +572,79 @@ it("FE-VOICE-DICTIONARY-WEB-SAVE-FAILURE: preserves unsaved edit, add, and delet
   } finally {
     setItemSpy.mockRestore();
   }
+});
+
+it("DTX-08: renders Share screen context toggle on desktop and persists screenContextEnabled via desktop.preferences.set", async () => {
+  const setPrefs = vi.fn(async (patch: Record<string, unknown>) => ({ screenContextEnabled: patch.screenContextEnabled ?? true }));
+  preferencesBridge = {
+    get: vi.fn(async () => ({ screenContextEnabled: true })),
+    set: setPrefs,
+    onChanged: vi.fn(() => () => {}),
+  };
+  Object.defineProperty(window, "__MINICODE_RUNTIME__", {
+    configurable: true,
+    value: { desktop: { platformInfo: { isDesktop: true, platform: "darwin", arch: "arm64" }, preferences: preferencesBridge } },
+  });
+  try {
+    render(<VoiceSettings />);
+    const toggle = await screen.findByRole("switch", { name: "共享屏幕上下文" });
+    await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("true"));
+    fireEvent.click(toggle);
+    await waitFor(() => expect(setPrefs).toHaveBeenCalledWith({ screenContextEnabled: false }));
+  } finally {
+    preferencesBridge = undefined;
+    delete (window as { __MINICODE_RUNTIME__?: unknown }).__MINICODE_RUNTIME__;
+  }
+});
+
+it("W8FE1-11: persists output speaker, playback ducking, chimes sync, live transcribe, realtime hotkey, and Input Monitoring permission request", async () => {
+  localStorage.clear();
+  mediaDevices.enumerateDevices.mockResolvedValue([
+    { deviceId: "mic-1", label: "Studio Mic", kind: "audioinput", groupId: "g1" },
+    { deviceId: "spk-1", label: "Studio Monitors", kind: "audiooutput", groupId: "g2" },
+  ]);
+  const getSetup = vi.fn()
+    .mockResolvedValueOnce({ supported: true, holdHotkey: "Alt", microphone: "granted", inputMonitoring: "denied", accessibility: true })
+    .mockResolvedValueOnce({ supported: true, holdHotkey: "Alt", microphone: "granted", inputMonitoring: "granted", accessibility: true });
+  const requestPermission = vi.fn(async () => {});
+  bridge = {
+    ...nativeBridge(),
+    getSetup: getSetup as never,
+    requestPermission: requestPermission as never,
+  } as never;
+
+  render(<VoiceSettings />);
+
+  // Input Monitoring inline card appears and requests permission cleanly
+  const card = await screen.findByTestId("voice-input-monitoring-card");
+  fireEvent.click(card.querySelector('[data-testid="voice-request-input-monitoring"]') as HTMLElement);
+  await waitFor(() => expect(requestPermission).toHaveBeenCalledWith("inputMonitoring"));
+  await waitFor(() => expect(screen.queryByTestId("voice-input-monitoring-card")).toBeNull());
+
+  // Output speaker SelectMenu updates voiceOutputDeviceId
+  const spkBtn = screen.getByRole("button", { name: /^输出扬声器/ });
+  fireEvent.click(spkBtn);
+  fireEvent.click(await screen.findByRole("option", { name: "Studio Monitors" }));
+  expect(useAppStore.getState().workbenchPreferences.voiceOutputDeviceId).toBe("spk-1");
+
+  // Ducking, chimes, and live transcribe toggles persist + sync localStorage keys
+  fireEvent.click(screen.getByTestId("voice-playback-ducking-toggle"));
+  expect(useAppStore.getState().workbenchPreferences.voicePlaybackDucking).toBe(false);
+  expect(localStorage.getItem("minicode.dictation.playbackDucking")).toBe("0");
+
+  fireEvent.click(screen.getByTestId("voice-dictation-chimes-toggle"));
+  expect(useAppStore.getState().workbenchPreferences.voiceDictationChimes).toBe(false);
+  expect(localStorage.getItem("minicode.dictation.soundsMuted")).toBe("1");
+
+  fireEvent.click(screen.getByTestId("voice-always-live-transcribe-toggle"));
+  expect(useAppStore.getState().workbenchPreferences.voiceAlwaysLiveTranscribe).toBe(true);
+
+  // Realtime voice hotkey captures combo and clear resets it
+  const hotkeyInput = screen.getByTestId("voice-realtime-hotkey-input");
+  fireEvent.focus(hotkeyInput);
+  fireEvent.keyDown(hotkeyInput, { key: "v", code: "KeyV", ctrlKey: true, shiftKey: true });
+  expect(useAppStore.getState().workbenchPreferences.voiceRealtimeHotkey).toBe("Mod+Shift+V");
+  fireEvent.click(screen.getByTestId("voice-realtime-hotkey-clear"));
+  expect(useAppStore.getState().workbenchPreferences.voiceRealtimeHotkey).toBe("");
+  localStorage.clear();
 });

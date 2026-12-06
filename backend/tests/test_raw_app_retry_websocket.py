@@ -45,7 +45,7 @@ def test_real_retry_failure_preserves_saved_app_input_and_successful_edit_keeps_
             original_pairs = deepcopy([message.provider_items for message in passive_items(probe.messages[-1])])
             original_images = deepcopy(newest_user_input(probe).images)
             assert original_items[1:] == [{"type": "image", "url": IMAGE}]
-            assert original_images == [{"media_type": "image/png", "data": PNG_DATA}]
+            assert original_images == [{"media_type": "image/png", "data": PNG_DATA, "detail": "original"}]
             assert before.context_snapshot["turn_admissions"]["original-user"]["history_start"] >= 2
             journal = probe.journals[-1]
             before_failure_sequence = journal.read_events()[-1].seq
@@ -90,14 +90,15 @@ def test_real_retry_failure_preserves_saved_app_input_and_successful_edit_keeps_
             assert saved.transcript[0]["content"] == prompt
             assert saved.context_snapshot["reference_context_item"]["turn_id"] != before.context_snapshot["reference_context_item"]["turn_id"]
 
+            # Codex Desktop IhIa.aU: editing an App-initiated message (`untrusted_app_message`)
+            # does not replay App-initiated `turn_input_items`, while passive context stays intact.
             edited = send_user(websocket, conversation.id, user_id="edited-user", answer_id="edited-answer",
                 content=changed, retry_from_message_id="retry-user", turn_trigger="edit_user_message")
             assert edited[-1]["status"] == "completed", edited
             wait_idle(client, session, conversation.id)
-            edited_items = deepcopy(newest_user_input(probe).content_metadata["turn_input_items"])
-            assert edited_items[0] == {"type": "text", "text": changed, "text_elements": []}
-            assert edited_items[1:] == original_items[1:]
-            assert newest_user_input(probe).images == original_images
+            assert "turn_input_items" not in (newest_user_input(probe).content_metadata or {})
+            assert changed in newest_user_input(probe).content
+            assert newest_user_input(probe).images == []
             assert [message.provider_items for message in passive_items(probe.messages[-1])] == original_pairs
             saved = session.conversation_repo.get_conversation(conversation.id)
             assert saved.transcript[0]["content"] == changed
@@ -107,7 +108,35 @@ def test_real_retry_failure_preserves_saved_app_input_and_successful_edit_keeps_
                 content=changed, retry_from_message_id="edited-user")
             assert again[-1]["status"] == "completed", again
             wait_idle(client, session, conversation.id)
-            assert newest_user_input(probe).content_metadata["turn_input_items"] == edited_items
-            assert newest_user_input(probe).images == original_images
+            assert "turn_input_items" not in (newest_user_input(probe).content_metadata or {})
+            assert changed in newest_user_input(probe).content
+            assert newest_user_input(probe).images == []
             assert [message.provider_items for message in passive_items(probe.messages[-1])] == original_pairs
             assert len(probe.messages) == 4
+
+            # Non-App-initiated turn with reviewed app attachments preserves reviewed images on edit.
+            reviewed_conv = session.conversation_repo.create_conversation(
+                title="Reviewed app edit", workspace_root=str(probe.root),
+                memory_mode="none", permission_mode="bypass",
+            )
+            session.active_conversation_id = reviewed_conv.id
+            reviewed_first = send_user(
+                websocket, reviewed_conv.id, user_id="rev-user", answer_id="rev-answer",
+                content=prompt, mcp_app_model_context_attachments=[reviewed],
+            )
+            assert reviewed_first[-1]["status"] == "completed", reviewed_first
+            wait_idle(client, session, reviewed_conv.id)
+            rev_original_items = deepcopy(newest_user_input(probe).content_metadata["turn_input_items"])
+            rev_original_images = deepcopy(newest_user_input(probe).images)
+            assert rev_original_images == original_images
+            reviewed_edited = send_user(
+                websocket, reviewed_conv.id, user_id="rev-edited-user", answer_id="rev-edited-answer",
+                content=changed, retry_from_message_id="rev-user", turn_trigger="edit_user_message",
+            )
+            assert reviewed_edited[-1]["status"] == "completed", reviewed_edited
+            wait_idle(client, session, reviewed_conv.id)
+            rev_edited_items = deepcopy(newest_user_input(probe).content_metadata["turn_input_items"])
+            assert rev_edited_items[0]["type"] == "text"
+            assert changed in rev_edited_items[0]["text"]
+            assert rev_edited_items[1:] == rev_original_items[1:]
+            assert newest_user_input(probe).images == rev_original_images

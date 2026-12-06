@@ -5,7 +5,7 @@ import asyncio
 import json
 import time
 from copy import deepcopy
-from contextlib import aclosing
+from contextlib import aclosing, nullcontext
 from dataclasses import asdict, dataclass, field, fields, replace
 from typing import Any
 from uuid import uuid4
@@ -43,12 +43,16 @@ class CodeCell:
     changed: asyncio.Event = field(default_factory=asyncio.Event)
     replies: asyncio.Queue[dict] = field(default_factory=asyncio.Queue)
     output: list[dict] = field(default_factory=list)
+    output_segments: list[list[dict]] = field(default_factory=list)
+    max_output_tokens: int = 10000
     task: asyncio.Task | None = None
     status: str = "running"
+    terminated: bool = False
     error: str = ""
     discarded_calls: int = 0
     pending_tools: dict[str, str] = field(default_factory=dict)
     image_artifacts: dict[tuple[str, str, str], dict] = field(default_factory=dict)
+    image_artifacts_by_call: dict[tuple[str, str, str], dict] = field(default_factory=dict)
 
 
 class CodeExecutionRuntime:
@@ -84,7 +88,14 @@ class CodeExecutionRuntime:
                   and base.is_available(registry.get_tool_spec(name))}
         return replace(base, enabled_tools=base.enabled_tools | loaded, code_mode_enabled=True, nested_surface=True).with_disabled_tools(self.state.disabled_tools | CODE_TOOLS)
 
-    async def execute(self, code: str, parent: ToolExecutionContext, *, yield_time_ms: int) -> ToolResult:
+    async def execute(
+        self,
+        code: str,
+        parent: ToolExecutionContext,
+        *,
+        yield_time_ms: int,
+        max_output_tokens: int = 10000,
+    ) -> ToolResult:
         if self._closed:
             return ToolResult("This turn's code runtime has closed.", is_error=True, status="cancelled")
         cell_id = self._by_call.get(parent.tool_call_id)
@@ -102,6 +113,12 @@ class CodeExecutionRuntime:
                         "description": code_mode_tool_description(schema, tool_description_first=description_first),
                         "parameters": schema["function"]["parameters"],
                         "public_name": code_mode_tool_name(schema),
+                        **({"namespace": schema["_minicode_namespace"]["name"],
+                            "namespace_tool_name": schema["_minicode_namespace"]["tool_name"]}
+                           if isinstance(schema.get("_minicode_namespace"), dict)
+                           and schema["_minicode_namespace"].get("name")
+                           and schema["_minicode_namespace"].get("tool_name")
+                           else {}),
                         **({"output_schema": schema["_minicode_output_schema"]}
                            if "_minicode_output_schema" in schema else {}),
                         **({"freeform": schema["_minicode_freeform"]} if "_minicode_freeform" in schema else {})} for schema in schemas]
@@ -111,7 +128,7 @@ class CodeExecutionRuntime:
             catalog = list(winners.values())
             names = frozenset(entry["name"] for entry in catalog)
             cell_id = "cell_" + uuid4().hex
-            cell = CodeCell(cell_id, parent, code, names, catalog, registry, base_policy)
+            cell = CodeCell(cell_id, parent, code, names, catalog, registry, base_policy, max_output_tokens=max_output_tokens)
             self.cells[cell_id] = cell
             self.store.cells[cell_id] = cell
             self._by_call[parent.tool_call_id] = cell_id
@@ -138,42 +155,97 @@ class CodeExecutionRuntime:
             return ToolResult(json.dumps(report, ensure_ascii=False), is_error=True, status="failed", error_kind="code_cell_unavailable",
                               runtime_metadata={"code_cell": report})
         if terminate and cell.status == "running":
+            cell.terminated = True
             cell.cancel.set()
             if not cell.task.cancelling():
                 cell.task.cancel()
             await asyncio.gather(cell.task, return_exceptions=True)
-        elif cell.status == "running" and not cell.output:
-            waiter = asyncio.create_task(cell.changed.wait())
-            try:
-                await asyncio.wait({cell.task, waiter}, timeout=yield_time_ms / 1000, return_when=asyncio.FIRST_COMPLETED)
-            finally:
-                waiter.cancel()
-                await asyncio.gather(waiter, return_exceptions=True)
+        elif cell.status == "running" and not cell.output_segments and yield_time_ms > 0:
+            steer_ctx = (
+                self.kernel.steer_wake_event()
+                if self.kernel is not None and hasattr(self.kernel, "steer_wake_event")
+                else nullcontext(None)
+            )
+            with steer_ctx as steer_event:
+                if steer_event is None or not steer_event.is_set():
+                    waiter = asyncio.create_task(cell.changed.wait())
+                    steer_waiter = asyncio.create_task(steer_event.wait()) if steer_event is not None else None
+                    wait_set = {cell.task, waiter}
+                    if steer_waiter is not None:
+                        wait_set.add(steer_waiter)
+                    try:
+                        await asyncio.wait(wait_set, timeout=yield_time_ms / 1000, return_when=asyncio.FIRST_COMPLETED)
+                    finally:
+                        waiter.cancel()
+                        if steer_waiter is not None:
+                            steer_waiter.cancel()
+                        await asyncio.gather(
+                            waiter,
+                            *([steer_waiter] if steer_waiter is not None else []),
+                            return_exceptions=True,
+                        )
         await self.store.elicitations.wait_until_clear(self.tool_context.cancel_event)
-        if live_cell is not None:
-            live_cell.changed.clear()
         # Completed receipts share these buffers with the originating cell;
         # consuming them in either turn must not replay the same output twice.
-        output = list(cell.output)
-        cell.output.clear()
+        if cell.output_segments and not terminate and cell.status == "running":
+            output = cell.output_segments.pop(0)
+            reported_status = "running"
+            if live_cell is not None and not live_cell.output_segments:
+                live_cell.changed.clear()
+        else:
+            output = []
+            if cell.output_segments:
+                for segment in cell.output_segments:
+                    output.extend(segment)
+                cell.output_segments.clear()
+            output.extend(cell.output)
+            cell.output.clear()
+            reported_status = cell.status
+            if live_cell is not None:
+                live_cell.changed.clear()
         images = selected_media(output, "image")
         audios = selected_media(output, "audio")
         text = [item["text"] for item in output if item["kind"] == "text"]
         text_sources = [item.get("tool_call_ids", item.get("tool_call_id", "")) for item in output if item["kind"] == "text"]
-        report = {"cell_id": cell.id, "status": cell.status, "output": text,
+        report = {"cell_id": cell.id, "status": reported_status, "output": text,
                               "output_tool_call_ids": text_sources,
-                              **({"error": cell.error} if cell.error else {}), "image_count": len(images), "audio_count": len(audios),
-                              **({"discarded_unawaited_tool_calls": cell.discarded_calls} if cell.discarded_calls else {})}
-        if live_cell is not None and cell.status == "running":
+                              **({"error": cell.error} if reported_status != "running" and cell.error else {}),
+                              "image_count": len(images), "audio_count": len(audios),
+                              **({"discarded_unawaited_tool_calls": cell.discarded_calls} if reported_status != "running" and cell.discarded_calls else {})}
+        if live_cell is not None and reported_status == "running":
             report["pending_tools"] = list(live_cell.pending_tools.values())
-        native = native_content_items(output, cell.error if cell.status == "failed" else "")
-        native_status = f"Script running with cell ID {cell.id}" if cell.status == "running" else "Script terminated" if cell.status == "cancelled" else "Script failed" if cell.status == "failed" else "Script completed"
-        return ToolResult(json.dumps(report, ensure_ascii=False), images=images, audios=audios, code_mode_output=native, is_error=cell.status in {"failed", "cancelled"},
-                          status="cancelled" if cell.status == "cancelled" else "failed" if cell.status == "failed" else "success",
-                          display_summary="Script yielded" if cell.status == "running" else f"Script {cell.status}",
+        native = native_content_items(output, cell.error if reported_status == "failed" else "")
+        native_status = f"Script running with cell ID {cell.id}" if reported_status == "running" else "Script terminated" if reported_status == "cancelled" else "Script failed" if reported_status == "failed" else "Script completed"
+        return ToolResult(json.dumps(report, ensure_ascii=False), images=images, audios=audios, code_mode_output=native, is_error=reported_status in {"failed", "cancelled"},
+                          status="cancelled" if reported_status == "cancelled" else "failed" if reported_status == "failed" else "success",
+                          display_summary="Script yielded" if reported_status == "running" else f"Script {reported_status}",
                           runtime_metadata={"code_cell": report,
                             "code_mode_status": native_status, "code_mode_wall_time_seconds": time.monotonic() - started,
                             "code_mode_raw_output": deepcopy(native)})
+
+    def _deliver_notifications(self, cell: CodeCell, notifications: list[dict[str, Any]]) -> None:
+        if not notifications:
+            return
+        target_context = None
+        if not self._closed and self.context is not None:
+            target_context = self.context
+        else:
+            for runtime in tuple(self.store.runtimes):
+                if not runtime._closed and runtime.context is not None:
+                    target_context = runtime.context
+                    break
+        if target_context is None:
+            return
+        for note in notifications:
+            text = str(note.get("text") or "")
+            if not text.strip():
+                continue
+            target_context.append_code_mode_notification(
+                tool_call_id=cell.parent.tool_call_id,
+                cell_id=cell.id,
+                text=text,
+                max_output_tokens=cell.max_output_tokens,
+            )
 
     async def _emit(self, cell: CodeCell, event: AgentEvent, source: ToolCallSource) -> None:
         await publish_tool_event(self.tool_context.run_context, event, source)
@@ -234,16 +306,21 @@ class CodeExecutionRuntime:
                                         conversation_id=nested.conversation_id, workspace_root=artifact_owner_workspace_root(nested))
                                 value["images"].append({**image, "image_url": f"data:{image['media_type']};base64,{image['data']}", **({"artifact_id": artifact_id} if artifact_id else {})})
                                 if artifact_id:
-                                    cell.image_artifacts[(artifact_id, image["media_type"], image["data"])] = {
+                                    ownership = {
                                         "source": "image_generation" if result.result_kind == "image_generation" else "tool",
                                         "tool_call_id": call_id, "call_source": asdict(source), "operation": operation,
+                                    }
+                                    cell.image_artifacts[(artifact_id, image["media_type"], image["data"])] = ownership
+                                    cell.image_artifacts_by_call[(call_id, image["media_type"], image["data"])] = {
+                                        **ownership,
+                                        "artifact_id": artifact_id,
                                     }
                         if result.audios:
                             value["audios"] = [{**audio, "audio_url": f"data:{audio['media_type']};base64,{audio['data']}"} for audio in result.audios]
                         if result.mcp_result is not None:
                             value = deepcopy(result.mcp_result)
                         if not result.is_error and "code_mode_result" in result.runtime_metadata:
-                            value = result.runtime_metadata["code_mode_result"]
+                            value = deepcopy(result.runtime_metadata["code_mode_result"])
                         await cell.replies.put({"id": request_ids[call_id], "value": value, "tool_call_id": call_id})
 
     async def _run(self, cell: CodeCell) -> None:
@@ -252,6 +329,8 @@ class CodeExecutionRuntime:
         jobs: set[asyncio.Task] = set()
         timers: dict[str, asyncio.Task] = {}
         terminal_status = "failed"
+        vm_completed = False
+        pending_store_writes: dict[str, Any] = {}
         async def timer(request):
             await asyncio.sleep(request["delay"] / 1000)
             await cell.replies.put({"id": request["id"], "timer": True})
@@ -262,27 +341,42 @@ class CodeExecutionRuntime:
             while True:
                 # image() can forward a leaf artifact, but script-created IDs
                 # are not provenance. Retain only this cell's original bytes.
-                packet["output"] = [normalize_runtime_item(item) for item in packet["output"]]
-                for item in packet["output"]:
-                    if item["kind"] == "image" and item.get("artifact_id"):
+                self._deliver_notifications(cell, packet.get("notifications") or [])
+                yield_seen = False
+                for raw_item in packet["output"]:
+                    if raw_item.get("kind") == "yield":
+                        cell.output_segments.append(list(cell.output))
+                        cell.output.clear()
+                        yield_seen = True
+                        continue
+                    item = normalize_runtime_item(raw_item)
+                    if item["kind"] == "image":
                         pixels = selected_media([item], "image")
-                        ownership = cell.image_artifacts.get((item["artifact_id"], pixels[0]["media_type"], pixels[0]["data"])) if pixels else None
-                        if ownership is None:
-                            item.pop("artifact_id")
-                        else:
-                            selected_as_generated = item.get("source") == "image_generation"
-                            item.update(ownership)
-                            if selected_as_generated:
-                                item["source"] = "image_generation"
-                cell.output.extend(packet["output"])
-                if packet["yielded"]:
+                        selected_as_generated = item.get("source") == "image_generation"
+                        if item.get("artifact_id"):
+                            ownership = cell.image_artifacts.get((item["artifact_id"], pixels[0]["media_type"], pixels[0]["data"])) if pixels else None
+                            if ownership is None:
+                                item.pop("artifact_id")
+                            else:
+                                item.update(ownership)
+                                if selected_as_generated:
+                                    item["source"] = "image_generation"
+                        elif raw_item.get("tool_call_id") and pixels:
+                            ownership = cell.image_artifacts_by_call.get((str(raw_item["tool_call_id"]), pixels[0]["media_type"], pixels[0]["data"]))
+                            if ownership is not None:
+                                item.update(ownership)
+                                if selected_as_generated:
+                                    item["source"] = "image_generation"
+                    cell.output.append(item)
+                if yield_seen or packet["yielded"]:
                     cell.changed.set()
-                for update in packet["updates"]:
-                    self.store.put(update["key"], update["value"])
                 if packet["done"]:
+                    vm_completed = True
                     terminal_status = "failed" if packet["error"] else "completed"
                     cell.error = packet["error"]
                     cell.discarded_calls = packet["pending_tools"]
+                    for update in packet.get("updates") or ():
+                        pending_store_writes[update["key"]] = update["value"]
                     break
                 tool_requests = [request for request in packet["requests"] if request["kind"] == "tool"]
                 if tool_requests:
@@ -329,6 +423,7 @@ class CodeExecutionRuntime:
                     replies.append(cell.replies.get_nowait())
                 packet = await vm.step("deliver", replies)
         except asyncio.CancelledError:
+            cell.terminated = True
             terminal_status = "cancelled"
             cell.error = "Script cancelled; inspect nested tool outcomes before retrying writes."
             raise
@@ -354,8 +449,18 @@ class CodeExecutionRuntime:
                         terminal_status = "failed"
                         cell.error = f"{cell.error}\nCode host cleanup: {error}".strip()
                 cell.image_artifacts.clear()
+                if cell.terminated:
+                    terminal_status = "cancelled"
+                elif vm_completed and pending_store_writes and terminal_status != "cancelled":
+                    try:
+                        self.store.commit_writes(pending_store_writes)
+                    except Exception as error:
+                        terminal_status = "failed"
+                        cell.error = f"{type(error).__name__}: {error}"
                 cell.status = terminal_status
-                self.store.receipts[cell.id] = CodeCellReceipt(cell.id, cell.status, cell.error, cell.output, cell.discarded_calls)
+                self.store.receipts[cell.id] = CodeCellReceipt(
+                    cell.id, cell.status, cell.error, cell.output, cell.discarded_calls, cell.output_segments
+                )
                 self.store.cells.pop(cell.id)
                 cell.changed.set()
 
@@ -363,6 +468,7 @@ class CodeExecutionRuntime:
         self._closed = True
         active = [cell for cell in self.cells.values() if cell.task is not None and not cell.task.done()]
         for cell in active:
+            cell.terminated = True
             cell.cancel.set()
             if not cell.task.cancelling():
                 cell.task.cancel()

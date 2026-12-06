@@ -17,8 +17,76 @@ NATIVE_PDF_LIMIT_BYTES = 20 * 1024 * 1024
 NATIVE_PDF_PAGE_LIMIT = 100
 NATIVE_MEDIA_COUNT_LIMIT = 100
 NATIVE_MEDIA_UNIFIED_BUDGET_BYTES = 20 * 1024 * 1024
+UNIFIED_IMAGE_BUDGET_DEFAULT_BYTES = 16 * 1024 * 1024
+
+IMAGE_PREPARATION_MODE_UNIFIED_BUDGET = "unified_budget"
+IMAGE_PREPARATION_MODE_DETAIL_BASED = "detail_based"
+UNSUPPORTED_LOW_DETAIL_PLACEHOLDER = (
+    "image content omitted because detail 'low' is not supported; use 'high', 'original', or 'auto'"
+)
 
 PDF_MEDIA_TYPE = "application/pdf"
+
+
+def image_preparation_mode(
+    feature_flags: Any = None,
+    *,
+    model_info: Any = None,
+    llm: Any = None,
+) -> str:
+    """Return Codex ImagePreparationMode (`unified_budget` or `detail_based`)."""
+    if unified_image_budget_enabled(feature_flags, model_info=model_info, llm=llm):
+        return IMAGE_PREPARATION_MODE_UNIFIED_BUDGET
+    return IMAGE_PREPARATION_MODE_DETAIL_BASED
+
+
+def resolve_image_detail(
+    raw_detail: Any,
+    *,
+    unified_budget: bool,
+) -> tuple[str | None, str | None]:
+    """Resolve effective image detail hint per `codex-rs/core/src/image_preparation.rs`.
+
+    Returns ``(effective_detail, error_placeholder)``. When ``unified_budget`` is
+    enabled, all inline images share the unified pixel/byte budget and normalize
+    their detail hint to ``"original"`` without rejecting ``"low"``. In
+    ``detail_based`` mode, explicit ``"low"`` detail is rejected with Codex's
+    unsupported-low-detail placeholder.
+    """
+    normalized = str(raw_detail or "").strip().lower() if raw_detail is not None else ""
+    if unified_budget:
+        return "original", None
+    if normalized == "low":
+        return None, UNSUPPORTED_LOW_DETAIL_PLACEHOLDER
+    if normalized in {"auto", "high", "original"}:
+        return normalized, None
+    return "high", None
+
+
+def unified_image_budget_enabled(
+    feature_flags: Any = None,
+    *,
+    model_info: Any = None,
+    llm: Any = None,
+) -> bool:
+    """Return True when Feature::UnifiedImageBudget applies to the target model."""
+    enabled = True
+    if feature_flags is not None:
+        checker = getattr(feature_flags, "enabled", None)
+        if callable(checker):
+            enabled = bool(checker("unified_image_budget", True))
+        elif isinstance(feature_flags, dict):
+            enabled = bool(feature_flags.get("unified_image_budget", True))
+    if not enabled:
+        return False
+    info = model_info
+    if info is None and llm is not None:
+        info = getattr(llm, "model_info", None) or getattr(llm, "_model_info", None)
+    if info is None:
+        return True
+    if getattr(info, "use_responses_lite", False) or getattr(info, "supports_image_detail_original", False):
+        return True
+    return bool(getattr(info, "supports_vision", True))
 
 
 def format_image_resize_notice(
@@ -116,6 +184,7 @@ def build_attachment_input_plan(
     retain_native_media: bool = False,
     emit_resize_notice: bool = False,
     max_total_media_bytes: int | None = None,
+    unified_image_budget: bool | None = None,
 ) -> AttachmentInputPlan:
     """Choose native multimodal payloads and cheap artifact fallbacks.
 
@@ -133,6 +202,12 @@ def build_attachment_input_plan(
     inlined_texts: list[dict[str, str]] = []
     unavailable: list[dict[str, str]] = []
     total_media_bytes = 0
+    use_unified_budget = True if unified_image_budget is None else bool(unified_image_budget)
+    effective_media_budget = (
+        max_total_media_bytes
+        if max_total_media_bytes is not None
+        else (UNIFIED_IMAGE_BUDGET_DEFAULT_BYTES if use_unified_budget else None)
+    )
 
     for attachment in attachments:
         file_name = (
@@ -203,7 +278,7 @@ def build_attachment_input_plan(
 
         used_native = False
         within_unified_budget = _fits_unified_media_budget(
-            total_media_bytes, size_bytes, max_total_media_bytes
+            total_media_bytes, size_bytes, effective_media_budget
         )
         if kind == "image" and data:
             metadata_hint = _attachment_source_hint(
@@ -222,30 +297,62 @@ def build_attachment_input_plan(
                     f"unified media byte budget; use {metadata_hint} for stored metadata if needed."
                 )
             elif _fits_limit(size_bytes, NATIVE_IMAGE_LIMIT_BYTES):
-                images.append({
-                    "media_type": media_type or "image/png", "data": data,
-                    **({"artifact_id": artifact_id} if retain_native_media and payload is not None else {}),
-                })
-                total_media_bytes += max(0, size_bytes)
-                used_native = True
-                if emit_resize_notice:
-                    resized_dims = _extract_image_resize_dimensions(source_metadata, attachment)
-                    if resized_dims is not None:
-                        hints.append(
-                            format_image_resize_notice(
-                                file_name,
-                                original_width=resized_dims[0],
-                                original_height=resized_dims[1],
-                                resized_width=resized_dims[2],
-                                resized_height=resized_dims[3],
+                raw_detail = (
+                    attachment.get("detail")
+                    if attachment.get("detail") is not None
+                    else source_metadata.get("detail")
+                )
+                effective_detail, detail_error = resolve_image_detail(
+                    raw_detail,
+                    unified_budget=use_unified_budget,
+                )
+                if detail_error is not None:
+                    hints.append(f"- {file_name}: {detail_error}")
+                else:
+                    image_payload: dict[str, str] = {
+                        "media_type": media_type or "image/png",
+                        "data": data,
+                    }
+                    if retain_native_media and payload is not None:
+                        image_payload["artifact_id"] = artifact_id
+                    if not retain_native_media:
+                        if use_unified_budget:
+                            image_payload["detail"] = effective_detail or "original"
+                        elif raw_detail is not None and effective_detail:
+                            image_payload["detail"] = effective_detail
+                    elif raw_detail is not None and effective_detail:
+                        image_payload["detail"] = effective_detail
+                    images.append(image_payload)
+                    total_media_bytes += max(0, size_bytes)
+                    used_native = True
+                    if emit_resize_notice:
+                        resized_dims = _extract_image_resize_dimensions(source_metadata, attachment)
+                        if resized_dims is not None:
+                            hints.append(
+                                format_image_resize_notice(
+                                    file_name,
+                                    original_width=resized_dims[0],
+                                    original_height=resized_dims[1],
+                                    resized_width=resized_dims[2],
+                                    resized_height=resized_dims[3],
+                                )
                             )
-                        )
             else:
                 hints.append(
                     f"- {file_name}: native image input skipped because the file is too large; "
                     f"use {metadata_hint} for stored metadata if needed."
                 )
-        elif media_type == PDF_MEDIA_TYPE and (data or not _supports_native_pdf(mode, capability_llm)):
+        elif kind == "image":
+            metadata_hint = _attachment_source_hint(
+                artifact_id, fallback="the attachment metadata"
+            )
+            hints.append(
+                f"- {file_name}: image attachment has no inline native image bytes available; "
+                f"use {metadata_hint} for stored metadata if needed."
+            )
+        elif media_type == PDF_MEDIA_TYPE and (
+            data or (not retain_native_media and not _supports_native_pdf(mode, capability_llm))
+        ):
             text_hint = _attachment_source_hint(
                 artifact_id,
                 fallback="the extracted attachment text if available",
@@ -273,11 +380,6 @@ def build_attachment_input_plan(
                     f"- {file_name}: native media input skipped because the request already contains "
                     f"the provider maximum of {NATIVE_MEDIA_COUNT_LIMIT} media items (images/PDFs)."
                 )
-            elif not _supports_native_pdf(mode, capability_llm):
-                hints.append(
-                    f"- {file_name}: the active API format does not accept native PDF input; "
-                    f"use {text_hint} for extracted text."
-                )
             elif not within_unified_budget:
                 hints.append(
                     f"- {file_name}: native PDF input skipped because it would exceed the request's "
@@ -288,9 +390,14 @@ def build_attachment_input_plan(
                     f"- {file_name}: native PDF input skipped because it has {page_count} pages, "
                     f"above the provider maximum of {NATIVE_PDF_PAGE_LIMIT}; use {text_hint} for extracted text."
                 )
-            else:
+            elif not _fits_limit(size_bytes, NATIVE_PDF_LIMIT_BYTES):
                 hints.append(
                     f"- {file_name}: native PDF input skipped because it exceeds the safe request limit; "
+                    f"use {text_hint} for extracted text."
+                )
+            elif not retain_native_media and not _supports_native_pdf(mode, capability_llm):
+                hints.append(
+                    f"- {file_name}: the active API format does not accept native PDF input; "
                     f"use {text_hint} for extracted text."
                 )
 

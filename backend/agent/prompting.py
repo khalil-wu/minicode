@@ -723,6 +723,7 @@ class PromptBuilderV2:
         captured_model_messages: Any = None,
         has_captured_model: bool = False,
         include_host_context: bool = True,
+        update_plan_enabled: bool = True,
     ) -> PromptParts:
         return PromptParts.from_sections(
             self.build_sections(
@@ -740,6 +741,7 @@ class PromptBuilderV2:
                 captured_model_messages=captured_model_messages,
                 has_captured_model=has_captured_model,
                 include_host_context=include_host_context,
+                update_plan_enabled=update_plan_enabled,
             )
         )
 
@@ -760,6 +762,7 @@ class PromptBuilderV2:
         captured_model_messages: Any = None,
         has_captured_model: bool = False,
         include_host_context: bool = True,
+        update_plan_enabled: bool = True,
     ) -> list[PromptSection]:
         """Assemble the ordered, named prompt sections.
 
@@ -782,11 +785,20 @@ class PromptBuilderV2:
             stable_cache_key = f"base:{base_instructions}"
             stable_renderer = lambda text=base_instructions: text
         else:
-            stable_cache_key = f"codex:{model_slug}:{personality}:{has_captured_model}:{_json_fingerprint(captured_model_messages)}"
+            stable_cache_key = f"codex:{model_slug}:{personality}:{has_captured_model}:{update_plan_enabled}:{_json_fingerprint(captured_model_messages)}"
             stable_renderer = lambda: (
-                codex_model_instructions(model_slug, personality, model_messages=captured_model_messages)
+                codex_model_instructions(
+                    model_slug,
+                    personality,
+                    model_messages=captured_model_messages,
+                    update_plan_enabled=update_plan_enabled,
+                )
                 if has_captured_model
-                else build_stable_prompt(model_slug=model_slug, personality=personality)
+                else build_stable_prompt(
+                    model_slug=model_slug,
+                    personality=personality,
+                    update_plan_enabled=update_plan_enabled,
+                )
             )
         sections: list[PromptSection] = [
             system_prompt_section(
@@ -844,8 +856,13 @@ def build_stable_prompt(
     subagent: bool = False,
     model_slug: str = "",
     personality: str | None = None,
+    update_plan_enabled: bool = True,
 ) -> str:
-    return codex_model_instructions(model_slug, personality)
+    return codex_model_instructions(
+        model_slug,
+        personality,
+        update_plan_enabled=update_plan_enabled,
+    )
 
 
 

@@ -1,16 +1,27 @@
 /* @vitest-environment jsdom */
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAppStore } from "../stores";
 import { sendClientCommand, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
-import { FooterRow } from "./FooterRow";
+import { FooterRow, loadComposerAddMenu, loadModelPickerMenu } from "./FooterRow";
+
+beforeAll(async () => {
+  await Promise.all([loadModelPickerMenu(), loadComposerAddMenu()]);
+});
 import { ComposerTextarea } from "./ComposerTextarea";
 import { uploadComposerFiles } from "./uploads";
 import { showChoice, showConfirm } from "../overlays/DialogService";
 import { handleSessionEvent } from "../chat/sessionEvents";
 import { handleRuntimeEvent } from "../chat/runtimeEvents";
 import { normalizeInboundServerEvent } from "../protocol/server-event-validation";
+import {
+  applyServiceTierSetting,
+  getServiceTier,
+  normalizeServiceTier,
+  resetServiceTierStateForTests,
+  setProjectedServiceTier,
+} from "./serviceTierState";
 
 const reasoningPreference = vi.hoisted(() => ({ enabled: ["low", "medium", "high", "xhigh", "max", "ultra"] as string[] | null }));
 vi.mock("../hooks/useDesktopPreferences", () => ({ useDesktopPreferences: () => ({
@@ -28,8 +39,10 @@ vi.hoisted(() => {
   });
 });
 
+const wsFixture = vi.hoisted(() => ({ sessionId: undefined as string | undefined }));
+
 vi.mock("../hooks/useWebSocket", () => ({
-  getWebSocket: () => ({ send: vi.fn() }),
+  getWebSocket: () => ({ send: vi.fn(), ...(wsFixture.sessionId ? { sessionId: wsFixture.sessionId } : {}) }),
 }));
 
 vi.mock("../protocol/ws-outbox", () => ({
@@ -1715,5 +1728,218 @@ describe("FooterRow permission picker", () => {
     fireEvent.keyDown(menu, { key: "Escape" });
     expect(screen.queryByRole("listbox", { name: "更改权限" })).toBeNull();
     await waitFor(() => expect(document.activeElement).toBe(trigger));
+  });
+
+  it("normalizes OpenAI priority to fast, isolates fallbackTier from existing conversations, and guards concurrent tier writes", async () => {
+    resetServiceTierStateForTests();
+    try {
+      expect(normalizeServiceTier("priority")).toBe("fast");
+      expect(normalizeServiceTier("FAST")).toBe("fast");
+      expect(normalizeServiceTier("flex")).toBe("flex");
+      expect(normalizeServiceTier("default")).toBe("");
+
+      // Fallback tier for unsaved/new draft must not leak into an existing conversation.
+      setProjectedServiceTier(null, "fast");
+      expect(getServiceTier(null)).toBe("fast");
+      expect(getServiceTier("conv-existing")).toBe("");
+
+      // Concurrent out-of-order responses must not overwrite a newer selection.
+      let resolveFirst!: (value: unknown) => void;
+      let resolveSecond!: (value: unknown) => void;
+      vi.mocked(sendClientCommandAwaitResult)
+        .mockImplementationOnce(() => new Promise((resolve) => { resolveFirst = resolve; }) as never)
+        .mockImplementationOnce(() => new Promise((resolve) => { resolveSecond = resolve; }) as never);
+
+      const first = applyServiceTierSetting("fast", "conv-race");
+      const second = applyServiceTierSetting("flex", "conv-race");
+      expect(getServiceTier("conv-race")).toBe("flex");
+
+      resolveSecond({
+        type: "command.result",
+        command: "turn.settings.update",
+        level: "success",
+        message: "",
+        data: { status: "applied", service_tier: "flex" },
+      });
+      await second;
+      expect(getServiceTier("conv-race")).toBe("flex");
+
+      resolveFirst({
+        type: "command.result",
+        command: "turn.settings.update",
+        level: "success",
+        message: "",
+        data: { status: "applied", service_tier: "priority" },
+      });
+      await first;
+      expect(getServiceTier("conv-race")).toBe("flex");
+
+      // Speed selector in FooterRow exposes only Standard / Fast / Flex (never a 4th Priority tier).
+      useAppStore.setState({
+        conversationId: "conv-speed-ui",
+        currentProvider: "openai",
+        currentProviderId: "openai",
+        currentModel: "gpt-5.4",
+        availableModels: ["gpt-5.4"],
+      });
+      setProjectedServiceTier("conv-speed-ui", "priority");
+      expect(getServiceTier("conv-speed-ui")).toBe("fast");
+      render(<FooterRow sendState="idle" onSend={() => {}} />);
+      const activeChip = screen.getByRole("button", { name: /关闭 快速 速度档位/ });
+      expect(activeChip.getAttribute("data-service-tier")).toBe("fast");
+      fireEvent.click(screen.getByRole("button", { name: "5.4" }));
+      const speedGroups = screen.getAllByRole("group", { name: "速度档位" });
+      expect(speedGroups.length).toBeGreaterThanOrEqual(1);
+      for (const speedGroup of speedGroups) {
+        expect(speedGroup.textContent).toContain("快速");
+        expect(speedGroup.textContent).toContain("Flex");
+        expect(speedGroup.textContent).not.toMatch(/Priority|优先/i);
+      }
+    } finally {
+      resetServiceTierStateForTests();
+    }
+  });
+
+  it("W15A-HOLD-01 consumers: exposes Custom permissions option when workbenchPreferences.showCustomPermissions is enabled and applies contextWindow override in UsageRing", async () => {
+    const { UsageRing } = await import("../shell/UsageRing");
+    useAppStore.getState().setWorkbenchPreferences({
+      showCustomPermissions: false,
+      agentContextWindowOverride: null,
+      agentAutoCompactLimitOverride: null,
+    });
+    try {
+      const view = render(<FooterRow sendState="idle" onSend={() => {}} />);
+      fireEvent.click(screen.getByRole("button", { name: "更改权限" }));
+      expect(screen.queryByRole("option", { name: /自定义权限/ })).toBeNull();
+
+      act(() => useAppStore.getState().setWorkbenchPreferences({ showCustomPermissions: true }));
+      const customOpt = screen.getByRole("option", { name: /自定义权限/ });
+      fireEvent.click(customOpt);
+      expect(useAppStore.getState().settingsOpen).toBe(true);
+      expect(useAppStore.getState().settingsTab).toBe("config");
+      view.unmount();
+
+      // UsageRing consumes agentContextWindowOverride (50000 / 100000 -> 50% instead of 50000 / 200000 -> 25%)
+      act(() => useAppStore.getState().setWorkbenchPreferences({
+        agentContextWindowOverride: 100_000,
+        agentAutoCompactLimitOverride: 40_000,
+      }));
+      const ringView = render(<UsageRing contextUsage={{ used: 50_000, limit: 200_000 }} />);
+      const indicator = ringView.getByRole("img", { name: /上下文占用：50%/ });
+      expect(indicator).toBeTruthy();
+      ringView.unmount();
+    } finally {
+      useAppStore.getState().setWorkbenchPreferences({
+        showCustomPermissions: false,
+        agentContextWindowOverride: null,
+        agentAutoCompactLimitOverride: null,
+      });
+      useAppStore.setState({ settingsOpen: false });
+    }
+  });
+
+  it("AUDIT261205-FE-028: rolls back official account reasoning effort on PATCH failure, allows immediate retry, and disables/blocks changes while streaming", async () => {
+    const { resetOfficialSelectionCacheForTests } = await import("../hooks/useOfficialAgentSelection");
+    resetOfficialSelectionCacheForTests();
+    wsFixture.sessionId = "footer-official-sess-1";
+    let authoritativeEffort = "low";
+    let patchCalls = 0;
+    let rejectNextPatch = true;
+
+    const makeSnapshot = () => ({
+      binding: {
+        connection_id: "conn-codex",
+        provider: "codex",
+        label: "Codex",
+        model: "gpt-5.4",
+        reasoning_effort: authoritativeEffort,
+      },
+      models: [
+        { id: "gpt-5.4", name: "GPT-5.4", reasoning_efforts: ["low", "medium", "high"], default_reasoning_effort: "medium" },
+      ],
+      connection: { id: "conn-codex", name: "Codex", enabled: true, can_run: true, state: "ready" },
+      unavailable_reason: null,
+    });
+
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (url.includes("/api/official-agents/conversations/conv-official-fe028")) {
+        if (method === "PATCH") {
+          patchCalls += 1;
+          const body = JSON.parse(String(init?.body || "{}")) as { reasoning_effort?: string };
+          if (rejectNextPatch) {
+            rejectNextPatch = false;
+            return new Response(JSON.stringify({ detail: "Official agent update rejected" }), { status: 409 });
+          }
+          authoritativeEffort = body.reasoning_effort ?? authoritativeEffort;
+          return new Response(JSON.stringify(makeSnapshot()), { status: 200 });
+        }
+        return new Response(JSON.stringify(makeSnapshot()), { status: 200 });
+      }
+      if (url.includes("/api/official-agents")) {
+        return new Response(JSON.stringify({
+          providers: [{ id: "codex", name: "Codex", login_mode: "browser" }],
+          connections: [{
+            id: "conn-codex", provider: "codex", name: "Codex", binary_path: "codex",
+            enabled: true, can_run: true, state: "ready", runtime: { available: true },
+            auth: { status: "signed_in" },
+            models: [{ id: "gpt-5.4", name: "GPT-5.4", reasoning_efforts: ["low", "medium", "high"], default_reasoning_effort: "medium" }],
+          }],
+        }), { status: 200 });
+      }
+      return new Response("{}", { status: 404 });
+    }));
+
+    try {
+      useAppStore.setState({
+        isConnected: true,
+        isStreaming: false,
+        conversationId: "conv-official-fe028",
+        activeConversationDraftId: null,
+        pendingConversationSwitchId: null,
+        composerDraftsReady: true,
+      });
+
+      render(<FooterRow sendState="idle" onSend={() => {}} />);
+
+      // Wait for official selection binding (5.4 + 轻度) to hydrate
+      const trigger = await screen.findByRole("button", { name: /模型与推理强度：5\.4，轻度/ });
+      fireEvent.click(trigger);
+
+      // 1) Move slider to index 2 ("high"), PATCH returns 409 -> UI immediately rolls back to "low" (0)!
+      const slider = reasoningThumb();
+      expect(slider.getAttribute("aria-valuenow")).toBe("0");
+      chooseEffortIndex(2);
+      fireEvent.pointerUp(slider);
+
+      await waitFor(() => expect(patchCalls).toBe(1));
+      await waitFor(() => expect(screen.getByRole("button", { name: /模型与推理强度：5\.4，轻度/ })).toBeTruthy());
+      expect(screen.queryByRole("button", { name: /模型与推理强度：5\.4，高/ })).toBeNull();
+      expect(reasoningThumb().getAttribute("aria-valuenow")).toBe("0");
+
+      // 2) Retrying index 2 ("high") is NOT skipped as duplicate, fires 2nd PATCH and commits "高"
+      chooseEffortIndex(2);
+      fireEvent.pointerUp(reasoningThumb());
+      await waitFor(() => expect(patchCalls).toBe(2));
+      await waitFor(() => expect(screen.getByRole("button", { name: /模型与推理强度：5\.4，高/ })).toBeTruthy());
+      expect(reasoningThumb().getAttribute("aria-valuenow")).toBe("2");
+
+      // 3) While streaming: effort control is disabled and step shortcut does NOT fake a new effort or PATCH
+      act(() => useAppStore.setState({ isStreaming: true }));
+      expect(reasoningThumb().getAttribute("aria-disabled")).toBe("true");
+      expect(document.querySelector(".composer-effort-control")?.getAttribute("data-disabled")).toBe("true");
+
+      act(() => {
+        window.dispatchEvent(new CustomEvent("composer:step-reasoning-effort", { detail: { direction: -1, wrap: false } }));
+      });
+      await act(async () => {});
+      expect(patchCalls).toBe(2);
+      expect(screen.getByRole("button", { name: /模型与推理强度：5\.4，高/ })).toBeTruthy();
+    } finally {
+      wsFixture.sessionId = undefined;
+      resetOfficialSelectionCacheForTests();
+      vi.unstubAllGlobals();
+    }
   });
 });

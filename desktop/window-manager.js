@@ -5,6 +5,7 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 const { BrowserWindow, shell, dialog } = require("electron");
 const desktopPreferences = require("./preferences");
+const { atomicWriteTextSync } = require("./utils");
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -18,10 +19,53 @@ const DEFAULT_WINDOW_STATE = {
   x: undefined,
   y: undefined,
   isMaximized: false,
+  isFullScreen: false,
 };
 
+const WINDOW_GEOMETRY_TOKENS = Object.freeze({
+  toolbarHeight: 46,
+  compactHeaderHeight: 44,
+  windowsTitleBarHeight: 36,
+  trafficLightX: 16,
+  trafficLightHeight: 14,
+  defaultSidebarWidth: desktopPreferences.DEFAULT_SIDEBAR_WIDTH ?? 275,
+  minSidebarWidth: desktopPreferences.MIN_SIDEBAR_WIDTH ?? 240,
+  maxSidebarWidth: desktopPreferences.MAX_SIDEBAR_WIDTH ?? 520,
+});
+
 function windowButtonPosition(zoomFactor) {
-  return { x: 16, y: Math.round((46 * zoomFactor - 14) / 2) };
+  const headerHeight = arguments.length > 1 && Number.isFinite(Number(arguments[1])) ? Number(arguments[1]) : 46;
+  return { x: 16, y: Math.round((headerHeight * zoomFactor - 14) / 2) };
+}
+
+function initialWindowBackdropOptions() {
+  let dark = true;
+  let opaqueWindows = false;
+  try {
+    const { nativeTheme } = require("electron");
+    if (typeof nativeTheme?.shouldUseDarkColors === "boolean") {
+      dark = nativeTheme.shouldUseDarkColors;
+    }
+  } catch { /* test context without nativeTheme */ }
+  try {
+    const prefs = desktopPreferences.getPreferences?.() || {};
+    if (typeof prefs.opaqueWindows === "boolean") opaqueWindows = prefs.opaqueWindows;
+    if (prefs.themeMode === "light") dark = false;
+    else if (prefs.themeMode === "dark") dark = true;
+  } catch { /* ignore */ }
+  const backgroundColor = !opaqueWindows && (process.platform === "darwin" || process.platform === "win32")
+    ? "#00000000"
+    : (dark ? "#080808" : "#f9f9f9");
+  const backdrop = {};
+  if (!opaqueWindows && process.platform === "darwin") {
+    backdrop.vibrancy = "menu";
+  } else if (!opaqueWindows && process.platform === "win32") {
+    const buildNumber = Number(require("node:os").release().split(".")[2]);
+    if (Number.isFinite(buildNumber) && buildNumber >= 22621) {
+      backdrop.backgroundMaterial = "mica";
+    }
+  }
+  return { backgroundColor, ...backdrop };
 }
 
 // ---------------------------------------------------------------------------
@@ -31,6 +75,9 @@ function windowButtonPosition(zoomFactor) {
 const mainWindows = new Map();
 const auxiliaryWindows = new Map();
 const windowStateSaveTimers = new Map();
+let systemFocusSuppressed = false;
+let isAppQuitting = false;
+let lastActivePrimaryWindow = null;
 
 // Dependencies injected via init()
 let appendDesktopLog = () => {};
@@ -43,7 +90,10 @@ let getAppRoot = () => process.cwd();
 let onMainWindowCreated = null;
 let onMainWindowClosed = null;
 let onMainWindowCloseCancelled = () => {};
+let onPrimaryWindowClosing = null;
+let isAppQuittingFn = null;
 let onDiagnosticIncident = null;
+let appProtocolReady = false;
 
 // ---------------------------------------------------------------------------
 // Initialization
@@ -60,7 +110,40 @@ function init(deps) {
   if (typeof deps.onMainWindowCreated === "function") onMainWindowCreated = deps.onMainWindowCreated;
   if (typeof deps.onMainWindowClosed === "function") onMainWindowClosed = deps.onMainWindowClosed;
   if (typeof deps.onMainWindowCloseCancelled === "function") onMainWindowCloseCancelled = deps.onMainWindowCloseCancelled;
+  if (typeof deps.onPrimaryWindowClosing === "function") onPrimaryWindowClosing = deps.onPrimaryWindowClosing;
+  if (typeof deps.isAppQuitting === "function") isAppQuittingFn = deps.isAppQuitting;
   if (typeof deps.onDiagnosticIncident === "function") onDiagnosticIncident = deps.onDiagnosticIncident;
+  if (typeof deps.appProtocolReady === "boolean") appProtocolReady = deps.appProtocolReady;
+}
+
+function markAppQuitting() {
+  isAppQuitting = true;
+  const primary = getPrimaryWindows()[0] || getMainWindow();
+  if (primary && !primary.isDestroyed?.()) {
+    try { persistWindowState(primary); } catch {}
+  }
+}
+
+function resetAppQuitting() {
+  isAppQuitting = false;
+}
+
+function getAppQuitting() {
+  return isAppQuitting || (typeof isAppQuittingFn === "function" && isAppQuittingFn() === true);
+}
+
+function isPrimaryMainWindowRecord(record) {
+  return Boolean(record && !record.popout && !record.detached);
+}
+
+function getPrimaryWindows() {
+  return Array.from(mainWindows.values())
+    .filter((record) => isPrimaryMainWindowRecord(record) && record.window && !record.window.isDestroyed?.())
+    .map((record) => record.window);
+}
+
+function setAppProtocolReady(ready) {
+  appProtocolReady = Boolean(ready);
 }
 
 // ---------------------------------------------------------------------------
@@ -87,6 +170,9 @@ function sanitizeWindowState(rawState) {
 
   if (typeof rawState.isMaximized === "boolean") {
     nextState.isMaximized = rawState.isMaximized;
+  }
+  if (typeof rawState.isFullScreen === "boolean") {
+    nextState.isFullScreen = rawState.isFullScreen;
   }
 
   if (nextState.x !== undefined && nextState.y !== undefined) {
@@ -133,7 +219,8 @@ function persistOneWindowState(win) {
   const record = getWindowRecord(win);
 
   try {
-    const bounds = win.isMaximized()
+    const isFullScreen = typeof win.isFullScreen === "function" ? win.isFullScreen() : false;
+    const bounds = (win.isMaximized() || isFullScreen)
       ? win.getNormalBounds()
       : win.getBounds();
     const payload = {
@@ -143,10 +230,10 @@ function persistOneWindowState(win) {
       width: bounds.width,
       height: bounds.height,
       isMaximized: win.isMaximized(),
+      isFullScreen,
     };
     const statePath = getWindowStateFilePath(record.windowOwnerId);
-    fs.mkdirSync(path.dirname(statePath), { recursive: true });
-    fs.writeFileSync(statePath, JSON.stringify(payload, null, 2), "utf8");
+    atomicWriteTextSync(statePath, JSON.stringify(payload, null, 2));
   } catch (error) {
     appendDesktopLog(`[desktop] failed to persist window state: ${error.message}`);
   }
@@ -214,6 +301,18 @@ function getFrontendTarget() {
     );
   }
 
+  let isPackaged = false;
+  try {
+    isPackaged = Boolean(require("electron").app?.isPackaged);
+  } catch { /* test context */ }
+  const useAppProtocol = appProtocolReady && (
+    process.env.MINICODE_USE_APP_PROTOCOL === "1"
+    || (isPackaged && process.env.MINICODE_USE_FILE_PROTOCOL !== "1")
+  );
+  if (useAppProtocol) {
+    return { type: "url", value: "app://-/index.html", distFile: frontendDistFile };
+  }
+
   return { type: "file", value: frontendDistFile };
 }
 
@@ -251,19 +350,32 @@ function isTrustedRendererUrl(target, candidateUrl) {
     if (expected.protocol === "file:") {
       return candidate.protocol === "file:" && candidate.pathname === expected.pathname;
     }
+    if (expected.protocol === "app:") {
+      return candidate.protocol === "app:" && candidate.host === expected.host;
+    }
     return candidate.origin === expected.origin;
   } catch {
     return false;
   }
 }
 
-async function createMainWindow() {
+async function createMainWindow({ deferShow = false } = {}) {
   const existing = getMainWindow();
   if (existing) {
     focusMainWindow(existing);
     return existing;
   }
-  return createNewWindow({ restoreLastConversation: true });
+  return createNewWindow({ restoreLastConversation: true, deferShow });
+}
+
+function revealMainWindow(win) {
+  if (!win || win.isDestroyed?.()) return false;
+  const record = mainWindows.get(win.webContents);
+  if (record) record.deferShow = false;
+  if (!record || record.readyToShow) {
+    if (!win.isVisible?.()) win.show?.();
+  }
+  return true;
 }
 
 function nextWindowOwnerId() {
@@ -275,13 +387,16 @@ function nextWindowOwnerId() {
 }
 
 async function createNewWindow({ conversationId = null, restoreLastConversation = false, remoteHostId = null, runtime = null, settingsTab,
-  windowOwnerId: requestedOwnerId, popout = false, initialWorkspaceRoot = "", initialSettingsTarget } = {}) {
+  windowOwnerId: requestedOwnerId, popout = false, detached = false, detachedKind = null, sourceWindowInstanceId = null, detachedTarget = null,
+  initialWorkspaceRoot = "", initialSettingsTarget, deferShow = false } = {}) {
   const { app } = require("electron");
   const target = getFrontendTarget();
   const windowOwnerId = requestedOwnerId ?? nextWindowOwnerId();
   const windowInstanceId = crypto.randomUUID();
   const windowBindingToken = crypto.randomBytes(32).toString("hex");
   const savedWindowState = readWindowState(windowOwnerId);
+  const initialBackdrop = initialWindowBackdropOptions();
+  const isCompactHeader = Boolean(popout || detached);
   const mainWindow = new BrowserWindow({
     x: savedWindowState.x,
     y: savedWindowState.y,
@@ -293,10 +408,10 @@ async function createNewWindow({ conversationId = null, restoreLastConversation 
     maximizable: true,
     show: false,
     ...(process.platform === "darwin"
-      ? { titleBarStyle: "hiddenInset", trafficLightPosition: windowButtonPosition(1), acceptFirstMouse: true }
+      ? { titleBarStyle: "hiddenInset", trafficLightPosition: windowButtonPosition(1, isCompactHeader ? 44 : 46), acceptFirstMouse: true }
       : { frame: false }),
     autoHideMenuBar: true,
-    backgroundColor: "#080808",
+    ...initialBackdrop,
     title: "MiniCode",
     icon: desktopIconPath,
     webPreferences: {
@@ -311,51 +426,162 @@ async function createNewWindow({ conversationId = null, restoreLastConversation 
         ...getRendererAdditionalArguments(),
         `--minicode-window-owner-id=${windowOwnerId}`,
         `--minicode-window-instance-id=${windowInstanceId}`,
+        ...(detached ? ["--minicode-window-mode=detached"] : []),
+        ...(detached && detachedKind ? [`--minicode-detached-kind=${detachedKind}`] : []),
+        ...(detached && sourceWindowInstanceId ? [`--minicode-source-window-instance-id=${sourceWindowInstanceId}`] : []),
         ...(remoteHostId ? [`--minicode-remote-host-id=${remoteHostId}`] : []),
       ],
     },
   });
+  const normalizedWorkspaceRoot = typeof initialWorkspaceRoot === "string" ? initialWorkspaceRoot.trim() : "";
+  const initialNavigation = initialSettingsTarget
+    ? { conversationId: null, settingsTarget: initialSettingsTarget }
+    : popout
+      ? { conversationId, popout, workspaceRoot: normalizedWorkspaceRoot, restoreLastConversation }
+      : detached
+        ? {
+            conversationId,
+            detached: true,
+            ...(detachedKind ? { detachedKind } : {}),
+            ...(sourceWindowInstanceId ? { sourceWindowInstanceId } : {}),
+            ...(normalizedWorkspaceRoot ? { workspaceRoot: normalizedWorkspaceRoot } : {}),
+            ...(detachedTarget ? { detachedTarget } : {}),
+          }
+        : restoreLastConversation
+          ? (normalizedWorkspaceRoot ? { conversationId: null, workspaceRoot: normalizedWorkspaceRoot, restoreLastConversation } : null)
+          : { conversationId, ...(normalizedWorkspaceRoot ? { workspaceRoot: normalizedWorkspaceRoot } : {}) };
   const record = { window: mainWindow, webContents: mainWindow.webContents, windowOwnerId, windowInstanceId, windowBindingToken,
-    remoteHostId, runtime, initialNavigation: initialSettingsTarget ? { conversationId: null, settingsTarget: initialSettingsTarget }
-      : popout ? { conversationId, popout, workspaceRoot: initialWorkspaceRoot, restoreLastConversation }
-      : restoreLastConversation ? null : { conversationId },
+    remoteHostId, runtime, initialNavigation,
     pendingProviderSettings: settingsTab === "provider",
-    nativeCloseAttempt: false, requestedReload: null, unloadIntent: null };
+    popout: Boolean(popout),
+    detached: Boolean(detached),
+    detachedKind: detachedKind || null,
+    sourceWindowInstanceId: sourceWindowInstanceId || null,
+    detachedTarget: detachedTarget || null,
+    deferShow: Boolean(deferShow), readyToShow: false,
+    nativeCloseAttempt: false, requestedReload: null, unloadIntent: null,
+    closeDialogPending: false,
+    unsentReviewComments: { count: 0, conversationId: "", summary: "" } };
   mainWindows.set(record.webContents, record);
+  if (isPrimaryMainWindowRecord(record)) {
+    lastActivePrimaryWindow = mainWindow;
+  }
 
   if (onMainWindowCreated) onMainWindowCreated(mainWindow, record);
 
   mainWindow.on("ready-to-show", () => {
-    mainWindow.show();
+    record.readyToShow = true;
+    if (!record.deferShow && !mainWindow.isDestroyed?.()) {
+      mainWindow.show();
+    }
+  });
+
+  mainWindow.on("focus", () => {
+    if (isPrimaryMainWindowRecord(record)) {
+      lastActivePrimaryWindow = mainWindow;
+      record.hiddenOnClose = false;
+    }
   });
 
   mainWindow.on("move", () => queueWindowStatePersist(mainWindow));
   mainWindow.on("resize", () => queueWindowStatePersist(mainWindow));
   mainWindow.on("maximize", () => queueWindowStatePersist(mainWindow));
   mainWindow.on("unmaximize", () => queueWindowStatePersist(mainWindow));
+  mainWindow.on("enter-full-screen", () => queueWindowStatePersist(mainWindow));
+  mainWindow.on("leave-full-screen", () => queueWindowStatePersist(mainWindow));
   mainWindow.on("close", (event) => {
     const source = record.closeSource ?? "native";
     record.closeSource = undefined;
-    if (!record.closeConfirmed && desktopPreferences.needsCloseConfirmation(source)) {
+    if (record.closeDialogPending) {
       event.preventDefault();
+      return;
+    }
+    const unsentCount = Number(record.unsentReviewComments?.count) || 0;
+    const needsClosePref = desktopPreferences.needsCloseConfirmation(source);
+    if (!record.closeConfirmed && (unsentCount > 0 || needsClosePref)) {
+      event.preventDefault();
+      record.closeDialogPending = true;
       const locale = desktopPreferences.getPreferences().localeOverride ?? require("electron").app.getLocale();
       const chinese = /^zh(?:[-_](?:cn|sg|hans.*))?$/i.test(locale);
-      void dialog.showMessageBox(mainWindow, {
-        type: "question", title: chinese ? "关闭窗口" : "Close window", message: chinese ? "关闭这个 MiniCode 窗口？" : "Close this MiniCode window?", buttons: chinese ? ["取消", "关闭"] : ["Cancel", "Close"], defaultId: 0, cancelId: 0,
-      }).then(({ response }) => {
+      const summary = typeof record.unsentReviewComments?.summary === "string" ? record.unsentReviewComments.summary.trim() : "";
+      const boxOptions = unsentCount > 0
+        ? {
+            type: "warning",
+            title: chinese ? "存在未发送的本地评审评论" : "Unsent local review comments",
+            message: chinese
+              ? `当前窗口还有 ${unsentCount} 条未发送的本地 Git 评审评论。确认关闭并丢弃吗？`
+              : `This window has ${unsentCount} unsent local Git review comment${unsentCount === 1 ? "" : "s"}. Close anyway?`,
+            ...(summary ? { detail: summary.slice(0, 300) } : {}),
+            buttons: chinese ? ["取消", "仍要关闭"] : ["Cancel", "Close Anyway"],
+            defaultId: 0,
+            cancelId: 0,
+          }
+        : {
+            type: "question",
+            title: chinese ? "关闭窗口" : "Close window",
+            message: chinese ? "关闭这个 MiniCode 窗口？" : "Close this MiniCode window?",
+            buttons: chinese ? ["取消", "关闭"] : ["Cancel", "Close"],
+            defaultId: 0,
+            cancelId: 0,
+          };
+      void dialog.showMessageBox(mainWindow, boxOptions).then(({ response }) => {
+        record.closeDialogPending = false;
         if (response === 1) { record.closeConfirmed = true; mainWindow.close(); }
-        else onMainWindowCloseCancelled(mainWindow);
+        else {
+          if (!mainWindow.isDestroyed?.()) mainWindow.emit("close-cancelled");
+          onMainWindowCloseCancelled(mainWindow);
+        }
+      }, () => {
+        record.closeDialogPending = false;
+        if (!mainWindow.isDestroyed?.()) mainWindow.emit("close-cancelled");
+        onMainWindowCloseCancelled(mainWindow);
       });
+      return;
+    }
+    clearWindowStateSaveTimer(mainWindow);
+    persistWindowState(mainWindow);
+    const isPrimary = isPrimaryMainWindowRecord(record);
+    const hasOtherPrimary = isPrimary && getPrimaryWindows().some((candidate) => candidate !== mainWindow);
+    if (
+      process.platform === "darwin"
+      && !getAppQuitting()
+      && isPrimary
+      && !hasOtherPrimary
+      && typeof mainWindow.hide === "function"
+    ) {
+      record.closeConfirmed = false;
+      record.nativeCloseAttempt = false;
+      record.hiddenOnClose = true;
+      if (typeof onPrimaryWindowClosing === "function") {
+        try { onPrimaryWindowClosing(mainWindow, record); } catch {}
+      }
+      if (mainWindow.isFullScreen?.()) {
+        event.preventDefault();
+        if (!record.pendingHideAfterFullScreen) {
+          record.pendingHideAfterFullScreen = true;
+          mainWindow.once("leave-full-screen", () => {
+            record.pendingHideAfterFullScreen = false;
+            if (!getAppQuitting() && record.hiddenOnClose && !mainWindow.isDestroyed?.()) {
+              mainWindow.hide();
+            }
+          });
+          mainWindow.setFullScreen(false);
+        }
+        return;
+      }
+      event.preventDefault();
+      mainWindow.hide();
       return;
     }
     record.nativeCloseAttempt = true;
     record.requestedReload = null;
-    clearWindowStateSaveTimer(mainWindow);
-    persistWindowState(mainWindow);
   });
 
   mainWindow.on("closed", () => {
     clearWindowStateSaveTimer(mainWindow);
+    if (lastActivePrimaryWindow === mainWindow) {
+      lastActivePrimaryWindow = null;
+    }
     mainWindows.delete(record.webContents);
     if (onMainWindowClosed) onMainWindowClosed(mainWindow, record);
   });
@@ -371,7 +597,9 @@ async function createNewWindow({ conversationId = null, restoreLastConversation 
     record.requestedReload = null;
     record.unloadIntent = null;
     record.closeConfirmed = false;
+    record.closeDialogPending = false;
     record.closeSource = undefined;
+    record.unsentReviewComments = { count: 0, conversationId: "", summary: "" };
   });
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
@@ -410,7 +638,9 @@ async function createNewWindow({ conversationId = null, restoreLastConversation 
     mainWindow.webContents.openDevTools();
   }
 
-  if (savedWindowState.isMaximized) {
+  if (savedWindowState.isFullScreen) {
+    mainWindow.setFullScreen(true);
+  } else if (savedWindowState.isMaximized) {
     mainWindow.maximize();
   }
 
@@ -424,16 +654,72 @@ async function createNewWindow({ conversationId = null, restoreLastConversation 
 function getWindowState(win) {
   return {
     isMaximized: win.isMaximized(),
-    isFocused: win.isFocused(),
+    isFocused: !(typeof systemFocusSuppressed === "boolean" && systemFocusSuppressed) && win.isFocused(),
     isFullScreen: win.isFullScreen(),
     zoomFactor: win.webContents.getZoomFactor(),
   };
 }
 
+function setSystemFocusSuppressed(suppressed) {
+  const next = Boolean(suppressed);
+  if (systemFocusSuppressed === next) return;
+  systemFocusSuppressed = next;
+  for (const win of getMainWindows()) {
+    if (!win.isDestroyed()) publishWindowState(win);
+  }
+}
+
+function isSystemFocusSuppressed() {
+  return systemFocusSuppressed;
+}
+
 function publishWindowState(win) {
   const state = getWindowState(win);
-  if (process.platform === "darwin") win.setWindowButtonPosition(windowButtonPosition(state.zoomFactor));
+  const record = typeof mainWindows !== "undefined" && win?.webContents ? mainWindows.get(win.webContents) : null;
+  if (process.platform === "darwin") {
+    win.setWindowButtonPosition(windowButtonPosition(state.zoomFactor, (record?.popout || record?.detached) ? 44 : 46));
+  }
   win.webContents.send("minicode:window:state", state);
+}
+
+function focusSourceWindow(win) {
+  const record = win ? getWindowRecord(win) : null;
+  if (!record || (!record.detached && !record.sourceWindowInstanceId)) return null;
+  const expectedRemoteHostId = record.remoteHostId ?? null;
+  const matchesHost = (candidate) => Boolean(
+    candidate
+    && candidate !== win
+    && !candidate.isDestroyed?.()
+    && (getWindowRecord(candidate)?.remoteHostId ?? null) === expectedRemoteHostId,
+  );
+  const sourceId = record.sourceWindowInstanceId;
+  let sourceWin = sourceId ? getWindowByInstanceId(sourceId) : null;
+  if (!matchesHost(sourceWin)) {
+    sourceWin = getMainWindows().find((candidate) => matchesHost(candidate)) || null;
+  }
+  if (!sourceWin) return null;
+  focusMainWindow(sourceWin);
+  return sourceWin;
+}
+
+function showLastActivePrimaryWindow() {
+  const candidate = lastActivePrimaryWindow && !lastActivePrimaryWindow.isDestroyed?.()
+    ? lastActivePrimaryWindow
+    : (getPrimaryWindows()[0] || null);
+  if (!candidate || candidate.isDestroyed?.()) {
+    lastActivePrimaryWindow = null;
+    return null;
+  }
+  const record = getWindowRecord(candidate);
+  if (record) {
+    record.hiddenOnClose = false;
+    record.pendingHideAfterFullScreen = false;
+    record.deferShow = false;
+  }
+  if (candidate.isMinimized?.()) candidate.restore();
+  candidate.show?.();
+  candidate.focus?.();
+  return candidate;
 }
 
 function getMainWindow() {
@@ -459,9 +745,9 @@ function getWindowForSender(sender) {
   return mainWindows.get(sender)?.window || null;
 }
 
-function registerAuxiliaryWindow(window, { kind, windowOwnerId, runtime }) {
+function registerAuxiliaryWindow(window, { kind, windowOwnerId = null, runtime = {} } = {}) {
   const record = { window, webContents: window.webContents, kind, windowOwnerId, runtime,
-    remoteHostId: runtime.remoteHost?.id ?? null, windowInstanceId: crypto.randomUUID(),
+    remoteHostId: runtime?.remoteHost?.id ?? null, windowInstanceId: crypto.randomUUID(),
     windowBindingToken: crypto.randomBytes(32).toString("hex"),
     nativeCloseAttempt: false, requestedReload: null, unloadIntent: null };
   auxiliaryWindows.set(record.webContents, record);
@@ -529,6 +815,282 @@ function resumeUnload(window, intentId) {
   return true;
 }
 
+function setUnsentReviewComments(window, payload = {}) {
+  const record = getWindowRecord(window);
+  if (!record) return { count: 0, conversationId: "", summary: "" };
+  const rawCount = typeof payload === "number" ? payload : payload?.count;
+  const count = Number.isFinite(Number(rawCount)) ? Math.max(0, Math.min(10_000, Math.floor(Number(rawCount)))) : 0;
+  const conversationId = typeof payload?.conversationId === "string" ? payload.conversationId.trim().slice(0, 128) : "";
+  const summary = typeof payload?.summary === "string" ? payload.summary.trim().slice(0, 300) : "";
+  record.unsentReviewComments = { count, conversationId, summary };
+  return { ...record.unsentReviewComments };
+}
+
+function setWindowTitle(window, rawTitle) {
+  if (!window || window.isDestroyed?.()) return "";
+  const normalized = typeof rawTitle === "string"
+    ? rawTitle.replace(/[\r\n\0]+/g, " ").trim().slice(0, 160)
+    : "";
+  const nextTitle = normalized || "MiniCode";
+  const record = getWindowRecord(window);
+  if (record) record.title = nextTitle;
+  try {
+    if (typeof window.setTitle === "function") window.setTitle(nextTitle);
+  } catch {}
+  return nextTitle;
+}
+
+const presentationSlideshows = new Map();
+
+function buildSlideshowWindowHtml(role, title) {
+  const safeTitle = String(title || "MiniCode Presentation")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+  const heading = role === "notes" ? `${safeTitle} — Presenter Notes` : safeTitle;
+  const isNotes = role === "notes";
+  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: https: http:;"><title>${heading}</title><style>*{box-sizing:border-box}body{margin:0;background:#0d0e12;color:#f5f5f5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;display:flex;flex-direction:column;height:100vh;overflow:hidden}header{padding:10px 16px;border-bottom:1px solid #262830;font-size:13px;display:flex;justify-content:space-between;align-items:center;flex-shrink:0}main{flex:1;min-height:0;padding:16px;display:flex;gap:16px;overflow:hidden}.stage-shell{flex:1;min-width:0;min-height:0;display:flex;align-items:center;justify-content:center;overflow:hidden}.slide-frame{position:relative;overflow:hidden;border-radius:8px;box-shadow:0 16px 48px rgba(0,0,0,0.45);transform-origin:center center;flex-shrink:0;color:#111}.slide-el{position:absolute;box-sizing:border-box;overflow:hidden}.slide-text{width:100%;height:100%;white-space:pre-wrap;word-break:break-word;line-height:1.35;padding:4px 6px}.slide-img{width:100%;height:100%;object-fit:contain;display:block}.slide-img-fallback{width:100%;height:100%;display:flex;align-items:center;justify-content:center;font-size:12px;color:#64748b;background:rgba(148,163,184,0.12);padding:8px;text-align:center}.slide-shape{width:100%;height:100%;position:relative;display:flex;align-items:center;justify-content:center;text-align:center;padding:6px}.slide-chart{width:100%;height:100%;display:flex;flex-direction:column;background:rgba(255,255,255,0.92);border-radius:6px;padding:6px 8px}.slide-chart-title{font-size:12px;font-weight:600;color:#1e293b;margin-bottom:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.notes-rail{width:340px;flex-shrink:0;display:flex;flex-direction:column;gap:12px;min-height:0}.next-card{background:#181a20;border:1px solid #2b2e38;border-radius:8px;padding:10px;display:flex;flex-direction:column;gap:8px}.next-label{font-size:11px;text-transform:uppercase;letter-spacing:0.04em;color:#94a3b8}.next-preview{width:100%;height:160px;display:flex;align-items:center;justify-content:center;overflow:hidden;background:#0b0c10;border-radius:6px}pre{flex:1;min-height:0;overflow:auto;white-space:pre-wrap;font-family:inherit;font-size:15px;line-height:1.55;margin:0;padding:12px;background:#181a20;border:1px solid #2b2e38;border-radius:8px;color:#e5e7eb}</style></head><body><header><span id="slide-counter">Slide 1</span><span id="slide-timer">00:00</span></header><main><div id="stage-shell" class="stage-shell"><div id="slide-body" class="slide-frame"></div></div><aside id="notes-rail" class="notes-rail" style="display:${isNotes ? "flex" : "none"}"><div class="next-card"><span class="next-label">Next Slide</span><div id="next-preview" class="next-preview"></div></div><pre id="slide-notes"></pre></aside></main><script>(function(){var IS_NOTES=${isNotes ? "true" : "false"};var SVG_NS="http://www.w3.org/2000/svg";var PALETTE=["#2563eb","#10b981","#f59e0b","#ef4444","#8b5cf6","#06b6d4"];var SAFE_COLOR=/^(?:#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})|[a-zA-Z]{3,24}|(?:rgb|rgba|hsl|hsla)\\(\\s*[0-9.%\\s,/+-]+\\))$/;var SAFE_GRADIENT=/^(?:linear|radial)-gradient\\([0-9a-zA-Z#%.,\\s/+-]+\\)$/;var lastState=null;var safeBg=function(v){if(typeof v!=="string")return"#ffffff";var t=v.trim();if(SAFE_COLOR.test(t)||SAFE_GRADIENT.test(t))return t;return"#ffffff";};var safeColor=function(v,fb){if(typeof v!=="string")return fb;var t=v.trim();return SAFE_COLOR.test(t)?t:fb;};var safeImg=function(src){if(typeof src!=="string")return"";var t=src.trim();if(/^data:image\\/(png|jpeg|jpg|gif|webp|svg\\+xml|bmp);base64,/i.test(t))return t;if(/^https?:\\/\\//i.test(t))return t;return"";};var dimsFor=function(ar){if(ar==="4:3")return{w:800,h:600};if(ar==="16:10")return{w:800,h:500};return{w:800,h:450};};var fmt=function(ms){var s=Math.max(0,Math.floor((Number(ms)||0)/1000));var m=String(Math.floor(s/60)).padStart(2,"0");var r=String(s%60).padStart(2,"0");return m+":"+r;};var svgEl=function(tag,attrs){var n=document.createElementNS(SVG_NS,tag);if(attrs){Object.keys(attrs).forEach(function(k){if(attrs[k]!==undefined&&attrs[k]!==null)n.setAttribute(k,String(attrs[k]));});}return n;};var renderChart=function(el){var wrap=document.createElement("div");wrap.className="slide-chart";var cfg=el.chart||el;var title=cfg.title||el.title||"";if(title){var h=document.createElement("div");h.className="slide-chart-title";h.textContent=String(title);wrap.appendChild(h);}var cats=Array.isArray(cfg.categories)?cfg.categories:[];var series=Array.isArray(cfg.series)&&cfg.series.length?cfg.series:[{name:"Series 1",values:Array.isArray(cfg.values)?cfg.values:[30,55,40,75]}];var kind=String(cfg.chartType||cfg.type||"bar").toLowerCase();var svg=svgEl("svg",{viewBox:"0 0 320 180",preserveAspectRatio:"xMidYMid meet"});svg.style.width="100%";svg.style.flex="1";svg.style.minHeight="0";if(kind==="pie"||kind==="doughnut"){var vals=(series[0]&&Array.isArray(series[0].values)?series[0].values:[]).map(function(x){return Math.max(0,Number(x)||0);});var sum=vals.reduce(function(a,b){return a+b;},0)||1;var ang=-Math.PI/2;for(var i=0;i<vals.length;i+=1){var frac=vals[i]/sum;var next=ang+frac*Math.PI*2;var x1=160+68*Math.cos(ang),y1=90+68*Math.sin(ang);var x2=160+68*Math.cos(next),y2=90+68*Math.sin(next);var large=frac>0.5?1:0;var d="M 160 90 L "+x1+" "+y1+" A 68 68 0 "+large+" 1 "+x2+" "+y2+" Z";svg.appendChild(svgEl("path",{d:d,fill:PALETTE[i%PALETTE.length],stroke:"#fff","stroke-width":1.5}));ang=next;}if(kind==="doughnut"){svg.appendChild(svgEl("circle",{cx:160,cy:90,r:34,fill:"#fff"}));}}else{var maxV=1;series.forEach(function(s){(Array.isArray(s.values)?s.values:[]).forEach(function(v){var n=Number(v)||0;if(n>maxV)maxV=n;});});var count=Math.max(1,cats.length,series.reduce(function(m,s){return Math.max(m,(s.values||[]).length);},0));svg.appendChild(svgEl("line",{x1:28,y1:156,x2:306,y2:156,stroke:"#cbd5e1","stroke-width":1}));svg.appendChild(svgEl("line",{x1:28,y1:16,x2:28,y2:156,stroke:"#cbd5e1","stroke-width":1}));if(kind==="line"||kind==="area"||kind==="scatter"){series.forEach(function(s,si){var vals=Array.isArray(s.values)?s.values:[];var color=safeColor(s.color,PALETTE[si%PALETTE.length]);var pts=[];for(var j=0;j<vals.length;j+=1){var px=36+(count>1?(j/(count-1))*260:130);var py=152-(Math.max(0,Number(vals[j])||0)/maxV)*128;pts.push(px+","+py);svg.appendChild(svgEl("circle",{cx:px,cy:py,r:3.2,fill:color}));}if(kind!=="scatter"&&pts.length>1){svg.appendChild(svgEl("polyline",{points:pts.join(" "),fill:"none",stroke:color,"stroke-width":2.2}));}});}else{var slot=268/count;var bw=Math.max(6,(slot-8)/Math.max(1,series.length));series.forEach(function(s,si){var vals=Array.isArray(s.values)?s.values:[];var color=safeColor(s.color,PALETTE[si%PALETTE.length]);for(var j=0;j<vals.length;j+=1){var hVal=(Math.max(0,Number(vals[j])||0)/maxV)*132;var bx=32+j*slot+si*bw;svg.appendChild(svgEl("rect",{x:bx,y:156-hVal,width:Math.max(4,bw-2),height:hVal,rx:2,fill:color}));}});}}wrap.appendChild(svg);return wrap;};var renderSlideInto=function(container,slide,aspectRatio,maxW,maxH){container.textContent="";var dims=dimsFor(aspectRatio);var scale=Math.min(Math.max(0.1,(maxW||dims.w)/dims.w),Math.max(0.1,(maxH||dims.h)/dims.h));container.style.width=dims.w+"px";container.style.height=dims.h+"px";container.style.transform="scale("+scale+")";container.style.background=safeBg(slide&&slide.background);var els=Array.isArray(slide&&slide.elements)?slide.elements:[];for(var i=0;i<els.length;i+=1){var el=els[i];if(!el||typeof el!=="object")continue;var wrap=document.createElement("div");wrap.className="slide-el";wrap.setAttribute("data-element-kind",String(el.kind||"text"));wrap.style.left=(Number(el.x)||0)+"px";wrap.style.top=(Number(el.y)||0)+"px";wrap.style.width=Math.max(16,Number(el.width)||160)+"px";wrap.style.height=Math.max(16,Number(el.height)||48)+"px";if(Number(el.rotation)){wrap.style.transform="rotate("+Number(el.rotation)+"deg)";}if(typeof el.opacity==="number"&&isFinite(el.opacity)){wrap.style.opacity=String(Math.max(0,Math.min(1,el.opacity)));}var b=el.border;var hasBorder=b&&b.style&&b.style!=="none";var borderCss=hasBorder?(Math.max(1,Number(b.width)||1)+"px "+String(b.style)+" "+safeColor(b.color,"#2563eb")):"";if(el.kind==="image"){var src=safeImg(el.src);if(src){var img=document.createElement("img");img.className="slide-img";img.src=src;img.alt=String(el.alt||"");if(el.crop&&typeof el.crop==="object"){var c=el.crop;var topP=Math.max(0,Math.min(90,(Number(c.top)||0)*100));var rightP=Math.max(0,Math.min(90,(Number(c.right)||0)*100));var bottomP=Math.max(0,Math.min(90,(Number(c.bottom)||0)*100));var leftP=Math.max(0,Math.min(90,(Number(c.left)||0)*100));img.style.clipPath="inset("+topP+"% "+rightP+"% "+bottomP+"% "+leftP+"%)";}if(borderCss)wrap.style.border=borderCss;img.onerror=function(){wrap.textContent="";var fb=document.createElement("div");fb.className="slide-img-fallback";fb.textContent=String(el.alt||"Image unavailable");wrap.appendChild(fb);};wrap.appendChild(img);}else{var fb=document.createElement("div");fb.className="slide-img-fallback";fb.textContent=String(el.alt||"Image unavailable");wrap.appendChild(fb);}}else if(el.kind==="chart"){if(borderCss)wrap.style.border=borderCss;wrap.appendChild(renderChart(el));}else if(el.kind==="shape"){var box=document.createElement("div");box.className="slide-shape";var shape=String(el.shape||"rectangle");var fill=safeColor(el.fill,"#dbeafe");var stroke=hasBorder?safeColor(b.color,"#2563eb"):"none";var sw=hasBorder?Math.max(1,Number(b.width)||2):0;if(shape==="triangle"||shape==="diamond"||shape==="arrow"||shape==="callout"){var ssvg=svgEl("svg",{viewBox:"0 0 100 100",preserveAspectRatio:"none"});ssvg.style.position="absolute";ssvg.style.inset="0";ssvg.style.width="100%";ssvg.style.height="100%";if(shape==="callout"){ssvg.appendChild(svgEl("path",{d:"M8,6 H92 Q96,6 96,10 V70 Q96,74 92,74 H36 L16,95 L22,74 H8 Q4,74 4,70 V10 Q4,6 8,6 Z",fill:fill,stroke:stroke,"stroke-width":sw}));}else{var pts=shape==="triangle"?"50,3 97,97 3,97":(shape==="diamond"?"50,3 97,50 50,97 3,50":"3,28 64,28 64,6 97,50 64,94 64,72 3,72");ssvg.appendChild(svgEl("polygon",{points:pts,fill:fill,stroke:stroke,"stroke-width":sw}));}box.appendChild(ssvg);}else{box.style.background=fill;if(borderCss)box.style.border=borderCss;if(shape==="ellipse"||shape==="circle")box.style.borderRadius="50%";else if(shape==="rounded")box.style.borderRadius="12px";}if(el.text){var span=document.createElement("span");span.style.position="relative";span.style.zIndex="1";span.style.color=safeColor(el.color,"#0f172a");span.style.fontSize=(Number(el.fontSize)||16)+"px";span.textContent=String(el.text);box.appendChild(span);}wrap.appendChild(box);}else{var txt=document.createElement("div");txt.className="slide-text";txt.style.color=safeColor(el.color,"#0f172a");txt.style.fontSize=(Number(el.fontSize)||20)+"px";if(el.bold)txt.style.fontWeight="700";if(el.italic)txt.style.fontStyle="italic";if(el.underline)txt.style.textDecoration="underline";if(el.align)txt.style.textAlign=String(el.align);if(el.fill)txt.style.background=safeColor(el.fill,"transparent");if(borderCss)txt.style.border=borderCss;txt.textContent=String(el.text||el.title||"");wrap.appendChild(txt);}container.appendChild(wrap);}};var render=function(st){if(!st||typeof st!=="object")return;lastState=st;var counter=document.getElementById("slide-counter");var timer=document.getElementById("slide-timer");var shell=document.getElementById("stage-shell");var body=document.getElementById("slide-body");var notes=document.getElementById("slide-notes");var nextWrap=document.getElementById("next-preview");if(counter)counter.textContent="Slide "+((st.currentSlideIndex||0)+1)+" / "+(st.totalSlides||1);if(timer)timer.textContent=fmt(st.elapsedMs);if(body&&shell){var rect=shell.getBoundingClientRect();renderSlideInto(body,st.activeSlide,st.aspectRatio,rect.width||800,rect.height||450);}if(IS_NOTES&&nextWrap){nextWrap.textContent="";if(st.nextSlide){var nextFrame=document.createElement("div");nextFrame.className="slide-frame";nextWrap.appendChild(nextFrame);var nrect=nextWrap.getBoundingClientRect();renderSlideInto(nextFrame,st.nextSlide,st.aspectRatio,nrect.width||280,nrect.height||150);}else{nextWrap.textContent="End of presentation";}}if(notes){notes.textContent=IS_NOTES?String(st.speakerNotes||""):"";}};window.addEventListener("resize",function(){if(lastState)render(lastState);});if(window.__MINICODE_SLIDESHOW__&&typeof window.__MINICODE_SLIDESHOW__.onSlideshowState==="function"){window.__MINICODE_SLIDESHOW__.onSlideshowState(render);}})();</script></body></html>`;
+}
+
+function getAllDisplaysSafe() {
+  try {
+    const electron = require("electron");
+    if (electron?.screen && typeof electron.screen.getAllDisplays === "function") {
+      return electron.screen.getAllDisplays() || [];
+    }
+  } catch { /* test context without screen */ }
+  return [];
+}
+
+function serializeSlideshowState(entry) {
+  const now = Date.now();
+  const elapsedMs = entry.timerRunning
+    ? entry.elapsedBeforeStartMs + Math.max(0, now - entry.timerStartedAt)
+    : entry.elapsedBeforeStartMs;
+  const activeSlide = entry.slides[entry.currentSlideIndex] || null;
+  const nextSlide = entry.slides[entry.currentSlideIndex + 1] || null;
+  return {
+    sessionId: entry.sessionId,
+    title: entry.title,
+    aspectRatio: entry.aspectRatio || "16:9",
+    totalSlides: entry.slides.length,
+    currentSlideIndex: entry.currentSlideIndex,
+    withNotes: entry.withNotes,
+    timerRunning: entry.timerRunning,
+    elapsedMs,
+    activeSlide,
+    nextSlide,
+    speakerNotes: activeSlide?.speakerNotes || "",
+    stageWindowOpen: Boolean(entry.stageWindow && !entry.stageWindow.isDestroyed?.()),
+    notesWindowOpen: Boolean(entry.notesWindow && !entry.notesWindow.isDestroyed?.()),
+  };
+}
+
+function broadcastSlideshowState(entry, eventType = "updated") {
+  const state = { type: eventType, ...serializeSlideshowState(entry) };
+  const targets = [entry.stageWindow, entry.notesWindow, entry.ownerWindow];
+  for (const win of targets) {
+    if (win && !win.isDestroyed?.() && typeof win.webContents?.send === "function") {
+      try { win.webContents.send("minicode:artifactSession:slideshowState", state); } catch { /* ignore */ }
+    }
+  }
+  return state;
+}
+
+function closePresentationSlideshow(sessionId) {
+  const id = typeof sessionId === "string" ? sessionId.trim() : "";
+  const entry = presentationSlideshows.get(id);
+  if (!entry) return { closed: false, sessionId: id };
+  presentationSlideshows.delete(id);
+  entry.closing = true;
+  for (const win of [entry.notesWindow, entry.stageWindow]) {
+    if (win && !win.isDestroyed?.()) {
+      try { win.close(); } catch { /* ignore */ }
+    }
+  }
+  entry.stageWindow = null;
+  entry.notesWindow = null;
+  broadcastSlideshowState(entry, "closed");
+  return { closed: true, sessionId: id };
+}
+
+function closePresentationSlideshowsForOwner(ownerWindow) {
+  if (!ownerWindow) return 0;
+  let closed = 0;
+  for (const [id, entry] of Array.from(presentationSlideshows.entries())) {
+    if (entry.ownerWindow === ownerWindow) {
+      if (closePresentationSlideshow(id).closed) closed += 1;
+    }
+  }
+  return closed;
+}
+
+function closeAllPresentationSlideshows() {
+  let closed = 0;
+  for (const id of Array.from(presentationSlideshows.keys())) {
+    if (closePresentationSlideshow(id).closed) closed += 1;
+  }
+  return closed;
+}
+
+function openPresentationSlideshowWindow({
+  sessionId,
+  title = "Presentation",
+  aspectRatio = "16:9",
+  slides = [],
+  currentSlideIndex = 0,
+  withNotes = false,
+  fullscreen = true,
+  ownerWindow = null,
+} = {}) {
+  const id = typeof sessionId === "string" && sessionId.trim() ? sessionId.trim() : "";
+  if (!id) throw new Error("Presentation slideshow requires a sessionId.");
+  const normalizedSlides = Array.isArray(slides) && slides.length > 0
+    ? slides.map((s, idx) => ({
+      id: typeof s?.id === "string" ? s.id : `slide-${idx + 1}`,
+      background: typeof s?.background === "string" ? s.background : "#ffffff",
+      elements: Array.isArray(s?.elements) ? s.elements : [],
+      speakerNotes: typeof s?.speakerNotes === "string" ? s.speakerNotes : "",
+    }))
+    : [{ id: "slide-1", background: "#ffffff", elements: [], speakerNotes: "" }];
+  const clampedIdx = Math.max(0, Math.min(normalizedSlides.length - 1, Number.isInteger(currentSlideIndex) ? currentSlideIndex : 0));
+
+  if (presentationSlideshows.has(id)) {
+    closePresentationSlideshow(id);
+  }
+
+  const displays = getAllDisplaysSafe();
+  const stageDisplay = displays.length > 1 ? displays[1] : displays[0];
+  const notesDisplay = displays[0];
+  const createSafeChild = (opts, role) => {
+    const win = new BrowserWindow({
+      show: true,
+      backgroundColor: "#111111",
+      webPreferences: {
+        preload: path.join(__dirname, "presentation-slideshow-preload.js"),
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+      },
+      ...opts,
+    });
+    win.webContents?.setWindowOpenHandler?.(() => ({ action: "deny" }));
+    win.webContents?.on?.("will-navigate", (ev) => ev.preventDefault());
+    const ownerRec = ownerWindow ? getWindowRecord(ownerWindow) : null;
+    registerAuxiliaryWindow(win, {
+      kind: `presentation-${role}`,
+      windowOwnerId: ownerRec?.windowOwnerId || `presentation-${role}-${id}`,
+      runtime: ownerRec?.runtime || {},
+    });
+    if (typeof win.loadURL === "function") {
+      void Promise.resolve(win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(buildSlideshowWindowHtml(role, title))}`)).catch(() => {});
+    }
+    return win;
+  };
+
+  const stageBounds = stageDisplay?.bounds || { x: 80, y: 60, width: 1280, height: 720 };
+  const stageWindow = createSafeChild({
+    title: `${title} — Slideshow`,
+    x: stageBounds.x,
+    y: stageBounds.y,
+    width: stageBounds.width,
+    height: stageBounds.height,
+    fullscreen: Boolean(fullscreen),
+  }, "stage");
+
+  let notesWindow = null;
+  if (withNotes) {
+    const notesBounds = notesDisplay?.workArea || notesDisplay?.bounds || { x: 120, y: 100, width: 960, height: 640 };
+    notesWindow = createSafeChild({
+      title: `${title} — Presenter Notes`,
+      x: notesBounds.x,
+      y: notesBounds.y,
+      width: Math.min(1040, notesBounds.width),
+      height: Math.min(720, notesBounds.height),
+      fullscreen: false,
+    }, "notes");
+  }
+
+  const entry = {
+    sessionId: id,
+    title: String(title || "Presentation"),
+    aspectRatio: typeof aspectRatio === "string" && aspectRatio.trim() ? aspectRatio.trim() : "16:9",
+    slides: normalizedSlides,
+    currentSlideIndex: clampedIdx,
+    withNotes: Boolean(withNotes),
+    timerRunning: true,
+    timerStartedAt: Date.now(),
+    elapsedBeforeStartMs: 0,
+    stageWindow,
+    notesWindow,
+    ownerWindow: ownerWindow || null,
+    closing: false,
+  };
+  presentationSlideshows.set(id, entry);
+
+  const onWindowClosed = (closedRole) => {
+    if (entry.closing) return;
+    if (closedRole === "stage") {
+      // Closing the main slideshow window tears down the paired notes window too.
+      closePresentationSlideshow(id);
+    } else if (closedRole === "notes") {
+      entry.notesWindow = null;
+      entry.withNotes = false;
+      broadcastSlideshowState(entry, "updated");
+    }
+  };
+  stageWindow.on?.("closed", () => onWindowClosed("stage"));
+  notesWindow?.on?.("closed", () => onWindowClosed("notes"));
+  stageWindow.webContents?.once?.("did-finish-load", () => {
+    if (!entry.closing && presentationSlideshows.get(id) === entry) broadcastSlideshowState(entry, "synced");
+  });
+  notesWindow?.webContents?.once?.("did-finish-load", () => {
+    if (!entry.closing && presentationSlideshows.get(id) === entry) broadcastSlideshowState(entry, "synced");
+  });
+
+  return broadcastSlideshowState(entry, "opened");
+}
+
+function syncPresentationSlideshow(sessionId, patch = {}) {
+  const id = typeof sessionId === "string" ? sessionId.trim() : "";
+  const entry = presentationSlideshows.get(id);
+  if (!entry) throw new Error(`Presentation slideshow is not active for session: ${id}`);
+  if (typeof patch.aspectRatio === "string" && patch.aspectRatio.trim()) {
+    entry.aspectRatio = patch.aspectRatio.trim();
+  }
+  if (Array.isArray(patch.slides) && patch.slides.length > 0) {
+    entry.slides = patch.slides.map((s, idx) => ({
+      id: typeof s?.id === "string" ? s.id : `slide-${idx + 1}`,
+      background: typeof s?.background === "string" ? s.background : "#ffffff",
+      elements: Array.isArray(s?.elements) ? s.elements : [],
+      speakerNotes: typeof s?.speakerNotes === "string" ? s.speakerNotes : "",
+    }));
+  }
+  if (Number.isInteger(patch.currentSlideIndex)) {
+    entry.currentSlideIndex = Math.max(0, Math.min(entry.slides.length - 1, patch.currentSlideIndex));
+  }
+  if (typeof patch.speakerNotes === "string" && entry.slides[entry.currentSlideIndex]) {
+    entry.slides[entry.currentSlideIndex].speakerNotes = patch.speakerNotes;
+  }
+  if (patch.timerAction === "pause" && entry.timerRunning) {
+    entry.elapsedBeforeStartMs += Math.max(0, Date.now() - entry.timerStartedAt);
+    entry.timerRunning = false;
+  } else if (patch.timerAction === "start" && !entry.timerRunning) {
+    entry.timerStartedAt = Date.now();
+    entry.timerRunning = true;
+  } else if (patch.timerAction === "reset") {
+    entry.elapsedBeforeStartMs = 0;
+    entry.timerStartedAt = Date.now();
+  }
+  return broadcastSlideshowState(entry, "updated");
+}
+
+function getPresentationSlideshowState(sessionId) {
+  const entry = presentationSlideshows.get(typeof sessionId === "string" ? sessionId.trim() : "");
+  return entry ? serializeSlideshowState(entry) : null;
+}
+
 function readWindowStatePublic() {
   return readWindowState();
 }
@@ -540,10 +1102,14 @@ function readWindowStatePublic() {
 module.exports = {
   init,
   DEFAULT_WINDOW_STATE,
+  WINDOW_GEOMETRY_TOKENS,
+  windowButtonPosition,
 
   // Window state
   readWindowState: readWindowStatePublic,
   getWindowState,
+  setSystemFocusSuppressed,
+  isSystemFocusSuppressed,
   publishWindowState,
   persistWindowState,
   queueWindowStatePersist,
@@ -552,7 +1118,14 @@ module.exports = {
   // Window management
   createMainWindow,
   createNewWindow,
+  revealMainWindow,
   focusMainWindow,
+  focusSourceWindow,
+  showLastActivePrimaryWindow,
+  getPrimaryWindows,
+  markAppQuitting,
+  resetAppQuitting,
+  getAppQuitting,
   getMainWindow,
   getMainWindows,
   getWindowRecord,
@@ -569,9 +1142,20 @@ module.exports = {
   resumeUnload,
   reloadWindow,
   setMainWindow,
+  setUnsentReviewComments,
+  setWindowTitle,
   requestCloseWindow,
+  buildSlideshowWindowHtml,
+  openPresentationSlideshowWindow,
+  syncPresentationSlideshow,
+  closePresentationSlideshow,
+  closePresentationSlideshowsForOwner,
+  closeAllPresentationSlideshows,
+  getPresentationSlideshowState,
 
   // Frontend target
+  getFrontendDistFile,
   getFrontendTarget,
+  setAppProtocolReady,
   isTrustedRendererUrl,
 };

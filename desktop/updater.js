@@ -5,6 +5,7 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 const { spawn } = require("node:child_process");
 const { atomicWriteTextSync } = require("./utils");
+const { copyDirectoryAllowDecryptedDestinationOnEncryptionFailure } = require("./platform-resilience");
 
 let autoUpdater = null;
 let appRef = null;
@@ -18,9 +19,15 @@ let updateHealth = {};
 let lastStatus = { status: "idle", sequence: 0 };
 let getActivePtySessions = () => [];
 let getActiveDownloadIds = () => [];
+let getVoiceRestartBlockers = () => [];
 const windowActivities = new Map();
 const pendingActivityRequests = new Map();
 let installInFlight = false;
+let checkInFlight = null;
+let downloadInFlight = null;
+let initialCheckTimer = null;
+let periodicCheckTimer = null;
+let idleUpdateInstaller = null;
 let statusSequence = 0;
 let prepareRollback = null;
 let completeRollback = null;
@@ -59,6 +66,7 @@ const UPDATE_ACTIVITY_MAX_ITEMS = 1000;
 const UPDATE_ACTIVITY_MAX_ID_CHARS = 4096;
 const UPDATE_ACTIVITY_STALE_MS = 15_000;
 const UPDATE_ACTIVITY_REQUEST_TIMEOUT_MS = 3_000;
+const UPDATE_CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000;
 
 function normalizeActivityIds(value, field) {
   if (!Array.isArray(value)) {
@@ -146,6 +154,7 @@ function buildUpdatePreflight({
   activity = null,
   activePtys = [],
   activeDownloadIds = [],
+  voiceBlockers = [],
   ptyError = "",
   updateReady = false,
   readyVersion = "",
@@ -215,6 +224,12 @@ function buildUpdatePreflight({
   checks.push(downloads.length > 0
     ? updateCheck("download.active", "blocking", "Browser downloads are still active.", { count: downloads.length, ids: downloads })
     : updateCheck("download.clear", "pass", "No browser downloads are active."));
+  const normalizedVoiceBlockers = Array.isArray(voiceBlockers)
+    ? [...new Set(voiceBlockers.map((entry) => String(entry || "").trim()).filter(Boolean))].sort()
+    : [];
+  checks.push(normalizedVoiceBlockers.length > 0
+    ? updateCheck("voice.active", "blocking", "A desktop voice chat or transfer is still active.", { count: normalizedVoiceBlockers.length, blockers: normalizedVoiceBlockers })
+    : updateCheck("voice.clear", "pass", "No desktop voice chat is active."));
   const fingerprintPayload = {
     version,
     updateReady: Boolean(updateReady),
@@ -223,6 +238,7 @@ function buildUpdatePreflight({
     ) : null,
     activePtys: normalizedPtys,
     activeDownloadIds: downloads,
+    voiceBlockers: normalizedVoiceBlockers,
     windowInstances: [...windowInstances].sort(),
   };
   const fingerprint = crypto
@@ -268,7 +284,7 @@ function validatedFeedUrl(rawFeedUrl) {
   if (!feedUrl) return "";
   const parsed = new URL(feedUrl);
   const allowInsecure = process.env.MINICODE_ALLOW_INSECURE_UPDATE_FEED === "1";
-  const isLoopback = ["127.0.0.1", "localhost", "::1"].includes(parsed.hostname.toLowerCase());
+  const isLoopback = ["127.0.0.1", "localhost", "::1", "[::1]"].includes(parsed.hostname.toLowerCase());
   if (parsed.protocol !== "https:" && !(allowInsecure && isLoopback)) {
     throw new Error("Update feed must use HTTPS; insecure feeds are limited to explicit loopback testing.");
   }
@@ -318,9 +334,31 @@ function expectedRollbackDirectory(app, version) {
   return path.join(rollbackStoreRoot(app), safeVersionSegment(version));
 }
 
+function resolveRollbackInstallRoot(executablePath, platform = process.platform) {
+  const resolvedExecutable = path.resolve(executablePath);
+  const exeDirectory = path.dirname(resolvedExecutable);
+  // On macOS, app.getPath("exe") points to `<App>.app/Contents/MacOS/<Binary>`.
+  // Backing up only `Contents/MacOS` omits Frameworks/, Resources/, and Info.plist,
+  // causing automatic rollback launch to fail immediately. Copy the full `.app` bundle root.
+  const contentsDir = path.dirname(exeDirectory);
+  const bundleRoot = path.dirname(contentsDir);
+  const isMacAppBundle = (
+    path.basename(exeDirectory).toLowerCase() === "macos"
+    && path.basename(contentsDir).toLowerCase() === "contents"
+    && /\.app$/i.test(path.basename(bundleRoot))
+  );
+  if (isMacAppBundle) {
+    return bundleRoot;
+  }
+  if (platform === "darwin" && /\.app$/i.test(path.basename(exeDirectory))) {
+    return exeDirectory;
+  }
+  return exeDirectory;
+}
+
 async function createRollbackBackup(app) {
   const executablePath = path.resolve(app.getPath("exe"));
-  const installRoot = path.dirname(executablePath);
+  const installRoot = resolveRollbackInstallRoot(executablePath);
   const backupStore = rollbackStoreRoot(app);
   if (isPathWithin(installRoot, backupStore)) {
     throw new Error("Rollback storage cannot be placed inside the active installation.");
@@ -342,10 +380,24 @@ async function createRollbackBackup(app) {
   }
   await fs.promises.mkdir(backupStore, { recursive: true });
   await fs.promises.rm(stagingDirectory, { recursive: true, force: true });
-  await fs.promises.cp(installRoot, stagingDirectory, {
-    recursive: true,
-    force: true,
-    errorOnExist: false,
+  await copyDirectoryAllowDecryptedDestinationOnEncryptionFailure({
+    source: installRoot,
+    destination: stagingDirectory,
+    copy: () => fs.promises.cp(installRoot, stagingDirectory, {
+      recursive: true,
+      force: true,
+      errorOnExist: false,
+      verbatimSymlinks: true,
+    }),
+    logger: (...args) => {
+      try {
+        if (typeof appendDesktopLog === "function") {
+          appendDesktopLog(...args);
+        }
+      } catch {
+        // Logging failure must not abort EFS streaming fallback.
+      }
+    },
   });
   if (!fs.existsSync(path.resolve(stagingDirectory, executableRelativePath))) {
     await fs.promises.rm(stagingDirectory, { recursive: true, force: true });
@@ -491,7 +543,227 @@ function beginBootHealthCheck(app) {
   return updateHealth;
 }
 
-async function init({ app, getMainWindows: nextGetMainWindows, getWindowRecord: nextGetWindowRecord, logger, getActivePtySessions: nextGetActivePtySessions, getActiveDownloadIds: nextGetActiveDownloadIds, prepareRollback: nextPrepareRollback, completeRollback: nextCompleteRollback, getPreferences: nextGetPreferences, onStatusChanged: nextOnStatusChanged } = {}) {
+const IDLE_UPDATE_POLL_INTERVAL_MS = 60_000;
+const IDLE_UPDATE_THRESHOLD_SECONDS = 30 * 60;
+const IDLE_UPDATE_MAX_ATTEMPTS = 3;
+
+class IdleUpdateInstaller {
+  constructor({
+    powerMonitor = null,
+    getPreferences: readPrefs = () => ({}),
+    isUpdateReady = () => false,
+    getReadyVersion = () => "",
+    preflight: runPreflight = async () => ({ allowed: false }),
+    install: runInstall = async () => ({ installed: false }),
+    stateFile = "",
+    logger = () => {},
+    pollIntervalMs = IDLE_UPDATE_POLL_INTERVAL_MS,
+    idleThresholdSeconds = IDLE_UPDATE_THRESHOLD_SECONDS,
+    maxAttemptsPerVersion = IDLE_UPDATE_MAX_ATTEMPTS,
+    timers = globalThis,
+    now = Date.now,
+  } = {}) {
+    this.powerMonitor = powerMonitor;
+    this.getPreferences = readPrefs;
+    this.isUpdateReady = isUpdateReady;
+    this.getReadyVersion = getReadyVersion;
+    this.preflight = runPreflight;
+    this.install = runInstall;
+    this.stateFile = stateFile;
+    this.logger = logger;
+    this.pollIntervalMs = pollIntervalMs;
+    this.idleThresholdSeconds = idleThresholdSeconds;
+    this.maxAttemptsPerVersion = maxAttemptsPerVersion;
+    this.timers = timers;
+    this.now = now;
+    this.suspended = false;
+    this.screenLocked = false;
+    this.screenLockedAt = 0;
+    this.inFlight = false;
+    this.disposed = false;
+    this.pollTimer = null;
+    this.lastCheckResult = null;
+    this.attemptState = this.loadAttemptState();
+    this._onSuspend = () => { this.suspended = true; };
+    this._onResume = () => { this.suspended = false; };
+    this._onLockScreen = () => { this.screenLocked = true; this.screenLockedAt = this.now(); };
+    this._onUnlockScreen = () => { this.screenLocked = false; this.screenLockedAt = 0; };
+  }
+
+  loadAttemptState() {
+    if (!this.stateFile) return { version: "", attempts: 0, lastAttemptAt: 0, lastError: "" };
+    try {
+      const parsed = JSON.parse(fs.readFileSync(this.stateFile, "utf8"));
+      if (parsed && typeof parsed === "object") {
+        return {
+          version: String(parsed.version || ""),
+          attempts: Number.isFinite(Number(parsed.attempts)) ? Number(parsed.attempts) : 0,
+          lastAttemptAt: Number.isFinite(Number(parsed.lastAttemptAt)) ? Number(parsed.lastAttemptAt) : 0,
+          lastError: String(parsed.lastError || ""),
+        };
+      }
+    } catch {
+      // Fresh state file.
+    }
+    return { version: "", attempts: 0, lastAttemptAt: 0, lastError: "" };
+  }
+
+  saveAttemptState() {
+    if (!this.stateFile) return;
+    try {
+      fs.mkdirSync(path.dirname(this.stateFile), { recursive: true });
+      atomicWriteTextSync(this.stateFile, `${JSON.stringify(this.attemptState, null, 2)}\n`);
+    } catch (error) {
+      this.logger(`[updater:idle] failed to persist attempt state: ${error?.message || error}`);
+    }
+  }
+
+  start() {
+    if (this.disposed || this.pollTimer) return;
+    if (this.powerMonitor && typeof this.powerMonitor.on === "function") {
+      this.powerMonitor.on("suspend", this._onSuspend);
+      this.powerMonitor.on("resume", this._onResume);
+      this.powerMonitor.on("lock-screen", this._onLockScreen);
+      this.powerMonitor.on("unlock-screen", this._onUnlockScreen);
+    }
+    if (typeof this.timers.setInterval === "function" && Number.isFinite(this.pollIntervalMs) && this.pollIntervalMs > 0) {
+      this.pollTimer = this.timers.setInterval(() => {
+        void this.checkForIdleUpdate().catch(error => {
+          this.logger(`[updater:idle] check failed: ${error?.message || error}`);
+        });
+      }, this.pollIntervalMs);
+      this.pollTimer?.unref?.();
+    }
+  }
+
+  dispose() {
+    this.disposed = true;
+    if (this.pollTimer && typeof this.timers.clearInterval === "function") {
+      this.timers.clearInterval(this.pollTimer);
+      this.pollTimer = null;
+    }
+    if (this.powerMonitor && typeof this.powerMonitor.removeListener === "function") {
+      this.powerMonitor.removeListener("suspend", this._onSuspend);
+      this.powerMonitor.removeListener("resume", this._onResume);
+      this.powerMonitor.removeListener("lock-screen", this._onLockScreen);
+      this.powerMonitor.removeListener("unlock-screen", this._onUnlockScreen);
+    }
+  }
+
+  isEnabled() {
+    try {
+      return Boolean(this.getPreferences()?.autoInstallUpdatesWhenIdle);
+    } catch {
+      return false;
+    }
+  }
+
+  getIdleSeconds() {
+    let osIdle = 0;
+    try {
+      if (this.powerMonitor && typeof this.powerMonitor.getSystemIdleTime === "function") {
+        const val = Number(this.powerMonitor.getSystemIdleTime());
+        if (Number.isFinite(val) && val >= 0) osIdle = val;
+      }
+    } catch {
+      osIdle = 0;
+    }
+    const lockIdle = this.screenLocked && this.screenLockedAt > 0
+      ? Math.max(0, Math.floor((this.now() - this.screenLockedAt) / 1000))
+      : 0;
+    return Math.max(osIdle, lockIdle);
+  }
+
+  getState() {
+    return {
+      enabled: this.isEnabled(),
+      suspended: this.suspended,
+      screenLocked: this.screenLocked,
+      inFlight: this.inFlight,
+      idleSeconds: this.getIdleSeconds(),
+      idleThresholdSeconds: this.idleThresholdSeconds,
+      attemptState: { ...this.attemptState },
+      lastCheckResult: this.lastCheckResult,
+    };
+  }
+
+  async checkForIdleUpdate() {
+    if (this.disposed) return { status: "disposed" };
+    if (!this.isEnabled()) {
+      this.lastCheckResult = { status: "disabled" };
+      return this.lastCheckResult;
+    }
+    if (this.suspended) {
+      this.lastCheckResult = { status: "suspended" };
+      return this.lastCheckResult;
+    }
+    if (this.inFlight) {
+      this.lastCheckResult = { status: "in_flight" };
+      return this.lastCheckResult;
+    }
+    if (!this.isUpdateReady()) {
+      this.lastCheckResult = { status: "not_ready" };
+      return this.lastCheckResult;
+    }
+    const version = String(this.getReadyVersion() || "");
+    if (!version) {
+      this.lastCheckResult = { status: "no_version" };
+      return this.lastCheckResult;
+    }
+    if (this.attemptState.version !== version) {
+      this.attemptState = { version, attempts: 0, lastAttemptAt: 0, lastError: "" };
+      this.saveAttemptState();
+    }
+    if (this.attemptState.attempts >= this.maxAttemptsPerVersion) {
+      this.lastCheckResult = { status: "max_attempts_reached", version, attempts: this.attemptState.attempts };
+      return this.lastCheckResult;
+    }
+    const idleSeconds = this.getIdleSeconds();
+    if (idleSeconds < this.idleThresholdSeconds) {
+      this.lastCheckResult = { status: "not_idle", idleSeconds, requiredSeconds: this.idleThresholdSeconds };
+      return this.lastCheckResult;
+    }
+
+    this.inFlight = true;
+    try {
+      const pf = await this.preflight();
+      if (!pf || !pf.allowed) {
+        this.lastCheckResult = {
+          status: "blocked",
+          version,
+          blockers: Array.isArray(pf?.blockers) ? pf.blockers : ["restart.check-failed"],
+        };
+        return this.lastCheckResult;
+      }
+      this.attemptState = {
+        version,
+        attempts: this.attemptState.attempts + 1,
+        lastAttemptAt: this.now(),
+        lastError: "",
+      };
+      this.saveAttemptState();
+      this.logger(`[updater:idle] system idle ${idleSeconds}s; auto-installing downloaded update ${version} (attempt ${this.attemptState.attempts}/${this.maxAttemptsPerVersion})`);
+      const result = await this.install({ fingerprint: pf.fingerprint });
+      if (!result?.installed) {
+        this.attemptState.lastError = String(result?.message || result?.reason || "install_rejected");
+        this.saveAttemptState();
+        this.lastCheckResult = { status: "install_failed", version, reason: result?.reason || "unknown" };
+        return this.lastCheckResult;
+      }
+      this.lastCheckResult = { status: "installed", version };
+      return this.lastCheckResult;
+    } catch (error) {
+      this.attemptState.lastError = error instanceof Error ? error.message : String(error || "unknown");
+      this.saveAttemptState();
+      this.lastCheckResult = { status: "error", version, error: this.attemptState.lastError };
+      return this.lastCheckResult;
+    } finally {
+      this.inFlight = false;
+    }
+  }
+}
+
+async function init({ app, powerMonitor = null, getMainWindows: nextGetMainWindows, getWindowRecord: nextGetWindowRecord, logger, getActivePtySessions: nextGetActivePtySessions, getActiveDownloadIds: nextGetActiveDownloadIds, getVoiceRestartBlockers: nextGetVoiceRestartBlockers, prepareRollback: nextPrepareRollback, completeRollback: nextCompleteRollback, getPreferences: nextGetPreferences, onStatusChanged: nextOnStatusChanged, checkIntervalMs = UPDATE_CHECK_INTERVAL_MS, idlePollIntervalMs = IDLE_UPDATE_POLL_INTERVAL_MS, idleThresholdSeconds = IDLE_UPDATE_THRESHOLD_SECONDS } = {}) {
   if (initialized) return false;
   initialized = true;
   appRef = app || null;
@@ -504,6 +776,7 @@ async function init({ app, getMainWindows: nextGetMainWindows, getWindowRecord: 
     ? nextGetActivePtySessions
     : getActivePtySessions;
   if (typeof nextGetActiveDownloadIds === "function") getActiveDownloadIds = nextGetActiveDownloadIds;
+  if (typeof nextGetVoiceRestartBlockers === "function") getVoiceRestartBlockers = nextGetVoiceRestartBlockers;
   if (typeof nextGetPreferences === "function") getPreferences = nextGetPreferences;
   if (typeof nextOnStatusChanged === "function") onStatusChanged = nextOnStatusChanged;
   if (!app?.isPackaged) {
@@ -595,17 +868,56 @@ async function init({ app, getMainWindows: nextGetMainWindows, getWindowRecord: 
       return false;
     }
 
-    setTimeout(() => {
+    initialCheckTimer = setTimeout(() => {
+      initialCheckTimer = null;
       void check().catch((error) => {
         appendDesktopLog(`[updater] automatic check failed: ${error.message}`);
         emit("error", { message: error.message });
       });
     }, 15000);
+    initialCheckTimer?.unref?.();
+    if (typeof setInterval === "function" && Number.isFinite(checkIntervalMs) && checkIntervalMs > 0) {
+      periodicCheckTimer = setInterval(() => {
+        if (installInFlight || downloadedUpdateVersion()) return;
+        void check().catch((error) => {
+          appendDesktopLog(`[updater] periodic check failed: ${error.message}`);
+        });
+      }, checkIntervalMs);
+      periodicCheckTimer?.unref?.();
+    }
+    idleUpdateInstaller = new IdleUpdateInstaller({
+      powerMonitor,
+      getPreferences,
+      isUpdateReady: () => Boolean(autoUpdater && appRef && downloadedUpdateVersion()),
+      getReadyVersion: () => downloadedUpdateVersion(),
+      preflight,
+      install,
+      stateFile: app?.getPath ? path.join(app.getPath("userData"), "idle-update-attempt.json") : "",
+      logger: appendDesktopLog,
+      pollIntervalMs: idlePollIntervalMs,
+      idleThresholdSeconds,
+    });
+    idleUpdateInstaller.start();
   } catch (error) {
     appendDesktopLog(`[updater] failed to initialize: ${error.message}`);
     emit("error", { message: error.message });
   }
   return false;
+}
+
+function dispose() {
+  if (initialCheckTimer && typeof clearTimeout === "function") clearTimeout(initialCheckTimer);
+  if (periodicCheckTimer && typeof clearInterval === "function") clearInterval(periodicCheckTimer);
+  initialCheckTimer = null;
+  periodicCheckTimer = null;
+  if (idleUpdateInstaller) {
+    idleUpdateInstaller.dispose();
+    idleUpdateInstaller = null;
+  }
+}
+
+function getIdleUpdateState() {
+  return idleUpdateInstaller ? idleUpdateInstaller.getState() : null;
 }
 
 async function check() {
@@ -615,17 +927,33 @@ async function check() {
     emit("ready", { version: readyVersion });
     return true;
   }
+  if (checkInFlight) return checkInFlight;
   // The preference may have changed since the last check.
   autoUpdater.autoDownload = autoDownloadEnabled();
-  await autoUpdater.checkForUpdates();
-  return true;
+  checkInFlight = (async () => {
+    try {
+      await autoUpdater.checkForUpdates();
+      return true;
+    } finally {
+      checkInFlight = null;
+    }
+  })();
+  return checkInFlight;
 }
 
 async function download() {
   if (!autoUpdater) return false;
   if (downloadedUpdateVersion()) return true;
-  await autoUpdater.downloadUpdate();
-  return true;
+  if (downloadInFlight) return downloadInFlight;
+  downloadInFlight = (async () => {
+    try {
+      await autoUpdater.downloadUpdate();
+      return true;
+    } finally {
+      downloadInFlight = null;
+    }
+  })();
+  return downloadInFlight;
 }
 
 function activityRequestIds(value) {
@@ -719,26 +1047,45 @@ function updateActivity(windowInstanceId, value) {
 
 async function requestFreshActivitySnapshot() {
   const acknowledgements = getMainWindows().map((window) => {
-    const { windowInstanceId } = getWindowRecord(window);
+    if (!window || window.isDestroyed?.()) return Promise.resolve(true);
+    const record = getWindowRecord(window);
+    if (!record?.windowInstanceId) return Promise.resolve(false);
+    const { windowInstanceId } = record;
     const activity = windowActivities.get(windowInstanceId);
+    if (!activity) return Promise.resolve(false);
     const requestId = crypto.randomUUID();
     const acknowledged = new Promise((resolve) => {
       const timer = setTimeout(() => {
         pendingActivityRequests.delete(requestId);
-        activity.invalidReason = "activity.request_timeout";
-        activity.receivedAt = 0;
+        const current = windowActivities.get(windowInstanceId);
+        if (current) {
+          current.invalidReason = "activity.request_timeout";
+          current.receivedAt = 0;
+        }
         resolve(false);
       }, UPDATE_ACTIVITY_REQUEST_TIMEOUT_MS);
+      timer?.unref?.();
       pendingActivityRequests.set(requestId, { resolve, timer, windowInstanceId });
     });
-    window.webContents.send("minicode:update:activity:request", { requestId });
+    try {
+      if (window.isDestroyed?.()) {
+        settleActivityRequests(windowInstanceId, [requestId], false);
+        return Promise.resolve(true);
+      }
+      window.webContents.send("minicode:update:activity:request", { requestId });
+    } catch {
+      settleActivityRequests(windowInstanceId, [requestId], false);
+    }
     return acknowledged;
   });
   return (await Promise.all(acknowledgements)).every(Boolean);
 }
 
 function aggregateWindowActivity() {
-  const records = getMainWindows().map((window) => getWindowRecord(window));
+  const records = getMainWindows()
+    .filter((window) => window && !window.isDestroyed?.())
+    .map((window) => getWindowRecord(window))
+    .filter((record) => Boolean(record?.windowInstanceId));
   const states = records.map(({ windowInstanceId }) => ({ windowInstanceId, activity: windowActivities.get(windowInstanceId) }));
   const invalid = states.filter(({ activity }) => !activity?.snapshot || activity.invalidReason)
     .map(({ windowInstanceId, activity }) => `${windowInstanceId}: ${activity?.invalidReason || "activity.uninitialized"}`);
@@ -767,10 +1114,17 @@ function preflightForCurrentState({ ignoreInstallLock = false } = {}) {
   } catch (error) {
     ptyError = error instanceof Error ? error.message : String(error || "Unknown terminal query error");
   }
+  let voiceBlockers = [];
+  try {
+    voiceBlockers = getVoiceRestartBlockers();
+  } catch {
+    voiceBlockers = ["voice.unknown"];
+  }
   return buildUpdatePreflight({
     ...aggregateWindowActivity(),
     activePtys,
     activeDownloadIds: getActiveDownloadIds(),
+    voiceBlockers,
     ptyError,
     updateReady: Boolean(autoUpdater && appRef && downloadedUpdateVersion()),
     readyVersion: downloadedUpdateVersion(),
@@ -871,6 +1225,7 @@ function markHealthy() {
 
 module.exports = {
   init,
+  dispose,
   check,
   download,
   updateActivity,
@@ -881,6 +1236,10 @@ module.exports = {
   install,
   markHealthy,
   getStatus,
+  getIdleUpdateState,
+  IdleUpdateInstaller,
+  IDLE_UPDATE_POLL_INTERVAL_MS,
+  IDLE_UPDATE_THRESHOLD_SECONDS,
   isAvailable: () => autoUpdater !== null,
   isCodeSigned: () => codeSigned,
   validatedFeedUrl,
@@ -888,6 +1247,7 @@ module.exports = {
   writeHealthState,
   beginBootHealthCheck,
   expectedRollbackDirectory,
+  resolveRollbackInstallRoot,
   createRollbackBackup,
   resolveRollbackExecutable,
   attemptAutomaticRollback,

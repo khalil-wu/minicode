@@ -41,16 +41,16 @@ def test_invalid_regex_fails_closed() -> None:
     assert matcher_matches("[invalid", "anything") is False
 
 
-def test_empty_event_query_does_not_filter_configured_matcher() -> None:
-    # "Setup" was an invented event and was removed; any real matcher-driven
-    # event exercises the same empty-target selection path.
+def test_empty_event_query_rejects_specific_matcher_and_allows_catch_all() -> None:
+    # Codex matcher.rs:32-40: empty/missing matcher_input only matches catch-all ("" / "*"),
+    # never bypassing a specific configured matcher.
     selected = select_handlers(
-        [_entry("only-this-value")],
+        [_entry("only-this-value"), _entry("*"), _entry("")],
         event=HookEvent.SESSION_START,
         match_target="",
         condition_matches=lambda _entry: True,
     )
-    assert len(selected) == 1
+    assert [entry.raw_matcher for entry in selected] == ["*", ""]
 
 
 def test_events_without_matchers_select_all_entries() -> None:

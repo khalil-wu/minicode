@@ -1,9 +1,27 @@
 import { useAppStore } from "../stores";
 import { realtimeController, type RealtimeController } from "../composer/realtime-controller";
+import { dictationController } from "../composer/dictation-controller";
 import { threadMetadataRequest } from "../protocol/thread-metadata";
 import type { RealtimeCapability } from "../protocol/realtime-types";
-import { desktop, type DesktopVoiceRequest } from "./runtime";
+import { desktop, type DesktopVoiceControlEvent, type DesktopVoiceControlState, type DesktopVoiceRequest } from "./runtime";
 import { captureVoicePageContext } from "./voice-page-context";
+
+let lastDesktopVoiceControlState: DesktopVoiceControlState | null = null;
+const controlStateListeners = new Set<() => void>();
+
+export function getDesktopVoiceControlState(): DesktopVoiceControlState | null {
+  return lastDesktopVoiceControlState;
+}
+
+export function subscribeDesktopVoiceControlState(listener: () => void): () => void {
+  controlStateListeners.add(listener);
+  return () => { controlStateListeners.delete(listener); };
+}
+
+function publishDesktopVoiceControlState(next: DesktopVoiceControlState | null) {
+  lastDesktopVoiceControlState = next;
+  for (const listener of controlStateListeners) listener();
+}
 
 async function prepareVoiceTarget(threadId: string, originalClaimId: string, signal: AbortSignal, controller: RealtimeController) {
   const state = controller.getSnapshot();
@@ -90,8 +108,82 @@ export function installDesktopVoiceControl(controller = realtimeController): () 
   const reportReady = () => { void voice.ready({ connected: useAppStore.getState().isConnected }); };
   const unsubscribe = useAppStore.subscribe((state, previous) => { if (state.isConnected !== previous.isConnected) reportReady(); });
   reportReady();
+
+  // W11DESK-12 & W10FW4-01: Dedicated one-way control channel (`minicode:realtimeVoice:control`)
+  // strictly separated from the bidirectional RPC `onRequest` channel, including
+  // dictation-driven mute/unmute without overriding user manual mute.
+  let dictationMutedMic = false;
+  let lastControlClaimId = "";
+  const removeControl = voice.onControl?.((event: DesktopVoiceControlEvent) => {
+    if (!event || event.type !== "control") return;
+    const activeClaim = controller.getDesktopClaim();
+    if (event.claimId && activeClaim && activeClaim.claimId !== event.claimId) return;
+    const activeClaimId = activeClaim?.claimId ?? event.claimId ?? "";
+    if (activeClaimId !== lastControlClaimId) {
+      dictationMutedMic = false;
+      lastControlClaimId = activeClaimId;
+    }
+    const snapshot = controller.getSnapshot();
+    if (snapshot.phase === "inactive") {
+      dictationMutedMic = false;
+      return;
+    }
+    if (event.action === "toggle-microphone-mute") {
+      dictationMutedMic = false;
+      controller.toggleMicrophone();
+    } else if (event.action === "toggle-output-mute") {
+      controller.toggleOutput();
+    } else if (event.action === "set-dictation-mute") {
+      if (event.muted === true) {
+        if (!snapshot.microphoneMuted) {
+          dictationMutedMic = true;
+          controller.toggleMicrophone();
+        } else {
+          dictationMutedMic = false;
+        }
+      } else if (event.muted === false) {
+        if (dictationMutedMic && snapshot.microphoneMuted) {
+          controller.toggleMicrophone();
+        }
+        dictationMutedMic = false;
+      }
+    } else if (event.action === "stop") {
+      dictationMutedMic = false;
+      void controller.stop();
+    }
+  });
+
+  const removeControlState = voice.onControlState?.((nextState) => {
+    publishDesktopVoiceControlState(nextState);
+  });
+  if (typeof voice.getState === "function") {
+    void voice.getState().then(publishDesktopVoiceControlState).catch(() => {});
+  }
+
+  // W11DESK-12: Coordinate dictation <-> realtime voice mutual exclusion via desktop IPC.
+  let lastDictationActive = dictationController.getSnapshot().phase !== "idle";
+  if (lastDictationActive && typeof voice.setDictationActive === "function") {
+    void voice.setDictationActive(true).catch(() => {});
+  }
+  const unsubscribeDictation = dictationController.subscribe(() => {
+    const active = dictationController.getSnapshot().phase !== "idle";
+    if (active === lastDictationActive) return;
+    lastDictationActive = active;
+    void voice.setDictationActive?.(active)?.catch?.(() => {});
+  });
+
   return () => {
-    remove(); unsubscribe();
+    dictationMutedMic = false;
+    lastControlClaimId = "";
+    remove();
+    removeControl?.();
+    removeControlState?.();
+    unsubscribeDictation();
+    unsubscribe();
+    if (lastDictationActive) {
+      lastDictationActive = false;
+      void voice.setDictationActive?.(false)?.catch?.(() => {});
+    }
     for (const request of pending.values()) request.abort(new Error("The desktop voice consumer was detached."));
     void voice.ready({ connected: false });
   };

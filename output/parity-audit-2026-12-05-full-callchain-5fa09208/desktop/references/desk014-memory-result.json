@@ -1,0 +1,242 @@
+{
+  "sourceSha256": {
+    "manager": "c4b06e7eecc64835d37e21b39ed72edb4735c5772132ac3d5c553cac8d0590b1",
+    "reference": "9768c9624dfab3f67f8bf121e6a5b96295bf866fdb4c1d37b48fd1a51efe512a"
+  },
+  "referenceRanges": {
+    "limitsAndConsumer": [
+      1673619,
+      1678392
+    ],
+    "descriptor": [
+      390355,
+      390664
+    ]
+  },
+  "scope": "Complete unchanged local manager and page helper execute with in-memory window/frame/settings fixtures; reference unchanged quota/state consumer executes with native inventory and permission dependencies stubbed. No browser or authorization end-to-end claim.",
+  "cases": [
+    {
+      "name": "small_control",
+      "local": {
+        "count": 2,
+        "bytes": 671,
+        "registered": 2
+      },
+      "reference": {
+        "count": 2,
+        "disabled": false
+      }
+    },
+    {
+      "name": "80_under_reference_limit",
+      "local": {
+        "count": 64,
+        "bytes": 21603,
+        "registered": 64
+      },
+      "reference": {
+        "count": 80,
+        "disabled": false
+      }
+    },
+    {
+      "name": "101_one_frame",
+      "local": {
+        "count": 64,
+        "bytes": 21603,
+        "registered": 64
+      },
+      "reference": {
+        "error": "WebMCP is disabled for this page because the site’s WebMCP configuration exceeds supported limits. After correcting the configuration, reset NodeREPL and refresh the browser tab to retry.",
+        "disabled": true,
+        "reason": "tool_count"
+      }
+    },
+    {
+      "name": "120_across_two_frames",
+      "local": {
+        "count": 120,
+        "bytes": 39781,
+        "registered": 120
+      },
+      "reference": {
+        "error": "WebMCP is disabled for this page because the site’s WebMCP configuration exceeds supported limits. After correcting the configuration, reset NodeREPL and refresh the browser tab to retry.",
+        "disabled": true,
+        "reason": "tool_count"
+      }
+    },
+    {
+      "name": "70000_descriptor_bytes",
+      "local": {
+        "count": 1,
+        "bytes": 70326,
+        "registered": 1
+      },
+      "reference": {
+        "error": "WebMCP is disabled for this page because the site’s WebMCP configuration exceeds supported limits. After correcting the configuration, reset NodeREPL and refresh the browser tab to retry.",
+        "disabled": true,
+        "reason": "descriptor_bytes"
+      },
+      "afterSiteShrinks": {
+        "local": {
+          "count": 1,
+          "bytes": 336,
+          "registered": 1
+        },
+        "reference": {
+          "error": "WebMCP is disabled for this page because the site’s WebMCP configuration exceeds supported limits. After correcting the configuration, reset NodeREPL and refresh the browser tab to retry.",
+          "disabled": true,
+          "reason": "descriptor_bytes"
+        }
+      }
+    }
+  ],
+  "changes": [
+    {
+      "index": 1,
+      "local": {
+        "count": 1,
+        "bytes": 348,
+        "registered": 1
+      },
+      "reference": {
+        "count": 1,
+        "disabled": false
+      }
+    },
+    {
+      "index": 2,
+      "local": {
+        "count": 1,
+        "bytes": 348,
+        "registered": 1
+      },
+      "reference": {
+        "count": 1,
+        "disabled": false
+      }
+    },
+    {
+      "index": 3,
+      "local": {
+        "count": 1,
+        "bytes": 348,
+        "registered": 1
+      },
+      "reference": {
+        "count": 1,
+        "disabled": false
+      }
+    },
+    {
+      "index": 4,
+      "local": {
+        "count": 1,
+        "bytes": 348,
+        "registered": 1
+      },
+      "reference": {
+        "count": 1,
+        "disabled": false
+      }
+    },
+    {
+      "index": 5,
+      "local": {
+        "count": 1,
+        "bytes": 348,
+        "registered": 1
+      },
+      "reference": {
+        "count": 1,
+        "disabled": false
+      }
+    },
+    {
+      "index": 6,
+      "local": {
+        "count": 1,
+        "bytes": 348,
+        "registered": 1
+      },
+      "reference": {
+        "count": 1,
+        "disabled": false
+      }
+    },
+    {
+      "index": 7,
+      "local": {
+        "count": 1,
+        "bytes": 348,
+        "registered": 1
+      },
+      "reference": {
+        "count": 1,
+        "disabled": false
+      }
+    },
+    {
+      "index": 8,
+      "local": {
+        "count": 1,
+        "bytes": 348,
+        "registered": 1
+      },
+      "reference": {
+        "count": 1,
+        "disabled": false
+      }
+    },
+    {
+      "index": 9,
+      "local": {
+        "count": 1,
+        "bytes": 348,
+        "registered": 1
+      },
+      "reference": {
+        "count": 1,
+        "disabled": false
+      }
+    },
+    {
+      "index": 10,
+      "local": {
+        "count": 1,
+        "bytes": 350,
+        "registered": 1
+      },
+      "reference": {
+        "count": 1,
+        "disabled": false
+      }
+    },
+    {
+      "index": 11,
+      "local": {
+        "count": 1,
+        "bytes": 350,
+        "registered": 1
+      },
+      "reference": {
+        "error": "WebMCP is disabled for this page because the site’s WebMCP configuration exceeds supported limits. After correcting the configuration, reset NodeREPL and refresh the browser tab to retry.",
+        "disabled": true,
+        "reason": "registration_changes"
+      }
+    },
+    {
+      "index": 12,
+      "local": {
+        "count": 1,
+        "bytes": 350,
+        "registered": 1
+      },
+      "reference": {
+        "error": "WebMCP is disabled for this page because the site’s WebMCP configuration exceeds supported limits. After correcting the configuration, reset NodeREPL and refresh the browser tab to retry.",
+        "disabled": true,
+        "reason": "registration_changes"
+      }
+    }
+  ]
+}

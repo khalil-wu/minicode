@@ -12,22 +12,51 @@ from backend.workspace.executor_service import ExecutorWorkspaceService, uses_ex
 
 
 async def read_hatch_files(value, context):
-    required = ("pet_request.json", "final/spritesheet-extended.webp", "qa/review.json",
-        "qa/chroma-despill-extended.json", "qa/direction-semantics.json", "qa/direction-blind-validation.json")
+    base_required = (
+        "pet_request.json",
+        "final/spritesheet-extended.webp",
+        "qa/review.json",
+        "qa/direction-semantics.json",
+        "qa/direction-blind-answer-key.json",
+        "qa/direction-blind-validation.json",
+    )
     if uses_executor_io(context):
         async with ExecutorWorkspaceService(context) as service:
             directory = service.resolve(value)
-            files = {relative: await service.read_bytes(directory.joinpath(relative), limit=50 * 1024 * 1024) for relative in required}
-            if not json.loads(files["qa/direction-blind-validation.json"])["ok"]:
-                files["qa/blind-review-resolution.json"] = await service.read_bytes(directory.joinpath("qa/blind-review-resolution.json"))
+            files = {
+                relative: await service.read_bytes(directory.joinpath(relative), limit=50 * 1024 * 1024)
+                for relative in base_required
+            }
+            request = json.loads(files["pet_request.json"])
+            chroma_key = request.get("chroma_key") if isinstance(request, dict) else None
+            if isinstance(chroma_key, dict) and chroma_key.get("hex"):
+                files["qa/chroma-despill-extended.json"] = await service.read_bytes(
+                    directory.joinpath("qa/chroma-despill-extended.json"), limit=50 * 1024 * 1024
+                )
+            if not json.loads(files["qa/direction-blind-validation.json"]).get("ok"):
+                try:
+                    files["qa/blind-review-resolution.json"] = await service.read_bytes(
+                        directory.joinpath("qa/blind-review-resolution.json")
+                    )
+                except FileNotFoundError:
+                    pass
     else:
         directory = local_image_path(value, context)
+
         async def read(relative):
             path = local_image_path(str(directory / relative), context)
             return await to_thread_cancel_safe(path.read_bytes)
-        files = {relative: await read(relative) for relative in required}
-        if not json.loads(files["qa/direction-blind-validation.json"])["ok"]:
-            files["qa/blind-review-resolution.json"] = await read("qa/blind-review-resolution.json")
+
+        files = {relative: await read(relative) for relative in base_required}
+        request = json.loads(files["pet_request.json"])
+        chroma_key = request.get("chroma_key") if isinstance(request, dict) else None
+        if isinstance(chroma_key, dict) and chroma_key.get("hex"):
+            files["qa/chroma-despill-extended.json"] = await read("qa/chroma-despill-extended.json")
+        if not json.loads(files["qa/direction-blind-validation.json"]).get("ok"):
+            try:
+                files["qa/blind-review-resolution.json"] = await read("qa/blind-review-resolution.json")
+            except FileNotFoundError:
+                pass
     return files
 
 
@@ -60,7 +89,10 @@ class HatchPetTool(BaseTool):
             raise ValueError("Hatch Pet uses the local MiniCode execution environment.")
         if args["action"] == "runtime":
             return ToolResult(json.dumps(hatch_runtime(), ensure_ascii=False))
-        files = await read_hatch_files(args["run_directory"], context)
+        raw_run_dir = args.get("run_directory")
+        if not isinstance(raw_run_dir, str) or not raw_run_dir.strip():
+            return ToolResult("run_directory is required for hatch_pet action='publish'.", is_error=True)
+        files = await read_hatch_files(raw_run_dir.strip(), context)
         result = await to_thread_cancel_safe(publish_hatched_pet, files)
         if context.emit_event is not None:
             await context.emit_event("pet.published", {"pet_id": result["pet_id"], "conversation_id": context.conversation_id})

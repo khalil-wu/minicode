@@ -140,6 +140,11 @@ class AnthropicAdapter(LLMAdapter):
         input_modalities: tuple[str, ...] = (),
         parallel_tool_calls: bool | None = None,
         network_policy=None,
+        query_params: tuple[tuple[str, str], ...] | Mapping[str, str] = (),
+        command_auth: Mapping[str, Any] | None = None,
+        stream_idle_timeout_ms: int | None = None,
+        request_max_retries: int | None = None,
+        stream_max_retries: int | None = None,
     ) -> None:
         self._api_key = api_key
         self._provider_id = str(provider_id or "anthropic").strip() or "anthropic"
@@ -180,6 +185,38 @@ class AnthropicAdapter(LLMAdapter):
             for key, value in dict(default_headers or {}).items()
             if str(key).strip()
         }
+        if isinstance(query_params, Mapping):
+            self._query_params: tuple[tuple[str, str], ...] = tuple(
+                (str(key), str(value))
+                for key, value in query_params.items()
+                if str(key).strip()
+            )
+        else:
+            self._query_params = tuple(
+                (str(key), str(value))
+                for key, value in tuple(query_params or ())
+                if str(key).strip()
+            )
+        self._command_auth: dict[str, Any] | None = (
+            dict(command_auth) if isinstance(command_auth, Mapping) else None
+        )
+        self._stream_idle_timeout_seconds: float | None = (
+            max(0.001, float(stream_idle_timeout_ms) / 1000.0)
+            if isinstance(stream_idle_timeout_ms, (int, float))
+            and not isinstance(stream_idle_timeout_ms, bool)
+            and stream_idle_timeout_ms > 0
+            else None
+        )
+        self._request_max_retries: int | None = (
+            min(100, max(0, int(request_max_retries)))
+            if isinstance(request_max_retries, int) and not isinstance(request_max_retries, bool)
+            else None
+        )
+        self._stream_max_retries: int | None = (
+            min(100, max(0, int(stream_max_retries)))
+            if isinstance(stream_max_retries, int) and not isinstance(stream_max_retries, bool)
+            else None
+        )
         # Cache editing is enabled only when the caller supplies the exact
         # provider-declared beta header; MiniCode never guesses it.
         self._cache_editing_beta_header = str(cache_editing_beta_header or "").strip()
@@ -343,10 +380,15 @@ class AnthropicAdapter(LLMAdapter):
         prompt_cache_enabled = (
             side_options is None or side_options.enable_prompt_cache
         )
+        explicit_side_model = str(side_options.model_override or "").strip() if side_options is not None else ""
         model = (
-            self.small_fast_model_id()
-            if side_options is not None and side_options.use_small_fast_model
-            else self._model
+            explicit_side_model
+            if explicit_side_model
+            else (
+                self.small_fast_model_id()
+                if side_options is not None and side_options.use_small_fast_model
+                else self._model
+            )
         )
         requested_max_tokens = (
             max_tokens
@@ -467,8 +509,9 @@ class AnthropicAdapter(LLMAdapter):
                     kwargs["output_config"] = {"effort": effort}
             else:
                 budget_tokens = min(self._thinking_budget, max_output_tokens - 1)
-                kwargs["thinking"] = {"type": "enabled", "budget_tokens": budget_tokens}
-            if anthropic_tools:
+                if budget_tokens >= 1024:
+                    kwargs["thinking"] = {"type": "enabled", "budget_tokens": budget_tokens}
+            if anthropic_tools and "thinking" in kwargs:
                 # Interleaved thinking is required for tool-use turns with
                 # thinking enabled (cc betas.ts INTERLEAVED_THINKING_BETA_HEADER).
                 extra_headers = dict(kwargs.get("extra_headers") or {})
@@ -546,6 +589,8 @@ class AnthropicAdapter(LLMAdapter):
                 hosted_tool["blocked_domains"] = list(
                     side_options.web_search_blocked_domains
                 )
+            if side_options.web_search_user_location:
+                hosted_tool["user_location"] = dict(side_options.web_search_user_location)
             request_tools = list(kwargs.get("tools") or [])
             request_tools.append(hosted_tool)
             kwargs["tools"] = request_tools
@@ -573,16 +618,75 @@ class AnthropicAdapter(LLMAdapter):
             await stream.aclose()
         return
 
+    def _append_query_params(self, url: str) -> str:
+        if not self._query_params:
+            return url
+        from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+        parts = urlsplit(url)
+        existing = parse_qsl(parts.query, keep_blank_values=True)
+        existing_keys = {key for key, _ in existing}
+        merged = list(existing)
+        for key, value in self._query_params:
+            if key not in existing_keys:
+                merged.append((key, value))
+                existing_keys.add(key)
+        return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(merged), parts.fragment))
+
     def _messages_url(self) -> str:
         endpoint = (self._base_url or "https://api.anthropic.com/v1").rstrip("/")
+        if endpoint.endswith("/v1/messages") or endpoint.endswith("/messages"):
+            return self._append_query_params(endpoint)
         if not endpoint.endswith("/v1"):
             endpoint = f"{endpoint}/v1"
-        return f"{endpoint}/messages"
+        return self._append_query_params(f"{endpoint}/messages")
+
+    @staticmethod
+    def _merge_beta_header_values(first: Any, second: Any) -> str:
+        tokens: list[str] = []
+        seen: set[str] = set()
+        for raw in (first, second):
+            for part in str(raw or "").split(","):
+                token = part.strip()
+                if token and token not in seen:
+                    seen.add(token)
+                    tokens.append(token)
+        return ",".join(tokens)
+
+    @classmethod
+    def _merge_headers_ci(
+        cls,
+        base: Mapping[str, Any],
+        override: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        """Merge HTTP headers case-insensitively and union ``anthropic-beta`` values."""
+        merged: dict[str, Any] = dict(base)
+        for raw_key, raw_value in override.items():
+            key = str(raw_key)
+            lower = key.casefold()
+            existing_key = next(
+                (candidate for candidate in merged if str(candidate).casefold() == lower),
+                None,
+            )
+            if lower == "anthropic-beta":
+                existing_val = merged.pop(existing_key) if existing_key is not None else ""
+                combined = cls._merge_beta_header_values(existing_val, raw_value)
+                if combined:
+                    merged["anthropic-beta"] = combined
+                continue
+            if existing_key is not None and existing_key != key:
+                merged.pop(existing_key, None)
+            merged[key] = raw_value
+        return merged
 
     def _request_headers(self) -> dict[str, str]:
-        headers = self._transport_headers()
-        headers.update(self._default_headers)
-        return headers
+        return {
+            str(k): str(v)
+            for k, v in self._merge_headers_ci(
+                self._transport_headers(),
+                self._default_headers,
+            ).items()
+        }
 
     def _transport_headers(self) -> dict[str, str]:
         headers = {
@@ -600,10 +704,25 @@ class AnthropicAdapter(LLMAdapter):
     def _get_http_client(self) -> httpx.AsyncClient:
         if self._http_client is None:
             from backend.application_network import application_http_client
+            http_options: dict[str, Any] = {
+                "timeout": None,
+                "follow_redirects": False,
+            }
+            if self._command_auth is not None:
+                from backend.llm.command_auth import CommandBearerAuth
+
+                http_options["auth"] = CommandBearerAuth(
+                    dict(self._command_auth),
+                    network_policy=self._application_network,
+                )
             # Provider request liveness is owned by the turn/stream policy;
             # this transport must not introduce a second idle timeout.
-            self._http_client = application_http_client(self._messages_url(), policy=self._application_network,
-                proxy_mode=self._proxy_mode, timeout=None, follow_redirects=False)
+            self._http_client = application_http_client(
+                self._messages_url(),
+                policy=self._application_network,
+                proxy_mode=self._proxy_mode,
+                **http_options,
+            )
         return self._http_client
 
     async def _prepare_message_request(
@@ -621,12 +740,20 @@ class AnthropicAdapter(LLMAdapter):
         extra_headers = body.pop("extra_headers", None)
         headers: dict[str, Any] = dict(self._request_headers())
         if isinstance(extra_headers, dict):
-            headers.update(
-                {
-                    str(key): value
-                    for key, value in extra_headers.items()
-                }
-            )
+            headers = self._merge_headers_ci(headers, extra_headers)
+        if isinstance(metadata, dict):
+            existing_lower = {str(k).casefold() for k in headers}
+            for header_name, meta_keys in (
+                ("traceparent", ("traceparent", "ws_request_header_traceparent")),
+                ("tracestate", ("tracestate", "ws_request_header_tracestate")),
+            ):
+                if header_name not in existing_lower:
+                    for meta_key in meta_keys:
+                        raw_val = str(metadata.get(meta_key) or "").strip()
+                        if raw_val and "\r" not in raw_val and "\n" not in raw_val:
+                            headers[header_name] = raw_val
+                            existing_lower.add(header_name)
+                            break
         headers = await emit_provider_lifecycle_headers(metadata, headers)
         return wire_payload, body, headers
 
@@ -660,6 +787,7 @@ class AnthropicAdapter(LLMAdapter):
         current_content_index: int | None = None
         current_content_kind = ""
         current_content_item_id = ""
+        current_content_ignored = False
         search_sources: list[tuple[str, str]] = []
         public_citations: list[dict[str, Any]] = []
         refusal_metadata: dict[str, str] = {}
@@ -688,7 +816,18 @@ class AnthropicAdapter(LLMAdapter):
                         await response.aread()
                         response.raise_for_status()
                     malformed_budget = SSEMalformedBudget()
-                    async for raw_payload in iter_sse_data(response):
+                    sse_iter = iter_sse_data(response).__aiter__()
+                    while True:
+                        try:
+                            if self._stream_idle_timeout_seconds is not None:
+                                raw_payload = await asyncio.wait_for(
+                                    sse_iter.__anext__(),
+                                    timeout=self._stream_idle_timeout_seconds,
+                                )
+                            else:
+                                raw_payload = await sse_iter.__anext__()
+                        except StopAsyncIteration:
+                            break
                         payload_text = raw_payload.strip()
                         if not payload_text:
                             continue
@@ -860,7 +999,7 @@ class AnthropicAdapter(LLMAdapter):
                                 else {}
                             )
                             block_type = str(block.get("type") or "")
-                            if block_type not in _ANTHROPIC_STREAM_CONTENT_TYPES:
+                            if not block_type:
                                 yield _anthropic_stream_protocol_error(
                                     "unknown_content_block",
                                     event_type=event_type,
@@ -870,7 +1009,22 @@ class AnthropicAdapter(LLMAdapter):
                                 )
                                 return
                             current_content_index = received_index
-                            current_content_kind = str(block.get("type") or "")
+                            current_content_kind = block_type
+                            if block_type not in _ANTHROPIC_STREAM_CONTENT_TYPES:
+                                # Forward compatibility: track and skip unknown
+                                # content block types introduced by upstream API
+                                # versions instead of aborting the entire turn.
+                                logger.debug(
+                                    "Ignoring unknown Anthropic content block type %r at index %s",
+                                    block_type,
+                                    received_index,
+                                )
+                                current_content_ignored = True
+                                current_provider_block = None
+                                current_provider_input_json = ""
+                                current_content_item_id = f"{current_message_id or 'anthropic'}:content:{received_index}"
+                                continue
+                            current_content_ignored = False
                             current_provider_block = (
                                 _detached_anthropic_content_block(block)
                             )
@@ -912,9 +1066,15 @@ class AnthropicAdapter(LLMAdapter):
                                     return
                                 seen_tool_ids.add(current_tool_id)
                                 current_tool_args = ""
-                                current_tool_initial_input = (
-                                    _detached_anthropic_tool_input(block.get("input"))
-                                )
+                                if "input" not in block:
+                                    # Compatible gateways may omit `input` on
+                                    # content_block_start and stream all JSON via
+                                    # input_json_delta.
+                                    current_tool_initial_input = {}
+                                else:
+                                    current_tool_initial_input = (
+                                        _detached_anthropic_tool_input(block.get("input"))
+                                    )
                                 if current_tool_initial_input is None:
                                     yield _anthropic_stream_protocol_error(
                                         "invalid_tool_input",
@@ -1024,6 +1184,8 @@ class AnthropicAdapter(LLMAdapter):
                                     provider=self._provider_id,
                                 )
                                 return
+                            if current_content_ignored:
+                                continue
                             delta = (
                                 event.get("delta")
                                 if isinstance(event.get("delta"), dict)
@@ -1036,6 +1198,13 @@ class AnthropicAdapter(LLMAdapter):
                                     delta_type,
                                 )
                             )
+                            if delta_protocol_code == "unknown_content_delta" and delta_type:
+                                logger.debug(
+                                    "Ignoring unknown Anthropic content delta type %r for block %r",
+                                    delta_type,
+                                    current_content_kind,
+                                )
+                                continue
                             if delta_protocol_code:
                                 yield _anthropic_stream_protocol_error(
                                     delta_protocol_code,
@@ -1243,15 +1412,25 @@ class AnthropicAdapter(LLMAdapter):
                                     "tool_use",
                                     "server_tool_use",
                                     "mcp_tool_use",
-                                } and current_provider_input_json:
-                                    try:
-                                        provider_input = json.loads(
-                                            current_provider_input_json
-                                        )
-                                    except (json.JSONDecodeError, TypeError):
-                                        provider_input = None
-                                    if isinstance(provider_input, dict):
-                                        current_provider_block["input"] = provider_input
+                                }:
+                                    if block_type == "tool_use" and completed_tool is not None and isinstance(completed_tool.arguments, dict):
+                                        # Keep repaired or parsed tool_use arguments
+                                        # in provider_content_blocks so multi-turn
+                                        # continuation replays the exact executed input.
+                                        current_provider_block["input"] = dict(completed_tool.arguments)
+                                    elif current_provider_input_json:
+                                        try:
+                                            provider_input = json.loads(
+                                                current_provider_input_json
+                                            )
+                                        except (json.JSONDecodeError, TypeError):
+                                            from backend.llm.json_repair import repair_tool_json
+
+                                            provider_input = repair_tool_json(
+                                                current_provider_input_json
+                                            )
+                                        if isinstance(provider_input, dict):
+                                            current_provider_block["input"] = provider_input
                                 if (
                                     block_type in {"server_tool_use", "mcp_tool_use"}
                                     and current_provider_input_json
@@ -1292,6 +1471,7 @@ class AnthropicAdapter(LLMAdapter):
                             current_content_index = None
                             current_content_kind = ""
                             current_content_item_id = ""
+                            current_content_ignored = False
 
                         elif event_type == "message_delta":
                             if current_content_kind:
@@ -1337,7 +1517,10 @@ class AnthropicAdapter(LLMAdapter):
                             ):
                                 usage_reported = True
                                 provider_usage_metadata.update(
-                                    _anthropic_usage_metadata(usage_obj)
+                                    _anthropic_usage_metadata(
+                                        usage_obj,
+                                        existing=provider_usage_metadata,
+                                    )
                                 )
                                 usage = UsageInfo(
                                     input_tokens=_anthropic_usage_value_or_existing(
@@ -1404,12 +1587,20 @@ class AnthropicAdapter(LLMAdapter):
                             saw_message_stop = True
                             break
                         else:
-                            yield _anthropic_stream_protocol_error(
-                                "unknown_stream_event",
-                                event_type=event_type,
-                                provider=self._provider_id,
+                            if not event_type:
+                                yield _anthropic_stream_protocol_error(
+                                    "unknown_stream_event",
+                                    event_type=event_type,
+                                    provider=self._provider_id,
+                                )
+                                return
+                            # Forward compatibility: ignore unknown non-empty
+                            # SSE event types instead of aborting the turn.
+                            logger.debug(
+                                "Ignoring unknown Anthropic SSE event type %r",
+                                event_type,
                             )
-                            return
+                            continue
         except ExtensionStaleError:
             raise
         except Exception as exc:
@@ -1460,12 +1651,12 @@ class AnthropicAdapter(LLMAdapter):
         if stop_reason == "max_tokens":
             logger.warning("Claude 响应因 max_tokens 截断")
         usage_metadata = {
-                "input_tokens": usage.normalized_ordinary_input_tokens,
-                "output_tokens": usage.output_tokens,
-                "cache_creation_input_tokens": usage.cache_creation_input_tokens,
-                "cache_read_input_tokens": usage.cache_read_input_tokens,
-                "cache_deleted_input_tokens": usage.cache_deleted_input_tokens,
-                **provider_usage_metadata,
+            **provider_usage_metadata,
+            "input_tokens": usage.normalized_ordinary_input_tokens,
+            "output_tokens": usage.output_tokens,
+            "cache_creation_input_tokens": usage.cache_creation_input_tokens,
+            "cache_read_input_tokens": usage.cache_read_input_tokens,
+            "cache_deleted_input_tokens": usage.cache_deleted_input_tokens,
         }
         request_summary = await asyncio.to_thread(
             _anthropic_safe_request_summary_from_payload, wire_payload, metadata)
@@ -1530,10 +1721,15 @@ class AnthropicAdapter(LLMAdapter):
         context: LLMSideCallContext | None,
     ) -> str:
         side_options = context.options if context is not None else None
+        explicit_side_model = str(side_options.model_override or "").strip() if side_options is not None else ""
         model = (
-            self.small_fast_model_id()
-            if side_options is not None and side_options.use_small_fast_model
-            else self._model
+            explicit_side_model
+            if explicit_side_model
+            else (
+                self.small_fast_model_id()
+                if side_options is not None and side_options.use_small_fast_model
+                else self._model
+            )
         )
         self.annotate_side_call(
             context,
@@ -1613,6 +1809,7 @@ class AnthropicAdapter(LLMAdapter):
                 context=context,
                 raw_usage=reported_raw_usage,
                 model_cost=getattr(self, '_request_model_costs', {}).get(model),
+                completed=bool(saw_done),
             )
 
         raw_text = "".join(text_parts)
@@ -1736,24 +1933,49 @@ class AnthropicAdapter(LLMAdapter):
             )
             return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
+        def _is_cacheable_block(block: Any) -> bool:
+            if not isinstance(block, dict):
+                return False
+            block_type = str(block.get("type") or "")
+            if block_type in {"thinking", "redacted_thinking", "cache_edits"}:
+                return False
+            if block_type == "text" and not str(block.get("text") or ""):
+                return False
+            return True
+
         messages = [dict(msg) for msg in api_messages]
         marker_index = len(messages) - 2 if skip_cache_write else len(messages) - 1
-        if 0 <= marker_index < len(messages):
-            marker = messages[marker_index]
-            content = marker.get("content")
+        placed_marker_index = -1
+        for idx in range(min(marker_index, len(messages) - 1), -1, -1):
+            candidate = messages[idx]
+            content = candidate.get("content")
             if isinstance(content, list) and content:
-                blocks = [dict(block) for block in content]
-                blocks[-1]["cache_control"] = dict(cache_control)
-                marker["content"] = blocks
-            elif isinstance(content, str):
-                marker["content"] = [
+                cacheable_block_idx = next(
+                    (
+                        b_idx
+                        for b_idx in range(len(content) - 1, -1, -1)
+                        if _is_cacheable_block(content[b_idx])
+                    ),
+                    -1,
+                )
+                if cacheable_block_idx >= 0:
+                    blocks = [dict(block) if isinstance(block, dict) else block for block in content]
+                    blocks[cacheable_block_idx]["cache_control"] = dict(cache_control)
+                    candidate["content"] = blocks
+                    placed_marker_index = idx
+                    break
+            elif isinstance(content, str) and content:
+                candidate["content"] = [
                     {
                         "type": "text",
                         "text": content,
                         "cache_control": dict(cache_control),
                     }
                 ]
+                placed_marker_index = idx
+                break
 
+        if placed_marker_index >= 0:
             # Add cache_reference to tool_result blocks strictly before the
             # last cache_control marker (cc claude.ts addCacheBreakpoints:
             # "The API requires cache_reference to appear before or on the
@@ -1761,7 +1983,7 @@ class AnthropicAdapter(LLMAdapter):
             # sends this under the cache-editing beta (useCachedMC), not on
             # the public Messages API. Only user messages carry tool_results.
             if cache_editing:
-                for msg in messages[:marker_index]:
+                for msg in messages[:placed_marker_index]:
                     if msg.get("role") != "user":
                         continue
                     content = msg.get("content")
@@ -1884,10 +2106,27 @@ class AnthropicAdapter(LLMAdapter):
         protected_media_ids: set[int] = set()
 
         # 第一遍：提取 system + 初步转换
+        deferred_tool_notes: list[str] = []
+
+        def _flush_deferred_tool_notes() -> None:
+            if not deferred_tool_notes:
+                return
+            for note in deferred_tool_notes:
+                raw_messages.append({"role": "user", "content": note})
+            deferred_tool_notes.clear()
+
         for msg in messages:
+            if msg.role != "tool":
+                _flush_deferred_tool_notes()
             if msg.role in {"system", "developer"}:
-                if (accepting_leading_instructions or msg.role == "developer") and msg.content:
-                    system_parts.append(msg.content)
+                if accepting_leading_instructions:
+                    if msg.content:
+                        system_parts.append(msg.content)
+                elif msg.content:
+                    # Keep mid-history developer and system deltas in place as
+                    # trailing user messages so Anthropic Prompt Cache prefix
+                    # stays invariant and instruction order is preserved.
+                    raw_messages.append({"role": "user", "content": msg.content})
                 continue
 
             accepting_leading_instructions = False
@@ -1962,16 +2201,24 @@ class AnthropicAdapter(LLMAdapter):
                                     "input": tc.arguments,
                                 }
                             )
-                raw_messages.append(
-                    {
-                        "role": "assistant",
-                        "content": content_parts
-                        if content_parts
-                        else [{"type": "text", "text": ""}],
-                    }
-                )
+                if content_parts:
+                    raw_messages.append(
+                        {
+                            "role": "assistant",
+                            "content": content_parts,
+                        }
+                    )
 
             elif msg.role == "tool":
+                if msg.content_kind == "code_mode.notify":
+                    # Defer notify text until after all contiguous tool_result
+                    # blocks so assistant(tool_use) is immediately followed by
+                    # tool_result(s) and merged cleanly into a single user turn.
+                    call_label = f" ({msg.tool_call_id})" if msg.tool_call_id else ""
+                    deferred_tool_notes.append(
+                        f"[code_mode notify{call_label}]\n{msg.content}"
+                    )
+                    continue
                 native_output = msg.native_tool_output if msg.native_tool_output is not None else msg.code_mode_output
                 if native_output is not None:
                     from backend.mcp.result_projection import mcp_output_images, mcp_text_output
@@ -1997,6 +2244,8 @@ class AnthropicAdapter(LLMAdapter):
                         "images": tool_images,
                     }
                 )
+
+        _flush_deferred_tool_notes()
 
         # 第二遍：保证 user/assistant 交替 + 合并连续 tool_result
         api_messages: list[dict[str, Any]] = []
@@ -2049,7 +2298,24 @@ class AnthropicAdapter(LLMAdapter):
                 ):
                     tool_results.append(_tool_result_block(raw_messages[j]))
                     j += 1
-                api_messages.append({"role": "user", "content": tool_results})
+                if api_messages and api_messages[-1]["role"] == "user":
+                    # Anthropic forbids consecutive user messages and requires
+                    # tool_result blocks to lead any text/image blocks in that turn.
+                    prev = api_messages[-1]
+                    prev_blocks = (
+                        list(prev["content"])
+                        if isinstance(prev["content"], list)
+                        else ([{"type": "text", "text": prev["content"]}] if prev["content"] else [])
+                    )
+                    prev_tool_results = [
+                        b for b in prev_blocks if isinstance(b, dict) and b.get("type") == "tool_result"
+                    ]
+                    prev_other = [
+                        b for b in prev_blocks if not (isinstance(b, dict) and b.get("type") == "tool_result")
+                    ]
+                    prev["content"] = prev_tool_results + tool_results + prev_other
+                else:
+                    api_messages.append({"role": "user", "content": tool_results})
                 i = j
 
             elif msg["role"] == "user":
@@ -2062,14 +2328,14 @@ class AnthropicAdapter(LLMAdapter):
                         prev["content"] += "\n\n" + msg["content"]
                     else:
                         prev_blocks = (
-                            prev["content"]
+                            list(prev["content"])
                             if isinstance(prev["content"], list)
-                            else [{"type": "text", "text": prev["content"]}]
+                            else ([{"type": "text", "text": prev["content"]}] if prev["content"] else [])
                         )
                         curr_blocks = (
-                            msg["content"]
+                            list(msg["content"])
                             if isinstance(msg["content"], list)
-                            else [{"type": "text", "text": msg["content"]}]
+                            else ([{"type": "text", "text": msg["content"]}] if msg["content"] else [])
                         )
                         prev["content"] = prev_blocks + curr_blocks
                 else:

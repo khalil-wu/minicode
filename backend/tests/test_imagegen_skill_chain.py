@@ -216,10 +216,32 @@ def test_recent_images_include_cold_attachments_and_native_tool_outputs_in_order
         asyncio.run(read_recent_images(execution_context(tmp_path, cold), 2))
 
 
-def test_direct_image_call_emits_one_real_image(image_api, tmp_path):
+def _patch_host_image_api(monkeypatch, host: str) -> None:
+    monkeypatch.setattr(
+        GenerateImageTool,
+        "_settings_for_context",
+        staticmethod(
+            lambda _ctx, *, model_override=None, api_key_override=None: {
+                "enabled": True,
+                "provider": "custom",
+                "base_url": host + "/v1",
+                "api_key": api_key_override or "",
+                "model": model_override or "fixture-image",
+                "proxy_mode": "direct",
+                "default_headers": (),
+                "auth_header": bool(api_key_override),
+                "size": "auto",
+                "quality": "auto",
+            }
+        ),
+    )
+
+
+def test_direct_image_call_emits_one_real_image(image_api, tmp_path, monkeypatch):
     host, calls, encoded = image_api
+    _patch_host_image_api(monkeypatch, host)
     call = ToolCallEvent(id="direct-image", name="generate_image", arguments={
-        "prompt": "purple", "api_base_url": host + "/v1", "model": "fixture-image"})
+        "prompt": "purple", "model": "fixture-image"})
     async def run():
         state, _, _, events, _ = await run_model(tmp_path, ScriptModel("", first_call=call), [GenerateImageTool()])
         assert state.terminal_status == "completed"
@@ -231,11 +253,12 @@ def test_direct_image_call_emits_one_real_image(image_api, tmp_path):
 
 
 @pytest.mark.parametrize("publish", [False, True])
-def test_code_mode_publishes_only_the_selected_generated_image(image_api, tmp_path, publish):
+def test_code_mode_publishes_only_the_selected_generated_image(image_api, tmp_path, monkeypatch, publish):
     host, calls, encoded = image_api
-    args = json.dumps({"prompt": "purple", "api_base_url": host + "/v1", "model": "fixture-image"})
-    code = "const result = await tools.generate_image(" + args + "); "
-    code += "generatedImage(result.images[0]);" if publish else 'text("not selected");'
+    _patch_host_image_api(monkeypatch, host)
+    args = json.dumps({"prompt": "purple", "model": "fixture-image"})
+    code = "const result = await tools.image_gen.imagegen(" + args + "); "
+    code += "generatedImage(result);" if publish else 'text("not selected");'
     async def run():
         state, builder, _, events, _ = await run_model(tmp_path, ScriptModel(code), [GenerateImageTool()])
         assert state.terminal_status == "completed"
@@ -269,10 +292,11 @@ def test_non_openai_workflow_projects_real_workspace_file_through_generated_imag
     asyncio.run(run())
 
 
-def test_code_mode_identical_generated_images_keep_distinct_leaf_calls_and_artifacts(image_api, tmp_path):
+def test_code_mode_identical_generated_images_keep_distinct_leaf_calls_and_artifacts(image_api, tmp_path, monkeypatch):
     host, calls, encoded = image_api
-    args = json.dumps({"prompt": "identical pixels", "api_base_url": host + "/v1", "model": "fixture-image"})
-    code = f"const first = await tools.generate_image({args}); const second = await tools.generate_image({args}); generatedImage(first.images[0]); generatedImage(second.images[0]);"
+    _patch_host_image_api(monkeypatch, host)
+    args = json.dumps({"prompt": "identical pixels", "model": "fixture-image"})
+    code = f"const first = await tools.image_gen.imagegen({args}); const second = await tools.image_gen.imagegen({args}); generatedImage(first); generatedImage(second);"
     async def run():
         state, _, _, events, _ = await run_model(tmp_path, ScriptModel(code), [GenerateImageTool()])
         assert state.terminal_status == "completed"

@@ -17,8 +17,8 @@ import posixpath
 import subprocess
 import time
 import uuid
-from collections.abc import Callable
-from contextlib import AsyncExitStack, nullcontext
+from collections.abc import Callable, Mapping
+from contextlib import AsyncExitStack, nullcontext, suppress
 from dataclasses import dataclass, replace
 from copy import deepcopy
 from pathlib import Path
@@ -27,6 +27,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from backend.agent.attachment_policy import AttachmentUnavailableError
+from backend.api.i18n import session_locale, t_api
 from backend.async_cleanup import retain_cleanup_task, to_thread_cancel_safe
 from backend.services.conversation_projection_service import (
     replay_pending_conversation_projections as _replay_pending_conversation_projections,
@@ -161,6 +162,9 @@ _TURN_MESSAGE_SCOPED_EVENT_TYPES = {
     "request_user_input",
     "guardian_assessment",
     "guardian_warning",
+    "network_approval_resolved",
+    "elicitation_abandoned",
+    "patch_apply_updated",
     "citation.add",
     "artifact.preview",
     "done",
@@ -326,6 +330,43 @@ def _generated_image_rejection_notice(
             },
         },
     )
+
+
+def _should_persist_progress_block(data: dict[str, Any]) -> bool:
+    """Mirror live frontend `runtimeEvents.ts` filtering so reload never invents extra cards."""
+    if str(data.get("visibility") or "").strip().lower() == "debug":
+        return False
+    stage = str(data.get("stage") or "").strip().lower()
+    if stage == "image_generation":
+        return True
+    if str(data.get("tool_call_id") or "").strip():
+        return False
+    progress_id = str(data.get("id") or "").strip()
+    if progress_id.startswith("provider:"):
+        return True
+    if str(data.get("subagent_id") or "").strip():
+        return True
+    return False
+
+
+def _attachment_artifact_ids(attachments: Any) -> list[str]:
+    ids: list[str] = []
+    if not isinstance(attachments, list):
+        return ids
+    for item in attachments:
+        if not isinstance(item, dict):
+            continue
+        aid = str(
+            item.get("artifact_id")
+            or item.get("artifactId")
+            or item.get("doc_id")
+            or item.get("docId")
+            or item.get("id")
+            or ""
+        ).strip()
+        if aid:
+            ids.append(aid)
+    return ids
 
 
 def _resolver_accepts_positional_arguments(resolver: Any, *args: Any) -> bool:
@@ -760,7 +801,11 @@ def _lease_session_llm_for_task(
 def _lease_session_llm_for_current_task(session: Any, adapter: Any) -> None:
     """Keep an adapter alive until the current Agent/command task ends."""
 
-    _lease_session_llm_for_task(session, adapter, asyncio.current_task())
+    try:
+        current_task = asyncio.current_task()
+    except RuntimeError:
+        return
+    _lease_session_llm_for_task(session, adapter, current_task)
 
 
 def _activatable_tool_names(tool_registry: Any) -> list[str]:
@@ -963,7 +1008,7 @@ def _subagent_summary(data: dict[str, Any]) -> str:
     return ""
 
 
-def _subagent_completion_progress(data: dict[str, Any]) -> AgentEvent:
+def _subagent_completion_progress(data: dict[str, Any], *, locale: str | None = None) -> AgentEvent:
     """Project a real child terminal event at its place in the parent stream."""
     record = data.get("record") or data.get("snapshot") or {}
     result = data.get("result") or {}
@@ -979,16 +1024,16 @@ def _subagent_completion_progress(data: dict[str, Any]) -> AgentEvent:
     )
     raw_status = str(data.get("status") or result.get("status") or "completed")
     if raw_status in {"cancelled", "interrupted"}:
-        status, subagent_status, suffix = "partial", "cancelled", "已停止"
+        status, subagent_status, message_code = "partial", "cancelled", "ws.subagent.status_cancelled"
     elif raw_status == "partial" or data.get("timed_out") or result.get("timed_out"):
-        status, subagent_status, suffix = "partial", "partial", "部分完成"
+        status, subagent_status, message_code = "partial", "partial", "ws.subagent.status_partial"
     elif raw_status in {"error", "failed"} or data.get("error") or result.get("error"):
-        status, subagent_status, suffix = "failed", "error", "失败"
+        status, subagent_status, message_code = "failed", "error", "ws.subagent.status_failed"
     else:
-        status, subagent_status, suffix = "completed", "done", "已完成"
+        status, subagent_status, message_code = "completed", "done", "ws.subagent.status_completed"
     mailbox_epoch = int(record.get("mailbox_epoch") or data.get("mailbox_epoch") or 0)
     progress = AgentEvent.progress(
-        f"{name}{suffix}",
+        t_api(message_code, locale=locale, name=name),
         id=f"subagent-completed:{subagent_id}:{mailbox_epoch}",
         stage="status",
         phase="subagent",
@@ -1557,6 +1602,29 @@ class AgentRunRequest:
     memory_manager: Any
     skill_snapshot_pending: bool = False
     turn_settings: PreparedTurnSettings | None = None
+
+
+def is_plan_collaboration_mode(
+    metadata: Mapping[str, Any] | None = None,
+    *,
+    start_request: AgentRunRequest | None = None,
+    conversation: Any = None,
+) -> bool:
+    """Resolve whether a WS turn runs in conversational Plan mode."""
+    meta = metadata if isinstance(metadata, Mapping) else {}
+    raw_collab_mode = str(meta.get("collaboration_mode") or "").strip().lower()
+    if raw_collab_mode == "plan":
+        return True
+    if meta.get("code_review"):
+        return False
+    raw_agent_mode = str(meta.get("agent_mode") or "").strip().lower()
+    if not raw_agent_mode and start_request is not None:
+        raw_agent_mode = str(getattr(start_request, "agent_mode", "") or "").strip().lower()
+    if not raw_agent_mode and conversation is not None:
+        raw_agent_mode = str(getattr(conversation, "agent_mode", "") or "").strip().lower()
+    if raw_agent_mode == "subagent":
+        raw_agent_mode = str(meta.get("agent_role") or "").removeprefix("subagent:").strip().lower()
+    return raw_agent_mode == "plan"
 
 
 class SessionAgentRunnerMixin:
@@ -3788,8 +3856,12 @@ class SessionAgentRunnerMixin:
             store_id = await to_thread_cancel_safe(self.conversation_repo.store_instance_id)
             thread = self.ws_manager.execution_contexts.thread_runtime(store_id, conversation_id)
             config = replace(config, memories=thread.capture_memory_settings(config.memories))
-        from backend.memory.settings import memory_policy_snapshot
+        from backend.memory.settings import apply_conversation_memory_overrides, memory_policy_snapshot
         from backend.tools.memory_tools import memory_tools_for_run
+        config = replace(
+            config,
+            memories=apply_conversation_memory_overrides(config.memories, conversation),
+        )
         memory_policy = memory_policy_snapshot(config)
         run_memory_manager = getattr(self, "memory_manager", None) if memory_policy["enabled"] and memory_policy["use_memories"] else None
         if memory_policy["enabled"] and memory_policy["use_memories"]:
@@ -3797,7 +3869,12 @@ class SessionAgentRunnerMixin:
 
             run_memory_manager = await to_thread_cancel_safe(MemoryManager.for_workspace,
                 workspace_root, version=config.memories.version)
-        tool_registry = memory_tools_for_run(tool_registry, run_memory_manager.file_memory if run_memory_manager is not None else None)
+        tool_registry = memory_tools_for_run(
+            tool_registry,
+            run_memory_manager.file_memory
+            if (run_memory_manager is not None and config.memories.dedicated_tools)
+            else None,
+        )
         context_builder = ContextBuilder(
             token_budget=config.token_budget,
             agent_settings=config.agent,
@@ -3960,7 +4037,7 @@ class SessionAgentRunnerMixin:
                     )
                     next_scope_kind = "session"
                 else:
-                    conversation = self.conversation_repo.get_conversation(scope_id)
+                    conversation = await to_thread_cancel_safe(self.conversation_repo.get_conversation, scope_id)
                     workspace_root = (
                         self.session_lifecycle.workspace_root_for_conversation(conversation)
                         if conversation is not None
@@ -4013,7 +4090,7 @@ class SessionAgentRunnerMixin:
             try:
                 run_workspace = getattr(getattr(run_context, "workspace_context", None), "root_path", None)
                 if run_workspace is None:
-                    conversation = self.conversation_repo.get_conversation(conversation_id)
+                    conversation = await to_thread_cancel_safe(self.conversation_repo.get_conversation, conversation_id)
                     run_workspace = (
                         self.session_lifecycle.workspace_root_for_conversation(conversation)
                         if conversation is not None
@@ -4047,7 +4124,7 @@ class SessionAgentRunnerMixin:
             extension_scope_ids.append(active_conversation_id)
 
         for conversation_id in extension_scope_ids:
-            conversation = self.conversation_repo.get_conversation(conversation_id)
+            conversation = await to_thread_cancel_safe(self.conversation_repo.get_conversation, conversation_id)
             if conversation is None:
                 report["warnings"].append(
                     f"Skipped extension refresh for missing conversation {conversation_id}"
@@ -4129,8 +4206,9 @@ class SessionAgentRunnerMixin:
                     get_enabled_composer_command_catalog,
                 )
 
-                active_conversation = self.conversation_repo.get_conversation(
-                    active_conversation_id
+                active_conversation = await to_thread_cancel_safe(
+                    self.conversation_repo.get_conversation,
+                    active_conversation_id,
                 )
                 active_workspace_root = (
                     self.session_lifecycle.workspace_root_for_conversation(active_conversation)
@@ -4206,7 +4284,7 @@ class SessionAgentRunnerMixin:
         query_claim = run_context.reserved_query_claim
         run_context.reserved_query_claim = None
         if query_claim is None:
-            query_claim = (query_guards.handoff(transition, owner_id=owner_id) if transition is not None
+            query_claim = (query_guards.handoff(transition, owner_id=owner_id, owner=run_context) if transition is not None
                 else query_guards.try_start(target_conversation_id, owner_id=owner_id, owner=run_context))
         if query_claim is None:
             active_claim = query_guards.active_claim(target_conversation_id)
@@ -4253,8 +4331,9 @@ class SessionAgentRunnerMixin:
                     binding=official_binding, prompt=user_message, metadata=run_metadata,
                     run_context=run_context, cancel_event=cancel_event, attachments=attachments)
                 return
+            goal_record = None
             if (run_context.start_request is None
-                    and self.conversation_repo.get_conversation_summary(target_conversation_id) is not None):
+                    and await to_thread_cancel_safe(self.conversation_repo.get_conversation_summary, target_conversation_id) is not None):
                 run_context.start_request = self.capture_agent_run_request(target_conversation_id)
             conversation_store_id = await asyncio.to_thread(self.conversation_repo.store_instance_id)
             run_context.environment_thread_runtime = self.execution_contexts.thread_runtime(
@@ -4266,13 +4345,44 @@ class SessionAgentRunnerMixin:
                 goal_record = await to_thread_cancel_safe(self.conversation_repo.get_conversation_summary, target_conversation_id)
                 goal_config = load_config(cwd=self.session_lifecycle.workspace_root_for_conversation(goal_record), resolve_credentials=False)
             goals_enabled = goal_config.feature_flags.enabled("goals")
-            if not goals_enabled:
-                wall_clock = run_context.environment_thread_runtime.goal_wall_clock
+            plan_collaboration_mode = is_plan_collaboration_mode(
+                run_metadata,
+                start_request=run_context.start_request,
+                conversation=goal_record,
+            )
+            if (isinstance(run_context.start_request, AgentRunRequest)
+                    and ("agent_mode" in run_metadata or "collaboration_mode" in run_metadata or "code_review" in run_metadata)):
+                effective_mode = (
+                    "plan"
+                    if plan_collaboration_mode
+                    else "build"
+                    if run_metadata.get("code_review")
+                    else str(run_metadata.get("agent_mode") or run_context.start_request.agent_mode or "build").strip().lower()
+                )
+                if effective_mode and effective_mode != run_context.start_request.agent_mode:
+                    run_context.start_request = replace(run_context.start_request, agent_mode=effective_mode)
+            wall_clock = run_context.environment_thread_runtime.goal_wall_clock
+            if not goals_enabled or plan_collaboration_mode:
                 wall_clock.clear_active(wall_clock.goal_id)
-            run_context.goal_accounting = (GoalTurnAccounting(self.conversation_repo, target_conversation_id,
-                wall_clock=run_context.environment_thread_runtime.goal_wall_clock,
-                automatic=bool(run_metadata.get("_goal_continuation"))) if goals_enabled else None)
-            if run_metadata.get("_goal_continuation") and not goals_enabled:
+            run_context.goal_accounting = (
+                GoalTurnAccounting(
+                    self.conversation_repo,
+                    target_conversation_id,
+                    wall_clock=wall_clock,
+                    automatic=bool(run_metadata.get("_goal_continuation")),
+                )
+                if goals_enabled and not plan_collaboration_mode
+                else None
+            )
+            if run_metadata.get("_goal_continuation") and (not goals_enabled or plan_collaboration_mode):
+                if plan_collaboration_mode and hasattr(self.conversation_repo, "mutate_goal"):
+                    continuation_goal_id = str(run_metadata.get("_goal_continuation") or "")
+                    await to_thread_cancel_safe(
+                        self.conversation_repo.mutate_goal,
+                        target_conversation_id,
+                        lambda goal: {**goal, "_continuation_pending": False},
+                        expected_goal_id=continuation_goal_id or None,
+                    )
                 return
             from backend.owner_scope import bind_prepared_projectless_scope
 
@@ -4630,8 +4740,15 @@ class SessionAgentRunnerMixin:
         run_context_builder = (await thread_runtime.acquire_model_context(run_context_snapshot, run_workspace_root)
             if thread_runtime is not None and retry_projection is None else None)
         history_task = None
+        selected_personality = (
+            str(request_snapshot.model_selection.get("personality") or "").strip().lower()
+            or str(getattr(self, "_personality_override", "") or "").strip().lower()
+            or None
+        )
         if run_context_builder is not None:
             run_context_builder._developer_instructions = request_snapshot.config.developer_instructions
+            if selected_personality is not None:
+                run_context_builder._role_personality = selected_personality
         if run_context_builder is None:
             run_context_builder = ContextBuilder(
                 token_budget=request_snapshot.config.token_budget,
@@ -4640,6 +4757,7 @@ class SessionAgentRunnerMixin:
                 conversation_id=conversation.id,
                 workspace_root=run_workspace_root,
                 developer_instructions=request_snapshot.config.developer_instructions,
+                personality=selected_personality,
             )
             history_task = asyncio.create_task(to_thread_cancel_safe(
                 run_context_builder.load_snapshot, run_context_snapshot))
@@ -4684,7 +4802,15 @@ class SessionAgentRunnerMixin:
         # session fields that concurrent runs might be reading
         try:
             run_config = request_snapshot.config
-            if not run_config.feature_flags.enabled("goals"):
+            plan_collaboration_mode = is_plan_collaboration_mode(
+                run_metadata,
+                start_request=request_snapshot,
+                conversation=conversation,
+            )
+            if not run_config.feature_flags.enabled("goals") or plan_collaboration_mode:
+                if thread_runtime is not None:
+                    wall_clock = thread_runtime.goal_wall_clock
+                    wall_clock.clear_active(wall_clock.goal_id)
                 run_context.goal_accounting = None
             run_settings = (
                 run_config.config_layer_stack.effective_config()
@@ -4750,7 +4876,8 @@ class SessionAgentRunnerMixin:
                     or _runtime_get_provider(run_model_runtime, migrated_id) is not None
                 ):
                     run_provider = migrated_id
-                    self.conversation_repo.update_model_selection(
+                    await to_thread_cancel_safe(
+                        self.conversation_repo.update_model_selection,
                         conversation.id,
                         provider=migrated_id,
                         model=str(task_selection.get("model") or "").strip(),
@@ -4892,6 +5019,39 @@ class SessionAgentRunnerMixin:
                 run_config = replace(run_config, llm=replace(
                     run_config.llm, reasoning_effort=task_selection["reasoning_effort"],
                 ))
+            elif (
+                str(getattr(conversation, "permission_mode", "") or "").strip().lower() == "plan"
+                and getattr(run_config, "plan_mode_reasoning_effort", None)
+            ):
+                run_config = replace(run_config, llm=replace(
+                    run_config.llm, reasoning_effort=str(run_config.plan_mode_reasoning_effort),
+                ))
+            has_explicit_service_tier = "service_tier" in task_selection or hasattr(self, "_service_tier_override")
+            selected_service_tier = (
+                str(task_selection.get("service_tier") or "").strip().lower()
+                if "service_tier" in task_selection
+                else str(getattr(self, "_service_tier_override", "") or "").strip().lower()
+            )
+            effective_service_tier = (
+                None if selected_service_tier in {"", "default"} else selected_service_tier
+            )
+            if has_explicit_service_tier or effective_service_tier is not None:
+                from backend.llm.model_request_policy import resolve_model_request_policy
+
+                tier_definition = (
+                    run_model_runtime.get_model(run_provider, run_model)
+                    if run_model_runtime is not None and run_provider and run_model
+                    else None
+                )
+                run_config = replace(
+                    run_config,
+                    model_request_policy=resolve_model_request_policy(
+                        run_config,
+                        model=run_model,
+                        definition=tier_definition,
+                        root_service_tier=effective_service_tier,
+                    ),
+                )
 
             run_llm = _get_or_create_session_llm(
                 self,
@@ -4901,6 +5061,25 @@ class SessionAgentRunnerMixin:
                 model_runtime=run_model_runtime,
                 conversation_id=conversation.id,
             )
+            if hasattr(run_llm, "apply_model_request_policy"):
+                if run_config.model_request_policy is not None:
+                    run_llm.apply_model_request_policy(run_config.model_request_policy)
+                elif getattr(run_llm, "current_service_tier", lambda: None)() not in {None, "", "default"}:
+                    from backend.llm.model_request_policy import resolve_model_request_policy
+
+                    tier_definition = (
+                        run_model_runtime.get_model(run_provider, run_model)
+                        if run_model_runtime is not None and run_provider and run_model
+                        else None
+                    )
+                    reset_policy = resolve_model_request_policy(
+                        run_config,
+                        model=run_model,
+                        definition=tier_definition,
+                        root_service_tier=None,
+                    )
+                    run_config = replace(run_config, model_request_policy=reset_policy)
+                    run_llm.apply_model_request_policy(reset_policy)
             run_context.active_final_output_json_schema = run_config.model_request_policy.final_output_json_schema if run_config.model_request_policy is not None else None
             run_runtime_model = (
                 run_model_runtime.get_model(run_provider, run_model)
@@ -4925,8 +5104,11 @@ class SessionAgentRunnerMixin:
                 requested_run_thinking,
             )
             if not task_selection:
-                self.conversation_repo.update_model_selection(
-                    conversation.id, provider=run_provider, model=run_model,
+                await to_thread_cancel_safe(
+                    self.conversation_repo.update_model_selection,
+                    conversation.id,
+                    provider=run_provider,
+                    model=run_model,
                     reasoning_effort=str(run_config.llm.reasoning_effort or ""),
                     only_if_unset=True,
                 )
@@ -5070,10 +5252,14 @@ class SessionAgentRunnerMixin:
             getattr(self, "_conversation_streams", {}).pop(conversation.id, None)
             return
 
-        from backend.memory.settings import memory_policy_snapshot
+        from backend.memory.settings import apply_conversation_memory_overrides, memory_policy_snapshot
         from backend.tools.memory_tools import memory_tools_for_run
         if run_context.environment_thread_runtime is not None:
             run_config = replace(run_config, memories=run_context.environment_thread_runtime.capture_memory_settings(run_config.memories))
+        run_config = replace(
+            run_config,
+            memories=apply_conversation_memory_overrides(run_config.memories, conversation),
+        )
         run_memory_policy = memory_policy_snapshot(run_config)
         run_metadata["memory_settings"] = run_memory_policy
         run_memory_manager = request_snapshot.memory_manager if run_memory_policy["enabled"] and run_memory_policy["use_memories"] else None
@@ -5082,7 +5268,12 @@ class SessionAgentRunnerMixin:
 
             run_memory_manager = await to_thread_cancel_safe(MemoryManager.for_workspace,
                 run_workspace_root, version=run_config.memories.version)
-        run_tool_registry = memory_tools_for_run(run_tool_registry, run_memory_manager.file_memory if run_memory_manager is not None else None)
+        run_tool_registry = memory_tools_for_run(
+            run_tool_registry,
+            run_memory_manager.file_memory
+            if (run_memory_manager is not None and run_config.memories.dedicated_tools)
+            else None,
+        )
 
         # Decode durable history while the transport and extension runtime are
         # prepared. Bind the final selected runtime only after that work joins.
@@ -5285,7 +5476,7 @@ class SessionAgentRunnerMixin:
 
             owner_id = conversation.id
             target_mode = normalize_permission_mode(str(mode or "")) or "confirm"
-            current = self.conversation_repo.get_conversation(owner_id)
+            current = await to_thread_cancel_safe(self.conversation_repo.get_conversation, owner_id)
             if current is None:
                 return
 
@@ -5306,7 +5497,7 @@ class SessionAgentRunnerMixin:
                     target_mode = previous
                 plan_path = None
 
-            updated = self.conversation_repo.update_permission_mode(owner_id, target_mode)
+            updated = await to_thread_cancel_safe(self.conversation_repo.update_permission_mode, owner_id, target_mode)
             if updated is None:
                 return
 
@@ -5626,6 +5817,15 @@ class SessionAgentRunnerMixin:
                 run_trace.mark("admission.committed")
                 if committed is None:
                     raise RuntimeError("conversation disappeared during turn admission")
+                admitted_artifact_ids = _attachment_artifact_ids(admitted_attachments)
+                if admitted_artifact_ids and getattr(self, "attachment_store", None) is not None:
+                    with suppress(Exception):
+                        await to_thread_cancel_safe(
+                            self.attachment_store.mark_committed,
+                            admitted_artifact_ids,
+                            conversation_id=conversation.id,
+                            workspace_root=str(run_workspace_root or ""),
+                        )
                 if consumed_steer is None and run_metadata.get("_retry_projection") is not None and thread_runtime is not None:
                     from backend.ws.passive_context import reset_passive_context_key
 
@@ -5812,6 +6012,13 @@ class SessionAgentRunnerMixin:
                     attachments=run_metadata.get("mcp_app_model_context_attachments"))
             else:
                 context = run_metadata.get("passive_context")
+                if context is None and all(
+                    hasattr(receiving_repository, attr)
+                    for attr in ("storage_root", "_safe_id", "conversation_lifecycle")
+                ):
+                    context = await to_thread_cancel_safe(read_visualization_passive_context, receiving_repository,
+                        host_id=run_metadata.get("execution_host_id", "local"), thread_id=conversation.id,
+                        attachments=run_metadata.get("mcp_app_model_context_attachments"))
             app_turn_input = run_metadata.get("_app_turn_input")
             if app_turn_input is not None:
                 state.prompt_context["app_turn_input"] = app_turn_input
@@ -5858,6 +6065,15 @@ class SessionAgentRunnerMixin:
                 agent_state.prompt_context["plugin_injections"] = plugin_injections
         agent_state.workspace_context = run_workspace_context
         agent_state.attachments = normalized_attachments
+        initial_artifact_ids = _attachment_artifact_ids(normalized_attachments)
+        if initial_artifact_ids and getattr(self, "attachment_store", None) is not None:
+            with suppress(Exception):
+                await to_thread_cancel_safe(
+                    self.attachment_store.mark_committed,
+                    initial_artifact_ids,
+                    conversation_id=conversation.id,
+                    workspace_root=str(run_workspace_root or ""),
+                )
         agent_state.checkpoint_manager = getattr(self, "checkpoint_manager", None)
         agent_state.conversation_id = conversation.id
         goal = dict(getattr(conversation, "goal", {}) or {})
@@ -6070,6 +6286,7 @@ class SessionAgentRunnerMixin:
         usage_payload: dict[str, int] | None = None
         run_failed_message = ""
         run_failure_recoverable: bool | None = None
+        run_failure_event_data: dict[str, Any] = {}
         done_event_sent = False
         query_terminal_status = ""
         query_terminal_reason = ""
@@ -6201,6 +6418,7 @@ class SessionAgentRunnerMixin:
                             token_budget=int(
                                 getattr(run_agent_session.token_budget, "total", 0) or 0
                             ),
+                            settings=run_config.memories,
                         )
                         _lease_session_llm_for_task(self, memory_llm, memory_task)
                     except Exception:
@@ -6208,6 +6426,11 @@ class SessionAgentRunnerMixin:
                             "Failed to schedule memory forgetting for conversation %s",
                             conversation.id,
                         )
+
+        async def _on_external_context_pollution(sources: list[str]) -> None:
+            await _persist_memory_pollution(sources, allow_without_terminal_owner=True)
+
+        run_context.on_external_context_pollution = _on_external_context_pollution
 
         def _remember_turn_diff(payload: dict[str, Any]) -> None:
             nonlocal latest_turn_diff
@@ -6370,7 +6593,7 @@ class SessionAgentRunnerMixin:
         async def _publish_subagent_completion(data: dict[str, Any]) -> None:
             if data["subagent_id"] == "parallel-batch":
                 return
-            progress = _subagent_completion_progress(data)
+            progress = _subagent_completion_progress(data, locale=session_locale(self))
             progress_id = progress.data["id"]
             if progress_id in published_subagent_completions:
                 return
@@ -6688,15 +6911,27 @@ class SessionAgentRunnerMixin:
                             conversation.id,
                             exc,
                         )
-                        await self.send_event(
-                            _generated_image_rejection_notice(
-                                conversation_id=conversation.id,
-                                message_id=assistant_message_id,
-                                media_type=raw_media_type,
-                                encoded_characters=len(raw_image_data),
-                                reason=str(exc),
-                            )
+                        rejection_notice = _generated_image_rejection_notice(
+                            conversation_id=conversation.id,
+                            message_id=assistant_message_id,
+                            media_type=raw_media_type,
+                            encoded_characters=len(raw_image_data),
+                            reason=str(exc),
                         )
+                        await self.send_event(rejection_notice)
+                        if getattr(self, "conversation_repo", None) is not None:
+                            with suppress(Exception):
+                                await to_thread_cancel_safe(
+                                    self.conversation_repo.append_transcript_message,
+                                    conversation.id,
+                                    {
+                                        "id": f"system-notice:{assistant_message_id}:generated_image_rejected:{len(assistant_artifacts)}",
+                                        "role": "system",
+                                        "content": str(rejection_notice.data.get("content") or ""),
+                                        "timestamp": datetime.now(UTC).isoformat(),
+                                        "customType": "generated_image_rejected",
+                                    },
+                                )
                     else:
                         artifact_id = self.artifact_store.save(
                             image_data,
@@ -6759,7 +6994,8 @@ class SessionAgentRunnerMixin:
                         )
                     await _maybe_emit_source_citation(event.data)
                 elif event.type == "agent.progress":
-                    turn_state.record_progress(event.data)
+                    if _should_persist_progress_block(event.data):
+                        turn_state.record_progress(event.data)
                 elif event.type == "agent.item":
                     turn_state.record_process_item(event.data)
                 elif event.type == "agent.item.delta":
@@ -6791,12 +7027,14 @@ class SessionAgentRunnerMixin:
                     if effective_terminal_status == "completed":
                         run_failed_message = ""
                         run_failure_recoverable = None
+                        run_failure_event_data = {}
                     elif isinstance(event.data.get("failure_recoverable"), bool):
                         run_failure_recoverable = bool(event.data["failure_recoverable"])
                     if not durable_status:
                         query_terminal_reason = str(event.data.get("reason") or "").strip()
                 elif event.type == "error":
                     run_failed_message = turn_state.record_error(event.data)
+                    run_failure_event_data = dict(event.data)
                     if isinstance(event.data.get("recoverable"), bool):
                         run_failure_recoverable = bool(event.data["recoverable"])
                     # Emit rate_limit event if this is a rate-limit error
@@ -6851,6 +7089,11 @@ class SessionAgentRunnerMixin:
                     "The provider stream ended without its required terminal event."
                 )
                 run_failure_recoverable = False
+                run_failure_event_data = {
+                    "message": run_failed_message,
+                    "error_type": "network",
+                    "error_code": "provider_terminal_missing",
+                }
                 turn_state.record_error({"message": run_failed_message})
             await _flush_pending_reasoning()
         except asyncio.CancelledError:
@@ -6865,6 +7108,11 @@ class SessionAgentRunnerMixin:
         except AttachmentUnavailableError as exc:
             run_failed_message = str(exc)
             run_failure_recoverable = True
+            run_failure_event_data = {
+                "message": run_failed_message,
+                "error_type": "attachment",
+                "error_code": "attachment_unavailable",
+            }
             await _cancel_child_subagents_for_run("attachment_unavailable")
             await self.send_event(
                 AgentEvent(
@@ -6883,6 +7131,10 @@ class SessionAgentRunnerMixin:
         except Exception as exc:
             run_failed_message = f"Chat run failed: {exc}"
             run_failure_recoverable = False
+            run_failure_event_data = {
+                "message": run_failed_message,
+                "error_type": "runtime",
+            }
             await _cancel_child_subagents_for_run("parent_failed")
             await self.send_event(
                 AgentEvent(
@@ -7013,9 +7265,25 @@ class SessionAgentRunnerMixin:
                     "metadata": {"completion_notification": turn_completion_notification},
                 }
                 if run_failed_message:
+                    from backend.conversations.public_projection import build_structured_turn_error
+
                     assistant_message["failure_message"] = run_failed_message
                     if isinstance(run_failure_recoverable, bool):
                         assistant_message["failure_recoverable"] = run_failure_recoverable
+                    assistant_message["turn_error"] = build_structured_turn_error(
+                        run_failed_message,
+                        error_type=str(run_failure_event_data.get("error_type") or ""),
+                        provider_error_type=str(run_failure_event_data.get("provider_error_type") or ""),
+                        error_code=str(run_failure_event_data.get("error_code") or ""),
+                        provider_error_code=str(run_failure_event_data.get("provider_error_code") or ""),
+                        status_code=(
+                            run_failure_event_data.get("status_code")
+                            if isinstance(run_failure_event_data.get("status_code"), int)
+                            else None
+                        ),
+                        request_id=str(run_failure_event_data.get("request_id") or ""),
+                        cf_ray=str(run_failure_event_data.get("cf_ray") or ""),
+                    )
                 if assistant_tool_calls:
                     assistant_message["tool_calls"] = assistant_tool_calls
                     reply_attachments = _reply_attachments_from_tool_calls(assistant_tool_calls)
@@ -7237,7 +7505,7 @@ class SessionAgentRunnerMixin:
                 if goal is not None:
                     current_summary = (await to_thread_cancel_safe(self.conversation_repo.publish_thread_attention,
                         conversation.id, assistant_message) if assistant_message is not None
-                        else self.conversation_repo.get_conversation_summary(conversation.id))
+                        else await to_thread_cancel_safe(self.conversation_repo.get_conversation_summary, conversation.id))
                     if conversation_summary_payload is not None:
                         conversation_summary_payload.update(revision=current_summary.revision, updated_at=current_summary.updated_at,
                             read_state=current_summary.read_state, has_unread_turn=current_summary.has_unread_turn)
@@ -7282,6 +7550,25 @@ class SessionAgentRunnerMixin:
                     AgentEvent(type="agent.run.completed", data=run_completed_payload)
                 )
             terminal_delivered = await _send_done_once()
+            if (
+                terminal_projection_owned
+                and terminal_status == "completed"
+                and not getattr(run_context, "is_subagent", False)
+            ):
+                notify_argv = getattr(run_config, "notify", ()) if run_config is not None else ()
+                if notify_argv:
+                    from backend.hooks.legacy_notify import dispatch_legacy_notify
+
+                    input_msgs = [user_message] if isinstance(user_message, str) and user_message else []
+                    dispatch_legacy_notify(
+                        notify_argv,
+                        thread_id=conversation.id,
+                        turn_id=str(run_metadata.get("run_id") or ""),
+                        cwd=str(run_workspace_root or ""),
+                        client="minicode-ws",
+                        input_messages=input_msgs,
+                        last_assistant_message=assistant_content if assistant_content else None,
+                    )
             mark_delivery_complete = getattr(run_manager, "mark_delivery_complete", None)
             if terminal_projection_owned and terminal_delivered and callable(mark_delivery_complete):
                 mark_delivery_complete(conversation.id, run_task_id)

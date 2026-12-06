@@ -32,10 +32,25 @@ def _source_bucket_spec(
     return "unknown", "unknown", "", ""
 
 
-def hook_settings(workspace_root: str = "") -> dict[str, Any]:
+def _is_hidden_ui_plugin(source: str, plugin_id: str) -> bool:
+    if source != "plugin" or not plugin_id:
+        return False
+    from backend.plugins.bundled_policy import is_plugin_excluded_for_surface
+    from backend.plugins.identity import parse_plugin_id
+
+    parsed = parse_plugin_id(plugin_id)
+    if not parsed.name:
+        return False
+    return is_plugin_excluded_for_surface(parsed.name, parsed.marketplace, surface="ui")
+
+
+def _collect_hook_settings(
+    workspace_root: str = "",
+) -> tuple[dict[str, Any], dict[str, str]]:
     from backend.workspace.recent_projects import RecentProjectStore
     roots = [workspace_root] if workspace_root else ["", *(str(project.path) for project in RecentProjectStore().list())]
     hooks_by_key: dict[str, dict[str, Any]] = {}
+    plugin_roots_by_key: dict[str, str] = {}
     warnings: list[str] = []
     errors_by_key: dict[tuple[str, str], dict[str, str]] = {}
     buckets: dict[str, dict[str, Any]] = {}
@@ -66,28 +81,50 @@ def hook_settings(workspace_root: str = "") -> dict[str, Any]:
             buckets[key] = bucket
         return bucket
 
+    import inspect
+
+    loader_params = inspect.signature(load_hook_manager_for_workspace).parameters
+    loader_accepts_verify = "verify_plugin_content" in loader_params or any(
+        param.kind == inspect.Parameter.VAR_KEYWORD for param in loader_params.values()
+    )
     for root in roots:
         root_path = Path(root) if root else None
-        manager = load_hook_manager_for_workspace(root_path)
+        manager = (
+            load_hook_manager_for_workspace(root_path, verify_plugin_content=True)
+            if loader_accepts_verify
+            else load_hook_manager_for_workspace(root_path)
+        )
         payload = manager.list_hooks()
         snapshot = manager.snapshot
         definitions = {entry.key: entry for entry in snapshot.entries}
         for entry in payload["hooks"]:
-            enriched = {**entry, "prompt": definitions[entry["key"]].prompt or None}
+            entry_source = str(entry.get("source") or "unknown")
+            entry_plugin_id = str(entry.get("plugin_id") or "")
+            if _is_hidden_ui_plugin(entry_source, entry_plugin_id):
+                continue
+            defn = definitions[entry["key"]]
+            enriched = {
+                **entry,
+                "prompt": defn.prompt or None,
+            }
+            if defn.plugin_root:
+                plugin_roots_by_key.setdefault(entry["key"], defn.plugin_root)
             hooks_by_key.setdefault(entry["key"], enriched)
             entry_cwd = (
                 _project_root_for_path(str(entry.get("source_path") or ""), root_path)
-                if entry.get("source") == "project"
+                if entry_source == "project"
                 else ""
             )
             bucket = _ensure_bucket(
-                source=str(entry.get("source") or "unknown"),
+                source=entry_source,
                 is_managed=bool(entry.get("is_managed")),
-                plugin_id=str(entry.get("plugin_id") or ""),
+                plugin_id=entry_plugin_id,
                 cwd=entry_cwd,
             )
             bucket["hooks"].setdefault(entry["key"], enriched)
         for warning in snapshot.warning_records:
+            if _is_hidden_ui_plugin(warning.source.value, warning.plugin_id):
+                continue
             bucket = _ensure_bucket(
                 source=warning.source.value,
                 is_managed=warning.is_managed,
@@ -97,6 +134,8 @@ def hook_settings(workspace_root: str = "") -> dict[str, Any]:
             if warning.message not in bucket["warnings"]:
                 bucket["warnings"].append(warning.message)
         for err in snapshot.errors:
+            if _is_hidden_ui_plugin(err.source.value, err.plugin_id):
+                continue
             err_payload = err.to_payload()
             err_key = (err.path, err.message)
             errors_by_key.setdefault(err_key, err_payload)
@@ -121,16 +160,24 @@ def hook_settings(workspace_root: str = "") -> dict[str, Any]:
         for bucket in buckets.values()
         if bucket["hooks"] or bucket["warnings"] or bucket["errors"]
     ]
-    return {
-        "hooks": list(hooks_by_key.values()),
-        "warnings": list(dict.fromkeys(warnings)),
-        "errors": list(errors_by_key.values()),
-        "entries": source_entries,
-    }
+    return (
+        {
+            "hooks": list(hooks_by_key.values()),
+            "warnings": list(dict.fromkeys(warnings)),
+            "errors": list(errors_by_key.values()),
+            "entries": source_entries,
+        },
+        plugin_roots_by_key,
+    )
+
+
+def hook_settings(workspace_root: str = "") -> dict[str, Any]:
+    payload, _ = _collect_hook_settings(workspace_root)
+    return payload
 
 
 async def update_hook_settings(updates: list[dict[str, Any]], workspace_root: str = "") -> dict[str, Any]:
-    before = await asyncio.to_thread(hook_settings, workspace_root)
+    before, plugin_roots_by_key = await asyncio.to_thread(_collect_hook_settings, workspace_root)
     by_key = {entry["key"]: entry for entry in before["hooks"]}
     patches: dict[str, dict[str, Any]] = {}
     for update in updates:
@@ -144,9 +191,33 @@ async def update_hook_settings(updates: list[dict[str, Any]], workspace_root: st
         if update.get("enabled") is not None:
             patch["enabled"] = update["enabled"]
         if update.get("trusted_hash") is not None:
-            if update["trusted_hash"] != entry["current_hash"]:
+            raw_trusted = str(update["trusted_hash"])
+            requested_content_hash = str(update.get("trusted_content_hash") or "").strip()
+            if "/" in raw_trusted:
+                decl_hash, content_part = raw_trusted.split("/", 1)
+                if not requested_content_hash and content_part:
+                    requested_content_hash = content_part
+            else:
+                decl_hash = raw_trusted
+            if decl_hash != entry["current_hash"]:
                 raise ValueError("Hook changed since the trust request; reload hooks before trusting it.")
-            patch["trusted_hash"] = update["trusted_hash"]
+            patch["trusted_hash"] = decl_hash
+            plugin_root = str(plugin_roots_by_key.get(key) or "").strip()
+            if entry.get("source") == "plugin" and plugin_root:
+                from backend.hooks.plugin_trust import plugin_content_hash
+
+                try:
+                    bundle_hash = await asyncio.to_thread(
+                        plugin_content_hash,
+                        Path(plugin_root).expanduser().resolve(),
+                    )
+                except OSError as exc:
+                    raise ValueError(f"Failed to fingerprint plugin contents before trusting hook: {exc}") from exc
+                if requested_content_hash and requested_content_hash != bundle_hash:
+                    raise ValueError("Plugin contents changed since the trust request; reload hooks before trusting it.")
+                patch["trusted_content_hash"] = bundle_hash
+            elif requested_content_hash:
+                patch["trusted_content_hash"] = requested_content_hash
         patches[key] = patch
 
     result = await run_config_change_hook(source="user_settings", file_path=str(SETTINGS_FILE))
@@ -161,6 +232,6 @@ async def update_hook_settings(updates: list[dict[str, Any]], workspace_root: st
     await asyncio.to_thread(_update_settings_json, apply)
     after = await asyncio.to_thread(hook_settings, workspace_root)
     for entry in after["hooks"]:
-        if entry["key"] in patches and any(entry[key] != value for key, value in patches[entry["key"]].items()):
+        if entry["key"] in patches and any(entry.get(k) != value for k, value in patches[entry["key"]].items()):
             raise ValueError("Another config layer overrides these hook settings.")
     return after

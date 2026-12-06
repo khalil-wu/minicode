@@ -312,4 +312,14 @@ describe("ToolCallTimeline helpers", () => {
     const items = buildRunTimelineItems([message], []);
     expect(items.map((item) => item.label)).toEqual(["正在查看图像", "已查看 2 张图像"]);
   });
+
+  it("W5FE1-15: ignores non-finite started_at timestamps in buildRunReplaySummary without returning NaN", () => {
+    const summary = buildRunReplaySummary([
+      { kind: "minicode_run_replay_event", schema_version: 1, seq: 1, event: "tool.completed", phase: "tool", status: "success", label: "A", summary: "", tool_name: "read_file", started_at: Number.NaN, finished_at: 200, duration_ms: null },
+      { kind: "minicode_run_replay_event", schema_version: 1, seq: 2, event: "tool.completed", phase: "tool", status: "success", label: "B", summary: "", tool_name: "read_file", started_at: 100, finished_at: 450, duration_ms: 350 },
+    ]);
+    expect(summary.firstStartedAt).toBe(100);
+    expect(summary.lastFinishedAt).toBe(450);
+    expect(summary.spanMs).toBe(350);
+  });
 });

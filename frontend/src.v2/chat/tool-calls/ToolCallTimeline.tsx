@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { useI18n, type Translate } from "../../i18n";
+import { getAppLocale, translate, useI18n, type Locale, type Translate } from "../../i18n";
 import { useAppStore } from "../../stores";
 import { getPresentedContentBlocks, getToolCallsFromMessage } from "../../lib/content-blocks";
 import type { CSSProperties } from "react";
@@ -80,7 +80,7 @@ const PHASE_ORDER: TimelinePhase[] = ["context", "model", "tool", "approval", "s
 // message keeps its identity. Reuse the derived timeline rows for those
 // settled messages so opening the inspector or receiving a new tool event does
 // not rebuild labels, summaries, and status for the whole transcript.
-const toolTimelineItemsCache = new WeakMap<ChatMessage, TimelineItem[]>();
+const toolTimelineItemsCache = new WeakMap<ChatMessage, Partial<Record<Locale, TimelineItem[]>>>();
 const presentedTimelineMessageCache = new WeakMap<ChatMessage, ChatMessage>();
 
 const presentedTimelineMessage = (message: ChatMessage): ChatMessage => {
@@ -94,7 +94,7 @@ const presentedTimelineMessage = (message: ChatMessage): ChatMessage => {
 const isImageViewTool = (tc: ToolCallRecord): boolean =>
   tc.name === "view_image" || tc.activityKind === "imageView" || tc.resultKind === "imageView";
 
-const timelineToolLabel = (tc: ToolCallRecord): string => {
+const timelineToolLabel = (tc: ToolCallRecord, locale: Locale): string => {
   if (isImageViewTool(tc)) {
     const paths = Array.isArray(tc.args?.paths)
       ? tc.args.paths
@@ -105,44 +105,56 @@ const timelineToolLabel = (tc: ToolCallRecord): string => {
           : [];
     const count = Math.max(paths.filter((item) => typeof item === "string" && item.trim()).length, tc.artifactId ? 1 : 0, 1);
     if (tc.status === "running" || tc.status === "pending") {
-      return count > 1 ? `正在查看 ${count} 张图像` : "正在查看图像";
+      return count > 1
+        ? translate(locale, "正在查看 {count} 张图像", { count })
+        : translate(locale, "正在查看图像");
     }
-    return `已查看 ${count} 张图像`;
+    return count === 1
+      ? translate(locale, "toolCard.viewedOneImage")
+      : translate(locale, "已查看 {count} 张图像", { count });
   }
-  return readableToolLabel(tc.status === "running" || tc.status === "pending"
-    ? tc.displayHint || tc.name || "工具"
-    : tc.displaySummary || tc.displayHint || tc.name || "工具");
+  const fallbackTool = translate(locale, "toolCard.tool");
+  return readableToolLabel(
+    tc.status === "running" || tc.status === "pending"
+      ? tc.displayHint || tc.name || fallbackTool
+      : tc.displaySummary || tc.displayHint || tc.name || fallbackTool,
+  );
 };
 
-const toolTimelineItemsForMessage = (message: ChatMessage): TimelineItem[] => {
-  const cached = toolTimelineItemsCache.get(message);
+const toolTimelineItemsForMessage = (message: ChatMessage, locale: Locale): TimelineItem[] => {
+  const perLocale = toolTimelineItemsCache.get(message);
+  const cached = perLocale?.[locale];
   if (cached) return cached;
   const items = getToolCallsFromMessage(message).map((tc) => ({
     id: `tool:${message.id}:${tc.id}`,
     phase: phaseForTool(tc.phase),
-    label: timelineToolLabel(tc),
+    label: timelineToolLabel(tc, locale),
     summary: tc.inputSummary || tc.userSummary || tc.sourceUrl || "",
     status: normalizeToolStatus(tc),
     startedAt: tc.startedAt || message.timestamp || Date.now(),
     finishedAt: tc.finishedAt,
     toolName: tc.name,
   } satisfies TimelineItem));
-  toolTimelineItemsCache.set(message, items);
+  toolTimelineItemsCache.set(message, { ...perLocale, [locale]: items });
   return items;
 };
 
 export const ToolCallTimeline = ({ limit = 40 }: { limit?: number } = {}) => {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const conversationId = useAppStore((s) => s.conversationId);
   const messages = useAppStore((s) => s.messages);
   const agentProgress = useAppStore((s) => s.agentProgress);
   const isStreaming = useAppStore((s) => s.isStreaming);
   // The inspector's live view follows ownership too. Replay/export helpers
   // continue to use the unchanged raw records and their original timestamps.
-  const allItems = useMemo(() => buildRunTimelineItems(
-    messages.map(presentedTimelineMessage),
-    agentProgress.map(entry => !isStreaming && entry.status === "running"
-      ? { ...entry, status: "partial" } : entry),
-  ), [messages, agentProgress, isStreaming]);
+  const allItems = useMemo(() => {
+    const scopedProgress = agentProgress
+      .filter((entry) => !conversationId || !entry.conversationId || entry.conversationId === conversationId)
+      .map((entry) => (!isStreaming && entry.status === "running"
+        ? { ...entry, status: "partial" as const }
+        : entry));
+    return buildRunTimelineItems(messages.map(presentedTimelineMessage), scopedProgress, { locale });
+  }, [conversationId, messages, agentProgress, isStreaming, locale]);
   const items = limit > 0 && allItems.length > limit ? allItems.slice(-limit) : allItems;
 
   if (items.length === 0) {
@@ -153,9 +165,16 @@ export const ToolCallTimeline = ({ limit = 40 }: { limit?: number } = {}) => {
     );
   }
 
-  const startedAt = Math.min(...items.map((item) => item.startedAt));
-  const finishedAt = Math.max(...items.map((item) => item.finishedAt ?? item.startedAt + 500));
-  const span = Math.max(1, finishedAt - startedAt);
+  let startedAt = Number.POSITIVE_INFINITY;
+  let finishedAt = Number.NEGATIVE_INFINITY;
+  for (const item of items) {
+    if (Number.isFinite(item.startedAt) && item.startedAt < startedAt) startedAt = item.startedAt;
+    const itemFinish = item.finishedAt ?? (Number.isFinite(item.startedAt) ? item.startedAt + 500 : Number.NaN);
+    if (Number.isFinite(itemFinish) && itemFinish > finishedAt) finishedAt = itemFinish;
+  }
+  const span = Number.isFinite(startedAt) && Number.isFinite(finishedAt)
+    ? Math.max(1, finishedAt - startedAt)
+    : 1;
   const grouped = groupTimelineItems(items);
 
   return (
@@ -263,29 +282,35 @@ export const ToolCallTimeline = ({ limit = 40 }: { limit?: number } = {}) => {
 export function buildRunTimelineItems(
   messages: ChatMessage[],
   progress: AgentProgressEntry[],
-  options: { includeDebugCache?: boolean } = {},
+  options: { includeDebugCache?: boolean; locale?: Locale } = {},
 ): TimelineItem[] {
-  const toolItems = messages.flatMap(toolTimelineItemsForMessage);
+  const locale = options.locale ?? getAppLocale();
+  const tr: Translate = (key, values) => translate(locale, key, values);
+  const toolItems = messages.flatMap((message) => toolTimelineItemsForMessage(message, locale));
 
   const progressItems = progress
     .filter((entry) => !isProviderRequestProgress(entry))
     .filter((entry) => entry.visibility !== "debug" || (options.includeDebugCache === true && entry.phase === "cache"))
-    .map((entry) => ({
-      id: `progress:${entry.id}`,
-      phase: phaseForProgress(entry),
-      label: readableToolLabel(
-        providerProgressLabel(entry)
-          || (entry.id.startsWith("provider:")
-            ? entry.message || entry.label || PHASE_LABELS[phaseForProgress(entry)]
-            : entry.label || entry.message || PHASE_LABELS[phaseForProgress(entry)]),
-      ),
-      summary: entry.id.startsWith("provider:")
-        ? entry.detail || entry.summary
-        : entry.summary || entry.detail,
-      status: entry.status === "info" ? "info" : entry.status,
-      startedAt: entry.timestamp || Date.now(),
-      toolName: entry.toolName,
-    } satisfies TimelineItem));
+    .map((entry) => {
+      const phase = phaseForProgress(entry);
+      const fallbackPhaseLabel = timelinePhaseLabel(phase, tr) || PHASE_LABELS[phase];
+      return {
+        id: `progress:${entry.id}`,
+        phase,
+        label: readableToolLabel(
+          providerProgressLabel(entry)
+            || (entry.id.startsWith("provider:")
+              ? entry.message || entry.label || fallbackPhaseLabel
+              : entry.label || entry.message || fallbackPhaseLabel),
+        ),
+        summary: entry.id.startsWith("provider:")
+          ? entry.detail || entry.summary
+          : entry.summary || entry.detail,
+        status: entry.status === "info" ? "info" : entry.status,
+        startedAt: entry.timestamp || Date.now(),
+        toolName: entry.toolName,
+      } satisfies TimelineItem;
+    });
 
   return [...progressItems, ...toolItems].sort((a, b) => a.startedAt - b.startedAt);
 }
@@ -348,9 +373,19 @@ export function buildRunReplaySummary(events: RunReplayEvent[]): RunReplaySummar
   const failedOrBlocked = events.filter((event) => event.status === "failed" || event.status === "blocked" || event.status === "partial" || event.status === "timeout" || event.status === "cancelled").length;
   const running = events.filter((event) => event.status === "running").length;
   const pending = events.filter((event) => event.status === "pending" || event.status === "pending_approval").length;
-  const firstStartedAt = Math.min(...events.map((event) => event.started_at));
-  const finishedValues = events.map((event) => event.finished_at ?? event.started_at).filter((value) => Number.isFinite(value));
-  const lastFinishedAt = finishedValues.length > 0 ? Math.max(...finishedValues) : null;
+  let minStart = Number.POSITIVE_INFINITY;
+  let maxFinish = Number.NEGATIVE_INFINITY;
+  for (const event of events) {
+    if (Number.isFinite(event.started_at) && event.started_at < minStart) {
+      minStart = event.started_at;
+    }
+    const finishCandidate = event.finished_at ?? event.started_at;
+    if (Number.isFinite(finishCandidate) && finishCandidate > maxFinish) {
+      maxFinish = finishCandidate;
+    }
+  }
+  const firstStartedAt = Number.isFinite(minStart) ? minStart : null;
+  const lastFinishedAt = Number.isFinite(maxFinish) ? maxFinish : null;
   return {
     events: events.length,
     phases,
@@ -360,7 +395,7 @@ export function buildRunReplaySummary(events: RunReplayEvent[]): RunReplaySummar
     pending,
     firstStartedAt,
     lastFinishedAt,
-    spanMs: lastFinishedAt != null ? Math.max(0, lastFinishedAt - firstStartedAt) : null,
+    spanMs: firstStartedAt != null && lastFinishedAt != null ? Math.max(0, lastFinishedAt - firstStartedAt) : null,
     outcome: running > 0 ? "running" : failedOrBlocked > 0 ? "needs_attention" : pending > 0 ? "pending" : "completed",
   };
 }

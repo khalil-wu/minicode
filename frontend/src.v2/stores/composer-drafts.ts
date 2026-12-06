@@ -89,6 +89,15 @@ export function updateComposerDraftAttachment<T extends ComposerDraft>(draft: T,
 export const composerWorkspaceKey = (root: string) => normalizeWorkspaceRoot(root);
 export const activeComposerDraftKey = (state: Pick<AppStore, "activeConversationDraftId" | "workingDirectory">) =>
   state.activeConversationDraftId || composerWorkspaceKey(state.workingDirectory);
+export const activeComposerOwnerKey = (
+  state: Pick<AppStore, "conversationId" | "activeConversationDraftId" | "workingDirectory">,
+  sideChatId?: string,
+): string => {
+  if (sideChatId) return `side:${sideChatId}`;
+  if (state.conversationId) return `conversation:${state.conversationId}`;
+  if (state.activeConversationDraftId) return `draft:${state.activeConversationDraftId}`;
+  return `workspace:${composerWorkspaceKey(state.workingDirectory)}`;
+};
 export const hasComposerDraft = (draft: ComposerDraft) => Boolean(
   draft.queuedEdit || draft.retainedInputEdit || draft.goalMode || (draft.agentMode && draft.agentMode !== "build") || draft.draft || draft.attachments.length || draft.quotedMessage || draft.selectedMentions.length || draft.selectedSkills.length || draft.allowedRemoteImageDomains.length,
 );

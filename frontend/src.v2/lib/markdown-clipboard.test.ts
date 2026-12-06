@@ -271,4 +271,33 @@ describe("Codex rich selection ancestors", () => {
     const range = document.createRange(); range.setStart(first, 2); range.setEnd(last, 5);
     expect(selectedClipboard(root, range).html).toBe('<ol start="3"><li><p>REE</p><ul><li>CHILD A</li><li>CHILD</li></ul></li></ol>');
   });
+
+  it("W4FE1-07: preserves paragraph blank lines, leading/trailing table tabs, native checkboxes, code data-language and escaped [", () => {
+    const paragraphs = document.createElement("div");
+    paragraphs.innerHTML = "<p>First</p><p>Second</p>";
+    document.body.append(paragraphs);
+    expect(readMarkdownClipboard(paragraphs)?.["text/plain"]).toBe("First\n\nSecond");
+
+    const table = document.createElement("div");
+    table.innerHTML = "<table><tr><td></td><td>B</td></tr><tr><td>A</td><td></td></tr></table>";
+    document.body.append(table);
+    expect(readMarkdownClipboard(table)?.["text/plain"]).toBe("\tB\nA\t");
+
+    const tasks = document.createElement("div");
+    tasks.innerHTML = '<ul><li><input type="checkbox" checked>Done</li><li><input type="checkbox">Todo</li></ul>';
+    document.body.append(tasks);
+    expect(readMarkdownClipboard(tasks)?.["text/plain"]).toBe("- [x] Done\n- [ ] Todo");
+
+    const code = document.createElement("div");
+    code.innerHTML = '<pre data-markdown-copy="code-block"><code data-language="typescript" data-markdown-copy-text="const x = 1;">const x = 1;</code></pre>';
+    document.body.append(code);
+    const copiedCode = readMarkdownClipboard(code)!;
+    expect(copiedCode["text/html"]).toContain('data-language="typescript"');
+    expect(copiedCode["text/html"]).not.toContain("data-markdown-copy-text");
+
+    const prompt = document.createElement("div");
+    prompt.innerHTML = '<p><span data-prompt-link-label="a[b]" data-prompt-link-href="path.ts">a[b]</span></p>';
+    document.body.append(prompt);
+    expect(readMarkdownClipboard(prompt)?.["text/plain"]).toBe("[a\\[b\\]](path.ts)");
+  });
 });

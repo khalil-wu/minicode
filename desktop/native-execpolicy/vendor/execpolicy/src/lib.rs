@@ -1,4 +1,5 @@
 pub(crate) mod amend;
+mod canonical_unicode;
 pub(crate) mod decision;
 pub(crate) mod error;
 pub(crate) mod execpolicycheck;

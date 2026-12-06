@@ -1,0 +1,117 @@
+{
+  "scope": "Real full store/helper modules and exact AST-selected UI callbacks. Native/RPC/filesystem and localStorage are memory fixtures; no app UI/native storage executed.",
+  "hashes": {
+    "store": "9d289f98c8faf3ab2302f5d0c963652d89fffc97839a3ff3c24b6d6fc53a5818",
+    "helper": "9646cdf99da76c5c1d9c8cef4bd5fd4e51eddf26a0115f87431cea00698c898c",
+    "component": "a5a72c65ed1bc7f415b7227c419b886eead24cd2cec895fe149fe31f4d9d05b5",
+    "originalMain": "8cf69aecc1b09a8796ae3608ae5843594b2cce7bf2e3a9682527273f20774520"
+  },
+  "local": [
+    {
+      "name": "edit-title",
+      "beforeSync": [
+        {
+          "id": "saved-bookmark",
+          "title": "Updated title",
+          "url": "https://audit.example/",
+          "folder": "old-folder",
+          "addedAt": 1700000000000,
+          "createdAt": 1700000000000
+        }
+      ],
+      "afterSync": [
+        {
+          "id": "saved-bookmark",
+          "url": "https://audit.example/",
+          "title": "Old title",
+          "createdAt": 1700000000000,
+          "folder": "old-folder"
+        }
+      ],
+      "toast": [
+        [
+          "Bookmark updated",
+          "success",
+          1800
+        ]
+      ]
+    },
+    {
+      "name": "json-import",
+      "beforeSyncCount": 2,
+      "afterSync": [
+        {
+          "id": "saved-bookmark",
+          "url": "https://audit.example/",
+          "title": "Old title",
+          "createdAt": 1700000000000,
+          "folder": "old-folder"
+        }
+      ],
+      "toast": [
+        [
+          "Imported 1 bookmark(s)",
+          "success",
+          2200
+        ]
+      ]
+    },
+    {
+      "name": "add-positive-control",
+      "afterSync": [
+        {
+          "id": "memory-new-bookmark",
+          "url": "https://added.example/",
+          "title": "Added title",
+          "createdAt": 1807000000000
+        },
+        {
+          "id": "saved-bookmark",
+          "url": "https://audit.example/",
+          "title": "Old title",
+          "createdAt": 1700000000000,
+          "folder": "old-folder"
+        }
+      ]
+    },
+    {
+      "name": "delete-positive-control",
+      "afterSync": []
+    }
+  ],
+  "reference": {
+    "result": {
+      "ok": true,
+      "value": {
+        "id": "saved-bookmark",
+        "title": "Updated title",
+        "createdAt": 1700000000000,
+        "editable": true,
+        "kind": "bookmark",
+        "url": "https://audit.example/"
+      }
+    },
+    "afterNewService": [
+      {
+        "id": "saved-bookmark",
+        "title": "Updated title",
+        "createdAt": 1700000000000,
+        "editable": true,
+        "kind": "bookmark",
+        "url": "https://audit.example/"
+      }
+    ],
+    "writes": [
+      {
+        "id": "saved-bookmark",
+        "update": {
+          "title": "Updated title"
+        }
+      }
+    ],
+    "sourceOffsetsUtf16": [
+      1143937,
+      1153403
+    ]
+  }
+}

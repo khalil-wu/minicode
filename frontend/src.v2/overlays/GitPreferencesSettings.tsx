@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useI18n } from "../i18n";
 import { apiBase, authHeaders, errorMessageFromResponseText, fetchWithTimeout } from "../protocol/api";
-import { validateGitBranchPrefix, type GitPreferences } from "../protocol/git-preferences";
+import { setGitBasedReviewEnabled, validateGitBranchPrefix, type GitPreferences } from "../protocol/git-preferences";
 import { isImeComposingEvent } from "../hooks/useFocusTrap";
 import { GitInstructionField } from "./GitInstructionField";
 import "./GitPreferencesSettings.css";
@@ -24,7 +24,14 @@ export function GitPreferencesSettings({ active = true }: { active?: boolean }) 
       .then(async (response) => {
         if (!response.ok) throw new Error(errorMessageFromResponseText(await response.text(), response.statusText));
         return response.json() as Promise<GitPreferences>;
-      }).then((next) => { if (!controller.signal.aborted && revision === savedRevision.current) setPreferences(next); })
+      }).then((next) => {
+        if (!controller.signal.aborted && revision === savedRevision.current) {
+          setPreferences(next);
+          if (typeof next.git_based_review === "boolean") {
+            setGitBasedReviewEnabled(next.git_based_review);
+          }
+        }
+      })
       .catch((reason) => { if (!controller.signal.aborted && revision === savedRevision.current) setError(reason instanceof Error ? reason.message : String(reason)); });
     return () => controller.abort();
   }, [active]);
@@ -45,6 +52,9 @@ export function GitPreferencesSettings({ active = true }: { active?: boolean }) 
       // form with that response can undo another instruction field's newer save.
       setPreferences((current) => ({ ...current!, ...updates }));
       if ("branch_prefix" in updates) setPrefix((draft) => draft === updates.branch_prefix ? null : draft);
+      if ("git_based_review" in updates && typeof updates.git_based_review === "boolean") {
+        setGitBasedReviewEnabled(updates.git_based_review);
+      }
       if ("branch_prefix" in updates || "always_force_push" in updates || "create_draft_pull_requests" in updates || "git_based_review" in updates) window.dispatchEvent(new Event("minicode-git-preferences-changed"));
       return true;
     } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); return false; }

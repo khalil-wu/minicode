@@ -103,6 +103,8 @@ it("moves the pinned task to a real project then removes membership while preser
   fireEvent.click(screen.getByRole("menuitem", { name: "项目", exact: true }));
   expect(screen.queryByRole("menuitem", { name: "A", exact: true })).toBeNull();
   fireEvent.click(screen.getByRole("menuitem", { name: "B", exact: true }));
+  const confirmMove = await screen.findByRole("dialog", { name: "将对话移至项目？" });
+  fireEvent.click(within(confirmMove).getByRole("button", { name: "移至项目" }));
   await waitFor(() => expect(send).toHaveBeenCalledWith({ type: "conversation.project.set", conversation_id: "task", project_id: "c:/b" }, "conversation.project.set", expect.anything()));
   publish({ revision: 3, pinned: false, project_id: "C:/B" });
   const target = screen.getByRole("region", { name: "工作区 B" });
@@ -134,6 +136,8 @@ it.each(["pinned", "recent", "project"] as const)("uses the same legacy named-pr
   expect(screen.queryByRole("menuitem", { name: "Project A", exact: true })).toBeNull();
   expect(screen.queryByRole("menuitem", { name: /worktrees|source-a/ })).toBeNull();
   fireEvent.click(screen.getByRole("menuitem", { name: "Project B", exact: true }));
+  const confirmMove = await screen.findByRole("dialog", { name: "将对话移至项目？" });
+  fireEvent.click(within(confirmMove).getByRole("button", { name: "移至项目" }));
   await waitFor(() => expect(send).toHaveBeenCalledWith({ type: "conversation.project.set", conversation_id: "task", project_id: "c:/b" },
     "conversation.project.set", expect.anything()));
   expect(useAppStore.getState().conversations.find(item => item.id === "task")).toMatchObject({ projectId: null,

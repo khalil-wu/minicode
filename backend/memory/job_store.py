@@ -14,6 +14,7 @@ from filelock import FileLock, Timeout as FileLockTimeout
 
 from backend.memory.paths import resolve_memory_path
 from backend.memory.settings import MemoryVersion
+from backend.sqlite_recovery import open_recoverable_sqlite
 
 
 STAGE1_JOB_KIND = "memory_stage1"
@@ -123,13 +124,16 @@ class MemoryJobStore:
         resolve_memory_path(self.path.parent, self.path.name)
         try:
             with self._reset_lock.acquire(timeout=5.0):
-                self.path.parent.mkdir(parents=True, exist_ok=True)
-                connection = sqlite3.connect(self.path, timeout=5.0, isolation_level=None)
-                connection.row_factory = sqlite3.Row
+                def _init_memory_db(conn: sqlite3.Connection) -> None:
+                    conn.execute("PRAGMA journal_mode = WAL")
+                    self._ensure_schema(conn)
+
+                connection, _backup_dir = open_recoverable_sqlite(
+                    self.path,
+                    initializer=_init_memory_db,
+                    connect_kwargs={"timeout": 5.0, "isolation_level": None},
+                )
                 try:
-                    connection.execute("PRAGMA busy_timeout = 5000")
-                    connection.execute("PRAGMA journal_mode = WAL")
-                    self._ensure_schema(connection)
                     yield connection
                 finally:
                     connection.close()

@@ -3,9 +3,12 @@ import { mergeRetainedComposerMessages, reconcileRetainedInputOutcome } from "..
 import { inheritMessageTopology, recordStreamingTextUpdate, recordStreamingThinkingUpdate, recordStreamingProgressUpdate, recordStreamingToolUpdate } from "../lib/message-changes";
 import type {
   AppStore,
+  ArtifactPreview,
+  ChatMessage,
   ChatSlice,
   ContentBlock,
   ConversationGoal,
+  ConversationWorkbenchState,
   ConnectionPhase,
   MessageContextRef,
   MessageAttachmentRef,
@@ -14,6 +17,176 @@ import type {
   DiffCommentContextRef,
   InspectorEntry,
 } from "./types";
+
+const MAX_INACTIVE_INLINE_IMAGE_DATA_URL_CHARS = 8_192;
+
+const isOversizedDataImageUrl = (value: unknown): value is string =>
+  typeof value === "string"
+  && value.startsWith("data:image/")
+  && value.length > MAX_INACTIVE_INLINE_IMAGE_DATA_URL_CHARS;
+
+/**
+ * Strip re-fetchable large Base64 image dataUrls from inactive background
+ * conversation transcripts so switching across many image-heavy sessions does
+ * not monotonically grow renderer heap. Preserves local-only images that have
+ * no authoritative backend artifact/url handle.
+ */
+export const stripInactiveTranscriptBase64Images = (messages: ChatMessage[]): ChatMessage[] => {
+  let changed = false;
+  const next = messages.map((message) => {
+    let msgChanged = false;
+    let nextAttachmentRefs = message.attachmentRefs;
+    if (message.attachmentRefs?.length) {
+      let attChanged = false;
+      const mapped = message.attachmentRefs.map((att) => {
+        if (isOversizedDataImageUrl(att.dataUrl) && Boolean(att.artifactId || att.docId)) {
+          attChanged = true;
+          const { dataUrl: _stripped, ...rest } = att;
+          return rest;
+        }
+        return att;
+      });
+      if (attChanged) {
+        nextAttachmentRefs = mapped;
+        msgChanged = true;
+      }
+    }
+    let nextArtifacts = message.artifacts;
+    if (message.artifacts?.length) {
+      let artChanged = false;
+      const mapped = message.artifacts.map((art) => {
+        const raw = art as ArtifactPreview & { dataUrl?: string };
+        if (isOversizedDataImageUrl(raw.dataUrl) && Boolean(art.artifactId)) {
+          artChanged = true;
+          const { dataUrl: _stripped, ...rest } = raw;
+          return rest as ArtifactPreview;
+        }
+        return art;
+      });
+      if (artChanged) {
+        nextArtifacts = mapped;
+        msgChanged = true;
+      }
+    }
+    if (!msgChanged) return message;
+    changed = true;
+    return {
+      ...message,
+      ...(nextAttachmentRefs !== message.attachmentRefs ? { attachmentRefs: nextAttachmentRefs } : {}),
+      ...(nextArtifacts !== message.artifacts ? { artifacts: nextArtifacts } : {}),
+    };
+  });
+  return changed ? next : messages;
+};
+
+const workbenchStateHasDraft = (wb: ConversationWorkbenchState | undefined): boolean => Boolean(
+  wb && (
+    wb.draft?.trim()
+    || (wb.attachments?.length ?? 0) > 0
+    || wb.quotedMessage
+    || wb.queuedEdit
+    || wb.retainedInputEdit
+    || (wb.selectedMentions?.length ?? 0) > 0
+    || (wb.selectedSkills?.length ?? 0) > 0
+  ),
+);
+
+const omitRecordKeys = <T,>(
+  record: Record<string, T> | undefined,
+  evictSet: ReadonlySet<string>,
+  shouldKeep?: (id: string, value: T) => boolean,
+): Record<string, T> | undefined => {
+  if (!record) return record;
+  let changed = false;
+  const next: Record<string, T> = {};
+  for (const [key, value] of Object.entries(record)) {
+    if (evictSet.has(key) && !(shouldKeep?.(key, value) ?? false)) {
+      changed = true;
+      continue;
+    }
+    next[key] = value;
+  }
+  return changed ? next : record;
+};
+
+/**
+ * Clean up every conversationId-keyed Map on LRU eviction or conversation
+ * deletion while preserving active sideChats and any authored unsent drafts.
+ */
+export const cleanupEvictedConversationMaps = (
+  state: AppStore,
+  evictedIds: readonly string[],
+  options?: { preserveDrafts?: boolean },
+): Partial<AppStore> => {
+  if (!evictedIds.length) return {};
+  const evictSet = new Set(evictedIds);
+  const preserveDrafts = options?.preserveDrafts ?? true;
+  const patch: Partial<AppStore> = {};
+
+  const nextMessages = omitRecordKeys(state.conversationMessages, evictSet);
+  if (nextMessages && nextMessages !== state.conversationMessages) patch.conversationMessages = nextMessages;
+
+  const nextHistoryPages = omitRecordKeys(state.conversationHistoryPages, evictSet);
+  if (nextHistoryPages && nextHistoryPages !== state.conversationHistoryPages) patch.conversationHistoryPages = nextHistoryPages;
+
+  const nextStreaming = omitRecordKeys(state.conversationStreaming, evictSet, (_id, running) => Boolean(running));
+  if (nextStreaming && nextStreaming !== state.conversationStreaming) patch.conversationStreaming = nextStreaming;
+
+  const nextTurnDiffs = omitRecordKeys(state.turnDiffs, evictSet, (id) => Boolean(state.sideChats[id]));
+  if (nextTurnDiffs && nextTurnDiffs !== state.turnDiffs) patch.turnDiffs = nextTurnDiffs;
+
+  const nextAgentStates = omitRecordKeys(state.conversationAgentStates, evictSet);
+  if (nextAgentStates && nextAgentStates !== state.conversationAgentStates) patch.conversationAgentStates = nextAgentStates;
+
+  const nextRecallTruncations = omitRecordKeys(state.conversationRecallTruncations, evictSet);
+  if (nextRecallTruncations && nextRecallTruncations !== state.conversationRecallTruncations) {
+    patch.conversationRecallTruncations = nextRecallTruncations;
+  }
+
+  const nextHydration = omitRecordKeys(state.conversationHydration, evictSet);
+  if (nextHydration && nextHydration !== state.conversationHydration) patch.conversationHydration = nextHydration;
+
+  const nextPermissionRules = omitRecordKeys(state.permissionRulesByConversation, evictSet);
+  if (nextPermissionRules && nextPermissionRules !== state.permissionRulesByConversation) {
+    patch.permissionRulesByConversation = nextPermissionRules;
+  }
+
+  const nextCheckpoints = omitRecordKeys(state.checkpointsByConversation, evictSet);
+  if (nextCheckpoints && nextCheckpoints !== state.checkpointsByConversation) {
+    patch.checkpointsByConversation = nextCheckpoints;
+  }
+
+  const nextRunCheckpoints = omitRecordKeys(state.runCheckpointsByConversation, evictSet);
+  if (nextRunCheckpoints && nextRunCheckpoints !== state.runCheckpointsByConversation) {
+    patch.runCheckpointsByConversation = nextRunCheckpoints;
+  }
+
+  const nextCheckpointResume = omitRecordKeys(state.checkpointResumeByConversation, evictSet);
+  if (nextCheckpointResume && nextCheckpointResume !== state.checkpointResumeByConversation) {
+    patch.checkpointResumeByConversation = nextCheckpointResume;
+  }
+
+  const nextGuidelineReloads = omitRecordKeys(state.guidelineReloadsByConversation, evictSet);
+  if (nextGuidelineReloads && nextGuidelineReloads !== state.guidelineReloadsByConversation) {
+    patch.guidelineReloadsByConversation = nextGuidelineReloads;
+  }
+
+  const nextOAuthFlows = omitRecordKeys(state.providerOAuthFlowsByConversation, evictSet);
+  if (nextOAuthFlows && nextOAuthFlows !== state.providerOAuthFlowsByConversation) {
+    patch.providerOAuthFlowsByConversation = nextOAuthFlows;
+  }
+
+  const nextWorkbenchStates = omitRecordKeys(
+    state.conversationWorkbenchStates,
+    evictSet,
+    (_id, wb) => preserveDrafts && workbenchStateHasDraft(wb),
+  );
+  if (nextWorkbenchStates && nextWorkbenchStates !== state.conversationWorkbenchStates) {
+    patch.conversationWorkbenchStates = nextWorkbenchStates;
+  }
+
+  return patch;
+};
 import { canonicalWorkspacePath } from "../lib/workspace-display";
 import { workspaceFilePathComparisonKey, workspaceRootsEqual } from "../lib/workspace-path";
 import { promptCacheEffectivePromptTokens, promptCacheOrdinaryInputTokens } from "../chat/cacheUsage";
@@ -26,6 +199,7 @@ import {
   sendConversationDeleteCommand,
 } from "../protocol/ws-outbox";
 import { pushToast } from "../overlays/ToastContainer";
+import { translateApp } from "../i18n";
 import {
   getAnswerTextFromBlocks,
   getContentBlocks,
@@ -65,8 +239,8 @@ import {
 } from "../lib/tool-call-reducer";
 import { PROVIDER_PROGRESS_TERMINAL_STATUSES, providerProgressLifecycleRegressed } from "../lib/provider-progress";
 import { isTransientProviderReasoning } from "../lib/provider-reasoning";
-import { activeDraftStorageKey, materializeConversationDraft, refreshConversationDraftSelection,
-  savedActiveConversationDraftId, selectConversationDraft, startConversationDraft } from "./conversation-drafts";
+import { activeDraftStorageKey, consumePendingCreateMetadata, materializeConversationDraft, readSelectedLocalEnvironment,
+  refreshConversationDraftSelection, savedActiveConversationDraftId, selectConversationDraft, startConversationDraft } from "./conversation-drafts";
 import { rememberSentCommandProjection } from "../protocol/command-projection";
 import { getDiffCommentScope, readDiffCommentState, restoreSubmittedDiffComments } from "../lib/diff-comment-storage";
 
@@ -642,6 +816,9 @@ export const createChatSlice: StateCreator<AppStore, [], [], ChatSlice> = (set, 
       return;
     }
     set({ modelsOpen: false });
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new Event("minicode:close-archived-preview"));
+    }
     if (targetId === get().conversationId && !get().activeConversationDraftId && !get().pendingConversationSwitchId) return;
     get().setAppMode("cowork");
     if (get().activeConversationDraftId) {
@@ -811,7 +988,7 @@ export const createChatSlice: StateCreator<AppStore, [], [], ChatSlice> = (set, 
         && Boolean(state.workingDirectory)
       );
     if (shouldBindWorkspace && !requestedWorkspace) {
-      pushToast("Select a workspace before creating a workspace-bound conversation.", "error", 4000);
+      pushToast(translateApp("创建工作区对话前请先选择一个工作区。"), "error", 4000);
       return false;
     }
     let workspaceRoot = shouldBindWorkspace
@@ -836,6 +1013,10 @@ export const createChatSlice: StateCreator<AppStore, [], [], ChatSlice> = (set, 
         get().initializeWorkspaceView(id, Boolean(preferences.defaultWorkspaceFullView));
         if (activate && window.__MINICODE_RUNTIME__?.initialNavigation?.popout && preferences.popoutWindowProjectlessDefault && !options?.workspaceRoot) workspaceRoot = "";
       }
+      const extendedMeta = consumePendingCreateMetadata(id);
+      const effectiveEnvName = extendedMeta?.environmentName || (workspaceRoot ? readSelectedLocalEnvironment(workspaceRoot) : "");
+      const effectiveMemoryMode = extendedMeta?.ephemeral ? "disabled" : extendedMeta?.memoryMode;
+      const effectiveUseMemories = extendedMeta?.ephemeral ? false : extendedMeta?.useMemories;
       const createCommand = {
         type: "conversation.create",
         activate,
@@ -849,6 +1030,12 @@ export const createChatSlice: StateCreator<AppStore, [], [], ChatSlice> = (set, 
         permission_mode: options?.permissionMode ?? (!preferences
           ? toBackendPermissionMode(state.permissionMode) : preferences.defaultPermissionMode),
         agent_mode: options?.agentMode ?? "build",
+        ...(extendedMeta?.ephemeral ? { ephemeral: true } : {}),
+        ...(effectiveMemoryMode ? { memory_mode: effectiveMemoryMode } : {}),
+        ...(typeof effectiveUseMemories === "boolean" ? { use_memories: effectiveUseMemories } : {}),
+        ...(effectiveEnvName ? { environment_name: effectiveEnvName } : {}),
+        ...(extendedMeta?.includeUncommitted ? { include_uncommitted: true } : {}),
+        ...(extendedMeta?.remoteHostId ? { remote_host_id: extendedMeta.remoteHostId } : {}),
         ...(options?.officialAccount ? { official_connection_id: options.officialAccount.connectionId,
           official_model: options.officialAccount.model,
           ...(options.officialAccount.reasoning_effort ? { official_reasoning_effort: options.officialAccount.reasoning_effort } : {}) } : {}),
@@ -882,10 +1069,16 @@ export const createChatSlice: StateCreator<AppStore, [], [], ChatSlice> = (set, 
       if (activate && !created) get().requestGitChanges();
     }
   },
-  removeConversation: async (id) => sendConversationDeleteCommand({
-    type: "conversation.delete",
-    conversation_id: id,
-  }),
+  removeConversation: async (id) => {
+    const result = await sendConversationDeleteCommand({
+      type: "conversation.delete",
+      conversation_id: id,
+    });
+    if (result) {
+      set((s) => cleanupEvictedConversationMaps(s, [id], { preserveDrafts: false }));
+    }
+    return result;
+  },
   getVisibleMessages: (conversationId) => {
     const state = get();
     const targetId = conversationId || state.conversationId;

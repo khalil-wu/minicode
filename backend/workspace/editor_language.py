@@ -94,6 +94,20 @@ EditorLanguageLifecycleOperation = Annotated[
 ]
 
 
+import weakref
+
+_WINDOW_BINDING_CLIENTS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient] = weakref.WeakKeyDictionary()
+
+
+def _window_binding_http_client() -> httpx.AsyncClient:
+    loop = asyncio.get_running_loop()
+    client = _WINDOW_BINDING_CLIENTS.get(loop)
+    if client is None or client.is_closed:
+        client = httpx.AsyncClient(timeout=5, follow_redirects=False, trust_env=False)
+        _WINDOW_BINDING_CLIENTS[loop] = client
+    return client
+
+
 async def authenticate_editor_window(
     request: EditorLanguageRequest | EditorLanguageLifecycleOperation | EditorLanguageApplyEditResultRequest,
     *,
@@ -111,15 +125,21 @@ async def authenticate_editor_window(
         raise HTTPException(status_code=403, detail="Editor window binding is required")
     endpoint = os.environ.get("MINICODE_EMBEDDED_BROWSER_ENDPOINT", "")
     if endpoint:
+        client = _window_binding_http_client()
         try:
-            async with httpx.AsyncClient(timeout=5, follow_redirects=False, trust_env=False) as client:
-                response = await client.post(endpoint.rstrip("/") + "/v1/window-binding",
-                    headers={"Authorization": "Bearer " + os.environ.get("MINICODE_EMBEDDED_BROWSER_TOKEN", "")},
-                    json={"window_instance_id": request.window_instance_id, "window_owner_id": request.window_owner_id,
-                          "window_binding_token": binding_token})
+            response = await client.post(
+                endpoint.rstrip("/") + "/v1/window-binding",
+                headers={"Authorization": "Bearer " + os.environ.get("MINICODE_EMBEDDED_BROWSER_TOKEN", "")},
+                json={"window_instance_id": request.window_instance_id, "window_owner_id": request.window_owner_id,
+                      "window_binding_token": binding_token},
+            )
         except httpx.RequestError as exc:
             raise HTTPException(status_code=503, detail=f"Native editor window verification failed: {exc}") from exc
-        if response.status_code != 200 or response.json().get("ok") is not True:
+        try:
+            body = response.json()
+        except ValueError:
+            body = None
+        if response.status_code != 200 or not isinstance(body, dict) or body.get("ok") is not True:
             raise HTTPException(status_code=403, detail="Invalid editor window binding")
     elif not editor_language_servers.bind_browser_window(request.window_instance_id, request.window_owner_id, binding_token):
         raise HTTPException(status_code=403, detail="Invalid editor window binding")
@@ -195,34 +215,170 @@ def _empty_language_result(method: str):
     return None
 
 
+_BUILTIN_ALLOWED_LANGUAGES = frozenset(
+    {
+        "python",
+        "yaml",
+        "c",
+        "cpp",
+        "go",
+        "rust",
+        "typescript",
+        "typescriptreact",
+        "javascript",
+        "javascriptreact",
+        "java",
+        "kotlin",
+        "swift",
+        "latex",
+    }
+)
+_TS_JS_LANGUAGES = frozenset({"typescript", "typescriptreact", "javascript", "javascriptreact"})
+_SUFFIX_LANGUAGES: dict[str, str] = {
+    ".py": "python",
+    ".pyi": "python",
+    ".yaml": "yaml",
+    ".yml": "yaml",
+    ".c": "c",
+    ".h": "c",
+    ".cpp": "cpp",
+    ".cc": "cpp",
+    ".cxx": "cpp",
+    ".hpp": "cpp",
+    ".hh": "cpp",
+    ".hxx": "cpp",
+    ".go": "go",
+    ".rs": "rust",
+    ".ts": "typescript",
+    ".tsx": "typescriptreact",
+    ".mts": "typescript",
+    ".cts": "typescript",
+    ".js": "javascript",
+    ".jsx": "javascriptreact",
+    ".mjs": "javascript",
+    ".cjs": "javascript",
+    ".java": "java",
+    ".kt": "kotlin",
+    ".kts": "kotlin",
+    ".swift": "swift",
+    ".tex": "latex",
+    ".latex": "latex",
+}
+
+
+async def editor_language_status(
+    service: WorkspaceService,
+    *,
+    language: str,
+) -> dict[str, Any]:
+    from backend.lsp.editor import (
+        CUSTOM_LSP_LANGUAGE_RE,
+        editor_language_servers,
+        load_custom_editor_lsp_servers,
+        normalize_editor_server_language,
+        resolve_editor_language_server_binary,
+    )
+    from backend.lsp.executor_editor import configured_executor_language_servers
+    from backend.services.code_navigation_settings import check_code_navigation_enabled
+    from backend.workspace.executor_editor import ExecutorEditorService
+
+    executor = isinstance(service, ExecutorEditorService)
+    root = service.cwd.uri if executor else service.workspace_root_path()
+    host_id = (
+        str(getattr(getattr(service, "scope", None), "environment_id", "") or "").strip() or "local"
+        if executor
+        else "local"
+    )
+    raw_lang = str(language or "").strip().lower()
+    if executor:
+        custom_servers = await configured_executor_language_servers(service)
+    else:
+        custom_servers = load_custom_editor_lsp_servers(root)
+    allowed_languages = set(_BUILTIN_ALLOWED_LANGUAGES) | set(custom_servers.keys())
+    if not raw_lang or not CUSTOM_LSP_LANGUAGE_RE.match(raw_lang) or raw_lang not in allowed_languages:
+        return {
+            "status": "unsupported",
+            "language": raw_lang,
+            "reason": "unsupported_language",
+            "capabilities": {},
+        }
+    enabled, disabled_reason = check_code_navigation_enabled(root, raw_lang, host_id=host_id)
+    if not enabled:
+        return {
+            "status": "paused",
+            "language": raw_lang,
+            "reason": disabled_reason or "global_disabled",
+            "capabilities": {},
+        }
+    if executor:
+        running_caps = editor_language_servers.running_capabilities_for(
+            workspace_root=root,
+            language=raw_lang,
+            host_id=host_id,
+        )
+        return {
+            "status": "ready",
+            "language": raw_lang,
+            "server_id": normalize_editor_server_language(raw_lang),
+            "capabilities": running_caps,
+        }
+    resolved = resolve_editor_language_server_binary(raw_lang, workspace_root=root)
+    if not resolved.get("installed"):
+        return {
+            "status": "unavailable",
+            "language": raw_lang,
+            "server_id": resolved.get("server_id"),
+            "reason": "server_not_installed",
+            "capabilities": {},
+        }
+    running_caps = editor_language_servers.running_capabilities_for(
+        workspace_root=root,
+        language=raw_lang,
+        host_id=host_id,
+    )
+    return {
+        "status": "ready",
+        "language": raw_lang,
+        "server_id": resolved.get("server_id"),
+        "backend_kind": resolved.get("backend_kind", "lsp"),
+        "capabilities": running_caps,
+    }
+
+
 async def editor_language_request(
     service: WorkspaceService,
     request: EditorLanguageRequest,
     *,
     binding_token: str,
     apply_edit_handler: Callable[[dict[str, Any]], Any] | None = None,
+    _authenticated: bool = False,
 ):
     from backend.lsp.editor import (
         CUSTOM_LSP_LANGUAGE_RE,
         EditorLanguageStateError,
         EditorLanguageStoppedError,
+        EditorLanguageUnavailableError,
         editor_language_servers,
         load_custom_editor_lsp_servers,
     )
+    from backend.lsp.executor_editor import configured_executor_language_servers
     from backend.services.code_navigation_settings import check_code_navigation_enabled
     from backend.workspace.executor_editor import ExecutorEditorService
 
-    await authenticate_editor_window(request, binding_token=binding_token)
+    if not _authenticated:
+        await authenticate_editor_window(request, binding_token=binding_token)
     executor = isinstance(service, ExecutorEditorService)
     root = service.cwd.uri if executor else service.workspace_root_path()
-    custom_servers = {} if executor else load_custom_editor_lsp_servers(root)
-    allowed_languages = {"python", "yaml", "c", "cpp", "go", "rust"} | set(custom_servers.keys())
-    suffix_languages = {
-        ".py": "python", ".pyi": "python", ".yaml": "yaml", ".yml": "yaml",
-        ".c": "c", ".h": "c", ".cpp": "cpp", ".cc": "cpp", ".cxx": "cpp",
-        ".hpp": "cpp", ".hh": "cpp", ".hxx": "cpp",
-        ".go": "go", ".rs": "rust",
-    }
+    host_id = (
+        str(getattr(getattr(service, "scope", None), "environment_id", "") or "").strip() or "local"
+        if executor
+        else "local"
+    )
+    if executor:
+        custom_servers = await configured_executor_language_servers(service)
+    else:
+        custom_servers = load_custom_editor_lsp_servers(root)
+    allowed_languages = set(_BUILTIN_ALLOWED_LANGUAGES) | set(custom_servers.keys())
     documents = []
     for document in request.documents:
         if executor:
@@ -235,17 +391,23 @@ async def editor_language_request(
                 resolved_path=path,
             )
         explicit_language = str(document.language or "").strip().lower() or None
-        language = explicit_language or suffix_languages.get(path.suffix.lower())
+        suffix_language = _SUFFIX_LANGUAGES.get(path.suffix.lower())
+        if explicit_language == "typescript" and suffix_language == "typescriptreact":
+            language = "typescriptreact"
+        elif explicit_language == "javascript" and suffix_language == "javascriptreact":
+            language = "javascriptreact"
+        else:
+            language = explicit_language or suffix_language
         if language is None or not CUSTOM_LSP_LANGUAGE_RE.match(language) or language not in allowed_languages:
             raise HTTPException(
                 status_code=422,
-                detail="语言服务只接受 Python、YAML、C、C++、Go、Rust 或已配置 lsp.servers 的文档。",
+                detail="语言服务只接受受支持的内置语言（TypeScript/JavaScript/Python/YAML/C/C++/Go/Rust/Java/Kotlin/Swift/LaTeX）或已配置 lsp.servers 的文档。",
             )
         documents.append({"path": path.uri if executor else str(path), "content": document.content, "language": language,
                           "document_id": document.document_id, "model_version": document.model_version})
     path = service.resolve_workspace_path(request.documents[0].path)
     language = documents[0]["language"]
-    enabled, disabled_reason = check_code_navigation_enabled(root, language)
+    enabled, disabled_reason = check_code_navigation_enabled(root, language, host_id=host_id)
     if not enabled:
         payload = {
             "result": _empty_language_result(request.method),
@@ -253,12 +415,15 @@ async def editor_language_request(
             "snapshot_revision": request.snapshot_revision,
             "disabled": True,
             "disabled_reason": disabled_reason,
+            "status": "paused",
         }
         return {**payload, **service.identity(path)} if executor else payload
     documents = [
         doc
         for doc in documents
-        if doc["language"] == language or (language in {"c", "cpp"} and doc["language"] in {"c", "cpp"})
+        if doc["language"] == language
+        or (language in {"c", "cpp"} and doc["language"] in {"c", "cpp"})
+        or (language in _TS_JS_LANGUAGES and doc["language"] in _TS_JS_LANGUAGES)
     ]
     if request.method == "codeAction":
         end_line = request.line if request.end_line is None else request.end_line
@@ -320,7 +485,7 @@ async def editor_language_request(
         result = await editor_language_servers.request(
             root, language, request.method, documents, params,
             window_instance_id=request.window_instance_id, client_id=request.client_id, snapshot_revision=request.snapshot_revision,
-            check_enabled=lambda: check_code_navigation_enabled(root, language),
+            check_enabled=lambda: check_code_navigation_enabled(root, language, host_id=host_id),
             apply_edit_handler=apply_edit_handler,
             **options,
         )
@@ -336,6 +501,7 @@ async def editor_language_request(
                 "disabled": True,
                 "disabled_reason": exc.reason,
                 "cancelled": True,
+                "status": "paused",
             }
         else:
             payload = {
@@ -344,9 +510,28 @@ async def editor_language_request(
                 "snapshot_revision": request.snapshot_revision,
                 "cancelled": True,
                 "cancelled_reason": exc.reason,
+                "status": "cancelled",
             }
         return {**payload, **service.identity(path)} if executor else payload
-    except (RuntimeError, TimeoutError) as exc:
+    except TimeoutError as exc:
+        raise HTTPException(
+            status_code=504,
+            detail={
+                "code": "editor.language_timeout",
+                "status": "timeout",
+                "message": str(exc) or "语言服务响应超时，请重试。",
+            },
+        ) from exc
+    except EditorLanguageUnavailableError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "code": "editor.language_unavailable",
+                "status": "unavailable",
+                "message": str(exc) or "语言服务不可用。",
+            },
+        ) from exc
+    except RuntimeError as exc:
         raise HTTPException(
             status_code=503, detail=str(exc) or "语言服务未及时返回诊断，请重试。"
         ) from exc
@@ -395,6 +580,7 @@ async def editor_language_http_request(http_request, service, request, *, bindin
                         request,
                         binding_token=binding_token,
                         apply_edit_handler=_interactive_apply_edit,
+                        _authenticated=True,
                     )
                     await events.put({"type": "result", "payload": payload})
                 except HTTPException as exc:

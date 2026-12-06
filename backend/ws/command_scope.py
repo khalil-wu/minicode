@@ -78,6 +78,7 @@ def resolve_command_scope(
     require_workspace: bool = False,
     workspace_keys: tuple[str, ...] = ("execution_cwd", "workspace_root", "workspace"),
     allow_executor_uri: bool = False,
+    allow_standalone_workspace: bool = False,
 ) -> CommandScope:
     """Resolve a MiniCode-style explicit command owner and reject stale owners."""
 
@@ -105,7 +106,11 @@ def resolve_command_scope(
         raise ValueError(
             "Command conversation owner is stale; switch back to the originating conversation and retry"
         )
-    conversation_id = requested_conversation_id or active_conversation_id
+    conversation_id = (
+        ""
+        if allow_standalone_workspace and not require_conversation and not requested_conversation_id
+        else (requested_conversation_id or active_conversation_id)
+    )
     if require_conversation and not conversation_id:
         raise ValueError("Select a conversation before running this command")
 
@@ -156,7 +161,16 @@ def resolve_command_scope(
     has_bound_workspace = bool(
         bound_workspace or session_root_value or session_workspace or current_root_value
     )
-    if has_bound_workspace or requested_workspace:
+    if allow_standalone_workspace and not conversation_id and requested_workspace:
+        from backend.workspace.trust import is_workspace_trusted
+
+        candidate = Path(requested_workspace).expanduser().resolve()
+        if not candidate.is_dir():
+            raise ValueError("Workspace folder does not exist")
+        if not is_workspace_trusted(candidate):
+            raise PermissionError("Workspace folder is not trusted")
+        workspace = candidate
+    elif has_bound_workspace or requested_workspace:
         workspace = Path(resolve_requested(requested_workspace or None)).expanduser().resolve()
     else:
         root_value = (

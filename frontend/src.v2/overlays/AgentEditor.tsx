@@ -11,6 +11,7 @@ import {
 import { pushToast } from "./ToastContainer";
 import { showConfirm } from "./DialogService";
 import { SelectMenu } from "../components/SelectMenu";
+import { translateApp, useI18n, withLocaleHeader, type Translate } from "../i18n";
 import "../styles/shared-controls.css";
 
 // Agent editor — CRUD over user-defined subagent roles (backed by
@@ -79,10 +80,10 @@ interface AgentModelCatalogEntry {
 // MiniCode's Agent ModelSelector exposes these canonical aliases. Exact
 // provider/model entries from MiniCode's live ModelRuntime are listed after them.
 const MINICODE_AGENT_MODEL_OPTIONS = [
-  { value: "sonnet", label: "Sonnet（均衡）" },
-  { value: "opus", label: "Opus（复杂推理）" },
-  { value: "haiku", label: "Haiku（快速）" },
-  { value: "inherit", label: "继承父会话" },
+  { value: "sonnet", labelKey: "Sonnet（均衡）" },
+  { value: "opus", labelKey: "Opus（复杂推理）" },
+  { value: "haiku", labelKey: "Haiku（快速）" },
+  { value: "inherit", labelKey: "继承父会话" },
 ] as const;
 
 const EMPTY_DRAFT: AgentDraft = {
@@ -115,17 +116,18 @@ const agentDraft = (agent: AgentRecord): AgentDraft => ({
   disallowed_tools: agent.disallowed_tools.join(", "),
 });
 
-const agentSourceLabel = (source: AgentRecord["source"]): string => {
-  if (source === "user") return "用户";
-  if (source === "policy") return "托管";
-  if (source === "project") return "项目";
-  return "未知";
+const agentSourceLabel = (source: AgentRecord["source"], tr: Translate): string => {
+  if (source === "user") return tr("用户");
+  if (source === "policy") return tr("托管");
+  if (source === "project") return tr("agentEditor.source.project");
+  return tr("未知");
 };
 
 const agentSelectionKey = (agent: Pick<AgentRecord, "source" | "source_path" | "filename" | "name">): string =>
   `${agent.source}:${agent.source_path || agent.filename || agent.name}`;
 
 export const AgentEditor = () => {
+  const { t: tr } = useI18n();
   const open = useAppStore((s) => s.agentEditorOpen);
   const toggle = useAppStore((s) => s.toggleAgentEditor);
   const currentModel = useAppStore((s) => s.currentModel);
@@ -197,12 +199,12 @@ export const AgentEditor = () => {
       const [res, settingsRes] = await Promise.all([
         fetchWithTimeout(`${apiBase()}/api/agents${ownerQuery ? `?${ownerQuery}` : ""}`, {
           cache: "no-store",
-          headers: authHeaders(),
-        }, { timeoutMessage: "加载 Agent 列表超时，请重试。" }),
+          headers: withLocaleHeader(authHeaders()),
+        }, { timeoutMessage: translateApp("加载 Agent 列表超时，请重试。") }),
         fetchWithTimeout(`${apiBase()}/api/llm/settings`, {
           cache: "no-store",
-          headers: authHeaders(),
-        }, { timeoutMessage: "加载模型列表超时，请重试。" }).catch(() => null),
+          headers: withLocaleHeader(authHeaders()),
+        }, { timeoutMessage: translateApp("加载模型列表超时，请重试。") }).catch(() => null),
       ]);
       if (!res.ok) {
         const text = await res.text().catch(() => "");
@@ -218,9 +220,9 @@ export const AgentEditor = () => {
       }
     } catch (err) {
       if (!isCurrent()) return;
-      const detail = err instanceof Error ? err.message : String(err || "未知错误");
+      const detail = err instanceof Error ? err.message : String(err || translateApp("未知错误"));
       setLoadError(detail);
-      pushToast(`加载 Agent 失败：${detail}`, "error");
+      pushToast(translateApp("加载 Agent 失败：{detail}", { detail }), "error");
     } finally {
       if (isCurrent()) setLoading(false);
     }
@@ -334,18 +336,18 @@ export const AgentEditor = () => {
     const submittedKey = draftKey;
     const name = draft.name.trim();
     if (!name) {
-      pushToast("请输入 Agent 名称", "warning");
+      pushToast(tr("请输入 Agent 名称"), "warning");
       return;
     }
     if (readOnlyDraft) {
-      pushToast("该 Agent 来自只读托管作用域，不能修改源文件。", "info");
+      pushToast(tr("该 Agent 来自只读托管作用域，不能修改源文件。"), "info");
       return;
     }
     setSaving(true);
     try {
       const res = await fetchWithTimeout(`${apiBase()}/api/agents`, {
         method: "POST",
-        headers: authHeaders({ "content-type": "application/json" }),
+        headers: withLocaleHeader(authHeaders({ "content-type": "application/json" })),
         body: JSON.stringify({
           name,
           description: draft.description,
@@ -359,13 +361,13 @@ export const AgentEditor = () => {
           source_path: draft.source_path || "",
           workspace_root: ownerWorkspaceRoot,
         }),
-      }, { timeoutMessage: "保存 Agent 超时，请重试。" });
+      }, { timeoutMessage: tr("保存 Agent 超时，请重试。") });
       if (!res.ok) {
         const text = await res.text().catch(() => "");
         throw new Error(errorMessageFromResponseText(text, res.statusText || `HTTP ${res.status}`));
       }
       const data = await res.json() as { agent: AgentRecord };
-      pushToast(`已保存 Agent“${name}”`, "success");
+      pushToast(tr("已保存 Agent“{name}”", { name }), "success");
       await load();
       {
         const saved = data.agent;
@@ -381,7 +383,7 @@ export const AgentEditor = () => {
         }
       }
     } catch (err) {
-      pushToast(`保存 Agent 失败：${err instanceof Error ? err.message : err}`, "error");
+      pushToast(tr("保存 Agent 失败：{detail}", { detail: err instanceof Error ? err.message : String(err) }), "error");
     } finally {
       setSaving(false);
     }
@@ -390,15 +392,15 @@ export const AgentEditor = () => {
   const remove = async (agent: AgentRecord) => {
     if (deletingName) return;
     if (!agent.deletable) {
-      pushToast("该 Agent 来自只读作用域，不能删除源文件。", "info");
+      pushToast(tr("该 Agent 来自只读作用域，不能删除源文件。"), "info");
       return;
     }
     const name = agent.name;
     const confirmed = await showConfirm({
-      title: "删除 Agent",
-      message: `确定删除“${name}”吗？此操作无法撤销。`,
-      confirmLabel: "删除",
-      cancelLabel: "取消",
+      title: tr("删除 Agent"),
+      message: tr("确定删除“{name}”吗？此操作无法撤销。", { name }),
+      confirmLabel: tr("删除"),
+      cancelLabel: tr("取消"),
       danger: true,
     });
     if (!confirmed) return;
@@ -411,13 +413,13 @@ export const AgentEditor = () => {
       if (ownerWorkspaceRoot) query.set("workspace_root", ownerWorkspaceRoot);
       const res = await fetchWithTimeout(`${apiBase()}/api/agents/${encodeURIComponent(name)}?${query.toString()}`, {
         method: "DELETE",
-        headers: authHeaders(),
-      }, { timeoutMessage: "删除 Agent 超时，请重试。" });
+        headers: withLocaleHeader(authHeaders()),
+      }, { timeoutMessage: tr("删除 Agent 超时，请重试。") });
       if (!res.ok) {
         const text = await res.text().catch(() => "");
         throw new Error(errorMessageFromResponseText(text, res.statusText || `HTTP ${res.status}`));
       }
-      pushToast(`已删除 Agent“${name}”`, "success");
+      pushToast(tr("已删除 Agent“{name}”", { name }), "success");
       const deletedKey = agentSelectionKey(agent);
       const scope = draftsByWorkspace.current.get(ownerWorkspaceRoot);
       scope?.drafts.delete(deletedKey);
@@ -427,7 +429,7 @@ export const AgentEditor = () => {
       }
       await load();
     } catch (err) {
-      pushToast(`删除 Agent 失败：${err instanceof Error ? err.message : err}`, "error");
+      pushToast(tr("删除 Agent 失败：{detail}", { detail: err instanceof Error ? err.message : String(err) }), "error");
     } finally {
       setDeletingName("");
     }
@@ -469,7 +471,7 @@ export const AgentEditor = () => {
         ref={dialogRef}
         role="dialog"
         aria-modal="true"
-        aria-label="Agent 编辑器"
+        aria-label={tr("Agent 编辑器")}
         tabIndex={-1}
         className="modal-content agent-editor"
         onClick={(e) => e.stopPropagation()}
@@ -504,12 +506,12 @@ export const AgentEditor = () => {
         >
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <Bot size={16} />
-            <h2 style={{ margin: 0, fontSize: "var(--mc-font-heading)", color: "var(--text-primary)" }}>Agent 编辑器{dirty && <span className="settings-unsaved">未保存</span>}</h2>
+            <h2 style={{ margin: 0, fontSize: "var(--mc-font-heading)", color: "var(--text-primary)" }}>{tr("Agent 编辑器")}{dirty && <span className="settings-unsaved">{tr("未保存")}</span>}</h2>
           </div>
           <button
             type="button"
             onClick={() => toggle()}
-            aria-label="关闭 Agent 编辑器"
+            aria-label={tr("关闭 Agent 编辑器")}
             className="mc-icon-button agent-editor-close"
           >
             <X size={16} />
@@ -545,25 +547,25 @@ export const AgentEditor = () => {
                 fontSize: "var(--mc-font-body)",
               }}
             >
-              <Plus size={14} /> 新建 Agent
+              <Plus size={14} /> {tr("新建 Agent")}
             </button>
             <div style={{ overflowY: "auto", flex: 1, padding: "0 10px 10px" }}>
-              {loading && <div style={{ color: "var(--text-muted)", fontSize: "var(--mc-font-secondary)", padding: 8 }}>正在加载…</div>}
+              {loading && <div style={{ color: "var(--text-muted)", fontSize: "var(--mc-font-secondary)", padding: 8 }}>{tr("正在加载…")}</div>}
               {!loading && loadError && (
                 <div role="alert" style={{ color: "var(--state-danger)", fontSize: "var(--mc-font-secondary)", padding: 8 }}>
-                  <div style={{ marginBottom: 8 }}>加载失败：{loadError}</div>
+                  <div style={{ marginBottom: 8 }}>{tr("加载失败：{detail}", { detail: loadError })}</div>
                   <button
                     type="button"
                     className="settings-action-button"
                     onClick={() => void load()}
                     disabled={loading}
                   >
-                    重试
+                    {tr("重试")}
                   </button>
                 </div>
               )}
               {!loading && !loadError && agents.length === 0 && (
-                <div style={{ color: "var(--text-muted)", fontSize: "var(--mc-font-secondary)", padding: 8 }}>暂无自定义 Agent</div>
+                <div style={{ color: "var(--text-muted)", fontSize: "var(--mc-font-secondary)", padding: 8 }}>{tr("暂无自定义 Agent")}</div>
               )}
               {agents.map((a) => (
                 <div
@@ -617,9 +619,9 @@ export const AgentEditor = () => {
                         </div>
                       )}
                       <div style={{ fontSize: "var(--mc-font-secondary)", color: "var(--text-muted)", marginTop: 2 }}>
-                        {agentSourceLabel(a.source)}
-                        {a.active ? " · 生效中" : " · 已被覆盖"}
-                        {!a.editable ? " · 只读" : ""}
+                        {agentSourceLabel(a.source, tr)}
+                        {a.active ? tr(" · 生效中") : tr(" · 已被覆盖")}
+                        {!a.editable ? tr(" · 只读") : ""}
                       </div>
                     </div>
                   </button>
@@ -629,8 +631,8 @@ export const AgentEditor = () => {
                       e.stopPropagation();
                       void remove(a);
                     }}
-                    aria-label={`删除 Agent ${a.name}`}
-                    title={a.deletable ? `删除 ${a.name}` : "只读来源不能删除"}
+                    aria-label={tr("删除 Agent {name}", { name: a.name })}
+                    title={a.deletable ? tr("删除 {name}", { name: a.name }) : tr("只读来源不能删除")}
                     className="mc-icon-button mc-icon-button-compact mc-icon-button-danger"
                     disabled={!a.deletable || Boolean(deletingName) || saving}
                     style={{ flexShrink: 0, marginRight: 6, opacity: deletingName === a.name ? 0.55 : 1 }}
@@ -645,10 +647,10 @@ export const AgentEditor = () => {
           {/* Right: editor form */}
           <div className="agent-editor-form" style={{ flex: 1, overflowY: "auto", padding: "16px", display: "flex", flexDirection: "column", gap: 12 }}>
             <div>
-              <label htmlFor="agent-editor-location" style={labelStyle}>位置</label>
+              <label htmlFor="agent-editor-location" style={labelStyle}>{tr("位置")}</label>
               <SelectMenu
                 id="agent-editor-location"
-                ariaLabel="位置"
+                ariaLabel={tr("位置")}
                 value={draft.source_path ? draft.source : draft.location}
                 disabled={Boolean(draft.source_path)}
                 onValueChange={(value) => {
@@ -656,21 +658,21 @@ export const AgentEditor = () => {
                   setDraft((current) => ({ ...current, source: location, location }));
                 }}
               >
-                <option value="project" disabled={!ownerWorkspaceRoot}>项目（.minicode/agents）</option>
-                <option value="user">用户（~/.minicode/agents）</option>
-                {draft.source === "policy" && <option value="policy">托管（只读）</option>}
-                {draft.source === "unknown" && <option value="unknown">未知来源（只读）</option>}
+                <option value="project" disabled={!ownerWorkspaceRoot}>{tr("项目（.minicode/agents）")}</option>
+                <option value="user">{tr("用户（~/.minicode/agents）")}</option>
+                {draft.source === "policy" && <option value="policy">{tr("托管（只读）")}</option>}
+                {draft.source === "unknown" && <option value="unknown">{tr("未知来源（只读）")}</option>}
               </SelectMenu>
               <div style={{ color: "var(--text-muted)", fontSize: "var(--mc-font-secondary)", marginTop: 5 }}>
                 {draft.source_path
                   ? draft.source_path
                   : draft.location === "user"
-                    ? "新 Agent 将写入 ~/.minicode/agents 目录。"
-                    : "新 Agent 将写入当前项目的 .minicode/agents 目录。"}
+                    ? tr("新 Agent 将写入 ~/.minicode/agents 目录。")
+                    : tr("新 Agent 将写入当前项目的 .minicode/agents 目录。")}
               </div>
             </div>
             <div>
-              <label htmlFor="agent-editor-name" style={labelStyle}>名称</label>
+              <label htmlFor="agent-editor-name" style={labelStyle}>{tr("名称")}</label>
               <input
                 id="agent-editor-name"
                 style={inputStyle}
@@ -681,22 +683,22 @@ export const AgentEditor = () => {
               />
             </div>
             <div>
-              <label htmlFor="agent-editor-description" style={labelStyle}>说明</label>
+              <label htmlFor="agent-editor-description" style={labelStyle}>{tr("说明")}</label>
               <input
                 id="agent-editor-description"
                 style={inputStyle}
                 value={draft.description}
                 disabled={readOnlyDraft}
                 onChange={(e) => setDraft((d) => ({ ...d, description: e.target.value }))}
-                placeholder="说明这个 Agent 最适合处理的任务"
+                placeholder={tr("说明这个 Agent 最适合处理的任务")}
               />
             </div>
             <div style={{ display: "flex", gap: 12 }}>
               <div style={{ flex: 1 }}>
-                <label htmlFor="agent-editor-model" style={labelStyle}>模型</label>
+                <label htmlFor="agent-editor-model" style={labelStyle}>{tr("agentEditor.field.model")}</label>
                 <SelectMenu
                   id="agent-editor-model"
-                  ariaLabel="模型"
+                  ariaLabel={tr("agentEditor.field.model")}
                   value={draft.model}
                   disabled={readOnlyDraft}
                   onValueChange={(model) => {
@@ -711,20 +713,20 @@ export const AgentEditor = () => {
                   }}
                   ariaDescribedBy="agent-model-help"
                 >
-                  <option value="">省略模型（继承父会话）</option>
+                  <option value="">{tr("省略模型（继承父会话）")}</option>
                   {draft.model
                     && !modelOptions.some((option) => option.value === draft.model)
                     && !MINICODE_AGENT_MODEL_OPTIONS.some((option) => option.value === draft.model)
                     && (
-                      <option value={draft.model}>{draft.model}（现有定义）</option>
+                      <option value={draft.model}>{tr("{model}（现有定义）", { model: draft.model })}</option>
                     )}
-                  <optgroup label="MiniCode 模型别名">
+                  <optgroup label={tr("MiniCode 模型别名")}>
                     {MINICODE_AGENT_MODEL_OPTIONS.map((option) => (
-                      <option key={option.value} value={option.value}>{option.label}</option>
+                      <option key={option.value} value={option.value}>{tr(option.labelKey)}</option>
                     ))}
                   </optgroup>
                   {modelOptions.length > 0 && (
-                    <optgroup label="当前运行时模型">
+                    <optgroup label={tr("当前运行时模型")}>
                       {modelOptions.map((option) => (
                         <option key={option.value} value={option.value}>{option.label}</option>
                       ))}
@@ -732,21 +734,21 @@ export const AgentEditor = () => {
                   )}
                 </SelectMenu>
                 <div id="agent-model-help" style={{ color: "var(--text-muted)", fontSize: "var(--mc-font-secondary)", marginTop: 5 }}>
-                  省略时继承父会话模型与推理强度；选择具体模型时使用 Provider/Model 精确绑定。
+                  {tr("省略时继承父会话模型与推理强度；选择具体模型时使用 Provider/Model 精确绑定。")}
                 </div>
               </div>
               <div style={{ flex: 1 }}>
-                <label htmlFor="agent-editor-effort" style={labelStyle}>推理强度</label>
+                <label htmlFor="agent-editor-effort" style={labelStyle}>{tr("推理强度")}</label>
                 <SelectMenu
                   id="agent-editor-effort"
-                  ariaLabel="推理强度"
+                  ariaLabel={tr("推理强度")}
                   value={effectiveEffort}
                   disabled={readOnlyDraft}
                   onValueChange={(value) => setDraft((current) => ({ ...current, effort: value }))}
                   ariaDescribedBy="agent-effort-help"
                 >
                   <option value="">
-                    {draft.model ? "使用目标模型默认值" : "继承父会话"}
+                    {draft.model ? tr("使用目标模型默认值") : tr("继承父会话")}
                   </option>
                   {effortOptions.map((effort) => (
                     <option key={effort} value={effort}>{effort}</option>
@@ -754,15 +756,15 @@ export const AgentEditor = () => {
                 </SelectMenu>
                 <div id="agent-effort-help" style={{ color: "var(--text-muted)", fontSize: "var(--mc-font-secondary)", marginTop: 5 }}>
                   {selectedModelOption?.defaultEffort
-                    ? `目标模型默认：${selectedModelOption.defaultEffort}`
+                    ? tr("目标模型默认：{effort}", { effort: selectedModelOption.defaultEffort })
                     : effortOptions.length
-                      ? "仅显示该模型声明支持的值。"
-                      : "该模型未声明可选强度；运行时会使用模型默认值。"}
+                      ? tr("仅显示该模型声明支持的值。")
+                      : tr("该模型未声明可选强度；运行时会使用模型默认值。")}
                 </div>
               </div>
             </div>
             <div>
-              <label htmlFor="agent-editor-tools" style={labelStyle}>允许的工具</label>
+              <label htmlFor="agent-editor-tools" style={labelStyle}>{tr("允许的工具")}</label>
               <input
                 id="agent-editor-tools"
                 style={inputStyle}
@@ -773,7 +775,7 @@ export const AgentEditor = () => {
               />
             </div>
             <div>
-              <label htmlFor="agent-editor-disallowed-tools" style={labelStyle}>禁止的工具</label>
+              <label htmlFor="agent-editor-disallowed-tools" style={labelStyle}>{tr("禁止的工具")}</label>
               <input
                 id="agent-editor-disallowed-tools"
                 style={inputStyle}
@@ -784,13 +786,13 @@ export const AgentEditor = () => {
               />
             </div>
             <div style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 160 }}>
-              <label htmlFor="agent-editor-prompt" style={labelStyle}>系统提示词</label>
+              <label htmlFor="agent-editor-prompt" style={labelStyle}>{tr("系统提示词")}</label>
               <textarea
                 id="agent-editor-prompt"
                 value={draft.prompt}
                 disabled={readOnlyDraft}
                 onChange={(e) => setDraft((d) => ({ ...d, prompt: e.target.value }))}
-                placeholder="你是一名专注、严谨的代码审查 Agent…"
+                placeholder={tr("你是一名专注、严谨的代码审查 Agent…")}
                 style={{
                   ...inputStyle,
                   flex: 1,
@@ -822,10 +824,10 @@ export const AgentEditor = () => {
                 }}
               >
                 <Save size={14} /> {readOnlyDraft
-                  ? "只读来源"
+                  ? tr("只读来源")
                   : saving
-                  ? "正在保存…"
-                  : "保存"}
+                  ? tr("正在保存…")
+                  : tr("保存")}
               </button>
             </div>
           </div>

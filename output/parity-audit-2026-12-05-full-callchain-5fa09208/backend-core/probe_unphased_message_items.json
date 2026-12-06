@@ -1,0 +1,43 @@
+{
+  "unphased": {
+    "phase": "absent",
+    "adapter_completed_message_ids": [
+      "message-A",
+      "message-B"
+    ],
+    "public_started_ids": [
+      "message-A"
+    ],
+    "public_completed_items": [
+      {
+        "id": "message-A",
+        "text": "First answer.Second answer."
+      }
+    ],
+    "selected_final_answer": "First answer.Second answer."
+  },
+  "explicit_final_phase_control": {
+    "phase": "final_answer",
+    "adapter_completed_message_ids": [
+      "message-A",
+      "message-B"
+    ],
+    "public_started_ids": [
+      "message-A",
+      "message-B"
+    ],
+    "public_completed_items": [
+      {
+        "id": "message-A",
+        "text": "First answer."
+      },
+      {
+        "id": "message-B",
+        "text": "Second answer."
+      }
+    ],
+    "selected_final_answer": "Second answer."
+  },
+  "external_network_requests": 0,
+  "scope": "Actual adapter + text/answer helpers; no full Agent/UI/persistence"
+}

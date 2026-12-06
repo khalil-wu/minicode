@@ -147,18 +147,52 @@ describe("Source PDF diff preview", () => {
     expect(currentTask.destroy).toHaveBeenCalledOnce();
   });
 
-  it("retains Source's native password request behavior for encrypted documents", () => {
-    const task = { promise: new Promise(() => {}), destroy: vi.fn(),
-      onPassword: undefined as undefined | ((update: (password: string) => void, reason: number) => void) };
+  it("W6FE1-03: handles encrypted PDF passwords with inline form instead of window.prompt and guards ResizeObserver across loading transitions", async () => {
+    const task = {
+      promise: new Promise(() => {}),
+      destroy: vi.fn(),
+      onPassword: undefined as undefined | ((update: (password: string) => void, reason: number) => void),
+    };
     pdf.getDocument.mockReturnValueOnce(task);
-    const prompt = vi.spyOn(window, "prompt").mockReturnValueOnce("secret").mockReturnValueOnce(null);
-    render(<DiffPdfPreview newUrl="blob:encrypted" status="new" />);
+    const prompt = vi.spyOn(window, "prompt").mockImplementation(() => {
+      throw new Error("window.prompt must not be called in Electron");
+    });
+
+    const view = render(<DiffPdfPreview newUrl="blob:encrypted" status="new" newLoading />);
+    // While newLoading=true, widthRef is unmounted so ResizeObserver must not throw or attach yet
+    expect(pdf.observers).toHaveLength(0);
+
+    view.rerender(<DiffPdfPreview newUrl="blob:encrypted" status="new" newLoading={false} />);
+    expect(pdf.observers).toHaveLength(1);
+    expect(pdf.observers[0].element).toBeTruthy();
+
     const update = vi.fn();
-    task.onPassword!(update, 1);
-    expect(prompt).toHaveBeenLastCalledWith("Enter the password to open this PDF file.");
+    act(() => task.onPassword!(update, 1));
+    expect(prompt).not.toHaveBeenCalled();
+    expect(screen.getByText("请输入密码以打开此 PDF 文件。")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("PDF 密码"), { target: { value: "secret" } });
+    fireEvent.click(screen.getByRole("button", { name: "确定" }));
     expect(update).toHaveBeenLastCalledWith("secret");
-    task.onPassword!(update, 2);
-    expect(prompt).toHaveBeenLastCalledWith("Invalid password. Please try again.");
-    expect(update).toHaveBeenLastCalledWith(null);
+
+    act(() => task.onPassword!(update, 2));
+    expect(screen.getByText("密码错误，请重新输入以打开此 PDF。")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    expect(screen.getByText("无法渲染 PDF 预览")).toBeTruthy();
+    expect(prompt).not.toHaveBeenCalled();
+  });
+
+  it("W10APP-14: toggles per-side collapsible PDF thumbnails strip and jumps pages independently", async () => {
+    const before = makeDocument(4), after = makeDocument(2);
+    load(before); load(after);
+    const { container } = render(<DiffPdfPreview oldUrl="blob:old" newUrl="blob:new" />);
+    const oldSide = container.querySelector('[data-diff-pdf-side="before"]') as HTMLElement;
+    await within(oldSide).findByText("1/4");
+    expect(within(oldSide).queryByTestId("diff-pdf-thumbnails-strip")).toBeNull();
+
+    fireEvent.click(within(oldSide).getByTestId("diff-pdf-thumbnails-toggle-before"));
+    expect(within(oldSide).getByTestId("diff-pdf-thumbnails-strip")).toBeTruthy();
+    fireEvent.click(within(oldSide).getByTestId("diff-pdf-thumb-before-3"));
+    await waitFor(() => expect(before.getPage).toHaveBeenLastCalledWith(3));
+    expect(within(oldSide).getByText("3/4")).toBeTruthy();
   });
 });

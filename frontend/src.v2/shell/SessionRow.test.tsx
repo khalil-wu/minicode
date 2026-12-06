@@ -4,7 +4,7 @@ import { loadConversationMenu } from "./ConversationMenu";
 // These action suites use a ready interaction module; cold ownership is covered separately.
 beforeAll(async () => { await loadConversationMenu(); });
 
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeAll, afterEach, describe, expect, it, vi } from "vitest";
 import { useState } from "react";
 import { showPrompt } from "../overlays/DialogService";
@@ -333,5 +333,331 @@ describe("SessionRow hydration status", () => {
       { id: "menu-owner", next: "Dialog Enter Title" },
       { id: "menu-owner", next: "Dialog Button Title" },
     ]);
+  });
+
+  it("W10ICO-09: renders semantic waiting pills without Clock3, shows error indicator, and wires one-click hover Archive", () => {
+    const onArchive = vi.fn();
+    const { container, rerender } = render(
+      <SessionRow
+        conversation={{ id: "s-approval", title: "Deploy check", updatedAt: "today" }}
+        sessionStatus="waiting"
+        active={false}
+        menuOpen={false}
+        renaming={false}
+        renameValue=""
+        waitingLabel="等待权限确认"
+        waitingKind="approval"
+        {...callbacks}
+        onArchive={onArchive}
+      />,
+    );
+    expect(container.querySelector("svg.lucide-clock-3")).toBeNull();
+    const approvalPill = container.querySelector<HTMLElement>(".mc-session-status-pill");
+    expect(approvalPill?.dataset.waitingKind).toBe("approval");
+    expect(approvalPill?.textContent).toContain("待批准");
+
+    const archiveBtn = container.querySelector<HTMLButtonElement>(".session-row-archive button")!;
+    expect(archiveBtn).toBeTruthy();
+    expect(archiveBtn.querySelector('svg[data-source-icon="archive-light-16"]')).toBeTruthy();
+    fireEvent.click(archiveBtn);
+    expect(onArchive).toHaveBeenCalledExactlyOnceWith("s-approval", true);
+
+    rerender(
+      <SessionRow
+        conversation={{ id: "s-error", title: "Failed run", updatedAt: "today" }}
+        sessionStatus="error"
+        active={false}
+        menuOpen={false}
+        renaming={false}
+        renameValue=""
+        waitingLabel={null}
+        {...callbacks}
+        onArchive={onArchive}
+      />,
+    );
+    expect(container.querySelector('svg.mc-session-status-error[data-source-icon="circle-exclamation-mark-light-16"]')).toBeTruthy();
+  });
+
+  it("AUDIT261204-W10ICO-10: opens flicker-proof TaskRowHoverCard with metadata, supports click-to-rename inline commit, and closes on menu or Escape", async () => {
+    vi.useFakeTimers();
+    const onInlineRename = vi.fn();
+    try {
+      const { container } = render(
+        <SessionRow
+          conversation={{
+            id: "hover-conv",
+            title: "Very long thread title that gets clipped inside a narrow sidebar column",
+            updatedAt: "2026-12-04T10:30:00Z",
+            workspaceRoot: "/Users/dev/MiniCode",
+            gitBranch: "codex/wave10",
+            gitIsolated: true,
+            environment: "local",
+            summary: "User: Fix hover card | Assistant: Implemented Codex 26.1123 preview card",
+            hasUnreadTurn: true,
+          }}
+          sessionStatus="idle"
+          active={false}
+          menuOpen={false}
+          renaming={false}
+          renameValue=""
+          waitingLabel={null}
+          projectName="MiniCode"
+          {...callbacks}
+          onInlineRename={onInlineRename}
+        />,
+      );
+
+      const row = container.querySelector<HTMLElement>('[data-session-row="true"]')!;
+      // Not shown before hover delay elapses
+      fireEvent.pointerEnter(row);
+      act(() => { vi.advanceTimersByTime(250); });
+      expect(screen.queryByTestId("session-row-hover-card")).toBeNull();
+
+      // Opens after 350ms delay
+      act(() => { vi.advanceTimersByTime(120); });
+      const card = screen.getByTestId("session-row-hover-card");
+      expect(card.textContent).toContain("Very long thread title that gets clipped inside a narrow sidebar column");
+      expect(card.querySelector('[data-meta-kind="project"]')?.textContent).toContain("MiniCode");
+      expect(card.querySelector('[data-meta-kind="repository"]')?.textContent).toContain("codex/wave10");
+      expect(card.querySelector('[data-meta-kind="environment"]')?.textContent).toContain("MiniCode");
+      expect(card.querySelector(".mc-task-hover-card-summary")?.textContent).toContain("Implemented Codex 26.1123 preview card");
+      expect(card.querySelector(".mc-task-hover-card-unread")).toBeTruthy();
+
+      // Leaving row and entering card within grace period keeps card open (flicker-proof)
+      fireEvent.pointerLeave(row);
+      act(() => { vi.advanceTimersByTime(80); });
+      fireEvent.pointerEnter(card);
+      act(() => { vi.advanceTimersByTime(200); });
+      expect(screen.getByTestId("session-row-hover-card")).toBeTruthy();
+
+      // Clicking full title inside card enters inline rename mode with IME protection
+      fireEvent.click(card.querySelector<HTMLButtonElement>(".mc-task-hover-card-title-btn")!);
+      const renameInput = card.querySelector<HTMLInputElement>('input[aria-label="聊天标题"]')!;
+      expect(renameInput).toBeTruthy();
+      fireEvent.change(renameInput, { target: { value: "Renamed from hover card" } });
+      fireEvent.keyDown(renameInput, { key: "Enter", isComposing: true });
+      expect(onInlineRename).not.toHaveBeenCalled();
+      fireEvent.keyDown(renameInput, { key: "Enter" });
+      expect(onInlineRename).toHaveBeenCalledExactlyOnceWith("hover-conv", "Renamed from hover card");
+
+      // Escape dismisses card when not editing
+      fireEvent.keyDown(document, { key: "Escape" });
+      expect(screen.queryByTestId("session-row-hover-card")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("W10FW10B-01 & W10FW10B-02: closes hover card after rename when pointer left or blurred outside, on row click, on scroll/resize, and clamps tall cards by real height", () => {
+    vi.useFakeTimers();
+    const onInlineRename = vi.fn();
+    const onSwitch = vi.fn();
+    const origInnerHeight = window.innerHeight;
+    const origInnerWidth = window.innerWidth;
+    let rowTop = 740;
+    const rectSpy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this.dataset?.testid === "session-row-hover-card") {
+        return { left: 268, top: rowTop - 4, right: 588, bottom: rowTop - 4 + 260, width: 320, height: 260, x: 268, y: rowTop - 4, toJSON() {} } as DOMRect;
+      }
+      if (this.dataset?.sessionRow === "true") {
+        return { left: 12, top: rowTop, right: 260, bottom: rowTop + 32, width: 248, height: 32, x: 12, y: rowTop, toJSON() {} } as DOMRect;
+      }
+      return { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0, x: 0, y: 0, toJSON() {} } as DOMRect;
+    });
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1280 });
+    try {
+      const { container } = render(
+        <div data-testid="sidebar-scroll-host">
+          <SessionRow
+            conversation={{
+              id: "hover-clamp",
+              title: "Bottom row task",
+              updatedAt: "2026-12-04T10:30:00Z",
+              workspaceRoot: "/Users/dev/MiniCode",
+              gitBranch: "codex/w10b3",
+              summary: "Detailed summary that increases card height beyond 200px",
+            }}
+            sessionStatus="idle"
+            active={false}
+            menuOpen={false}
+            renaming={false}
+            renameValue=""
+            waitingLabel={null}
+            projectName="MiniCode"
+            {...callbacks}
+            onSwitch={onSwitch}
+            onInlineRename={onInlineRename}
+          />
+        </div>,
+      );
+
+      const row = container.querySelector<HTMLElement>('[data-session-row="true"]')!;
+      const scrollHost = screen.getByTestId("sidebar-scroll-host");
+      const openCard = () => {
+        fireEvent.pointerEnter(row);
+        act(() => { vi.advanceTimersByTime(360); });
+        return screen.getByTestId("session-row-hover-card");
+      };
+
+      // 1. W10FW10B-02: tall card (260px) at bottom row (top=740, viewport=800) clamps to 800 - 260 - 8 = 532px
+      const card1 = openCard();
+      expect(card1.style.top).toBe("532px");
+
+      // 2. W10FW10B-01: pointer leaves during rename + Enter closes hover card instead of stranding it
+      fireEvent.click(card1.querySelector<HTMLButtonElement>(".mc-task-hover-card-title-btn")!);
+      const input1 = card1.querySelector<HTMLInputElement>('input[aria-label="聊天标题"]')!;
+      fireEvent.pointerLeave(card1);
+      fireEvent.change(input1, { target: { value: "Updated via Enter" } });
+      fireEvent.keyDown(input1, { key: "Enter" });
+      expect(onInlineRename).toHaveBeenCalledExactlyOnceWith("hover-clamp", "Updated via Enter");
+      expect(screen.queryByTestId("session-row-hover-card")).toBeNull();
+
+      // 3. W10FW10B-01: pointer leaves during rename + Escape cancels and closes hover card
+      const card2 = openCard();
+      fireEvent.click(card2.querySelector<HTMLButtonElement>(".mc-task-hover-card-title-btn")!);
+      const input2 = card2.querySelector<HTMLInputElement>('input[aria-label="聊天标题"]')!;
+      fireEvent.pointerLeave(card2);
+      fireEvent.keyDown(input2, { key: "Escape" });
+      expect(screen.queryByTestId("session-row-hover-card")).toBeNull();
+
+      // 4. W10FW10B-01: blur outside card commits and closes hover card even without prior pointerLeave
+      const card3 = openCard();
+      fireEvent.pointerEnter(card3);
+      fireEvent.click(card3.querySelector<HTMLButtonElement>(".mc-task-hover-card-title-btn")!);
+      const input3 = card3.querySelector<HTMLInputElement>('input[aria-label="聊天标题"]')!;
+      fireEvent.change(input3, { target: { value: "Updated via Blur" } });
+      fireEvent.blur(input3, { relatedTarget: document.body });
+      expect(onInlineRename).toHaveBeenCalledWith("hover-clamp", "Updated via Blur");
+      expect(screen.queryByTestId("session-row-hover-card")).toBeNull();
+
+      // 5. W10FW10B-01: clicking the row closes the hover card synchronously while switching
+      openCard();
+      fireEvent.click(row.querySelector<HTMLButtonElement>(":scope > button")!);
+      expect(onSwitch).toHaveBeenCalledWith("hover-clamp", "hover-clamp");
+      expect(screen.queryByTestId("session-row-hover-card")).toBeNull();
+
+      // 6. W10FW10B-02: capture-phase sidebar scroll & window resize close non-renaming card
+      openCard();
+      fireEvent.scroll(scrollHost);
+      expect(screen.queryByTestId("session-row-hover-card")).toBeNull();
+
+      openCard();
+      fireEvent(window, new Event("resize"));
+      expect(screen.queryByTestId("session-row-hover-card")).toBeNull();
+
+      // 7. W10FW10B-02: while renaming, scroll repositions card and closes if row scrolls out of viewport
+      rowTop = 300;
+      const card4 = openCard();
+      fireEvent.click(card4.querySelector<HTMLButtonElement>(".mc-task-hover-card-title-btn")!);
+      rowTop = 180;
+      fireEvent.scroll(scrollHost);
+      expect(screen.getByTestId("session-row-hover-card").style.top).toBe("176px");
+      rowTop = -60;
+      fireEvent.scroll(scrollHost);
+      expect(screen.queryByTestId("session-row-hover-card")).toBeNull();
+    } finally {
+      rectSpy.mockRestore();
+      Object.defineProperty(window, "innerHeight", { configurable: true, value: origInnerHeight });
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: origInnerWidth });
+      vi.useRealTimers();
+    }
+  });
+
+  it("W10FW11A-02: isolates native HTML5 thread dragging from @dnd-kit PointerSensor on sortable rows via dedicated reference handle", async () => {
+    const { MINICODE_THREAD_DRAG_MIME } = await import("../composer/pastedText");
+    const { clearThreadReferences, getThreadReferences } = await import("../lib/thread-references");
+    const { useAppStore } = await import("../stores");
+
+    useAppStore.setState({ conversationId: "active-composer-owner", activeConversationDraftId: null });
+    clearThreadReferences("active-composer-owner");
+
+    const parentPointerDown = vi.fn();
+    const activatorRef = vi.fn();
+    const { container, rerender } = render(
+      <div onPointerDown={parentPointerDown}>
+        <SessionRow
+          conversation={{
+            id: "sortable-thread-1",
+            title: "Sortable Thread",
+            updatedAt: "today",
+            workspaceRoot: "/repo",
+          }}
+          sessionStatus="idle"
+          active={false}
+          menuOpen={false}
+          renaming={false}
+          renameValue=""
+          waitingLabel={null}
+          dragActivatorRef={activatorRef}
+          {...callbacks}
+        />
+      </div>,
+    );
+
+    const row = container.querySelector<HTMLElement>('[data-session-row="true"]')!;
+    // 1. Outer row MUST NOT carry native draggable when @dnd-kit dragActivatorRef is attached
+    expect(row.getAttribute("draggable")).toBeNull();
+
+    // 2. Main row pointerDown still reaches parent @dnd-kit wrapper uninterrupted
+    const mainButton = row.querySelector<HTMLButtonElement>(":scope > button")!;
+    fireEvent.pointerDown(mainButton);
+    expect(parentPointerDown).toHaveBeenCalledTimes(1);
+
+    // 3. Dedicated reference handle is natively draggable, stops pointerDown from triggering @dnd-kit,
+    //    writes thread MIME payload on dragStart, and attaches reference on click.
+    parentPointerDown.mockClear();
+    const handle = screen.getByTestId("session-row-reference-handle");
+    expect(handle.getAttribute("draggable")).toBe("true");
+    fireEvent.pointerDown(handle);
+    expect(parentPointerDown).not.toHaveBeenCalled();
+
+    const transferred = new Map<string, string>();
+    const dataTransfer = {
+      effectAllowed: "",
+      setData: (mime: string, value: string) => { transferred.set(mime, value); },
+    };
+    fireEvent.dragStart(handle, { dataTransfer });
+    expect(JSON.parse(transferred.get(MINICODE_THREAD_DRAG_MIME) || "{}")).toMatchObject({
+      threadId: "sortable-thread-1",
+      title: "Sortable Thread",
+      workspaceRoot: "/repo",
+    });
+    expect(transferred.get("text/plain")).toBe("minicode://threads/sortable-thread-1");
+
+    fireEvent.click(handle);
+    expect(getThreadReferences("active-composer-owner")).toEqual([
+      expect.objectContaining({ threadId: "sortable-thread-1", title: "Sortable Thread" }),
+    ]);
+    clearThreadReferences("active-composer-owner");
+
+    // 4. Non-sortable row (no dragActivatorRef) still permits outer native drag into composer
+    rerender(
+      <SessionRow
+        conversation={{
+          id: "plain-thread-2",
+          title: "Plain Thread",
+          updatedAt: "today",
+          workspaceRoot: "/repo",
+        }}
+        sessionStatus="idle"
+        active={false}
+        menuOpen={false}
+        renaming={false}
+        renameValue=""
+        waitingLabel={null}
+        {...callbacks}
+      />,
+    );
+    const plainRow = container.querySelector<HTMLElement>('[data-session-row="true"]')!;
+    expect(plainRow.getAttribute("draggable")).toBe("true");
+    const plainTransfer = new Map<string, string>();
+    fireEvent.dragStart(plainRow, {
+      dataTransfer: { effectAllowed: "", setData: (m: string, v: string) => { plainTransfer.set(m, v); } },
+    });
+    expect(JSON.parse(plainTransfer.get(MINICODE_THREAD_DRAG_MIME) || "{}")).toMatchObject({
+      threadId: "plain-thread-2",
+      title: "Plain Thread",
+    });
   });
 });

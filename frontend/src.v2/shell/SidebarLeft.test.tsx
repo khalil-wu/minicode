@@ -220,7 +220,7 @@ describe("SidebarLeft session status", () => {
     expect(aside.style.width).toBe("320px");
     fireEvent.click(handle, { detail: 2 });
     expect(useAppStore.getState().leftSidebarWidth).toBe(LEFT_SIDEBAR_DEFAULT_WIDTH);
-    expect(localStorage.getItem("minicode.layout.left-expanded-width")).toBe("340");
+    expect(localStorage.getItem("minicode.layout.left-expanded-width")).toBe("275");
   });
 
   it("drags without transition lag and retains folder content when collapsed", async () => {
@@ -262,15 +262,15 @@ describe("SidebarLeft session status", () => {
     sidebarPointer(window, "pointermove", 180);
     sidebarPointer(window, "pointerup", 180);
     expect(useAppStore.getState().leftSidebarWidth).toBe(LEFT_SIDEBAR_RAIL_MIN_WIDTH);
-    expect(aside.style.width).toBe("calc(290px - var(--desktop-rail-width))");
-    sidebarPointer(handle, "pointerdown", 290);
+    expect(aside.style.width).toBe("calc(240px - var(--desktop-rail-width))");
+    sidebarPointer(handle, "pointerdown", 240);
     sidebarPointer(window, "pointermove", 700);
     sidebarPointer(window, "pointerup", 700);
     expect(useAppStore.getState().leftSidebarWidth).toBe(520);
     fireEvent.keyDown(handle, { key: "ArrowRight" });
     expect(useAppStore.getState().leftSidebarWidth).toBe(520);
     fireEvent.click(handle, { detail: 2 });
-    expect(useAppStore.getState().leftSidebarExpandedWidth).toBe(340);
+    expect(useAppStore.getState().leftSidebarExpandedWidth).toBe(275);
   });
 
   it.each(["pointercancel", "lostpointercapture"])("isolates a drag pointer and saves the last moved width on %s", endType => {
@@ -355,11 +355,11 @@ describe("SidebarLeft session status", () => {
     fireEvent(handle, new MouseEvent("pointerup", { bubbles: true, clientX: 380 }));
     expect(localStorage.getItem("minicode.layout.left-expanded-width")).toBe("380");
     fireEvent(handle, new MouseEvent("pointerdown", { bubbles: true, button: 0, clientX: 380 }));
-    fireEvent(handle, new MouseEvent("pointermove", { bubbles: true, clientX: 145 }));
-    await waitFor(() => expect(useAppStore.getState().leftSidebarWidth).toBe(290));
-    fireEvent(handle, new MouseEvent("pointermove", { bubbles: true, clientX: 144 }));
+    fireEvent(handle, new MouseEvent("pointermove", { bubbles: true, clientX: 120 }));
+    await waitFor(() => expect(useAppStore.getState().leftSidebarWidth).toBe(240));
+    fireEvent(handle, new MouseEvent("pointermove", { bubbles: true, clientX: 119 }));
     await waitFor(() => expect(useAppStore.getState().leftSidebarWidth).toBe(0));
-    fireEvent(handle, new MouseEvent("pointerup", { bubbles: true, clientX: 144 }));
+    fireEvent(handle, new MouseEvent("pointerup", { bubbles: true, clientX: 119 }));
     expect(aside.style.width).toBe("0px");
     expect(inner.isConnected).toBe(true);
     expect(inner.style.width).toBe("calc(380px - var(--desktop-rail-width))");
@@ -399,13 +399,13 @@ describe("SidebarLeft session status", () => {
     expect(document.body.classList.contains("layout-dragging")).toBe(false);
   });
 
-  it("limits the rendered width to leave 240 for the main content without overwriting the saved width", () => {
+  it("limits the rendered width to leave 320 for the main content without overwriting the saved width", () => {
     useAppStore.getState().setLeftSidebarWidth(520);
     const { container } = render(<SidebarLeft />);
     const aside = container.querySelector<HTMLElement>(".mc-sidebar-left")!;
     window.innerWidth = 600;
     fireEvent(window, new Event("resize"));
-    expect(aside.style.width).toBe("360px");
+    expect(aside.style.width).toBe("280px");
     expect(useAppStore.getState()).toMatchObject({ leftSidebarWidth: 520, leftSidebarExpandedWidth: 520 });
     expect(localStorage.getItem("minicode.layout.left-width")).toBe("520");
     window.innerWidth = 1280;
@@ -426,7 +426,7 @@ describe("SidebarLeft session status", () => {
     const workspace = container.querySelector(".mc-desktop-workspace")!;
     expect(observe).toHaveBeenCalledWith(workspace);
     act(() => measured([{ target: workspace, contentRect: { width: 580 } } as ResizeObserverEntry], {} as ResizeObserver));
-    expect(container.querySelector<HTMLElement>(".mc-sidebar-left")!.style.width).toBe("340px");
+    expect(container.querySelector<HTMLElement>(".mc-sidebar-left")!.style.width).toBe("260px");
     expect(localStorage.getItem("minicode.layout.left-width")).toBe("520");
   });
 
@@ -444,7 +444,7 @@ describe("SidebarLeft session status", () => {
     expect(observe).toHaveBeenCalledWith(body);
     act(() => measured([{ target: body, contentRect: { width: 600 } } as ResizeObserverEntry], {} as ResizeObserver));
     expect(screen.getByRole("separator").hasAttribute("aria-valuenow")).toBe(false);
-    expect(container.querySelector<HTMLElement>(".mc-sidebar-left")!.style.width).toBe("calc(360px - var(--desktop-rail-width))");
+    expect(container.querySelector<HTMLElement>(".mc-sidebar-left")!.style.width).toBe("calc(280px - var(--desktop-rail-width))");
     expect(localStorage.getItem("minicode.layout.left-width")).toBe("520");
     expect(useAppStore.getState().leftSidebarExpandedWidth).toBe(520);
     vi.unstubAllGlobals();

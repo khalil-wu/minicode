@@ -278,7 +278,9 @@ async def test_turn_start_collaboration_mode_prompt_and_custom_developer_instruc
 
             captured = llm.captured_requests[idx]
             collab_blocks = _extract_collaboration_blocks(captured)
-            assert collab_blocks == [expected_block], f"Turn {idx + 1} collaboration block mismatch"
+            assert collab_blocks, f"Turn {idx + 1} missing collaboration block"
+            assert collab_blocks[0] == codex_collaboration_mode("default"), "Leading cached collaboration prefix mutated"
+            assert collab_blocks[-1] == expected_block, f"Turn {idx + 1} active collaboration block mismatch"
             assert user_prompt in _extract_last_user_text(captured)
     finally:
         await rpc.close()

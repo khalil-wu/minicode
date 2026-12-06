@@ -21,7 +21,7 @@ from backend.services import scheduled_task_runner
     ("heartbeat", "completed", "<![CDATA[ DONT_NOTIFY ]]>", None, "DONT_NOTIFY", None),
     ("cron", "completed", "Real result", "failed_runs_only", "DONT_NOTIFY", None),
     ("cron", "failed", "Real error", "failed_runs_only", "NOTIFY", "Real error"),
-    (None, "completed", "<![CDATA[ :: SKIP_COMPLETION :: ]]>", None, None, None),
+    (None, "completed", "<![CDATA[ :: SKIP_COMPLETION :: ]]>", None, "DONT_NOTIFY", None),
     (None, "failed", "::SKIP_COMPLETION::", None, None, "MiniCode 已完成一个回合。"),
 ])
 def test_source_decision_contract_preserves_ordinary_empty_and_failed_turns(kind, status, text, policy, decision, body):

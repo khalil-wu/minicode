@@ -125,6 +125,10 @@ export async function auditImportFlow({ page, profile, sourceHome, capture, chec
   const commandSource = path.join(sourceHome, ".claude", "commands", "write-denied-case", "write-denied.md");
   await mkdir(path.dirname(commandSource));
   await writeFile(commandSource, "---\ndescription: Audit an actual failed destination write\n---\nRead the actual file.\n");
+  const coworkButton = page.getByRole("button", { name: "协作", exact: true });
+  if (await coworkButton.isVisible().catch(() => false)) {
+    await coworkButton.click();
+  }
   await page.getByRole("button", { name: "打开个人资料菜单", exact: true }).click();
   await page.getByRole("menuitem", { name: /^设置/u }).click();
   const [detectionResponse] = await Promise.all([

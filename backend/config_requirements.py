@@ -24,6 +24,9 @@ _WEB_SEARCH_MODES = frozenset({"disabled", "cached", "indexed", "live"})
 _CUSTOMIZATION_SURFACES = frozenset({"agents", "hooks", "mcp", "skills"})
 
 
+_RESIDENCY_REQUIREMENTS = frozenset({"us"})
+
+
 class ConfigRequirementsError(ValueError):
     pass
 
@@ -188,6 +191,11 @@ class ConfigRequirements:
         return value if isinstance(value, Mapping) else {}
 
     @property
+    def enforce_residency(self) -> str | None:
+        value = self.raw.get("enforce_residency")
+        return str(value) if isinstance(value, str) and value.strip() else None
+
+    @property
     def network_constraints(self) -> Mapping[str, Any]:
         value = self.raw.get("network")
         return value if isinstance(value, Mapping) else {}
@@ -203,6 +211,12 @@ class ConfigRequirements:
     @property
     def marketplace_requirements(self) -> Mapping[str, Any]:
         value = self.raw.get("marketplaces")
+        return value if isinstance(value, Mapping) else {}
+
+    @property
+    def apps(self) -> Mapping[str, Any]:
+        """Managed `[apps.<connector_id>]` requirements (`AppsRequirementsToml`)."""
+        value = self.raw.get("apps")
         return value if isinstance(value, Mapping) else {}
 
     def restricts_customization_to_plugins(self, surface: str) -> bool:
@@ -302,6 +316,59 @@ class ConfigRequirements:
                 }
                 for key, value in sorted(self.raw.items())
             },
+        }
+
+    def to_codex_requirements_payload(self) -> dict[str, Any] | None:
+        """Return Codex AppServer flat camelCase `ConfigRequirements` (or `None` when unconfigured)."""
+        if not self.raw:
+            return None
+
+        allowed_approvals = self.raw.get("allowed_approval_policies")
+        allowed_sandboxes = self.raw.get("allowed_sandbox_modes")
+        allowed_web_search = self.raw.get("allowed_web_search_modes")
+        feature_reqs = dict(self.feature_requirements)
+        enforce_residency = self.raw.get("enforce_residency")
+
+        network_payload: dict[str, Any] | None = None
+        raw_network = self.network_constraints
+        if raw_network:
+            network_key_map = (
+                ("enabled", "enabled"),
+                ("http_port", "httpPort"),
+                ("socks_port", "socksPort"),
+                ("allow_upstream_proxy", "allowUpstreamProxy"),
+                ("dangerously_allow_non_loopback_proxy", "dangerouslyAllowNonLoopbackProxy"),
+                ("dangerously_allow_all_unix_sockets", "dangerouslyAllowAllUnixSockets"),
+                ("dangerously_allow_non_loopback_admin", "dangerouslyAllowNonLoopbackAdmin"),
+                ("allowed_domains", "allowedDomains"),
+                ("denied_domains", "deniedDomains"),
+                ("allow_unix_sockets", "allowUnixSockets"),
+                ("allow_local_binding", "allowLocalBinding"),
+                ("domains", "domains"),
+                ("unix_sockets", "unixSockets"),
+            )
+            network_payload = {}
+            for snake_key, camel_key in network_key_map:
+                if snake_key in raw_network:
+                    network_payload[camel_key] = copy.deepcopy(raw_network[snake_key])
+            if not network_payload:
+                network_payload = None
+
+        return {
+            "allowedApprovalPolicies": (
+                copy.deepcopy(allowed_approvals) if isinstance(allowed_approvals, list) else None
+            ),
+            "allowedSandboxModes": (
+                copy.deepcopy(allowed_sandboxes) if isinstance(allowed_sandboxes, list) else None
+            ),
+            "allowedWebSearchModes": (
+                copy.deepcopy(allowed_web_search) if isinstance(allowed_web_search, list) else None
+            ),
+            "featureRequirements": (
+                {str(k): bool(v) for k, v in feature_reqs.items()} if feature_reqs else None
+            ),
+            "enforceResidency": enforce_residency if isinstance(enforce_residency, str) else None,
+            "network": network_payload,
         }
 
 
@@ -418,12 +485,27 @@ def _normalize_requirements(
         normalized.pop("rules", None)
     if "feature_requirements" in normalized and "features" not in normalized:
         normalized["features"] = normalized.pop("feature_requirements")
-    if "experimental_network" in normalized and "network" in normalized:
+    network_keys = [
+        key for key in ("network", "network_proxy", "experimental_network") if key in normalized
+    ]
+    if len(network_keys) > 1:
         raise ConfigRequirementsError(
-            f"experimental_network and network cannot both be set in {source}"
+            f"{', '.join(network_keys)} cannot be combined in {source}"
         )
-    if "experimental_network" in normalized:
+    if "network_proxy" in normalized:
+        normalized["network"] = normalized.pop("network_proxy")
+    elif "experimental_network" in normalized:
         normalized["network"] = normalized.pop("experimental_network")
+    if "enforce_residency" in normalized:
+        residency_raw = normalized.get("enforce_residency")
+        if residency_raw is None:
+            normalized.pop("enforce_residency", None)
+        elif not isinstance(residency_raw, str) or residency_raw.strip().lower() not in _RESIDENCY_REQUIREMENTS:
+            raise ConfigRequirementsError(
+                f"enforce_residency in {source} must be one of {sorted(_RESIDENCY_REQUIREMENTS)}"
+            )
+        else:
+            normalized["enforce_residency"] = residency_raw.strip().lower()
     _normalize_network_requirements(normalized, source)
     _normalize_application_requirements(normalized, source)
     _normalize_filesystem_requirements(normalized, base_dir)
@@ -495,6 +577,12 @@ def _validate_layer_requirements(
     )
     _validate_string_list(payload, "allowed_sandbox_modes", _SANDBOX_MODES, source)
     _validate_string_list(payload, "allowed_web_search_modes", _WEB_SEARCH_MODES, source)
+    residency = payload.get("enforce_residency")
+    if residency is not None:
+        if not isinstance(residency, str) or residency.strip().lower() not in _RESIDENCY_REQUIREMENTS:
+            raise ConfigRequirementsError(
+                f"enforce_residency in {source} must be one of {sorted(_RESIDENCY_REQUIREMENTS)}"
+            )
     auto_review = payload.get("auto_review")
     if auto_review is not None:
         if not isinstance(auto_review, Mapping):
@@ -600,6 +688,7 @@ def _validate_layer_requirements(
             )
     _validate_network_requirements(payload.get("network"), source)
     _validate_marketplace_requirements(payload.get("marketplaces"), source)
+    _validate_apps_requirements(payload.get("apps"), source)
     plugins = payload.get("plugins")
     if plugins is not None:
         if not isinstance(plugins, Mapping) or any(
@@ -839,6 +928,56 @@ def _validate_network_requirements(value: Any, source: RequirementSource) -> Non
             )
 
 
+def _validate_apps_requirements(
+    value: Any, source: RequirementSource
+) -> None:
+    if value is None:
+        return
+    if not isinstance(value, Mapping):
+        raise ConfigRequirementsError(f"apps in {source} must be a table/object")
+    valid_modes = {"auto", "prompt", "approve"}
+    for app_id, app_req in value.items():
+        if not isinstance(app_id, str) or not app_id.strip():
+            raise ConfigRequirementsError(f"apps keys in {source} must be non-empty strings")
+        if not isinstance(app_req, Mapping):
+            raise ConfigRequirementsError(f"apps.{app_id} in {source} must be a table/object")
+        enabled = app_req.get("enabled")
+        if enabled is not None and not isinstance(enabled, bool):
+            raise ConfigRequirementsError(f"apps.{app_id}.enabled in {source} must be a boolean")
+        default_mode = app_req.get("default_tools_approval_mode")
+        if default_mode is not None and (
+            not isinstance(default_mode, str) or default_mode.strip().lower() not in valid_modes
+        ):
+            raise ConfigRequirementsError(
+                f"apps.{app_id}.default_tools_approval_mode in {source} must be auto, prompt, or approve"
+            )
+        tools = app_req.get("tools")
+        if tools is not None:
+            if not isinstance(tools, Mapping):
+                raise ConfigRequirementsError(f"apps.{app_id}.tools in {source} must be a table/object")
+            for tool_name, tool_req in tools.items():
+                if not isinstance(tool_name, str) or not tool_name.strip():
+                    raise ConfigRequirementsError(
+                        f"apps.{app_id}.tools keys in {source} must be non-empty strings"
+                    )
+                if not isinstance(tool_req, Mapping):
+                    raise ConfigRequirementsError(
+                        f"apps.{app_id}.tools.{tool_name} in {source} must be a table/object"
+                    )
+                t_enabled = tool_req.get("enabled")
+                if t_enabled is not None and not isinstance(t_enabled, bool):
+                    raise ConfigRequirementsError(
+                        f"apps.{app_id}.tools.{tool_name}.enabled in {source} must be a boolean"
+                    )
+                t_mode = tool_req.get("approval_mode")
+                if t_mode is not None and (
+                    not isinstance(t_mode, str) or t_mode.strip().lower() not in valid_modes
+                ):
+                    raise ConfigRequirementsError(
+                        f"apps.{app_id}.tools.{tool_name}.approval_mode in {source} must be auto, prompt, or approve"
+                    )
+
+
 def _validate_marketplace_requirements(
     value: Any, source: RequirementSource
 ) -> None:
@@ -960,6 +1099,8 @@ def _merge_requirement_layer(
     _deep_merge(target, incoming)
     if "rules" in incoming:
         target["rules"] = copy.deepcopy(incoming["rules"])
+    if existing.get("enforce_residency") and not incoming.get("enforce_residency"):
+        target["enforce_residency"] = existing["enforce_residency"]
     incoming_auto_review = incoming.get("auto_review")
     previous_auto_review = existing.get("auto_review")
     if incoming_auto_review is not None and previous_auto_review is not None:

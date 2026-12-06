@@ -2,11 +2,14 @@ import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useI18n } from "../i18n";
 import { apiBase, authHeaders, errorMessageFromResponseText, fetchWithTimeout } from "../protocol/api";
-import { openManagedSettingsTarget } from "../desktop/runtime";
+import { currentSettingsHost, settingsRequest } from "../protocol/settings-host";
+import { useSettingsHost } from "../hooks/useSettingsHost";
+import { desktop, openManagedSettingsTarget } from "../desktop/runtime";
 import { SettingsSourceIcon } from "./SettingsSourceIcon";
 import { Tip } from "../components/Tooltip";
 import { useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
 import { CircleAlert, ChevronDown, ChevronRight, X } from "../lib/icons";
+import { pushToast } from "./ToastContainer";
 import type { TranslationKey } from "../i18n";
 import "./HooksTab.css";
 
@@ -15,7 +18,14 @@ type Hook = { key: string; event: string; handler_type: string; matcher: string 
   source_path: string; source: string; plugin_id: string | null; enabled: boolean; is_managed: boolean; current_hash: string; trust_status: string; timeout_seconds: number | null };
 type HookLoadError = { path: string; message: string };
 type HookSourceEntry = { source: string; cwd?: string | null; plugin_id?: string | null; hooks: Hook[]; warnings?: string[]; errors?: HookLoadError[] };
-type Snapshot = { hooks: Hook[]; warnings: string[]; errors?: HookLoadError[]; entries?: HookSourceEntry[] };
+type Snapshot = {
+  hooks: Hook[];
+  warnings: string[];
+  errors?: HookLoadError[];
+  entries?: HookSourceEntry[];
+  trust_overridden?: boolean;
+  overridden_keys?: string[];
+};
 const hookHandlerLabel = (hook: Hook): string => hook.handler_type === "mcp_tool"
   ? [hook.server, hook.tool].filter(Boolean).join(".") || hook.handler_type
   : hook.command || hook.url || hook.handler_type;
@@ -32,42 +42,164 @@ const projectFromHook = (hook: Hook) => hook.source_path.replaceAll("\\", "/").r
 const sourceIcon = (source: string) => source === "plugin" ? "plugins" : source === "project" ? "environmentProject" : source === "user" ? "personalization" : "config";
 const normalizeSource = (source: string) => source === "sessionFlags" ? "session_flags" : source;
 export function HooksTab({ active = true, toolbarHost }: { active?: boolean; toolbarHost?: HTMLElement | null }) {
-  const { t } = useI18n();
-  const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
+  const { t, locale } = useI18n();
+  const { hostId, selectedHost, selectHost } = useSettingsHost(active);
+  const [snapshotState, setSnapshotState] = useState<{ hostId: string; data: Snapshot } | null>(null);
+  const [errorState, setErrorState] = useState<{ hostId: string; message: string }>({ hostId, message: "" });
+  const [busyHostId, setBusyHostId] = useState<string | null>(null);
   const [loading, setLoading] = useState(active);
   const [revision, setRevision] = useState(0);
+  const manualRefreshRef = useRef(false);
+  const [trustOverrideWarning, setTrustOverrideWarning] = useState("");
   const readOperation = useRef<AbortController>();
-  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const activeHostIdRef = useRef(hostId);
+  activeHostIdRef.current = hostId;
+  const hostEpochRef = useRef(0);
+  const lastHostIdRef = useRef(hostId);
+  const readRequestSeqRef = useRef(0);
+  const [selectedState, setSelectedState] = useState<{ hostId: string; key: string } | null>(null);
   const [expandedHooks, setExpandedHooks] = useState<Record<string, string | null>>({});
   const [issuesExpanded, setIssuesExpanded] = useState(false);
   const sourceTrigger = useRef<HTMLButtonElement | null>(null);
   const dialogTitleId = useId();
+  const snapshot = snapshotState && snapshotState.hostId === hostId ? snapshotState.data : null;
+  const error = errorState.hostId === hostId ? errorState.message : "";
+  const busy = busyHostId === hostId;
+  const selectedKey = selectedState && selectedState.hostId === hostId ? selectedState.key : null;
+  const setSelectedKey = (key: string | null) => setSelectedState(key === null ? null : { hostId, key });
+  const setError = (message: string, targetHostId = hostId) => setErrorState({ hostId: targetHostId, message });
   useEffect(() => {
+    if (lastHostIdRef.current !== hostId) {
+      lastHostIdRef.current = hostId;
+      hostEpochRef.current += 1;
+      readRequestSeqRef.current += 1;
+      readOperation.current?.abort();
+      setSnapshotState(null);
+      setSelectedState(null);
+      setExpandedHooks({});
+      setIssuesExpanded(false);
+      setErrorState({ hostId, message: "" });
+      setBusyHostId(null);
+    }
     if (!active) return;
+    const requestHostId = hostId;
+    const requestEpoch = hostEpochRef.current;
+    const requestSeq = ++readRequestSeqRef.current;
     const controller = readOperation.current = new AbortController();
-    setError("");
+    setError("", requestHostId);
     setLoading(true);
-    const url = new URL("/api/settings/hooks", apiBase());
-    void fetchWithTimeout(url, { headers: authHeaders(), signal: controller.signal }).then(async response => {
-      if (!response.ok) throw new Error(errorMessageFromResponseText(await response.text(), response.statusText));
-      return response.json() as Promise<Snapshot>;
-    }).then(value => { if (!controller.signal.aborted) setSnapshot(value); })
-      .catch(reason => { if (!controller.signal.aborted) setError(String(reason)); })
-      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    const isCurrentRead = () =>
+      !controller.signal.aborted
+      && activeHostIdRef.current === requestHostId
+      && hostEpochRef.current === requestEpoch
+      && readRequestSeqRef.current === requestSeq;
+    const load = (requestHostId !== currentSettingsHost().id || Boolean(desktop()?.settings))
+      ? settingsRequest<Snapshot>(requestHostId, "read-hooks", undefined, controller.signal)
+      : fetchWithTimeout(new URL("/api/settings/hooks", apiBase()), { headers: authHeaders(), signal: controller.signal }).then(async response => {
+          if (!response.ok) throw new Error(errorMessageFromResponseText(await response.text(), response.statusText));
+          return response.json() as Promise<Snapshot>;
+        });
+    void load.then(value => {
+      if (isCurrentRead()) {
+        setSnapshotState({ hostId: requestHostId, data: value });
+        if (manualRefreshRef.current) {
+          manualRefreshRef.current = false;
+          pushToast(locale === "en-US" ? "Refreshed hooks" : "已刷新钩子", "success");
+        }
+      }
+    })
+      .catch(reason => {
+        manualRefreshRef.current = false;
+        if (isCurrentRead()) setError(String(reason), requestHostId);
+      })
+      .finally(() => { if (isCurrentRead()) setLoading(false); });
     return () => controller.abort();
-  }, [active, revision]);
+  }, [active, revision, hostId]);
   const update = async (updates: { key: string; enabled?: boolean; trusted_hash?: string }[]) => {
+    if (!snapshotState || snapshotState.hostId !== hostId) return;
+    const requestHostId = hostId;
+    const requestEpoch = hostEpochRef.current;
+    const isCurrentHost = () => activeHostIdRef.current === requestHostId && hostEpochRef.current === requestEpoch;
     readOperation.current?.abort();
     setLoading(false);
-    setBusy(true); setError("");
+    setBusyHostId(requestHostId);
+    setError("", requestHostId);
+    setTrustOverrideWarning("");
     try {
-      const response = await fetchWithTimeout(new URL("/api/settings/hooks", apiBase()), { method: "PUT", headers: authHeaders({ "content-type": "application/json" }), body: JSON.stringify({ workspace_root: "", updates }) });
-      if (!response.ok) throw new Error(errorMessageFromResponseText(await response.text(), response.statusText));
-      setSnapshot(await response.json() as Snapshot); setError("");
-    } catch (reason) { setError(String(reason)); }
-    finally { readOperation.current?.abort(); setLoading(false); setBusy(false); }
+      const next = (requestHostId !== currentSettingsHost().id || Boolean(desktop()?.settings))
+        ? await settingsRequest<Snapshot>(requestHostId, "update-hooks", { workspace_root: "", updates })
+        : await fetchWithTimeout(new URL("/api/settings/hooks", apiBase()), { method: "PUT", headers: authHeaders({ "content-type": "application/json" }), body: JSON.stringify({ workspace_root: "", updates }) }).then(async response => {
+            if (!response.ok) throw new Error(errorMessageFromResponseText(await response.text(), response.statusText));
+            return response.json() as Promise<Snapshot>;
+          });
+      if (!isCurrentHost()) return;
+      setSnapshotState({ hostId: requestHostId, data: next });
+      setError("", requestHostId);
+      const trustAttemptKeys = updates.filter((u) => Boolean(u.trusted_hash)).map((u) => u.key);
+      const allReturnedHooks = [
+        ...(next.hooks ?? []),
+        ...(next.entries ?? []).flatMap((entry) => entry.hooks ?? []),
+      ];
+      const overriddenByLayer = Boolean(
+        next.trust_overridden
+        || (next.overridden_keys && next.overridden_keys.length > 0)
+        || (trustAttemptKeys.length > 0 && trustAttemptKeys.some((key) => {
+          const updatedHook = allReturnedHooks.find((item) => item.key === key);
+          return updatedHook && (updatedHook.trust_status === "overridden" || hookNeedsTrust(updatedHook));
+        })),
+      );
+      if (overriddenByLayer) {
+        setTrustOverrideWarning(
+          locale === "en-US"
+            ? "Another configuration layer overrides this hook, so trust changes could not take effect."
+            : "另一配置层覆盖了此钩子，信任更改无法生效。",
+        );
+      }
+      window.dispatchEvent(new CustomEvent("minicode:hooks-settings-updated"));
+    } catch (reason) {
+      if (isCurrentHost()) {
+        const text = String(reason);
+        if (/override|overridden|higher[- ]precedence|configuration layer/i.test(text)) {
+          setTrustOverrideWarning(
+            locale === "en-US"
+              ? "Another configuration layer overrides this hook, so trust changes could not take effect."
+              : "另一配置层覆盖了此钩子，信任更改无法生效。",
+          );
+        } else {
+          setError(text, requestHostId);
+        }
+      }
+    } finally {
+      if (isCurrentHost()) {
+        readOperation.current?.abort();
+        setLoading(false);
+        setBusyHostId(null);
+      }
+    }
+  };
+  const openHookConfig = (hook: Hook) => {
+    const requestHostId = hostId;
+    const requestEpoch = hostEpochRef.current;
+    const isCurrentHost = () => activeHostIdRef.current === requestHostId && hostEpochRef.current === requestEpoch;
+    const friendlyRemoteMessage = locale === "en-US"
+      ? "Remote host hook configuration files cannot be opened in the local file manager."
+      : "远程主机的钩子配置文件不支持在本地文件管理器中直接打开。";
+    const openResult = openManagedSettingsTarget({ kind: "hook", hookKey: hook.key, hostId: requestHostId });
+    if (!openResult) {
+      if (requestHostId !== currentSettingsHost().id && requestHostId !== "local" && isCurrentHost()) {
+        setError(friendlyRemoteMessage, requestHostId);
+      }
+      return;
+    }
+    void openResult.catch(reason => {
+      if (!isCurrentHost()) return;
+      const raw = reason instanceof Error ? reason.message : String(reason);
+      if (/remote settings paths cannot be opened/i.test(raw)) {
+        setError(friendlyRemoteMessage, requestHostId);
+      } else {
+        setError(String(reason), requestHostId);
+      }
+    });
   };
   const sources = new Map<string, HookSourceGroup>();
   const ensureSourceGroup = (source: string, options: { pluginId?: string | null; projectRoot?: string | null } = {}) => {
@@ -150,8 +282,29 @@ export function HooksTab({ active = true, toolbarHost }: { active?: boolean; too
   const events = new Map<string, Hook[]>();
   for (const hook of selected?.hooks || []) events.set(hook.event, [...(events.get(hook.event) || []), hook]);
   const errorMessage = error && <p role="alert" className="settings-hooks-error">{error}</p>;
-  const reload = <Tip content={t("重新加载钩子")}><button type="button" className="settings-icon-button settings-refresh-button settings-hooks-refresh" aria-label={t("重新加载钩子")} disabled={busy || loading} aria-busy={loading} onClick={() => setRevision(value => value + 1)}><SettingsSourceIcon icon="refresh" /></button></Tip>;
+  const trustOverrideNotice = trustOverrideWarning && (
+    <div role="alert" className="settings-hooks-trust-banner" data-testid="hooks-trust-overridden-banner">
+      <CircleAlert size={16} aria-hidden="true" />
+      <span>{trustOverrideWarning}</span>
+    </div>
+  );
+  const reload = <Tip content={t("重新加载钩子")}><button type="button" className="settings-icon-button settings-refresh-button settings-hooks-refresh" aria-label={t("重新加载钩子")} disabled={busy || loading} aria-busy={loading} onClick={() => { manualRefreshRef.current = true; setRevision(value => value + 1); }}><SettingsSourceIcon icon="refresh" /></button></Tip>;
   return <>
+    {selectedHost && selectedHost.kind !== "local" && (
+      <div className="settings-host-scope-banner" role="status" data-testid="hooks-remote-host-banner">
+        <span className="settings-host-scope-banner-copy">
+          <span className="settings-host-scope-dot" aria-hidden="true" />
+          <span>
+            {locale === "en-US"
+              ? `Managing hooks on remote host: ${selectedHost.displayName}`
+              : `当前正在管理远程主机「${selectedHost.displayName}」的钩子配置`}
+          </span>
+        </span>
+        <button type="button" className="settings-action-button" onClick={() => selectHost?.("local")}>
+          {locale === "en-US" ? "Switch to Local" : "切回本地"}
+        </button>
+      </div>
+    )}
     {toolbarHost && active && createPortal(reload, toolbarHost)}
     {!toolbarHost && reload}
     {!dialogOpen && errorMessage}
@@ -169,6 +322,7 @@ export function HooksTab({ active = true, toolbarHost }: { active?: boolean; too
     {dialogOpen && createPortal(<div className="settings-hooks-backdrop" onClick={event => { if (event.target === event.currentTarget) setSelectedKey(null); }}><div className="settings-hooks-dialog" role="dialog" aria-modal="true" aria-labelledby={dialogTitleId} ref={dialogRef} tabIndex={-1}>
       <header className="settings-hooks-dialog-heading"><h2 id={dialogTitleId}>{selected && <SettingsSourceIcon icon={sourceIcon(selected.source)} size={20} />}{selected?.title || t("来源")}</h2><p>{selected?.subtitle}</p><button type="button" className="settings-hooks-close" aria-label={t("关闭")} onClick={() => setSelectedKey(null)}><X size={14} /></button></header>
       {needsTrust.length > 0 && <div className="settings-hooks-trust-banner"><CircleAlert size={18} /><span>{t("钩子在沙箱外运行，可能不安全。")}</span><button type="button" className="settings-action-button" disabled={busy} onClick={() => void update(needsTrust.map(hook => ({ key: hook.key, trusted_hash: hook.current_hash })))}>{t("全部信任")}</button></div>}
+      {trustOverrideNotice}
       {errorMessage}
       <div className="settings-hooks-dialog-content">
         {!selected && loading ? <p role="status">{t("正在加载钩子…")}</p> : !selected ? <p>{t("未找到钩子")}</p> : <>
@@ -192,7 +346,7 @@ export function HooksTab({ active = true, toolbarHost }: { active?: boolean; too
                 <div className="settings-hooks-hook-row">
                   <div className="settings-hooks-hook-control">
                     <button type="button" className="settings-hooks-hook-disclosure" data-openable={!hook.is_managed} aria-expanded={expanded} onClick={() => setExpandedHooks(value => ({ ...value, [event]: expanded ? null : hook.key }))}>{label}</button>
-                    {!hook.is_managed && <Tip content={t("打开配置文件")}><button type="button" className="settings-hooks-open-config" aria-label={t("打开配置文件")} title={hook.source_path} onClick={() => { void openManagedSettingsTarget({ kind: "hook", hookKey: hook.key })?.catch(reason => setError(String(reason))); }}><SettingsSourceIcon icon="openConfig" size={14} /></button></Tip>}
+                    {!hook.is_managed && <Tip content={t("打开配置文件")}><button type="button" className="settings-hooks-open-config" aria-label={t("打开配置文件")} title={hook.source_path} onClick={() => openHookConfig(hook)}><SettingsSourceIcon icon="openConfig" size={14} /></button></Tip>}
                     <ChevronDown size={14} className="settings-hooks-hook-chevron" data-expanded={expanded} aria-hidden="true" />
                   </div>
                   {needsReview && <Tip content={hook.trust_status === "modified" ? t("钩子自上次信任后已更改") : t("新钩子")}><button type="button" className="settings-action-button settings-hooks-trust-one" disabled={busy} onClick={() => void update([{ key: hook.key, trusted_hash: hook.current_hash }])}>{t("信任")}</button></Tip>}

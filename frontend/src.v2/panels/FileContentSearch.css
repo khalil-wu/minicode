@@ -14,8 +14,10 @@
 .mc-file-content-search-masks input:hover,.mc-file-content-search-masks input:focus { background:var(--surface-hover); }
 .mc-file-content-search-masks > button { flex-shrink:0; padding:0 4px; }
 .mc-file-content-search-results { flex:1; min-height:0; padding:4px 8px; overflow:auto; scrollbar-width:none; }
-.mc-file-content-search-match,.mc-file-content-search-history { display:flex; align-items:center; gap:8px; width:100%; min-width:0; min-height:32px; padding:6px 8px; border:0; border-radius:6px; color:inherit; background:transparent; text-align:left; font:inherit; cursor:var(--cursor-interaction,pointer); }
-.mc-file-content-search-match[aria-selected=true],.mc-file-content-search-history[aria-selected=true] { background:var(--surface-active); }
+.mc-file-content-search-option,.mc-file-content-search-match,.mc-file-content-search-history { display:flex; align-items:center; gap:8px; width:100%; min-width:0; min-height:32px; margin:0; padding:6px 8px; border:0; border-radius:6px; color:inherit; background:transparent; opacity:1; text-align:left; font:inherit; cursor:var(--cursor-interaction,pointer); }
+.mc-file-content-search-option:hover:not([aria-selected=true]),.mc-file-content-search-match:hover:not([aria-selected=true]),.mc-file-content-search-history:hover:not([aria-selected=true]) { background:var(--surface-hover); }
+.mc-file-content-search-option[aria-selected=true],.mc-file-content-search-match[aria-selected=true],.mc-file-content-search-history[aria-selected=true] { background:var(--surface-active); }
+.mc-file-content-search-option:focus-visible,.mc-file-content-search-match:focus-visible,.mc-file-content-search-history:focus-visible { outline:2px solid var(--focus-ring); outline-offset:-2px; }
 .mc-file-content-search-match > svg,.mc-file-content-search-history > svg { flex-shrink:0; color:var(--text-secondary); }
 .mc-file-content-search-preview { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-family:var(--font-mono); font-size:calc(13px * var(--app-text-scale)); user-select:text; }
 .mc-file-content-search-preview mark { border-radius:2px; color:var(--text-primary); background:var(--codex-editor-find-match-background); }

@@ -2,7 +2,7 @@
 .mc-preview-services-trigger:hover { background: var(--surface-hover); color: var(--text-primary); }
 .mc-browser-toolbar > .mc-preview-services-trigger { display: inline-flex; width: auto; height: 30px; border: 0; border-radius: var(--radius-md); background: transparent; padding-inline: 9px; }
 .mc-browser-empty-services { display: flex; justify-content: center; padding-bottom: 16px; }
-.mc-preview-services-menu { position: fixed; z-index: 1000; width: min(420px, calc(100vw - 24px)); max-height: calc(100vh - 28px); overflow: auto; padding: 14px; border: 1px solid var(--border-soft); border-radius: var(--radius-xl); background: var(--surface-base); box-shadow: var(--shadow-medium); color: var(--text-primary); outline: none; }
+.mc-preview-services-menu { position: fixed; z-index: var(--z-context-menu); width: min(420px, calc(100vw - 24px)); max-height: calc(100vh - 28px); overflow: auto; padding: 14px; border: 1px solid var(--border-soft); border-radius: var(--radius-xl); background: var(--surface-base); box-shadow: var(--shadow-medium); color: var(--text-primary); outline: none; }
 .mc-preview-services-menu header { display: flex; align-items: flex-start; gap: 12px; }
 .mc-preview-services-menu header > div { flex: 1; min-width: 0; display: grid; gap: 4px; }
 .mc-preview-services-menu header strong { font-size: var(--mc-font-body); font-weight: 600; }
@@ -23,7 +23,8 @@
 .mc-preview-service-copy strong { color: var(--text-primary); font-weight: 600; }
 .mc-preview-service-copy span { color: var(--text-muted); font-size: var(--mc-font-caption); }
 .mc-preview-service-copy code { white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--mc-font-caption); color: var(--text-secondary); }
-.mc-preview-services-menu .mc-preview-service-url { text-align: left; overflow-wrap: anywhere; justify-content: start; padding: 0; color: var(--accent-primary); font-size: var(--mc-font-caption); }
+.mc-preview-services-menu .mc-preview-service-url { text-align: left; overflow-wrap: anywhere; justify-content: start; padding: 0; color: var(--codex-link-primary-text); font-size: var(--mc-font-caption); }
+.mc-preview-services-menu .mc-preview-service-url:hover { color: var(--codex-link-primary-text-hover, var(--codex-link-primary-text)); text-decoration: underline; }
 .mc-preview-service-http { color: var(--text-muted); font-size: var(--mc-font-caption); line-height: 1.5; overflow-wrap: anywhere; }
 .mc-preview-service-http[data-ok="true"] { color: var(--state-success); }
 .mc-preview-service-actions { display: flex; flex-wrap: wrap; gap: 5px; padding-top: 2px; }

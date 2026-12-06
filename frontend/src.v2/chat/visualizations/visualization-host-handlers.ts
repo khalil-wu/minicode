@@ -14,6 +14,18 @@ export const visualizationFollowUpContext = z.record(z.string(), z.json())
 export type VisualizationFollowUpContext = z.infer<typeof visualizationFollowUpContext>;
 const followUpPayload = z.object({ context: visualizationFollowUpContext.optional(), isVisible: z.boolean().optional(),
   prompt: z.string().trim().min(1), title: z.string().trim().min(1).max(250).optional() }).strip();
+export const visualizationSelectedVariantSchema = z.object({
+  carousel: z.number().int().nonnegative().max(31),
+  label: z.string().max(256).optional(),
+  variant: z.string().min(1).max(256),
+}).strict();
+export const visualizationVariantsMessageSchema = z.object({
+  type: z.literal("variants"),
+  selectedVariants: z.array(visualizationSelectedVariantSchema).max(32),
+}).strict();
+export type VisualizationSelectedVariant = z.infer<typeof visualizationSelectedVariantSchema>;
+export type VisualizationVariantsMessage = z.infer<typeof visualizationVariantsMessageSchema>;
+
 const hoverPayload = z.object({ isHovering: z.boolean(), pointerType: z.literal("touch").optional(),
   target: z.object({ selector: z.string().min(1).max(1024),
     tagName: z.string().regex(/^[a-z][a-z0-9-]{0,63}$/), label: z.string().max(160).optional() }).optional(),
@@ -39,6 +51,7 @@ export interface VisualizationHostContext {
   heightMeasured: (height: number, width: number | null) => void;
   documentReady: () => void;
   reportError: (error: unknown) => void;
+  reportWarning?: (warning: unknown) => void;
   requestDisplayMode: (mode: "inline" | "fullscreen") => { mode: "inline" | "fullscreen" };
   openExternal: (href: string) => void;
   download: (blob: Blob, name: string) => Promise<void>;
@@ -69,14 +82,36 @@ export function createVisualizationHostHandlers(context: VisualizationHostContex
         if (!result.success) return unavailable();
         measuredByDocument = true; context.heightMeasured(result.data.height, result.data.width); return {};
       }
-      if (name === "__codex_inline_visualization_error__") { context.reportError(arguments_); return {}; }
+      if (name === "__codex_inline_visualization_error__") {
+        if (arguments_ && typeof arguments_ === "object"
+          && ((arguments_ as { severity?: unknown }).severity === "warning"
+            || (arguments_ as { fatal?: unknown }).fatal === false)) {
+          context.reportWarning?.(arguments_);
+        } else {
+          context.reportError(arguments_);
+        }
+        return {};
+      }
+      if (name === "__codex_inline_visualization_warning__") {
+        context.reportWarning?.(arguments_);
+        return {};
+      }
       if (name === "__codex_inline_visualization_download__") {
         const result = downloadPayload.safeParse(arguments_);
         if (!interact() || !result.success || result.data.capability !== context.downloadCapability
           || !await context.consumeNativeGesture() || !active()) return unavailable();
         await context.download(result.data.blob, result.data.name); return undefined;
       }
-      if (name === "__codex_visualization_annotations__") return context.annotations?.(arguments_) ?? unavailable();
+      if (name === "__codex_visualization_annotations__") {
+        if (context.signal.aborted) return unavailable();
+        if (arguments_ && typeof arguments_ === "object"
+          && (arguments_ as { type?: unknown }).type === "variants") {
+          const parsed = visualizationVariantsMessageSchema.safeParse(arguments_);
+          if (!parsed.success) return unavailable();
+          return context.annotations?.(parsed.data) ?? unavailable();
+        }
+        return context.annotations?.(arguments_) ?? unavailable();
+      }
       if (name === "__codex_inline_visualization_input__") {
         const payload = z.object({ method: z.enum(["keyboard-navigation", "keyboard", "pointer"]) }).parse(arguments_);
         if (interact()) context.inputMethod(payload.method); return {};

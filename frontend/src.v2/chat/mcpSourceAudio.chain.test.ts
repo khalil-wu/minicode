@@ -22,4 +22,9 @@ describe("native MCP audio admission", () => {
     await expect(mcpSourceAudioBlob("invalid base64!", "audio/wav")).rejects.toBeTruthy();
     await expect(mcpSourceAudioBlob(btoa("Actual text, not an audio file"), "audio/wav")).rejects.toThrow("Media data does not match its declared type");
   });
+
+  it("W7FE2-08: tolerates stray percent characters without throwing URIError", async () => {
+    await expect(mcpSourceAudioBlob("%ZZnot-valid-base64", "audio/wav")).rejects.not.toThrow(URIError);
+    expect((await mcpSourceAudioBlob(wave.replaceAll("+", "%2B"), "audio/wav")).size).toBe(60);
+  });
 });

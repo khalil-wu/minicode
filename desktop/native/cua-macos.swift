@@ -106,8 +106,40 @@ private final class CuaRuntime {
     private var requests: [Int: Task<Void, Never>] = [:]
     private var pressedKeys: [CGKeyCode: (Int32, CGEvent)] = [:]
     private var pressedButtons: [CGMouseButton: (Int32, CGEvent)] = [:]
-    private let eventSource = CGEventSource(stateID: .privateState)!
+    private let eventSource: CGEventSource? = CGEventSource(stateID: .privateState)
     private var closed = false
+
+    private func requireEventSource() throws -> CGEventSource {
+        guard let source = eventSource ?? CGEventSource(stateID: .hidSystemState) else {
+            throw CaptureFailure("macOS could not initialize a CoreGraphics input event source.")
+        }
+        return source
+    }
+
+    private func makeKeyboardEvent(virtualKey: CGKeyCode, keyDown: Bool) throws -> CGEvent {
+        let source = try requireEventSource()
+        guard let event = CGEvent(keyboardEventSource: source, virtualKey: virtualKey, keyDown: keyDown) else {
+            throw CaptureFailure("macOS could not construct a keyboard event for keyCode \(virtualKey).")
+        }
+        return event
+    }
+
+    private func makeMouseEvent(type: CGEventType, position: CGPoint, button: CGMouseButton) throws -> CGEvent {
+        let source = try requireEventSource()
+        guard let event = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: position, mouseButton: button) else {
+            throw CaptureFailure("macOS could not construct a mouse event.")
+        }
+        return event
+    }
+
+    private func makeScrollEvent(wheel1: Int32, wheel2: Int32) throws -> CGEvent {
+        let source = try requireEventSource()
+        guard let event = CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2,
+                                  wheel1: wheel1, wheel2: wheel2, wheel3: 0) else {
+            throw CaptureFailure("macOS could not construct a scroll wheel event.")
+        }
+        return event
+    }
 
     private func windowRecord(_ windowNumber: UInt32) throws -> [String: Any] {
         guard let records = CGWindowListCopyWindowInfo(.optionIncludingWindow, windowNumber) as? [[String: Any]],
@@ -234,7 +266,9 @@ private final class CuaRuntime {
     private func focus(_ args: CuaArguments) async throws {
         let (pin, window) = try approvedWindow(args)
         if try isFocused(pin, window) { return }
-        let app = NSRunningApplication(processIdentifier: pin.identity.processId)!
+        guard let app = NSRunningApplication(processIdentifier: pin.identity.processId), !app.isTerminated else {
+            throw CaptureFailure("The selected macOS application is no longer running.")
+        }
         guard app.activate(options: [.activateIgnoringOtherApps]) else {
             throw CaptureFailure("macOS did not activate the selected application.")
         }
@@ -267,7 +301,8 @@ private final class CuaRuntime {
         guard let coordinates = pin.coordinates else {
             throw CaptureFailure("Take a screenshot of the selected window before using image coordinates.")
         }
-        guard try nativeWindowFrame(windowRecord(pin.windowNumber)) == coordinates.frame else {
+        let currentFrame = try nativeWindowFrame(windowRecord(pin.windowNumber))
+        guard framesApproximatelyEqual(currentFrame, coordinates.frame, tolerance: 2.0) else {
             throw CaptureFailure("The selected window moved or resized; take another screenshot before sending coordinates.")
         }
         guard let x = x, let y = y, x >= 0, y >= 0,
@@ -292,11 +327,18 @@ private final class CuaRuntime {
         return element
     }
 
-    private func axElementCenter(_ element: AXUIElement) throws -> CGPoint {
+    private func axElementCenter(_ element: AXUIElement, within approvedFrame: CGRect) throws -> CGPoint {
         guard let frame = try accessibilityWindowFrame(element) else {
             throw CaptureFailure("Accessibility element does not expose a screen position and size.")
         }
-        return CGPoint(x: frame.midX, y: frame.midY)
+        let center = CGPoint(x: frame.midX, y: frame.midY)
+        // NAT-11: Enforce strict approved window boundary check on element_index input
+        // so scrolled-out or floating elements can never click outside the approved window.
+        guard center.x >= approvedFrame.minX, center.x < approvedFrame.maxX,
+              center.y >= approvedFrame.minY, center.y < approvedFrame.maxY else {
+            throw CaptureFailure("Input coordinates must remain inside the selected window image.")
+        }
+        return center
     }
 
     private func sleepDuration(_ seconds: Double?) async throws {
@@ -327,8 +369,8 @@ private final class CuaRuntime {
             var end = min(position + 20, units.count)
             if end < units.count && (0xD800...0xDBFF).contains(units[end - 1]) { end -= 1 }
             let segment = Array(units[position..<end])
-            let down = CGEvent(keyboardEventSource: eventSource, virtualKey: 0, keyDown: true)!
-            let up = CGEvent(keyboardEventSource: eventSource, virtualKey: 0, keyDown: false)!
+            let down = try makeKeyboardEvent(virtualKey: 0, keyDown: true)
+            let up = try makeKeyboardEvent(virtualKey: 0, keyDown: false)
             for event in [down, up] {
                 event.flags = []
                 segment.withUnsafeBufferPointer {
@@ -348,26 +390,71 @@ private final class CuaRuntime {
     private func keyCodeTable() -> [String: CGKeyCode] {
         return ["A":0,"S":1,"D":2,"F":3,"H":4,"G":5,"Z":6,"X":7,"C":8,"V":9,
             "B":11,"Q":12,"W":13,"E":14,"R":15,"Y":16,"T":17,"1":18,"2":19,"3":20,"4":21,"6":22,"5":23,
-            "EQUAL":24,"=":24,"9":25,"7":26,"MINUS":27,"-":27,"8":28,"0":29,"]":30,"O":31,"U":32,"[":33,
+            "EQUAL":24,"=":24,"PLUS":24,"+":24,"9":25,"7":26,"MINUS":27,"-":27,"8":28,"0":29,"]":30,"O":31,"U":32,"[":33,
             "I":34,"P":35,"ENTER":36,"RETURN":36,"L":37,"J":38,"'":39,"K":40,";":41,"\\":42,",":43,"/":44,
             "N":45,"M":46,".":47,"TAB":48,"SPACE":49,"`":50,"BACKSPACE":51,"ESC":53,"ESCAPE":53,
-            "META":55,"CMD":55,"COMMAND":55,"SUPER":55,"SUPER_L":55,"SHIFT":56,"SHIFT_L":56,
-            "ALT":58,"OPTION":58,"ALT_L":58,"CTRL":59,"CONTROL":59,"CONTROL_L":59,
+            "CMD_R":54,"COMMAND_R":54,"SUPER_R":54,"META_R":54,
+            "META":55,"CMD":55,"COMMAND":55,"SUPER":55,"SUPER_L":55,"CMD_L":55,"COMMAND_L":55,
+            "SHIFT":56,"SHIFT_L":56,"CAPS_LOCK":57,"CAPSLOCK":57,
+            "ALT":58,"OPTION":58,"ALT_L":58,"OPTION_L":58,
+            "CTRL":59,"CONTROL":59,"CONTROL_L":59,"CTRL_L":59,
+            "SHIFT_R":60,"ALT_R":61,"OPTION_R":61,"CTRL_R":62,"CONTROL_R":62,"FN":63,
+            "F17":64,"F18":79,"F19":80,"F20":90,
             "KP_0":82,"KP_1":83,"KP_2":84,"KP_3":85,"KP_4":86,"KP_5":87,"KP_6":88,"KP_7":89,"KP_8":91,"KP_9":92,
-            "F5":96,"F6":97,"F7":98,"F3":99,"F8":100,"F9":101,"F11":103,"F10":109,"F12":111,
+            "F5":96,"F6":97,"F7":98,"F3":99,"F8":100,"F9":101,"F11":103,"F13":105,"F16":106,"F14":107,"F10":109,"F12":111,"F15":113,
             "HOME":115,"PAGEUP":116,"PAGE_UP":116,"PRIOR":116,"DELETE":117,"F4":118,"END":119,"F2":120,
             "PAGEDOWN":121,"PAGE_DOWN":121,"NEXT":121,"F1":122,"LEFT":123,"RIGHT":124,"DOWN":125,"UP":126]
     }
 
+    private func modifierFlagsTable() -> [CGKeyCode: CGEventFlags] {
+        return [
+            55: .maskCommand, 54: .maskCommand,
+            56: .maskShift, 60: .maskShift,
+            58: .maskAlternate, 61: .maskAlternate,
+            59: .maskControl, 62: .maskControl,
+            63: .maskSecondaryFn,
+        ]
+    }
+
     private func parseKeyChord(_ keySpec: String) -> [String] {
         let trimmed = keySpec.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed == "+" { return ["="] }
-        return trimmed.split(separator: "+").map { String($0).trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        guard !trimmed.isEmpty else { return [] }
+        if trimmed == "+" { return ["SHIFT", "="] }
+        // NAT-11: Preserve literal '+' key in chords like "Cmd++", "Ctrl++", "Cmd+Shift++".
+        var tokens: [String] = []
+        var working = trimmed
+        var trailingPlus = false
+        if working.hasSuffix("++") {
+            trailingPlus = true
+            working = String(working.dropLast(2))
+        }
+        for part in working.split(separator: "+") {
+            let token = String(part).trimmingCharacters(in: .whitespaces)
+            if !token.isEmpty { tokens.append(token) }
+        }
+        if trailingPlus {
+            tokens.append("+")
+        }
+        var expanded: [String] = []
+        var hasShift = tokens.contains { ["SHIFT", "SHIFT_L", "SHIFT_R"].contains($0.uppercased()) }
+        for token in tokens {
+            let upper = token.uppercased()
+            if upper == "+" || upper == "PLUS" {
+                if !hasShift {
+                    expanded.append("SHIFT")
+                    hasShift = true
+                }
+                expanded.append("=")
+            } else {
+                expanded.append(token)
+            }
+        }
+        return expanded
     }
 
     private func keypress(_ names: [String], _ args: CuaArguments, holdSeconds: Double? = nil) async throws {
         let codes = keyCodeTable()
-        let modifiers: [CGKeyCode: CGEventFlags] = [55:.maskCommand, 56:.maskShift, 58:.maskAlternate, 59:.maskControl]
+        let modifiers = modifierFlagsTable()
         let keys = try names.map { name -> CGKeyCode in
             guard let code = codes[name.uppercased()] else { throw CaptureFailure("Unsupported macOS key: \(name).") }
             return code
@@ -376,8 +463,8 @@ private final class CuaRuntime {
         var flags: CGEventFlags = []
         for code in keys {
             if let modifier = modifiers[code] { flags.insert(modifier) }
-            let down = CGEvent(keyboardEventSource: eventSource, virtualKey: code, keyDown: true)!
-            let up = CGEvent(keyboardEventSource: eventSource, virtualKey: code, keyDown: false)!
+            let down = try makeKeyboardEvent(virtualKey: code, keyDown: true)
+            let up = try makeKeyboardEvent(virtualKey: code, keyDown: false)
             down.flags = flags
             up.flags = modifiers[code].map { flags.subtracting($0) } ?? flags
             if modifiers[code] != nil { down.type = .flagsChanged; up.type = .flagsChanged }
@@ -388,10 +475,11 @@ private final class CuaRuntime {
         try await sleepDuration(holdSeconds)
         for code in keys.reversed() {
             if let modifier = modifiers[code] { flags.subtract(modifier) }
-            let up = pressedKeys[code]!.1
-            up.flags = flags
-            try post(up, args)
-            pressedKeys.removeValue(forKey: code)
+            if let (_, up) = pressedKeys[code] {
+                up.flags = flags
+                try post(up, args)
+                pressedKeys.removeValue(forKey: code)
+            }
             await Task.yield()
         }
     }
@@ -399,7 +487,7 @@ private final class CuaRuntime {
     private func modifierFlagForKey(_ keyName: String?) throws -> (CGKeyCode, CGEventFlags)? {
         guard let keyName = keyName?.trimmingCharacters(in: .whitespacesAndNewlines), !keyName.isEmpty else { return nil }
         let codes = keyCodeTable()
-        let modifiers: [CGKeyCode: CGEventFlags] = [55:.maskCommand, 56:.maskShift, 58:.maskAlternate, 59:.maskControl]
+        let modifiers = modifierFlagsTable()
         guard let code = codes[keyName.uppercased()], let flag = modifiers[code] else {
             throw CaptureFailure("Unsupported macOS click modifier key: \(keyName).")
         }
@@ -411,24 +499,31 @@ private final class CuaRuntime {
         let savedItems: [[(NSPasteboard.PasteboardType, Data)]] = (pasteboard.pasteboardItems ?? []).map { item in
             item.types.compactMap { type in item.data(forType: type).map { (type, $0) } }
         }
-        defer {
-            pasteboard.clearContents()
-            if !savedItems.isEmpty {
-                let restored: [NSPasteboardItem] = savedItems.map { pairs in
-                    let item = NSPasteboardItem()
-                    for (type, data) in pairs { item.setData(data, forType: type) }
-                    return item
-                }
-                pasteboard.writeObjects(restored)
-            }
-        }
         pasteboard.clearContents()
         if format.lowercased() == "html" {
             pasteboard.setString(text, forType: .html)
         }
         pasteboard.setString(text, forType: .string)
+        let ownChangeCount = pasteboard.changeCount
+        defer {
+            // NAT-11: Only restore prior clipboard if nobody else modified the clipboard
+            // while paste was executing (prevents clobbering concurrent user copies).
+            if pasteboard.changeCount == ownChangeCount {
+                pasteboard.clearContents()
+                if !savedItems.isEmpty {
+                    let restored: [NSPasteboardItem] = savedItems.compactMap { pairs in
+                        guard !pairs.isEmpty else { return nil }
+                        let item = NSPasteboardItem()
+                        for (type, data) in pairs { item.setData(data, forType: type) }
+                        return item
+                    }
+                    if !restored.isEmpty { pasteboard.writeObjects(restored) }
+                }
+            }
+        }
         try await keypress(["CMD", "V"], args)
-        try await Task.sleep(nanoseconds: 50_000_000)
+        // Wait 350ms so async Electron/Chrome/IDE targets consume the clipboard before restore.
+        try await Task.sleep(nanoseconds: 350_000_000)
     }
 
     private func setAxValue(_ args: CuaArguments, _ pin: PinnedWindow) throws {
@@ -523,18 +618,18 @@ private final class CuaRuntime {
             let pin = try checkInputTarget(args)
             let start = try mapPoint(x: args.from_x, y: args.from_y, pin)
             let end = try mapPoint(x: args.to_x, y: args.to_y, pin)
-            let move = CGEvent(mouseEventSource: eventSource, mouseType: .mouseMoved, mouseCursorPosition: start, mouseButton: .left)!
+            let move = try makeMouseEvent(type: .mouseMoved, position: start, button: .left)
             move.flags = []
             try post(move, args)
-            let down = CGEvent(mouseEventSource: eventSource, mouseType: .leftMouseDown, mouseCursorPosition: start, mouseButton: .left)!
-            let up = CGEvent(mouseEventSource: eventSource, mouseType: .leftMouseUp, mouseCursorPosition: end, mouseButton: .left)!
+            let down = try makeMouseEvent(type: .leftMouseDown, position: start, button: .left)
+            let up = try makeMouseEvent(type: .leftMouseUp, position: end, button: .left)
             down.flags = []; up.flags = []
             pressedButtons[.left] = (pin.identity.processId, up)
             try post(down, args)
             for step in 1...8 {
                 let t = CGFloat(step) / 8.0
                 let pos = CGPoint(x: start.x + (end.x - start.x) * t, y: start.y + (end.y - start.y) * t)
-                let dragged = CGEvent(mouseEventSource: eventSource, mouseType: .leftMouseDragged, mouseCursorPosition: pos, mouseButton: .left)!
+                let dragged = try makeMouseEvent(type: .leftMouseDragged, position: pos, button: .left)
                 dragged.flags = []
                 try post(dragged, args)
                 await Task.yield()
@@ -563,12 +658,12 @@ private final class CuaRuntime {
             let location: CGPoint
             if let elemIdx = args.element_index {
                 let element = try resolveAxElement(elemIdx, pin)
-                location = try axElementCenter(element)
+                let approvedFrame = try nativeWindowFrame(windowRecord(pin.windowNumber))
+                location = try axElementCenter(element, within: approvedFrame)
             } else {
                 location = try point(args, pin)
             }
-            let move = CGEvent(mouseEventSource: eventSource, mouseType: .mouseMoved,
-                               mouseCursorPosition: location, mouseButton: .left)!
+            let move = try makeMouseEvent(type: .mouseMoved, position: location, button: .left)
             move.flags = []
             try post(move, args)
             if request.method == "click" {
@@ -583,8 +678,8 @@ private final class CuaRuntime {
                 var eventFlags: CGEventFlags = []
                 if let (modCode, modFlag) = modifier {
                     eventFlags.insert(modFlag)
-                    let modDown = CGEvent(keyboardEventSource: eventSource, virtualKey: modCode, keyDown: true)!
-                    let modUp = CGEvent(keyboardEventSource: eventSource, virtualKey: modCode, keyDown: false)!
+                    let modDown = try makeKeyboardEvent(virtualKey: modCode, keyDown: true)
+                    let modUp = try makeKeyboardEvent(virtualKey: modCode, keyDown: false)
                     modDown.type = .flagsChanged; modUp.type = .flagsChanged
                     modDown.flags = eventFlags; modUp.flags = []
                     pressedKeys[modCode] = (pin.identity.processId, modUp)
@@ -592,10 +687,8 @@ private final class CuaRuntime {
                     await Task.yield()
                 }
                 for count in 1...clickCount {
-                    let down = CGEvent(mouseEventSource: eventSource, mouseType: downType,
-                                       mouseCursorPosition: location, mouseButton: button)!
-                    let up = CGEvent(mouseEventSource: eventSource, mouseType: upType,
-                                     mouseCursorPosition: location, mouseButton: button)!
+                    let down = try makeMouseEvent(type: downType, position: location, button: button)
+                    let up = try makeMouseEvent(type: upType, position: location, button: button)
                     down.flags = eventFlags; up.flags = eventFlags
                     down.setIntegerValueField(.mouseEventClickState, value: Int64(count))
                     up.setIntegerValueField(.mouseEventClickState, value: Int64(count))
@@ -628,8 +721,7 @@ private final class CuaRuntime {
                 } else {
                     throw CaptureFailure("The scroll operation requires delta or direction.")
                 }
-                let event = CGEvent(scrollWheelEvent2Source: eventSource, units: .pixel, wheelCount: 2,
-                                    wheel1: wheel1, wheel2: wheel2, wheel3: 0)!
+                let event = try makeScrollEvent(wheel1: wheel1, wheel2: wheel2)
                 event.location = location
                 event.flags = []
                 try post(event, args)
@@ -646,7 +738,10 @@ private final class CuaRuntime {
         case "summary": return try summary(args.windowNumber)
         case "pin":
             let number = try args.windowNumber
-            pins[args.target!] = PinnedWindow(number, try identity(windowRecord(number)))
+            guard let token = args.target, !token.isEmpty else {
+                throw CaptureFailure("The pin operation requires a non-empty target token.")
+            }
+            pins[token] = PinnedWindow(number, try identity(windowRecord(number)))
         case "check_pin": _ = try checkTarget(args)
         case "unpin":
             guard let token = args.target, pins[token]?.windowNumber == (try args.windowNumber) else {
@@ -661,14 +756,13 @@ private final class CuaRuntime {
                                                               windowNumber: pin.windowNumber).window
         case "get_state":
             let (pin, window) = try approvedWindow(args)
-            let tree = AccessibilityTree()
-            let axTree = try tree.read(window)
-            pin.axElements = tree.elementsByIndex
-            let text = axTree.map { tree.formatText($0) } ?? ""
-            return ["title": try attribute(window, kAXTitleAttribute) as Any? ?? NSNull(),
+            let outcome = try await readAccessibilityTreeOffMain(window)
+            pin.axElements = outcome.elementsByIndex
+            return ["title": optionalAttribute(window, kAXTitleAttribute) as Any? ?? NSNull(),
                     "bounds": bounds(try nativeWindowFrame(windowRecord(pin.windowNumber))),
-                    "axTree": axTree as Any? ?? NSNull(),
-                    "text": text]
+                    "axTree": outcome.tree as Any? ?? NSNull(),
+                    "text": outcome.formattedText,
+                    "truncated": outcome.truncated]
         case "screenshot":
             let (pin, _) = try approvedWindow(args)
             try await screenPermission()
@@ -733,10 +827,15 @@ private struct CuaMain {
         }
         parentWatch.resume()
         var signals: [DispatchSourceSignal] = []
+        let signalQueue = DispatchQueue.global(qos: .userInteractive)
         for number in [SIGTERM, SIGINT] {
             signal(number, SIG_IGN)
-            let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
-            source.setEventHandler { runtime.close("original receiving process terminated") }
+            let source = DispatchSource.makeSignalSource(signal: number, queue: signalQueue)
+            source.setEventHandler {
+                DispatchQueue.main.async { runtime.close("original receiving process terminated") }
+                // Watchdog so SIGTERM/SIGINT can never hang indefinitely if main RunLoop is stalled.
+                signalQueue.asyncAfter(deadline: .now() + 2.0) { _exit(0) }
+            }
             source.resume()
             signals.append(source)
         }

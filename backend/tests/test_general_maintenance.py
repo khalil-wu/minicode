@@ -170,22 +170,39 @@ def test_auto_archive_distinguishes_future_cron_heartbeat_targets_and_actual_sch
     manager.unload_conversation_execution.assert_awaited_once_with(future.id, reason="conversation_archived")
 
 
-def test_unload_failure_retains_the_unarchived_chat_and_propagates_the_real_failure(tmp_path, monkeypatch):
+def test_unload_failure_retains_the_unarchived_chat_and_continues_remaining_candidates(tmp_path, monkeypatch):
+    from backend.ws.handlers import conversation as handlers
+
     repository = ConversationRepository(tmp_path / "conversations")
     original = old_chat(repository, "Do not archive an unreleased core")
+    sibling = old_chat(repository, "Still archive healthy sibling")
     session = SimpleNamespace(active_conversation_id="", conversation_repo=repository)
-    manager = SimpleNamespace(resource_sessions=lambda: [session], execution_contexts=SimpleNamespace(context_for=lambda _id: None),
-        unload_conversation_execution=AsyncMock(return_value=False))
+
+    async def unload(conversation_id, *, reason):
+        assert reason == "conversation_archived"
+        return conversation_id != original.id
+
+    manager = SimpleNamespace(
+        resource_sessions=lambda: [session],
+        execution_contexts=SimpleNamespace(context_for=lambda _id: None),
+        unload_conversation_execution=AsyncMock(side_effect=unload),
+    )
+    broadcast = AsyncMock()
     monkeypatch.setattr(maintenance, "_current_scheduler", lambda: None)
     monkeypatch.setattr(maintenance, "conversation_activity_blockers", lambda *_: {})
-    with pytest.raises(RuntimeError, match="执行环境尚未释放"):
-        asyncio.run(maintenance.maintain_local_chats(manager, repository=repository,
-            auto_archive_after_days=7, compress_local_history=False, now=NOW))
+    monkeypatch.setattr(handlers, "_broadcast_conversation_lists", broadcast)
+    monkeypatch.setattr(handlers, "_schedule_long_term_memory_forgetting", lambda *_: None)
+    result = asyncio.run(maintenance.maintain_local_chats(manager, repository=repository,
+        auto_archive_after_days=7, compress_local_history=False, now=NOW))
     retained = repository.get_conversation(original.id)
     assert not retained.archived
     assert retained.transcript == original.transcript
     assert retained.context_snapshot == original.context_snapshot
     assert conversation_query_guards().active_claim(original.id) is None
+    assert result["failed_archive_conversation_ids"] == [original.id]
+    assert result["archived_conversation_ids"] == [sibling.id]
+    assert repository.get_conversation(sibling.id).archived
+    broadcast.assert_awaited_once()
 
 
 def test_auto_archive_unloads_the_real_idle_core_and_notification_listener_without_purging_user_data(tmp_path, monkeypatch):
@@ -399,4 +416,61 @@ def test_cold_history_compression_handles_missing_storage_root(tmp_path):
     assert result["compressed_files"] == 0
     assert result["removed_history_temporaries"] == 0
     assert result["archived_conversation_ids"] == []
+
+
+def test_desk015_local_history_compression_routes_sync_with_feature_flag_settings(monkeypatch):
+    from fastapi import Response
+    from backend.api import routes_general_maintenance as route_mod
+
+    state = {"enabled": False}
+
+    def fake_get_settings():
+        return {
+            "effective": {"local_thread_store_compression": {"enabled": state["enabled"]}},
+            "overrides": {"local_thread_store_compression": state["enabled"]} if state["enabled"] else {},
+        }
+
+    async def fake_update_settings(updates, **_kwargs):
+        assert "local_thread_store_compression" in updates
+        state["enabled"] = bool(updates["local_thread_store_compression"])
+        return fake_get_settings()
+
+    monkeypatch.setattr(route_mod, "get_feature_flag_settings", fake_get_settings)
+    monkeypatch.setattr(route_mod, "update_feature_flag_settings", fake_update_settings)
+    monkeypatch.setattr(route_mod, "get_config_requirements", lambda: SimpleNamespace(feature_requirements={}))
+
+    initial = asyncio.run(route_mod.get_local_history_compression(Response()))
+    assert initial == {
+        "feature": "local_thread_store_compression",
+        "enabled": False,
+        "locked": False,
+        "source": "default",
+    }
+
+    updated = asyncio.run(
+        route_mod.set_local_history_compression(
+            route_mod.LocalHistoryCompressionUpdateRequest(enabled=True),
+            Response(),
+        )
+    )
+    assert updated == {
+        "feature": "local_thread_store_compression",
+        "enabled": True,
+        "locked": False,
+        "source": "user",
+    }
+    assert state["enabled"] is True
+
+    # GeneralMaintenanceRequest with omitted compress_local_history resolves from the authoritative feature flag
+    captured: dict = {}
+
+    async def fake_maintain_local_chats(_manager, *, auto_archive_after_days, compress_local_history):
+        captured["auto_archive_after_days"] = auto_archive_after_days
+        captured["compress_local_history"] = compress_local_history
+        return {"archived_conversation_ids": [], "compressed_files": 0}
+
+    monkeypatch.setattr(route_mod, "maintain_local_chats", fake_maintain_local_chats)
+    asyncio.run(route_mod.general_maintenance(route_mod.GeneralMaintenanceRequest(auto_archive_after_days=0)))
+    assert captured == {"auto_archive_after_days": 0, "compress_local_history": True}
+
 

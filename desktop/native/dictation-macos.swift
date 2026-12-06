@@ -7,6 +7,7 @@ struct DictationShortcut: Decodable {
     let keyCode: CGKeyCode
     let modifiers: UInt
     let bare: Bool
+    let sideSpecific: Bool?
 }
 
 struct DictationTargetReference: Decodable { let id: String }
@@ -101,8 +102,11 @@ final class DictationRuntime {
             | (functionDown ? 16 : 0)
     }
 
-    private func keyIsDown(_ key: CGKeyCode) -> Bool {
+    private func keyIsDown(_ key: CGKeyCode, sideSpecific: Bool = false) -> Bool {
         if key == 63 { return fnPressed }
+        if sideSpecific {
+            return CGEventSource.keyState(.combinedSessionState, key: key)
+        }
         let pair: [CGKeyCode]
         switch modifierBit(key) {
         case 1: pair = [58, 61]
@@ -137,7 +141,8 @@ final class DictationRuntime {
         let mask = CGEventMask((1 << CGEventType.flagsChanged.rawValue)
                               | (1 << CGEventType.keyDown.rawValue) | (1 << CGEventType.keyUp.rawValue))
         let callback: CGEventTapCallBack = { _, type, event, pointer in
-            Unmanaged<DictationRuntime>.fromOpaque(pointer!).takeUnretainedValue().receive(type, event)
+            guard let pointer else { return Unmanaged.passUnretained(event) }
+            Unmanaged<DictationRuntime>.fromOpaque(pointer).takeUnretainedValue().receive(type, event)
             return Unmanaged.passUnretained(event)
         }
         guard let tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap,
@@ -145,7 +150,10 @@ final class DictationRuntime {
                                           userInfo: Unmanaged.passUnretained(self).toOpaque()) else {
             throw CaptureFailure("macOS could not register the dictation shortcut monitor.")
         }
-        let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)!
+        guard let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0) else {
+            CFMachPortInvalidate(tap)
+            throw CaptureFailure("macOS could not attach the dictation shortcut monitor to the run loop.")
+        }
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: true)
         eventTap = tap; eventSource = source
@@ -159,28 +167,43 @@ final class DictationRuntime {
             throw CaptureFailure("The dictation input application is no longer available.")
         }
         let application = AXUIElementCreateApplication(app.processIdentifier)
-        guard let window = try attribute(application, kAXFocusedWindowAttribute),
-              let element = try attribute(application, kAXFocusedUIElementAttribute) else {
+        configureAxTimeout(application, seconds: 1.5)
+        guard let windowRef = try attribute(application, kAXFocusedWindowAttribute),
+              let focusedWindow = asAXUIElement(windowRef),
+              let elementRef = try attribute(application, kAXFocusedUIElementAttribute),
+              let focusedElement = asAXUIElement(elementRef) else {
             throw CaptureFailure("The dictation input application did not expose its focused window and input.")
         }
-        let focusedWindow = window as! AXUIElement
-        guard let frame = try accessibilityWindowFrame(focusedWindow),
-              let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+        guard let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
             throw CaptureFailure("macOS did not return the focused dictation window.")
         }
-        let title = try attribute(focusedWindow, kAXTitleAttribute) as? String
-        let matching = try windows.filter { candidate in
-            guard (candidate[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == app.processIdentifier,
-                  (candidate[kCGWindowLayer as String] as? NSNumber)?.intValue == 0,
-                  try nativeWindowFrame(candidate) == frame else { return false }
-            let candidateTitle = candidate[kCGWindowName as String] as? String
-            return title == nil || candidateTitle == nil || candidateTitle == title
+        let appWindows = windows.filter {
+            ($0[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == app.processIdentifier
+                && ($0[kCGWindowLayer as String] as? NSNumber)?.intValue == 0
         }
-        guard matching.count == 1, let number = matching[0][kCGWindowNumber as String] as? NSNumber else {
-            throw CaptureFailure("macOS could not identify the focused dictation window uniquely.")
+        var resolvedNumber: UInt32? = axWindowNumber(focusedWindow)
+        if resolvedNumber == nil, let frame = try accessibilityWindowFrame(focusedWindow) {
+            let rawTitle = (optionalAttribute(focusedWindow, kAXTitleAttribute) as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let title = (rawTitle?.isEmpty == false) ? rawTitle : nil
+            let matching = appWindows.filter { candidate in
+                guard let candidateFrame = try? nativeWindowFrame(candidate),
+                      framesApproximatelyEqual(candidateFrame, frame, tolerance: 4.0) else { return false }
+                let rawCandidate = (candidate[kCGWindowName as String] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let candidateTitle = (rawCandidate?.isEmpty == false) ? rawCandidate : nil
+                return title == nil || candidateTitle == nil || candidateTitle == title
+            }
+            if let num = (matching.first ?? appWindows.first)?[kCGWindowNumber as String] as? NSNumber {
+                resolvedNumber = num.uint32Value
+            }
+        }
+        if resolvedNumber == nil, let num = appWindows.first?[kCGWindowNumber as String] as? NSNumber {
+            resolvedNumber = num.uint32Value
+        }
+        guard let number = resolvedNumber else {
+            throw CaptureFailure("macOS could not identify the focused dictation window.")
         }
         let target = DictationNativeTarget(id: UUID().uuidString, application: app, window: focusedWindow,
-                                           element: element as! AXUIElement, windowNumber: number.uint32Value)
+                                           element: focusedElement, windowNumber: number)
         targets[target.id] = target
         return target
     }
@@ -191,7 +214,8 @@ final class DictationRuntime {
         if !matchesEvent {
             let flags = CGEventSource.flagsState(.combinedSessionState)
             let functionDown = flags.contains(.maskSecondaryFn)
-            let down = shortcut.keyCode == 63 ? functionDown : keyIsDown(shortcut.keyCode)
+            let sideSpecific = shortcut.sideSpecific == true
+            let down = shortcut.keyCode == 63 ? functionDown : keyIsDown(shortcut.keyCode, sideSpecific: sideSpecific)
             let expected = shortcut.modifiers | (shortcut.bare ? modifierBit(shortcut.keyCode) : 0)
             guard down, modifierMask(flags, functionDown: functionDown) == expected else { return false }
         }
@@ -204,9 +228,18 @@ final class DictationRuntime {
     private func receive(_ type: CGEventType, _ event: CGEvent) {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             cancelPressed()
-            let denied = !CGPreflightListenEventAccess()
-            dictationEmit(["kind": "listener", "status": denied ? "permission-denied" : "stopped",
-                           "error": denied ? "Input Monitoring permission was revoked." : "The dictation shortcut monitor was stopped by macOS."])
+            let hasPermission = CGPreflightListenEventAccess()
+            // NAT-12: Immediately re-enable the CGEventTap when macOS disables it due to
+            // sleep/wake or transient timeout so global dictation hotkeys never die permanently.
+            if hasPermission, let tap = eventTap {
+                CGEvent.tapEnable(tap: tap, enable: true)
+                if CGEvent.tapIsEnabled(tap: tap) {
+                    dictationEmit(["kind": "listener", "status": "ready", "error": ""])
+                    return
+                }
+            }
+            dictationEmit(["kind": "listener", "status": hasPermission ? "stopped" : "permission-denied",
+                           "error": hasPermission ? "The dictation shortcut monitor was stopped by macOS." : "Input Monitoring permission was revoked."])
             return
         }
         let key = CGKeyCode(event.getIntegerValueField(.keyboardEventKeycode))
@@ -239,7 +272,7 @@ final class DictationRuntime {
         }
         if activeTarget != nil && key == 53 && type == .keyDown { dictationEmit(["kind": "escape"]); return }
         for (hotkey, shortcut) in shortcuts {
-            let down = keyIsDown(shortcut.keyCode)
+            let down = keyIsDown(shortcut.keyCode, sideSpecific: shortcut.sideSpecific == true)
             if !down { ignoreUntilUp.remove(hotkey) }
             let expected = shortcut.modifiers | (shortcut.bare ? modifierBit(shortcut.keyCode) : 0)
             let matches = down && modifiers == expected && (!shortcut.bare || nonModifierKeys.isEmpty)
@@ -267,7 +300,7 @@ final class DictationRuntime {
             }
             try ensureMonitor()
         }
-        ignoreUntilUp = Set(next.compactMap { keyIsDown($0.value.keyCode) ? $0.key : nil })
+        ignoreUntilUp = Set(next.compactMap { keyIsDown($0.value.keyCode, sideSpecific: $0.value.sideSpecific == true) ? $0.key : nil })
         if next.isEmpty && !capturing && !setupFocused { removeMonitor() }
         return ["listenerStatus": listenerStatus()]
     }
@@ -276,56 +309,87 @@ final class DictationRuntime {
         guard !target.application.isTerminated, activeTarget?.id == target.id,
               NSWorkspace.shared.frontmostApplication?.processIdentifier == target.application.processIdentifier else { return false }
         let application = AXUIElementCreateApplication(target.application.processIdentifier)
+        configureAxTimeout(application, seconds: 1.5)
         guard let window = try attribute(application, kAXFocusedWindowAttribute),
               let element = try attribute(application, kAXFocusedUIElementAttribute) else { return false }
         return CFEqual(window, target.window) && CFEqual(element, target.element)
     }
 
     private func pasteCommand(_ application: AXUIElement) throws -> AXUIElement {
-        guard let menuBar = try attribute(application, kAXMenuBarAttribute) else {
+        configureAxTimeout(application, seconds: 1.5)
+        guard let menuBarRef = optionalAttribute(application, kAXMenuBarAttribute),
+              let menuBar = asAXUIElement(menuBarRef) else {
             throw CaptureFailure("The dictation input application did not expose its menu bar.")
         }
         let localizedPaste = Bundle(identifier: "com.apple.AppKit")?.localizedString(forKey: "Paste", value: "Paste", table: "MenuCommands") ?? "Paste"
-        var stack = [menuBar as! AXUIElement]
+        var stack: [AXUIElement] = [menuBar]
         var commands: [AXUIElement] = []
         var visited: [CFHashCode: [AXUIElement]] = [:]
-        while let element = stack.popLast() {
+        var inspected = 0
+        while let element = stack.popLast(), inspected < 600 {
+            inspected += 1
             let hash = CFHash(element)
             if visited[hash]?.contains(where: { CFEqual($0, element) }) == true { continue }
             visited[hash, default: []].append(element)
-            if try attribute(element, kAXRoleAttribute) as? String == kAXMenuItemRole,
-               try attribute(element, kAXEnabledAttribute) as? Bool == true {
-                let title = try attribute(element, kAXTitleAttribute) as? String
+            if optionalAttribute(element, kAXRoleAttribute) as? String == kAXMenuItemRole,
+               optionalAttribute(element, kAXEnabledAttribute) as? Bool == true {
+                let title = optionalAttribute(element, kAXTitleAttribute) as? String
                 if title == "Paste" || title == localizedPaste { return element }
-                let character = try attribute(element, kAXMenuItemCmdCharAttribute) as? String
-                let modifiers = try attribute(element, kAXMenuItemCmdModifiersAttribute) as? NSNumber
+                let character = optionalAttribute(element, kAXMenuItemCmdCharAttribute) as? String
+                let modifiers = optionalAttribute(element, kAXMenuItemCmdModifiersAttribute) as? NSNumber
                 if character?.lowercased() == "v" && modifiers?.intValue == 0 { commands.append(element) }
             }
-            if let children = try attribute(element, kAXChildrenAttribute) as? [AXUIElement] { stack.append(contentsOf: children.reversed()) }
+            if let children = optionalAttribute(element, kAXChildrenAttribute) as? [AXUIElement] { stack.append(contentsOf: children.reversed()) }
         }
         guard commands.count == 1 else { throw CaptureFailure("The dictation input application did not expose an enabled Paste command.") }
         return commands[0]
     }
 
-    private func clipboardSnapshot(_ clipboard: NSPasteboard) throws -> [[NSPasteboard.PasteboardType: Data]] {
-        try (clipboard.pasteboardItems ?? []).map { item in
+    private func synthesizeCommandV(to pid: Int32) -> Bool {
+        guard CGPreflightPostEventAccess(),
+              let source = CGEventSource(stateID: .privateState) ?? CGEventSource(stateID: .hidSystemState),
+              let cmdDown = CGEvent(keyboardEventSource: source, virtualKey: 55, keyDown: true),
+              let vDown = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: true),
+              let vUp = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: false),
+              let cmdUp = CGEvent(keyboardEventSource: source, virtualKey: 55, keyDown: false) else {
+            return false
+        }
+        cmdDown.type = .flagsChanged
+        cmdDown.flags = .maskCommand
+        vDown.flags = .maskCommand
+        vUp.flags = .maskCommand
+        cmdUp.type = .flagsChanged
+        cmdUp.flags = []
+        cmdDown.postToPid(pid)
+        vDown.postToPid(pid)
+        vUp.postToPid(pid)
+        cmdUp.postToPid(pid)
+        return true
+    }
+
+    private func clipboardSnapshot(_ clipboard: NSPasteboard) -> [[NSPasteboard.PasteboardType: Data]] {
+        // NAT-12: Skip lazy/promised UTIs (Finder files, screenshots, Figma, Chrome) where
+        // item.data(forType:) legitimately returns nil instead of failing external dictation.
+        return (clipboard.pasteboardItems ?? []).compactMap { item in
             var formats: [NSPasteboard.PasteboardType: Data] = [:]
             for type in item.types {
-                guard let data = item.data(forType: type) else { throw CaptureFailure("macOS could not preserve clipboard format \(type.rawValue).") }
-                formats[type] = data
+                if let data = item.data(forType: type) {
+                    formats[type] = data
+                }
             }
-            return formats
+            return formats.isEmpty ? nil : formats
         }
     }
 
     private func restoreClipboard(_ clipboard: NSPasteboard, snapshot: [[NSPasteboard.PasteboardType: Data]], ownChangeCount: Int) throws {
         guard clipboard.changeCount == ownChangeCount else { return }
-        let items = try snapshot.map { formats -> NSPasteboardItem in
+        let items: [NSPasteboardItem] = snapshot.compactMap { formats in
             let item = NSPasteboardItem()
+            var wroteAny = false
             for (type, data) in formats {
-                guard item.setData(data, forType: type) else { throw CaptureFailure("macOS could not restore clipboard format \(type.rawValue).") }
+                if item.setData(data, forType: type) { wroteAny = true }
             }
-            return item
+            return wroteAny ? item : nil
         }
         clipboard.clearContents()
         if !items.isEmpty && !clipboard.writeObjects(items) { throw CaptureFailure("macOS could not restore the previous clipboard contents.") }
@@ -334,16 +398,19 @@ final class DictationRuntime {
     private func insert(_ request: DictationRequest) async throws -> Bool {
         guard let target = activeTarget, request.target?.id == target.id,
               let atStop = clipboardAtStop, let stoppedAt else { return false }
+        guard let text = request.text else {
+            throw CaptureFailure("Dictation insert requires text.")
+        }
         guard AXIsProcessTrusted() else { throw CaptureFailure("Accessibility permission was revoked before dictation text could be inserted.") }
         guard try ownsTarget(target) else { return false }
         let clipboard = NSPasteboard.general
         guard clipboard.changeCount == atStop else { throw CaptureFailure("The clipboard changed after dictation stopped. The transcript remains in recent recordings.") }
-        let snapshot = try clipboardSnapshot(clipboard)
+        let snapshot = clipboardSnapshot(clipboard)
         guard clipboard.changeCount == atStop else { throw CaptureFailure("The clipboard changed while its contents were being preserved.") }
         clipboard.clearContents()
         var ownChangeCount = clipboard.changeCount
         do {
-            guard clipboard.setString(request.text!, forType: .string) else { throw CaptureFailure("macOS could not put the dictation transcript on the clipboard.") }
+            guard clipboard.setString(text, forType: .string) else { throw CaptureFailure("macOS could not put the dictation transcript on the clipboard.") }
             ownChangeCount = clipboard.changeCount
             let remaining = max(0, 0.150 - (ProcessInfo.processInfo.systemUptime - stoppedAt))
             if remaining > 0 { try await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000)) }
@@ -353,9 +420,28 @@ final class DictationRuntime {
                 try restoreClipboard(clipboard, snapshot: snapshot, ownChangeCount: ownChangeCount)
                 return false
             }
-            let command = try pasteCommand(AXUIElementCreateApplication(target.application.processIdentifier))
-            let result = AXUIElementPerformAction(command, kAXPressAction as CFString)
-            guard result == .success else { throw CaptureFailure("macOS could not activate the dictation target's Paste command (\(result.rawValue)).") }
+            var inserted = false
+            // 1) Primary path: AX MenuBar Paste command
+            if let command = try? pasteCommand(AXUIElementCreateApplication(target.application.processIdentifier)),
+               AXUIElementPerformAction(command, kAXPressAction as CFString) == .success {
+                inserted = true
+            }
+            // 2) Fallback path A: Direct AX selected-text replacement for floating inputs without menu bars
+            if !inserted {
+                var settable = DarwinBoolean(false)
+                if AXUIElementIsAttributeSettable(target.element, kAXSelectedTextAttribute as CFString, &settable) == .success,
+                   settable.boolValue,
+                   AXUIElementSetAttributeValue(target.element, kAXSelectedTextAttribute as CFString, text as CFTypeRef) == .success {
+                    inserted = true
+                }
+            }
+            // 3) Fallback path B: Synthesized Cmd+V to target PID when menu bar Paste & direct AX write are unavailable
+            if !inserted && synthesizeCommandV(to: target.application.processIdentifier) {
+                inserted = true
+            }
+            guard inserted else {
+                throw CaptureFailure("macOS could not paste dictation text via menu bar, Accessibility, or Cmd+V.")
+            }
             await withCheckedContinuation { continuation in
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.700) { continuation.resume() }
             }
@@ -382,34 +468,44 @@ final class DictationRuntime {
                     if setupFocused && CGPreflightListenEventAccess() { try ensureMonitor() }
                     value = permissions()
                 case "configure": value = try configure(request)
-                case "press": value = try press(request.hotkey!)
+                case "press":
+                    guard let hotkey = request.hotkey, !hotkey.isEmpty else {
+                        throw CaptureFailure("Dictation press requires a hotkey name.")
+                    }
+                    value = try press(hotkey)
                 case "discard":
                     if let target = request.target, activeTarget?.id != target.id { targets.removeValue(forKey: target.id) }
                     value = true
                 case "suspend":
-                    suspended = request.value!; cancelPressed()
-                    ignoreUntilUp = Set(shortcuts.compactMap { keyIsDown($0.value.keyCode) ? $0.key : nil })
+                    guard let flag = request.value else { throw CaptureFailure("Dictation suspend requires a boolean value.") }
+                    suspended = flag; cancelPressed()
+                    ignoreUntilUp = Set(shortcuts.compactMap { keyIsDown($0.value.keyCode, sideSpecific: $0.value.sideSpecific == true) ? $0.key : nil })
                     value = true
                 case "capture":
-                    if request.value! { try ensureMonitor() }
-                    capturing = request.value!; capturedModifiers = 0; cancelPressed()
+                    guard let flag = request.value else { throw CaptureFailure("Dictation capture requires a boolean value.") }
+                    if flag { try ensureMonitor() }
+                    capturing = flag; capturedModifiers = 0; cancelPressed()
                     if !capturing && shortcuts.isEmpty && !setupFocused { removeMonitor() }
                     value = true
                 case "setup":
-                    setupFocused = request.value!; cancelPressed()
+                    guard let flag = request.value else { throw CaptureFailure("Dictation setup requires a boolean value.") }
+                    setupFocused = flag; cancelPressed()
                     if setupFocused && CGPreflightListenEventAccess() { try ensureMonitor() }
                     else if !setupFocused && shortcuts.isEmpty && !capturing { removeMonitor() }
                     value = true
                 case "active":
-                    if request.value! {
-                        guard let target = targets[request.target!.id] else { throw CaptureFailure("The initiating dictation input target is no longer available.") }
+                    guard let flag = request.value else { throw CaptureFailure("Dictation active requires a boolean value.") }
+                    if flag {
+                        guard let targetRef = request.target, let target = targets[targetRef.id] else {
+                            throw CaptureFailure("The initiating dictation input target is no longer available.")
+                        }
                         insertionTask?.cancel(); await insertionTask?.value
                         activeTarget = target; clipboardAtStop = nil; stoppedAt = nil
                     } else if activeTarget?.id == request.target?.id {
                         insertionTask?.cancel(); await insertionTask?.value
                         if activeTarget?.id == request.target?.id { activeTarget = nil; clipboardAtStop = nil; stoppedAt = nil }
                     }
-                    if request.value == false, let target = request.target { targets.removeValue(forKey: target.id) }
+                    if !flag, let target = request.target { targets.removeValue(forKey: target.id) }
                     value = true
                 case "stopped":
                     if activeTarget?.id == request.target?.id { clipboardAtStop = NSPasteboard.general.changeCount; stoppedAt = ProcessInfo.processInfo.systemUptime }

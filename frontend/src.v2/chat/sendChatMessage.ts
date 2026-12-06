@@ -20,6 +20,20 @@ import { reconcileRetainedInputOutcome } from "../composer/retainedComposerInput
 import { normalizeMessageSource } from "./transcriptHydration";
 import { currentSettingsHost } from "../protocol/settings-host";
 import { normalizeUserMessageFormat, readLocalUserMessageFormat, saveLocalUserMessageFormat, type LocalUserMessageFormat } from "./localUserMessageFormats";
+import { getLostWorktreeBlockReason } from "./WorktreeRestoreBanner";
+import {
+  buildParentChatBoundaryInstruction,
+  getSideChatParentBoundary,
+} from "../lib/thread-references";
+import { translateApp } from "../i18n";
+import { confirmResumableThreadGoal, needsResumableThreadGoalConfirmation } from "../composer/goal-state";
+import { runtime } from "../desktop/runtime";
+import {
+  hasVisualizationStateForThread,
+  readVisualizationPassiveContext,
+  type VisualizationPassiveContext,
+  type VisualizationUntrustedAttachment,
+} from "./visualizations/visualization-state-projection";
 
 export interface SendChatMessageOptions {
   /** Captured session transport and live source ownership for app actions. */
@@ -32,6 +46,8 @@ export interface SendChatMessageOptions {
   backendContent?: string;
   untrustedAppMessage?: UserMessageCommand["untrusted_app_message"];
   mcpAppModelContextAttachments?: UserMessageCommand["mcp_app_model_context_attachments"];
+  executionHostId?: string;
+  passiveContext?: VisualizationPassiveContext;
   attachments?: Record<string, unknown>[];
   attachmentRefs?: MessageAttachmentRef[];
   conversationId?: string;
@@ -299,7 +315,7 @@ const appendLocalUserTurn = ({
 const conversationSwitchBlockReason = (conversationId?: string): string | null => {
   const state = useAppStore.getState();
   return state.pendingConversationSwitchId && !conversationId
-    ? "正在切换会话，请等待加载完成后发送。"
+    ? translateApp("正在切换会话，请等待加载完成后发送。")
     : null;
 };
 
@@ -307,7 +323,7 @@ export const getChatSendBlockReason = (conversationId?: string): string | null =
   const switchReason = conversationSwitchBlockReason(conversationId);
   if (switchReason) return switchReason;
   const state = useAppStore.getState();
-  if (!state.composerDraftsReady) return "正在恢复输入草稿，请等待完成后发送。";
+  if (!state.composerDraftsReady) return translateApp("正在恢复输入草稿，请等待完成后发送。");
   const targetConversationId = conversationId ?? state.conversationId
     ?? (state.activeConversationDraftId ? undefined : state.runtimeSession?.active_conversation_id ?? undefined);
   if (
@@ -323,13 +339,13 @@ export const getChatSendBlockReason = (conversationId?: string): string | null =
       targetConversationId,
     )
   ) {
-    return "请先处理待确认的授权或问题。";
+    return translateApp("请先处理待确认的授权或问题。");
   }
   const hasRuntimePending = targetConversationId
     ? hasRuntimePendingUserActionForConversation(state.runtimeSession, targetConversationId)
     : hasRuntimePendingUserAction(state.runtimeSession);
   if (hasRuntimePending) {
-    return "请先处理待确认的授权或问题。";
+    return translateApp("请先处理待确认的授权或问题。");
   }
   const targetStreaming = conversationId
     ? conversationId === state.conversationId
@@ -337,7 +353,11 @@ export const getChatSendBlockReason = (conversationId?: string): string | null =
       : state.sideChats[conversationId]?.isStreaming ?? state.conversationStreaming[conversationId] ?? false
     : state.isStreaming;
   if (targetStreaming) {
-    return "当前对话仍在运行，请等待完成或先停止；你也可以在新对话中继续。";
+    return translateApp("当前对话仍在运行，请等待完成或先停止；你也可以在新对话中继续。");
+  }
+  const lostWorktreeReason = getLostWorktreeBlockReason(targetConversationId);
+  if (lostWorktreeReason) {
+    return lostWorktreeReason;
   }
   return null;
 };
@@ -361,7 +381,7 @@ export const sendChatMessage = (options: SendChatMessageOptions): boolean | Prom
       ? captureSteerTurnId(before, options.conversationId) : undefined,
   };
   if (capturedOptions.expectedTurnId === null) {
-    pushToast("当前任务尚未提供回合标识，无法引导；请稍后重试。", "warning");
+    pushToast(translateApp("当前任务尚未提供回合标识，无法引导；请稍后重试。"), "warning");
     return false;
   }
   if (!options.conversationId && !before.conversationId) {
@@ -373,8 +393,25 @@ export const sendChatMessage = (options: SendChatMessageOptions): boolean | Prom
     });
   }
   const conversationId = options.conversationId || before.conversationId || "";
+  const shouldCheckResumableGoal = Boolean(
+    conversationId
+    && !options.retryFromMessageId
+    && !options.skipLocalAppend
+    && !options.allowWhileStreaming
+    && !options.untrustedAppMessage
+    && !parseRuntimeSlashInput(options.backendContent ?? options.displayContent ?? "")
+    && needsResumableThreadGoalConfirmation(conversationId),
+  );
   const change = before.pendingPermissionModeChanges[conversationId];
-  if (!change) return sendConfirmedChatMessage(capturedOptions);
+  if (!change && !shouldCheckResumableGoal) return sendConfirmedChatMessage(capturedOptions);
+  if (!change && shouldCheckResumableGoal) {
+    return (async () => {
+      await confirmResumableThreadGoal(conversationId, translateApp);
+      options.signal?.throwIfAborted();
+      if (options.active?.() === false) return false;
+      return sendConfirmedChatMessage({ ...capturedOptions, conversationId: conversationId || undefined });
+    })();
+  }
   const conversation = before.conversations.find((item) => item.id === conversationId);
   const workspaceRoot = conversationId === (before.conversationId || "")
     ? before.workingDirectory
@@ -397,23 +434,72 @@ export const sendChatMessage = (options: SendChatMessageOptions): boolean | Prom
       || !workspaceRootsEqual(sideOwner?.workspaceRoot || conversationWorkspacePath(owner), workspaceRoot)) {
       return false;
     }
+    if (shouldCheckResumableGoal) {
+      await confirmResumableThreadGoal(conversationId, translateApp);
+      options.signal?.throwIfAborted();
+      if (options.active?.() === false) return false;
+    }
     return sendConfirmedChatMessage({ ...capturedOptions, conversationId: conversationId || undefined });
   })();
 };
 
+const resolveVisualizationHostId = (options: Pick<SendChatMessageOptions, "executionHostId">): string => {
+  if (typeof options.executionHostId === "string" && options.executionHostId) {
+    return options.executionHostId;
+  }
+  const remoteHostId = typeof runtime === "function" ? runtime()?.remoteHost?.id : undefined;
+  return typeof remoteHostId === "string" && remoteHostId ? remoteHostId : "local";
+};
+
 const sendConfirmedChatMessage = (options: SendChatMessageOptions): boolean | Promise<boolean> => {
-  if (options.userMessageFormat == null && !options.retryFromMessageId) return dispatchChatMessage(options);
-  const hostId = currentSettingsHost().id;
-  const userMessageId = options.userMessageId
-    || (options.skipLocalAppend && !options.awaitAdmission ? "" : uniqueMessageId("u"));
+  const visualizationHostId = resolveVisualizationHostId(options);
+  const state = useAppStore.getState();
+  const targetConversationId = options.conversationId || state.conversationId || "";
+  const ws = options.transport ?? getWebSocket();
+  const sessionId = typeof ws?.sessionId === "string" ? ws.sessionId : "";
+  const shouldReadPassiveContext = (
+    options.passiveContext === undefined
+    && Boolean(targetConversationId)
+    && Boolean(sessionId)
+    && typeof hasVisualizationStateForThread === "function"
+    && hasVisualizationStateForThread(visualizationHostId, targetConversationId)
+  );
+  const needsUserMessageFormat = options.userMessageFormat != null || Boolean(options.retryFromMessageId);
+  if (!needsUserMessageFormat && !shouldReadPassiveContext) return dispatchChatMessage(options);
+  const hostId = needsUserMessageFormat ? currentSettingsHost().id : "";
+  const userMessageId = needsUserMessageFormat
+    ? (options.userMessageId || (options.skipLocalAppend && !options.awaitAdmission ? "" : uniqueMessageId("u")))
+    : options.userMessageId;
   return (async () => {
-    // VvpR.J preserves the original editor format; Oo9D.bv reads an existing
-    // input's record without inventing a format when that record is absent.
-    const format = options.userMessageFormat ?? await readLocalUserMessageFormat(hostId, options.retryFromMessageId!).catch(() => null);
-    await saveLocalUserMessageFormat(hostId, userMessageId, format);
+    let format = options.userMessageFormat;
+    if (needsUserMessageFormat) {
+      // VvpR.J preserves the original editor format; Oo9D.bv reads an existing
+      // input's record without inventing a format when that record is absent.
+      const resolvedFormat = options.userMessageFormat
+        ?? await readLocalUserMessageFormat(hostId, options.retryFromMessageId!).catch(() => null);
+      await saveLocalUserMessageFormat(hostId, userMessageId || "", resolvedFormat);
+      format = resolvedFormat ?? undefined;
+    }
+    let passiveContext = options.passiveContext;
+    if (shouldReadPassiveContext && typeof readVisualizationPassiveContext === "function") {
+      const untrustedAttachments: VisualizationUntrustedAttachment[] | undefined = options.mcpAppModelContextAttachments
+        ?.flatMap(attachment => attachment.untrusted === true
+          ? [{ untrusted: true as const, id: attachment.id, structuredContent: attachment.structuredContent }]
+          : []);
+      passiveContext = await readVisualizationPassiveContext(
+        { sessionId, displayHostId: visualizationHostId, displayThreadId: targetConversationId },
+        untrustedAttachments,
+        options.signal,
+      ).catch(() => undefined);
+    }
     options.signal?.throwIfAborted();
     if (options.active?.() === false) return false;
-    return dispatchChatMessage({ ...options, userMessageId, userMessageFormat: format ?? undefined });
+    return dispatchChatMessage({
+      ...options,
+      ...(needsUserMessageFormat ? { userMessageId, userMessageFormat: format } : {}),
+      executionHostId: visualizationHostId,
+      ...(passiveContext !== undefined ? { passiveContext } : {}),
+    });
   })();
 };
 
@@ -426,6 +512,8 @@ const dispatchChatMessage = ({
   backendContent,
   untrustedAppMessage,
   mcpAppModelContextAttachments,
+  executionHostId,
+  passiveContext,
   attachments = [],
   attachmentRefs = [],
   conversationId,
@@ -458,13 +546,20 @@ const dispatchChatMessage = ({
     pushToast(switchReason, "warning");
     return false;
   }
-  const submittedContent = backendContent ?? displayContent ?? "";
+  const state = useAppStore.getState();
+  const sideChatBoundary = conversationId && state.sideChats[conversationId]
+    ? getSideChatParentBoundary(conversationId)
+    : null;
+  const sideChatPrefix = sideChatBoundary && (state.sideChats[conversationId!]?.messages?.length ?? 0) === 0
+    ? buildParentChatBoundaryInstruction(sideChatBoundary)
+    : "";
+  const rawSubmitted = backendContent ?? displayContent ?? "";
+  const submittedContent = sideChatPrefix ? `${sideChatPrefix}\n\n${rawSubmitted}`.trim() : rawSubmitted;
   const contentForBackend = contextRefs.some(ref => ref.kind === "diff_comment") ? submittedContent : submittedContent.trim();
   const contentForDisplay = (displayContent ?? backendContent ?? "").trim();
 
-  const state = useAppStore.getState();
   if (!state.composerDraftsReady) {
-    pushToast("正在恢复输入草稿，请等待完成后发送。", "warning");
+    pushToast(translateApp("正在恢复输入草稿，请等待完成后发送。"), "warning");
     return false;
   }
   const isRetry = Boolean(retryFromMessageId?.trim());
@@ -492,13 +587,18 @@ const dispatchChatMessage = ({
 
   const ws = transport ?? getWebSocket();
   if (!ws) {
-    const reason = "尚未连接 MiniCode，请稍后再试。";
+    const reason = translateApp("尚未连接 MiniCode，请稍后再试。");
     pushToast(reason, "warning");
     return false;
   }
 
   const targetConversationId = conversationId || state.conversationId || "";
   if (targetConversationId && isComposerConversationDeleted(targetConversationId)) return false;
+  const lostWorktreeReason = getLostWorktreeBlockReason(targetConversationId);
+  if (lostWorktreeReason) {
+    pushToast(lostWorktreeReason, "warning", 5000);
+    return false;
+  }
   const targetConversation = targetConversationId
     ? state.conversations.find((item) => item.id === targetConversationId)
     : undefined;
@@ -525,7 +625,12 @@ const dispatchChatMessage = ({
     useAppStore.getState().setRightStackTabLocked(false);
   }
 
-  const command: UserMessageCommand & { client_command_id: string } = {
+  const resolvedExecutionHostId = resolveVisualizationHostId({ executionHostId });
+  const command: UserMessageCommand & {
+    client_command_id: string;
+    execution_host_id?: string;
+    passive_context?: VisualizationPassiveContext;
+  } = {
     type: "user_message",
     client_command_id: uniqueMessageId("cmd"),
     content: contentForBackend,
@@ -543,6 +648,10 @@ const dispatchChatMessage = ({
     ...(transportAttachments.length > 0 ? { attachments: transportAttachments } : {}),
     ...(untrustedAppMessage !== undefined ? { untrusted_app_message: untrustedAppMessage } : {}),
     ...(mcpAppModelContextAttachments !== undefined ? { mcp_app_model_context_attachments: mcpAppModelContextAttachments } : {}),
+    ...(passiveContext !== undefined ? { passive_context: passiveContext } : {}),
+    ...(passiveContext !== undefined || resolvedExecutionHostId !== "local"
+      ? { execution_host_id: resolvedExecutionHostId }
+      : {}),
     ...(contextRefs.some((ref) => ref.kind === "skill" && ref.path)
       ? {
           skills: contextRefs
@@ -640,12 +749,12 @@ const dispatchChatMessage = ({
         if (event.data?.native_completion === "unknown"
           || (!cancelled && commandResultSucceeded(event) && event.data?.admitted !== false)) {
           if (modelAccepted) return true;
-          pushToast(received ? "消息已保存，准入结果尚未确认；等待会话恢复原记录。"
-            : locallySubmitted && !skipLocalAppend ? "消息接收尚未确认，原消息已保留在会话中。请先核对会话再重试。"
-              : "消息接收尚未确认，输入已保留。请先核对会话再重试。", "warning", 6000);
+          pushToast(received ? translateApp("消息已保存，准入结果尚未确认；等待会话恢复原记录。")
+            : locallySubmitted && !skipLocalAppend ? translateApp("消息接收尚未确认，原消息已保留在会话中。请先核对会话再重试。")
+              : translateApp("消息接收尚未确认，输入已保留。请先核对会话再重试。"), "warning", 6000);
           return false;
         }
-        const reason = event.message || (cancelled ? "用户已取消本次发送，输入已保留。" : "消息未被后端接收，输入已保留。");
+        const reason = event.message || (cancelled ? translateApp("用户已取消本次发送，输入已保留。") : translateApp("消息未被后端接收，输入已保留。"));
         rejectInput(reason);
         const current = useAppStore.getState();
         const owner = !targetConversationId && current.messages.some(message => message.id === assistantMessageId)
@@ -669,9 +778,9 @@ const dispatchChatMessage = ({
           pendingInputs.delete(command.client_command_id);
           updateUserDeliveryStatus(targetConversationId || undefined, userMessageId, "failed");
         }
-        const unconfirmed = locallySubmitted && !skipLocalAppend ? "消息接收尚未确认，原消息已保留在会话中。重连后请先核对会话再重试。"
-          : "消息接收尚未确认，输入已保留。重连后请先核对会话再重试。";
-        pushToast(received ? "消息已保存，处理结果尚未确认；重连后恢复原记录。"
+        const unconfirmed = locallySubmitted && !skipLocalAppend ? translateApp("消息接收尚未确认，原消息已保留在会话中。重连后请先核对会话再重试。")
+          : translateApp("消息接收尚未确认，输入已保留。重连后请先核对会话再重试。");
+        pushToast(received ? translateApp("消息已保存，处理结果尚未确认；重连后恢复原记录。")
           : `${unconfirmed}${error instanceof Error ? ` ${error.message}` : ""}`, "warning", 6000);
         return false;
       });
@@ -688,8 +797,8 @@ const dispatchChatMessage = ({
     if (!queued && !isRetry) {
       useAppStore.getState().finishStreaming(conversationId, undefined, "failed");
     }
-    const message = normalizeAgentErrorMessage(err instanceof Error ? err.message : "消息发送失败。");
-    addSystemNotice(`错误：${message}`, targetConversationId);
+    const message = normalizeAgentErrorMessage(err instanceof Error ? err.message : translateApp("消息发送失败。"));
+    addSystemNotice(translateApp("错误：{message}", { message }), targetConversationId);
     pushToast(message, "error");
     return false;
   }
@@ -809,10 +918,10 @@ export const handleUserMessageAdmission = (event: CommandResultEvent & { client_
       }
       if (event.data?.native_completion === "completed") input.onAdmission?.(event);
       else input.onRejected?.(event.message || (event.data?.cancelled === true
-        ? "用户已取消本次发送，输入已保留。" : "消息未被后端接收，输入已保留。"));
+        ? translateApp("用户已取消本次发送，输入已保留。") : translateApp("消息未被后端接收，输入已保留。")));
     }
     if (input.retryFromMessageId && event.data?.cancelled !== true && (event.level === "error" || event.level === "failed")) {
-      pushToast(event.message || "重新生成未被后端接受，原记录已保留。", "error");
+      pushToast(event.message || translateApp("重新生成未被后端接受，原记录已保留。"), "error");
     }
     return;
   }

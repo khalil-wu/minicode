@@ -1,9 +1,12 @@
 """Environment helpers for subprocess boundaries."""
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
+import re
 import shutil
+import subprocess
 import sys
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -556,6 +559,358 @@ def sanitized_git_env(cwd: str | Path | None = None) -> dict[str, str]:
         env["GIT_CEILING_DIRECTORIES"] = str(Path.home())
     except OSError:
         pass
+    return env
+
+
+def worktree_safe_git_prefix() -> tuple[str, ...]:
+    """Git CLI flags that disable untrusted repo hooks, fsmonitor, attributes, and bare auto-discovery."""
+    hooks_path = "NUL" if sys.platform == "win32" else "/dev/null"
+    return (
+        "git",
+        "-c",
+        "safe.bareRepository=explicit",
+        "-c",
+        f"core.hooksPath={hooks_path}",
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "attr.tree=",
+        "-c",
+        "core.attributesFile=",
+        "-c",
+        "submodule.recurse=false",
+    )
+
+
+_GIT_FSMONITOR_DAEMON_CAPABLE_CACHE: dict[tuple[str, int, int], bool] = {}
+
+
+def _git_binary_cache_key(path_env: str | None) -> tuple[str, int, int]:
+    git_bin = shutil.which("git", path=path_env) or "git"
+    try:
+        st = Path(git_bin).resolve().stat()
+        return (str(Path(git_bin).resolve()), int(st.st_mtime_ns), int(st.st_size))
+    except OSError:
+        return (git_bin, 0, 0)
+
+
+def _git_null_hooks_path() -> str:
+    return "NUL" if sys.platform == "win32" else "/dev/null"
+
+
+def _parse_fsmonitor_raw_config(stdout: bytes | str) -> str | None:
+    if isinstance(stdout, str):
+        stdout = stdout.encode("utf-8", errors="surrogateescape")
+    if not stdout.endswith(b"\x00"):
+        return None
+    raw = stdout[:-1]
+    if b"\x00" in raw:
+        return None
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+
+
+def _git_build_options_has_fsmonitor_daemon(stdout: bytes | str) -> bool:
+    if isinstance(stdout, str):
+        stdout = stdout.encode("utf-8", errors="surrogateescape")
+    return any(line.strip() == b"feature: fsmonitor--daemon" for line in stdout.split(b"\n"))
+
+
+async def detect_fsmonitor_override_async(
+    cwd: str | Path,
+    *,
+    env: Mapping[str, str] | None = None,
+    timeout: float = 5.0,
+) -> str:
+    """Codex `fsmonitor.rs` parity: preserve built-in fsmonitor--daemon only when configured true and supported."""
+    from backend.subprocesses import communicate, spawn_exec
+
+    probe_env = {
+        **(dict(env) if env is not None else sanitized_git_env(cwd)),
+        "LC_MESSAGES": "C",
+        "LANGUAGE": "C",
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_OPTIONAL_LOCKS": "0",
+    }
+    # Match codex-rs/git-utils/src/info.rs:394-398: metadata probe must NOT override
+    # `core.fsmonitor` before querying it, otherwise `-c core.fsmonitor=false` shadows
+    # the repository/global setting and permanently disables the built-in daemon.
+    base_probe = (
+        "git",
+        "--no-optional-locks",
+        "-c",
+        "safe.bareRepository=explicit",
+        "-c",
+        f"core.hooksPath={_git_null_hooks_path()}",
+    )
+
+    async def _run_probe(*probe_args: str) -> bytes | None:
+        try:
+            proc = await spawn_exec(
+                *base_probe,
+                *probe_args,
+                cwd=cwd,
+                env=probe_env,
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            out, _ = await communicate(proc, timeout=timeout)
+        except Exception:
+            return None
+        return out if proc.returncode == 0 else None
+
+    raw_bytes = await _run_probe("config", "--null", "--get", "core.fsmonitor")
+    if raw_bytes is None:
+        return "core.fsmonitor=false"
+    raw_value = _parse_fsmonitor_raw_config(raw_bytes)
+    if raw_value is None:
+        return "core.fsmonitor=false"
+
+    lowered = raw_value.lower()
+    if lowered in {"true", "yes", "on"}:
+        configured = True
+    elif lowered in {"false", "no", "off"}:
+        configured = False
+    else:
+        typed = await _run_probe(
+            "config",
+            "--null",
+            "--type=bool",
+            "--fixed-value",
+            "--get",
+            "core.fsmonitor",
+            raw_value,
+        )
+        configured = typed == b"true\x00"
+    if not configured:
+        return "core.fsmonitor=false"
+
+    cache_key = _git_binary_cache_key(probe_env.get("PATH"))
+    capable = _GIT_FSMONITOR_DAEMON_CAPABLE_CACHE.get(cache_key)
+    if capable is None:
+        build_options = await _run_probe("version", "--build-options")
+        capable = bool(build_options and _git_build_options_has_fsmonitor_daemon(build_options))
+        _GIT_FSMONITOR_DAEMON_CAPABLE_CACHE[cache_key] = capable
+    return "core.fsmonitor=true" if capable else "core.fsmonitor=false"
+
+
+def detect_fsmonitor_override(
+    cwd: str | Path,
+    *,
+    env: Mapping[str, str] | None = None,
+    timeout: float = 2.0,
+) -> str:
+    """Synchronous mirror of `detect_fsmonitor_override_async` (codex-rs/git-utils/src/fsmonitor.rs)."""
+    import subprocess
+
+    probe_env = {
+        **(dict(env) if env is not None else sanitized_git_env(cwd)),
+        "LC_MESSAGES": "C",
+        "LANGUAGE": "C",
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_OPTIONAL_LOCKS": "0",
+    }
+    # Match codex-rs/git-utils/src/info.rs:394-398: metadata probe must NOT override
+    # `core.fsmonitor` before querying it, otherwise `-c core.fsmonitor=false` shadows
+    # the repository/global setting and permanently disables the built-in daemon.
+    base_probe = (
+        "git",
+        "--no-optional-locks",
+        "-c",
+        "safe.bareRepository=explicit",
+        "-c",
+        f"core.hooksPath={_git_null_hooks_path()}",
+    )
+
+    def _run_probe(*probe_args: str) -> bytes | None:
+        try:
+            completed = subprocess.run(
+                [*base_probe, *probe_args],
+                cwd=cwd,
+                env=probe_env,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=timeout,
+                check=False,
+            )
+        except Exception:
+            return None
+        return completed.stdout if completed.returncode == 0 else None
+
+    raw_bytes = _run_probe("config", "--null", "--get", "core.fsmonitor")
+    if raw_bytes is None:
+        return "core.fsmonitor=false"
+    raw_value = _parse_fsmonitor_raw_config(raw_bytes)
+    if raw_value is None:
+        return "core.fsmonitor=false"
+
+    lowered = raw_value.lower()
+    if lowered in {"true", "yes", "on"}:
+        configured = True
+    elif lowered in {"false", "no", "off"}:
+        configured = False
+    else:
+        typed = _run_probe(
+            "config",
+            "--null",
+            "--type=bool",
+            "--fixed-value",
+            "--get",
+            "core.fsmonitor",
+            raw_value,
+        )
+        configured = typed == b"true\x00"
+    if not configured:
+        return "core.fsmonitor=false"
+
+    cache_key = _git_binary_cache_key(probe_env.get("PATH"))
+    capable = _GIT_FSMONITOR_DAEMON_CAPABLE_CACHE.get(cache_key)
+    if capable is None:
+        build_options = _run_probe("version", "--build-options")
+        capable = bool(build_options and _git_build_options_has_fsmonitor_daemon(build_options))
+        _GIT_FSMONITOR_DAEMON_CAPABLE_CACHE[cache_key] = capable
+    return "core.fsmonitor=true" if capable else "core.fsmonitor=false"
+
+
+def _git_config_param_entry(key: str, value: str) -> str:
+    escaped_key = key.replace("'", "'\\''")
+    escaped_value = value.replace("'", "'\\''")
+    return f"'{escaped_key}={escaped_value}'"
+
+
+_GIT_FILTER_SECTION_RE = re.compile(r'^\s*\[\s*filter\s+"((?:\\.|[^"\\])+)"\s*\]', re.IGNORECASE)
+_GIT_INCLUDE_PATH_RE = re.compile(r'^\s*path\s*=\s*(.+?)\s*$', re.IGNORECASE)
+
+
+def _discover_git_config_paths(repo_dir: Path) -> list[Path]:
+    paths: list[Path] = []
+    # Locate repository .git dir (directory or linked worktree gitfile) without spawning subprocesses.
+    cursor = repo_dir.resolve()
+    git_dir: Path | None = None
+    for candidate in (cursor, *cursor.parents):
+        dot_git = candidate / ".git"
+        if dot_git.is_dir():
+            git_dir = dot_git
+            break
+        if dot_git.is_file():
+            try:
+                raw = dot_git.read_text(encoding="utf-8", errors="ignore").strip()
+            except OSError:
+                break
+            if raw.lower().startswith("gitdir:"):
+                rel = raw.split(":", 1)[1].strip()
+                resolved = Path(rel)
+                if not resolved.is_absolute():
+                    resolved = (candidate / resolved).resolve()
+                git_dir = resolved
+            break
+    if git_dir is not None:
+        local_cfg = git_dir / "config"
+        if local_cfg.is_file():
+            paths.append(local_cfg)
+        common_file = git_dir / "commondir"
+        if common_file.is_file():
+            try:
+                common_rel = common_file.read_text(encoding="utf-8", errors="ignore").strip()
+                if common_rel:
+                    common_dir = (git_dir / common_rel).resolve()
+                    common_cfg = common_dir / "config"
+                    if common_cfg.is_file() and common_cfg not in paths:
+                        paths.append(common_cfg)
+            except OSError:
+                pass
+    global_override = os.environ.get("GIT_CONFIG_GLOBAL", "").strip()
+    if global_override:
+        p = Path(global_override).expanduser()
+        if p.is_file():
+            paths.append(p)
+    else:
+        for candidate in (Path.home() / ".gitconfig", Path.home() / ".config" / "git" / "config"):
+            if candidate.is_file():
+                paths.append(candidate)
+    if os.environ.get("GIT_CONFIG_NOSYSTEM", "").strip() not in {"1", "true", "yes"}:
+        sys_override = os.environ.get("GIT_CONFIG_SYSTEM", "").strip()
+        sys_cfg = Path(sys_override).expanduser() if sys_override else Path("/etc/gitconfig")
+        if sys_cfg.is_file():
+            paths.append(sys_cfg)
+    return paths
+
+
+def _configured_git_filter_names(cwd: str | Path | None) -> tuple[str, ...]:
+    """Read configured Git [filter "<name>"] sections directly from config files without host subprocesses."""
+    if not cwd:
+        return ()
+    repo_dir = Path(cwd)
+    if not repo_dir.exists():
+        return ()
+    names: list[str] = []
+    seen_names: set[str] = set()
+    visited_files: set[Path] = set()
+    queue = _discover_git_config_paths(repo_dir)
+    while queue:
+        cfg_path = queue.pop(0)
+        try:
+            resolved = cfg_path.resolve()
+        except OSError:
+            continue
+        if resolved in visited_files or not resolved.is_file():
+            continue
+        visited_files.add(resolved)
+        try:
+            text = resolved.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        in_include = False
+        for raw_line in text.splitlines():
+            stripped = raw_line.strip()
+            if not stripped or stripped.startswith(("#", ";")):
+                continue
+            if stripped.startswith("["):
+                in_include = stripped.lower().startswith("[include")
+                match = _GIT_FILTER_SECTION_RE.match(stripped)
+                if match:
+                    filter_name = match.group(1).replace(r'\"', '"').replace(r"\\", "\\").strip()
+                    if filter_name and filter_name not in seen_names:
+                        seen_names.add(filter_name)
+                        names.append(filter_name)
+                continue
+            if in_include:
+                inc = _GIT_INCLUDE_PATH_RE.match(stripped)
+                if inc:
+                    inc_raw = inc.group(1).strip().strip('"').strip("'")
+                    if inc_raw:
+                        inc_path = Path(inc_raw).expanduser()
+                        if not inc_path.is_absolute():
+                            inc_path = resolved.parent / inc_path
+                        queue.append(inc_path)
+    return tuple(names)
+
+
+def worktree_safe_git_env(
+    cwd: str | Path | None = None,
+    *,
+    disable_filters: bool = False,
+) -> dict[str, str]:
+    """Return hardened Git subprocess env for worktree creation and checkout."""
+    env = sanitized_git_env(cwd)
+    env["GIT_LFS_SKIP_SMUDGE"] = "1"
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    if disable_filters:
+        filter_names = _configured_git_filter_names(cwd)
+        if filter_names:
+            entries: list[str] = []
+            for name in filter_names:
+                entries.append(_git_config_param_entry(f"filter.{name}.process", ""))
+                entries.append(_git_config_param_entry(f"filter.{name}.clean", ""))
+                entries.append(_git_config_param_entry(f"filter.{name}.smudge", ""))
+                entries.append(_git_config_param_entry(f"filter.{name}.required", "false"))
+            existing = env.get("GIT_CONFIG_PARAMETERS", "").strip()
+            combined = " ".join(part for part in (existing, " ".join(entries)) if part)
+            if combined:
+                env["GIT_CONFIG_PARAMETERS"] = combined
     return env
 
 

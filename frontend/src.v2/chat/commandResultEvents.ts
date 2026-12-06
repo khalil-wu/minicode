@@ -1,4 +1,7 @@
 import { useAppStore } from "../stores";
+import { getAppLocale } from "../i18n";
+import { uniqueMessageId, updateMessagesForConversation } from "../stores/shared-helpers";
+import { openNewSideChat } from "./openSideChat";
 import { clearGitReviewSelection } from "./diff/git-review-selection";
 import { clearReviewExpansion } from "./diff/review-expansion-state";
 import type { CommandResultEvent, ServerEvent } from "../protocol/events";
@@ -13,12 +16,18 @@ import type { PanelKind, RightStackTab, WorkspaceSlice } from "../stores/types";
 import { workspaceRootsEqual } from "../lib/workspace-path";
 import { discardPendingUserMessagesForConversation, handleUserMessageAdmission } from "./sendChatMessage";
 import { deleteConversationComposerDrafts } from "../stores/composer-drafts";
+import { clearPromptHistory } from "../composer/prompt-history";
 import { clearDiffCommentScope } from "../lib/diff-comment-storage";
 import { cancelConversationComposerUploads } from "../composer/uploads";
 import { latestProjectionCommandIds } from "../protocol/command-projection";
 import { discardConversationDraftsForOwner } from "../stores/conversation-drafts";
 import { releaseRetainedInputPreviews } from "../composer/retainedComposerInputs";
+import { clearProjectedServiceTier, setProjectedServiceTier } from "../composer/serviceTierState";
+import { clearGuardianApprovalState } from "./guardianApprovalState";
+import { desktop, isDesktop } from "../desktop/runtime";
+import { handoffConversationWorktree } from "../lib/handoff-worktree";
 import { saveBlobFile } from "../lib/save-blob";
+import { captureThreadActionOwner, executeThreadAction } from "../lib/thread-actions";
 
 export const downloadConversationExport = async (
   filename: string,
@@ -120,6 +129,8 @@ const SETTINGS_TABS = new Map<string, Parameters<typeof openSettings>[0]>([
   ["appearance", "appearance"],
   ["notifications", "notifications"],
   ["personalization", "personalization"],
+  ["pets", "pets"],
+  ["pet", "pets"],
   ["shortcuts", "shortcuts"],
   ["keyboard", "shortcuts"],
   ["provider", "provider"],
@@ -238,6 +249,92 @@ const handleUiAction = (
     return true;
   }
 
+  if (action === "open_side_chat") {
+    const rawData = data as { conversation_id?: unknown; prompt?: unknown } | undefined;
+    const requestedConversationId = typeof rawData?.conversation_id === "string" ? rawData.conversation_id.trim() : "";
+    const prompt = typeof rawData?.prompt === "string" ? rawData.prompt.trim() : "";
+    const targetConversation = requestedConversationId
+      ? state.conversations.find((item) => item.id === requestedConversationId)
+      : undefined;
+    if (targetConversation) {
+      const workspaceRoot = targetConversation.executionCwd
+        || targetConversation.worktreePath
+        || targetConversation.workspaceRoot
+        || state.workingDirectory;
+      openNewSideChat({
+        conversationId: targetConversation.id,
+        workspaceRoot,
+        permissionMode: state.permissionMode,
+        ...(prompt ? { initialPrompt: prompt } : {}),
+      });
+      return true;
+    }
+    const owner = captureThreadActionOwner();
+    if (owner) {
+      openNewSideChat({
+        conversationId: requestedConversationId || owner.id,
+        workspaceRoot: owner.workspaceRoot,
+        permissionMode: owner.permissionMode,
+        ...(prompt ? { initialPrompt: prompt } : {}),
+      });
+      return true;
+    }
+    if (requestedConversationId || prompt) {
+      openNewSideChat({
+        conversationId: requestedConversationId,
+        workspaceRoot: state.workingDirectory,
+        permissionMode: state.permissionMode,
+        ...(prompt ? { initialPrompt: prompt } : {}),
+      });
+      return true;
+    }
+    state.toggleSideChat();
+    return true;
+  }
+
+  if (action === "toggle_pet") {
+    const petAction = String((data as { pet_action?: string } | undefined)?.pet_action || "toggle").trim().toLowerCase();
+    const pets = isDesktop() ? desktop()?.pets : undefined;
+    if (!pets) {
+      openSettings("pets");
+      return true;
+    }
+    void pets.getState().then((petState) => {
+      const nextVisible = petAction === "show" ? true : petAction === "hide" ? false : !petState.miniOpen;
+      return pets.update({ petVisible: nextVisible });
+    }).catch((error) => pushToast(error instanceof Error ? error.message : String(error), "error"));
+    return true;
+  }
+
+  if (action === "rename_thread") {
+    const owner = captureThreadActionOwner();
+    if (owner) void executeThreadAction("renameThread", owner);
+    return true;
+  }
+
+  if (action === "delete_thread") {
+    const owner = captureThreadActionOwner();
+    if (owner) void executeThreadAction("deleteChat", owner);
+    return true;
+  }
+
+  if (action === "handoff_worktree") {
+    const rawData = data as { conversation_id?: unknown } | undefined;
+    const targetConversationId = typeof rawData?.conversation_id === "string" ? rawData.conversation_id.trim() : "";
+    if (targetConversationId) {
+      const targetConversation = state.conversations.find((item) => item.id === targetConversationId);
+      if (targetConversation?.archived) return true;
+      const fallbackTitle = getAppLocale() === "en-US" ? "Forked chat" : "分叉对话";
+      void handoffConversationWorktree(targetConversationId, targetConversation?.title || fallbackTitle, "worktree");
+      return true;
+    }
+    const owner = captureThreadActionOwner();
+    if (owner && owner.isGitRepo && !owner.archived && !owner.gitIsolated) {
+      void handoffConversationWorktree(owner.id, owner.title, "worktree");
+    }
+    return true;
+  }
+
   return false;
 };
 
@@ -263,14 +360,50 @@ export const handleCommandResultEvent = (e: ServerEvent): boolean => {
   };
 
   handleUserMessageAdmission(ev);
+  if (wsOutbox.commandResultSucceeded(ev) && ev.data && "service_tier" in ev.data) {
+    const tierOwner = typeof ev.data.conversation_id === "string"
+      ? ev.data.conversation_id
+      : useAppStore.getState().conversationId;
+    setProjectedServiceTier(tierOwner, (ev.data as { service_tier?: unknown }).service_tier);
+  }
+  if (
+    !isReplayedEvent(ev)
+    && ev.command === "personality"
+    && wsOutbox.commandResultSucceeded(ev)
+    && (ev.data as { notice_kind?: unknown } | undefined)?.notice_kind === "personality_changed"
+  ) {
+    const targetConversationId = typeof ev.data?.conversation_id === "string" && ev.data.conversation_id
+      ? ev.data.conversation_id
+      : useAppStore.getState().conversationId;
+    const personality = String((ev.data as { personality?: unknown } | undefined)?.personality || "default").trim() || "default";
+    if (targetConversationId) {
+      const noticeId = uniqueMessageId("personality-changed");
+      useAppStore.setState((state) => updateMessagesForConversation(state, targetConversationId, (messages) => [
+        ...messages,
+        {
+          id: noticeId,
+          role: "system",
+          content: ev.message || `Switched to ${personality} personality.`,
+          systemNoticeTitle: getAppLocale() === "en-US"
+            ? `Switched to ${personality} personality`
+            : `已切换为 ${personality} 风格`,
+          artifacts: [],
+          timestamp: Date.now(),
+        },
+      ]));
+    }
+  }
   if (ev.command === "clear" && wsOutbox.commandResultSucceeded(ev) && typeof ev.data?.conversation_id === "string") {
     clearDiffCommentScope(ev.data.conversation_id);
+    clearGuardianApprovalState(ev.data.conversation_id);
     if (!isReplayedEvent(ev)) {
       applyAuthoritativeEmptyConversationReset(ev.data.conversation_id, { resetMessages: true });
     }
   }
   if (ev.command === "conversation.delete" && ev.data?.deleted === true && typeof ev.data.conversation_id === "string") {
     const id = ev.data.conversation_id;
+    clearProjectedServiceTier(id);
+    clearGuardianApprovalState(id);
     discardPendingUserMessagesForConversation(id);
     clearGitReviewSelection(id);
     clearReviewExpansion(id);
@@ -297,6 +430,7 @@ export const handleCommandResultEvent = (e: ServerEvent): boolean => {
         retainedComposerInputs: Object.fromEntries(Object.entries(state.retainedComposerInputs)
           .filter(([, input]) => input.owner.kind !== "conversation" || input.owner.id !== id)) };
     });
+    clearPromptHistory({ conversationId: id });
     void deleteConversationComposerDrafts(id).catch(error => {
       useAppStore.setState({ composerDraftStorageError: error instanceof Error ? error.message : String(error) });
       pushToast(`无法删除会话的输入恢复数据：${error instanceof Error ? error.message : String(error)}`, "error");
@@ -367,7 +501,20 @@ export const handleCommandResultEvent = (e: ServerEvent): boolean => {
     });
   }
 
-  if (targetsActiveScope()) handleUiAction(ev.data);
+  const uiAction = typeof ev.data?.ui_action === "string" ? ev.data.ui_action.trim() : "";
+  const envelopeConversationId = typeof envelope.conversation_id === "string" ? envelope.conversation_id : "";
+  const dataConversationId = typeof ev.data?.conversation_id === "string" ? ev.data.conversation_id.trim() : "";
+  const targetsUiActionScope = targetsActiveScope()
+    || (
+      (uiAction === "handoff_worktree" || uiAction === "open_side_chat")
+      && (
+        !envelopeConversationId
+        || envelopeConversationId === (useAppStore.getState().conversationId || "")
+        || (Boolean(dataConversationId) && envelopeConversationId === dataConversationId)
+      )
+      && (!workspaceRoot || workspaceRootsEqual(workspaceRoot, useAppStore.getState().workingDirectory))
+    );
+  if (targetsUiActionScope) handleUiAction(ev.data);
 
   if (ev.command === "send_message" && typeof ev.data?.message_id === "string") {
     const messageId = ev.data.message_id;

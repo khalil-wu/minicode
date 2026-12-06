@@ -4,12 +4,16 @@ import { waitFor } from "@testing-library/react";
 import { useAppStore } from "../stores";
 import { RealtimeController } from "../composer/realtime-controller";
 import { installDesktopVoiceControl, switchVoiceConversation } from "./voice-control";
-import type { DesktopVoiceRequest } from "./runtime";
+import { dictationController } from "../composer/dictation-controller";
+import type { DesktopVoiceControlEvent, DesktopVoiceRequest } from "./runtime";
 import type { RealtimeCapability } from "../protocol/realtime-types";
 
 const fixture = vi.hoisted(() => ({ send: vi.fn(() => true), result: vi.fn(), metadata: vi.fn(), toast: vi.fn(),
   open: vi.fn(), close: vi.fn(), reply: vi.fn(), claim: vi.fn(), update: vi.fn(), release: vi.fn(), ready: vi.fn(),
-  request: null as null | ((request: DesktopVoiceRequest) => void) }));
+  setDictationActive: vi.fn(async () => {}),
+  request: null as null | ((request: DesktopVoiceRequest) => void),
+  control: null as null | ((event: DesktopVoiceControlEvent) => void),
+}));
 vi.mock("../protocol/ws-outbox", async original => ({ ...await original<object>(), sendClientCommand: fixture.send, sendClientCommandAwaitResult: fixture.result }));
 vi.mock("../protocol/thread-metadata", () => ({ threadMetadataRequest: fixture.metadata }));
 vi.mock("../overlays/ToastContainer", () => ({ pushToast: fixture.toast }));
@@ -35,7 +39,11 @@ beforeEach(() => {
   fixture.claim.mockImplementation(async ({ threadId }) => ({ claimId: "claim-" + threadId, hostId: "local", captureScreenContext: true, transferVoiceCall: true }));
   fixture.metadata.mockResolvedValue({ conversationId: "B", realtime: capability });
   window.__MINICODE_RUNTIME__ = { desktop: { realtimeVoice: { claim: fixture.claim, update: fixture.update, release: fixture.release,
-    ready: fixture.ready, reply: fixture.reply, onRequest: (callback: (request: DesktopVoiceRequest) => void) => { fixture.request = callback; return () => { fixture.request = null; }; } } } as never };
+    ready: fixture.ready, reply: fixture.reply,
+    setDictationActive: fixture.setDictationActive,
+    onRequest: (callback: (request: DesktopVoiceRequest) => void) => { fixture.request = callback; return () => { fixture.request = null; }; },
+    onControl: (callback: (event: DesktopVoiceControlEvent) => void) => { fixture.control = callback; return () => { fixture.control = null; }; },
+  } } as never };
   Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: { getUserMedia: vi.fn() } });
   vi.stubGlobal("AudioContext", class {}); vi.stubGlobal("AudioWorkletNode", class {});
   useAppStore.setState({ conversationId: "A", isConnected: true, pendingConversationSwitchId: null, pendingConversationCreateId: null,
@@ -105,13 +113,14 @@ describe("native original claim to real controller and canonical task switch", (
     expect(useAppStore.getState().draft).toBe("A unsaved draft");
   });
 
-  it("failed backend stop never releases the native claim or replies stopped true", async () => {
+  it("failed backend stop never replies stopped true and retires the claim when connected instead of deadlocking", async () => {
     const controller = await activeCall();
     fixture.result.mockResolvedValueOnce({ ...success("thread/realtime/stop"), level: "error", message: "Actual stop rejected" });
     request("stop");
     await waitFor(() => expect(fixture.reply).toHaveBeenCalledWith(expect.objectContaining({ requestId: "stop-request", value: { stopped: false, mediaReleased: false } })));
-    expect(fixture.release).not.toHaveBeenCalled();
-    expect(controller.getSnapshot().phase).toBe("stopping");
+    expect(fixture.release).toHaveBeenCalledWith({ claimId: "claim-A" });
+    expect(controller.getSnapshot().phase).toBe("inactive");
+    expect(controller.getDesktopClaim()).toBeNull();
     expect(fixture.toast).toHaveBeenCalledWith("Actual stop rejected", "error");
   });
 
@@ -129,17 +138,17 @@ describe("native original claim to real controller and canonical task switch", (
     expect(controller.getSnapshot().phase).toBe("inactive");
   });
 
-  it("media release failure preserves its claim and media handle until a successful retry", async () => {
+  it("media release failure retries close during retire, reports the error, and releases the native claim", async () => {
     const controller = await activeCall();
     fixture.close.mockRejectedValueOnce(new Error("Actual audio device close failed"));
     expect(await controller.stop()).toBe(false);
-    expect(fixture.release).not.toHaveBeenCalled();
-    expect(controller.getDesktopClaim()?.claimId).toBe("claim-A");
-    expect(fixture.result).toHaveBeenCalledTimes(1);
-    expect(controller.getSnapshot().phase).toBe("stopping");
-    expect(await controller.stop()).toBe(true);
     expect(fixture.close).toHaveBeenCalledTimes(2);
+    expect(fixture.result).toHaveBeenCalledTimes(2);
+    expect(fixture.result).toHaveBeenLastCalledWith(expect.objectContaining({ type: "thread/realtime/stop", threadId: "A" }), "thread/realtime/stop", expect.anything());
     expect(fixture.release).toHaveBeenCalledWith({ claimId: "claim-A" });
+    expect(controller.getDesktopClaim()).toBeNull();
+    expect(controller.getSnapshot().phase).toBe("inactive");
+    expect(fixture.toast).toHaveBeenCalledWith("Actual audio device close failed", "error");
   });
 
   it("cancelled native task switching preserves owners and prevents a target start", async () => {
@@ -165,5 +174,57 @@ describe("native original claim to real controller and canonical task switch", (
     useAppStore.setState({ isConnected: false });
     await disconnected;
     expect(useAppStore.getState().conversationId).toBe("A");
+  });
+
+  it("W11DESK-12: handles dedicated onControl channel for mic/output mute and stop without touching onRequest, and coordinates dictation mutual exclusion", async () => {
+    const controller = await activeCall();
+    expect(controller.getSnapshot()).toMatchObject({ microphoneMuted: false, outputMuted: false, phase: "active" });
+
+    // Mismatched claimId on dedicated control channel must be ignored
+    fixture.control!({ type: "control", action: "toggle-microphone-mute", claimId: "claim-FOREIGN" });
+    expect(controller.getSnapshot().microphoneMuted).toBe(false);
+
+    // Matching claimId drives mic mute, output mute, dictation mute/unmute, and stop cleanly
+    // W10FW4-01: Dictation mute -> unmute when mic was initially unmuted
+    fixture.control!({ type: "control", action: "set-dictation-mute", claimId: "claim-A", muted: true });
+    expect(controller.getSnapshot().microphoneMuted).toBe(true);
+    fixture.control!({ type: "control", action: "set-dictation-mute", claimId: "claim-A", muted: false });
+    expect(controller.getSnapshot().microphoneMuted).toBe(false);
+
+    // W10FW4-01: User manually mutes mic -> dictation mute/unmute MUST NOT unmute user's manual mute
+    fixture.control!({ type: "control", action: "toggle-microphone-mute", claimId: "claim-A" });
+    expect(controller.getSnapshot().microphoneMuted).toBe(true);
+    fixture.control!({ type: "control", action: "set-dictation-mute", claimId: "claim-A", muted: true });
+    expect(controller.getSnapshot().microphoneMuted).toBe(true);
+    fixture.control!({ type: "control", action: "set-dictation-mute", claimId: "claim-A", muted: false });
+    expect(controller.getSnapshot().microphoneMuted).toBe(true);
+
+    fixture.control!({ type: "control", action: "toggle-output-mute", claimId: "claim-A" });
+    expect(controller.getSnapshot().outputMuted).toBe(true);
+    expect(fixture.reply).not.toHaveBeenCalled();
+
+    fixture.control!({ type: "control", action: "stop", claimId: "claim-A" });
+    await waitFor(() => expect(controller.getSnapshot().phase).toBe("inactive"));
+
+    // Dictation controller phase transition reports setDictationActive(true -> false)
+    const origGetSnapshot = dictationController.getSnapshot;
+    const listeners: Array<() => void> = [];
+    const subSpy = vi.spyOn(dictationController, "subscribe").mockImplementation((cb) => {
+      listeners.push(cb);
+      return () => {};
+    });
+    const fakeCtrl = new RealtimeController();
+    const cleanup2 = installDesktopVoiceControl(fakeCtrl);
+    try {
+      vi.spyOn(dictationController, "getSnapshot").mockReturnValue({ ...origGetSnapshot(), phase: "recording" } as never);
+      listeners.forEach((cb) => cb());
+      expect(fixture.setDictationActive).toHaveBeenCalledWith(true);
+      vi.spyOn(dictationController, "getSnapshot").mockReturnValue({ ...origGetSnapshot(), phase: "idle" } as never);
+      listeners.forEach((cb) => cb());
+      expect(fixture.setDictationActive).toHaveBeenCalledWith(false);
+    } finally {
+      cleanup2();
+      subSpy.mockRestore();
+    }
   });
 });

@@ -9,12 +9,15 @@ import type { CodeThemeId } from "../lib/code-themes";
 import type { ResolvedTheme } from "../stores/types";
 
 type Stack = ReturnType<ReturnType<HighlighterCore["getLanguage"]>["tokenizeLine2"]>["ruleStack"];
-class TextMateState implements Monaco.languages.IState {
+export class TextMateState implements Monaco.languages.IState {
   constructor(readonly stack: Stack | null = null, readonly native: Monaco.languages.IState | null = null) {}
   clone() { return new TextMateState(this.stack, this.native?.clone() ?? null); }
   equals(other: Monaco.languages.IState) {
-    return other instanceof TextMateState && this.stack === other.stack
-      && (this.native === null ? other.native === null : other.native !== null && this.native.equals(other.native));
+    if (!(other instanceof TextMateState)) return false;
+    const stackEquals = this.stack === other.stack
+      || (this.stack !== null && other.stack !== null && typeof this.stack.equals === "function" && this.stack.equals(other.stack));
+    if (!stackEquals) return false;
+    return this.native === null ? other.native === null : other.native !== null && this.native.equals(other.native);
   }
 }
 type Owner = {
@@ -24,8 +27,23 @@ type Owner = {
   providers: Map<string, Monaco.IDisposable>;
 };
 const owners = new WeakMap<typeof Monaco, Owner>();
-const scope = (color: string) => `shiki.c${color.slice(1).toLowerCase()}`;
+const scope = (color: string, fontStyle = 0) => fontStyle > 0
+  ? `shiki.c${color.slice(1).toLowerCase()}.f${fontStyle}`
+  : `shiki.c${color.slice(1).toLowerCase()}`;
 const FOREGROUND_MASK = 0x00ff8000, FONT_STYLE_MASK = 0x00007800;
+const FONT_STYLE_COMBINATIONS = Array.from({ length: 15 }, (_, index) => {
+  const mask = index + 1;
+  const styles: string[] = [];
+  if (mask & 1) styles.push("italic");
+  if (mask & 2) styles.push("bold");
+  if (mask & 4) styles.push("underline");
+  if (mask & 8) styles.push("strikethrough");
+  return { mask, fontStyle: styles.join(" ") };
+});
+export function mergeTextMateTokenMetadata(nativeMetadata: number, shikiMetadata: number, foregroundBits: number): number {
+  const fontStyleBits = shikiMetadata & FONT_STYLE_MASK;
+  return ((nativeMetadata & ~(FOREGROUND_MASK | FONT_STYLE_MASK)) | (foregroundBits & FOREGROUND_MASK) | fontStyleBits) >>> 0;
+}
 type ThemeService = { getColorTheme(): { tokenTheme: { match(languageId: number, token: string): number } } };
 
 async function installLanguage(monaco: typeof Monaco, owner: Owner, language: string) {
@@ -47,8 +65,12 @@ async function installLanguage(monaco: typeof Monaco, owner: Owner, language: st
       const current = state as TextMateState;
       const { result, colorMap } = shikiLine(line, current);
       const native = original?.tokenize(line, hasEOL, current.native!);
-      const tokens = native ? native.tokens : Array.from({ length: result.tokens.length / 2 }, (_, index) =>
-        new Token(result.tokens[index * 2], scope(colorMap[EncodedTokenMetadata.getForeground(result.tokens[index * 2 + 1])]), language));
+      const tokens = native ? native.tokens : Array.from({ length: result.tokens.length / 2 }, (_, index) => {
+        const shikiMetadata = result.tokens[index * 2 + 1];
+        const color = colorMap[EncodedTokenMetadata.getForeground(shikiMetadata)];
+        const fontStyle = EncodedTokenMetadata.getFontStyle(shikiMetadata);
+        return new Token(result.tokens[index * 2], scope(color, fontStyle), language);
+      });
       return new TokenizationResult(tokens, new TextMateState(result.ruleStack, native?.endState ?? null));
     },
     tokenizeEncoded(line, hasEOL, state) {
@@ -64,9 +86,10 @@ async function installLanguage(monaco: typeof Monaco, owner: Owner, language: st
       let nativeIndex = 0, shikiIndex = 0, start = 0;
       while (true) {
         const metadata = nativeTokens[nativeIndex + 1];
-        const color = colorMap[EncodedTokenMetadata.getForeground(result.tokens[shikiIndex + 1])];
+        const shikiMetadata = result.tokens[shikiIndex + 1];
+        const color = colorMap[EncodedTokenMetadata.getForeground(shikiMetadata)];
         const foreground = tokenTheme.match(metadata & 255, scope(color)) & FOREGROUND_MASK;
-        const merged = ((metadata & ~(FOREGROUND_MASK | FONT_STYLE_MASK)) | foreground) >>> 0;
+        const merged = mergeTextMateTokenMetadata(metadata, shikiMetadata, foreground);
         if (tokens.length === 0 || tokens[tokens.length - 1] !== merged) tokens.push(start, merged);
         const nextNative = nativeIndex + 2 < nativeTokens.length ? nativeTokens[nativeIndex + 2] : Infinity;
         const nextShiki = shikiIndex + 2 < result.tokens.length ? result.tokens[shikiIndex + 2] : Infinity;
@@ -107,7 +130,14 @@ export async function applyMonacoTextMate(monaco: typeof Monaco, variant: Resolv
   const { colorMap } = highlighter.setTheme(loaded.registrationName);
   monaco.editor.defineTheme(`minicode-${variant}`, { ...data, rules: [
     ...data.rules,
-    ...colorMap.flatMap(color => color ? [{ token: scope(color), foreground: color.slice(1) }] : []),
+    ...colorMap.flatMap(color => color ? [
+      { token: scope(color), foreground: color.slice(1) },
+      ...FONT_STYLE_COMBINATIONS.map(({ mask, fontStyle }) => ({
+        token: scope(color, mask),
+        foreground: color.slice(1),
+        fontStyle,
+      })),
+    ] : []),
   ] });
   await Promise.all(monaco.editor.getModels().map(model => installLanguage(monaco, owner!, model.getLanguageId())));
 }

@@ -19,13 +19,16 @@ tools.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
-from backend.lsp.client import LSPLocation, get_lsp_manager
+from backend.lsp.client import LSPLocation, _language_id_for_extension, get_lsp_manager
 from backend.permissions.context import ToolExecutionContext
 from backend.sandbox.policy import SandboxPolicy, sandbox_policy_for_permission_context
+from backend.services.code_navigation_settings import check_code_navigation_enabled
 from backend.tools.base import (
     BaseTool,
     PermissionLevel,
@@ -33,7 +36,12 @@ from backend.tools.base import (
     ToolSchema,
 )
 from backend.tools.contracts import ToolSpec
-from backend.tools.path_resolution import PathTraversalError, _resolve_path
+from backend.tools.path_resolution import (
+    PathTraversalError,
+    _is_bypass_mode,
+    _is_declared_readable_path,
+    _resolve_path,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -123,6 +131,10 @@ class LSPGoToDefinitionTool(BaseTool):
         except PathTraversalError as exc:
             return self._error_result(str(exc))
 
+        disabled_result = await _check_code_navigation_policy(file_path, workspace_root)
+        if disabled_result is not None:
+            return disabled_result
+
         manager = get_lsp_manager()
         sandbox_policy = _lsp_request_policy(workspace_root, context)
         if not manager.is_available(file_path, workspace_root, sandbox_policy=sandbox_policy):
@@ -148,6 +160,7 @@ class LSPGoToDefinitionTool(BaseTool):
             logger.debug("LSP definition failed: %s", exc)
             return self._error_result(f"LSP definition failed: {exc}")
 
+        locations = _filter_lsp_locations(locations, workspace_root, context)
         if not locations:
             return ToolResult(
                 content="No definition found at the given position.",
@@ -227,6 +240,10 @@ class LSPFindReferencesTool(BaseTool):
         except PathTraversalError as exc:
             return self._error_result(str(exc))
 
+        disabled_result = await _check_code_navigation_policy(file_path, workspace_root)
+        if disabled_result is not None:
+            return disabled_result
+
         manager = get_lsp_manager()
         sandbox_policy = _lsp_request_policy(workspace_root, context)
         if not manager.is_available(file_path, workspace_root, sandbox_policy=sandbox_policy):
@@ -250,6 +267,7 @@ class LSPFindReferencesTool(BaseTool):
             logger.debug("LSP references failed: %s", exc)
             return self._error_result(f"LSP references failed: {exc}")
 
+        locations = _filter_lsp_locations(locations, workspace_root, context)
         if not locations:
             return ToolResult(
                 content="No references found at the given position.",
@@ -327,6 +345,10 @@ class LSPHoverTool(BaseTool):
             workspace_root = str(_resolve_path(str(args.get("workspace_root") or "."), context))
         except PathTraversalError as exc:
             return self._error_result(str(exc))
+
+        disabled_result = await _check_code_navigation_policy(file_path, workspace_root)
+        if disabled_result is not None:
+            return disabled_result
 
         manager = get_lsp_manager()
         sandbox_policy = _lsp_request_policy(workspace_root, context)
@@ -425,6 +447,10 @@ class LSPDocumentSymbolsTool(BaseTool):
         except PathTraversalError as exc:
             return self._error_result(str(exc))
 
+        disabled_result = await _check_code_navigation_policy(file_path, workspace_root)
+        if disabled_result is not None:
+            return disabled_result
+
         manager = get_lsp_manager()
         sandbox_policy = _lsp_request_policy(workspace_root, context)
         if not manager.is_available(file_path, workspace_root, sandbox_policy=sandbox_policy):
@@ -475,6 +501,68 @@ class LSPDocumentSymbolsTool(BaseTool):
 
 
 # ── Helpers ─────────────────────────────────────────────────────────
+
+def _language_for_file(file_path: str) -> str:
+    ext = Path(file_path).suffix.lstrip(".").lower()
+    lang = _language_id_for_extension(ext)
+    if lang == "typescriptreact":
+        return "typescript"
+    if lang == "javascriptreact":
+        return "javascript"
+    return lang
+
+
+async def _check_code_navigation_policy(file_path: str, workspace_root: str) -> ToolResult | None:
+    language = _language_for_file(file_path)
+    enabled, reason = await asyncio.to_thread(
+        check_code_navigation_enabled,
+        workspace_root,
+        language,
+    )
+    if not enabled:
+        return ToolResult(
+            content=f"Code navigation is disabled ({reason or 'disabled'}) for {language} in {workspace_root}.",
+            is_error=True,
+            display_summary="Code navigation disabled",
+        )
+    return None
+
+
+def _filter_lsp_locations(
+    locations: list[LSPLocation],
+    workspace_root: str,
+    context: ToolExecutionContext | None,
+) -> list[LSPLocation]:
+    """Filter out locations outside the workspace boundary or denied by PermissionChecker."""
+    if not locations:
+        return []
+    bypass = _is_bypass_mode(context)
+    resolved_root = Path(workspace_root).expanduser().resolve()
+    checker = getattr(context, "permission_checker", None) if context is not None else None
+    permission = getattr(context, "permission", None) if context is not None else None
+    filtered: list[LSPLocation] = []
+    for loc in locations:
+        raw_file = str(loc.file or "").strip()
+        if not raw_file:
+            continue
+        parsed = urlparse(raw_file)
+        if parsed.scheme and parsed.scheme != "file" and not (len(parsed.scheme) == 1 and raw_file[1:2] == ":"):
+            continue
+        try:
+            resolved = Path(raw_file).resolve()
+        except OSError:
+            continue
+        if not bypass:
+            try:
+                resolved.relative_to(resolved_root)
+            except ValueError:
+                if not _is_declared_readable_path(resolved, context):
+                    continue
+        if checker is not None and not checker.is_path_allowed(str(resolved), context=permission):
+            continue
+        filtered.append(loc)
+    return filtered
+
 
 def _lsp_request_policy(
     workspace_root: str,

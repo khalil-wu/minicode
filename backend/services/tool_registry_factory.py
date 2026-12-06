@@ -17,7 +17,7 @@ from backend.tools.agent_tools import RequestUserInputTool, BriefTool, ReadArtif
 from backend.tools.agent_artifact_tools import PresentFileTool
 from backend.tools.apply_patch import ApplyPatchTool
 from backend.tools.browser_control_tool import BrowserControlTool
-from backend.tools.command_tool import RunCommandTool
+from backend.tools.command_tool import ExecCommandTool, RunCommandTool
 from backend.tools.code_execution import ToolExecTool, ToolWaitTool
 from backend.tools.context_window_tools import GetContextRemainingTool, NewContextTool
 from backend.agent.context_window import ContextWindowConfig
@@ -27,7 +27,7 @@ from backend.tools.file_tools import (
     ReadFileTool,
     WriteFileTool,
 )
-from backend.tools.monitor_tool import MonitorTool
+from backend.tools.monitor_tool import MonitorTool, WriteStdinTool
 from backend.tools.request_permissions import RequestPermissionsTool
 from backend.tools.notebook_tool import NotebookEditTool
 from backend.tools.registry import ToolRegistry
@@ -115,7 +115,7 @@ def build_tool_registry(
         from backend.tools.multi_env_copy_file import MultiEnvCopyFileTool
 
         registry.register(MultiEnvCopyFileTool())
-    if config_snapshot.feature_flags.enabled("deferred_executor_wait_for_env"):
+    if config_snapshot.feature_flags.enabled("deferred_executor"):
         from backend.tools.wait_for_environment import WaitForEnvironmentTool
 
         registry.register(WaitForEnvironmentTool())
@@ -124,19 +124,36 @@ def build_tool_registry(
     registry.register(GlobFilesTool())
 
     registry.register(RunCommandTool(artifact_store))
+    registry.register(ExecCommandTool(artifact_store))
     registry.register(ToolExecTool())
     registry.register(ToolWaitTool())
-    if utility_gates["sleep"]:
+    if utility_gates["clock__sleep"]:
         registry.register(SleepTool())
     registry.register(MonitorTool())
+    registry.register(WriteStdinTool())
+    from backend.tools.terminal_tools import ReadThreadTerminalTool
     registry.register(ReadTerminalTool())
+    registry.register(ReadThreadTerminalTool())
 
-    registry.register(RequestUserInputTool(default_mode_enabled=config_snapshot.feature_flags.enabled("default_mode_request_user_input")))
+    if utility_gates["request_user_input"]:
+        registry.register(RequestUserInputTool(default_mode_enabled=config_snapshot.feature_flags.enabled("default_mode_request_user_input")))
     if config_snapshot.feature_flags.enabled("request_permissions_tool"):
         registry.register(RequestPermissionsTool())
     if config_snapshot.feature_flags.enabled("token_budget"):
-        registry.register(NewContextTool(resolve_context_window_config(config_snapshot)))
-        registry.register(GetContextRemainingTool())
+        from backend.agent.token_budget_activation import resolve_context_window_tool_message
+
+        model_messages = getattr(getattr(config_snapshot, "llm", None), "model_messages", None)
+        registry.register(
+            NewContextTool(
+                resolve_context_window_config(config_snapshot),
+                tool_message=resolve_context_window_tool_message(model_messages, "new_context"),
+            )
+        )
+        registry.register(
+            GetContextRemainingTool(
+                tool_message=resolve_context_window_tool_message(model_messages, "get_context_remaining"),
+            )
+        )
     registry.register(BriefTool())
     from backend.tools.goal_tools import GoalTool
     for name in ("create_goal", "get_goal", "update_goal"):
@@ -161,7 +178,14 @@ def build_tool_registry(
     registry.register(CaptureScreenContextTool())
     registry.register(TransferVoiceCallTool())
     from backend.tools.thread_resource_tools import ThreadResourceTool
-    for name in ("list_artifacts", "attach_artifact", "remove_artifact"):
+    for name in (
+        "list_artifacts",
+        "attach_artifact",
+        "remove_artifact",
+        "list_attachments",
+        "create_attachment",
+        "remove_attachment",
+    ):
         registry.register(ThreadResourceTool(name))
     task_tool = TaskTool(
         config_snapshot=config_snapshot,
@@ -178,7 +202,17 @@ def build_tool_registry(
     )
     registry.register(task_tool)
     from backend.agents.source_roles import source_agent_options
-    from backend.tools.collaboration_tools import SpawnAgentTool, ListAgentsTool, WaitAgentTool, InterruptAgentTool
+    from backend.tools.collaboration_tools import (
+        CloseAgentTool,
+        InterruptAgentTool,
+        ListAgentsTool,
+        ResumeAgentTool,
+        SendInputTool,
+        SpawnAgentTool,
+        SpawnAgentV1Tool,
+        WaitAgentTool,
+        WaitAgentV1Tool,
+    )
     coordination = source_agent_options(config_snapshot)
     if coordination["enabled"] and coordination["version"] == "v2":
         for tool in (SpawnAgentTool(task_tool), ListAgentsTool(), WaitAgentTool(config_snapshot), InterruptAgentTool()):
@@ -189,6 +223,15 @@ def build_tool_registry(
             if coordination["message_board_backend"] in SUPPORTED_BOARD_BACKENDS:
                 for tool in message_board_tools():
                     registry.register(tool)
+    elif coordination["enabled"]:
+        for tool in (
+            SpawnAgentV1Tool(task_tool),
+            SendInputTool(),
+            ResumeAgentTool(),
+            WaitAgentV1Tool(config_snapshot, options=coordination),
+            CloseAgentTool(),
+        ):
+            registry.register(tool)
     if coordination["enabled"]:
         registry.register(TaskStopTool())
         registry.register(TaskStatusTool())
@@ -206,7 +249,7 @@ def build_tool_registry(
         registry.register(TeamDeleteTool())
     bootstrap = _current_bootstrap()
     file_memory = bootstrap.file_memory if bootstrap else None
-    if file_memory:
+    if file_memory and config_snapshot.feature_flags.enabled("memories"):
         from backend.tools.memory_tools import (
             MemoryAddAdHocNoteTool,
             MemoryListTool,
@@ -224,9 +267,11 @@ def build_tool_registry(
     from backend.tools.image_generation_tool import GenerateImageTool
     from backend.tools.hatch_pet_tool import HatchPetTool
     registry.register(HatchPetTool())
-    registry.register(GenerateImageTool())
+    if config_snapshot.feature_flags.enabled("image_generation"):
+        registry.register(GenerateImageTool())
     registry.register(WebSearchTool(llm_provider))
-    registry.register(BrowserControlTool())
+    if config_snapshot.feature_flags.enabled("browser_use"):
+        registry.register(BrowserControlTool())
 
     from backend.tools.ast_tools import GoToDefinitionTool, FindReferencesTool
     registry.register(GoToDefinitionTool())
@@ -255,6 +300,7 @@ def build_tool_registry(
     from backend.tools.worktree_tools import (
         ListWorktreesTool,
         CreateWorktreeTool,
+        GetWorktreeCreationStatusTool,
         RemoveWorktreeTool,
         SnapshotWorktreeTool,
         RestoreWorktreeTool,
@@ -262,6 +308,7 @@ def build_tool_registry(
     )
     registry.register(ListWorktreesTool())
     registry.register(CreateWorktreeTool())
+    registry.register(GetWorktreeCreationStatusTool())
     registry.register(RemoveWorktreeTool())
     registry.register(SnapshotWorktreeTool())
     registry.register(RestoreWorktreeTool())
@@ -328,12 +375,30 @@ def build_tool_registry(
         registry.register_command(command_definition["name"], command_definition)
 
     if effective_mcp_manager is not None:
+        from backend.feature_flags import load_non_prefixed_mcp_tool_names_config
+
+        layer_stack = getattr(config_snapshot, "config_layer_stack", None)
+        effective_settings = layer_stack.effective_config() if layer_stack is not None else {}
+        managed_reqs = layer_stack.requirements.feature_requirements if layer_stack is not None else None
+        non_prefixed_feature = load_non_prefixed_mcp_tool_names_config(
+            effective_settings,
+            managed_requirements=managed_reqs,
+        )
         non_prefixed_cfg = bool(getattr(config_snapshot, "mcp_non_prefixed_tool_names", False))
+        non_prefixed_all = non_prefixed_cfg or (
+            non_prefixed_feature.enabled and not non_prefixed_feature.server_names
+        )
+        non_prefixed_servers = (
+            frozenset(non_prefixed_feature.server_names)
+            if non_prefixed_feature.enabled and non_prefixed_feature.server_names
+            else frozenset()
+        )
         register_mcp_tools(
             registry,
             effective_mcp_manager,
             artifact_store,
-            use_mcp_prefix=False if non_prefixed_cfg else None,
+            use_mcp_prefix=False if non_prefixed_all else None,
+            non_prefixed_servers=non_prefixed_servers,
         )
 
     return registry
@@ -346,6 +411,7 @@ def register_mcp_tools(
     *,
     prepare_call=None,
     use_mcp_prefix: bool | None = None,
+    non_prefixed_servers: frozenset[str] = frozenset(),
 ) -> None:
     """Register connected MCP servers' tools as MCPToolProxy instances."""
     from backend.mcp.registry import MCPToolRegistry
@@ -370,6 +436,7 @@ def register_mcp_tools(
         mcp_manager=mcp_manager,
         prepare_call=prepare_call,
         use_mcp_prefix=resolved_use_prefix,
+        non_prefixed_servers=non_prefixed_servers,
     )
     for server_name, tools in (get_all_tools() or {}).items():
         client = get_client(server_name)

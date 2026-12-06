@@ -3,6 +3,9 @@
 const MINICODE_READ_METADATA_NAMES: &[&str] = &[
     ".git",
     ".minicode",
+    ".codex",
+    ".agents",
+    ".aws",
     ".mcp.json",
     ".gitconfig",
     ".gitmodules",

@@ -5,6 +5,7 @@ import { useAppStore } from "../../stores";
 import { loadPromptDrafts, promptDraftKey } from "../../stores/prompt-drafts";
 import type { TextContentBlock } from "../../stores/types";
 import { AsyncUserMessage, formatAsyncQuestionReply } from "./AsyncUserMessage";
+import { parseAsyncQuestionReplyFrames } from "../asyncQuestionReplies";
 import { sendChatMessage } from "../sendChatMessage";
 
 vi.mock("../sendChatMessage", () => ({ sendChatMessage: vi.fn(async () => false) }));
@@ -17,6 +18,7 @@ beforeEach(() => {
     draft: "",
     conversationId: "question-owner",
     messages: [
+      { id: "owner-streaming", turnId: "question-original-turn", role: "assistant", content: "working", artifacts: [], timestamp: 1, isStreaming: true },
       { id: "new-answer", turnId: "new-unrelated-turn", role: "assistant", content: "new work", artifacts: [], timestamp: 2, isStreaming: true },
     ],
     conversationMessages: {},
@@ -244,10 +246,14 @@ it("cancels pending 180ms confirm when rapid-clicked or when the owning turn end
     vi.advanceTimersByTime(300);
   });
   expect(sendChatMessage).not.toHaveBeenCalled();
-  expect(view.container.textContent).toBe("");
+  // W4FE2-13: Unanswered question stays visible in read-only history with disabled controls after turn ends.
+  expect(view.container.textContent).toContain("Choice");
+  expect(screen.getByText("未回答")).toBeTruthy();
+  expect((screen.getByRole("radio", { name: "Keep original" }) as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.queryByRole("button", { name: "发送回答" })).toBeNull();
 });
 
-it("withdraws unanswered questions when turnActive becomes false or turnId is missing without losing drafts", () => {
+it("keeps unanswered questions visible in read-only state when turnActive becomes false or turnId is missing without losing drafts", () => {
   useAppStore.setState({ draft: "MAIN_COMPOSER_DRAFT" });
   const props = { conversationId: "question-owner", turnId: "question-original-turn", readOnly: false, message: questionMessage };
   const ownerKey = promptDraftKey({ requestId: questionMessage.itemId!, conversationId: "question-owner", inputOwner: { turnId: "question-original-turn", messageId: questionMessage.itemId } });
@@ -258,16 +264,23 @@ it("withdraws unanswered questions when turnActive becomes false or turnId is mi
 
   view.rerender(<AsyncUserMessage {...props} turnActive={false} />);
   expect(screen.queryByRole("button", { name: "发送回答" })).toBeNull();
-  expect(screen.queryByRole("textbox", { name: "Choice" })).toBeNull();
+  expect((screen.getByRole("textbox", { name: "Choice" }) as HTMLTextAreaElement).disabled).toBe(true);
+  expect(screen.getByText("未回答")).toBeTruthy();
   expect(useAppStore.getState().promptDrafts[ownerKey]?.userInputDraft?.answers[JSON.stringify(["request_user_input_async", "draft-question", 0])]).toEqual({
     selectedOptionId: null,
     freeformText: "Saved async draft",
   });
   expect(useAppStore.getState().draft).toBe("MAIN_COMPOSER_DRAFT");
 
-  // Missing turnId cannot answer.
+  // Missing turnId cannot answer, and stays visible in read-only history.
   view.rerender(<AsyncUserMessage {...props} turnId={undefined} turnActive />);
-  expect(view.container.textContent).toBe("");
+  expect(screen.queryByRole("button", { name: "发送回答" })).toBeNull();
+  expect((screen.getByRole("radio", { name: "Keep original" }) as HTMLButtonElement).disabled).toBe(true);
+
+  // W4FE2-13: Unknown / missing owning turn in store messages is NOT treated as streaming.
+  view.rerender(<AsyncUserMessage {...props} turnId="missing-stale-turn" turnActive />);
+  expect(screen.queryByRole("button", { name: "发送回答" })).toBeNull();
+  expect((screen.getByRole("radio", { name: "Keep original" }) as HTMLButtonElement).disabled).toBe(true);
 
   // Answered form remains visible in read-only state after turn completion.
   act(() => {
@@ -283,6 +296,17 @@ it("withdraws unanswered questions when turnActive becomes false or turnId is mi
 });
 
 it("keeps drafts isolated by their actual conversation and turn owners", () => {
+  useAppStore.setState({
+    messages: [
+      { id: "owner-streaming", turnId: "question-original-turn", role: "assistant", content: "working", artifacts: [], timestamp: 1, isStreaming: true },
+      { id: "another-turn-streaming", turnId: "another-turn", role: "assistant", content: "working", artifacts: [], timestamp: 2, isStreaming: true },
+    ],
+    conversationMessages: {
+      "another-conversation": [
+        { id: "other-conv-streaming", turnId: "question-original-turn", role: "assistant", content: "working", artifacts: [], timestamp: 1, isStreaming: true },
+      ],
+    },
+  });
   const props = { conversationId: "question-owner", turnId: "question-original-turn", readOnly: false, message: questionMessage };
   const view = render(<AsyncUserMessage {...props} />);
   fireEvent.click(screen.getByRole("radio", { name: "其他" }));
@@ -454,4 +478,160 @@ it("BE-ASYNC-ANSWER-QUESTION-IDENTITY-LOST: preserves per-question identity in b
     answer: "Fallback answer",
   }]);
   expect(fallback).toBe("> Line1 Line2\n\nFallback answer");
+});
+
+it("parses Codex single-object and array reply frames strictly without hijacking ordinary prose mentioning the tag", () => {
+  const singleObjFrame = `<send_user_message_question_reply>${JSON.stringify({
+    questionItemId: JSON.stringify(["request_user_input_async", "async:single", 0]),
+    question: "Deploy today?",
+    answer: "Yes",
+  })}</send_user_message_question_reply>`;
+  expect(parseAsyncQuestionReplyFrames(singleObjFrame)).toEqual([{
+    questionItemId: JSON.stringify(["request_user_input_async", "async:single", 0]),
+    question: "Deploy today?",
+    answer: "Yes",
+  }]);
+
+  const arrayFrame = `<send_user_message_question_reply>${JSON.stringify([{
+    questionItemId: JSON.stringify(["request_user_input_async", "async:arr", 0]),
+    question: "Q1",
+    answer: "A1",
+  }])}</send_user_message_question_reply>`;
+  expect(parseAsyncQuestionReplyFrames(arrayFrame)).toHaveLength(1);
+
+  const proseMention = `Please explain how ${singleObjFrame} works in the parser.`;
+  expect(parseAsyncQuestionReplyFrames(proseMention)).toEqual([]);
+});
+
+it("shows submit when revisiting an earlier question after later questions are already resolved and disables skip on skipped questions", async () => {
+  vi.useFakeTimers();
+  vi.mocked(sendChatMessage).mockResolvedValue(true);
+  const twoQuestionBlock: TextContentBlock = {
+    type: "text",
+    itemId: "async:two-step",
+    content: "Please answer both",
+    delivery: "async",
+    questions: [
+      { title: "First question", options: ["Alpha", "Beta"] },
+      { title: "Second question", options: ["One", "Two"] },
+    ],
+  };
+
+  useAppStore.setState({
+    conversationId: "question-owner",
+    messages: [
+      { id: "streaming-async", turnId: "async-turn", role: "assistant", content: "", artifacts: [], timestamp: 1, isStreaming: true },
+      {
+        id: "reply-q2",
+        role: "user",
+        asyncRequestId: "async:two-step",
+        content: "Second question\nOne",
+        backendContent: formatAsyncQuestionReply([{
+          questionItemId: JSON.stringify(["request_user_input_async", "async:two-step", 1]),
+          question: "Second question",
+          answer: "One",
+        }]),
+        artifacts: [],
+        timestamp: 2,
+        deliveryStatus: "sent",
+      },
+    ],
+  });
+
+  render(<AsyncUserMessage message={twoQuestionBlock} conversationId="question-owner" turnId="async-turn" turnActive readOnly={false} />);
+
+  // Q2 is already resolved, so Q1 (index 0) has no later unresolved question -> button must read "发送回答" (not "下一步").
+  expect(screen.getByRole("button", { name: "发送回答" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "下一步" })).toBeNull();
+
+  // Skipping Q1 when Q2 is already resolved disables the Skip button on that skipped question.
+  fireEvent.click(screen.getByRole("button", { name: "跳过" }));
+  const skipButton = screen.getByRole("button", { name: "跳过" }) as HTMLButtonElement;
+  expect(skipButton.disabled).toBe(true);
+
+  // Selecting an option on Q1 submits immediately (instead of trying to advance to Q2).
+  fireEvent.click(screen.getByRole("radio", { name: "Alpha" }));
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(250);
+  });
+  expect(sendChatMessage).toHaveBeenCalledTimes(1);
+});
+
+it("W10UX-12: unlocks answered question for Send update, supports @ file mention picker and dictation in freeform input", async () => {
+  vi.mocked(sendChatMessage).mockResolvedValue(true);
+  const workspaceProto = await import("../../protocol/workspace");
+  const { dictationController } = await import("../../composer/dictation-controller");
+  const searchSpy = vi.spyOn(workspaceProto, "searchWorkspaceFiles").mockResolvedValue([
+    { path: "/repo/src/app.ts", rel_path: "src/app.ts", name: "app.ts", is_dir: false },
+  ] as never);
+  let capturedInsert: ((text: string) => Promise<boolean>) | undefined;
+  const dictationSpy = vi.spyOn(dictationController, "start").mockImplementation(async (target) => {
+    if (target?.kind === "external") capturedInsert = target.insert;
+  });
+
+  try {
+    useAppStore.setState({
+      conversationId: "question-owner",
+      workingDirectory: "/repo",
+      messages: [
+        { id: "streaming-async", turnId: "async-turn", role: "assistant", content: "", artifacts: [], timestamp: 1, isStreaming: true },
+        {
+          id: "reply-initial",
+          role: "user",
+          asyncRequestId: "draft-question",
+          content: "Choice\nKeep original",
+          backendContent: formatAsyncQuestionReply([{
+            questionItemId: JSON.stringify(["request_user_input_async", "draft-question", 0]),
+            question: "Choice",
+            answer: "Keep original",
+          }]),
+          artifacts: [],
+          timestamp: 2,
+          deliveryStatus: "sent",
+        },
+      ],
+    });
+
+    render(
+      <AsyncUserMessage
+        message={questionMessage}
+        conversationId="question-owner"
+        turnId="async-turn"
+        turnActive
+        readOnly={false}
+      />,
+    );
+
+    // Initially unmodified answered question shows disabled "已回答", while options are unlocked
+    expect((screen.getByRole("button", { name: "已回答" }) as HTMLButtonElement).disabled).toBe(true);
+    const changeScope = screen.getByRole("radio", { name: "Change scope" }) as HTMLButtonElement;
+    expect(changeScope.disabled).toBe(false);
+
+    // Selecting a different option unlocks "发送更新" and resends the updated answer explicitly
+    fireEvent.click(changeScope);
+    const updateBtn = screen.getByRole("button", { name: "发送更新" }) as HTMLButtonElement;
+    expect(updateBtn.disabled).toBe(false);
+    fireEvent.click(updateBtn);
+    await waitFor(() => expect(sendChatMessage).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(sendChatMessage).mock.calls[0][0].displayContent).toBe("Choice\nChange scope");
+
+    // Switching to Other freeform supports @ mention insertion and voice dictation
+    fireEvent.click(screen.getByRole("radio", { name: "其他" }));
+    const textarea = screen.getByRole("textbox", { name: "Choice" }) as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: "Check @app", selectionStart: 10 } });
+    const mentionMenu = await screen.findByTestId("async-user-mention-menu");
+    fireEvent.click(within(mentionMenu).getByRole("option", { name: "src/app.ts" }));
+    expect(textarea.value).toContain("@src/app.ts ");
+
+    fireEvent.click(screen.getByTestId("async-user-dictation-btn"));
+    expect(dictationSpy).toHaveBeenCalledTimes(1);
+    expect(capturedInsert).toBeTypeOf("function");
+    await act(async () => {
+      await capturedInsert!("please verify");
+    });
+    expect((screen.getByRole("textbox", { name: "Choice" }) as HTMLTextAreaElement).value).toContain("please verify");
+  } finally {
+    searchSpy.mockRestore();
+    dictationSpy.mockRestore();
+  }
 });

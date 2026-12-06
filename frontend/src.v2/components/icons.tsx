@@ -1,6 +1,6 @@
 import {
   CheckCircle2,
-  Circle,
+  CircleOutline,
   CircleDashed,
   CirclePause,
   CircleSlash2,
@@ -68,7 +68,7 @@ export function StatusIcon({
   if (status === "partial") return <CircleDashed {...props} />;
   if (status === "cancelled") return <CircleSlash2 {...props} />;
   if (status === "interrupted") return <CirclePause {...props} />;
-  return <Circle {...props} />;
+  return <CircleOutline {...props} />;
 }
 
 export function BrandMark({

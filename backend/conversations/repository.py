@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import OrderedDict
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 import copy
@@ -27,10 +28,29 @@ from backend.conversations.read_state import (
     bind_read_receipt, mark_read_state, publish_turn_attention,
     retire_removed_unread_turn, stored_read_receipt,
 )
-from backend.conversations.transcript_index import TranscriptIndexError, encode_transcript, read_page as read_transcript_page, read_message as read_indexed_message, find_match as find_indexed_match
+from backend.conversations.transcript_index import (
+    TranscriptIndexError,
+    encode_transcript,
+    extract_search_fields as extract_indexed_search_fields,
+    find_match as find_indexed_match,
+    read_message as read_indexed_message,
+    read_page as read_transcript_page,
+)
 from backend.conversations.compression import (
     HistoryCompressionError, compressed_history_path, compress_history_file,
     history_exists, history_stat, is_history_path, is_history_temporary, physical_history_path, read_history_bytes,
+)
+from backend.conversations.rollout_lineage import (
+    HistoryBasePointer,
+    LINEAGE_HISTORY_DELTA_KEY,
+    LINEAGE_SNAPSHOT_BASE_COUNT_KEY,
+    LineageResolutionMode,
+    RolloutLineage,
+    RolloutLineageError,
+    compute_transcript_prefix_bytes,
+    merge_lineage_context_snapshot,
+    merge_lineage_transcript,
+    resolve_rollout_lineage as _resolve_rollout_lineage,
 )
 from backend.config import DATA_ROOT
 from backend.workspace.executor_paths import ExecutorPath
@@ -111,6 +131,20 @@ class AttachedThreadsExistError(ValueError):
         super().__init__(f"cannot delete thread while attached thread {child_id} exists; delete the attached thread first")
 
 
+class LineageReferentsExistError(AttachedThreadsExistError):
+    """Raised when deleting an ancestor thread still referenced by shallow-fork `history_base` pointers."""
+
+    def __init__(self, child_id: str, *, ancestor_id: str = "", referent_ids: tuple[str, ...] = ()) -> None:
+        self.child_id = child_id
+        self.ancestor_id = ancestor_id
+        self.referent_ids = tuple(referent_ids) or (child_id,)
+        joined = ", ".join(self.referent_ids)
+        ValueError.__init__(
+            self,
+            f"cannot delete ancestor thread {ancestor_id or 'source'} while shallow fork lineage referent(s) [{joined}] exist; delete or materialize them first",
+        )
+
+
 class ConversationLifecycleBusyError(RuntimeError):
     """Another process owns attached creation or deletion for this source."""
 
@@ -145,6 +179,7 @@ class ConversationRepository:
         self._manifest_cache: dict[str, tuple[tuple[int, int], dict[str, Any]]] = {}
         self._generation_metadata_cache: OrderedDict[tuple[str, int], tuple[tuple[int, int], dict[str, Any]]] = OrderedDict()
         self._partial_projection_cache: OrderedDict[str, tuple[int, int, tuple[int, int], dict[str, Any]]] = OrderedDict()
+        self._write_sync_flags = threading.local()
 
     @property
     def storage_root(self) -> Path:
@@ -232,7 +267,10 @@ class ConversationRepository:
         reuse_existing: bool = False,
         creation_command_id: str = "",
         sidebar_section_id: str | None = None,
+        ephemeral: bool = False,
     ) -> ConversationRecord:
+        if not isinstance(ephemeral, bool):
+            raise ValueError("ephemeral must be boolean")
         requested_id = str(conversation_id or "").strip()
         initial_transcript = project_public_transcript(transcript or [])
         normalized_pollution_sources = list(
@@ -243,7 +281,9 @@ class ConversationRepository:
             )
         )
         normalized_conversation_type = normalize_conversation_type(conversation_type)
-        if memory_mode is None and normalized_conversation_type == "main":
+        if ephemeral:
+            memory_mode = "disabled"
+        elif memory_mode is None and normalized_conversation_type == "main":
             from backend.memory.settings import memory_settings_for_workspace
             memory_settings = memory_settings_for_workspace(workspace_root)
             memory_mode = "enabled" if memory_settings.generate_memories else "disabled"
@@ -364,6 +404,7 @@ class ConversationRepository:
                 git_branch=git_branch,
                 worktree_path=worktree_path,
                 git_isolated=git_isolated,
+                ephemeral=bool(ephemeral),
                 parent_conversation_id=str(parent_conversation_id or ""),
                 parent_message_index=parent_message_index,
                 fork_id=str(fork_id or ""),
@@ -509,6 +550,45 @@ class ConversationRepository:
                     return first_match
                 before_message_id = page["transcript_page"]["before_message_id"]
 
+    def _read_public_search_fields_uncached(self, conversation_id: str) -> tuple[str, str]:
+        """Extract `(first_user_text, public_body)` without loading `context_snapshot` or mutating `_record_cache`."""
+        from .search import extract_public_search_fields
+
+        with self._store_lock(conversation_id):
+            cached = self._record_cache.get(conversation_id)
+            if cached is not None and self._record_cache_stamps.get(conversation_id) == self._record_disk_stamp(conversation_id):
+                return extract_public_search_fields(cached.transcript)
+            manifest = self._read_manifest(conversation_id, log_errors=False)
+            if manifest is not None and self._manifest_is_deleted(manifest):
+                return "", ""
+            try:
+                metadata = self._read_generation_metadata(conversation_id, manifest["current_generation"]) if manifest else {}
+                if metadata.get("transcript_index_version") == 1:
+                    path = self._generation_paths(conversation_id, manifest["current_generation"])[1]
+                    projection = self._load_partial_projection(conversation_id, manifest)
+                    return extract_indexed_search_fields(path, metadata["transcript_index"], projection=projection)
+            except (ConversationStorageCorruptError, OSError, UnicodeDecodeError, json.JSONDecodeError, TranscriptIndexError, TranscriptProjectionError):
+                logger.warning("Indexed FTS extraction failed for %s; using paged public reader", conversation_id, exc_info=True)
+            collected: list[dict[str, Any]] = []
+            before_message_id = ""
+            while True:
+                page = self.get_transcript_page(conversation_id, limit=200, before_message_id=before_message_id)
+                if page is None:
+                    break
+                collected = list(page["transcript"]) + collected
+                if not page["transcript_page"]["has_more"]:
+                    break
+                before_message_id = page["transcript_page"]["before_message_id"]
+            return extract_public_search_fields(collected)
+
+    def search_threads_fts(self, query: str, *, archived: bool | None = None) -> list[dict[str, Any]]:
+        """Query the SQLite FTS5 index across titles, summaries, and public message bodies."""
+        return self.directory.search_threads_fts(query, archived=archived)
+
+    def search_body_candidate_ids_fts(self, query: str) -> set[str]:
+        """Query the SQLite FTS5 index for thread IDs matching `query` in public message bodies."""
+        return self.directory.search_body_candidate_ids_fts(query)
+
     def get_conversation_view(
         self, conversation_id: str, *, limit: int = 80, before_message_id: str = "",
     ) -> dict[str, Any] | None:
@@ -626,29 +706,41 @@ class ConversationRepository:
         idempotency_key: str = "",
         activate: bool = False,
         attach_to_source: bool = False,
+        ephemeral: bool = False,
+        shallow: bool = False,
+        thread_source: str | None = None,
         transcript_override: list[dict[str, Any]] | None = None,
         context_snapshot_override: dict[str, Any] | None = None,
         clear_compaction: bool = False,
         cwd_override: str | None = None,
         permission_mode_override: str | None = None,
         app_server_policy_override: dict[str, Any] | None = None,
+        app_server_settings_override: dict[str, Any] | None = None,
+        app_server_dynamic_tools_override: list[dict[str, Any]] | None = None,
         model_selection_override: dict[str, Any] | None = None,
     ) -> ConversationRecord | None:
         """Create an independent, replayable copy of a conversation.
 
-        The copy is deep (transcript, tool blocks, and context snapshot are not
-        shared in memory) and never owns the source's protected worktree. A
-        clone can therefore be resumed safely without allowing either session
-        to delete the same worktree.
+        When `shallow=True`, writes a Codex-aligned copy-on-write `history_base`
+        lineage pointer instead of duplicating the ancestor's full transcript and
+        context snapshot history on disk.
         """
         if not isinstance(attach_to_source, bool):
             raise ValueError("attach_to_source must be boolean")
+        if not isinstance(ephemeral, bool):
+            raise ValueError("ephemeral must be boolean")
+        if not isinstance(shallow, bool):
+            raise ValueError("shallow must be boolean")
+        if attach_to_source and ephemeral:
+            raise ValueError("Cannot specify both attach_to_source and ephemeral")
         if idempotency_key:
             identity = f"clone:{idempotency_key}"
             clone_id = "conv_" + hashlib.sha256(identity.encode("utf-8")).hexdigest()[:24]
             request = {"source": conversation_id, "title": title, "branch_kind": branch_kind, "activate": activate}
             if attach_to_source:
                 request["attach_to_source"] = True
+            if shallow:
+                request["shallow"] = True
             request = json.dumps(request,
                                  ensure_ascii=False, sort_keys=True, separators=(",", ":"))
             creation_command_id = identity + ":" + hashlib.sha256(request.encode("utf-8")).hexdigest()
@@ -697,9 +789,21 @@ class ConversationRepository:
             clone.last_published_turn = ""
             clone.parent_conversation_id = source.id
             clone.attached_to_thread_id = source.id if attach_to_source else ""
+            clone.ephemeral = ephemeral
+            if thread_source is not None and str(thread_source).strip():
+                clone.thread_source = str(thread_source).strip()
             clone.parent_message_index = len(clone.transcript) - 1 if clone.transcript else None
             clone.fork_id = f"fork_{uuid.uuid4().hex[:16]}"
             clone.branch_kind = branch_kind
+            clone.history_base = None
+            if shallow:
+                clone.history_base = self._build_shallow_history_base(
+                    source,
+                    kept_transcript=clone.transcript,
+                    kept_snapshot=clone.context_snapshot,
+                    transcript_overridden=transcript_override is not None,
+                    attach_to_source=attach_to_source,
+                )
             from backend.agent.extension_history import DELIVERY_KEYS
             for key in DELIVERY_KEYS:
                 clone.context_snapshot.get("extension_state", {}).pop(key, None)
@@ -714,6 +818,12 @@ class ConversationRepository:
                 clone.permission_mode = str(permission_mode_override).strip()
             if app_server_policy_override is not None:
                 clone.context_snapshot["app_server_policy"] = copy.deepcopy(dict(app_server_policy_override))
+            if app_server_settings_override is not None:
+                existing_settings = dict(clone.context_snapshot.get("app_server_settings") or {})
+                existing_settings.update(copy.deepcopy(dict(app_server_settings_override)))
+                clone.context_snapshot["app_server_settings"] = existing_settings
+            if app_server_dynamic_tools_override is not None:
+                clone.context_snapshot["app_server_dynamic_tools"] = copy.deepcopy(list(app_server_dynamic_tools_override))
             if model_selection_override is not None:
                 clone.model_selection = {
                     str(k): v
@@ -801,7 +911,7 @@ class ConversationRepository:
                 turn_params.delete(clone.id)
                 raise
             self._cache_record(clone)
-            if not attach_to_source:
+            if not attach_to_source and not ephemeral:
                 self.thread_sections.copy_thread_placement(source.id, clone.id)
             return clone
 
@@ -942,7 +1052,12 @@ class ConversationRepository:
             "conversations": records,
         }
 
-    def save_conversation(self, record: ConversationRecord) -> ConversationRecord:
+    def save_conversation(
+        self,
+        record: ConversationRecord,
+        *,
+        read_receipt_update: dict[str, Any] | None = None,
+    ) -> ConversationRecord:
         with ExitStack() as ownership:
             if record.attached_to_thread_id:
                 if record.attached_to_thread_id != record.parent_conversation_id or record.attached_to_thread_id == record.id:
@@ -953,7 +1068,7 @@ class ConversationRepository:
             ownership.enter_context(self._store_lock(record.id))
             record.updated_at = utc_now_iso()
             record.message_count = len(record.transcript)
-            self._commit_record(record)
+            self._commit_record(record, read_receipt_update=read_receipt_update)
             self._cache_record(record)
             return record
 
@@ -962,10 +1077,12 @@ class ConversationRepository:
         *,
         conversation_type: ConversationType | None = None,
         include_attached: bool = False,
+        use_state_db_only: bool = False,
     ) -> list[ConversationSummary]:
         _, _, conversations = self.list_conversations_with_revision(
             conversation_type=conversation_type,
             include_attached=include_attached,
+            use_state_db_only=use_state_db_only,
         )
         return conversations
 
@@ -974,10 +1091,13 @@ class ConversationRepository:
         *,
         conversation_type: ConversationType | None = None,
         include_attached: bool = False,
+        use_state_db_only: bool = False,
     ) -> tuple[str, int, list[ConversationSummary]]:
         return self.directory.all_summaries(
             normalize_conversation_type(conversation_type) if conversation_type is not None else None,
-            include_attached=include_attached)
+            include_attached=include_attached,
+            use_state_db_only=use_state_db_only,
+        )
 
     def store_instance_id(self) -> str:
         """Read the atomically published identity without waiting on history writers."""
@@ -998,7 +1118,7 @@ class ConversationRepository:
         conversations = [
             copy.deepcopy(item)
             for item in (self._summary_index or {}).values()
-            if not item.attached_to_thread_id
+            if not item.attached_to_thread_id and not getattr(item, "ephemeral", False)
         ]
         if conversation_type is not None:
             normalized_type = normalize_conversation_type(conversation_type)
@@ -1027,9 +1147,60 @@ class ConversationRepository:
                 if summary is not None and summary.attached_to_thread_id == conversation_id:
                     raise AttachedThreadsExistError(summary.id)
 
+    def find_lineage_referents(self, conversation_id: str) -> list[str]:
+        """Return surviving conversation IDs whose `history_base` references `conversation_id`."""
+        referents: list[str] = []
+        with self._process_lock:
+            for identifier, stamp in self._discover_summary_stamps().items():
+                if identifier == conversation_id:
+                    continue
+                summary = (
+                    self._summary_index.get(identifier)
+                    if self._summary_index_stamps.get(identifier) == stamp
+                    else self._load_summary(identifier, disk_stamp=stamp)
+                )
+                if summary is None or not isinstance(summary.history_base, dict):
+                    continue
+                if str(summary.history_base.get("thread_id") or "").strip() == conversation_id:
+                    referents.append(summary.id)
+        return sorted(referents)
+
+    def ensure_no_lineage_referents(self, conversation_id: str) -> None:
+        """Block deletion of any ancestor conversation still referenced by a shallow fork."""
+        referents = self.find_lineage_referents(conversation_id)
+        if referents:
+            raise LineageReferentsExistError(
+                referents[0],
+                ancestor_id=conversation_id,
+                referent_ids=tuple(referents),
+            )
+
+    def resolve_rollout_lineage(
+        self,
+        conversation_id: str,
+        *,
+        mode: LineageResolutionMode = LineageResolutionMode.EXISTING,
+    ) -> RolloutLineage:
+        return _resolve_rollout_lineage(self, conversation_id, mode=mode)
+
+    def materialize_lineage(self, conversation_id: str) -> ConversationRecord | None:
+        """Materialize a shallow-forked conversation into a self-contained copy and detach `history_base`."""
+        with self._store_lock(conversation_id):
+            record = self._load_record_for_mutation(conversation_id)
+            if record is None:
+                return None
+            if record.history_base is None:
+                return record
+            record.history_base = None
+            record.updated_at = utc_now_iso()
+            self._commit_record(record)
+            self._cache_record(record)
+            return copy.deepcopy(record)
+
     def delete_conversation(self, conversation_id: str, *, lifecycle_lock: FileLock | None = None) -> bool:
         with self.conversation_lifecycle(conversation_id, lock=lifecycle_lock), self._store_lock(conversation_id):
             self.ensure_no_attached_threads(conversation_id)
+            self.ensure_no_lineage_referents(conversation_id)
             safe_id = self._safe_id(conversation_id)
             manifest_path = self._manifest_path_for(conversation_id)
             manifest = self._read_manifest(conversation_id, log_errors=False)
@@ -1160,7 +1331,7 @@ class ConversationRepository:
         self, conversation_id: str, message: dict[str, Any]
     ) -> ConversationRecord | None:
         with self._store_lock(conversation_id):
-            record = self._load_record_for_mutation(conversation_id)
+            record = self._load_record_for_mutation(conversation_id, copy_history=False)
             if record is None:
                 return None
             next_message = project_public_transcript_message(message)
@@ -1211,7 +1382,7 @@ class ConversationRepository:
         restart without creating duplicate assistant messages.
         """
         with self._store_lock(conversation_id):
-            record = self._load_record_for_mutation(conversation_id)
+            record = self._load_record_for_mutation(conversation_id, copy_history=False)
             if record is None:
                 return None
             next_message = project_public_transcript_message(message)
@@ -1260,7 +1431,7 @@ class ConversationRepository:
         if not target_call and not target_proc:
             return None
         with self._store_lock(conversation_id):
-            record = self._load_record_for_mutation(conversation_id)
+            record = self._load_record_for_mutation(conversation_id, copy_history=False)
             if record is None:
                 return None
             matched_index = -1
@@ -1430,7 +1601,8 @@ class ConversationRepository:
                 record.transcript = record.transcript[:normalized_prefix] + _normalize_loaded_transcript(
                     record.transcript[normalized_prefix:], index_offset=normalized_prefix)
                 self._commit_metadata(record, transcript_from=normalized_prefix, context_delta=context_delta,
-                    content_changed=assistant_message is not None, read_receipt_update=receipt_update)
+                    content_changed=assistant_message is not None, read_receipt_update=receipt_update,
+                    partial=partial)
             else:
                 self._commit_record(record, normalized_prefix=normalized_prefix, read_receipt_update=receipt_update)
             self._cache_record(record, copy_record=return_record)
@@ -1439,13 +1611,14 @@ class ConversationRepository:
     def update_tool_call(self, conversation_id: str, *, message_id: str, tool_call: dict[str, Any]) -> bool:
         """Update one owned tool fact without replacing its completed answer or context."""
         with self._store_lock(conversation_id):
-            record = self._load_record_for_mutation(conversation_id)
+            record = self._load_record_for_mutation(conversation_id, copy_history=False)
             if record is None:
                 return False
             message_index = next((index for index, item in enumerate(record.transcript) if item.get("id") == message_id), None)
             if message_index is None:
                 return False
-            message = record.transcript[message_index]
+            message = copy.deepcopy(record.transcript[message_index])
+            record.transcript[message_index] = message
             projected = copy.deepcopy(tool_call)
             calls = message.setdefault("tool_calls", [])
             previous = next((tool for tool in calls if tool["id"] == projected["id"]), None)
@@ -1466,7 +1639,7 @@ class ConversationRepository:
                 blocks.append({"type": "tool_call", "record": copy.deepcopy(projected)})
             record.updated_at = utc_now_iso()
             self._commit_record(record, normalized_prefix=message_index)
-            self._cache_record(record)
+            self._cache_record(record, copy_record=False)
             return True
 
     def update_tool_delegation(
@@ -1474,13 +1647,14 @@ class ConversationRepository:
     ) -> bool:
         """Publish a real detached-child lifecycle to its original parent item."""
         with self._store_lock(conversation_id):
-            record = self._load_record_for_mutation(conversation_id)
+            record = self._load_record_for_mutation(conversation_id, copy_history=False)
             if record is None:
                 return False
             message_index = next((index for index, item in enumerate(record.transcript) if item.get("id") == message_id), None)
             if message_index is None:
                 return False
-            message = record.transcript[message_index]
+            message = copy.deepcopy(record.transcript[message_index])
+            record.transcript[message_index] = message
             records = [*message.get("tool_calls", []), *(block["record"] for block in message.get("blocks", []) if block.get("type") == "tool_call")]
             changed = False
             for tool in records:
@@ -1491,7 +1665,7 @@ class ConversationRepository:
                 return False
             record.updated_at = utc_now_iso()
             self._commit_record(record, normalized_prefix=message_index)
-            self._cache_record(record)
+            self._cache_record(record, copy_record=False)
             return True
 
     def append_process_block(self, conversation_id: str, *, message_id: str, process_block: dict[str, Any]) -> bool:
@@ -1500,13 +1674,14 @@ class ConversationRepository:
         if projected is None or projected.get("type") != "process" or not str(projected.get("id") or "").strip():
             return False
         with self._store_lock(conversation_id):
-            record = self._load_record_for_mutation(conversation_id)
+            record = self._load_record_for_mutation(conversation_id, copy_history=False)
             if record is None:
                 return False
             message_index = next((index for index, item in enumerate(record.transcript) if item.get("id") == message_id), None)
             if message_index is None:
                 return False
-            message = record.transcript[message_index]
+            message = copy.deepcopy(record.transcript[message_index])
+            record.transcript[message_index] = message
             blocks = message.setdefault("blocks", [])
             for index, block in enumerate(blocks):
                 if block.get("type") == "process" and block.get("id") == projected["id"]:
@@ -1516,7 +1691,7 @@ class ConversationRepository:
                 blocks.append(projected)
             record.updated_at = utc_now_iso()
             self._commit_record(record, normalized_prefix=message_index)
-            self._cache_record(record)
+            self._cache_record(record, copy_record=False)
             return True
 
     def commit_turn_admission(
@@ -1995,11 +2170,24 @@ class ConversationRepository:
             return record
 
     def register_worktree(
-        self, conversation_id: str, *, path: str, backend: str, workspace_root: str,
+        self,
+        conversation_id: str,
+        *,
+        path: str,
+        backend: str,
+        workspace_root: str,
+        source_cwd: str | None = None,
+        attachment_workspace_root: str | None = None,
     ) -> ConversationRecord | None:
         from backend.atomic_io import canonical_file_path_key
+        from backend.conversations.thread_resources import set_worktree_reference
+        from backend.ids import new_uuid7
+        import time
 
         path_key = canonical_file_path_key(path)
+        att_workspace_root = attachment_workspace_root or workspace_root
+        ref_holder: dict[str, Any] = {}
+
         def mutate(record: ConversationRecord) -> None:
             record.worktree_registrations = [
                 entry for entry in record.worktree_registrations
@@ -2008,10 +2196,58 @@ class ConversationRepository:
             record.worktree_registrations.append({
                 "path": path, "backend": backend, "workspace_root": workspace_root,
             })
-            from backend.conversations.thread_resources import set_worktree_reference
-            set_worktree_reference(record, path, workspace_root, backend=backend)
+            ref = set_worktree_reference(
+                record,
+                path,
+                att_workspace_root,
+                backend=backend,
+                source_cwd=source_cwd,
+            )
+            if isinstance(ref, dict):
+                ref_holder["ref"] = dict(ref)
 
-        return self._mutate_meta(conversation_id, mutate)
+        updated = self._mutate_meta(conversation_id, mutate)
+        if updated is not None:
+            full = self.get_conversation(conversation_id)
+            snap = getattr(full, "context_snapshot", None) if full is not None else None
+            existing = list(snap.get("app_server_attachments") or []) if isinstance(snap, dict) else []
+            already = False
+            for item in existing:
+                if not isinstance(item, dict) or item.get("attachmentType") != "worktree":
+                    continue
+                item_payload = item.get("payload")
+                item_root = (
+                    item_payload.get("root")
+                    if isinstance(item_payload, dict) and isinstance(item_payload.get("root"), str)
+                    else str(item.get("identityKey") or "")
+                )
+                try:
+                    if item_root and canonical_file_path_key(item_root) == path_key:
+                        already = True
+                        break
+                except Exception:
+                    if item_root == path:
+                        already = True
+                        break
+            if not already:
+                now_s = int(ref_holder.get("ref", {}).get("created_at") or int(time.time()))
+                att_payload: dict[str, Any] = {
+                    "root": path,
+                    "workspaceRoot": att_workspace_root,
+                    "sourceCwd": source_cwd or workspace_root,
+                }
+                next_items = [dict(item) for item in existing if isinstance(item, dict)]
+                next_items.append({
+                    "id": str(ref_holder.get("ref", {}).get("id") or new_uuid7()),
+                    "threadId": conversation_id,
+                    "attachmentType": "worktree",
+                    "identityKey": path,
+                    "payload": att_payload,
+                    "createdAt": now_s,
+                    "updatedAtMs": now_s * 1000,
+                })
+                self.patch_context_snapshot(conversation_id, {"app_server_attachments": next_items})
+        return updated
 
     def unregister_worktree(self, conversation_id: str, *, path: str) -> ConversationRecord | None:
         from backend.atomic_io import canonical_file_path_key
@@ -2027,7 +2263,35 @@ class ConversationRepository:
             record.resource_references = [item for item in record.resource_references
                 if item["attachment_type"] != "worktree" or item["identity_key"] not in identities]
 
-        return self._mutate_meta(conversation_id, mutate)
+        updated = self._mutate_meta(conversation_id, mutate)
+        if updated is not None:
+            full = self.get_conversation(conversation_id)
+            snap = getattr(full, "context_snapshot", None) if full is not None else None
+            existing = list(snap.get("app_server_attachments") or []) if isinstance(snap, dict) else []
+            if existing:
+                kept: list[dict[str, Any]] = []
+                removed_any = False
+                for item in existing:
+                    if not isinstance(item, dict):
+                        continue
+                    if item.get("attachmentType") == "worktree":
+                        item_payload = item.get("payload")
+                        item_root = (
+                            item_payload.get("root")
+                            if isinstance(item_payload, dict) and isinstance(item_payload.get("root"), str)
+                            else str(item.get("identityKey") or "")
+                        )
+                        try:
+                            matches = bool(item_root and canonical_file_path_key(item_root) == path_key)
+                        except Exception:
+                            matches = item_root == path
+                        if matches or str(item.get("identityKey") or "") in identities:
+                            removed_any = True
+                            continue
+                    kept.append(dict(item))
+                if removed_any:
+                    self.patch_context_snapshot(conversation_id, {"app_server_attachments": kept})
+        return updated
 
     def mutate_goal(
         self, conversation_id: str, mutation: Callable[[dict[str, Any]], dict[str, Any]], *,
@@ -2085,6 +2349,7 @@ class ConversationRepository:
         pinned: bool,
         *,
         before_conversation_id: str | None = None,
+        prepend: bool = False,
     ) -> ConversationRecord | None:
         def mutate(record: ConversationRecord) -> bool:
             if pinned:
@@ -2102,6 +2367,7 @@ class ConversationRepository:
                 record.id,
                 pinned,
                 before_conversation_id=before_conversation_id,
+                prepend=prepend,
             )
             record.pinned = pinned
             record.pinned_at = utc_now_iso() if pinned else ""
@@ -2132,6 +2398,7 @@ class ConversationRepository:
         pinned: bool,
         *,
         before_conversation_id: str | None = None,
+        prepend: bool = False,
     ) -> None:
         with file_mutation_locks([self._pinned_order_path]):
             saved = self._read_pinned_order()
@@ -2140,6 +2407,8 @@ class ConversationRepository:
             if pinned:
                 if before_conversation_id and before_conversation_id in identifiers:
                     identifiers.insert(identifiers.index(before_conversation_id), conversation_id)
+                elif prepend:
+                    identifiers.insert(0, conversation_id)
                 else:
                     identifiers.append(conversation_id)
             atomic_write_text(self._pinned_order_path, json.dumps({**saved, "thread_ids": identifiers}, ensure_ascii=False), encoding="utf-8")
@@ -2147,23 +2416,24 @@ class ConversationRepository:
     def reorder_pinned_conversations(self, moved_id: str, before_id: str | None, visible_ids: list[str]) -> list[str]:
         # Source _P / WNi replaces the visible slots; a hidden pinned thread
         # keeps its original place instead of being appended or dropped.
-        with file_mutation_locks([self._pinned_order_path]):
-            saved = self._read_pinned_order()
-            current = self._ordered_pinned_ids(self.list_conversations(), saved["thread_ids"])
-            visible = set(visible_ids)
-            if len(visible) != len(visible_ids) or not visible.issubset(current) or moved_id not in visible or before_id is not None and before_id not in visible:
-                raise ValueError("The pinned threads changed before this reorder")
-            if before_id == moved_id:
-                return current
-            next_visible = [identifier for identifier in visible_ids if identifier != moved_id]
-            position = len(next_visible) if before_id is None else next_visible.index(before_id)
-            next_visible.insert(position, moved_id)
-            replacements = iter(next_visible)
-            ordered = [next(replacements) if identifier in visible else identifier for identifier in current]
-            if ordered != current or saved["sort_mode"] != "manual":
-                atomic_write_text(self._pinned_order_path, json.dumps({"thread_ids": ordered, "sort_mode": "manual"}, ensure_ascii=False), encoding="utf-8")
-                self.directory.reordered(self._advance_store_revision_unlocked())
-            return ordered
+        with self._store_lock():
+            with file_mutation_locks([self._pinned_order_path]):
+                saved = self._read_pinned_order()
+                current = self._ordered_pinned_ids(self.list_conversations(), saved["thread_ids"])
+                visible = set(visible_ids)
+                if len(visible) != len(visible_ids) or not visible.issubset(current) or moved_id not in visible or before_id is not None and before_id not in visible:
+                    raise ValueError("The pinned threads changed before this reorder")
+                if before_id == moved_id:
+                    return current
+                next_visible = [identifier for identifier in visible_ids if identifier != moved_id]
+                position = len(next_visible) if before_id is None else next_visible.index(before_id)
+                next_visible.insert(position, moved_id)
+                replacements = iter(next_visible)
+                ordered = [next(replacements) if identifier in visible else identifier for identifier in current]
+                if ordered != current or saved["sort_mode"] != "manual":
+                    atomic_write_text(self._pinned_order_path, json.dumps({"thread_ids": ordered, "sort_mode": "manual"}, ensure_ascii=False), encoding="utf-8")
+                    self.directory.reordered(self._advance_store_revision_unlocked())
+                return ordered
 
     def _read_sidebar_order(self) -> dict[str, Any]:
         from backend.conversations.sidebar_order import empty_sidebar_order
@@ -2191,8 +2461,8 @@ class ConversationRepository:
     def set_sidebar_sort_mode(self, mode: str, project_seeds: dict[str, list[str]]) -> None:
         from backend.conversations.sidebar_order import project_key, thread_orders
 
-        if mode not in {"manual", "updated_at"}:
-            raise ValueError("Sidebar sort mode must be manual or updated_at")
+        if mode not in {"manual", "updated_at", "created_at"}:
+            raise ValueError("Sidebar sort mode must be manual, updated_at, or created_at")
         with self._store_lock():
             state = self._read_sidebar_order()
             if state["sort_mode"] == mode:
@@ -2429,19 +2699,37 @@ class ConversationRepository:
             return summary
 
     def update_model_selection(
-        self, conversation_id: str, *, provider: str, model: str,
+        self, conversation_id: str, *, provider: str | None = None, model: str | None = None,
         reasoning_effort: str | None = None,
         selection_mode: str | None = None,
+        service_tier: str | None = None,
+        personality: str | None = None,
         only_if_unset: bool = False,
     ) -> ConversationSummary | None:
         def mutate(record: ConversationRecord) -> bool:
             if only_if_unset and record.model_selection:
                 return False
-            selection = {**record.model_selection, "provider": provider, "model": model}
+            selection = dict(record.model_selection)
+            if provider is not None:
+                selection["provider"] = provider
+            if model is not None:
+                selection["model"] = model
             if reasoning_effort is not None:
                 selection["reasoning_effort"] = reasoning_effort
             if selection_mode is not None:
                 selection["selection_mode"] = selection_mode
+            if service_tier is not None:
+                normalized_tier = str(service_tier).strip().lower()
+                if not normalized_tier or normalized_tier == "default":
+                    selection.pop("service_tier", None)
+                else:
+                    selection["service_tier"] = normalized_tier
+            if personality is not None:
+                normalized_personality = str(personality).strip().lower()
+                if not normalized_personality or normalized_personality == "default":
+                    selection.pop("personality", None)
+                else:
+                    selection["personality"] = normalized_personality
             if record.model_selection == selection:
                 return False
             record.model_selection = selection
@@ -2456,6 +2744,9 @@ class ConversationRepository:
         cwd: str | None = None,
         permission_mode: str | None = None,
         app_server_policy: dict[str, Any] | None = None,
+        app_server_settings_updates: dict[str, Any] | None = None,
+        app_server_dynamic_tools: list[dict[str, Any]] | None = None,
+        history_override: list[dict[str, Any]] | None = None,
         model_selection: dict[str, Any] | None = None,
     ) -> ConversationRecord | None:
         """Atomically apply resumed/updated app-server thread overrides and return the full record."""
@@ -2496,6 +2787,28 @@ class ConversationRepository:
                     record.context_snapshot = snapshot
                     changed = True
                     cwd_or_policy_changed = True
+            if app_server_settings_updates is not None:
+                snapshot = copy.deepcopy(dict(record.context_snapshot or {}))
+                existing_settings = dict(snapshot.get("app_server_settings") or {})
+                merged_settings = {**existing_settings, **copy.deepcopy(dict(app_server_settings_updates))}
+                if existing_settings != merged_settings:
+                    snapshot["app_server_settings"] = merged_settings
+                    record.context_snapshot = snapshot
+                    changed = True
+            if app_server_dynamic_tools is not None:
+                snapshot = copy.deepcopy(dict(record.context_snapshot or {}))
+                new_dynamic_tools = copy.deepcopy(list(app_server_dynamic_tools))
+                if snapshot.get("app_server_dynamic_tools") != new_dynamic_tools:
+                    snapshot["app_server_dynamic_tools"] = new_dynamic_tools
+                    record.context_snapshot = snapshot
+                    changed = True
+            if history_override is not None:
+                snapshot = copy.deepcopy(dict(record.context_snapshot or {}))
+                new_history = copy.deepcopy(list(history_override))
+                if snapshot.get("history") != new_history:
+                    snapshot["history"] = new_history
+                    record.context_snapshot = snapshot
+                    changed = True
             if model_selection is not None:
                 cleaned_selection = {
                     str(k): v
@@ -2643,7 +2956,7 @@ class ConversationRepository:
         revision_key: str = "_snapshot_patch_revision",
     ) -> ConversationRecord | None:
         with self._store_lock(conversation_id):
-            record = self._load_record_for_mutation(conversation_id)
+            record = self._load_record_for_mutation(conversation_id, copy_history=False)
             if record is None:
                 return None
             snapshot = dict(record.context_snapshot or {})
@@ -2658,7 +2971,7 @@ class ConversationRepository:
             snapshot.update(dict(patch or {}))
             record.context_snapshot = snapshot
             record.updated_at = utc_now_iso()
-            self._commit_record(record)
+            self._commit_record(record, normalized_prefix=len(record.transcript))
             self._cache_record(record)
             return record
 
@@ -2689,6 +3002,7 @@ class ConversationRepository:
         admission: bool = False,
         content_changed: bool = True,
         read_receipt_update: dict[str, Any] | None = None,
+        partial: bool = False,
     ) -> dict[str, Any] | None:
         """Publish metadata/deltas and return the log-owned cumulative projection."""
         manifest = self._read_manifest(record.id, log_errors=False)
@@ -2701,6 +3015,10 @@ class ConversationRepository:
             return self._commit_record(record, read_receipt_update=read_receipt_update)
         receipt = read_receipt_update if read_receipt_update is not None else manifest.get("read_receipt")
         bind_read_receipt(record, receipt)
+        if (context_delta is not None and content_changed) or (record.transcript and not record.first_user_text):
+            from backend.conversations.search import extract_first_user_text
+
+            record.first_user_text = extract_first_user_text(record.transcript)
         revision = record.revision + 1
         metadata = {**record.to_meta_dict(), "revision": revision}
         payload = {**manifest, "version": _STORAGE_MANIFEST_VERSION, "revision": revision, "metadata": metadata}
@@ -2729,19 +3047,28 @@ class ConversationRepository:
                 committed_bytes=pointer["bytes"] if pointer else 0, revision=revision,
                 previous=previous, current=partial_projection_state,
                 seed_revision=(manifest.get("projection_revision", record.revision) if previous and pointer is None else None),
+                sync=not partial,
             )
             payload.pop("partial_projection", None)
             payload["projection_log"] = {"generation": generation, "bytes": position, "revision": revision}
             payload["projection_revision"] = revision
             payload["checkpoint_admissions"] = admissions
         with self._store_lock():
-            self._advance_store_revision_unlocked()
-            self._safe_write_text(
-                self._manifest_path_for(record.id),
-                json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
+            store_revision = self._advance_store_revision_unlocked(
+                sync_file=not partial,
+                sync_parent=False,
             )
-            self.directory.committed(ConversationSummary.from_dict({**metadata, "read_state": record.read_state}), conversation_id=record.id,
-                revision=self._read_store_revision_unlocked())
+            with self._write_options(sync_parent=not partial):
+                self._safe_write_text(
+                    self._manifest_path_for(record.id),
+                    json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
+                )
+            self.directory.committed(
+                ConversationSummary.from_dict({**metadata, "read_state": record.read_state}),
+                conversation_id=record.id,
+                revision=store_revision,
+                transcript=record.transcript if content_changed else None,
+            )
         record.revision = revision
         record.content_revision = metadata["content_revision"]
         record.content_updated_at = metadata["content_updated_at"]
@@ -2751,16 +3078,22 @@ class ConversationRepository:
         return None
 
     def _cache_record(self, record: ConversationRecord, *, copy_record: bool = True) -> None:
+        # Prepare clones and disk stamps outside _process_lock so copying a
+        # multi-megabyte conversation never stalls concurrent readers/writers.
+        cached_record = copy.deepcopy(record) if copy_record else record
+        record_stamp = self._record_disk_stamp(record.id)
+        summary = record.to_summary() if self._summary_index is not None else None
+        summary_stamp = self._summary_disk_stamp(record.id) if summary is not None else None
         with self._process_lock:
-            self._record_cache[record.id] = copy.deepcopy(record) if copy_record else record
-            self._record_cache_stamps[record.id] = self._record_disk_stamp(record.id)
+            self._record_cache[record.id] = cached_record
+            self._record_cache_stamps[record.id] = record_stamp
             self._record_cache.move_to_end(record.id)
             while len(self._record_cache) > self._MAX_RECORD_CACHE:
                 removed_id, _ = self._record_cache.popitem(last=False)
                 self._record_cache_stamps.pop(removed_id, None)
-            if self._summary_index is not None:
-                self._summary_index[record.id] = record.to_summary()
-                self._summary_index_stamps[record.id] = self._summary_disk_stamp(record.id)
+            if self._summary_index is not None and summary is not None and summary_stamp is not None:
+                self._summary_index[record.id] = summary
+                self._summary_index_stamps[record.id] = summary_stamp
 
     def _record_disk_stamp(self, conversation_id: str) -> tuple[tuple[int, int], ...]:
         paths = [
@@ -3014,9 +3347,36 @@ class ConversationRepository:
                 current=current_revision,
             )
 
+        if record.history_base is not None:
+            base_ptr = HistoryBasePointer.from_dict(record.history_base)
+            if base_ptr is not None:
+                # Copy-on-write check: if caller modified/truncated into the inherited
+                # ancestor prefix, materialize the full history and clear `history_base`.
+                if (
+                    len(record.transcript) < base_ptr.end_ordinal_exclusive
+                    or (normalized_prefix is not None and normalized_prefix < base_ptr.end_ordinal_exclusive)
+                ):
+                    record.history_base = None
+                elif readable_record is not None and base_ptr.end_ordinal_exclusive > 0:
+                    if len(readable_record.transcript) >= base_ptr.end_ordinal_exclusive and any(
+                        not self._messages_equal(a, b)
+                        for a, b in zip(
+                            readable_record.transcript[: base_ptr.end_ordinal_exclusive],
+                            record.transcript[: base_ptr.end_ordinal_exclusive],
+                        )
+                    ):
+                        record.history_base = None
+            # Always commit lineage-backed records via lightweight delta generation writes
+            # instead of partial projections so delta bounds stay atomic with manifest metadata.
+            normalized_prefix = None
+
         if normalized_prefix is not None and manifest is not None and not current_generation_corrupt:
+            content_changed = (
+                len(readable_record.transcript) != len(record.transcript)
+                or readable_record.transcript[prefix:] != record.transcript[prefix:]
+            )
             return self._commit_metadata(record, transcript_from=prefix, base_record=readable_record, admission=admission,
-                content_changed=readable_record.transcript != record.transcript,
+                content_changed=content_changed,
                 read_receipt_update=read_receipt_update,
                 context_delta=context_snapshot_delta(readable_record.context_snapshot, record.context_snapshot))
 
@@ -3044,11 +3404,18 @@ class ConversationRepository:
         previous_record = cached if cache_is_current else self._load_record_for_mutation(record.id)
         previous_content_version = (record.content_revision, record.content_updated_at)
         if previous_record is None or previous_record.transcript != record.transcript:
+            from backend.conversations.search import extract_first_user_text
+
             record.content_revision = next_generation
             record.content_updated_at = record.updated_at
+            record.first_user_text = extract_first_user_text(record.transcript)
         else:
             record.content_revision = previous_record.content_revision
             record.content_updated_at = previous_record.content_updated_at
+            if not record.first_user_text and record.transcript:
+                from backend.conversations.search import extract_first_user_text
+
+                record.first_user_text = extract_first_user_text(record.transcript)
         record.revision = next_generation
         receipt = read_receipt_update if read_receipt_update is not None else (manifest or {}).get("read_receipt")
         bind_read_receipt(record, receipt)
@@ -3087,15 +3454,20 @@ class ConversationRepository:
         manifest_path = self._manifest_path_for(record.id)
         try:
             self._write_generation(record, next_generation)
+            manifest_payload["metadata"] = record.to_meta_dict()
             with self._store_lock():
-                self._advance_store_revision_unlocked()
+                store_revision = self._advance_store_revision_unlocked(sync_parent=False)
                 self._safe_write_text(
                     manifest_path,
                     json.dumps(manifest_payload, ensure_ascii=False, indent=2),
                     encoding="utf-8",
                 )
-                self.directory.committed(record.to_summary(), conversation_id=record.id,
-                    revision=self._read_store_revision_unlocked())
+                self.directory.committed(
+                    record.to_summary(),
+                    conversation_id=record.id,
+                    revision=store_revision,
+                    transcript=record.transcript,
+                )
         except Exception:
             # Keep detached callers retryable after a pre-commit failure. If
             # the atomic manifest replacement actually became authoritative
@@ -3123,6 +3495,7 @@ class ConversationRepository:
             keep={
                 next_generation,
                 *({previous_generation} if previous_generation is not None else set()),
+                *self._referenced_source_generations(record.id),
                 # Keep damaged generation files as forensic evidence when a
                 # readable predecessor was used for recovery. They are no
                 # longer authoritative, but deleting them would hide the
@@ -3131,23 +3504,270 @@ class ConversationRepository:
             },
         )
 
+    def _build_shallow_history_base(
+        self,
+        source: ConversationRecord,
+        *,
+        kept_transcript: list[dict[str, Any]],
+        kept_snapshot: dict[str, Any],
+        transcript_overridden: bool,
+        attach_to_source: bool,
+    ) -> dict[str, Any] | None:
+        """Build a validated `HistoryBasePointer` dict for a shallow copy-on-write fork."""
+        kept_count = len(kept_transcript)
+        if transcript_overridden:
+            if kept_count > len(source.transcript):
+                return None
+            # Only share lineage when the override is a strict prefix of source.transcript.
+            if any(
+                not self._messages_equal(a, b)
+                for a, b in zip(source.transcript[:kept_count], kept_transcript)
+            ):
+                return None
+
+        source_lineage = _resolve_rollout_lineage(
+            self,
+            source.id,
+            mode=LineageResolutionMode.PLAIN_FOR_REFERENCE,
+        )
+
+        source_history = (
+            source.context_snapshot.get("history")
+            if isinstance(source.context_snapshot, dict)
+            and isinstance(source.context_snapshot.get("history"), list)
+            else None
+        )
+        kept_history = (
+            kept_snapshot.get("history")
+            if isinstance(kept_snapshot, dict)
+            and isinstance(kept_snapshot.get("history"), list)
+            else None
+        )
+        snapshot_history_count: int | None = None
+        if (
+            source_history is not None
+            and kept_history is not None
+            and len(kept_history) <= len(source_history)
+            and all(
+                self._messages_equal(a, b)
+                for a, b in zip(source_history[: len(kept_history)], kept_history)
+            )
+        ):
+            snapshot_history_count = len(kept_history)
+
+        # If fork cutoff falls inside an earlier ancestor segment (multi-level fork
+        # truncated before the immediate parent's start), compress the pointer directly
+        # onto that ancestor segment (matching Codex `RolloutLineage::truncate_at`).
+        target_seg = source_lineage.segments[-1]
+        if kept_count < target_seg.start_ordinal:
+            for seg in source_lineage.segments:
+                seg_end = seg.end_ordinal_exclusive
+                if kept_count >= seg.start_ordinal and (seg_end is None or kept_count <= seg_end):
+                    target_seg = seg
+                    break
+
+        if target_seg.rollout_id != source.id:
+            target_local = self._read_lineage_local_transcript(
+                target_seg.rollout_id,
+                generation=target_seg.source_generation,
+            )
+            local_prefix_count = max(0, kept_count - target_seg.start_ordinal)
+            prefix_bytes = compute_transcript_prefix_bytes(target_local, local_prefix_count)
+            snap_count_for_target = (
+                snapshot_history_count
+                if snapshot_history_count is not None
+                and (
+                    target_seg.snapshot_end_exclusive is None
+                    or snapshot_history_count <= target_seg.snapshot_end_exclusive
+                )
+                and snapshot_history_count >= target_seg.snapshot_base_offset
+                else None
+            )
+            pointer = HistoryBasePointer(
+                thread_id=target_seg.rollout_id,
+                end_ordinal_exclusive=kept_count,
+                end_byte_offset=prefix_bytes,
+                source_generation=target_seg.source_generation,
+                snapshot_history_count=snap_count_for_target,
+                hides_parent=attach_to_source,
+            )
+            source_lineage.truncate_at(pointer)
+            return pointer.to_dict()
+
+        local_prefix_count = max(0, kept_count - target_seg.start_ordinal)
+        source_local = self._read_lineage_local_transcript(
+            source.id,
+            generation=target_seg.source_generation,
+        )
+        prefix_bytes = compute_transcript_prefix_bytes(source_local, local_prefix_count)
+        pointer = HistoryBasePointer(
+            thread_id=source.id,
+            end_ordinal_exclusive=kept_count,
+            end_byte_offset=prefix_bytes,
+            source_generation=target_seg.source_generation,
+            snapshot_history_count=snapshot_history_count,
+            hides_parent=attach_to_source,
+        )
+        return pointer.to_dict()
+
+    def _referenced_source_generations(self, conversation_id: str) -> set[int]:
+        """Collect immutable `source_generation` numbers pinned by live shallow forks."""
+        pinned: set[int] = set()
+        with self._process_lock:
+            for identifier, stamp in self._discover_summary_stamps().items():
+                if identifier == conversation_id:
+                    continue
+                try:
+                    summary = (
+                        self._summary_index.get(identifier)
+                        if self._summary_index_stamps.get(identifier) == stamp
+                        else self._load_summary(identifier, disk_stamp=stamp)
+                    )
+                except Exception:
+                    continue
+                if summary is None or not isinstance(summary.history_base, dict):
+                    continue
+                if str(summary.history_base.get("thread_id") or "").strip() == conversation_id:
+                    raw_gen = summary.history_base.get("source_generation")
+                    if isinstance(raw_gen, int) and not isinstance(raw_gen, bool) and raw_gen > 0:
+                        pinned.add(raw_gen)
+        return pinned
+
+    def _resolve_generation_for_lineage(
+        self,
+        conversation_id: str,
+        *,
+        generation: int | None = None,
+    ) -> tuple[int | None, Path | None, Path | None, Path | None]:
+        manifest = self._read_manifest(conversation_id, log_errors=False)
+        if manifest is not None:
+            if self._manifest_is_deleted(manifest):
+                return None, None, None, None
+            if generation is not None and generation > 0:
+                meta_p, trans_p, snap_p = self._generation_paths(conversation_id, generation)
+                if meta_p.exists() and history_exists(trans_p) and history_exists(snap_p):
+                    return generation, meta_p, trans_p, snap_p
+            gens = self._manifest_generations(manifest)
+            for gen in gens:
+                meta_p, trans_p, snap_p = self._generation_paths(conversation_id, gen)
+                if meta_p.exists() and history_exists(trans_p) and history_exists(snap_p):
+                    return gen, meta_p, trans_p, snap_p
+            return None, None, None, None
+        meta_p = self._meta_path_for(conversation_id)
+        trans_p = self._transcript_path_for(conversation_id)
+        snap_p = self._snapshot_path_for(conversation_id)
+        if meta_p.exists():
+            return 0, meta_p, trans_p, snap_p
+        return None, None, None, None
+
+    def _read_lineage_segment_info(
+        self,
+        conversation_id: str,
+        *,
+        generation: int | None = None,
+    ) -> dict[str, Any] | None:
+        gen, meta_p, trans_p, _snap_p = self._resolve_generation_for_lineage(
+            conversation_id,
+            generation=generation,
+        )
+        if gen is None or meta_p is None:
+            return None
+        if gen > 0:
+            meta_payload = self._read_generation_metadata(conversation_id, gen)
+        else:
+            meta_payload = json.loads(self._safe_read_text(meta_p, encoding="utf-8"))
+        local_count = meta_payload.get("local_message_count")
+        if local_count is None and not meta_payload.get("history_base"):
+            local_count = meta_payload.get("message_count")
+        return {
+            "generation": gen if gen > 0 else None,
+            "history_base": meta_payload.get("history_base"),
+            "local_message_count": int(local_count) if isinstance(local_count, int) else None,
+            "transcript_path": trans_p,
+        }
+
+    def _read_lineage_local_transcript(
+        self,
+        conversation_id: str,
+        *,
+        generation: int | None = None,
+    ) -> list[dict[str, Any]]:
+        gen, _meta_p, trans_p, _snap_p = self._resolve_generation_for_lineage(
+            conversation_id,
+            generation=generation,
+        )
+        if gen is None or trans_p is None or not history_exists(trans_p):
+            raise RolloutLineageError(
+                "missing_ancestor",
+                f"missing local transcript for lineage segment {conversation_id}",
+                ancestor_id=conversation_id,
+            )
+        return _normalize_loaded_transcript(self._read_transcript_path(trans_p, strict=True))
+
+    def _read_lineage_local_snapshot_history(
+        self,
+        conversation_id: str,
+        *,
+        generation: int | None = None,
+    ) -> list[Any]:
+        gen, _meta_p, _trans_p, snap_p = self._resolve_generation_for_lineage(
+            conversation_id,
+            generation=generation,
+        )
+        if gen is None or snap_p is None or not history_exists(snap_p):
+            return []
+        snap = self._read_snapshot_path(snap_p, strict=True)
+        if LINEAGE_HISTORY_DELTA_KEY in snap and isinstance(snap.get(LINEAGE_HISTORY_DELTA_KEY), list):
+            return list(snap[LINEAGE_HISTORY_DELTA_KEY])
+        history = snap.get("history")
+        return list(history) if isinstance(history, list) else []
+
     def _write_generation(self, record: ConversationRecord, generation: int) -> None:
         meta_path, transcript_path, snapshot_path = self._generation_paths(record.id, generation)
-        transcript_text, transcript_index = encode_transcript(record.transcript)
-        metadata = {**record.to_meta_dict(), "transcript_index_version": 1,
-                    "transcript_index": transcript_index,
-                    "public_context_snapshot": project_public_conversation(record, include_transcript=False)["context_snapshot"]}
-        self._safe_write_text(
-            meta_path,
-            json.dumps(metadata, ensure_ascii=False, separators=(",", ":")),
-            encoding="utf-8",
-        )
-        self._safe_write_text(transcript_path, transcript_text, encoding="utf-8")
-        self._safe_write_text(
-            snapshot_path,
-            json.dumps(record.context_snapshot or {}, ensure_ascii=False, separators=(",", ":")),
-            encoding="utf-8",
-        )
+        transcript_to_write = record.transcript
+        snapshot_to_write = copy.deepcopy(record.context_snapshot or {})
+        local_message_count: int | None = None
+
+        if record.history_base is not None:
+            base_ptr = HistoryBasePointer.from_dict(record.history_base)
+            if base_ptr is not None and len(record.transcript) >= base_ptr.end_ordinal_exclusive:
+                transcript_to_write = record.transcript[base_ptr.end_ordinal_exclusive :]
+                local_message_count = len(transcript_to_write)
+                if (
+                    base_ptr.snapshot_history_count is not None
+                    and isinstance(snapshot_to_write.get("history"), list)
+                    and len(snapshot_to_write["history"]) >= base_ptr.snapshot_history_count
+                ):
+                    delta_history = list(snapshot_to_write["history"][base_ptr.snapshot_history_count :])
+                    snapshot_to_write["history"] = []
+                    snapshot_to_write[LINEAGE_HISTORY_DELTA_KEY] = delta_history
+                    snapshot_to_write[LINEAGE_SNAPSHOT_BASE_COUNT_KEY] = base_ptr.snapshot_history_count
+            else:
+                # Copy-on-write fallback: full materialization.
+                record.history_base = None
+
+        transcript_text, transcript_index = encode_transcript(transcript_to_write)
+        metadata = {
+            **record.to_meta_dict(),
+            "public_context_snapshot": project_public_conversation(record, include_transcript=False)["context_snapshot"],
+        }
+        if local_message_count is not None:
+            metadata["local_message_count"] = local_message_count
+        else:
+            metadata["transcript_index_version"] = 1
+            metadata["transcript_index"] = transcript_index
+        with self._write_options(sync_parent=False):
+            self._safe_write_text(
+                meta_path,
+                json.dumps(metadata, ensure_ascii=False, separators=(",", ":")),
+                encoding="utf-8",
+            )
+            self._safe_write_text(transcript_path, transcript_text, encoding="utf-8")
+            self._safe_write_text(
+                snapshot_path,
+                json.dumps(snapshot_to_write, ensure_ascii=False, separators=(",", ":")),
+                encoding="utf-8",
+            )
 
     def _read_generation(
         self,
@@ -3163,6 +3783,34 @@ class ConversationRepository:
             meta_payload = self._read_generation_metadata(conversation_id, generation)
             transcript = self._read_transcript_path(transcript_path, strict=True)
             snapshot = self._read_snapshot_path(snapshot_path, strict=True)
+            raw_history_base = meta_payload.get("history_base")
+            if raw_history_base is not None:
+                if "local_message_count" in meta_payload and int(meta_payload["local_message_count"]) != len(transcript):
+                    raise ValueError("generation local message count mismatch")
+                lineage = _resolve_rollout_lineage(
+                    self,
+                    conversation_id,
+                    mode=LineageResolutionMode.EXISTING,
+                    leaf_history_base=raw_history_base,
+                    leaf_generation=generation,
+                )
+                merged_transcript = merge_lineage_transcript(
+                    self,
+                    lineage,
+                    leaf_delta_transcript=_normalize_loaded_transcript(transcript),
+                )
+                merged_snapshot = merge_lineage_context_snapshot(self, lineage, snapshot)
+                if "message_count" in meta_payload and int(meta_payload["message_count"]) != len(merged_transcript):
+                    raise ValueError("generation merged message count mismatch")
+                record = ConversationRecord.from_dict(
+                    {
+                        **meta_payload,
+                        "transcript": _normalize_loaded_transcript(merged_transcript),
+                        "context_snapshot": merged_snapshot,
+                    }
+                )
+                record.revision = generation
+                return record
             if "message_count" in meta_payload and int(meta_payload["message_count"]) != len(transcript):
                 raise ValueError("generation message count mismatch")
             record = ConversationRecord.from_dict(
@@ -3174,6 +3822,8 @@ class ConversationRepository:
             )
             record.revision = generation
             return record
+        except RolloutLineageError:
+            raise
         except Exception as exc:
             if log_errors:
                 logger.warning(
@@ -3338,15 +3988,43 @@ class ConversationRepository:
                     deleted.add(owner)
             yield deleted
 
+    @contextmanager
+    def _write_options(self, *, sync_file: bool = True, sync_parent: bool = True):
+        prev_file = getattr(self._write_sync_flags, "sync_file", True)
+        prev_parent = getattr(self._write_sync_flags, "sync_parent", True)
+        self._write_sync_flags.sync_file = sync_file
+        self._write_sync_flags.sync_parent = sync_parent
+        try:
+            yield
+        finally:
+            self._write_sync_flags.sync_file = prev_file
+            self._write_sync_flags.sync_parent = prev_parent
+
     def _safe_write_text(self, path: Path, text: str, encoding: str = "utf-8") -> None:
+        sync_file = getattr(self._write_sync_flags, "sync_file", True)
+        sync_parent = getattr(self._write_sync_flags, "sync_parent", True)
         for attempt in range(5):
             try:
                 if is_history_path(path):
                     with file_mutation_locks([path]):
-                        atomic_write_text(path, text, encoding=encoding)
+                        atomic_write_text(
+                            path,
+                            text,
+                            encoding=encoding,
+                            sync_file=sync_file,
+                            sync_parent=sync_parent,
+                            preserve_line_endings=False,
+                        )
                         compressed_history_path(path).unlink(missing_ok=True)
                 else:
-                    atomic_write_text(path, text, encoding=encoding)
+                    atomic_write_text(
+                        path,
+                        text,
+                        encoding=encoding,
+                        sync_file=sync_file,
+                        sync_parent=sync_parent,
+                        preserve_line_endings=False,
+                    )
                 return
             except (IOError, PermissionError) as e:
                 if attempt == 4:
@@ -3399,14 +4077,15 @@ class ConversationRepository:
             self._safe_write_text(self._store_instance_path, f"{instance_id}\n", encoding="utf-8")
             return instance_id
 
-    def _advance_store_revision_unlocked(self) -> int:
+    def _advance_store_revision_unlocked(self, *, sync_file: bool = True, sync_parent: bool = True) -> int:
         with self._store_lock():
             revision = self._read_store_revision_unlocked() + 1
-            self._safe_write_text(
-                self._store_revision_path,
-                f"{revision}\n",
-                encoding="utf-8",
-            )
+            with self._write_options(sync_file=sync_file, sync_parent=sync_parent):
+                self._safe_write_text(
+                    self._store_revision_path,
+                    f"{revision}\n",
+                    encoding="utf-8",
+                )
             return revision
 
     def _load_record_for_mutation(
@@ -3510,6 +4189,8 @@ class ConversationRepository:
                     record = self._read_committed_generation(
                         conversation_id, manifest, index, log_errors=attempt > 0,
                     )
+                except RolloutLineageError:
+                    raise
                 except (ConversationStorageCorruptError, ValueError, TypeError, KeyError) as exc:
                     generation_errors.append(str(exc))
                     continue

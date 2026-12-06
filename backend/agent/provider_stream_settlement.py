@@ -9,7 +9,7 @@ from typing import Any, Literal
 
 from backend.agent.message import AgentEvent
 from backend.agent.provider_attempt import ProviderAttempt
-from backend.agent.provider_stream_error_event import provider_error_details
+from backend.agent.provider_stream_error_event import parse_retry_after_seconds, provider_error_details
 from backend.agent.stream_attempt import StreamAttemptState, StreamTextState
 from backend.agent.tool_stream_tracker import StreamingToolTracker
 from backend.agent.stream_sanitizer import scrub_thinking_tags
@@ -206,7 +206,7 @@ async def settle_provider_stream(
 
 
 def record_provider_attempt_usage(*, llm, provider_attempt, stream_state, provider_raw_done,
-                                  budget_runtime, turn_usage, chain, raw=None) -> None:
+                                  budget_runtime, turn_usage, chain, raw=None, completed: bool | None = None) -> None:
     """Account for one provider attempt exactly once, including failed attempts."""
     if provider_attempt is None or provider_attempt.usage_settled:
         return
@@ -218,6 +218,7 @@ def record_provider_attempt_usage(*, llm, provider_attempt, stream_state, provid
     capabilities = capabilities_for_adapter(llm)
     model_id = str(summary.get("model") or request_raw.get("model") or provider_raw_done.get("model") or capabilities.model or "")
     request_usage = stream_state.usage
+    is_completed = bool(stream_state.provider_done) if completed is None else bool(completed)
     price_source = CostTracker.get_instance().record_usage_info(
         request_usage,
         model_id=model_id,
@@ -226,6 +227,7 @@ def record_provider_attempt_usage(*, llm, provider_attempt, stream_state, provid
         elapsed_sec=max(0.0, (epoch_ms() - provider_attempt.started_at) / 1000),
         model_cost=getattr(llm, "_request_model_costs", {}).get(model_id),
         usage_reported=provider_attempt.usage_reported,
+        completed=is_completed,
     )
     provider_attempt.usage_settled = True
     request_raw["price_source"] = price_source
@@ -253,17 +255,23 @@ async def complete_provider_response(*, retry_budget_boundary, budget_runtime, t
             recovery_error = StreamEvent(type=StreamEventType.ERROR,
                 content="stream closed before response.completed",
                 raw={"error_type": "stream_error", "provider_error_code": "provider_terminal_missing"})
+    parsed_retry_after = (
+        parse_retry_after_seconds(recovery_error.raw)
+        if recovery_error is not None
+        else None
+    )
     retry_after_deadline = (
-        failure_received_at + max(0.0, float(recovery_error.raw["retry_after_seconds"]))
-        if failure_received_at is not None and recovery_error.raw.get("retry_after_seconds") is not None
+        failure_received_at + parsed_retry_after
+        if failure_received_at is not None and parsed_retry_after is not None
         else None
     )
     if stream_state.committed_tool_ids and not state.stopped_reason and is_max_output_finish_reason(finish_reason):
         retry_budget_boundary = budget_runtime.consume_retry("provider_stream_after_tools")
-        context_builder.append_user_context(
-            "The provider response stopped after completed tool calls were accepted. Their results are retained. "
-            "Continue from those results; do not repeat successful operations just to replay the interrupted response."
-        )
+        if retry_budget_boundary is None:
+            context_builder.append_user_context(
+                "The provider response stopped after completed tool calls were accepted. Their results are retained. "
+                "Continue from those results; do not repeat successful operations just to replay the interrupted response."
+            )
     settlement = None
     async for update in settle_provider_stream(retry_budget_boundary=retry_budget_boundary,
         budget_runtime=budget_runtime, turn_kernel=turn_kernel, provider_attempt=provider_attempt,

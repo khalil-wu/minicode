@@ -1,6 +1,11 @@
 import { useI18n } from "../i18n";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { Check, GitBranch, GitCommitHorizontal, GitPullRequest, Sparkles, Upload } from "../lib/icons";
+import type { GitBranchSwitcherMode } from "../overlays/GitBranchSwitcherModal";
+
+const GitBranchSwitcherModal = lazy(() =>
+  import("../overlays/GitBranchSwitcherModal").then((m) => ({ default: m.GitBranchSwitcherModal })),
+);
 import { computeGitHistoryGraph, GIT_GRAPH_PALETTE } from "./gitHistoryGraph";
 import { apiBase, authHeaders, errorMessageFromResponseText, fetchWithTimeout } from "../protocol/api";
 import { appendWorkspaceOwner, workspaceFileOwner, workspaceRequestOwner, type WorkspaceRequestOwner } from "../protocol/workspace-owner";
@@ -21,6 +26,7 @@ interface DeliveryStatus extends Partial<WorkspaceRequestOwner> {
   stashes?: Array<{ ref: string; summary: string }>;
   detached: boolean; error?: string;
   rebase_in_progress?: boolean;
+  cherry_pick_in_progress?: boolean;
   github?: { eligible: boolean; host: string; available: boolean; authenticated: boolean | null; message: string; remote?: boolean };
   preferences: GitPreferences;
 }
@@ -40,7 +46,7 @@ export function GitDelivery(props: GitDeliveryProps) {
   return <GitDeliveryPanel key={props.workspaceRoot} {...props} />;
 }
 function GitDeliveryPanel({ workspaceRoot, stagedCount, onChanged, refreshKey = 0, active = true }: GitDeliveryProps) {
-  const { t: tr } = useI18n();
+  const { t: tr, locale } = useI18n();
   const [draft] = useState(() => safeJsonParse<Record<string, string>>(readLS("minicode.git.draft:" + workspaceRoot) ?? "{}", {}));
   const [status, setStatus] = useState<DeliveryStatus | null>(null);
   const [message, setMessage] = useState(draft.message ?? "");
@@ -67,6 +73,8 @@ function GitDeliveryPanel({ workspaceRoot, stagedCount, onChanged, refreshKey = 
   const [url, setUrl] = useState("");
   const [revision, setRevision] = useState(0);
   const [statusLoading, setStatusLoading] = useState(true);
+  const [branchSwitcherMode, setBranchSwitcherMode] = useState<GitBranchSwitcherMode | null>(null);
+  const commitTextareaRef = useRef<HTMLTextAreaElement>(null);
   const conversationId = useAppStore((state) => state.conversationId);
   const loaded = useRef<LoadedDelivery | null>(null);
   const operation = useRef<AbortController | null>(null);
@@ -98,9 +106,27 @@ function GitDeliveryPanel({ workspaceRoot, stagedCount, onChanged, refreshKey = 
   }, [workspaceRoot, conversationId]);
   useEffect(() => {
     const refreshPreferences = () => setRevision((value) => value + 1);
+    const onOpenCommit = () => {
+      if (!active) return;
+      requestAnimationFrame(() => {
+        commitTextareaRef.current?.scrollIntoView?.({ block: "nearest" });
+        commitTextareaRef.current?.focus();
+      });
+    };
+    const onCreateBranch = (event: Event) => {
+      if (!active || event.defaultPrevented) return;
+      event.preventDefault();
+      setBranchSwitcherMode("create");
+    };
     window.addEventListener("minicode-git-preferences-changed", refreshPreferences);
-    return () => window.removeEventListener("minicode-git-preferences-changed", refreshPreferences);
-  }, []);
+    window.addEventListener("git:open-commit", onOpenCommit);
+    window.addEventListener("git:create-branch", onCreateBranch);
+    return () => {
+      window.removeEventListener("minicode-git-preferences-changed", refreshPreferences);
+      window.removeEventListener("git:open-commit", onOpenCommit);
+      window.removeEventListener("git:create-branch", onCreateBranch);
+    };
+  }, [active]);
   useEffect(() => {
     if (!active) return;
     const controller = new AbortController();
@@ -262,7 +288,7 @@ function GitDeliveryPanel({ workspaceRoot, stagedCount, onChanged, refreshKey = 
       } else if (action === "rebase_start" || action === "rebase_abort") {
         setRebaseTarget("");
       }
-      if (historyOpen && (action === "commit" || action === "tag_create" || action === "cherry_pick" || action === "reset" || action.startsWith("rebase_"))) {
+      if (historyOpen && (action === "commit" || action === "tag_create" || action === "cherry_pick" || action === "cherry_pick_continue" || action === "reset" || action.startsWith("rebase_"))) {
         void loadHistory(0, false);
       }
       setRevision((value) => value + 1); onChanged();
@@ -271,7 +297,13 @@ function GitDeliveryPanel({ workspaceRoot, stagedCount, onChanged, refreshKey = 
         const msg = reason instanceof Error ? reason.message : String(reason);
         appendOutputLog("Git", "error", `${action}: ${msg}`);
         setError(msg);
-        if (action.startsWith("rebase_")) {
+        if (
+          action.startsWith("rebase_")
+          || action === "cherry_pick"
+          || action.startsWith("cherry_pick_")
+          || action === "stash_apply"
+          || action === "stash_pop"
+        ) {
           setRevision((value) => value + 1);
           onChanged();
         }
@@ -330,8 +362,38 @@ function GitDeliveryPanel({ workspaceRoot, stagedCount, onChanged, refreshKey = 
     : !github.authenticated ? draftPR ? tr("连接 GitHub 后可创建草稿 PR。") : tr("连接 GitHub 后可创建 PR。") : "";
   return <section className="mc-git-delivery" aria-label={tr("Git 交付")}>
     {status?.is_git_repo === false ? <button type="button" disabled={Boolean(busy)} onClick={() => void run("init")}><GitBranch size={14} />{tr("初始化 Git 仓库")}</button> : <>
-      <textarea aria-label={tr("提交说明")} placeholder={tr("提交说明…")} rows={3} value={message} onChange={(event) => setMessage(event.target.value)} disabled={Boolean(busy) && busy !== "generate_commit"} />
-      <button type="button" disabled={!status || !stagedCount || Boolean(busy)} onClick={() => void generate("commit")}><Sparkles size={13} />{busy === "generate_commit" ? tr("生成中…") : tr("生成提交说明")}</button>
+      <div className="mc-git-commit-box">
+        <textarea
+          ref={commitTextareaRef}
+          aria-label={tr("提交说明")}
+          placeholder={locale === "en-US" ? "Message (⌘Enter to commit)…" : "提交说明（⌘Enter 提交）…"}
+          rows={3}
+          value={message}
+          onChange={(event) => setMessage(event.target.value)}
+          onKeyDown={(event) => {
+            if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+              const canSubmit = amend
+                ? Boolean(status && status.commits.length && !busy)
+                : Boolean(status && message.trim() && stagedCount && !busy);
+              if (canSubmit) {
+                event.preventDefault();
+                void run("commit");
+              }
+            }
+          }}
+          disabled={Boolean(busy) && busy !== "generate_commit"}
+        />
+        <button
+          type="button"
+          className="mc-git-generate-inline"
+          aria-label={busy === "generate_commit" ? tr("生成中…") : tr("生成提交说明")}
+          title={busy === "generate_commit" ? tr("生成中…") : tr("生成提交说明")}
+          disabled={!status || !stagedCount || Boolean(busy)}
+          onClick={() => void generate("commit")}
+        >
+          <Sparkles size={13} aria-hidden="true" />
+        </button>
+      </div>
       <label className="mc-git-delivery-toggle">
         <input
           type="checkbox"
@@ -343,6 +405,7 @@ function GitDeliveryPanel({ workspaceRoot, stagedCount, onChanged, refreshKey = 
       </label>
       <button
         type="button"
+        className="mc-git-commit-primary"
         disabled={
           amend
             ? !status || !status.commits.length || Boolean(busy)
@@ -354,10 +417,64 @@ function GitDeliveryPanel({ workspaceRoot, stagedCount, onChanged, refreshKey = 
         {busy === "commit" ? tr("提交中…") : amend ? tr("修订上次提交") : tr("提交已暂存的 {count} 个文件", { count: stagedCount })}
       </button>
       <details><summary>{tr("分支与推送")}</summary><small>{status?.repo_root}<br />{status?.upstream ? tr("跟踪 {branch}", { branch: status.upstream }) : tr("尚未设置跟踪分支")}</small>
+        {status?.detached && (
+          <div className="mc-git-detached-callout" data-git-detached-work-here="true" style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid var(--accent-primary)", background: "var(--surface-soft)", marginBottom: 8, display: "flex", flexDirection: "column", gap: 6 }}>
+            <div style={{ fontSize: 12, fontWeight: 600 }}>
+              {locale === "en-US" ? "Detached HEAD (Worktree)" : "当前处于游离 HEAD（Worktree）"}
+            </div>
+            <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+              {locale === "en-US"
+                ? "Create a branch here to unlock Push and Pull Request actions."
+                : "在此创建并切换本地分支后即可解锁推送与创建 PR。"}
+            </div>
+            <div className="mc-git-delivery-row">
+              <input
+                aria-label={locale === "en-US" ? "Work here branch name" : "在此创建分支名称"}
+                placeholder="codex/worktree-branch"
+                value={branch}
+                disabled={Boolean(busy)}
+                onChange={(event) => setBranch(event.target.value)}
+              />
+              <button
+                type="button"
+                data-git-work-here-submit="true"
+                disabled={!status || !branch.trim() || Boolean(busy)}
+                onClick={() => void run("branch")}
+              >
+                <GitBranch size={13} />
+                {locale === "en-US" ? "Work here" : "在此创建分支"}
+              </button>
+            </div>
+          </div>
+        )}
+        <div className="mc-git-delivery-row">
+          <button
+            type="button"
+            data-git-open-branch-switcher="true"
+            disabled={!status || Boolean(busy)}
+            onClick={() => setBranchSwitcherMode("switch")}
+          >
+            <GitBranch size={13} />
+            {locale === "en-US" ? "Switch / create branch…" : "切换 / 新建分支…"}
+          </button>
+        </div>
         <div className="mc-git-delivery-row"><input aria-label={tr("新分支名称")} placeholder={tr("新分支名称")} value={branch} onChange={(event) => setBranch(event.target.value)} /><button type="button" disabled={!status || !branch.trim() || Boolean(busy)} onClick={() => void run("branch")}>{tr("创建")}</button></div>
-        <div className="mc-git-delivery-row"><SelectMenu ariaLabel={tr("推送远端")} value={remote} onValueChange={setRemote} disabled={Boolean(busy) || !status?.remotes?.length} style={{ flex: 1, minWidth: 0 }}>{!status?.remotes?.length && <option value="">{tr("没有远端")}</option>}{status?.remotes?.map((item) => <option key={item} value={item}>{item}</option>)}</SelectMenu>
+        <div className="mc-git-delivery-row"><SelectMenu popoverClassName="mc-editor-select-popover" ariaLabel={tr("推送远端")} value={remote} onValueChange={setRemote} disabled={Boolean(busy) || !status?.remotes?.length} style={{ flex: 1, minWidth: 0 }}>{!status?.remotes?.length && <option value="">{tr("没有远端")}</option>}{status?.remotes?.map((item) => <option key={item} value={item}>{item}</option>)}</SelectMenu>
           <button type="button" disabled={!remote || Boolean(busy) || status?.detached} onClick={() => void run("push")}><Upload size={13} />{tr("推送")}</button></div>
       </details>
+      {status?.cherry_pick_in_progress && (
+        <details open>
+          <summary>{locale === "en-US" ? "Cherry-pick (in progress)" : "Cherry-pick（进行中）"}</summary>
+          <div className="mc-git-delivery-row">
+            <button type="button" disabled={Boolean(busy)} onClick={() => void run("cherry_pick_continue")}>
+              {locale === "en-US" ? "Continue cherry-pick" : "继续 Cherry-pick"}
+            </button>
+            <button type="button" disabled={Boolean(busy)} onClick={() => void run("cherry_pick_abort")}>
+              {locale === "en-US" ? "Abort cherry-pick" : "中止 Cherry-pick"}
+            </button>
+          </div>
+        </details>
+      )}
       <details open={Boolean(status?.rebase_in_progress)}>
         <summary>{status?.rebase_in_progress ? tr("变基（进行中）") : tr("变基（Rebase）")}</summary>
         {status?.rebase_in_progress ? (
@@ -469,6 +586,20 @@ function GitDeliveryPanel({ workspaceRoot, stagedCount, onChanged, refreshKey = 
                   const stroke = GIT_GRAPH_PALETTE[inc.colorIndex % GIT_GRAPH_PALETTE.length];
                   return <line key={`in-${inc.lane}`} x1={x} y1={0} x2={x} y2={midY} stroke={stroke} strokeWidth={1.6} />;
                 })}
+                {graphRow.convergingEdges.map((edge, idx) => {
+                  const x1 = edge.fromLane * laneStep + 8;
+                  const x2 = edge.toLane * laneStep + 8;
+                  const stroke = GIT_GRAPH_PALETTE[edge.colorIndex % GIT_GRAPH_PALETTE.length];
+                  return (
+                    <path
+                      key={`conv-${idx}`}
+                      d={`M ${x1} 0 C ${x1} ${midY * 0.7}, ${x2} ${midY * 0.3}, ${x2} ${midY}`}
+                      fill="none"
+                      stroke={stroke}
+                      strokeWidth={1.5}
+                    />
+                  );
+                })}
                 {graphRow.outgoingEdges.map((edge, idx) => {
                   const x1 = edge.fromLane * laneStep + 8;
                   const x2 = edge.toLane * laneStep + 8;
@@ -530,5 +661,18 @@ function GitDeliveryPanel({ workspaceRoot, stagedCount, onChanged, refreshKey = 
     </>}
     {error && <p role="alert">{error}</p>}{feedback && <p role="status"><Check size={13} />{feedback}</p>}
     {url && <button type="button" onClick={() => void openExternal(url)}>{tr("打开 PR")}</button>}
+    {branchSwitcherMode && (
+      <Suspense fallback={null}>
+        <GitBranchSwitcherModal
+          workspaceRoot={workspaceRoot}
+          initialMode={branchSwitcherMode}
+          onClose={() => setBranchSwitcherMode(null)}
+          onChanged={() => {
+            setRevision((value) => value + 1);
+            onChanged();
+          }}
+        />
+      </Suspense>
+    )}
   </section>;
 }

@@ -19,5 +19,6 @@
   "已停止等待": "Stopped waiting",
   "运行 {duration} 后停止": "Stopped after {duration}",
   "运行 {duration} 后停止命令": "Stopped command after {duration}",
-  "退出码 {code}": "Exit code {code}"
+  "退出码 {code}": "Exit code {code}",
+  "agent.working": "Working"
 }

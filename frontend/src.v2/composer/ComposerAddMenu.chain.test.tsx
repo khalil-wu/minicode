@@ -1,8 +1,12 @@
 /* @vitest-environment jsdom */
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { FooterRow } from "./FooterRow";
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { FooterRow, loadComposerAddMenu, loadModelPickerMenu } from "./FooterRow";
 import { useAppStore } from "../stores";
+
+beforeAll(async () => {
+  await Promise.all([loadComposerAddMenu(), loadModelPickerMenu()]);
+});
 // These cases exercise the supported literal-input mode. Rich editing has its own document/IME suite.
 beforeEach(() => useAppStore.setState({ composerPlainTextMode: true, composerDraftsReady: true }));
 vi.mock("./RichComposerEditor", async load => {
@@ -42,7 +46,8 @@ vi.mock("../desktop/runtime", () => {
   const nativeDesktop = { attachments: { pickFiles: remote.nativePick }, preferences: {
     get: async () => null, onChanged: () => () => {},
   } };
-  return { isDesktop: () => remote.desktop, desktop: () => remote.desktop ? nativeDesktop : undefined,
+  return { runtime: () => (typeof window !== "undefined" ? window.__MINICODE_RUNTIME__ : undefined),
+    isDesktop: () => remote.desktop, desktop: () => remote.desktop ? nativeDesktop : undefined,
     pickDirectory: vi.fn(), remoteDirectoryEntries: remote.list,
     fsListTree: vi.fn(async () => ({ files: [] })), fsSearchFiles: vi.fn(async () => ({ files: [] })) };
 });

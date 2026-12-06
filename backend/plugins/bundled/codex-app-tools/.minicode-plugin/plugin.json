@@ -1,0 +1,12 @@
+{
+  "name": "codex-app-tools",
+  "version": "1.0.0",
+  "description": "Exposes MiniCode cross-thread visibility, messaging, delegation, workspace, sidebar, automation, worktree, and desktop orchestration tools through one local MCP server.",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "Codex App Tools",
+    "shortDescription": "Cross-thread & desktop orchestration MCP",
+    "developerName": "MiniCode",
+    "category": "Developer Tools"
+  }
+}

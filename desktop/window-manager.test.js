@@ -82,3 +82,514 @@ test("default and minimum bounds of a standard main window align with Codex Desk
     fs.rmSync(tmpUserData, { recursive: true, force: true });
   }
 });
+
+test("W11DESK-14: CUA PiP floating window loads HTML shell once, pushes incremental frames via IPC, and authenticates 4 controls", async (t) => {
+  const vm = require("node:vm");
+  const { EventEmitter } = require("node:events");
+  const {
+    createCuaPipWindowController,
+    CUA_PIP_FRAME_CHANNEL,
+    CUA_PIP_CONTROL_CHANNEL,
+  } = require("./cua-pip-window");
+
+  // 1) Verify cua-pip-preload.js runs cleanly in sandboxed VM and exposes only minicodeCuaPipBridge
+  const exposed = {};
+  const preloadListeners = new Map();
+  const preloadInvokes = [];
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "cua-pip-preload.js"), "utf8"), {
+    require(name) {
+      assert.equal(name, "electron", "cua-pip-preload.js must only require electron");
+      return {
+        contextBridge: { exposeInMainWorld: (key, api) => { exposed[key] = api; } },
+        ipcRenderer: {
+          on: (ch, fn) => preloadListeners.set(ch, fn),
+          removeListener: (ch) => preloadListeners.delete(ch),
+          invoke: (ch, payload) => { preloadInvokes.push({ ch, payload }); return Promise.resolve({ ok: true }); },
+        },
+      };
+    },
+  });
+  assert.deepEqual(Object.keys(exposed), ["minicodeCuaPipBridge"]);
+  await exposed.minicodeCuaPipBridge.control("return-to-main", { conversationId: "c1" });
+  assert.equal(preloadInvokes[0].ch, CUA_PIP_CONTROL_CHANNEL);
+  assert.equal(preloadInvokes[0].payload.action, "return-to-main");
+
+  // 2) Full controller lifecycle with mock BrowserWindow, ipcMain, screen
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-cua-pip-"));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const prefsPath = path.join(tmpDir, "cua-pip-state.json");
+  const ipcHandlers = new Map();
+  const ipcMain = {
+    handle: (ch, fn) => ipcHandlers.set(ch, fn),
+    removeHandler: (ch) => ipcHandlers.delete(ch),
+  };
+  const screenEmitter = new EventEmitter();
+  screenEmitter.getPrimaryDisplay = () => ({ workArea: { x: 0, y: 0, width: 1440, height: 900 } });
+  const createdWindows = [];
+  class FakePipWindow extends EventEmitter {
+    constructor(opts) {
+      super();
+      this.options = opts;
+      this.destroyed = false;
+      this.visible = false;
+      this.bounds = { x: opts.x, y: opts.y, width: opts.width, height: opts.height };
+      this.loadedUrls = [];
+      this.sent = [];
+      this.workspaceCalls = [];
+      this.webContents = Object.assign(new EventEmitter(), {
+        setWindowOpenHandler() {},
+        send: (ch, payload) => this.sent.push({ ch, payload }),
+      });
+      createdWindows.push(this);
+    }
+    isDestroyed() { return this.destroyed; }
+    isVisible() { return this.visible; }
+    show() { this.visible = true; }
+    showInactive() { this.visible = true; }
+    hide() { this.visible = false; }
+    setMenuBarVisibility() {}
+    setAlwaysOnTop() {}
+    setVisibleOnAllWorkspaces(...args) { this.workspaceCalls.push(args); }
+    setBounds(b) { this.bounds = b; }
+    getBounds() { return this.bounds; }
+    loadURL(url) { this.loadedUrls.push(url); return Promise.resolve(); }
+    destroy() { this.destroyed = true; this.visible = false; this.emit("closed"); }
+  }
+
+  const actions = [];
+  const pip = createCuaPipWindowController({
+    BrowserWindow: FakePipWindow,
+    ipcMain,
+    screen: screenEmitter,
+    nativeTheme: { shouldUseDarkColors: true },
+    preferencesPath: prefsPath,
+    platform: "darwin",
+    onReturnToMain: (cid) => actions.push(["return", cid]),
+    onExpandToSidebar: (cid) => actions.push(["sidebar", cid]),
+    onSendToPet: (info) => actions.push(["pet", info.conversationId]),
+  });
+  t.after(() => pip.dispose());
+
+  const shown = pip.show({ conversationId: "conv-1" });
+  assert.equal(shown.visible, true);
+  assert.equal(createdWindows.length, 1);
+  const win = createdWindows[0];
+  assert.equal(win.options.type, "panel");
+  assert.equal(win.options.webPreferences.sandbox, true);
+  assert.equal(win.options.webPreferences.nodeIntegration, false);
+  assert.equal(win.options.webPreferences.preload, path.join(__dirname, "cua-pip-preload.js"));
+  assert.deepEqual(win.workspaceCalls[0], [true, { visibleOnFullScreen: true, skipTransformProcessType: true }]);
+  assert.equal(win.loadedUrls.length, 1);
+
+  // W10DW4-04: Frames pushed BEFORE did-finish-load are queued and replayed on did-finish-load (0 dropped first frames)
+  const tinyPng = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+  const earlyPush = pip.pushFrame({ conversationId: "conv-1", title: "Frame 1", dataUrl: tinyPng, width: 1280, height: 720, cursor: { visible: true, x: 40, y: 50 } });
+  assert.equal(earlyPush.queued, true);
+  assert.equal(win.sent.length, 0, "must queue initial state/frame until did-finish-load");
+  win.webContents.emit("did-finish-load");
+  assert.equal(win.sent.filter(m => m.ch === CUA_PIP_FRAME_CHANNEL).length, 1, "must replay queued first frame on did-finish-load");
+  assert.equal(win.sent.filter(m => m.ch === "minicode:cuaPip:state").length, 1, "must replay queued state on did-finish-load");
+
+  // Subsequent frame pushes stream immediately via IPC without reloading loadURL
+  pip.pushFrame({ conversationId: "conv-1", title: "Frame 2", dataUrl: tinyPng, width: 1280, height: 720, cursor: { visible: true, x: 80, y: 90 } });
+  assert.equal(win.loadedUrls.length, 1, "pushFrame must NEVER reload HTML via loadURL");
+  assert.equal(win.sent.filter(m => m.ch === CUA_PIP_FRAME_CHANNEL).length, 2);
+  assert.throws(() => pip.pushFrame({ dataUrl: "https://evil.example/x.png" }), TypeError);
+
+  // W10DW4-04: Resize burst debounces disk writes and flushes on dispose
+  const writeSpy = t.mock.method(fs, "writeFileSync");
+  const writesBeforeResize = writeSpy.mock.callCount();
+  win.bounds = { x: 0, y: 0, width: 400, height: 260 };
+  win.emit("resize");
+  win.bounds = { x: 0, y: 0, width: 420, height: 280 };
+  win.emit("resize");
+  assert.equal(writeSpy.mock.callCount(), writesBeforeResize, "rapid resize events must be debounced rather than writing synchronously per pixel");
+  writeSpy.mock.restore();
+
+  // Sender-authenticated IPC control handler
+  const handler = ipcHandlers.get(CUA_PIP_CONTROL_CHANNEL);
+  assert.throws(() => handler({ sender: {} }, { action: "return-to-main" }), { code: "ERR_UNTRUSTED_IPC_SENDER" });
+
+  await handler({ sender: win.webContents }, { action: "toggle-position" });
+  assert.equal(pip.getState().position, "bottom-left");
+  await handler({ sender: win.webContents }, { action: "return-to-main", conversationId: "conv-1" });
+  assert.deepEqual(actions[0], ["return", "conv-1"]);
+  pip.show({ conversationId: "conv-1" });
+  await handler({ sender: win.webContents }, { action: "expand-sidebar", conversationId: "conv-1" });
+  assert.deepEqual(actions[1], ["sidebar", "conv-1"]);
+  pip.show({ conversationId: "conv-1" });
+  await handler({ sender: win.webContents }, { action: "send-to-pet", conversationId: "conv-1" });
+  assert.deepEqual(actions[2], ["pet", "conv-1"]);
+
+  // Hide-chat & hide-all persist across controller restarts
+  await handler({ sender: win.webContents }, { action: "hide-chat", conversationId: "conv-1" });
+  assert.equal(pip.show({ conversationId: "conv-1" }).visible, false, "hidden chat must stay hidden unless forced");
+  await handler({ sender: win.webContents }, { action: "hide-all" });
+  assert.equal(pip.getState().hiddenGlobally, true);
+
+  pip.dispose();
+  assert.equal(screenEmitter.listenerCount("display-added"), 0);
+  assert.equal(ipcHandlers.has(CUA_PIP_CONTROL_CHANNEL), false);
+
+  const reloaded = createCuaPipWindowController({
+    BrowserWindow: FakePipWindow,
+    ipcMain,
+    screen: screenEmitter,
+    preferencesPath: prefsPath,
+    platform: "win32",
+  });
+  t.after(() => reloaded.dispose());
+  assert.equal(reloaded.getState().position, "bottom-left");
+  assert.equal(reloaded.getState().hiddenGlobally, true);
+  assert.deepEqual(reloaded.getState().hiddenConversations, ["conv-1"]);
+  reloaded.show({ conversationId: "conv-1", force: true });
+  const winWin = createdWindows[1];
+  assert.equal(winWin.options.accentColor, false);
+  assert.equal(winWin.options.roundedCorners, false);
+  assert.equal(winWin.options.thickFrame, false);
+});
+
+test("UI13-10 & W8DT1-14: setWindowTitle updates native title safely and isTrustedRendererUrl validates app://- custom protocol host", () => {
+  const { setWindowTitle } = require("./window-manager");
+  let appliedTitle = "";
+  const fakeWin = {
+    webContents: {},
+    isDestroyed: () => false,
+    setTitle: (title) => { appliedTitle = title; },
+  };
+  assert.equal(setWindowTitle(fakeWin, "  Fix Auth\r\nBug  "), "Fix Auth Bug");
+  assert.equal(appliedTitle, "Fix Auth Bug");
+  assert.equal(setWindowTitle(fakeWin, "   "), "MiniCode");
+  assert.equal(appliedTitle, "MiniCode");
+
+  const appTarget = { type: "url", value: "app://-/index.html" };
+  assert.equal(isTrustedRendererUrl(appTarget, "app://-/index.html"), true);
+  assert.equal(isTrustedRendererUrl(appTarget, "app://-/settings"), true);
+  assert.equal(isTrustedRendererUrl(appTarget, "app://evil/index.html"), false);
+  assert.equal(isTrustedRendererUrl(appTarget, "https://evil.example/"), false);
+});
+
+test("UI-03 & W8VIS-11: macOS trafficLightPosition and geometry tokens align with Codex v26.1120 (46px/44px headers, 275px sidebar, context usage ring default true)", (t) => {
+  const { WINDOW_GEOMETRY_TOKENS, windowButtonPosition } = require("./window-manager");
+  const preferences = require("./preferences");
+
+  assert.equal(WINDOW_GEOMETRY_TOKENS.toolbarHeight, 46);
+  assert.equal(WINDOW_GEOMETRY_TOKENS.compactHeaderHeight, 44);
+  assert.equal(WINDOW_GEOMETRY_TOKENS.windowsTitleBarHeight, 36);
+  assert.equal(WINDOW_GEOMETRY_TOKENS.defaultSidebarWidth, 275);
+  assert.deepEqual(windowButtonPosition(1, 46), { x: 16, y: 16 });
+  assert.deepEqual(windowButtonPosition(1, 44), { x: 16, y: 15 });
+  assert.deepEqual(windowButtonPosition(1.25, 46), { x: 16, y: 22 });
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-w8vis11-prefs-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "preferences.json");
+  preferences.init(file);
+  assert.equal(preferences.getPreferences().showContextWindowUsage, true);
+  assert.equal(preferences.initializeSidebarWidth().width, 275);
+  preferences.setPreferences({ showContextWindowUsage: false });
+  preferences.init(file);
+  assert.equal(preferences.getPreferences().showContextWindowUsage, false);
+});
+
+test("W11SET-03: dual-screen presentation slideshow syncs slides/notes/timer and IPC ensureHost never leaks adminToken or mcpToken", async (t) => {
+  const vm = require("node:vm");
+  const { EventEmitter } = require("node:events");
+  const { createArtifactSessionHost } = require("./artifact-session-host");
+
+  const createdWindows = [];
+  class FakeSlideshowWindow extends EventEmitter {
+    constructor(options) {
+      super();
+      this.options = options;
+      this.destroyed = false;
+      this.sent = [];
+      this.loadedUrls = [];
+      this.webContents = Object.assign(new EventEmitter(), {
+        id: createdWindows.length + 100,
+        send: (ch, payload) => this.sent.push({ ch, payload }),
+        setWindowOpenHandler: () => {},
+        getZoomFactor: () => 1,
+      });
+      createdWindows.push(this);
+    }
+    loadURL(url) { this.loadedUrls.push(url); return Promise.resolve(); }
+    isDestroyed() { return this.destroyed; }
+    close() { if (!this.destroyed) { this.destroyed = true; this.emit("closed"); } }
+  }
+
+  const wmBox = { exports: {} };
+  const wmSource = fs.readFileSync(path.join(__dirname, "window-manager.js"), "utf8");
+  vm.runInNewContext(wmSource, {
+    module: wmBox,
+    exports: wmBox.exports,
+    __dirname,
+    __filename: path.join(__dirname, "window-manager.js"),
+    process,
+    console,
+    Buffer,
+    URL,
+    setTimeout,
+    clearTimeout,
+    require: (name) => {
+      if (name === "electron") {
+        return {
+          BrowserWindow: FakeSlideshowWindow,
+          shell: {},
+          dialog: {},
+          screen: {
+            getAllDisplays: () => [
+              { id: 1, bounds: { x: 0, y: 0, width: 1440, height: 900 }, workArea: { x: 0, y: 25, width: 1440, height: 875 } },
+              { id: 2, bounds: { x: 1440, y: 0, width: 1920, height: 1080 }, workArea: { x: 1440, y: 0, width: 1920, height: 1080 } },
+            ],
+          },
+        };
+      }
+      return require(name);
+    },
+  });
+  const wm = wmBox.exports;
+
+  const ownerSent = [];
+  const ownerWin = {
+    isDestroyed: () => false,
+    webContents: { mainFrame: { url: "file:///minicode/index.html" }, getURL: () => "file:///minicode/index.html", send: (ch, p) => ownerSent.push({ ch, p }) },
+  };
+  const opened = wm.openPresentationSlideshowWindow({
+    sessionId: "deck-show-1",
+    title: "Board Review",
+    slides: [
+      { id: "s1", background: "#000", elements: [], speakerNotes: "Welcome" },
+      { id: "s2", background: "#fff", elements: [], speakerNotes: "Revenue breakdown" },
+    ],
+    withNotes: true,
+    fullscreen: true,
+    ownerWindow: ownerWin,
+  });
+  assert.equal(opened.stageWindowOpen, true);
+  assert.equal(opened.notesWindowOpen, true);
+  assert.equal(createdWindows.length, 2);
+  assert.equal(createdWindows[0].options.x, 1440, "stage slideshow window must target secondary display when available");
+  assert.equal(createdWindows[0].options.fullscreen, true);
+  assert.equal(createdWindows[0].options.webPreferences.sandbox, true);
+  assert.equal(createdWindows[1].options.x, 0, "presenter notes window must target primary display");
+
+  const synced = wm.syncPresentationSlideshow("deck-show-1", {
+    currentSlideIndex: 1,
+    speakerNotes: "Updated revenue notes",
+    timerAction: "pause",
+  });
+  assert.equal(synced.currentSlideIndex, 1);
+  assert.equal(synced.speakerNotes, "Updated revenue notes");
+  assert.equal(synced.timerRunning, false);
+  assert.ok(createdWindows[1].sent.some((m) => m.ch === "minicode:artifactSession:slideshowState" && m.payload.currentSlideIndex === 1));
+  assert.ok(ownerSent.some((m) => m.ch === "minicode:artifactSession:slideshowState" && m.p.speakerNotes === "Updated revenue notes"));
+
+  // Closing the stage window tears down the paired notes window cleanly
+  createdWindows[0].close();
+  assert.equal(createdWindows[1].isDestroyed(), true);
+  assert.equal(wm.getPresentationSlideshowState("deck-show-1"), null);
+
+  // Verify IPC ensureHost exposes ONLY viewerToken (never adminToken or mcpToken)
+  const host = createArtifactSessionHost();
+  t.after(() => host.dispose());
+  const handlers = new Map();
+  const ipcBox = { exports: {} };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "ipc-handlers.js"), "utf8"), {
+    module: ipcBox,
+    exports: ipcBox.exports,
+    __dirname,
+    __filename: path.join(__dirname, "ipc-handlers.js"),
+    process,
+    console,
+    Buffer,
+    URL,
+    require: (name) => (name === "electron"
+      ? { ipcMain: { on() {}, handle: (ch, fn) => handlers.set(ch, fn) }, app: { getPath: () => os.tmpdir(), getLocale: () => "en-US" }, dialog: {}, shell: {}, Menu: {}, nativeImage: {} }
+      : require(name)),
+  });
+  ipcBox.exports.init({
+    artifactSessionHost: host,
+    getWindowForSender: () => ownerWin,
+    getWindowRecord: () => ({ windowInstanceId: "art-win-1" }),
+  });
+  ipcBox.exports.registerIpcHandlers();
+  const ev = { sender: ownerWin.webContents, senderFrame: ownerWin.webContents.mainFrame };
+  const bootstrap = await handlers.get("minicode:artifactSession:ensureHost")(ev);
+  assert.equal(bootstrap.running, true);
+  assert.ok(typeof bootstrap.viewerToken === "string" && bootstrap.viewerToken.length === 64);
+  assert.equal("adminToken" in bootstrap, false, "IPC ensureHost must NEVER leak adminToken to renderer");
+  assert.equal("mcpToken" in bootstrap, false, "IPC ensureHost must NEVER leak mcpToken to renderer");
+  assert.equal("tokens" in bootstrap, false, "IPC ensureHost must NEVER leak full token bundle to renderer");
+
+  // W10DW8-02: Slideshow windows attach presentation-slideshow-preload.js, render via safe DOM script (no innerHTML),
+  // and closePresentationSlideshowsForOwner / closeAllPresentationSlideshows leave zero orphan windows.
+  const opened2 = wm.openPresentationSlideshowWindow({
+    sessionId: "deck-show-2",
+    title: "Owner Cleanup Deck",
+    slides: [{ id: "s1", background: "#111111", elements: [{ kind: "text", text: "Hello" }], speakerNotes: "Note 1" }],
+    withNotes: true,
+    ownerWindow: ownerWin,
+  });
+  assert.equal(opened2.stageWindowOpen, true);
+  const stageWin2 = createdWindows.at(-2);
+  const notesWin2 = createdWindows.at(-1);
+  assert.ok(stageWin2.options.webPreferences.preload.endsWith("presentation-slideshow-preload.js"));
+  assert.ok(notesWin2.options.webPreferences.preload.endsWith("presentation-slideshow-preload.js"));
+  const decodedHtml = decodeURIComponent(stageWin2.loadedUrls[0].split(",")[1]);
+  assert.ok(decodedHtml.includes("__MINICODE_SLIDESHOW__.onSlideshowState"));
+  assert.equal(decodedHtml.includes("innerHTML"), false, "slideshow renderer must never use innerHTML");
+  assert.equal(wm.closePresentationSlideshowsForOwner(ownerWin), 1);
+  assert.equal(stageWin2.isDestroyed(), true);
+  assert.equal(notesWin2.isDestroyed(), true);
+  assert.equal(wm.getPresentationSlideshowState("deck-show-2"), null);
+
+  // Verify presentation-slideshow-preload exposes only read-only onSlideshowState
+  let exposedSlideshowBridge = null;
+  const preloadListeners = new Map();
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "presentation-slideshow-preload.js"), "utf8"), {
+    require: () => ({
+      contextBridge: { exposeInMainWorld: (_k, v) => { exposedSlideshowBridge = v; } },
+      ipcRenderer: {
+        on: (ch, fn) => preloadListeners.set(ch, fn),
+        removeListener: (ch) => preloadListeners.delete(ch),
+      },
+    }),
+  });
+  assert.deepEqual(Object.keys(exposedSlideshowBridge), ["onSlideshowState"]);
+  let seenSlide = null;
+  const unsub = exposedSlideshowBridge.onSlideshowState((st) => { seenSlide = st; });
+  preloadListeners.get("minicode:artifactSession:slideshowState")({}, { currentSlideIndex: 2 });
+  assert.equal(seenSlide.currentSlideIndex, 2);
+  unsub();
+  assert.equal(preloadListeners.size, 0);
+
+  // Verify main.js wires owner/quit slideshow cleanup & relay cancel and ipc-handlers does not double-sync slideshow
+  const mainSrc = fs.readFileSync(path.join(__dirname, "main.js"), "utf8");
+  assert.ok(mainSrc.includes("closePresentationSlideshowsForOwner"));
+  assert.ok(mainSrc.includes("closeAllPresentationSlideshows"));
+  assert.ok(mainSrc.includes("cancelRelaysForWindow"));
+  const ipcSrc = fs.readFileSync(path.join(__dirname, "ipc-handlers.js"), "utf8");
+  const applyOpsBlock = ipcSrc.match(/ipcMain\.handle\("minicode:artifactSession:applyOps"[\s\S]*?\}\)\);/)[0];
+  assert.equal(applyOpsBlock.includes("syncPresentationSlideshow"), false, "applyOps must not duplicate main.js slideshow sync");
+});
+
+test("DESK-004: macOS closing the last primary window hides and preserves resources, handles fullscreen exit, restores on activate, and destroys on real quit", async () => {
+  const vm = require("node:vm");
+  const crypto = require("node:crypto");
+  class MemoryWindow extends EventEmitter {
+    constructor() {
+      super();
+      this.destroyed = false;
+      this.hidden = false;
+      this.shownCount = 0;
+      this.focusedCount = 0;
+      this.fullScreen = false;
+      this.webContents = Object.assign(new EventEmitter(), {
+        setWindowOpenHandler() {},
+        send() {},
+        isDestroyed: () => this.destroyed,
+        getZoomFactor: () => 1,
+      });
+    }
+    close() {
+      const event = { defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
+      this.emit("close", event);
+      this.closePrevented = event.defaultPrevented;
+      if (!event.defaultPrevented) {
+        this.destroyed = true;
+        this.emit("closed");
+      }
+    }
+    isDestroyed() { return this.destroyed; }
+    isMinimized() { return false; }
+    isFocused() { return false; }
+    hide() { this.hidden = true; }
+    show() { this.hidden = false; this.shownCount += 1; }
+    focus() { this.focusedCount += 1; }
+    isFullScreen() { return this.fullScreen; }
+    setFullScreen(value) { this.fullScreen = value; if (!value) this.emit("leave-full-screen"); }
+    setWindowButtonPosition() {}
+    isMaximized() { return false; }
+    getBounds() { return { x: 0, y: 0, width: 1280, height: 820 }; }
+    getNormalBounds() { return this.getBounds(); }
+    async loadURL() {}
+    async loadFile() {}
+  }
+  let closedCallbacks = 0;
+  let persistedGeometry = 0;
+  const electron = {
+    BrowserWindow: MemoryWindow,
+    shell: {},
+    dialog: {},
+    nativeTheme: { shouldUseDarkColors: true },
+    app: { getPath: () => "/audit/user-data", getLocale: () => "en-US", isPackaged: false },
+  };
+  const source = fs.readFileSync(path.join(__dirname, "window-manager.js"), "utf8");
+  const box = { exports: {} };
+  vm.runInNewContext(source, {
+    module: box,
+    exports: box.exports,
+    process: { platform: "darwin", cwd: () => "/audit", env: {} },
+    Buffer,
+    URL,
+    setTimeout: () => ({ unref() {} }),
+    clearTimeout() {},
+    require(name) {
+      if (name === "node:fs") return { existsSync: () => false };
+      if (name === "node:path") return path;
+      if (name === "node:crypto") return crypto;
+      if (name === "electron") return electron;
+      if (name === "./preferences") return { getPreferences: () => ({}), needsCloseConfirmation: () => false };
+      if (name === "./utils") return { atomicWriteTextSync() { persistedGeometry += 1; } };
+      return require(name);
+    },
+  });
+  const manager = box.exports;
+  manager.init({
+    frontendDevUrl: "http://fixture.invalid",
+    onMainWindowClosed() { closedCallbacks += 1; },
+  });
+
+  // 1) Normal last primary window close hides instead of destroying
+  const win1 = await manager.createNewWindow();
+  win1.close();
+  assert.equal(win1.closePrevented, true);
+  assert.equal(win1.hidden, true);
+  assert.equal(win1.destroyed, false);
+  assert.equal(manager.getMainWindows().length, 1);
+  assert.equal(closedCallbacks, 0);
+  assert.ok(persistedGeometry >= 1);
+
+  // 2) showLastActivePrimaryWindow restores the hidden live window
+  const restored = manager.showLastActivePrimaryWindow();
+  assert.equal(restored, win1);
+  assert.equal(win1.hidden, false);
+  assert.ok(win1.shownCount >= 1);
+  assert.ok(win1.focusedCount >= 1);
+
+  // 3) Fullscreen last primary window exits fullscreen first, then hides
+  win1.fullScreen = true;
+  win1.close();
+  assert.equal(win1.closePrevented, true);
+  assert.equal(win1.fullScreen, false);
+  assert.equal(win1.hidden, true);
+  assert.equal(win1.destroyed, false);
+  assert.equal(closedCallbacks, 0);
+
+  // 4) With a second primary window open, closing one destroys it normally while keeping the remaining one
+  const win2 = await manager.createNewWindow();
+  win2.close();
+  assert.equal(win2.closePrevented, false);
+  assert.equal(win2.destroyed, true);
+  assert.equal(closedCallbacks, 1);
+  assert.equal(manager.getMainWindows().length, 1);
+
+  // 5) Real quit destroys the remaining primary window
+  manager.markAppQuitting();
+  win1.close();
+  assert.equal(win1.closePrevented, false);
+  assert.equal(win1.destroyed, true);
+  assert.equal(closedCallbacks, 2);
+  assert.equal(manager.getMainWindows().length, 0);
+});

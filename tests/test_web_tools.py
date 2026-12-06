@@ -877,9 +877,9 @@ def test_runtime_review_real_private_peer_get_zero_and_bypass_pool_separation(mo
                 context = ToolExecutionContext(permission=PermissionContext(mode="confirm"))
                 result = await tool.execute({"url": url, "prompt": "Read harmless text"}, context)
                 assert result.is_error and "before sending the HTTP request" in result.content
-                assert await asyncio.wait_for(eof.get(), 3) == 0
-                assert requests == [] and len(accepts) == 1
-                print(json.dumps({"oracle": "real_private_peer", "real_tcp_accepts": 1, "real_gets": 0, "stream_closed": True, "dns_answers": answers}))
+                # Pre-connect DNS validation rejects 127.0.0.1 BEFORE initiating any TCP handshake.
+                assert requests == [] and len(accepts) == 0
+                print(json.dumps({"oracle": "real_private_peer", "real_tcp_accepts": 0, "real_gets": 0, "stream_closed": True, "dns_answers": answers}))
 
                 response, redirect = await tool._get_with_permitted_redirects(url, enforce_network=False)
                 assert redirect is None and response.content == b"HARMLESS"
@@ -888,8 +888,7 @@ def test_runtime_review_real_private_peer_get_zero_and_bypass_pool_separation(mo
                 assert tool._unrestricted_client._transport._pool.connections[0].is_idle()
                 with __import__("pytest").raises(RuntimeError, match="before sending the HTTP request"):
                     await tool._get_with_permitted_redirects(url)
-                assert await asyncio.wait_for(eof.get(), 3) == 0
-                assert len(requests) == 1 and len(accepts) == 3
+                assert len(requests) == 1 and len(accepts) == 1
                 assert tool._client is not tool._unrestricted_client
                 print(json.dumps({"oracle": "bypass_then_narrow", "bypass_real_gets": 1, "narrow_extra_gets": 0, "private_bypass_connection_was_idle": True, "distinct_pools": True}))
         finally:
@@ -993,13 +992,25 @@ def test_runtime_review_connection_boundary_preserves_host_and_tls_sni():
             self.target = (host, port)
             return self.stream
     async def verify():
+        import socket
+        from unittest.mock import patch
+
         transport = public_http_transport()
         backend = Backend()
         transport._pool._network_backend = _PublicConnectionBackend(backend)
-        async with httpx.AsyncClient(transport=transport, trust_env=False) as client:
-            result = await client.get("https://sni-review.invalid/harmless")
-            assert result.content == b"OK"
-        assert backend.target == ("sni-review.invalid", 443)
+        original_dns = socket.getaddrinfo
+
+        def fake_dns(host, service, *args, **kwargs):
+            text = host.decode() if isinstance(host, bytes) else host
+            if text == "sni-review.invalid":
+                return original_dns("93.184.216.34", service, *args, **kwargs)
+            return original_dns(host, service, *args, **kwargs)
+
+        with patch("socket.getaddrinfo", side_effect=fake_dns):
+            async with httpx.AsyncClient(transport=transport, trust_env=False) as client:
+                result = await client.get("https://sni-review.invalid/harmless")
+                assert result.content == b"OK"
+        assert backend.target == ("93.184.216.34", 443)
         assert backend.stream.hostname == "sni-review.invalid"
         assert b"Host: sni-review.invalid\r\n" in backend.stream.headers
         print(json.dumps({"oracle": "transport_protocol_unit", "host_preserved": True, "tls_sni_preserved": True, "real_tls_handshake": False}))

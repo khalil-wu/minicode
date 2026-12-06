@@ -167,21 +167,64 @@ class SessionApprovalRuntimeMixin:
         payload: dict[str, Any] | None = None,
     ) -> str:
         """Build a policy-scoped key from the immutable approval request."""
+        from backend.permissions.approval_store import canonicalize_command_for_approval
+
         request_payload = payload or {}
-        captured_identity = str(request_payload.get("policy_identity") or request_payload.get("request", {}).get("policy_identity") or tool_name)
+        nested_req = request_payload.get("request") if isinstance(request_payload.get("request"), dict) else {}
+        captured_identity = str(request_payload.get("policy_identity") or nested_req.get("policy_identity") or tool_name)
         request_digest = str(
             request_payload.get("request_digest")
-            or request_payload.get("request", {}).get("request_digest")
+            or nested_req.get("request_digest")
             or ""
         ).strip()
-        args_str = json.dumps(args, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+        args_map = dict(args or {})
+        raw_sandbox_perms = str(args_map.get("sandbox_permissions") or "").strip().lower()
+        raw_escalation = args_map.get("with_escalated_permissions")
+        legacy_escalated = raw_escalation is True or (
+            isinstance(raw_escalation, str)
+            and raw_escalation.strip().lower() in {"1", "true", "yes", "on"}
+        )
+        if raw_sandbox_perms:
+            sandbox_permissions = raw_sandbox_perms
+        elif legacy_escalated:
+            sandbox_permissions = "require_escalated"
+        else:
+            sandbox_permissions = "use_default"
+        additional_permissions = args_map.get("additional_permissions")
+        tty = bool(args_map.get("tty", False))
+        environment_id = str(
+            request_payload.get("environment_id")
+            or nested_req.get("environment_id")
+            or "local"
+        ).strip() or "local"
+        policy_fingerprint = str(
+            request_payload.get("policy_fingerprint")
+            or nested_req.get("policy_fingerprint")
+            or ""
+        ).strip()
+        canonical_cmd: list[str] | None = None
+        if tool_name == "run_command":
+            raw_cmd = nested_req.get("command") or args_map.get("command")
+            if isinstance(raw_cmd, (list, tuple)) and raw_cmd:
+                canonical_cmd = list(canonicalize_command_for_approval(raw_cmd))
+            elif isinstance(raw_cmd, str) and raw_cmd.strip():
+                canonical_cmd = list(canonicalize_command_for_approval(raw_cmd))
+        args_envelope: dict[str, Any] = {
+            "args": args_map,
+            "sandbox_permissions": sandbox_permissions,
+            "additional_permissions": additional_permissions,
+            "tty": tty,
+        }
+        if canonical_cmd is not None:
+            args_envelope["canonical_command"] = canonical_cmd
+        args_str = json.dumps(args_envelope, sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str)
         args_digest = hashlib.sha256(args_str.encode("utf-8")).hexdigest()
         session_id = str(getattr(self, "session_id", "") or "").strip()
         if not request_digest:
             canonical = json.dumps(
                 {
                     "tool_name": captured_identity,
-                    "arguments": dict(args or {}),
+                    "arguments": args_map,
                 },
                 ensure_ascii=False,
                 sort_keys=True,
@@ -199,15 +242,10 @@ class SessionApprovalRuntimeMixin:
         workspace_root = str(request_payload.get("workspace_root") or "").strip()
         permission_mode = str(request_payload.get("permission_mode") or "").strip()
         workspace_scope = str(request_payload.get("workspace_scope") or "").strip()
-        raw_escalation = args.get("with_escalated_permissions")
-        escalation_requested = raw_escalation is True or (
-            isinstance(raw_escalation, str)
-            and raw_escalation.strip().lower() in {"1", "true", "yes", "on"}
-        )
-        capability = "escalated" if escalation_requested else "ordinary"
         return (
             f"{session_id}::{conversation_id}::{workspace_root}::{permission_mode}::"
-            f"{workspace_scope}::{capability}::{captured_identity}::{request_digest}::{args_digest}"
+            f"{workspace_scope}::{environment_id}::{sandbox_permissions}::{policy_fingerprint}::"
+            f"{captured_identity}::{request_digest}::{args_digest}"
         )
 
     def _is_session_approved(self, tool_name: str, args: dict[str, Any], *, payload: dict[str, Any] | None = None) -> bool:
@@ -222,6 +260,67 @@ class SessionApprovalRuntimeMixin:
         self._session_approval_cache[key] = None
         self._session_approval_cache.move_to_end(key)
         # Evict oldest if over limit
+        while len(self._session_approval_cache) > self._approval_cache_max:
+            self._session_approval_cache.popitem(last=False)
+
+    def _diff_review_file_keys(self, payload: dict[str, Any] | None = None) -> tuple[str, ...]:
+        """Build per-file approval keys `(session, conversation, env, normalized_path)` for subset matching."""
+        from backend.permissions.approval_store import (
+            extract_file_change_target_paths,
+            normalize_approval_file_path,
+        )
+
+        request_payload = payload or {}
+        nested_req = request_payload.get("request") if isinstance(request_payload.get("request"), dict) else {}
+        tool_name = str(nested_req.get("tool_name") or request_payload.get("tool_name") or "").strip()
+        args = nested_req.get("input") if isinstance(nested_req.get("input"), dict) else {}
+        diff = nested_req.get("diff") if isinstance(nested_req.get("diff"), dict) else (
+            request_payload.get("diff") if isinstance(request_payload.get("diff"), dict) else {}
+        )
+        workspace_root = str(request_payload.get("workspace_root") or "").strip()
+        target_paths = extract_file_change_target_paths(tool_name, args, diff=diff)
+        if not target_paths:
+            return ()
+        session_id = str(getattr(self, "session_id", "") or "").strip()
+        conversation_id = str(
+            request_payload.get("conversation_id")
+            or getattr(self, "active_conversation_id", "")
+            or ""
+        ).strip()
+        permission_mode = str(request_payload.get("permission_mode") or "").strip()
+        workspace_scope = str(request_payload.get("workspace_scope") or "").strip()
+        environment_id = str(
+            request_payload.get("environment_id")
+            or nested_req.get("environment_id")
+            or "local"
+        ).strip() or "local"
+        keys: list[str] = []
+        seen: set[str] = set()
+        for raw_path in target_paths:
+            norm_path = normalize_approval_file_path(raw_path, workspace_root=workspace_root or None)
+            if not norm_path:
+                continue
+            key = (
+                f"diff_review_file::{session_id}::{conversation_id}::{workspace_root}::"
+                f"{permission_mode}::{workspace_scope}::{environment_id}::{norm_path}"
+            )
+            if key not in seen:
+                seen.add(key)
+                keys.append(key)
+        return tuple(keys)
+
+    def _is_diff_review_session_approved(self, payload: dict[str, Any] | None = None) -> bool:
+        self._init_approval_cache()
+        file_keys = self._diff_review_file_keys(payload)
+        if not file_keys:
+            return False
+        return all(key in self._session_approval_cache for key in file_keys)
+
+    def _mark_diff_review_session_approved(self, payload: dict[str, Any] | None = None) -> None:
+        self._init_approval_cache()
+        for key in self._diff_review_file_keys(payload):
+            self._session_approval_cache[key] = None
+            self._session_approval_cache.move_to_end(key)
         while len(self._session_approval_cache) > self._approval_cache_max:
             self._session_approval_cache.popitem(last=False)
 
@@ -432,7 +531,12 @@ class SessionApprovalRuntimeMixin:
             if str(request.get("subtype") or "").strip() != "can_use_tool":
                 continue
             tool_name = str(request.get("tool_name") or "").strip()
-            if tool_name == "exit_plan_mode" or request.get("strict_auto_review"):
+            if (
+                tool_name == "exit_plan_mode"
+                or request.get("strict_auto_review")
+                or request.get("requires_human_approval")
+                or request.get("is_retry")
+            ):
                 continue
             if not self._pending_tool_payload_is_auto_allowed(payload):
                 continue
@@ -463,7 +567,12 @@ class SessionApprovalRuntimeMixin:
             return False
         # Source pending_approvals hold the issuing StepContext's one-shot
         # response. Changing session defaults never reauthorizes that request.
-        if "available_decisions" in request or "mcp_approval" in request:
+        if (
+            "available_decisions" in request
+            or "mcp_approval" in request
+            or request.get("requires_human_approval")
+            or request.get("is_retry")
+        ):
             return False
         tool_name = str(request.get("tool_name") or "").strip()
         args = self.turn_wait_state.pending_approval_inputs.get(str(payload.get("request_id") or ""))
@@ -560,6 +669,31 @@ class SessionApprovalRuntimeMixin:
 
         return request_id, payload
 
+    @staticmethod
+    def _is_session_cacheable_diff_review(request: dict[str, Any]) -> bool:
+        """Identify file diff-review control requests eligible for session-wide approval.
+
+        Production file-change diff approvals arrive with ``subtype == "can_use_tool"``
+        and a non-empty ``diff`` payload (``tool_batch_execution.py:1892-1900`` /
+        ``approval_runtime.py:1196``). Keep ``subtype == "diff_review"`` accepted for
+        backward compatibility while excluding strict auto-review, MCP approvals,
+        explicit decision menus, and ``exit_plan_mode``.
+        """
+        subtype = str(request.get("subtype") or "").strip()
+        tool_name = str(request.get("tool_name") or "").strip()
+        is_diff_payload = subtype == "diff_review" or (
+            subtype == "can_use_tool" and bool(request.get("diff"))
+        )
+        return (
+            is_diff_payload
+            and tool_name != "exit_plan_mode"
+            and not request.get("strict_auto_review")
+            and not request.get("requires_human_approval")
+            and not request.get("is_retry")
+            and "mcp_approval" not in request
+            and "available_decisions" not in request
+        )
+
     async def approval_handler(self, tool_call_id: str) -> dict[str, Any]:
         # Check session cache first
         notification_claim = self.turn_wait_state.approval_notification_claim(tool_call_id)
@@ -571,7 +705,31 @@ class SessionApprovalRuntimeMixin:
         try:
             # Native MCP approvals are remembered by the thread's issuing
             # execution owner, not this generic request/argument cache.
-            cacheable = args is not None and request.get("subtype") == "can_use_tool" and tool_name != "exit_plan_mode" and not request.get("strict_auto_review") and "mcp_approval" not in request and "available_decisions" not in request
+            subtype = str(request.get("subtype") or "").strip()
+            is_diff_review = self._is_session_cacheable_diff_review(request)
+            cacheable = (
+                args is not None
+                and subtype == "can_use_tool"
+                and tool_name != "exit_plan_mode"
+                and not request.get("strict_auto_review")
+                and not request.get("requires_human_approval")
+                and not request.get("is_retry")
+                and "mcp_approval" not in request
+                and "available_decisions" not in request
+            )
+            if is_diff_review and self._is_diff_review_session_approved(payload):
+                logger.debug("Session-approved diff_review: %s %s", tool_name, tool_call_id)
+                await self.emit_approval_cancelled_once(
+                    [tool_call_id],
+                    reason="session_approved",
+                    conversation_id=str(payload.get("conversation_id") or "").strip(),
+                    notification_claims={tool_call_id: notification_claim},
+                )
+                return {
+                    "action": "approve",
+                    "session_approved": True,
+                    "request_digest": self._pending_request_digest(payload),
+                }
             if cacheable and tool_name and self._is_session_approved(tool_name, args, payload=payload):
                 logger.debug("Session-approved: %s %s", tool_name, tool_call_id)
                 return {
@@ -601,8 +759,37 @@ class SessionApprovalRuntimeMixin:
                 result = queued_response
             # Remember approval for session if user opted in
             if isinstance(result, dict) and result.get("action") == "approve":
-                if result.get("remember_for_session") and tool_name and cacheable:
-                    self._mark_session_approved(tool_name, args, payload=payload)
+                if result.get("remember_for_session"):
+                    if is_diff_review:
+                        self._mark_diff_review_session_approved(payload)
+                        await self._approve_pending_diff_reviews_for_session(
+                            conversation_id=str(payload.get("conversation_id") or "").strip(),
+                            exclude_request_id=tool_call_id,
+                        )
+                    elif tool_name and cacheable:
+                        self._mark_session_approved(tool_name, args, payload=payload)
+            # Codex multi-window parity (WSSTREAM-01): notify all windows whenever this
+            # control_request was observed or resolved across windows, even if the observer
+            # already switched away or disconnected immediately after resolving.
+            resolved_conversation_id = str(payload.get("conversation_id") or "").strip()
+            manager = getattr(self, "ws_manager", None)
+            multi_window_set = self.__dict__.get("_multi_window_control_requests")
+            was_multi_window = isinstance(multi_window_set, set) and tool_call_id in multi_window_set
+            has_live_observer = (
+                bool(resolved_conversation_id)
+                and manager is not None
+                and any(
+                    obs is not self and resolved_conversation_id in subs
+                    for obs, subs in tuple(getattr(manager, "_conversation_observers", {}).items())
+                )
+            )
+            if resolved_conversation_id and (was_multi_window or has_live_observer):
+                await self.emit_approval_cancelled_once(
+                    [tool_call_id],
+                    reason="resolved",
+                    conversation_id=resolved_conversation_id,
+                    notification_claims={tool_call_id: notification_claim},
+                )
             return result
         except asyncio.TimeoutError:
             if not future.done():
@@ -633,6 +820,9 @@ class SessionApprovalRuntimeMixin:
             self.turn_wait_state.pending_approval_payloads.pop(tool_call_id, None)
             self.turn_wait_state.pending_approval_responses.pop(tool_call_id, None)
             self.approval_diff_cache.pop(tool_call_id, None)
+            multi_window_set = self.__dict__.get("_multi_window_control_requests")
+            if isinstance(multi_window_set, set):
+                multi_window_set.discard(tool_call_id)
 
     def _cancel_pending_approvals(
         self,
@@ -731,63 +921,151 @@ class SessionApprovalRuntimeMixin:
             )
         return request_ids
 
+    async def _approve_pending_diff_reviews_for_session(
+        self,
+        *,
+        conversation_id: str,
+        exclude_request_id: str = "",
+    ) -> list[str]:
+        """Release queued concurrent diff_review requests when the user allows all edits for the session."""
+        target_conv = str(conversation_id or "").strip()
+        pending_payloads = self.turn_wait_state.pending_approval_payloads
+        approved_ids: list[str] = []
+        for request_id, pending_payload in list(pending_payloads.items()):
+            if request_id == exclude_request_id:
+                continue
+            if target_conv and str(pending_payload.get("conversation_id") or "").strip() != target_conv:
+                continue
+            req = pending_payload.get("request")
+            if not isinstance(req, dict):
+                continue
+            if not self._is_session_cacheable_diff_review(req):
+                continue
+            if not self._is_diff_review_session_approved(pending_payload):
+                continue
+            if self._resolve_pending_approval(
+                request_id,
+                {
+                    "action": "approve",
+                    "session_approved": True,
+                    "request_digest": self._pending_request_digest(pending_payload),
+                },
+            ):
+                approved_ids.append(request_id)
+        if approved_ids:
+            await self.emit_approval_cancelled_once(
+                approved_ids,
+                reason="session_approved",
+                conversation_id=target_conv,
+            )
+        return approved_ids
+
     async def reemit_pending_state(
         self,
         conversation_id: str | None = None,
+        *,
+        observe: bool = True,
+        send_observed_snapshot: bool = True,
+        exclude_conversation_id: str | None = None,
     ) -> None:
-        target_conversation_id = str(conversation_id or "").strip()
-        manager = getattr(self, "ws_manager", None)
-        if manager is not None:
-            observed = target_conversation_id or self.active_conversation_id
-            if observed:
-                await manager.observe_conversation_stream(self, observed)
-        for payload in list(self.turn_wait_state.pending_approval_payloads.values()):
-            if target_conversation_id:
-                payload_conversation_id = str(payload.get("conversation_id") or "").strip()
-                if payload_conversation_id != target_conversation_id:
-                    continue
-            try:
-                await self.send_payload(payload, log_context="reemit:approval")
-            except Exception as exc:
-                logger.debug("reemit approval failed: %s", exc)
+        from contextlib import nullcontext
 
+        target_conversation_id = str(conversation_id or "").strip()
+        excluded_conversation_id = str(exclude_conversation_id or "").strip()
+        manager = getattr(self, "ws_manager", None)
+        if observe and manager is not None:
+            observed = target_conversation_id or self.active_conversation_id
+            if observed and observed != excluded_conversation_id:
+                await manager.observe_conversation_stream(
+                    self,
+                    observed,
+                    send_snapshot=send_observed_snapshot,
+                )
+        emitted_approval_ids: set[str] = set()
         stream_states = getattr(self, "_conversation_streams", {})
         for stream_conversation_id, task in list(self.run_manager.run_tasks.items()):
             if not stream_conversation_id or task is None or task.done():
                 continue
             if target_conversation_id and stream_conversation_id != target_conversation_id:
                 continue
-            stream_state = stream_states.get(stream_conversation_id)
-            # The stream slot is owned by the current turn. An older replayed
-            # done for this conversation cannot decide whether that turn is
-            # still running; only the slot's own terminal fence can.
-            if not stream_state or stream_state.get("terminal_fenced"):
+            if excluded_conversation_id and stream_conversation_id == excluded_conversation_id:
                 continue
-            tool_calls = stream_state.get("tool_calls")
-            all_tool_states = list(tool_calls.values()) if isinstance(tool_calls, dict) else []
-            pending_tool_calls = [
-                item
-                for item in all_tool_states
-                if str(item.get("status") or "running").lower()
-                not in {"success", "completed", "failed", "error", "blocked", "cancelled", "timeout"}
-            ]
-            snapshot = self._clone_json_dict({
-                "message_id": stream_state.get("message_id") or None,
-                "tool_calls_pending": pending_tool_calls,
-                "tool_states": all_tool_states,
-                "content_blocks": get_stream_content_blocks(stream_state),
-                "turn_id": str(stream_state.get("turn_id") or ""),
-                "phase": str(stream_state.get("phase") or ""),
-                "stream_status": str(stream_state.get("status") or "running"),
-                "event_seq": int(stream_state.get("event_seq") or 0),
-                "started_at": stream_state.get("started_at"),
-                "last_event_type": str(stream_state.get("last_event_type") or ""),
-            })
-            # Freeze before yielding; pending delivery of older live events is
-            # identified by source_event_seq, while later events follow page 0
-            # in the existing FIFO outbox and are replayed after reassembly.
-            for page in stream_resume_pages(stream_conversation_id, snapshot):
-                await self.send_event(page)
+            boundary = (
+                manager.conversation_stream_lock(stream_conversation_id)
+                if manager is not None
+                else nullcontext()
+            )
+            async with boundary:
+                stream_state = stream_states.get(stream_conversation_id)
+                # The stream slot is owned by the current turn. An older replayed
+                # done for this conversation cannot decide whether that turn is
+                # still running; only the slot's own terminal fence can.
+                if stream_state and not stream_state.get("terminal_fenced"):
+                    tool_calls = stream_state.get("tool_calls")
+                    all_tool_states = list(tool_calls.values()) if isinstance(tool_calls, dict) else []
+                    pending_tool_calls = [
+                        item
+                        for item in all_tool_states
+                        if str(item.get("status") or "running").lower()
+                        not in {
+                            "success",
+                            "completed",
+                            "failed",
+                            "error",
+                            "blocked",
+                            "cancelled",
+                            "timeout",
+                            "timed_out",
+                            "partial",
+                        }
+                    ]
+                    snapshot = self._clone_json_dict({
+                        "message_id": stream_state.get("message_id") or None,
+                        "tool_calls_pending": pending_tool_calls,
+                        "tool_states": all_tool_states,
+                        "content_blocks": get_stream_content_blocks(stream_state),
+                        "turn_id": str(stream_state.get("turn_id") or ""),
+                        "phase": str(stream_state.get("phase") or ""),
+                        "stream_status": str(stream_state.get("status") or "running"),
+                        "event_seq": int(stream_state.get("event_seq") or 0),
+                        "started_at": stream_state.get("started_at"),
+                        "last_event_type": str(stream_state.get("last_event_type") or ""),
+                    })
+                    # Freeze and enqueue all pages under conversation_stream_lock so newer live
+                    # deltas cannot interleave ahead of this snapshot in the FIFO outbox.
+                    for page in stream_resume_pages(stream_conversation_id, snapshot):
+                        if getattr(self, "event_outbox", None) is not None:
+                            await self.send_payload(
+                                page.to_ws_message(),
+                                log_context="reemit:stream_resume",
+                                wait_for_delivery=False,
+                            )
+                        else:
+                            await self.send_event(page)
+                # Emit pending control_requests for this conversation inside the same
+                # stream boundary right after stream_resume (matching observe_conversation_stream).
+                for request_id, payload in list(self.turn_wait_state.pending_approval_payloads.items()):
+                    payload_conversation_id = str(payload.get("conversation_id") or "").strip()
+                    if payload_conversation_id != stream_conversation_id:
+                        continue
+                    emitted_approval_ids.add(request_id)
+                    try:
+                        await self.send_payload(payload, log_context="reemit:approval", wait_for_delivery=False)
+                    except Exception as exc:
+                        logger.debug("reemit approval failed: %s", exc)
+
+        for request_id, payload in list(self.turn_wait_state.pending_approval_payloads.items()):
+            if request_id in emitted_approval_ids:
+                continue
+            payload_conversation_id = str(payload.get("conversation_id") or "").strip()
+            if target_conversation_id and payload_conversation_id != target_conversation_id:
+                continue
+            if excluded_conversation_id and payload_conversation_id == excluded_conversation_id:
+                continue
+            try:
+                await self.send_payload(payload, log_context="reemit:approval")
+            except Exception as exc:
+                logger.debug("reemit approval failed: %s", exc)
         # Legacy fallback removed: only per-conversation stream state is authoritative
 
     def _clone_json_dict(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -1060,8 +1338,19 @@ class SessionApprovalRuntimeMixin:
             request["strict_auto_review"] = True
         if "mcp_approval" in event.data:
             request["mcp_approval"] = self._clone_json_dict(event.data["mcp_approval"])
-        for key in ("command", "cwd", "proposed_execpolicy_amendment", "available_decisions",
-                    "network_approval_context", "proposed_network_policy_amendments"):
+        for key in (
+            "command",
+            "cwd",
+            "proposed_execpolicy_amendment",
+            "available_decisions",
+            "network_approval_context",
+            "proposed_network_policy_amendments",
+            "approval_kind",
+            "requires_human_approval",
+            "approval_id",
+            "is_retry",
+            "retry_reason",
+        ):
             if key in event.data:
                 request[key] = event.data[key]
         if "command" in event.data:

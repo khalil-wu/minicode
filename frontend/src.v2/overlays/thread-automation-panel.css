@@ -22,7 +22,7 @@
   width: 100%; min-height: 84px; padding: 9px 10px; resize: vertical; border: 1px solid var(--border-subtle); border-radius: 8px;
   color: var(--text-primary); background: var(--surface-base); font-family: inherit; font-size: inherit; line-height: 1.5; outline: none;
 }
-.automation-prompt:focus { border-color: var(--border-strong); }
+.automation-prompt:focus { border-color: var(--border-focus); box-shadow: 0 0 0 2px color-mix(in oklab, var(--border-focus) 28%, transparent); }
 .automation-section { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .automation-section h3 { margin: 0 0 4px; font-size: inherit; font-weight: var(--fw-semibold); }
 .automation-section-heading { display: flex; align-items: center; justify-content: space-between; min-height: 24px; gap: 8px; }
@@ -70,7 +70,8 @@
 .automation-target-trigger > svg { flex-shrink: 0; color: var(--text-tertiary); }
 .automation-target-trigger:hover { background: var(--surface-hover); }
 .automation-target-menu { position: absolute; z-index: var(--z-dropdown); right: 0; top: calc(100% + 4px); width: min(320px, calc(100vw - 40px)); padding: 4px; }
-.automation-chat-search { display: flex; align-items: center; gap: 8px; padding: 8px; color: var(--text-tertiary); }
+.automation-chat-search { display: flex; align-items: center; gap: 8px; padding: 8px; border: 1px solid transparent; border-radius: 6px; color: var(--text-tertiary); }
+.automation-chat-search:focus-within { border-color: var(--border-focus); box-shadow: 0 0 0 2px color-mix(in oklab, var(--border-focus) 28%, transparent); }
 .automation-chat-search input { width: 100%; min-width: 0; border: 0; outline: none; background: transparent; color: var(--text-primary); font: inherit; }
 .automation-chat-options { max-height: 300px; overflow-y: auto; }
 .automation-chat-options button { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 8px; border: 0; border-radius: 5px; color: var(--text-primary); background: transparent; font: inherit; text-align: left; cursor: pointer; }
@@ -79,7 +80,7 @@
 .automation-chat-options button:hover:not(:disabled) { background: var(--surface-hover); }
 .automation-chat-options button:disabled { opacity: .45; cursor: default; }
 .automation-chat-group, .automation-chat-options p { margin: 0; padding: 7px 8px; color: var(--text-tertiary); font-size: var(--mc-font-caption); }
-.mc-dialog-backdrop.automation-dialog-backdrop { position: fixed; inset: 0; z-index: var(--z-modal); display: flex; align-items: center; justify-content: center; padding: 0; background: #0002; backdrop-filter: none; }
+.mc-dialog-backdrop.automation-dialog-backdrop { position: fixed; inset: 0; z-index: var(--z-dialog); display: flex; align-items: center; justify-content: center; padding: 0; background: var(--dialog-overlay); backdrop-filter: none; }
 .mc-dialog-panel.automation-dialog { position: relative; box-sizing: border-box; width: 520px; max-width: 92vw; padding: 20px; border: 0; border-radius: 20px; background: var(--surface-base); box-shadow: 0 0 0 .5px var(--border-subtle), var(--shadow-strong); color: var(--text-primary); font-family: var(--font-ui); font-size: var(--mc-font-body); outline: none; }
 .mc-dialog-panel.automation-rule-dialog { width: 420px; }
 .automation-dialog-heading { display: flex; flex-direction: column; gap: 4px; }
@@ -87,7 +88,9 @@
 .automation-dialog-heading p { margin: 0; color: var(--text-tertiary); font-size: var(--mc-font-body); line-height: 1.5; }
 .automation-dialog-section { display: flex; flex-direction: column; gap: 8px; padding-top: 12px; }
 .automation-rrule-label { color: var(--text-primary); font-size: var(--mc-font-secondary); font-weight: 500; }
-.automation-rrule { display: block; width: 100%; min-height: 130px; resize: vertical; border: 1px solid var(--border-subtle); border-radius: 8px; padding: 10px; background: var(--surface-page); color: var(--text-primary); font-family: var(--font-mono); font-size: var(--mc-font-body); line-height: 1.5; }
+.automation-rrule { display: block; width: 100%; min-height: 130px; resize: vertical; border: 1px solid var(--border-subtle); border-radius: 8px; padding: 10px; background: var(--surface-page); color: var(--text-primary); font-family: var(--font-mono); font-size: var(--mc-font-body); line-height: 1.5; outline: none; }
+.automation-rrule:focus,
+.automation-rrule:focus-visible { border-color: var(--border-focus); box-shadow: 0 0 0 2px color-mix(in oklab, var(--border-focus) 28%, transparent); }
 .automation-dialog .automation-field-error { margin: 0; font-size: var(--mc-font-secondary); color: var(--state-danger); line-height: 1.5; }
 .automation-dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 12px; padding-top: 12px; }
 .automation-dialog-actions button { box-sizing: border-box; min-height: 32px; height: 32px; gap: 4px; padding: 6px 16px; border-radius: 10px; font-size: var(--mc-font-body); line-height: 18px; }
@@ -99,4 +102,7 @@
 .automation-dialog-actions .automation-danger-button:hover:not(:disabled) { background: color-mix(in srgb, var(--state-danger) 20%, transparent); }
 .automation-dialog-close { position: absolute; top: 16px; right: 16px; display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border: 0; border-radius: 4px; padding: 4px; color: color-mix(in srgb, var(--text-primary) 80%, transparent); background: transparent; cursor: pointer; }
 .automation-dialog-close:hover { background: var(--surface-hover); }
+.automation-dialog-close:focus-visible,
+.automation-dialog-actions button:focus-visible,
+.thread-automation-footer button:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
 .automation-dialog-close > .automation-source-icon { width: 14px; height: 14px; }

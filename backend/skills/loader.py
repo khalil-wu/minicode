@@ -44,6 +44,8 @@ class SkillMeta:
     user_invocable: bool = True
     default_prompt: str = ""
     source_path: Path = field(default_factory=lambda: Path("."))
+    canonical_path: Path | None = None
+    logical_source_path: Path | None = None
     source_level: str = "builtin"  # managed / plugin / user / workspace / builtin
     mcp_dependency_specs: list[dict[str, Any]] = field(default_factory=list)
     products: tuple[str, ...] = ()
@@ -146,6 +148,7 @@ class SkillLoader:
         self._catalog: list[SkillMeta] = []
         self._settings_catalog: list[tuple[SkillMeta, bool]] = []
         self._path_cache: dict[str, SkillMeta] = {}
+        self._logical_path_cache: dict[str, SkillMeta] = {}
         self._full_cache: dict[str, SkillFull] = {}
         self._role_disabled_paths: set[str] = set()
         self._role_disabled_names: set[str] = set()
@@ -154,6 +157,7 @@ class SkillLoader:
         self._skills_configuration = SkillsConfiguration()
         self._direct_skill_roots: set[str] = set()
         self._disabled_plugin_roots: set[str] = set()
+        self._plugin_roots_by_skills_dir: dict[str, Path] = {}
         self._config_stack = None
         self._discovery_config_fingerprint: str | None = None
         self._extra_roots: tuple[Path, ...] = ()
@@ -165,6 +169,7 @@ class SkillLoader:
         self._catalog.clear()
         self._settings_catalog.clear()
         self._path_cache.clear()
+        self._logical_path_cache.clear()
         self._full_cache.clear()
         self._discovery_errors.clear()
 
@@ -212,9 +217,21 @@ class SkillLoader:
         self._catalog = [meta for meta in self._catalog if self._role_allows(meta)]
         self._settings_catalog = [(meta, enabled) for meta, enabled in self._settings_catalog
             if self._role_allows(meta)]
-        self._path_cache = {self._path_key(meta.source_path): meta for meta in self._catalog}
+        self._path_cache = {self._path_key(meta.canonical_path or meta.source_path): meta for meta in self._catalog}
+        self._logical_path_cache = {}
+        allowed_full_keys: set[str] = set()
+        for meta in self._catalog:
+            canonical = meta.canonical_path or meta.source_path
+            canonical_key = self._path_key(canonical)
+            self._logical_path_cache[canonical_key] = meta
+            self._logical_path_cache[self._logical_path_key(canonical)] = meta
+            self._logical_path_cache[self._logical_path_key(meta.source_path)] = meta
+            if meta.logical_source_path is not None:
+                self._logical_path_cache[self._logical_path_key(meta.logical_source_path)] = meta
+            allowed_full_keys.add(self._logical_path_key(canonical))
+            allowed_full_keys.add(canonical_key)
         self._full_cache = {key: full for key, full in self._full_cache.items()
-            if key in self._path_cache}
+            if key in allowed_full_keys}
 
     def set_project_root(self, project_root: Path | str | None) -> None:
         """Rebind discovery to the active session workspace."""
@@ -226,6 +243,7 @@ class SkillLoader:
         self._catalog.clear()
         self._settings_catalog.clear()
         self._path_cache.clear()
+        self._logical_path_cache.clear()
         self._full_cache.clear()
 
     @staticmethod
@@ -245,14 +263,17 @@ class SkillLoader:
         dirs: list[tuple[str, Path]] = []
         plugin_only = self._plugin_only_customization(stack)
         workspace_ancestors = self._workspace_ancestors(stack)
-        dirs.append(("managed", _get_managed_minicode_dir() / "skills"))
-        dirs.extend(self._plugin_search_dirs(stack))
+        # Order roots from nearest workspace scope to user, plugin, bundled/system,
+        # and admin/managed fallbacks (aligned with codex-rs/ext/skills/src/host_roots.rs).
+        dirs.extend(("workspace", path / ".minicode" / "skills") for path in workspace_ancestors)
+        dirs.extend(("workspace", path / ".agents" / "skills") for path in workspace_ancestors)
         dirs.append(("user", get_minicode_config_home_dir() / "skills"))
         dirs.append(("user", Path.home() / ".agents" / "skills"))
         dirs.extend(("user", path) for path in self._extra_roots)
-        dirs.extend(("workspace", path / ".minicode" / "skills") for path in workspace_ancestors)
-        dirs.extend(("workspace", path / ".agents" / "skills") for path in reversed(workspace_ancestors))
+        dirs.extend(self._plugin_search_dirs(stack))
+        dirs.append(("builtin", get_minicode_config_home_dir() / "skills" / ".bundled"))
         dirs.append(("builtin", PROJECT_ROOT / "skills"))
+        dirs.append(("managed", _get_managed_minicode_dir() / "skills"))
 
         if plugin_only:
             dirs = [
@@ -353,11 +374,13 @@ class SkillLoader:
                 [Path(str(path)) for path in plugin.get("manifest_paths", [])] or None)
             for skills_dir in skills_dirs:
                 if skills_dir.is_dir():
+                    skills_key = self._path_key(skills_dir)
                     dirs.append((f"plugin:{plugin.get('id') or plugin_name}", skills_dir))
+                    self._plugin_roots_by_skills_dir[skills_key] = resolved_plugin_dir
                     if direct_children:
-                        self._direct_skill_roots.add(self._path_key(skills_dir))
+                        self._direct_skill_roots.add(skills_key)
                     if self._path_key(plugin_dir) not in enabled_paths:
-                        self._disabled_plugin_roots.add(self._path_key(skills_dir))
+                        self._disabled_plugin_roots.add(skills_key)
         return dirs
 
     def discover(self, *, discovery_cache: SkillDiscoveryCache | None = None) -> list[SkillMeta]:
@@ -380,6 +403,7 @@ class SkillLoader:
         self._skills_configuration = skills_configuration_from_stack(stack)
         self._direct_skill_roots.clear()
         self._disabled_plugin_roots.clear()
+        self._plugin_roots_by_skills_dir.clear()
 
         # Search roots are already ordered from nearest workspace scope to
         # user/system fallbacks. Keep same-name skills as distinct catalog
@@ -446,6 +470,12 @@ class SkillLoader:
         self._discovered = True
         self._discovery_config_fingerprint = stack.fingerprint
         self._path_cache = {path_key: meta for meta, path_key in catalog}
+        self._logical_path_cache = {}
+        for meta, path_key in catalog:
+            self._logical_path_cache[path_key] = meta
+            if meta.logical_source_path is not None:
+                self._logical_path_cache[self._logical_path_key(meta.logical_source_path)] = meta
+            self._logical_path_cache[self._logical_path_key(meta.source_path)] = meta
         self._full_cache.clear()
         logger.info("发现 %d 个 Skills: %s", len(catalog), ", ".join(meta.name for meta in self._catalog))
         return list(self._catalog)
@@ -455,7 +485,7 @@ class SkillLoader:
         if direct_children:
             with os.scandir(base_dir) as entries:
                 return sorted(Path(child.path) / "SKILL.md" for child in entries
-                    if child.is_dir() and (Path(child.path) / "SKILL.md").is_file())
+                    if not child.name.startswith(".") and child.is_dir() and (Path(child.path) / "SKILL.md").is_file())
         return SkillLoader._discover_skill_files(base_dir)
 
     @staticmethod
@@ -492,7 +522,7 @@ class SkillLoader:
                 with os.scandir(current) as entries:
                     children = []
                     for child in entries:
-                        if child.name in excluded or not child.is_dir():
+                        if child.name.startswith(".") or child.name in excluded or not child.is_dir():
                             continue
                         # An ordinary child's identity follows its resolved
                         # parent. Only links/junctions require another resolve.
@@ -506,6 +536,22 @@ class SkillLoader:
             pending.extend(children)
 
         return found
+
+    @staticmethod
+    def _meta_matches_skill_name(meta: SkillMeta, skill_name: str) -> bool:
+        target = skill_name.strip().casefold()
+        if not target:
+            return True
+        if meta.name.casefold() == target:
+            return True
+        if meta.original_name and meta.original_name.casefold() == target and ":" not in target:
+            return True
+        if ":" in target and ":" in meta.name:
+            prefix, _, rest = target.partition(":")
+            meta_prefix, _, meta_rest = meta.name.casefold().partition(":")
+            if prefix and "@" not in prefix and meta_prefix.partition("@")[0] == prefix and meta_rest == rest:
+                return True
+        return False
 
     def load_full(self, skill_name: str, source_path: str | Path | None = None) -> SkillFull | None:
         """
@@ -526,13 +572,30 @@ class SkillLoader:
         if not meta:
             logger.warning("Skill '%s' 不存在或名称不唯一", skill_name)
             return None
+        if source_path and skill_name and not self._meta_matches_skill_name(meta, skill_name):
+            logger.warning(
+                "Skill '%s' ownership mismatch at %s (discovered owner: '%s')",
+                skill_name,
+                source_path,
+                meta.name,
+            )
+            return None
         return self._load_full_meta(meta)
 
     def load_settings_full(self, source_path: str | Path) -> tuple[SkillFull, bool] | None:
         """Read an exact registered Skill for details, including disabled entries."""
+        logical_key = self._logical_path_key(Path(source_path))
         path_key = self._path_key(Path(source_path))
-        entry = next((entry for entry in self.list_settings_metas()
-            if self._path_key(entry[0].source_path) == path_key), None)
+        entry = next(
+            (
+                entry
+                for entry in self.list_settings_metas()
+                if self._logical_path_key(entry[0].source_path) == logical_key
+                or (entry[0].logical_source_path is not None and self._logical_path_key(entry[0].logical_source_path) == logical_key)
+                or self._path_key(entry[0].canonical_path or entry[0].source_path) == path_key
+            ),
+            None,
+        )
         if entry is None:
             return None
         meta, enabled = entry
@@ -540,12 +603,13 @@ class SkillLoader:
         return (full, enabled) if full is not None else None
 
     def _load_full_meta(self, meta: SkillMeta) -> SkillFull | None:
-        cache_key = self._path_key(meta.source_path)
+        # Read from the discovery-time canonical path without re-resolving symlinks.
+        skill_file = meta.canonical_path or meta.source_path
+        cache_key = self._logical_path_key(skill_file)
         if cache_key in self._full_cache:
             return self._full_cache[cache_key]
 
         # 读取完整文件
-        skill_file = meta.source_path
         try:
             with skill_file.open(encoding="utf-8-sig", newline="") as stream:
                 raw = stream.read()
@@ -636,11 +700,21 @@ class SkillLoader:
             return None
         if not self._discovered:
             self.discover()
-        return self._path_cache.get(self._path_key(Path(source_path)))
+        candidate = Path(source_path)
+        # Prefer the discovery-time frozen logical mapping before resolving symlinks
+        # so a retargeted symlink cannot silently switch skill ownership.
+        logical_hit = self._logical_path_cache.get(self._logical_path_key(candidate))
+        if logical_hit is not None:
+            return logical_hit
+        return self._path_cache.get(self._path_key(candidate))
 
     def get_meta(self, skill_name: str) -> SkillMeta | None:
         """获取 Skill 元数据。"""
         return self.get_unambiguous_meta(skill_name)
+
+    @staticmethod
+    def _logical_path_key(path: Path) -> str:
+        return os.path.normcase(os.path.normpath(os.path.abspath(str(path.expanduser()))))
 
     @staticmethod
     def _path_key(path: Path) -> str:
@@ -652,19 +726,36 @@ class SkillLoader:
 
     # ── 解析辅助 ──────────────────────────────────────
 
+    def _plugin_root_for_skill_file(self, canonical_file: Path) -> Path | None:
+        for skills_key, plugin_root in self._plugin_roots_by_skills_dir.items():
+            try:
+                skills_dir = Path(skills_key)
+                canonical_file.relative_to(skills_dir)
+                return plugin_root
+            except ValueError:
+                continue
+        return None
+
     def _parse_frontmatter(
         self,
         skill_file: Path,
         level: str,
+        *,
+        plugin_root: Path | None = None,
     ) -> SkillMeta | None:
         """
         解析 SKILL.md 的 YAML frontmatter。
 
         只读取 frontmatter 部分（--- 之间的内容），不读正文。
         """
+        logical_file = skill_file
+        try:
+            canonical_file = skill_file.expanduser().resolve()
+        except OSError:
+            canonical_file = skill_file.expanduser().absolute()
         try:
             fm = parse_skill_frontmatter(
-                skill_file.read_text(encoding="utf-8-sig"), skill_file.parent.name,
+                canonical_file.read_text(encoding="utf-8-sig"), logical_file.parent.name,
             )
         except (OSError, UnicodeDecodeError, ValueError) as exc:
             logger.warning("Ignoring invalid skill %s: %s", skill_file, exc)
@@ -673,8 +764,15 @@ class SkillLoader:
                 sink.append({"path": str(skill_file), "message": str(exc) or type(exc).__name__})
             return None
         name = fm["name"]
+        if len(name) > 64:
+            msg = f"Invalid skill name: exceeds 64 characters ({len(name)})"
+            logger.warning("Ignoring invalid skill %s: %s", skill_file, msg)
+            sink = getattr(_PARSE_ERROR_STATE, "sink", None)
+            if isinstance(sink, list):
+                sink.append({"path": str(skill_file), "message": msg})
+            return None
         description = fm["description"]
-        for warning in self._skill_name_warnings(name, skill_file.parent.name):
+        for warning in self._skill_name_warnings(name, logical_file.parent.name):
             logger.warning("Skill metadata warning for %s: %s", skill_file, warning)
         if len(description) > 1024:
             logger.warning(
@@ -685,18 +783,30 @@ class SkillLoader:
 
         plugin_namespace = level.split(":", 1)[1] if level.startswith("plugin:") else ""
         qualified_name = f"{plugin_namespace}:{name}" if plugin_namespace else name
-        agent_meta = self._load_skill_metadata(skill_file.parent)
+        agent_meta = self._load_skill_metadata(canonical_file.parent)
         interface = agent_meta.get("interface") if isinstance(agent_meta.get("interface"), dict) else {}
         policy = agent_meta.get("policy") if isinstance(agent_meta.get("policy"), dict) else {}
         dependencies = agent_meta.get("dependencies") if isinstance(agent_meta.get("dependencies"), dict) else {}
         dependency_tools = dependencies.get("tools") if isinstance(dependencies.get("tools"), list) else []
-        mcp_dependency_specs = [
-            {key: item[key] for key in ("value", "transport", "url", "command", "oauth_callback_port") if key in item}
-            for item in dependency_tools
-            if isinstance(item, dict)
-            and str(item.get("type") or "").strip().lower() == "mcp"
-            and str(item.get("value") or "").strip()
-        ]
+        mcp_dependency_specs = []
+        for item in dependency_tools:
+            if (
+                not isinstance(item, dict)
+                or str(item.get("type") or "").strip().lower() != "mcp"
+                or not str(item.get("value") or "").strip()
+            ):
+                continue
+            spec = {
+                key: item[key]
+                for key in ("value", "transport", "url", "command", "oauth_callback_port")
+                if key in item
+            }
+            oauth = item.get("oauth")
+            if isinstance(oauth, dict):
+                raw_port = oauth.get("callback_port", oauth.get("callbackPort"))
+                if isinstance(raw_port, int) and not isinstance(raw_port, bool) and 1 <= raw_port <= 65535:
+                    spec["oauth_callback_port"] = raw_port
+            mcp_dependency_specs.append(spec)
         mcp_dependencies = list(dict.fromkeys(
             str(item["value"]).strip() for item in mcp_dependency_specs
         ))
@@ -705,19 +815,29 @@ class SkillLoader:
             default=False,
         )
         icon_values = (interface.get("icon_small"), interface.get("icon_large"))
-        asset_root = (skill_file.parent.resolve() if any(isinstance(value, str) and value.strip() for value in icon_values)
-            else skill_file.parent)
+        asset_root = canonical_file.parent
+        resolved_plugin_root = (
+            plugin_root
+            if plugin_root is not None
+            else (self._plugin_root_for_skill_file(canonical_file) if plugin_namespace else None)
+        )
+        fm_metadata = fm.get("metadata") if isinstance(fm.get("metadata"), dict) else {}
+        fm_short_desc = self._metadata_text(
+            fm_metadata.get("short-description") or fm_metadata.get("short_description")
+        )
+        fm_title = self._metadata_text(fm.get("title"))
+        fallback_display = fm_title if fm_title and fm_title != name else ""
 
         return SkillMeta(
             name=qualified_name,
             description=description,
             display_name=(
-                self._metadata_text(interface.get("display_name"))
+                self._metadata_text(interface.get("display_name")) or fallback_display
             ),
-            short_description=self._metadata_text(interface.get("short_description")),
-            icon=self._safe_skill_asset(asset_root, icon_values[0]),
-            icon_large=self._safe_skill_asset(asset_root, icon_values[1]),
-            brand_color=self._metadata_text(interface.get("brand_color")),
+            short_description=self._metadata_text(interface.get("short_description")) or fm_short_desc,
+            icon=self._safe_skill_asset(asset_root, icon_values[0], plugin_root=resolved_plugin_root),
+            icon_large=self._safe_skill_asset(asset_root, icon_values[1], plugin_root=resolved_plugin_root),
+            brand_color=self._safe_brand_color(interface.get("brand_color")),
             mcp_dependencies=mcp_dependencies,
             mcp_dependency_specs=mcp_dependency_specs,
             allow_implicit_invocation=(
@@ -726,7 +846,9 @@ class SkillLoader:
             ),
             user_invocable=self._to_bool(fm.get("user-invocable", True), default=True),
             default_prompt=self._metadata_text(interface.get("default_prompt")),
-            source_path=skill_file,
+            source_path=logical_file,
+            canonical_path=canonical_file,
+            logical_source_path=logical_file,
             source_level="plugin" if plugin_namespace else level,
             products=tuple(policy.get("products", [])),
             original_name=name,
@@ -763,29 +885,63 @@ class SkillLoader:
             return {}
         if not isinstance(payload, dict):
             return {}
-        policy = payload.get("policy")
+        cleaned = dict(payload)
+        policy = cleaned.get("policy")
         if policy is not None and not isinstance(policy, dict):
-            # Source treats malformed optional metadata as a warning for this
-            # Skill; it must not abort the whole inventory discovery.
+            # Ignore only the invalid policy block so valid interface and
+            # dependency fields survive (mirrors codex-rs interface_tests.rs).
             logger.warning("Ignoring invalid Skill policy metadata %s", path)
-            return {}
-        policy = policy or {}
-        products = policy.get("products", [])
-        if not isinstance(products, list) or any(product not in {"codex", "chatgpt", "atlas"} for product in products):
-            logger.warning("Ignoring invalid Skill products metadata %s", path)
-            return {}
-        return payload
+            cleaned.pop("policy", None)
+        elif isinstance(policy, dict):
+            cleaned_policy = dict(policy)
+            raw_products = cleaned_policy.get("products")
+            if raw_products is not None:
+                if not isinstance(raw_products, list):
+                    logger.warning("Ignoring invalid Skill products metadata %s", path)
+                    cleaned_policy.pop("products", None)
+                else:
+                    valid_products = [p for p in raw_products if p in {"codex", "chatgpt", "atlas"}]
+                    if len(valid_products) != len(raw_products):
+                        logger.warning("Ignoring unknown Skill products entries in %s", path)
+                    cleaned_policy["products"] = valid_products
+            cleaned["policy"] = cleaned_policy
+        return cleaned
 
     @staticmethod
-    def _safe_skill_asset(resolved_skill_dir: Path, value: Any) -> str:
+    def _safe_brand_color(value: Any) -> str:
+        text = SkillLoader._metadata_text(value)
+        if not text:
+            return ""
+        if re.fullmatch(r"#[0-9A-Fa-f]{6}", text):
+            return text
+        logger.warning("Ignoring invalid Skill brand_color %r (expected #RRGGBB)", text)
+        return ""
+
+    @staticmethod
+    def _safe_skill_asset(
+        resolved_skill_dir: Path,
+        value: Any,
+        *,
+        plugin_root: Path | None = None,
+    ) -> str:
         if not isinstance(value, str) or not value.strip():
             return ""
         candidate = (resolved_skill_dir / value).resolve()
         try:
             candidate.relative_to(resolved_skill_dir)
+            return str(candidate) if candidate.is_file() else ""
         except ValueError:
-            return ""
-        return str(candidate) if candidate.is_file() else ""
+            pass
+        # PluginShared policy (codex-rs/skills/src/interface.rs): plugin skills
+        # may reference shared icons under `<plugin_root>/assets/`.
+        if plugin_root is not None:
+            shared_assets_dir = (plugin_root.resolve() / "assets").resolve()
+            try:
+                candidate.relative_to(shared_assets_dir)
+                return str(candidate) if candidate.is_file() else ""
+            except ValueError:
+                pass
+        return ""
 
     @staticmethod
     def _metadata_text(value: Any, fallback: str = "") -> str:

@@ -1,13 +1,16 @@
 /**
  * Context tab — captured files, sources, workspace state, and runtime details.
  */
-import { ChevronRight, FileCode2, FileText, FileType, Folder, GitBranch, Image, MessageSquare, MonitorPlay, Layers, Paperclip, SquareTerminal, CalendarClock, Activity } from 'lucide-react'
+import { ChevronRight, FileCode2, FileText, FileType, Folder, GitBranch, Image, MessageSquare, MonitorPlay, Layers, Paperclip, Square, SquareTerminal, CalendarClock, Activity } from '../../lib/icons'
 import { useEffect, useMemo, useState } from 'react'
 import { useI18n, type Translate } from '../../i18n'
 import { usePanelVisible } from '../panelVisibility'
 import { BackgroundCommandDetails } from './BackgroundCommandDetails'
 import { EmptyState } from '../../components/EmptyState'
 import { useAppStore } from '../../stores'
+import { stopBackgroundCommand } from '../../protocol/conversation-resources'
+import { commandResultSucceeded, sendClientCommandAwaitResult } from '../../protocol/ws-outbox'
+import { pushToast } from '../../overlays/ToastContainer'
 import { openWebTarget } from '../../chat/openWebTarget'
 import { revealConversationMessage } from '../../chat/revealConversationMessage'
 import { openArtifactPreview, openAttachmentPreview, openWorkspaceFilePreview } from '../../chat/openAttachmentPreview'
@@ -182,7 +185,7 @@ export const ActivityTab = () => {
       <ActivityAttachmentsSection items={state.attachments} workingDirectory={workingDirectory} />
       <ActivitySourcesSection items={state.sources} conversationId={conversationId} />
       <ActivityOutputSection items={state.output} />
-      <ActivityRunsSection items={state.runs} onOpenBackground={(commandId) => setBackgroundDetail({ conversationId: conversationId!, commandId })} />
+      <ActivityRunsSection items={state.runs} conversationId={conversationId} onOpenBackground={(commandId) => setBackgroundDetail({ conversationId: conversationId!, commandId })} />
       <ActivityBrowserAnnotationsSection items={state.browserAnnotations} />
       <ActivityBrowserSection items={state.browser} />
       <ActivitySummarySection items={state.summary} />
@@ -449,8 +452,25 @@ const ActivityAttachmentsSection = ({
   )
 }
 
-const ActivityRunsSection = ({ items, onOpenBackground }: { items: ActivityRunItem[]; onOpenBackground: (commandId: string) => void }) => {
+const isStoppableBackgroundRun = (item: ActivityRunItem): boolean => Boolean(
+  item.kind === 'background-command'
+  && item.backgroundCommandId
+  && (item.status === 'running' || item.status === 'stalled' || item.status === 'cleanup_pending'),
+)
+
+const ActivityRunsSection = ({
+  items,
+  conversationId,
+  onOpenBackground,
+}: {
+  items: ActivityRunItem[]
+  conversationId: string | null
+  onOpenBackground: (commandId: string) => void
+}) => {
   const { t } = useI18n()
+  const isConnected = useAppStore((s) => s.isConnected)
+  const [stoppingIds, setStoppingIds] = useState<ReadonlySet<string>>(() => new Set())
+  const [cleaningAll, setCleaningAll] = useState(false)
   const kinds = new Set(items.map((item) => item.kind))
   const title = kinds.size !== 1
     ? t('运行项')
@@ -465,6 +485,7 @@ const ActivityRunsSection = ({ items, onOpenBackground }: { items: ActivityRunIt
             : kinds.has('preview')
               ? t('预览服务')
               : t('运行项')
+  const stoppableBackgroundRuns = items.filter(isStoppableBackgroundRun)
   const openRun = (item: ActivityRunItem) => {
     const store = useAppStore.getState()
     if (item.kind === 'terminal') {
@@ -488,18 +509,127 @@ const ActivityRunsSection = ({ items, onOpenBackground }: { items: ActivityRunIt
     if (item.backgroundCommandId) onOpenBackground(item.backgroundCommandId)
   }
 
+  const stopOneBackground = async (commandId: string) => {
+    if (!conversationId || !isConnected || stoppingIds.has(commandId)) return
+    setStoppingIds((prev) => new Set(prev).add(commandId))
+    try {
+      const stopped = await stopBackgroundCommand(conversationId, commandId)
+      useAppStore.setState((state) => ({
+        backgroundTasks: state.backgroundTasks.map((task) => (
+          task.id === commandId && (!task.conversationId || task.conversationId === conversationId)
+            ? {
+                ...task,
+                status: stopped.status === 'unknown' ? 'completed' : stopped.status,
+                exitCode: stopped.exit_code ?? task.exitCode,
+                cleanupPending: stopped.cleanup_pending,
+                cleanupReason: stopped.cleanup_reason,
+              }
+            : task
+        )),
+      }))
+    } catch (failure) {
+      pushToast(failure instanceof Error ? failure.message : String(failure), 'error')
+    } finally {
+      setStoppingIds((prev) => {
+        if (!prev.has(commandId)) return prev
+        const next = new Set(prev)
+        next.delete(commandId)
+        return next
+      })
+    }
+  }
+
+  const stopAllBackground = async () => {
+    if (!conversationId || !isConnected || cleaningAll || stoppableBackgroundRuns.length === 0) return
+    setCleaningAll(true)
+    try {
+      const result = await sendClientCommandAwaitResult(
+        { type: 'background.clean', conversation_id: conversationId },
+        'background.clean',
+        { silent: true },
+      )
+      if (!commandResultSucceeded(result)) {
+        pushToast(result.message || t('停止全部后台进程'), 'error')
+        return
+      }
+      const cleanedIds = Array.isArray(result.data?.cleaned_command_ids)
+        ? new Set(result.data.cleaned_command_ids.map((id) => String(id)))
+        : null
+      const cleanedCount = Number(result.data?.cleaned_count ?? cleanedIds?.size ?? stoppableBackgroundRuns.length)
+      useAppStore.setState((state) => ({
+        backgroundTasks: state.backgroundTasks.map((task) => {
+          if (task.conversationId && task.conversationId !== conversationId) return task
+          if (cleanedIds && !cleanedIds.has(task.id)) return task
+          if (task.status !== 'running' && task.status !== 'stalled' && !task.cleanupPending) return task
+          return { ...task, status: 'cancelled', cleanupPending: false }
+        }),
+      }))
+      if (cleanedCount > 0) {
+        pushToast(t('已停止 {count} 个后台进程', { count: cleanedCount }), 'info')
+      }
+    } catch (failure) {
+      pushToast(failure instanceof Error ? failure.message : String(failure), 'error')
+    } finally {
+      setCleaningAll(false)
+    }
+  }
+
+  const stopAllAction = stoppableBackgroundRuns.length > 0 && conversationId ? (
+    <button
+      type="button"
+      className="btn-ghost"
+      aria-label={t('停止全部后台进程')}
+      title={t('停止全部后台进程')}
+      disabled={!isConnected || cleaningAll}
+      onClick={() => void stopAllBackground()}
+      style={{
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: 4,
+        padding: '2px 6px',
+        fontSize: 'var(--text-xs)',
+        whiteSpace: 'nowrap',
+        flexShrink: 0,
+      }}
+    >
+      <Square size={10} />
+      {cleaningAll ? t('正在停止全部…') : t('停止全部')}
+    </button>
+  ) : undefined
+
   return (
-    <ActivitySection title={title} previewCount={4}>
-      {items.map((item) => (
-        <ActivityButtonRow key={item.id} onClick={() => openRun(item)} title={item.detail || item.label}>
-          <ActivityIcon>{item.kind === 'automation' ? <CalendarClock size={14} /> : item.kind === 'preview' ? <MonitorPlay size={14} /> : item.kind === 'agent' ? <Layers size={14} /> : <SquareTerminal size={14} />}</ActivityIcon>
-          <span style={{ flex: 1, minWidth: 0 }}>
+    <ActivitySection title={title} previewCount={4} action={stopAllAction}>
+      {items.map((item) => {
+        const stoppable = isStoppableBackgroundRun(item) && Boolean(conversationId)
+        const isStopping = Boolean(item.backgroundCommandId && stoppingIds.has(item.backgroundCommandId))
+        const row = (
+          <ActivityButtonRow key={stoppable ? undefined : item.id} onClick={() => openRun(item)} title={item.detail || item.label}>
+            <ActivityIcon>{item.kind === 'automation' ? <CalendarClock size={14} /> : item.kind === 'preview' ? <MonitorPlay size={14} /> : item.kind === 'agent' ? <Layers size={14} /> : <SquareTerminal size={14} />}</ActivityIcon>
+            <span style={{ flex: 1, minWidth: 0 }}>
               <span style={activityButtonLabelStyle}>{item.label}</span>
               {item.detail ? <span style={activityMetaTextStyle}>{item.detail}</span> : null}
-          </span>
-          <span style={activityStatusPillStyle(item.status)}>{statusLabel(item.status, t)}</span>
-        </ActivityButtonRow>
-      ))}
+            </span>
+            <span style={activityStatusPillStyle(item.status)}>{statusLabel(item.status, t)}</span>
+          </ActivityButtonRow>
+        )
+        if (!stoppable) return row
+        return (
+          <div key={item.id} style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+            <div style={{ flex: 1, minWidth: 0 }}>{row}</div>
+            <button
+              type="button"
+              className="btn-ghost mc-icon-button"
+              aria-label={t('停止后台进程')}
+              title={t('停止后台进程')}
+              disabled={!isConnected || isStopping || cleaningAll}
+              onClick={() => void stopOneBackground(item.backgroundCommandId!)}
+              style={{ flexShrink: 0, width: 24, height: 24, padding: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}
+            >
+              <Square size={11} />
+            </button>
+          </div>
+        )
+      })}
     </ActivitySection>
   )
 }

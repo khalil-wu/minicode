@@ -11,13 +11,44 @@ import { useI18n } from "../i18n";
 import { pushToast } from "./ToastContainer";
 import type { SettingsSkill } from "./SkillDetailsDialog";
 
-export type SkillsSettingsPayload = { skills: SettingsSkill[]; plugin_skills: SettingsSkill[]; available_skills: SkillInfo[]; workspace_root: string };
+export type SkillDiscoveryError = {
+  path?: string;
+  message: string;
+};
+
+export type SkillsSettingsPayload = {
+  skills: SettingsSkill[];
+  plugin_skills: SettingsSkill[];
+  available_skills: SkillInfo[];
+  workspace_root: string;
+  errors?: Array<{ path?: string; message?: string; error?: string } | string>;
+  discovery_errors?: Array<{ path?: string; message?: string; error?: string } | string>;
+};
+
+const normalizeDiscoveryErrors = (
+  raw: SkillsSettingsPayload["errors"] | SkillsSettingsPayload["discovery_errors"],
+): SkillDiscoveryError[] => {
+  if (!Array.isArray(raw)) return [];
+  const list: SkillDiscoveryError[] = [];
+  for (const item of raw) {
+    if (typeof item === "string") {
+      const text = item.trim();
+      if (text) list.push({ message: text });
+    } else if (item && typeof item === "object") {
+      const message = String(item.message ?? item.error ?? "").trim();
+      const path = item.path ? String(item.path).trim() : undefined;
+      if (message || path) list.push({ path, message: message || path || "" });
+    }
+  }
+  return list;
+};
 
 export function useSkillSettings(active: boolean, onSkillsChange?: (count: number) => void, includeProjects = false) {
   const { t } = useI18n();
   const workspaceRoot = useAppStore(state => state.workingDirectory);
   const [skills, setSkills] = useState<SettingsSkill[]>([]);
   const [pluginSkills, setPluginSkills] = useState<SettingsSkill[]>([]);
+  const [discoveryErrors, setDiscoveryErrors] = useState<SkillDiscoveryError[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [pendingPath, setPendingPath] = useState("");
@@ -28,7 +59,7 @@ export function useSkillSettings(active: boolean, onSkillsChange?: (count: numbe
   const activeRef = useRef(active);
   activeRef.current = active;
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; request.current?.abort(); }; }, []);
-  useEffect(() => { setSkills([]); setPluginSkills([]); setError(""); }, [workspaceRoot]);
+  useEffect(() => { setSkills([]); setPluginSkills([]); setDiscoveryErrors([]); setError(""); }, [workspaceRoot]);
   const receive = useCallback((payload: SkillsSettingsPayload) => {
     const normalize = (skill: SettingsSkill): SettingsSkill => ({
       ...normalizeSkillInfo(skill, skill.catalog_scope?.workspace_root ?? payload.workspace_root)!,
@@ -36,6 +67,7 @@ export function useSkillSettings(active: boolean, onSkillsChange?: (count: numbe
     });
     setSkills(payload.skills.map(normalize));
     setPluginSkills(payload.plugin_skills.map(normalize));
+    setDiscoveryErrors(normalizeDiscoveryErrors(payload.errors ?? payload.discovery_errors));
     onSkillsChange?.(payload.skills.length);
   }, [onSkillsChange]);
   const reload = useCallback(async () => {
@@ -117,5 +149,5 @@ export function useSkillSettings(active: boolean, onSkillsChange?: (count: numbe
     } catch (cause) { pushToast(cause instanceof Error ? cause.message : String(cause), "error"); return false; }
     finally { pending.current = false; if (mounted.current) setPendingPath(""); }
   };
-  return { workspaceRoot, skills, pluginSkills, loading, error, pendingPath, reload, toggle, uninstall, settingsCommitted };
+  return { workspaceRoot, skills, pluginSkills, discoveryErrors, loading, error, pendingPath, reload, toggle, uninstall, settingsCommitted };
 }

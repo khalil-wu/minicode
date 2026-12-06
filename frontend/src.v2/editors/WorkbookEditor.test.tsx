@@ -1,0 +1,278 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { WorkbookEditor } from "./WorkbookEditor";
+import {
+  buildInitialSpreadsheetFromCsv,
+  buildXlsxBytesFromState,
+  bytesToBase64,
+  clearPersistedArtifactFilesForTests,
+  closeArtifactEditor,
+  columnIndexToLetters,
+} from "../lib/artifact-session-client";
+
+beforeEach(() => {
+  clearPersistedArtifactFilesForTests();
+  closeArtifactEditor();
+});
+
+afterEach(() => {
+  cleanup();
+  clearPersistedArtifactFilesForTests();
+  closeArtifactEditor();
+});
+
+describe("WorkbookEditor parity (FE-004, FE-005, FE-006)", () => {
+  it("AUDIT261205-FE-004: imports real existing XLSX bytes, persists edits on Save, and restores them after close & reopen", async () => {
+    const originalBytes = buildXlsxBytesFromState({
+      activeSheetId: "sheet-1",
+      sheets: [
+        {
+          id: "sheet-1",
+          name: "Budget",
+          cells: {
+            A1: { value: "Quarter", formula: null, computed: "Quarter", style: { bold: true } },
+            B1: { value: "Spend", formula: null, computed: "Spend", style: { bold: true } },
+            A2: { value: "Q1", formula: null, computed: "Q1" },
+            B2: { value: 150, formula: null, computed: 150 },
+            A3: { value: "Q2", formula: null, computed: "Q2" },
+            B3: { value: 250, formula: null, computed: 250 },
+            B4: { value: null, formula: "=SUM(B2:B3)", computed: 400 },
+          },
+          charts: [],
+          objects: [],
+        },
+      ],
+    });
+    const sourceBytesBase64 = bytesToBase64(originalBytes);
+    const filePath = "/repo/financials/budget.xlsx";
+
+    const first = render(
+      <WorkbookEditor
+        title="budget.xlsx"
+        filePath={filePath}
+        sourceFormat="xlsx"
+        sourceBytesBase64={sourceBytesBase64}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => expect(first.container.querySelector('[data-cell-ref="B4"]')?.textContent).toBe("400"));
+    expect(first.container.querySelector('[data-cell-ref="A2"]')?.textContent).toBe("Q1");
+
+    // Edit B2 -> 300 so B4 recomputes to 550
+    fireEvent.click(first.container.querySelector('[data-cell-ref="B2"]')!);
+    const formulaInput = screen.getByLabelText(/公式或单元格内容|Formula or cell value/);
+    fireEvent.change(formulaInput, { target: { value: "300" } });
+    fireEvent.submit(formulaInput.closest("form")!);
+    await waitFor(() => expect(first.container.querySelector('[data-cell-ref="B4"]')?.textContent).toBe("550"));
+    expect(screen.getByTestId("workbook-sync-state").getAttribute("data-tone")).toBe("dirty");
+
+    // Save writes real persisted XLSX bytes
+    fireEvent.click(screen.getByRole("button", { name: /保存|Save/ }));
+    await waitFor(() => expect(screen.getByTestId("workbook-sync-state").getAttribute("data-tone")).toBe("synced"));
+
+    // Close & destroy session
+    first.unmount();
+
+    // Reopen same filePath -> saved edits must survive session destruction
+    const second = render(
+      <WorkbookEditor
+        title="budget.xlsx"
+        filePath={filePath}
+        sourceFormat="xlsx"
+        sourceBytesBase64={sourceBytesBase64}
+        onClose={vi.fn()}
+      />,
+    );
+    await waitFor(() => expect(second.container.querySelector('[data-cell-ref="B2"]')?.textContent).toBe("300"));
+    expect(second.container.querySelector('[data-cell-ref="B4"]')?.textContent).toBe("550");
+  });
+
+  it("AUDIT261205-FE-004: retains dirty state and shows alert banner when host save fails", async () => {
+    const prevRuntime = window.__MINICODE_RUNTIME__;
+    const hostSnapshot = {
+      sessionId: "art-wb-err",
+      artifactType: "spreadsheet" as const,
+      title: "locked.xlsx",
+      filePath: "/repo/locked.xlsx",
+      revision: 1,
+      lamportClock: 1,
+      dirty: false,
+      paused: false,
+      pauseReason: null,
+      syncState: "synced",
+      lastSavedRevision: 1,
+      limits: { maxOps: 2000, maxBytes: 4_000_000, opCount: 0, estimatedBytes: 128 },
+      annotations: [],
+      createdAt: 1,
+      updatedAt: 1,
+      state: {
+        activeSheetId: "sheet-1",
+        sheets: [{ id: "sheet-1", name: "Sheet1", cells: { A1: { value: "Init", formula: null, computed: "Init" } }, charts: [], objects: [] }],
+      },
+    };
+    window.__MINICODE_RUNTIME__ = {
+      ...(prevRuntime ?? {}),
+      desktop: {
+        ...(prevRuntime?.desktop ?? {}),
+        artifactSession: {
+          ensureHost: vi.fn(async () => ({ running: true, generation: "g1", socketPath: "/tmp/s", viewerToken: "v" })),
+          create: vi.fn(async () => structuredClone(hostSnapshot)),
+          get: vi.fn(async () => structuredClone(hostSnapshot)),
+          list: vi.fn(async () => [structuredClone(hostSnapshot)]),
+          applyOps: vi.fn(async () => {
+            hostSnapshot.revision += 1;
+            hostSnapshot.dirty = true;
+            hostSnapshot.syncState = "dirty";
+            hostSnapshot.state.sheets[0].cells.A1 = { value: "Edited", formula: null, computed: "Edited" };
+            return { sessionId: hostSnapshot.sessionId, revision: hostSnapshot.revision, lamportClock: hostSnapshot.revision, dirty: true, results: [], snapshot: structuredClone(hostSnapshot) };
+          }),
+          export: vi.fn(),
+          markSaved: vi.fn(async () => {
+            throw new Error("EACCES: permission denied");
+          }),
+          retrySync: vi.fn(async () => structuredClone(hostSnapshot)),
+          close: vi.fn(async () => ({ destroyed: true, sessionId: hostSnapshot.sessionId })),
+          openSlideshow: vi.fn(),
+          syncSlideshow: vi.fn(),
+          closeSlideshow: vi.fn(),
+          onEvent: () => () => {},
+          onSlideshowState: () => () => {},
+        },
+      } as never,
+    };
+
+    try {
+      const view = render(<WorkbookEditor title="locked.xlsx" filePath="/repo/locked.xlsx" onClose={vi.fn()} />);
+      await waitFor(() => expect(view.container.querySelector('[data-cell-ref="A1"]')?.textContent).toBe("Init"));
+
+      const formulaInput = screen.getByLabelText(/公式或单元格内容|Formula or cell value/);
+      fireEvent.change(formulaInput, { target: { value: "Edited" } });
+      fireEvent.submit(formulaInput.closest("form")!);
+      await waitFor(() => expect(screen.getByTestId("workbook-sync-state").getAttribute("data-tone")).toBe("dirty"));
+
+      fireEvent.click(screen.getByRole("button", { name: /保存|Save/ }));
+      const alert = await screen.findByTestId("workbook-save-error");
+      expect(alert.textContent).toContain("EACCES");
+      expect(screen.getByTestId("workbook-sync-state").getAttribute("data-tone")).toBe("dirty");
+    } finally {
+      window.__MINICODE_RUNTIME__ = prevRuntime;
+    }
+  });
+
+  it("AUDIT261205-FE-005: dynamically expands past A1:J20, navigates via Name Box and keyboard arrows/Shift/Tab/Enter/Home/End without stealing IME", async () => {
+    const wideBytes = buildXlsxBytesFromState({
+      activeSheetId: "sheet-1",
+      sheets: [
+        {
+          id: "sheet-1",
+          name: "Wide",
+          cells: {
+            A1: { value: "Origin", formula: null, computed: "Origin" },
+            K1: { value: "ColK", formula: null, computed: "ColK" },
+            A21: { value: "Row21", formula: null, computed: "Row21" },
+            M25: { value: "DeepCell", formula: null, computed: "DeepCell" },
+          },
+          charts: [],
+          objects: [],
+        },
+      ],
+    });
+    const view = render(
+      <WorkbookEditor
+        title="wide.xlsx"
+        sourceFormat="xlsx"
+        sourceBytesBase64={bytesToBase64(wideBytes)}
+        onClose={vi.fn()}
+      />,
+    );
+
+    // K1, A21, M25 are all rendered & reachable beyond A1:J20
+    await waitFor(() => expect(view.container.querySelector('[data-cell-ref="K1"]')?.textContent).toBe("ColK"));
+    expect(view.container.querySelector('[data-cell-ref="A21"]')?.textContent).toBe("Row21");
+    expect(view.container.querySelector('[data-cell-ref="M25"]')?.textContent).toBe("DeepCell");
+
+    const grid = screen.getByTestId("workbook-grid");
+    const nameBox = screen.getByTestId("workbook-selected-cell") as HTMLInputElement;
+    expect(nameBox.value).toBe("A1");
+
+    // Keyboard navigation: ArrowRight -> B1, ArrowDown -> B2, Shift+ArrowRight -> B2:C2
+    fireEvent.keyDown(grid, { key: "ArrowRight" });
+    expect(nameBox.value).toBe("B1");
+    fireEvent.keyDown(grid, { key: "ArrowDown" });
+    expect(nameBox.value).toBe("B2");
+    fireEvent.keyDown(grid, { key: "ArrowRight", shiftKey: true });
+    expect(nameBox.value).toBe("B2:C2");
+    expect(view.container.querySelector('[data-cell-ref="B2"]')?.getAttribute("data-in-selection")).toBe("true");
+    expect(view.container.querySelector('[data-cell-ref="C2"]')?.getAttribute("data-selected")).toBe("true");
+
+    // Tab moves right, Enter moves down, Home goes to column A, Ctrl+End jumps to usedRange end (M25)
+    fireEvent.keyDown(grid, { key: "Tab" });
+    expect(nameBox.value).toBe("D2");
+    fireEvent.keyDown(grid, { key: "Enter" });
+    expect(nameBox.value).toBe("D3");
+    fireEvent.keyDown(grid, { key: "Home" });
+    expect(nameBox.value).toBe("A3");
+    fireEvent.keyDown(grid, { key: "End", ctrlKey: true });
+    expect(nameBox.value).toBe("M25");
+
+    // IME composing events must not move selection
+    fireEvent.keyDown(grid, { key: "ArrowRight", isComposing: true });
+    expect(nameBox.value).toBe("M25");
+    fireEvent.keyDown(grid, { key: "Enter", keyCode: 229 });
+    expect(nameBox.value).toBe("M25");
+
+    // Editable Name Box jumps to any cell beyond current range (e.g. Z35)
+    fireEvent.change(nameBox, { target: { value: "Z35" } });
+    fireEvent.keyDown(nameBox, { key: "Enter" });
+    await waitFor(() => expect(view.container.querySelector('[data-cell-ref="Z35"]')).toBeTruthy());
+    expect(nameBox.value).toBe("Z35");
+  });
+
+  it("AUDIT261205-FE-006: parses RFC-4180 TSV, multiline quoted fields, escaped quotes, and >200x40 tables without silent truncation", async () => {
+    // 1) TSV keeps tab-separated columns instead of collapsing into column A
+    const tsvWb = buildInitialSpreadsheetFromCsv("name\tvalue\nalpha\t42\n", "Data", { delimiter: "\t" });
+    expect(tsvWb.sheets[0].cells.A1?.value).toBe("name");
+    expect(tsvWb.sheets[0].cells.B1?.value).toBe("value");
+    expect(tsvWb.sheets[0].cells.A2?.value).toBe("alpha");
+    expect(tsvWb.sheets[0].cells.B2?.value).toBe(42);
+
+    // 2) Multiline quoted field & escaped quotes stay in one cell
+    const multilineCsv = 'name,note,empty_mid\nalpha,"line1\nline2 ""quoted""",ok\nbeta,,tail\n';
+    const mlWb = buildInitialSpreadsheetFromCsv(multilineCsv, "Notes", { delimiter: "," });
+    expect(mlWb.sheets[0].cells.B2?.value).toBe('line1\nline2 "quoted"');
+    expect(mlWb.sheets[0].cells.C2?.value).toBe("ok");
+    expect(mlWb.sheets[0].cells.B3).toBeUndefined();
+    expect(mlWb.sheets[0].cells.C3?.value).toBe("tail");
+
+    // 3) >200 rows and >40 columns are NOT silently truncated
+    const colCount = 48;
+    const rowCount = 240;
+    const lines: string[] = [];
+    for (let r = 1; r <= rowCount; r += 1) {
+      lines.push(Array.from({ length: colCount }, (_, c) => `R${r}C${c + 1}`).join(","));
+    }
+    const largeWb = buildInitialSpreadsheetFromCsv(lines.join("\n"), "Large");
+    const lastColLetters = columnIndexToLetters(colCount - 1); // AV
+    expect(largeWb.sheets[0].cells[`${lastColLetters}${rowCount}`]?.value).toBe("R240C48");
+
+    // 4) Exceeding explicit safety limit throws instead of silently truncating
+    const tooWideHeader = Array.from({ length: 505 }, (_, i) => `C${i + 1}`).join(",");
+    expect(() => buildInitialSpreadsheetFromCsv(tooWideHeader, "TooWide")).toThrow(/maximum supported column limit/i);
+
+    // 5) WorkbookEditor respects delimiter prop for TSV files end-to-end
+    const view = render(
+      <WorkbookEditor
+        title="metrics.tsv"
+        filePath="/repo/metrics.tsv"
+        delimiter="\t"
+        sourceFormat="tsv"
+        initialCsvContent={"metric\tscore\nlatency\t18\n"}
+        onClose={vi.fn()}
+      />,
+    );
+    await waitFor(() => expect(view.container.querySelector('[data-cell-ref="B2"]')?.textContent).toBe("18"));
+    expect(view.container.querySelector('[data-cell-ref="A2"]')?.textContent).toBe("latency");
+  });
+});

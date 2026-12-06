@@ -205,7 +205,7 @@ def test_plugin_checkpoint_restores_canonical_ids_against_current_inventory(tmp_
         max_iterations_budget=3, current_run_id="new-run", connected_mcp_servers=("plugin:demo@one:server",))
     assert recovered.restored
     assert [item["config_name"] for item in restored.prompt_context["plugin_injections"]] == ["demo@one"]
-    instructions = ContextBuilder._build_plugin_instructions(restored)
+    instructions = ContextBuilder()._build_plugin_instructions(restored)
     assert "`demo@one:`" in instructions
     assert "plugin:demo@one:server" in instructions
     assert roots == [tmp_path, tmp_path]
@@ -339,4 +339,5 @@ def test_code_mode_directory_uses_callable_javascript_access_for_mcp_names():
         ToolsetPolicy.default(), include_deferred_directly=True, code_mode_only=True,
     ))
     description = next(item["function"]["description"] for item in schemas if item["function"]["name"] == "tool_exec")
-    assert 'tools["mcp__server-with-dash__read-content"](' in description
+    assert "tools.mcp__server_with_dash__read_content(" in description
+    assert "tools.mcp__server-with-dash__read-content(" not in description

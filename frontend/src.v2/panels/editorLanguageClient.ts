@@ -5,6 +5,7 @@ import { useAppStore } from "../stores";
 import { apiBase, authHeaders, fetchWithTimeout, errorMessageFromResponseText } from "../protocol/api";
 import { workspacePathsEqual, workspacePathWithin } from "../lib/workspace-path";
 import { pushToast } from "../overlays/ToastContainer";
+import { translateApp } from "../i18n";
 import { appendOutputLog } from "../lib/output-channels";
 import { EditorLanguageDisabledError, attachEditorLanguageDisabled, getEditorLanguageDisabled } from "./editorLanguageDisabled";
 import {
@@ -80,14 +81,27 @@ const isRichNavLanguage = (language: string) =>
   language === "python" || isCpp(language) || language === "go" || language === "rust";
 const LSP_DISPLAY_NAMES: Record<string, string> = {
   python: "Pyright",
+  typescript: "TypeScript Language Server",
+  javascript: "TypeScript Language Server",
   yaml: "YAML",
   c: "clangd",
   cpp: "clangd",
   go: "gopls",
   rust: "rust-analyzer",
+  java: "Eclipse JDT.LS",
+  kotlin: "Kotlin Language Server",
+  swift: "SourceKit-LSP",
+  latex: "TexLab",
 };
-const SERVER_ID_LANGUAGES: Record<CodeNavigationServerId, readonly string[]> = {
+const SERVER_ID_LANGUAGES: Partial<Record<CodeNavigationServerId, readonly string[]>> = {
   pyright: ["python"],
+  "typescript-language-server": ["typescript", "javascript"],
+  "rust-analyzer": ["rust"],
+  gopls: ["go"],
+  jdtls: ["java"],
+  "kotlin-language-server": ["kotlin"],
+  "sourcekit-lsp": ["swift"],
+  texlab: ["latex"],
   "yaml-language-server": ["yaml"],
   clangd: ["c", "cpp"],
 };
@@ -281,7 +295,7 @@ export const fromLspRange = (range: Range): Monaco.IRange => ({
 });
 
 function isWorkspaceLanguageModel(model: Monaco.editor.ITextModel, root: string): boolean {
-  return model.uri.scheme === "file" && Boolean(root) && workspacePathWithin(model.uri.fsPath, root);
+  return model.uri.scheme === "file" && !model.uri.fragment && Boolean(root) && workspacePathWithin(model.uri.fsPath, root);
 }
 
 interface EditorLanguageDetailedResponse<T> {
@@ -315,9 +329,18 @@ async function requestEditorLanguageDetailed<T>(
   }
   const owner = languageOwner(monaco);
   const requestOwner = workspaceRequestOwner();
-  const documents = [model, ...monaco.editor.getModels().filter((candidate) => candidate !== model && (candidate.getLanguageId() === model.getLanguageId()
-    || (isCpp(model.getLanguageId()) && isCpp(candidate.getLanguageId())))
-    && candidate.uri.scheme === "file" && workspacePathWithin(candidate.uri.fsPath, root))];
+  const seenPaths = new Set<string>([workspaceRequestPath(model.uri.fsPath, root)]);
+  const peerModels: Monaco.editor.ITextModel[] = [];
+  for (const candidate of monaco.editor.getModels()) {
+    if (candidate === model) continue;
+    if (candidate.getLanguageId() !== model.getLanguageId() && !(isCpp(model.getLanguageId()) && isCpp(candidate.getLanguageId()))) continue;
+    if (!isWorkspaceLanguageModel(candidate, root)) continue;
+    const reqPath = workspaceRequestPath(candidate.uri.fsPath, root);
+    if (seenPaths.has(reqPath)) continue;
+    seenPaths.add(reqPath);
+    peerModels.push(candidate);
+  }
+  const documents = [model, ...peerModels];
   const records = documents.map((doc) => ownedModel(owner, doc));
   const snapshot = documents.map((doc, index) => ({ document_id: records[index].documentId, model_version: doc.getVersionId(),
     path: workspaceRequestPath(doc.uri.fsPath, root), content: doc.getValue(), language: doc.getLanguageId() }));
@@ -649,6 +672,7 @@ export interface WorkspaceSymbolMatch {
   path: string;
   line: number;
   column: number;
+  kind?: number;
 }
 
 export async function requestWorkspaceSymbols(
@@ -687,6 +711,7 @@ export async function requestWorkspaceSymbols(
         path: uri.fsPath,
         line: range?.startLineNumber ?? 1,
         column: range?.startColumn ?? 1,
+        ...(typeof item.kind === "number" ? { kind: Math.max(0, item.kind - 1) } : {}),
       });
     }
     return rows;
@@ -1395,7 +1420,7 @@ export function registerEditorLanguageServices(monaco: typeof Monaco): Monaco.ID
                 return attemptRename(false);
               }
               disposeSessionLoaded();
-              pushToast("Target files changed on disk during rename; please retry.", "info");
+              pushToast(translateApp("重命名期间磁盘上的目标文件已变化，请重试。"), "info");
               return { edits: [] };
             }
             const edits = materializeWorkspaceTextEdits(entries, workspace.snapshots);

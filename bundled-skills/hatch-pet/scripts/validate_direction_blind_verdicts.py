@@ -85,6 +85,7 @@ def main() -> None:
         "unconfirmed": unconfirmed,
         "reviewRequired": bool(warnings),
         "pairs": results,
+        **({"atlas_sha256": str(answer_key["atlas_sha256"])} if answer_key.get("atlas_sha256") else {}),
     }
     output_path = Path(args.json_out).expanduser().resolve()
     output_path.parent.mkdir(parents=True, exist_ok=True)

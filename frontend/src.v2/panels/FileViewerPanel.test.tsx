@@ -995,3 +995,705 @@ it("FE-FILE-VIEWER-FIND-OCCURRENCE-COUNT & FE-FILE-VIEWER-FIND-REFOCUS: counts e
   expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "在文件中搜索" }));
   expect(useAppStore.getState().draft).toBe("keep-find-occurrence-draft");
 });
+
+it("W10UX-02: resolves exact filePath + startLine..endLine from shadow DOM selection and adds quote/edit to composer store", async () => {
+  const { useSelectionQuoteStore, selectionQuoteOwnerKey } = await import("../chat/selectionQuoteStore");
+  const owner = { scopeId: "conversation:file-sel", conversationId: "file-sel", executionCwd: "/proj", browserRoot: "/proj" };
+  useAppStore.setState({ conversationId: "file-sel" });
+  useSelectionQuoteStore.getState().clearOwner(selectionQuoteOwnerKey("file-sel", null));
+  mocks.preview.mockResolvedValue({
+    path: "src/engine.ts",
+    file_name: "engine.ts",
+    content: "line one\nconst alpha = 1;\nconst beta = 2;\nline four\n",
+    media_type: "text/plain",
+    kind: "text",
+    truncated: false,
+  });
+
+  const rafSpy = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => { cb(0); return 1; });
+  try {
+    const id = useAppStore.getState().openWorkspaceFileTab(owner, "src/engine.ts");
+    const view = render(<FileViewerPanel tabId={id} />);
+    await findFileText("const alpha = 1;", view.container);
+
+    const body = fileBody(view.container);
+    const lines = body.querySelectorAll<HTMLElement>(".mc-file-viewer-line");
+    expect(lines[1].dataset.lineNumber).toBe("2");
+    expect(lines[2].dataset.lineNumber).toBe("3");
+
+    const range = document.createRange();
+    const startText = lines[1].querySelector("code")!.firstChild!;
+    const endText = lines[2].querySelector("code")!.firstChild!;
+    range.setStart(startText, 0);
+    range.setEnd(endText, endText.textContent!.length);
+    range.getBoundingClientRect = () => new DOMRect(160, 240, 220, 36);
+
+    const shadowRoot = body.getRootNode() as ShadowRoot & { getSelection?: () => unknown };
+    shadowRoot.getSelection = () => ({
+      isCollapsed: false,
+      rangeCount: 1,
+      toString: () => "const alpha = 1;\nconst beta = 2;",
+      getRangeAt: () => range,
+      removeAllRanges: vi.fn(),
+    });
+
+    fireEvent.mouseUp(view.container.querySelector(".mc-file-viewer-content")!);
+
+    const toolbar = await screen.findByRole("toolbar", { name: "选区操作" });
+    expect(toolbar.getAttribute("data-selected-text-overlay")).toBe("file");
+    expect(toolbar.textContent).toContain("engine.ts:2-3");
+    expect(within(toolbar).getByRole("button", { name: "修改" })).toBeTruthy();
+
+    fireEvent.click(within(toolbar).getByRole("button", { name: "添加到聊天" }));
+    const quotes = useSelectionQuoteStore.getState().byOwner[selectionQuoteOwnerKey("file-sel", null)] ?? [];
+    expect(quotes).toHaveLength(1);
+    expect(quotes[0]).toMatchObject({
+      kind: "file_quote",
+      filePath: "src/engine.ts",
+      startLine: 2,
+      endLine: 3,
+      text: "const alpha = 1;\nconst beta = 2;",
+    });
+  } finally {
+    rafSpy.mockRestore();
+    window.getSelection()?.removeAllRanges();
+  }
+});
+
+it("W11UI-23 / W10FW7-04..06: supports Show/Hide changes stepper, Ctrl+G Go to Line, CSV table, GitHub URL without .git/config 403, LSP binding header + caret column + Calls filter + status pill, and TS/JS non-422 routing", async () => {
+  const {
+    buildGitHubBlobUrl,
+    classifyReferenceKind,
+    parseDelimitedTable,
+    resolveGitHubRemoteFromDelivery,
+  } = await import("./file-viewer-extras");
+  expect(buildGitHubBlobUrl({
+    remoteUrl: "git@github.com:acme/minicode.git",
+    branch: "main",
+    relativePath: "src/app.ts",
+    line: 42,
+  })).toBe("https://github.com/acme/minicode/blob/main/src/app.ts#L42");
+  expect(resolveGitHubRemoteFromDelivery({
+    branch: "feat/demo",
+    pull_request: { url: "https://github.com/acme/minicode/pull/99" },
+  })).toBe("https://github.com/acme/minicode");
+  expect(classifyReferenceKind("return computeScore(user)", "computeScore")).toBe("calls");
+  expect(classifyReferenceKind("def computeScore(user):", "computeScore")).toBe("definition");
+  expect(parseDelimitedTable("name,score\nBob,10\nAlice,25\n")).toEqual({
+    headers: ["name", "score"],
+    rows: [["Bob", "10"], ["Alice", "25"]],
+  });
+
+  // 1. CSV structured preview with sort, filter, and raw toggle
+  const csvOwner = { scopeId: "conversation:csv-1", conversationId: "csv-1", executionCwd: "/proj", browserRoot: "/proj" };
+  useAppStore.setState({ conversationId: "csv-1", draft: "" });
+  mocks.preview.mockResolvedValue({
+    path: "data/metrics.csv",
+    file_name: "metrics.csv",
+    content: "name,score\nBob,10\nAlice,25\n",
+    media_type: "text/csv",
+    kind: "text",
+    truncated: false,
+  });
+  const csvTabId = useAppStore.getState().openWorkspaceFileTab(csvOwner, "data/metrics.csv");
+  const csvView = render(<FileViewerPanel tabId={csvTabId} />);
+  const tablePreview = await screen.findByTestId("file-viewer-csv-preview");
+  expect(within(tablePreview).getByText("Alice")).toBeTruthy();
+  fireEvent.change(within(tablePreview).getByRole("textbox", { name: "筛选表格行" }), { target: { value: "Alice" } });
+  expect(within(tablePreview).queryByText("Bob")).toBeNull();
+  fireEvent.click(within(tablePreview).getByRole("button", { name: "查看原文" }));
+  expect(screen.queryByTestId("file-viewer-csv-preview")).toBeNull();
+  csvView.unmount();
+
+  // 2. Python code file: change hunk stepper, Ctrl+G Go to line, LSP status pill, binding token header, non-keyword column, Calls filter, and Open on GitHub without reading .git/config
+  mocks.guessLanguage.mockImplementation((path: string) =>
+    path.endsWith(".py") ? "python" : path.endsWith(".ts") ? "typescript" : "plaintext",
+  );
+  mocks.branches.mockResolvedValue({ is_git_repo: true, default_base_branch: "HEAD", current_branch: "main", branches: ["main"] });
+  mocks.diff.mockResolvedValue({ diff: "@@ -1,2 +1,3 @@\n def compute_score(x):\n+    return compute_score(x)\n compute_score = 2\n" });
+  mocks.preview.mockClear();
+  mocks.preview.mockResolvedValue({
+    path: "src/calc.py",
+    file_name: "calc.py",
+    content: "def compute_score(x):\n    return compute_score(x)\ncompute_score = 2\nprint(compute_score)\n",
+    media_type: "text/plain",
+    kind: "text",
+    truncated: false,
+  });
+  const apiMod = await import("../protocol/api");
+  const seenLspRequests: Array<{ bindingToken: string | null; body: Record<string, unknown> }> = [];
+  const lspFetchSpy = vi.spyOn(apiMod, "fetchWithTimeout").mockImplementation(async (input, init) => {
+    const url = String(input);
+    if (url.includes("/api/workspace/git/delivery")) {
+      return new Response(JSON.stringify({
+        is_git_repo: true,
+        repo_root: "/proj",
+        branch: "main",
+        github: { host: "github.com", repository: "acme/minicode", branch: "main" },
+      }), { status: 200 });
+    }
+    if (url.includes("/api/workspace/language/status")) {
+      return new Response(JSON.stringify({ status: "ready", server_id: "pyright" }), { status: 200 });
+    }
+    if (url.includes("/api/workspace/language")) {
+      const bindingToken = new Headers(init?.headers).get("x-minicode-window-binding-token");
+      const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+      seenLspRequests.push({ bindingToken, body });
+      const primaryDoc = Array.isArray(body.documents) ? (body.documents[0] as Record<string, unknown>) : undefined;
+      if (primaryDoc?.language === "typescript") {
+        return new Response(JSON.stringify({
+          status: "success",
+          result: [
+            {
+              uri: "file:///proj/src/helper.ts",
+              range: { start: { line: 0, character: 16 }, end: { line: 0, character: 26 } },
+              referenceType: "declaration",
+              lineText: "export function formatUser(name: string) { return name; }",
+            },
+            {
+              uri: "file:///proj/src/helper.ts",
+              range: { start: { line: 1, character: 12 }, end: { line: 1, character: 22 } },
+              referenceType: "call",
+              lineText: "const out = formatUser('ada');",
+            },
+          ],
+        }), { status: 200 });
+      }
+      return new Response(JSON.stringify({
+        status: "success",
+        result: [
+          { uri: "file:///proj/src/calc.py", range: { start: { line: 0, character: 4 }, end: { line: 0, character: 17 } } },
+          { uri: "file:///proj/src/calc.py", range: { start: { line: 1, character: 11 }, end: { line: 1, character: 24 } } },
+          { uri: "file:///proj/src/calc.py", range: { start: { line: 2, character: 0 }, end: { line: 2, character: 13 } } },
+        ],
+      }), { status: 200 });
+    }
+    return new Response("{}", { status: 200 });
+  });
+
+  try {
+    const codeTabId = useAppStore.getState().openWorkspaceFileTab(csvOwner, "src/calc.py");
+    const codeView = render(<FileViewerPanel tabId={codeTabId} />);
+    const stepper = await screen.findByTestId("file-viewer-change-stepper");
+    expect(within(stepper).getByText("1/1")).toBeTruthy();
+    expect(screen.getByTestId("file-viewer-lsp-status").getAttribute("data-lsp-status")).toBe("ready");
+    fireEvent.click(within(stepper).getByRole("button", { name: "隐藏变更" }));
+    expect(within(stepper).getByRole("button", { name: "显示变更" })).toBeTruthy();
+
+    // Ctrl+G opens Go to Line dialog and jumps to line 3
+    const panel = screen.getByRole("region", { name: "文件查看器：calc.py" });
+    fireEvent.keyDown(panel, { key: "g", ctrlKey: true });
+    const gotoDialog = screen.getByRole("dialog", { name: "转到行" });
+    fireEvent.change(within(gotoDialog).getByRole("textbox", { name: "行号" }), { target: { value: "3" } });
+    fireEvent.click(within(gotoDialog).getByRole("button", { name: "跳转" }));
+    expect(screen.queryByRole("dialog", { name: "转到行" })).toBeNull();
+
+    // Right-click `    return compute_score(x)` -> skips `return` keyword -> sends compute_score column + non-empty binding token
+    const lines = fileBody(codeView.container).querySelectorAll(".mc-file-viewer-line");
+    fireEvent.contextMenu(lines[1]);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "查找所有引用" }));
+    const lspPanel = await screen.findByTestId("file-viewer-lsp-panel");
+    expect(within(lspPanel).getAllByRole("tab")).toHaveLength(5);
+    expect(within(lspPanel).getByRole("tab", { name: /全部 \(3\)/ })).toBeTruthy();
+    expect(within(lspPanel).getByRole("tab", { name: /调用 \(1\)/ })).toBeTruthy();
+    expect(seenLspRequests[0]?.bindingToken).toBeTruthy();
+    expect(seenLspRequests[0]?.body.character).toBe(11);
+
+    // Open line on GitHub resolves from delivery metadata and NEVER attempts to read `.git/config`
+    fireEvent.contextMenu(lines[1]);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "在 GitHub 上打开此行" }));
+    await waitFor(() => {
+      const requestedGitConfig = mocks.preview.mock.calls.some((call) => String(call[1]).includes(".git/config"));
+      expect(requestedGitConfig).toBe(false);
+    });
+
+    // When LSP fails, Fix in chat populates composer draft
+    lspFetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ disabled: true, disabled_reason: "pyright not installed" }), { status: 200 }));
+    fireEvent.contextMenu(lines[1]);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "转到定义" }));
+    const fixBtn = await within(screen.getByTestId("file-viewer-lsp-panel")).findByRole("button", { name: "在聊天中修复" });
+    fireEvent.click(fixBtn);
+    expect(useAppStore.getState().draft).toContain("pyright not installed");
+    codeView.unmount();
+
+    // 3. TypeScript file routes to real backend semantic LSP `/api/workspace/language` (never text-search fake)
+    const callsBeforeTs = seenLspRequests.length;
+    mocks.preview.mockResolvedValue({
+      path: "src/helper.ts",
+      file_name: "helper.ts",
+      content: "export function formatUser(name: string) { return name; }\nconst out = formatUser('ada');\n",
+      media_type: "text/plain",
+      kind: "text",
+      truncated: false,
+    });
+    const tsTabId = useAppStore.getState().openWorkspaceFileTab(csvOwner, "src/helper.ts");
+    const tsView = render(<FileViewerPanel tabId={tsTabId} />);
+    await waitFor(() => expect(fileBody(tsView.container).querySelectorAll(".mc-file-viewer-line").length).toBe(2));
+    const tsLines = fileBody(tsView.container).querySelectorAll(".mc-file-viewer-line");
+    fireEvent.contextMenu(tsLines[1]);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "查找所有引用" }));
+    const tsLspPanel = await screen.findByTestId("file-viewer-lsp-panel");
+    expect(within(tsLspPanel).getByRole("tab", { name: /调用 \(1\)/ })).toBeTruthy();
+    expect(within(tsLspPanel).getByRole("tab", { name: /定义 \(1\)/ })).toBeTruthy();
+    expect(seenLspRequests.length).toBe(callsBeforeTs + 1);
+    expect(seenLspRequests.at(-1)?.bindingToken).toBeTruthy();
+    tsView.unmount();
+  } finally {
+    lspFetchSpy.mockRestore();
+  }
+});
+
+it("FE8-07: supports sandboxed HTML preview, persisted rich-view preference, Git Blame annotations, and HexBinaryViewer reuse", async () => {
+  const apiMod = await import("../protocol/api");
+  const owner = { scopeId: "conversation:fe8-07", conversationId: "fe8-07", executionCwd: "/proj", browserRoot: "/proj" };
+  useAppStore.setState({ conversationId: "fe8-07", draft: "" });
+
+  // 1. HTML sandboxed preview + persisted rich view preference across tabs/remounts
+  mocks.preview.mockResolvedValue({
+    path: "preview.html",
+    file_name: "preview.html",
+    content: "<h1>Hello Sandbox</h1><script>window.__xss=1</script>",
+    media_type: "text/html",
+    kind: "text",
+    truncated: false,
+  });
+  const htmlTab = useAppStore.getState().openWorkspaceFileTab(owner, "preview.html");
+  const htmlView = render(<FileViewerPanel tabId={htmlTab} />);
+  await findFileText("<h1>Hello Sandbox</h1><script>window.__xss=1</script>", htmlView.container);
+  toggleRichView(true);
+  const iframe = await screen.findByTestId("file-viewer-html-preview") as HTMLIFrameElement;
+  expect(iframe.getAttribute("sandbox")).toBe("");
+  expect(iframe.getAttribute("srcdoc")).toContain("Hello Sandbox");
+  expect(localStorage.getItem("fileViewerRichPreview.1")).toBe("true");
+  htmlView.unmount();
+
+  // Remount inherits persisted rich preview preference automatically
+  const htmlTab2 = useAppStore.getState().openWorkspaceFileTab(owner, "preview2.html");
+  const htmlView2 = render(<FileViewerPanel tabId={htmlTab2} />);
+  expect(await screen.findByTestId("file-viewer-html-preview")).toBeTruthy();
+  toggleRichView(false);
+  expect(localStorage.getItem("fileViewerRichPreview.1")).toBe("false");
+  htmlView2.unmount();
+
+  // 2. Git Blame view toggle fetches /api/workspace/git/blame and renders line gutter annotations
+  mocks.branches.mockResolvedValue(gitBranches("main"));
+  mocks.preview.mockResolvedValue({
+    path: "src/blamed.ts",
+    file_name: "blamed.ts",
+    content: "const a = 1;\nconst b = 2;\n",
+    media_type: "text/plain",
+    kind: "text",
+    truncated: false,
+  });
+  const fetchSpy = vi.spyOn(apiMod, "fetchWithTimeout").mockImplementation(async (input) => {
+    const url = String(input);
+    if (url.includes("/api/workspace/git/blame")) {
+      return new Response(JSON.stringify({
+        available: true,
+        lines: [
+          { line: 1, sha: "abcdef123456", short_sha: "abcdef1", author: "Ada", author_time: Math.floor(Date.now() / 1000) - 120, summary: "init", uncommitted: false },
+          { line: 2, sha: "0000000", short_sha: "0000000", author: "Not Committed Yet", author_time: 0, summary: "", uncommitted: true },
+        ],
+      }), { status: 200 });
+    }
+    if (url.includes("/api/workspace/hex")) {
+      return new Response(JSON.stringify({
+        offset: 0,
+        size_bytes: 4,
+        bytes_b64: btoa("TEST"),
+      }), { status: 200 });
+    }
+    return new Response("{}", { status: 200 });
+  });
+  try {
+    const blameTab = useAppStore.getState().openWorkspaceFileTab(owner, "src/blamed.ts");
+    const blameView = render(<FileViewerPanel tabId={blameTab} />);
+    await findFileText("const a = 1;", blameView.container);
+    fireEvent.click(screen.getByRole("button", { name: "文件查看选项" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "显示 Git Blame" }));
+    await waitFor(() => expect(fileBody(blameView.container).querySelectorAll('[data-file-blame="true"]')).toHaveLength(2));
+    expect(fileBody(blameView.container).textContent).toContain("Ada · abcdef1");
+    blameView.unmount();
+
+    // 3. Binary file reuses HexBinaryViewer
+    mocks.branches.mockResolvedValue({ is_git_repo: false, current_branch: null, default_base_branch: null, branches: [], commits: [] });
+    mocks.preview.mockResolvedValue({
+      path: "firmware.bin",
+      file_name: "firmware.bin",
+      content: "",
+      media_type: "application/octet-stream",
+      kind: "binary",
+      truncated: false,
+    });
+    const binTab = useAppStore.getState().openWorkspaceFileTab(owner, "firmware.bin");
+    const binView = render(<FileViewerPanel tabId={binTab} />);
+    await waitFor(() => expect(binView.container.textContent).toContain("54455354"));
+    expect(binView.container.textContent).toContain("TEST");
+    binView.unmount();
+  } finally {
+    fetchSpy.mockRestore();
+  }
+});
+
+it("W14B-HOLD-02: integrates FileViewerPanel Shadow DOM search with unified ChatSearch without rendering a duplicate find bar", async () => {
+  const { ChatSearch } = await import("../chat/ChatSearch");
+  const searchOwner = { scopeId: "conversation:c-search", conversationId: "c-search", executionCwd: "/workspace", browserRoot: "/workspace" };
+  mocks.branches.mockResolvedValue({ is_git_repo: false, current_branch: null, default_base_branch: null, branches: [], commits: [] });
+  mocks.preview.mockResolvedValue({
+    path: "src/search-target.ts",
+    file_name: "search-target.ts",
+    content: "const alpha = 1;\nconst beta = alpha + alpha;\n",
+    media_type: "text/typescript",
+    kind: "code",
+    truncated: false,
+  });
+  const tabId = useAppStore.getState().openWorkspaceFileTab(searchOwner, "src/search-target.ts");
+  useAppStore.setState({ rightPanelOpen: true, rightStackTab: `file:${tabId}` });
+  const chatContainerRef = { current: document.createElement("div") };
+  const view = render(
+    <>
+      <ChatSearch containerRef={chatContainerRef} onClose={() => {}} />
+      <FileViewerPanel tabId={tabId} active />
+    </>,
+  );
+  await waitFor(() => expect(fileBody(view.container).textContent).toContain("const alpha = 1;"));
+
+  const filePill = document.querySelector<HTMLButtonElement>('[data-search-scope-pill="file"]');
+  expect(filePill).toBeTruthy();
+  fireEvent.click(filePill!);
+  fireEvent.change(screen.getByLabelText("搜索对话内容"), { target: { value: "alpha" } });
+
+  // Single find bar only: FileViewerPanel's internal .mc-file-viewer-find must NOT render.
+  expect(view.container.querySelector(".mc-file-viewer-find")).toBeNull();
+  await waitFor(() => expect(screen.getByText("1 个结果，共 3 个结果")).toBeTruthy());
+
+  // Next match advances real Shadow DOM match ordinal.
+  fireEvent.click(screen.getByRole("button", { name: "下一个匹配项" }));
+  await waitFor(() => expect(screen.getByText("2 个结果，共 3 个结果")).toBeTruthy());
+
+  view.unmount();
+});
+
+it("AUDIT261205-FE-008: reflects real TS/JS language server status and surfaces unavailable/typeDefinition/implementation without text-search fallback", async () => {
+  const apiMod = await import("../protocol/api");
+  const openWorkspace = await import("../workspace/openWorkspaceFolder");
+  const openSourceSpy = vi.spyOn(openWorkspace, "openWorkspaceSourceFile").mockImplementation(() => {});
+  const owner = { scopeId: "conversation:fe008", conversationId: "fe008", executionCwd: "/proj", browserRoot: "/proj" };
+  useAppStore.setState({ conversationId: "fe008", draft: "" });
+  mocks.guessLanguage.mockImplementation((path: string) => (path.endsWith(".ts") ? "typescript" : "plaintext"));
+  mocks.preview.mockResolvedValue({
+    path: "src/app.ts",
+    file_name: "app.ts",
+    content: 'import { User, Greeter } from "./lib";\nconst user: User = { id: "1" };\nlet g: Greeter;\n',
+    media_type: "text/plain",
+    kind: "text",
+    truncated: false,
+  });
+
+  const postedMethods: string[] = [];
+  let serverAvailable = false;
+  const fetchSpy = vi.spyOn(apiMod, "fetchWithTimeout").mockImplementation(async (input, init) => {
+    const url = String(input);
+    if (url.includes("/api/workspace/language/status")) {
+      return new Response(
+        JSON.stringify(
+          serverAvailable
+            ? { status: "ready", server_id: "typescript-language-server", backend_kind: "tsserver" }
+            : { status: "unavailable", reason: "server_not_installed", server_id: "typescript-language-server" },
+        ),
+        { status: 200 },
+      );
+    }
+    if (url.includes("/api/workspace/language")) {
+      const body = JSON.parse(String(init?.body ?? "{}")) as { method?: string };
+      postedMethods.push(String(body.method ?? ""));
+      if (!serverAvailable) {
+        return new Response(
+          JSON.stringify({ detail: { code: "editor.language_unavailable", status: "unavailable", message: "TS language server not installed" } }),
+          { status: 503 },
+        );
+      }
+      if (body.method === "typeDefinition") {
+        return new Response(
+          JSON.stringify({
+            status: "success",
+            result: [{ uri: "file:///proj/src/lib.ts", range: { start: { line: 0, character: 17 }, end: { line: 0, character: 21 } } }],
+          }),
+          { status: 200 },
+        );
+      }
+      if (body.method === "implementation") {
+        return new Response(
+          JSON.stringify({
+            status: "success",
+            result: [{ uri: "file:///proj/src/lib.ts", range: { start: { line: 2, character: 13 }, end: { line: 2, character: 27 } } }],
+          }),
+          { status: 200 },
+        );
+      }
+    }
+    return new Response("{}", { status: 200 });
+  });
+
+  try {
+    const tabId = useAppStore.getState().openWorkspaceFileTab(owner, "src/app.ts");
+    const view = render(<FileViewerPanel tabId={tabId} />);
+    await waitFor(() => expect(fileBody(view.container).querySelectorAll(".mc-file-viewer-line").length).toBe(3));
+    // Status pill MUST reflect real backend `unavailable` instead of hardcoded "TS/JS 就绪"
+    await waitFor(() =>
+      expect(screen.getByTestId("file-viewer-lsp-status").getAttribute("data-lsp-status")).toBe("unavailable"),
+    );
+    expect(screen.getByTestId("file-viewer-lsp-status").textContent).not.toContain("TS/JS 就绪");
+
+    // Clicking Go to Type Definition while unavailable reports real failure and NEVER opens a guessed target
+    const lines = fileBody(view.container).querySelectorAll(".mc-file-viewer-line");
+    fireEvent.contextMenu(lines[1]);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "转到类型定义" }));
+    const errPanel = await screen.findByTestId("file-viewer-lsp-panel");
+    expect(errPanel.textContent).toContain("TS language server not installed");
+    expect(openSourceSpy).not.toHaveBeenCalled();
+
+    // Once real TS server is available, typeDefinition and implementation jump directly to lib.ts semantic targets
+    serverAvailable = true;
+    fireEvent.contextMenu(lines[1]);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "转到类型定义" }));
+    await waitFor(() => expect(openSourceSpy).toHaveBeenCalledWith("/proj/src/lib.ts", "/proj", 1));
+
+    fireEvent.contextMenu(lines[2]);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "转到实现" }));
+    await waitFor(() => expect(openSourceSpy).toHaveBeenCalledWith("/proj/src/lib.ts", "/proj", 3));
+    expect(postedMethods).toEqual(["typeDefinition", "typeDefinition", "implementation"]);
+    view.unmount();
+  } finally {
+    fetchSpy.mockRestore();
+    openSourceSpy.mockRestore();
+  }
+});
+
+it("AUDIT261205-FE-009: invalidates late navigation responses on close, newer query B, and file switch without reopening panel or triggering stale jumps", async () => {
+  const apiMod = await import("../protocol/api");
+  const openWorkspace = await import("../workspace/openWorkspaceFolder");
+  const openSourceSpy = vi.spyOn(openWorkspace, "openWorkspaceSourceFile").mockImplementation(() => {});
+  const owner = { scopeId: "conversation:fe009", conversationId: "fe009", executionCwd: "/proj", browserRoot: "/proj" };
+  useAppStore.setState({ conversationId: "fe009", draft: "" });
+  mocks.guessLanguage.mockImplementation((path: string) => (path.endsWith(".py") ? "python" : "plaintext"));
+  mocks.preview.mockImplementation(async (_owner, path: string) => ({
+    path,
+    file_name: path.split("/").pop() || path,
+    content: path.endsWith("b.py")
+      ? "def other_fn():\n    return 2\n"
+      : "def alpha():\n    return alpha()\n    return beta()\n",
+    media_type: "text/plain",
+    kind: "text",
+    truncated: false,
+  }));
+
+  type DeferredRequest = {
+    method: string;
+    signal?: AbortSignal;
+    resolve: (res: Response) => void;
+  };
+  const pending: DeferredRequest[] = [];
+  const fetchSpy = vi.spyOn(apiMod, "fetchWithTimeout").mockImplementation((input, init) => {
+    const url = String(input);
+    if (url.includes("/api/workspace/language/status")) {
+      return Promise.resolve(new Response(JSON.stringify({ status: "ready" }), { status: 200 }));
+    }
+    if (url.includes("/api/workspace/language")) {
+      const body = JSON.parse(String(init?.body ?? "{}")) as { method?: string };
+      return new Promise<Response>((resolve) => {
+        pending.push({ method: String(body.method ?? ""), signal: init?.signal ?? undefined, resolve });
+      });
+    }
+    return Promise.resolve(new Response("{}", { status: 200 }));
+  });
+
+  try {
+    const tabId = useAppStore.getState().openWorkspaceFileTab(owner, "src/a.py");
+    const view = render(<FileViewerPanel tabId={tabId} />);
+    await waitFor(() => expect(fileBody(view.container).querySelectorAll(".mc-file-viewer-line").length).toBe(3));
+    const lines = fileBody(view.container).querySelectorAll(".mc-file-viewer-line");
+
+    // 1. Slow query A -> Close panel -> A resolves with single cross-file definition -> MUST NOT reopen panel or jump
+    fireEvent.contextMenu(lines[1]);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "转到定义" }));
+    const panelA = await screen.findByTestId("file-viewer-lsp-panel");
+    expect(pending).toHaveLength(1);
+    fireEvent.click(within(panelA).getByRole("button", { name: "关闭代码导航" }));
+    expect(screen.queryByTestId("file-viewer-lsp-panel")).toBeNull();
+    expect(pending[0].signal?.aborted).toBe(true);
+    await act(async () => {
+      pending[0].resolve(
+        new Response(
+          JSON.stringify({
+            status: "success",
+            result: [{ uri: "file:///proj/src/stale_a.py", range: { start: { line: 4, character: 0 }, end: { line: 4, character: 5 } } }],
+          }),
+          { status: 200 },
+        ),
+      );
+      await Promise.resolve();
+    });
+    expect(screen.queryByTestId("file-viewer-lsp-panel")).toBeNull();
+    expect(openSourceSpy).not.toHaveBeenCalled();
+
+    // 2. Slow query A -> Fast query B completes first -> Late A resolves (single jump) -> B stays intact, NO jump from A
+    fireEvent.contextMenu(lines[1]);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "转到定义" }));
+    expect(pending).toHaveLength(2);
+    const reqSlowA = pending[1];
+
+    fireEvent.contextMenu(lines[2]);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "查找所有引用" }));
+    expect(pending).toHaveLength(3);
+    const reqFastB = pending[2];
+    expect(reqSlowA.signal?.aborted).toBe(true);
+
+    await act(async () => {
+      reqFastB.resolve(
+        new Response(
+          JSON.stringify({
+            status: "success",
+            result: [
+              { uri: "file:///proj/src/a.py", range: { start: { line: 2, character: 11 }, end: { line: 2, character: 15 } } },
+            ],
+          }),
+          { status: 200 },
+        ),
+      );
+    });
+    const panelB = await screen.findByTestId("file-viewer-lsp-panel");
+    expect(panelB.textContent).toContain("beta");
+    expect(within(panelB).getByRole("tab", { name: /调用 \(1\)/ })).toBeTruthy();
+
+    await act(async () => {
+      reqSlowA.resolve(
+        new Response(
+          JSON.stringify({
+            status: "success",
+            result: [{ uri: "file:///proj/src/stale_override.py", range: { start: { line: 9, character: 0 }, end: { line: 9, character: 5 } } }],
+          }),
+          { status: 200 },
+        ),
+      );
+      await Promise.resolve();
+    });
+    expect(screen.getByTestId("file-viewer-lsp-panel").textContent).toContain("beta");
+    expect(openSourceSpy).not.toHaveBeenCalled();
+
+    // 3. Slow query C (single definition) -> Tab file path switches to src/b.py -> Late C resolves -> NO jump & NO reopen
+    fireEvent.contextMenu(lines[1]);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "转到定义" }));
+    expect(pending).toHaveLength(4);
+    const reqSwitchC = pending[3];
+
+    act(() => {
+      useAppStore.setState((state) => ({
+        workspaceFileTabs: state.workspaceFileTabs.map((t) =>
+          t.id === tabId ? { ...t, path: "src/b.py", title: "b.py" } : t,
+        ),
+      }));
+    });
+    await waitFor(() => expect(screen.queryByTestId("file-viewer-lsp-panel")).toBeNull());
+    expect(reqSwitchC.signal?.aborted).toBe(true);
+
+    await act(async () => {
+      reqSwitchC.resolve(
+        new Response(
+          JSON.stringify({
+            status: "success",
+            result: [{ uri: "file:///proj/src/stale_file_switch.py", range: { start: { line: 1, character: 0 }, end: { line: 1, character: 5 } } }],
+          }),
+          { status: 200 },
+        ),
+      );
+      await Promise.resolve();
+    });
+    expect(screen.queryByTestId("file-viewer-lsp-panel")).toBeNull();
+    expect(openSourceSpy).not.toHaveBeenCalled();
+    view.unmount();
+  } finally {
+    fetchSpy.mockRestore();
+    openSourceSpy.mockRestore();
+  }
+});
+
+it("AUDIT261205-FE-010: loads real cross-file code previews with highlights and accurate definition/write/calls/unavailable classification in FileViewerPanel", async () => {
+  const apiMod = await import("../protocol/api");
+  const owner = { scopeId: "conversation:fe010", conversationId: "fe010", executionCwd: "/proj", browserRoot: "/proj" };
+  useAppStore.setState({ conversationId: "fe010", draft: "" });
+  mocks.guessLanguage.mockImplementation((path: string) => (path.endsWith(".py") ? "python" : "plaintext"));
+  mocks.preview.mockImplementation(async (_owner, path: string) => {
+    if (path.endsWith("main.py")) {
+      return {
+        path: "src/main.py",
+        file_name: "main.py",
+        content: "from other import compute_total\nresult = compute_total(items)\n",
+        media_type: "text/plain",
+        kind: "text",
+        truncated: false,
+      };
+    }
+    if (path.endsWith("other.py")) {
+      return {
+        path: "src/other.py",
+        file_name: "other.py",
+        content: "def compute_total(items):\n    return sum(items)\ncompute_total = wrap(compute_total)\nvalue = compute_total(items)\n",
+        media_type: "text/plain",
+        kind: "text",
+        truncated: false,
+      };
+    }
+    throw new Error("File unreadable");
+  });
+
+  const fetchSpy = vi.spyOn(apiMod, "fetchWithTimeout").mockImplementation(async (input) => {
+    const url = String(input);
+    if (url.includes("/api/workspace/language/status")) {
+      return new Response(JSON.stringify({ status: "ready" }), { status: 200 });
+    }
+    if (url.includes("/api/workspace/language")) {
+      return new Response(
+        JSON.stringify({
+          status: "success",
+          result: [
+            { uri: "file:///proj/src/other.py", range: { start: { line: 0, character: 4 }, end: { line: 0, character: 17 } } },
+            { uri: "file:///proj/src/other.py", range: { start: { line: 2, character: 0 }, end: { line: 2, character: 13 } } },
+            { uri: "file:///proj/src/other.py", range: { start: { line: 3, character: 8 }, end: { line: 3, character: 21 } } },
+            { uri: "file:///proj/src/broken.py", range: { start: { line: 1, character: 0 }, end: { line: 1, character: 13 } } },
+          ],
+        }),
+        { status: 200 },
+      );
+    }
+    return new Response("{}", { status: 200 });
+  });
+
+  try {
+    const tabId = useAppStore.getState().openWorkspaceFileTab(owner, "src/main.py");
+    const view = render(<FileViewerPanel tabId={tabId} />);
+    await waitFor(() => expect(fileBody(view.container).querySelectorAll(".mc-file-viewer-line").length).toBe(2));
+    const lines = fileBody(view.container).querySelectorAll(".mc-file-viewer-line");
+
+    fireEvent.contextMenu(lines[1]);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "查找所有引用" }));
+    const lspPanel = await screen.findByTestId("file-viewer-lsp-panel");
+
+    // Wait for cross-file previews to finish hydrating
+    await waitFor(() => expect(within(lspPanel).getByRole("tab", { name: /定义 \(1\)/ })).toBeTruthy());
+    expect(within(lspPanel).getByRole("tab", { name: /写入 \(1\)/ })).toBeTruthy();
+    expect(within(lspPanel).getByRole("tab", { name: /调用 \(1\)/ })).toBeTruthy();
+    // Unreadable broken.py MUST NOT be fabricated as Read!
+    expect(within(lspPanel).getByRole("tab", { name: /读取 \(0\)/ })).toBeTruthy();
+
+    // Real code lines rendered instead of duplicated `other.py:4` path strings
+    expect(lspPanel.textContent).toContain("def compute_total(items):");
+    expect(lspPanel.textContent).toContain("value = compute_total(items)");
+    expect(lspPanel.textContent).toContain("预览不可用");
+    const marks = lspPanel.querySelectorAll("mark.mc-file-viewer-lsp-match");
+    expect(marks).toHaveLength(3);
+    view.unmount();
+  } finally {
+    fetchSpy.mockRestore();
+  }
+});

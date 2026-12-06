@@ -33,9 +33,16 @@ _logger = logging.getLogger(__name__)
 
 
 def local_visualization_directory_uri(conversation: ConversationSummary, state_root: Path) -> str:
-    created_at = datetime.fromisoformat(conversation.created_at).astimezone(UTC)
-    return state_root.joinpath("visualizations", *created_at.strftime("%Y/%m/%d").split("/"),
-        conversation.id).as_uri()
+    raw_created_at = str(getattr(conversation, "created_at", "") or "").strip()
+    if not raw_created_at:
+        raise ValueError("Conversation created_at is empty")
+    parsed = datetime.fromisoformat(raw_created_at)
+    created_at = parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
+    return state_root.joinpath(
+        "visualizations",
+        *created_at.strftime("%Y/%m/%d").split("/"),
+        conversation.id,
+    ).as_uri()
 
 
 def is_optional_visualization_directory_error(error: BaseException) -> bool:
@@ -70,32 +77,63 @@ async def create_local_visualization_directory(run_context: RunContext, conversa
     if turn_environment.config.sandbox_mode not in {"workspace-write", "danger-full-access"}:
         return (), ()
     from backend.config_helpers import STATE_ROOT
+    from backend.conversations.repository import ConversationLifecycleBusyError
 
     _assert_current_turn(run_context, conversation_id)
     repository = cast("ConversationRepository", run_context.conversation_repository)
-    # The real repository lifecycle fence spans host I/O and the URI commit.
-    # Its actual signature only accepts an optional original lock object.
-    with repository.conversation_lifecycle(conversation_id):
-        conversation = repository.get_conversation_summary(conversation_id)
-        if conversation is None:
-            raise asyncio.CancelledError("The conversation no longer exists in the admitted store")
-        directory_uri = (conversation.visualization_directory_uri
-            or local_visualization_directory_uri(conversation, STATE_ROOT))
+    # Fence concurrent conversation deletion during host I/O + URI commit while
+    # degrading gracefully on transient lifecycle lock contention or malformed timestamps.
+    for attempt in range(3):
         try:
-            try:
-                await turn_environment.environment.filesystem.create_directory(directory_uri,
-                    sandbox=None, recursive=True, follow_symlinks=True)
-            finally:
+            with repository.conversation_lifecycle(conversation_id):
+                conversation = repository.get_conversation_summary(conversation_id)
+                if conversation is None:
+                    raise asyncio.CancelledError("The conversation no longer exists in the admitted store")
+                try:
+                    directory_uri = (
+                        conversation.visualization_directory_uri
+                        or local_visualization_directory_uri(conversation, STATE_ROOT)
+                    )
+                except (ValueError, TypeError):
+                    _logger.warning(
+                        "Optional turn directory skipped: invalid conversation created_at",
+                        exc_info=True,
+                        extra={"conversation_id": conversation_id},
+                    )
+                    return (), ()
+                try:
+                    try:
+                        await turn_environment.environment.filesystem.create_directory(
+                            directory_uri,
+                            sandbox=None,
+                            recursive=True,
+                            follow_symlinks=True,
+                        )
+                    finally:
+                        _assert_current_turn(run_context, conversation_id)
+                except Exception as error:
+                    if not is_optional_visualization_directory_error(error):
+                        raise
+                    _logger.warning(
+                        "Optional turn directory unavailable",
+                        exc_info=True,
+                        extra={"conversation_id": conversation_id, "directory_uri": directory_uri},
+                    )
+                    return (), (directory_uri,)
+                if not conversation.visualization_directory_uri:
+                    stored = repository.set_visualization_directory_uri(conversation_id, directory_uri)
+                    if stored is None:
+                        raise asyncio.CancelledError("The conversation no longer exists in the admitted store")
                 _assert_current_turn(run_context, conversation_id)
-        except Exception as error:
-            if not is_optional_visualization_directory_error(error):
-                raise
-            _logger.warning("Optional turn directory unavailable", exc_info=True,
-                extra={"conversation_id": conversation_id, "directory_uri": directory_uri})
-            return (), (directory_uri,)
-        if not conversation.visualization_directory_uri:
-            stored = repository.set_visualization_directory_uri(conversation_id, directory_uri)
-            if stored is None:
-                raise asyncio.CancelledError("The conversation no longer exists in the admitted store")
-        _assert_current_turn(run_context, conversation_id)
-        return (directory_uri,), ()
+                return (directory_uri,), ()
+        except ConversationLifecycleBusyError:
+            _assert_current_turn(run_context, conversation_id)
+            if attempt < 2:
+                await asyncio.sleep(0.02 * (attempt + 1))
+                continue
+            _logger.warning(
+                "Optional turn directory skipped: conversation lifecycle lock busy",
+                extra={"conversation_id": conversation_id},
+            )
+            return (), ()
+    return (), ()

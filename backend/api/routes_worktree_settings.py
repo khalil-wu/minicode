@@ -72,16 +72,19 @@ def get_managed_worktrees(response: Response) -> dict:
 class WorktreeRemovalRequest(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
     path: str
+    force: bool = False
 
 
 @router.post("/api/settings/worktrees/remove")
 async def remove_worktree(request: WorktreeRemovalRequest) -> dict:
     try:
+        remove_kwargs = {"ws_manager": _state.ws_manager, "archive_conversations": True}
+        if request.force:
+            remove_kwargs["force"] = True
         result = await to_thread_cancel_safe(
             remove_managed_worktree,
             request.path,
-            ws_manager=_state.ws_manager,
-            archive_conversations=True,
+            **remove_kwargs,
         )
     except OSError as error:
         logger.warning("Failed to remove managed worktree %s: %s", request.path, error)

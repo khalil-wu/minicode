@@ -7,14 +7,15 @@ beforeAll(async () => { await loadConversationMenu(); });
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { sendClientCommandMock, openWorkspaceFolderMock, showConfirmMock, showPromptMock } = vi.hoisted(() => ({
+const { sendClientCommandMock, openWorkspaceFolderMock, showConfirmMock, showPromptMock, desktopBridgeRef } = vi.hoisted(() => ({
   sendClientCommandMock: vi.fn(() => true),
   openWorkspaceFolderMock: vi.fn(async (): Promise<string | null> => 'C:\\OpenedProject'),
   showConfirmMock: vi.fn(async () => false),
   showPromptMock: vi.fn(async (): Promise<string | null> => null),
+  desktopBridgeRef: { current: undefined as unknown },
 }))
 
-vi.mock('../desktop/runtime', () => ({ isDesktop: () => false, desktop: () => undefined, revealPath: vi.fn() }))
+vi.mock('../desktop/runtime', () => ({ isDesktop: () => Boolean(desktopBridgeRef.current), desktop: () => desktopBridgeRef.current, revealPath: vi.fn() }))
 vi.mock('../overlays/ToastContainer', () => ({ pushToast: vi.fn() }))
 vi.mock('../workspace/openWorkspaceFolder', () => ({ openWorkspaceFolder: openWorkspaceFolderMock }))
 vi.mock('../overlays/DialogService', () => ({ showConfirm: showConfirmMock, showPrompt: showPromptMock }))
@@ -184,7 +185,7 @@ describe('ConversationsTab project navigation', () => {
     expect(screen.queryByRole('menuitem', { name: '清理工作区' })).toBeNull()
     fireEvent.click(screen.getByRole('menuitem', { name: '复制', exact: true }))
     expect(screen.getAllByRole('menuitem').filter(item => item.closest('[role="menu"]')?.getAttribute('aria-label') === '复制').map(item => item.querySelector('.mc-menu-content')!.textContent))
-      .toEqual(['复制深度链接', '复制为 Markdown', '复制工作目录'])
+      .toEqual(['复制深度链接', '复制会话 ID', '复制对话路径', '复制为 Markdown', '复制工作目录'])
     expect(sendClientCommandAwaitResult).not.toHaveBeenCalled()
     readerUnchanged()
   })
@@ -203,9 +204,14 @@ describe('ConversationsTab project navigation', () => {
     }).mockResolvedValueOnce({
       type: 'command.result', command: 'conversation.worktree.handoff.execute', level: 'success', message: 'Other task moved', data: { completed: true },
     })
-    showConfirmMock.mockResolvedValueOnce(true).mockResolvedValueOnce(true)
     render(<ConversationsTab conversationId="conv-represented" showRecent={false} onSetConfirmDialog={vi.fn()} />)
     await clickOtherMenuAction('移到本地工作区')
+    const modal = await screen.findByTestId('thread-handoff-modal')
+    expect(within(modal).getByText('检测到未提交改动')).toBeTruthy()
+    fireEvent.click(within(modal).getByRole('button', { name: '暂存后继续' }))
+    await waitFor(() => expect(sendClientCommandAwaitResult).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(within(modal).getByText(/Untracked files will be restored/)).toBeTruthy())
+    fireEvent.click(within(modal).getByRole('button', { name: '移动任务' }))
     await waitFor(() => expect(sendClientCommandAwaitResult).toHaveBeenCalledTimes(3))
     expect(sendClientCommandAwaitResult).toHaveBeenNthCalledWith(1, {
       type: 'conversation.worktree.handoff.preflight', conversation_id: 'conv-other', target: 'local',
@@ -213,10 +219,6 @@ describe('ConversationsTab project navigation', () => {
     expect(sendClientCommandAwaitResult).toHaveBeenNthCalledWith(2, {
       type: 'conversation.worktree.handoff.preflight', conversation_id: 'conv-other', target: 'local', dirty_action: 'stash',
     }, 'conversation.worktree.handoff.preflight', { silent: true, timeoutMs: LONG_COMMAND_RESULT_TIMEOUT_MS })
-    expect(showConfirmMock).toHaveBeenNthCalledWith(1, expect.objectContaining({ title: '检测到未提交改动', confirmLabel: '暂存后继续', danger: true }))
-    expect(showConfirmMock).toHaveBeenNthCalledWith(2, expect.objectContaining({
-      title: '将“Other isolated task”移到本地检出？', message: expect.stringContaining('Untracked files will be restored'),
-    }))
     expect(sendClientCommandAwaitResult).toHaveBeenNthCalledWith(3, {
       type: 'conversation.worktree.handoff.execute', conversation_id: 'conv-other', target: 'local',
       fingerprint: 'stash-owner-fingerprint', dirty_action: 'stash',
@@ -932,5 +934,283 @@ describe('ConversationsTab project navigation', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Activity view options' }))
     fireEvent.click(screen.getByRole('menuitem', { name: 'Mark all as read' }))
     await waitFor(() => expect(pushToast).toHaveBeenCalledWith('Unexpected server error', 'error'))
+  })
+
+  it('W10FW6-03 (W10ICO-09): projects failed conversation error indicator and waiting expiry progress from store into SessionRow', () => {
+    const today = new Date().toISOString()
+    useAppStore.setState({
+      conversationId: 'conv-ok',
+      conversations: [
+        { id: 'conv-ok', title: 'Healthy chat', updatedAt: today },
+        { id: 'conv-failed', title: 'Failed turn chat', updatedAt: today },
+        { id: 'conv-waiting', title: 'Expiring approval chat', updatedAt: today },
+      ],
+      conversationMessages: {
+        'conv-failed': [
+          {
+            id: 'msg-err-1',
+            role: 'assistant',
+            content: '',
+            artifacts: [],
+            timestamp: Date.now(),
+            terminalStatus: 'failed',
+            failureMessage: 'Provider timeout',
+          },
+        ],
+      },
+      pendingApproval: {
+        requestId: 'req-exp-1',
+        conversationId: 'conv-waiting',
+        toolName: 'bash',
+        args: {},
+        expiresAt: Date.now() + 150_000,
+      },
+      approvalQueue: [],
+    })
+
+    const { container } = render(
+      <ConversationsTab conversationId="conv-ok" onSetConfirmDialog={vi.fn()} />,
+    )
+
+    const failedRow = screen.getByRole('button', { name: 'Failed turn chat' }).closest('[data-session-row="true"]')!
+    expect(failedRow.querySelector('svg.mc-session-status-error[data-source-icon="circle-exclamation-mark-light-16"]')).toBeTruthy()
+
+    const waitingRow = screen.getByRole('button', { name: 'Expiring approval chat' }).closest('[data-session-row="true"]')!
+    const pill = waitingRow.querySelector<HTMLElement>('.mc-session-status-pill')
+    expect(pill?.dataset.waitingKind).toBe('approval')
+    const progressEl = waitingRow.querySelector<HTMLElement>('.mc-session-status-pill-progress')
+    expect(progressEl).toBeTruthy()
+    expect(progressEl?.style.transform).toMatch(/^scaleX\(0\.\d+\)$/)
+    expect(container.querySelectorAll('svg.mc-session-status-error').length).toBe(1)
+  })
+
+  it('requires permission-widening confirmation before moving a conversation into another project (W11UI-17)', async () => {
+    useAppStore.setState({
+      isConnected: true,
+      conversationId: 'conv-free',
+      recentWorkspaces: [
+        { path: 'C:\\TargetProject', name: 'TargetProject', projectType: 'project', lastOpened: 100, sourceFolders: ['C:\\TargetProject'], pinned: true, named: true },
+      ],
+      conversations: [
+        { id: 'conv-free', title: 'Loose chat', updatedAt: '2026-08-15T00:00:00.000Z' },
+      ],
+    })
+    render(<ConversationsTab conversationId="conv-free" onSetConfirmDialog={vi.fn()} />)
+    const row = screen.getByRole('button', { name: 'Loose chat' }).closest('[data-session-row="true"]') as HTMLElement
+    fireEvent.contextMenu(row)
+    const moveMenu = await screen.findByRole('menuitem', { name: '项目' })
+    fireEvent.mouseEnter(moveMenu)
+    fireEvent.click(moveMenu)
+    const targetOption = await screen.findByRole('menuitem', { name: 'TargetProject' })
+
+    // Cancel confirmation -> must NOT send conversation.project.set
+    showConfirmMock.mockResolvedValueOnce(false)
+    fireEvent.click(targetOption)
+    await waitFor(() => expect(showConfirmMock).toHaveBeenCalledTimes(1))
+    expect(showConfirmMock.mock.calls[0][0].message).toContain('读写与配置访问权限')
+    expect(sendClientCommandAwaitResult).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'conversation.project.set' }), expect.anything(), expect.anything())
+
+    // Confirm -> sends conversation.project.set
+    fireEvent.contextMenu(row)
+    const moveMenu2 = await screen.findByRole('menuitem', { name: '项目' })
+    fireEvent.mouseEnter(moveMenu2)
+    fireEvent.click(moveMenu2)
+    const targetOption2 = await screen.findByRole('menuitem', { name: 'TargetProject' })
+    showConfirmMock.mockResolvedValueOnce(true)
+    fireEvent.click(targetOption2)
+    await waitFor(() => expect(sendClientCommandAwaitResult).toHaveBeenCalledWith(
+      { type: 'conversation.project.set', conversation_id: 'conv-free', project_id: 'c:/targetproject' },
+      'conversation.project.set',
+      expect.objectContaining({ silent: true }),
+    ))
+  })
+
+  it('W10UX-11: supports undo and redo after batch archiving priority chats', async () => {
+    const { dispatchQueuedMessageHistory, resetQueuedMessageHistoryForTests, waitForQueuedMessageHistory } = await import('../composer/queued-message-undo')
+    resetQueuedMessageHistoryForTests()
+    localStorage.removeItem('minicode.sidebar.activityOptions')
+    const outbox = await import('../protocol/ws-outbox')
+    const awaitResult = vi.mocked(outbox.sendClientCommandAwaitResult)
+    awaitResult.mockClear()
+    awaitResult.mockResolvedValue({ type: 'command.result', command: 'conversation.archive', level: 'success', message: '', data: {} } as never)
+    showConfirmMock.mockResolvedValueOnce(true)
+    const today = new Date().toISOString()
+    useAppStore.setState({
+      conversationId: 'conv-idle',
+      conversationStreaming: {},
+      conversations: [
+        { id: 'conv-p1', title: 'Priority 1', updatedAt: today, hasUnreadTurn: true, readState: { revision: 'r1' } as never },
+        { id: 'conv-p2', title: 'Priority 2', updatedAt: today, hasUnreadTurn: true, readState: { revision: 'r2' } as never },
+      ],
+    })
+    try {
+      render(<ConversationsTab conversationId="conv-idle" activityView onSetConfirmDialog={vi.fn()} />)
+      fireEvent.click(screen.getByRole('button', { name: '活动视图选项' }))
+      fireEvent.click(screen.getByRole('menuitem', { name: '归档聊天' }))
+      await waitFor(() => expect(awaitResult).toHaveBeenCalledTimes(2))
+      expect(awaitResult).toHaveBeenCalledWith(expect.objectContaining({ type: 'conversation.archive', conversation_id: 'conv-p1', archived: true }), 'conversation.archive')
+      expect(awaitResult).toHaveBeenCalledWith(expect.objectContaining({ type: 'conversation.archive', conversation_id: 'conv-p2', archived: true }), 'conversation.archive')
+
+      awaitResult.mockClear()
+      expect(dispatchQueuedMessageHistory('undo')).toBe(true)
+      await act(async () => { await waitForQueuedMessageHistory() })
+      expect(awaitResult).toHaveBeenCalledWith(expect.objectContaining({ type: 'conversation.unarchive', conversation_id: 'conv-p1', archived: false }), 'conversation.unarchive')
+      expect(awaitResult).toHaveBeenCalledWith(expect.objectContaining({ type: 'conversation.unarchive', conversation_id: 'conv-p2', archived: false }), 'conversation.unarchive')
+
+      awaitResult.mockClear()
+      expect(dispatchQueuedMessageHistory('redo')).toBe(true)
+      await act(async () => { await waitForQueuedMessageHistory() })
+      expect(awaitResult).toHaveBeenCalledWith(expect.objectContaining({ type: 'conversation.archive', conversation_id: 'conv-p1', archived: true }), 'conversation.archive')
+      expect(awaitResult).toHaveBeenCalledWith(expect.objectContaining({ type: 'conversation.archive', conversation_id: 'conv-p2', archived: true }), 'conversation.archive')
+    } finally {
+      resetQueuedMessageHistoryForTests()
+    }
+  })
+
+  it('W9FDR-16 (W10FW9B-01): renders and clears sidebar unread dot on desktop dot notification delivered/cleared events', async () => {
+    const { applyDesktopDotNotificationEvent, resetDotUnreadForTests } = await import('../chat/completionNotifications')
+    resetDotUnreadForTests()
+    const today = new Date().toISOString()
+    useAppStore.setState({
+      conversationId: 'conv-active',
+      conversations: [
+        { id: 'conv-active', title: 'Active chat', updatedAt: today, hasUnreadTurn: false },
+        { id: 'conv-bg-dot', title: 'Background dot chat', updatedAt: today, hasUnreadTurn: false },
+      ],
+    })
+    try {
+      render(<ConversationsTab conversationId="conv-active" onSetConfirmDialog={vi.fn()} />)
+      const bgRow = screen.getByRole('button', { name: 'Background dot chat' }).closest('[data-session-row="true"]') as HTMLElement
+      expect(bgRow.querySelector('.mc-session-unread-dot')).toBeNull()
+
+      act(() => {
+        applyDesktopDotNotificationEvent({ status: 'delivered', dotId: 'dot-bg-1', conversationId: 'conv-bg-dot' }, { isWindowFocused: true })
+      })
+      expect(bgRow.querySelector('.mc-session-unread-dot[data-dot-notification="true"]')).toBeTruthy()
+
+      act(() => {
+        applyDesktopDotNotificationEvent({ status: 'cleared', dotId: 'dot-bg-1', conversationId: 'conv-bg-dot' }, { isWindowFocused: true })
+      })
+      expect(bgRow.querySelector('.mc-session-unread-dot')).toBeNull()
+    } finally {
+      resetDotUnreadForTests()
+    }
+  })
+
+  it('W14A-HOLD-01 (W8FE1-16): toggles activity view on sidebar:toggle-activity-view and exits cleanly via reset button', () => {
+    const today = new Date().toISOString()
+    useAppStore.setState({
+      conversationId: 'conv-act-1',
+      conversations: [
+        { id: 'conv-act-1', title: 'Attention chat', updatedAt: today, hasUnreadTurn: true },
+      ],
+    })
+    render(<ConversationsTab conversationId="conv-act-1" onSetConfirmDialog={vi.fn()} />)
+    expect(screen.queryByTestId('sidebar-activity-heading')).toBeNull()
+
+    act(() => {
+      window.dispatchEvent(new CustomEvent('sidebar:toggle-activity-view', { cancelable: true }))
+    })
+    expect(screen.getByTestId('sidebar-activity-heading')).toBeTruthy()
+
+    fireEvent.click(screen.getByTestId('sidebar-activity-exit'))
+    expect(screen.queryByTestId('sidebar-activity-heading')).toBeNull()
+  })
+
+  it('W14A-HOLD-04 (W8FE1-19): switches to inactive conversation and waits before sending context.fork', async () => {
+    const today = new Date().toISOString()
+    const wsOutbox = await import('../protocol/ws-outbox')
+    const awaitSpy = vi.mocked(wsOutbox.sendClientCommandAwaitResult)
+    awaitSpy.mockClear()
+    const callOrder: string[] = []
+    const switchMock = vi.fn((targetId: string) => {
+      callOrder.push(`switch:${targetId}`)
+      useAppStore.setState({ pendingConversationSwitchId: targetId })
+      window.setTimeout(() => {
+        useAppStore.setState({ conversationId: targetId, pendingConversationSwitchId: null })
+      }, 15)
+    })
+    awaitSpy.mockImplementation(async (command: { type: string; conversation_id?: string }) => {
+      callOrder.push(`${command.type}:${command.conversation_id ?? ''}`)
+      return {
+        type: 'command.result',
+        command: command.type,
+        level: 'success',
+        message: '',
+        data: { branch_conversation_id: 'conv-forked-2' },
+      } as never
+    })
+    const originalSwitch = useAppStore.getState().requestConversationSwitch
+    useAppStore.setState({
+      conversationId: 'conv-active-1',
+      pendingConversationSwitchId: null,
+      requestConversationSwitch: switchMock,
+      conversations: [
+        { id: 'conv-active-1', title: 'Active chat', updatedAt: today },
+        { id: 'conv-other-2', title: 'Inactive fork target', updatedAt: today },
+      ],
+    })
+    try {
+      render(<ConversationsTab conversationId="conv-active-1" onSetConfirmDialog={vi.fn()} />)
+      const targetBtn = screen.getByRole('button', { name: 'Inactive fork target' })
+      fireEvent.contextMenu(targetBtn)
+      const forkItem = await screen.findByRole('menuitem', { name: /分支聊天|Branch chat/i })
+      fireEvent.click(forkItem)
+
+      await waitFor(() => expect(callOrder).toContain('context.fork:conv-other-2'))
+      expect(callOrder.indexOf('switch:conv-other-2')).toBeLessThan(callOrder.indexOf('context.fork:conv-other-2'))
+    } finally {
+      useAppStore.setState({ requestConversationSwitch: originalSwitch })
+    }
+  })
+
+  it('W14A-HOLD-11 (W11UI-19): isolates Local from disconnected pill, renders remote Reconnect action, and binds remoteHostId on New chat', async () => {
+    const today = new Date().toISOString()
+    const connectMock = vi.fn(async () => {})
+    const openMock = vi.fn(async () => {})
+    desktopBridgeRef.current = {
+      connections: {
+        list: vi.fn(async () => [
+          { id: 'ssh-prod', displayName: 'Prod Box', kind: 'ssh', status: 'disconnected', disconnectReason: 'TCP reset' },
+        ]),
+        connect: connectMock,
+        open: openMock,
+        onChanged: vi.fn(() => () => {}),
+      },
+    }
+    const { getDraftExtendedOptions } = await import('../stores/conversation-drafts')
+    localStorage.setItem('minicode.sidebar.organizeMode', 'connection')
+    useAppStore.setState({
+      conversationId: 'conv-local',
+      isConnected: false,
+      conversations: [
+        { id: 'conv-local', title: 'Local chat', updatedAt: today, environment: 'local', workspaceRoot: '/local/app' },
+        { id: 'conv-remote', title: 'Remote chat', updatedAt: today, environment: 'ssh-prod', workspaceRoot: '/srv/prod' },
+      ],
+    })
+    try {
+      render(<ConversationsTab conversationId="conv-local" onSetConfirmDialog={vi.fn()} />)
+      await waitFor(() => expect(screen.getByTestId('connection-status-remote:ssh-prod')).toBeTruthy())
+
+      // Local group must NOT show a disconnected status pill even when global isConnected is false.
+      expect(screen.queryByTestId('connection-status-local')).toBeNull()
+      expect(screen.queryByTestId('reconnect-host-local')).toBeNull()
+
+      // Remote disconnected group renders real Reconnect button calling desktop().connections.connect(id).
+      const reconnectBtn = screen.getByTestId('reconnect-host-remote:ssh-prod')
+      fireEvent.click(reconnectBtn)
+      expect(connectMock).toHaveBeenCalledWith('ssh-prod')
+
+      // New chat on remote host binds remoteHostId in extended draft metadata and invokes desktop().connections.open(id).
+      const newChatBtn = screen.getByRole('button', { name: /在 Prod Box 新建聊天|New chat on Prod Box/i })
+      fireEvent.click(newChatBtn)
+      expect(openMock).toHaveBeenCalledWith('ssh-prod')
+      const activeDraftId = useAppStore.getState().activeConversationDraftId
+      expect(activeDraftId).toBeTruthy()
+      expect(getDraftExtendedOptions(activeDraftId)).toMatchObject({ remoteHostId: 'ssh-prod' })
+    } finally {
+      desktopBridgeRef.current = undefined
+      localStorage.removeItem('minicode.sidebar.organizeMode')
+    }
   })
 })

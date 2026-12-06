@@ -802,7 +802,9 @@ pre[data-code-highlight="markdown"] .hljs-link { text-decoration: underline; }
 .session-row-hover:hover { background: var(--surface-soft); }
 .session-row-hover[data-active] { background: var(--surface-page); }
 .session-row-actions,
-.session-row-pin {
+.session-row-pin,
+.session-row-archive,
+.session-row-reference {
   position: absolute;
   inset-inline-end: 8px;
   display: inline-flex;
@@ -810,10 +812,56 @@ pre[data-code-highlight="markdown"] .hljs-link { text-decoration: underline; }
   pointer-events: none;
 }
 
-.session-row-hover:is(:hover, :has(:focus-visible), [data-menu-open]) > :is(.session-row-pin, .session-row-actions) {
+.session-row-hover:is(:hover, :has(:focus-visible), [data-menu-open]) > :is(.session-row-reference, .session-row-archive, .session-row-pin, .session-row-actions) {
   position: static;
   opacity: 1;
   pointer-events: auto;
+}
+
+.mc-session-status-pill {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  max-width: 112px;
+  padding: 1px 7px;
+  border-radius: 9999px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mc-session-status-pill[data-waiting-kind="approval"] {
+  background: color-mix(in oklab, var(--state-success) 16%, transparent);
+  color: var(--state-success);
+}
+.mc-session-status-pill[data-waiting-kind="input"],
+.mc-session-status-pill[data-waiting-kind="review"] {
+  background: color-mix(in oklab, var(--accent-primary) 15%, transparent);
+  color: var(--accent-primary);
+}
+.mc-session-status-pill-progress {
+  position: absolute;
+  inset: 0;
+  transform-origin: left center;
+  background: currentColor;
+  opacity: 0.16;
+  pointer-events: none;
+}
+.mc-session-status-pill-label {
+  position: relative;
+  z-index: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mc-session-status-error {
+  flex-shrink: 0;
+  color: var(--state-danger);
+}
+.session-row-hover:is(:hover, :has(:focus-visible), [data-menu-open]) > .mc-session-status-pill {
+  display: none;
 }
 
 .mc-session-unread-dot { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; background: var(--text-primary); }
@@ -822,7 +870,7 @@ pre[data-code-highlight="markdown"] .hljs-link { text-decoration: underline; }
 .mc-sidebar-pinned { padding-bottom: 8px; }
 
 @media (hover: none) {
-  .session-row-actions, .session-row-pin { position: static; opacity: 1; pointer-events: auto; }
+  .session-row-actions, .session-row-pin, .session-row-archive, .session-row-reference { position: static; opacity: 1; pointer-events: auto; }
   .session-row-hover > .mc-session-unread-dot { display: none; }
 }
 
@@ -832,7 +880,10 @@ pre[data-code-highlight="markdown"] .hljs-link { text-decoration: underline; }
 :root {
   font-synthesis: none;          /* Prevent browser-synthesized bold/oblique on CJK */
   text-rendering: optimizeLegibility;
-  -webkit-font-smoothing: antialiased;
+}
+
+/* macOS font smoothing is controlled by useDesktopBehaviorPreferences. */
+:root[data-font-smoothing] {
   -moz-osx-font-smoothing: grayscale;
 }
 

@@ -28,9 +28,13 @@ vi.hoisted(() => {
   });
 });
 
-const settingsMocks = vi.hoisted(() => ({ openTarget: vi.fn(), toast: vi.fn() }));
+const settingsMocks = vi.hoisted(() => ({ openTarget: vi.fn(), toast: vi.fn(), fetchPrDetail: vi.fn() }));
 const nativeBrowser = vi.hoisted(() => ({ navigate: vi.fn(), close: vi.fn(), listeners: new Set<(event: EmbeddedBrowserState) => void>() }));
 vi.mock("../overlays/ToastContainer", () => ({ pushToast: settingsMocks.toast }));
+vi.mock("../protocol/workspace-prs", async (load) => ({
+  ...await load<typeof import("../protocol/workspace-prs")>(),
+  fetchWorkspacePullRequestDetail: (...args: unknown[]) => settingsMocks.fetchPrDetail(...args),
+}));
 
 vi.mock("../desktop/runtime", async load => ({
   ...await load<Record<string, unknown>>(),
@@ -273,6 +277,10 @@ describe("useDesktopEvents open actions", () => {
     fireEvent(window, new Event("new-project"));
     expect(useAppStore.getState()).toMatchObject({ projectsOpen: false, projectEditTarget: "create", settingsOpen: false,
       conversationId: original.conversationId, draft: original.draft, workingDirectory: original.workingDirectory });
+    // W10FW2-01 (A11Y-02): while projectEditTarget modal is open, native open-import-modal is blocked.
+    fireEvent(window, new Event("open-import-modal"));
+    expect(openWorkspaceFolder).not.toHaveBeenCalled();
+    act(() => useAppStore.setState({ projectEditTarget: null }));
     fireEvent(window, new Event("open-import-modal"));
     expect(openWorkspaceFolder).toHaveBeenCalledOnce();
   });
@@ -388,11 +396,61 @@ describe("useDesktopEvents open actions", () => {
     expect(useAppStore.getState().quickOpenVisible).toBe(true);
     fireEvent(window, new Event("open-shortcuts"));
     expect(useAppStore.getState().shortcutsHelpOpen).toBe(true);
+    // W10FW2-01 (A11Y-02): native menu actions do not leak through while modal surfaces are open.
+    fireEvent(window, new Event("next-thread"));
+    expect(switchChat).not.toHaveBeenCalled();
+    act(() => useAppStore.setState({ commandPaletteOpen: false, quickOpenVisible: false, shortcutsHelpOpen: false }));
     fireEvent(window, new Event("next-thread"));
     expect(switchChat).toHaveBeenCalledExactlyOnceWith("next");
     act(() => useAppStore.setState({ conversationId: "next" }));
     fireEvent(window, new Event("previous-thread"));
     expect(switchChat).toHaveBeenLastCalledWith("native-current");
+  });
+
+  it("W10FW2-01 (A11Y-02): blocks native menu actions while a blocking modal is open", () => {
+    const switchChat = vi.fn(async () => {});
+    const startDraft = vi.fn(async () => true);
+    const chatSearch = vi.fn();
+    const chatFindNext = vi.fn();
+    const chatFindPrev = vi.fn();
+    window.addEventListener("chat:request-search", chatSearch);
+    window.addEventListener("chat:find-next", chatFindNext);
+    window.addEventListener("chat:find-previous", chatFindPrev);
+    useAppStore.setState({
+      commandPaletteOpen: true,
+      requestConversationSwitch: switchChat,
+      startConversationDraft: startDraft,
+      conversations: [
+        { id: "native-current", title: "Current", updatedAt: "2026-10-19" },
+        { id: "next", title: "Next", updatedAt: "2026-10-18" },
+      ],
+    });
+    render(<Harness />);
+    try {
+      for (const name of [
+        "new-conversation",
+        "quick-chat",
+        "open-browser-tab",
+        "open-import-modal",
+        "previous-thread",
+        "next-thread",
+        "find-in-thread",
+        "find-next-in-thread",
+        "find-previous-in-thread",
+      ]) {
+        fireEvent(window, new Event(name));
+      }
+      expect(startDraft).not.toHaveBeenCalled();
+      expect(switchChat).not.toHaveBeenCalled();
+      expect(openWorkspaceFolder).not.toHaveBeenCalled();
+      expect(chatSearch).not.toHaveBeenCalled();
+      expect(chatFindNext).not.toHaveBeenCalled();
+      expect(chatFindPrev).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener("chat:request-search", chatSearch);
+      window.removeEventListener("chat:find-next", chatFindNext);
+      window.removeEventListener("chat:find-previous", chatFindPrev);
+    }
   });
 
   it("reports actual menu availability and editor focus to the native template", async () => {
@@ -724,6 +782,1002 @@ describe("useDesktopEvents open actions", () => {
       view.unmount();
     } finally {
       window.removeEventListener("clear-active-terminal", clearSpy);
+    }
+  });
+
+  it("W10SELF-10: consumes settings subpath/params, plugins install, automations/:id, and review?pr deep links", async () => {
+    const { getAutomationDeepLinkIntent, getAutomationsPageState } = await import("../lib/automations-navigation");
+    const { consumePendingIntegrationSearch } = await import("../lib/settings-navigation");
+    const { consumePendingPullRequestSelection } = await import("../lib/changes-panel");
+
+    let emitDeepLink: ((payload: { id: string; target: Record<string, unknown> }) => Promise<void> | void) | null = null;
+    const ackDeepLink = vi.fn(async () => true);
+    window.__MINICODE_RUNTIME__ = {
+      desktop: {
+        platformInfo: { isDesktop: true, platform: "darwin", arch: "arm64" },
+        menu: { setState: vi.fn(async () => undefined) },
+        windowControls: {
+          onStateChanged: vi.fn(() => () => {}),
+          getState: vi.fn(async () => ({ isMaximized: false, isFocused: true, isFullScreen: false, zoomFactor: 1 })),
+        },
+        onDeepLink: (cb: (payload: { id: string; target: Record<string, unknown> }) => void) => {
+          emitDeepLink = cb;
+          return () => { emitDeepLink = null; };
+        },
+        ackDeepLink,
+        hideNotifications: vi.fn(async () => 0),
+        openExternal: vi.fn(async () => true),
+      } as unknown as NonNullable<Window["__MINICODE_RUNTIME__"]>["desktop"],
+    };
+
+    const pluginDeepLinkEvents: CustomEvent[] = [];
+    const onPluginDeepLink = (event: Event) => pluginDeepLinkEvents.push(event as CustomEvent);
+    window.addEventListener("plugins:deep-link", onPluginDeepLink);
+    try {
+      render(<Harness />);
+      expect(emitDeepLink).toBeTruthy();
+
+      await act(async () => {
+        await emitDeepLink!({
+          id: "dl-settings",
+          target: { kind: "settings", section: "browser", subpath: "passwords", params: { search: "github" }, hash: "autofill" },
+        });
+      });
+      expect(useAppStore.getState().settingsOpen).toBe(true);
+      expect(useAppStore.getState().settingsTab).toBe("browser");
+      expect(useAppStore.getState().browserSettingsSection).toBe("passwords");
+      expect(consumePendingIntegrationSearch()).toBe("github");
+      expect(ackDeepLink).toHaveBeenCalledWith("dl-settings");
+
+      await act(async () => {
+        await emitDeepLink!({
+          id: "dl-plugins",
+          target: { kind: "plugins", action: "install", pluginId: "acme@official", marketplace: "official" },
+        });
+      });
+      expect(useAppStore.getState().skillsMarketplaceOpen).toBe(true);
+      expect(useAppStore.getState().skillsMarketplaceSelectedPluginId).toBe("acme@official");
+      expect(useAppStore.getState().skillsMarketplaceSelectedCategoryId).toBe("official");
+      expect(pluginDeepLinkEvents.at(-1)?.detail).toMatchObject({ action: "install", pluginId: "acme@official", marketplace: "official" });
+
+      await act(async () => {
+        await emitDeepLink!({
+          id: "dl-automations",
+          target: { kind: "automations", automationId: "auto-42", edit: true },
+        });
+      });
+      expect(getAutomationsPageState().open).toBe(true);
+      expect(getAutomationDeepLinkIntent()).toMatchObject({ automationId: "auto-42", edit: true });
+
+      await act(async () => {
+        await emitDeepLink!({
+          id: "dl-review-pr",
+          target: { kind: "review", pullRequest: "https://github.com/org/repo/pull/99" },
+        });
+      });
+      expect(useAppStore.getState().pullRequestsOpen).toBe(true);
+      expect(consumePendingPullRequestSelection()).toBe("https://github.com/org/repo/pull/99");
+    } finally {
+      window.removeEventListener("plugins:deep-link", onPluginDeepLink);
+      useAppStore.setState({ pullRequestsOpen: false });
+    }
+  });
+
+  it("W10SF2-01: routes initialNavigation.settingsTarget with kind='hook' to openManagedSettingsTarget(kind='hook') instead of config.toml", async () => {
+    window.__MINICODE_RUNTIME__ = {
+      remoteHost: { id: "ssh-prod", displayName: "Prod", kind: "ssh", platform: "linux", home: "/home/prod", generation: "1" },
+      initialNavigation: {
+        conversationId: null,
+        settingsTarget: { kind: "hook", hookKey: "pre-tool-use", workspaceRoot: "/remote/repo" },
+      },
+    };
+    useAppStore.setState({ isConnected: true, workingDirectory: "/remote/repo" });
+    render(<Harness />);
+    await waitFor(() => expect(settingsMocks.openTarget).toHaveBeenCalledWith({
+      kind: "hook",
+      hookKey: "pre-tool-use",
+      hostId: "ssh-prod",
+      workspaceRoot: "/remote/repo",
+    }));
+  });
+
+  it("W10SF2-04 / FE-012: routes local review?path&line&side deep link into working review without mapping side=left to staged", async () => {
+    const { consumePendingReviewDeepLink } = await import("../lib/changes-panel");
+    let emitDeepLink: ((payload: { id: string; target: Record<string, unknown> }) => Promise<void> | void) | null = null;
+    window.__MINICODE_RUNTIME__ = {
+      desktop: {
+        platformInfo: { isDesktop: true, platform: "darwin", arch: "arm64" },
+        menu: { setState: vi.fn(async () => undefined) },
+        windowControls: {
+          onStateChanged: vi.fn(() => () => {}),
+          getState: vi.fn(async () => ({ isMaximized: false, isFocused: true, isFullScreen: false, zoomFactor: 1 })),
+        },
+        onDeepLink: (cb: (payload: { id: string; target: Record<string, unknown> }) => void) => {
+          emitDeepLink = cb;
+          return () => { emitDeepLink = null; };
+        },
+        ackDeepLink: vi.fn(async () => true),
+        hideNotifications: vi.fn(async () => 0),
+        openExternal: vi.fn(async () => true),
+      } as unknown as NonNullable<Window["__MINICODE_RUNTIME__"]>["desktop"],
+    };
+    useAppStore.setState({ conversationId: "conv-rev", workingDirectory: "/repo" });
+    render(<Harness />);
+    await act(async () => {
+      await emitDeepLink!({
+        id: "dl-review-side",
+        target: { kind: "review", path: "src/app.ts", line: 42, side: "left" },
+      });
+    });
+    expect(useAppStore.getState().gitReviewRequest).toMatchObject({
+      path: "src/app.ts",
+      section: "working",
+      workspaceRoot: "/repo",
+      conversationId: "conv-rev",
+    });
+    expect(useAppStore.getState().gitReviewRequest?.source).toBeUndefined();
+    expect(consumePendingReviewDeepLink()).toMatchObject({ path: "src/app.ts", line: 42, side: "left" });
+  });
+
+  it("AUDIT261205-FE-012: resolves PR review deep link comparison identity, renamed left-side target, cancellation, and failure without touching local staged diff", async () => {
+    const { consumePendingReviewDeepLink } = await import("../lib/changes-panel");
+    let emitDeepLink: ((payload: { id: string; target: Record<string, unknown> }) => Promise<void> | void) | null = null;
+    window.__MINICODE_RUNTIME__ = {
+      remoteHost: { id: "ssh-review", displayName: "Review Host", kind: "ssh", platform: "linux", home: "/home/dev", generation: "1" },
+      desktop: {
+        platformInfo: { isDesktop: true, platform: "darwin", arch: "arm64" },
+        menu: { setState: vi.fn(async () => undefined) },
+        windowControls: {
+          onStateChanged: vi.fn(() => () => {}),
+          getState: vi.fn(async () => ({ isMaximized: false, isFocused: true, isFullScreen: false, zoomFactor: 1 })),
+        },
+        onDeepLink: (cb: (payload: { id: string; target: Record<string, unknown> }) => void) => {
+          emitDeepLink = cb;
+          return () => { emitDeepLink = null; };
+        },
+        ackDeepLink: vi.fn(async () => true),
+        hideNotifications: vi.fn(async () => 0),
+        openExternal: vi.fn(async () => true),
+      } as unknown as NonNullable<Window["__MINICODE_RUNTIME__"]>["desktop"],
+    };
+
+    settingsMocks.toast.mockReset();
+    settingsMocks.fetchPrDetail.mockReset();
+    useAppStore.setState({
+      conversationId: "conv-pr-dl",
+      workingDirectory: "/repo",
+      diffReview: null,
+      gitReviewRequest: null,
+      pullRequestsOpen: false,
+      rightPanelOpen: false,
+      rightStackTab: "tasks",
+    });
+
+    render(<Harness />);
+
+    // 1. Slow first PR request is superseded and aborted by a second PR review deep link.
+    let resolveFirst: ((value: unknown) => void) | null = null;
+    const seenSignals: AbortSignal[] = [];
+    settingsMocks.fetchPrDetail.mockImplementationOnce((_cwd: string, _num: number, signal: AbortSignal) => {
+      seenSignals.push(signal);
+      return new Promise((resolve) => { resolveFirst = resolve; });
+    });
+    settingsMocks.fetchPrDetail.mockImplementationOnce(async (_cwd: string, num: number, signal: AbortSignal) => {
+      seenSignals.push(signal);
+      return {
+        provider: "github",
+        host: "github.com",
+        owner: "org",
+        repo: "repo",
+        number: num,
+        title: "Rename helper",
+        state: "OPEN",
+        url: `https://github.com/org/repo/pull/${num}`,
+        baseRefName: "main",
+        headRefName: "feat/rename",
+        headRefOid: "head-sha-99",
+        diffRefs: { baseSha: "base-sha-99", headSha: "head-sha-99" },
+        files: [
+          {
+            path: "src/new-name.ts",
+            previousPath: "src/old-name.ts",
+            additions: 1,
+            deletions: 1,
+            patch: "diff --git a/src/old-name.ts b/src/new-name.ts\nrename from src/old-name.ts\nrename to src/new-name.ts\n@@ -41,2 +41,2 @@\n const keep = 1;\n-const legacy = 42;\n+const modern = 42;\n",
+          },
+        ],
+      };
+    });
+
+    let firstPromise: Promise<void> | void;
+    await act(async () => {
+      firstPromise = emitDeepLink!({
+        id: "dl-pr-1",
+        target: {
+          kind: "review",
+          pullRequest: "https://github.com/org/repo/pull/10",
+          path: "src/stale.ts",
+          line: 5,
+          side: "right",
+        },
+      });
+      await emitDeepLink!({
+        id: "dl-pr-2",
+        target: {
+          kind: "review",
+          pullRequest: "https://github.com/org/repo/pull/99",
+          path: "src/old-name.ts",
+          line: 42,
+          side: "left",
+          account: "octocat",
+        },
+      });
+    });
+
+    expect(seenSignals[0]?.aborted).toBe(true);
+    expect(seenSignals[1]?.aborted).toBe(false);
+
+    // Late resolution of first superseded request must NOT overwrite second PR state.
+    await act(async () => {
+      resolveFirst?.({
+        number: 10,
+        title: "Stale PR",
+        state: "OPEN",
+        url: "https://github.com/org/repo/pull/10",
+        baseRefName: "main",
+        headRefName: "stale",
+        files: [{ path: "src/stale.ts", patch: "@@ -1 +1 @@\n+stale\n" }],
+      });
+      await firstPromise;
+    });
+
+    const state = useAppStore.getState();
+    expect(state.pullRequestsOpen).toBe(false);
+    expect(state.gitReviewRequest).toBeNull();
+    expect(state.rightStackTab).toBe("diff");
+    expect(state.rightPanelOpen).toBe(true);
+    expect(state.diffReview).toMatchObject({
+      mode: "view",
+      status: "viewing",
+      selectedPath: "src/new-name.ts",
+    });
+    expect(state.diffReview?.requestId).toContain("pr-review:");
+    expect(state.diffReview?.requestId).toContain("ssh-review");
+    expect(state.diffReview?.requestId).toContain("octocat");
+    expect(state.diffReview?.requestId).toContain("base-sha-99");
+    expect(state.diffReview?.requestId).toContain("head-sha-99");
+    expect(consumePendingReviewDeepLink()).toMatchObject({
+      pullRequest: "https://github.com/org/repo/pull/99",
+      path: "src/new-name.ts",
+      targetPath: "src/old-name.ts",
+      line: 42,
+      side: "left",
+      hostId: "ssh-review",
+      account: "octocat",
+      baseRevision: "base-sha-99",
+      headRevision: "head-sha-99",
+      comparisonId: state.diffReview?.requestId,
+    });
+
+    // 2. Failed PR detail fetch displays error toast and does NOT open local staged/unstaged review.
+    settingsMocks.fetchPrDetail.mockRejectedValueOnce(new Error("PR unavailable"));
+    await act(async () => {
+      await emitDeepLink!({
+        id: "dl-pr-fail",
+        target: {
+          kind: "review",
+          pullRequest: "https://github.com/org/repo/pull/404",
+          path: "src/missing.ts",
+          line: 10,
+          side: "left",
+        },
+      });
+    });
+    expect(settingsMocks.toast).toHaveBeenCalledWith(expect.stringContaining("PR unavailable"), "error", 5000);
+    expect(useAppStore.getState().gitReviewRequest).toBeNull();
+  });
+
+  it("A11Y-01: reports terminalFocused, textInputFocused, and editableFocused to desktop menu.setState on focus changes", async () => {
+    const setMenuState = vi.fn(async () => undefined);
+    window.__MINICODE_RUNTIME__ = {
+      desktop: {
+        platformInfo: { isDesktop: true, platform: "darwin", arch: "arm64" },
+        menu: { setState: setMenuState },
+        windowControls: {
+          onStateChanged: vi.fn(() => () => {}),
+          getState: vi.fn(async () => ({ isMaximized: false, isFocused: true, isFullScreen: false, zoomFactor: 1 })),
+        },
+        onDeepLink: vi.fn(() => () => {}),
+        ackDeepLink: vi.fn(async () => true),
+        hideNotifications: vi.fn(async () => 0),
+        openExternal: vi.fn(async () => true),
+      } as unknown as NonNullable<Window["__MINICODE_RUNTIME__"]>["desktop"],
+    };
+    const view = render(
+      <>
+        <Harness />
+        <textarea data-testid="composer-text" />
+        <div className="mc-terminal-panel" data-terminal-visible="true">
+          <div className="xterm" tabIndex={0} data-testid="term-focus" />
+        </div>
+        <button type="button" data-testid="neutral-btn">Neutral</button>
+      </>,
+    );
+
+    act(() => view.getByTestId("composer-text").focus());
+    expect(setMenuState).toHaveBeenLastCalledWith(expect.objectContaining({
+      terminalFocused: false,
+      textInputFocused: true,
+      editableFocused: true,
+    }));
+
+    act(() => view.getByTestId("term-focus").focus());
+    expect(setMenuState).toHaveBeenLastCalledWith(expect.objectContaining({
+      terminalFocused: true,
+      textInputFocused: false,
+      editableFocused: false,
+    }));
+
+    act(() => view.getByTestId("neutral-btn").focus());
+    expect(setMenuState).toHaveBeenLastCalledWith(expect.objectContaining({
+      terminalFocused: false,
+      textInputFocused: false,
+      editableFocused: false,
+    }));
+    view.unmount();
+  });
+
+  it("W11DESK-06: consumes wake_thread, apply_config, connector_oauth_callback, mcp_app, extended settings, and conversation browserTabId/threadAccess deep links", async () => {
+    const {
+      consumePendingConnectorOAuthCallback,
+      consumePendingMcpAppDeepLink,
+      consumePendingSettingsDeepLink,
+      consumePendingThreadAccessDeepLink,
+    } = await import("../lib/settings-navigation");
+    const wsOutbox = await import("../protocol/ws-outbox");
+    const sentCommands: Array<{ type: string }> = [];
+    wsOutbox.registerWebSocketSender((cmd) => {
+      sentCommands.push(cmd);
+      return true;
+    });
+    let emitDeepLink: ((payload: { id: string; target: Record<string, unknown> }) => Promise<void> | void) | null = null;
+    const ackDeepLink = vi.fn(async () => true);
+    window.__MINICODE_RUNTIME__ = {
+      desktop: {
+        platformInfo: { isDesktop: true, platform: "darwin", arch: "arm64" },
+        menu: { setState: vi.fn(async () => undefined) },
+        windowControls: {
+          onStateChanged: vi.fn(() => () => {}),
+          getState: vi.fn(async () => ({ isMaximized: false, isFocused: true, isFullScreen: false, zoomFactor: 1 })),
+        },
+        onDeepLink: (cb: (payload: { id: string; target: Record<string, unknown> }) => void) => {
+          emitDeepLink = cb;
+          return () => { emitDeepLink = null; };
+        },
+        ackDeepLink,
+        hideNotifications: vi.fn(async () => 0),
+        openExternal: vi.fn(async () => true),
+      } as unknown as NonNullable<Window["__MINICODE_RUNTIME__"]>["desktop"],
+    };
+
+    const composerFocusSpy = vi.fn();
+    const applyConfigEvents: Event[] = [];
+    const accessEvents: CustomEvent[] = [];
+    const feedbackEvents: CustomEvent[] = [];
+    const onApply = (e: Event) => applyConfigEvents.push(e);
+    const onAccess = (e: Event) => accessEvents.push(e as CustomEvent);
+    const onFeedback = (e: Event) => feedbackEvents.push(e as CustomEvent);
+    window.addEventListener("composer:focus", composerFocusSpy);
+    window.addEventListener("settings:apply-config", onApply);
+    window.addEventListener("conversation:deep-link-access", onAccess);
+    window.addEventListener("send-feedback", onFeedback);
+    const switchChat = vi.fn(async (targetId: string) => {
+      useAppStore.setState({ pendingConversationSwitchId: targetId });
+    });
+    useAppStore.setState({
+      conversationId: "native-current",
+      pendingConversationSwitchId: null,
+      requestConversationSwitch: switchChat,
+    });
+    try {
+      render(<Harness />);
+
+      // 1. wake_thread waits for conversation switch to settle before sending real sync/status & focusing composer
+      await act(async () => {
+        await emitDeepLink!({ id: "dl-wake", target: { kind: "wake_thread", conversationId: "thread-wake-1" } });
+      });
+      expect(switchChat).toHaveBeenCalledWith("thread-wake-1");
+      expect(sentCommands.some((cmd) => cmd.type === "session.sync")).toBe(false);
+      expect(composerFocusSpy).not.toHaveBeenCalled();
+      act(() => {
+        useAppStore.setState({ conversationId: "thread-wake-1", pendingConversationSwitchId: null });
+      });
+      expect(sentCommands.map((cmd) => cmd.type)).toEqual(expect.arrayContaining(["session.sync", "session.status.inspect"]));
+      expect(composerFocusSpy).toHaveBeenCalledTimes(1);
+      expect(ackDeepLink).toHaveBeenCalledWith("dl-wake");
+
+      // 2. apply_config dispatches real backend catalog/session refresh commands + settings:apply-config
+      sentCommands.length = 0;
+      await act(async () => {
+        await emitDeepLink!({ id: "dl-apply-config", target: { kind: "apply_config" } });
+      });
+      expect(sentCommands.map((cmd) => cmd.type)).toEqual(expect.arrayContaining([
+        "session.sync",
+        "runtime.capabilities.inspect",
+        "mcp.list",
+        "skills.list",
+        "commands.list",
+        "env.list",
+      ]));
+      expect(applyConfigEvents.length).toBe(1);
+      expect(ackDeepLink).toHaveBeenCalledWith("dl-apply-config");
+
+      // 3. connector_oauth_callback publishes intent + refreshes mcp.list + opens connectors tab
+      await act(async () => {
+        await emitDeepLink!({
+          id: "dl-oauth",
+          target: { kind: "connector_oauth_callback", connectorId: "github", code: "abc", state: "xyz" },
+        });
+      });
+      expect(consumePendingConnectorOAuthCallback()).toMatchObject({ connectorId: "github", code: "abc", state: "xyz" });
+      expect(useAppStore.getState().settingsTab).toBe("connectors");
+
+      // 4. mcp_app publishes intent with string params
+      await act(async () => {
+        await emitDeepLink!({
+          id: "dl-mcp-app",
+          target: { kind: "mcp_app", server: "sheets", toolName: "open_sheet", view: "table", params: "range=A1:B2" },
+        });
+      });
+      expect(consumePendingMcpAppDeepLink()).toMatchObject({ server: "sheets", toolName: "open_sheet", view: "table", params: "range=A1:B2" });
+
+      // 5. local-environments & personal-vault map to "advanced" (<SourceEnvironmentsTab />), NOT "worktrees"
+      await act(async () => {
+        await emitDeepLink!({
+          id: "dl-vault",
+          target: { kind: "settings", section: "local-environments", params: { view: "personal-vault", name: "prod" } },
+        });
+      });
+      expect(useAppStore.getState().settingsTab).toBe("advanced");
+      expect(consumePendingSettingsDeepLink()).toMatchObject({ section: "advanced", params: { view: "personal-vault", name: "prod" } });
+
+      // 6. settings/feedback dispatches send-feedback
+      await act(async () => {
+        await emitDeepLink!({
+          id: "dl-feedback",
+          target: { kind: "settings", section: "feedback", params: { source: "menu" } },
+        });
+      });
+      expect(feedbackEvents.length).toBe(1);
+
+      // 7. Cross-conversation browserUrl + threadAccess wait until target conversation switch settles
+      const browserRequests: Array<Record<string, unknown>> = [];
+      const unsubBrowser = subscribeBrowserRequests((req) => browserRequests.push(req as unknown as Record<string, unknown>));
+      try {
+        await act(async () => {
+          await emitDeepLink!({
+            id: "dl-conv-cross",
+            target: {
+              kind: "conversation",
+              conversationId: "thread-cross-2",
+              browserUrl: "https://example.com/docs",
+              threadAccess: "read_only",
+            },
+          });
+        });
+        expect(switchChat).toHaveBeenCalledWith("thread-cross-2");
+        expect(browserRequests).toHaveLength(0);
+        expect(accessEvents).toHaveLength(0);
+        act(() => {
+          useAppStore.setState({ conversationId: "thread-cross-2", pendingConversationSwitchId: null });
+        });
+        expect(browserRequests.at(-1)).toMatchObject({
+          kind: "open",
+          conversationId: "thread-cross-2",
+          url: "https://example.com/docs",
+        });
+        expect(accessEvents.at(-1)?.detail).toEqual({ conversationId: "thread-cross-2", threadAccess: "read_only" });
+        expect(consumePendingThreadAccessDeepLink("thread-cross-2")).toEqual({
+          conversationId: "thread-cross-2",
+          threadAccess: "read_only",
+        });
+      } finally {
+        unsubBrowser();
+      }
+    } finally {
+      wsOutbox.registerWebSocketSender(null);
+      window.removeEventListener("composer:focus", composerFocusSpy);
+      window.removeEventListener("settings:apply-config", onApply);
+      window.removeEventListener("conversation:deep-link-access", onAccess);
+      window.removeEventListener("send-feedback", onFeedback);
+    }
+  });
+
+  it("W11DESK-08 & W11DESK-09: consumes embeddedBrowser.onAttachImage into Composer uploads and help.onTraceStateChanged notifications", async () => {
+    const uploadsMod = await import("../composer/uploads");
+    const uploadSpy = vi.spyOn(uploadsMod, "uploadComposerFiles").mockImplementation(() => {});
+    let emitAttachImage: ((payload: Record<string, unknown>) => void) | null = null;
+    let emitTraceState: ((state: Record<string, unknown>) => void) | null = null;
+    const focusSpy = vi.fn();
+    const traceEvents: CustomEvent[] = [];
+    const onTraceEvent = (event: Event) => traceEvents.push(event as CustomEvent);
+    window.addEventListener("composer:focus", focusSpy);
+    window.addEventListener("desktop:trace-state", onTraceEvent);
+    window.__MINICODE_RUNTIME__ = {
+      desktop: {
+        platformInfo: { isDesktop: true, platform: "darwin", arch: "arm64" },
+        menu: { setState: vi.fn(async () => undefined) },
+        windowControls: {
+          onStateChanged: vi.fn(() => () => {}),
+          getState: vi.fn(async () => ({ isMaximized: false, isFocused: true, isFullScreen: false, zoomFactor: 1 })),
+        },
+        onDeepLink: vi.fn(() => () => {}),
+        ackDeepLink: vi.fn(async () => true),
+        hideNotifications: vi.fn(async () => 0),
+        openExternal: vi.fn(async () => true),
+        embeddedBrowser: {
+          onAttachImage: (cb: (payload: Record<string, unknown>) => void) => {
+            emitAttachImage = cb;
+            return () => { emitAttachImage = null; };
+          },
+        },
+        help: {
+          onTraceStateChanged: (cb: (state: Record<string, unknown>) => void) => {
+            emitTraceState = cb;
+            return () => { emitTraceState = null; };
+          },
+        },
+      } as unknown as NonNullable<Window["__MINICODE_RUNTIME__"]>["desktop"],
+    };
+    try {
+      const view = render(<Harness />);
+      expect(emitAttachImage).toBeTypeOf("function");
+      expect(emitTraceState).toBeTypeOf("function");
+
+      act(() => {
+        emitAttachImage!({
+          url: "https://example.com/chart.png",
+          alt: "Revenue chart",
+          mimeType: "image/png",
+          dataUrl: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+        });
+      });
+      expect(uploadSpy).toHaveBeenCalledTimes(1);
+      const uploadedFiles = uploadSpy.mock.calls[0][0] as File[];
+      expect(uploadedFiles).toHaveLength(1);
+      expect(uploadedFiles[0].name).toBe("Revenue chart.png");
+      expect(uploadedFiles[0].type).toBe("image/png");
+      expect(focusSpy).toHaveBeenCalledTimes(1);
+
+      act(() => {
+        emitTraceState!({ state: "recording", startup: true });
+      });
+      expect(traceEvents.at(-1)?.detail).toEqual({ state: "recording", startup: true });
+      expect(settingsMocks.toast).toHaveBeenCalledWith(expect.stringContaining("Trace"), "info", 5000);
+      view.unmount();
+    } finally {
+      uploadSpy.mockRestore();
+      window.removeEventListener("composer:focus", focusSpy);
+      window.removeEventListener("desktop:trace-state", onTraceEvent);
+    }
+  });
+
+  it("W11DESK-15: consumes regionScreenshot.onSelectionShortcut for both current chat and new chat draft creation + Composer image upload", async () => {
+    const uploadsMod = await import("../composer/uploads");
+    const uploadSpy = vi.spyOn(uploadsMod, "uploadComposerFiles").mockImplementation(() => {});
+    const startDraftSpy = vi.spyOn(useAppStore.getState(), "startConversationDraft");
+    let emitSelection: ((payload: Record<string, unknown>) => void) | null = null;
+    const focusSpy = vi.fn();
+    window.addEventListener("composer:focus", focusSpy);
+    window.__MINICODE_RUNTIME__ = {
+      desktop: {
+        platformInfo: { isDesktop: true, platform: "darwin", arch: "arm64" },
+        menu: { setState: vi.fn(async () => undefined) },
+        windowControls: {
+          onStateChanged: vi.fn(() => () => {}),
+          getState: vi.fn(async () => ({ isMaximized: false, isFocused: true, isFullScreen: false, zoomFactor: 1 })),
+        },
+        onDeepLink: vi.fn(() => () => {}),
+        ackDeepLink: vi.fn(async () => true),
+        hideNotifications: vi.fn(async () => 0),
+        openExternal: vi.fn(async () => true),
+        regionScreenshot: {
+          getHotkeys: vi.fn(async () => ({ hotkeys: {}, status: {}, defaults: {}, platform: "darwin" })),
+          setHotkeys: vi.fn(async () => ({ hotkeys: {}, status: {}, defaults: {}, platform: "darwin" })),
+          triggerSelection: vi.fn(async () => ({ ok: true })),
+          onSelectionShortcut: (cb: (payload: Record<string, unknown>) => void) => {
+            emitSelection = cb;
+            return () => { emitSelection = null; };
+          },
+        },
+      } as unknown as NonNullable<Window["__MINICODE_RUNTIME__"]>["desktop"],
+    };
+    try {
+      const view = render(<Harness />);
+      expect(emitSelection).toBeTypeOf("function");
+
+      act(() => {
+        emitSelection!({
+          destination: "current",
+          imageDataUrl: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+          mimeType: "image/png",
+          width: 320,
+          height: 200,
+        });
+      });
+      expect(startDraftSpy).not.toHaveBeenCalled();
+      expect(uploadSpy).toHaveBeenCalledTimes(1);
+      expect((uploadSpy.mock.calls[0][0] as File[])[0].type).toBe("image/png");
+      expect(focusSpy).toHaveBeenCalledTimes(1);
+
+      act(() => {
+        emitSelection!({
+          destination: "new",
+          imageDataUrl: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+          mimeType: "image/png",
+          width: 640,
+          height: 480,
+        });
+      });
+      expect(startDraftSpy).toHaveBeenCalledTimes(1);
+      expect(uploadSpy).toHaveBeenCalledTimes(2);
+      expect(focusSpy).toHaveBeenCalledTimes(2);
+      view.unmount();
+    } finally {
+      uploadSpy.mockRestore();
+      startDraftSpy.mockRestore();
+      window.removeEventListener("composer:focus", focusSpy);
+    }
+  });
+
+  it("W10FW4-07 & W8DT1-10: consumes cold-start pending region screenshot with dedupe, isolates onAttachImage by conversationId, and toggles power.setDisplaySleepBlock", async () => {
+    const uploadsMod = await import("../composer/uploads");
+    const uploadSpy = vi.spyOn(uploadsMod, "uploadComposerFiles").mockImplementation(() => {});
+    const setDisplaySleepBlock = vi.fn(async () => null);
+    let emitSelection: ((payload: Record<string, unknown>) => void) | null = null;
+    let emitAttachImage: ((payload: Record<string, unknown>) => void) | null = null;
+    const focusSpy = vi.fn();
+    window.addEventListener("composer:focus", focusSpy);
+
+    const pendingShot = {
+      id: "cold-shot-1",
+      destination: "current",
+      imageDataUrl: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+      mimeType: "image/png",
+      width: 200,
+      height: 100,
+    };
+    window.__MINICODE_RUNTIME__ = {
+      desktop: {
+        platformInfo: { isDesktop: true, platform: "darwin", arch: "arm64" },
+        menu: { setState: vi.fn(async () => undefined) },
+        windowControls: {
+          onStateChanged: vi.fn(() => () => {}),
+          getState: vi.fn(async () => ({ isMaximized: false, isFocused: true, isFullScreen: false, zoomFactor: 1 })),
+        },
+        onDeepLink: vi.fn(() => () => {}),
+        ackDeepLink: vi.fn(async () => true),
+        hideNotifications: vi.fn(async () => 0),
+        openExternal: vi.fn(async () => true),
+        power: { setDisplaySleepBlock },
+        embeddedBrowser: {
+          onAttachImage: (cb: (payload: Record<string, unknown>) => void) => {
+            emitAttachImage = cb;
+            return () => { emitAttachImage = null; };
+          },
+        },
+        regionScreenshot: {
+          getHotkeys: vi.fn(async () => ({ hotkeys: {}, status: {}, defaults: {}, platform: "darwin" })),
+          setHotkeys: vi.fn(async () => ({ hotkeys: {}, status: {}, defaults: {}, platform: "darwin" })),
+          triggerSelection: vi.fn(async () => ({ ok: true })),
+          consumePendingSelection: vi.fn(async () => pendingShot),
+          onSelectionShortcut: (cb: (payload: Record<string, unknown>) => void) => {
+            emitSelection = cb;
+            return () => { emitSelection = null; };
+          },
+          onHotkeysChanged: vi.fn(() => () => {}),
+        },
+      } as unknown as NonNullable<Window["__MINICODE_RUNTIME__"]>["desktop"],
+    };
+
+    useAppStore.setState({
+      conversationId: "conv-active",
+      workingDirectory: "/repo-active",
+      conversations: [
+        { id: "conv-active", title: "Active", workspaceRoot: "/repo-active", updatedAt: "2026-12-04" },
+        { id: "conv-other", title: "Other", workspaceRoot: "/repo-other", updatedAt: "2026-12-04" },
+      ],
+      isStreaming: false,
+    });
+
+    try {
+      const view = render(<Harness />);
+      // Cold-start pending screenshot is consumed automatically
+      await waitFor(() => expect(uploadSpy).toHaveBeenCalledTimes(1));
+      // Replaying the same selection id over onSelectionShortcut is deduplicated
+      act(() => emitSelection!(pendingShot));
+      expect(uploadSpy).toHaveBeenCalledTimes(1);
+
+      // onAttachImage for a different conversationId binds explicit owner and does NOT steal focus
+      focusSpy.mockClear();
+      act(() => {
+        emitAttachImage!({
+          conversationId: "conv-other",
+          url: "https://example.com/pic.png",
+          fileName: "isolated.png",
+          mimeType: "image/png",
+          dataUrl: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+        });
+      });
+      expect(uploadSpy).toHaveBeenCalledTimes(2);
+      expect(uploadSpy).toHaveBeenLastCalledWith(
+        expect.any(Array),
+        undefined,
+        { conversationId: "conv-other", draftId: null, workspaceRoot: "/repo-other" },
+      );
+      expect(focusSpy).not.toHaveBeenCalled();
+
+      // W8DT1-10: streaming toggles power.setDisplaySleepBlock(true -> false) and releases on unmount
+      expect(setDisplaySleepBlock).not.toHaveBeenCalled();
+      act(() => useAppStore.setState({ isStreaming: true }));
+      expect(setDisplaySleepBlock).toHaveBeenCalledTimes(1);
+      expect(setDisplaySleepBlock).toHaveBeenLastCalledWith(true);
+      act(() => useAppStore.setState({ isStreaming: false }));
+      expect(setDisplaySleepBlock).toHaveBeenCalledTimes(2);
+      expect(setDisplaySleepBlock).toHaveBeenLastCalledWith(false);
+      act(() => useAppStore.setState({ isStreaming: true }));
+      expect(setDisplaySleepBlock).toHaveBeenLastCalledWith(true);
+      view.unmount();
+      expect(setDisplaySleepBlock).toHaveBeenLastCalledWith(false);
+    } finally {
+      useAppStore.setState({ isStreaming: false });
+      uploadSpy.mockRestore();
+      window.removeEventListener("composer:focus", focusSpy);
+    }
+  });
+
+  it("AUDIT261204-W9FDR-05: consumes target.viewId on browser deep link and forwards targetId + claimTransferredView without losing view identity", async () => {
+    let emitDeepLink: ((payload: { id: string; target: Record<string, unknown> }) => Promise<void> | void) | null = null;
+    const ackDeepLink = vi.fn(async () => true);
+    const claimTransferredView = vi.fn(async () => ({ id: "view-handoff-7" }));
+    window.__MINICODE_RUNTIME__ = {
+      desktop: {
+        platformInfo: { isDesktop: true, platform: "darwin", arch: "arm64" },
+        menu: { setState: vi.fn(async () => undefined) },
+        windowControls: {
+          onStateChanged: vi.fn(() => () => {}),
+          getState: vi.fn(async () => ({ isMaximized: false, isFocused: true, isFullScreen: false, zoomFactor: 1 })),
+        },
+        embeddedBrowser: { claimTransferredView },
+        onDeepLink: (cb: (payload: { id: string; target: Record<string, unknown> }) => void) => {
+          emitDeepLink = cb;
+          return () => { emitDeepLink = null; };
+        },
+        ackDeepLink,
+        hideNotifications: vi.fn(async () => 0),
+        openExternal: vi.fn(async () => true),
+      } as unknown as NonNullable<Window["__MINICODE_RUNTIME__"]>["desktop"],
+    };
+    useAppStore.setState({ conversationId: "conv-detached", workingDirectory: "/repo", settingsOpen: true });
+    const browserRequests: Array<Record<string, unknown>> = [];
+    const unsubBrowser = subscribeBrowserRequests((req) => browserRequests.push(req as unknown as Record<string, unknown>));
+    try {
+      render(<Harness />);
+      await act(async () => {
+        await emitDeepLink!({
+          id: "dl-browser-handoff",
+          target: { kind: "browser", url: "https://example.com/dashboard", viewId: "view-handoff-7", transferToken: "tok-1" },
+        });
+      });
+      expect(useAppStore.getState().settingsOpen).toBe(false);
+      expect(claimTransferredView).toHaveBeenCalledWith({
+        id: "view-handoff-7",
+        url: "https://example.com/dashboard",
+        conversationId: "conv-detached",
+        transferToken: "tok-1",
+      });
+      expect(browserRequests.at(-1)).toMatchObject({
+        kind: "open",
+        url: "https://example.com/dashboard",
+        conversationId: "conv-detached",
+        targetId: "view-handoff-7",
+      });
+      expect(ackDeepLink).toHaveBeenCalledWith("dl-browser-handoff");
+    } finally {
+      unsubBrowser();
+    }
+  });
+
+  it("W10UX-11 & W9FDR-16 (W10FW9B-01): notification conversation deep-link dismisses modals, focuses target prompt card, syncs dotNotifications preference, and drives frontend unread dot state", async () => {
+    const {
+      hasDotUnreadForConversation,
+      isDotNotificationsEnabled,
+      resetDotUnreadForTests,
+      setDotNotificationsEnabled,
+    } = await import("../chat/completionNotifications");
+    const { openAutomations, useAutomationsPageState } = await import("../lib/automations-navigation");
+    resetDotUnreadForTests();
+    let emitDeepLink: ((payload: { id: string; target: Record<string, unknown> }) => void) | null = null;
+    let emitPrefs: ((prefs: { dotNotifications?: boolean }) => void) | null = null;
+    let emitDot: ((payload: Record<string, unknown>) => void) | null = null;
+    const setMenuState = vi.fn(async () => undefined);
+    const ackDeepLink = vi.fn(async () => true);
+    const switchChat = vi.fn();
+    const originalSwitch = useAppStore.getState().requestConversationSwitch;
+    useAppStore.setState({
+      conversationId: "conv-current",
+      pendingConversationSwitchId: null,
+      settingsOpen: true,
+      modelsOpen: true,
+      projectsOpen: true,
+      requestConversationSwitch: switchChat,
+    });
+    openAutomations();
+    expect(useAutomationsPageState.toString()).toBeTruthy();
+
+    window.__MINICODE_RUNTIME__ = {
+      desktop: {
+        platformInfo: { isDesktop: true, platform: "darwin", arch: "arm64" },
+        menu: { setState: setMenuState },
+        preferences: {
+          get: vi.fn(async () => ({ dotNotifications: true })),
+          onChanged: (cb: (prefs: { dotNotifications?: boolean }) => void) => {
+            emitPrefs = cb;
+            return () => { emitPrefs = null; };
+          },
+        },
+        onDotNotification: (cb: (payload: Record<string, unknown>) => void) => {
+          emitDot = cb;
+          return () => { emitDot = null; };
+        },
+        windowControls: {
+          onStateChanged: vi.fn(() => () => {}),
+          getState: vi.fn(async () => ({ isMaximized: false, isFocused: true, isFullScreen: false, zoomFactor: 1 })),
+        },
+        onDeepLink: (cb: (payload: { id: string; target: Record<string, unknown> }) => void) => {
+          emitDeepLink = cb;
+          return () => { emitDeepLink = null; };
+        },
+        ackDeepLink,
+        hideNotifications: vi.fn(async () => 0),
+        openExternal: vi.fn(async () => true),
+      } as unknown as NonNullable<Window["__MINICODE_RUNTIME__"]>["desktop"],
+    };
+
+    const focusEvents: CustomEvent[] = [];
+    const dotEvents: CustomEvent[] = [];
+    const onPromptFocus = (event: Event) => focusEvents.push(event as CustomEvent);
+    const onDot = (event: Event) => dotEvents.push(event as CustomEvent);
+    window.addEventListener("inline-prompt:focus", onPromptFocus);
+    window.addEventListener("desktop:dot-notification", onDot);
+    try {
+      const view = render(<Harness />);
+      expect(setMenuState).toHaveBeenCalledWith(expect.objectContaining({ activeConversationId: "conv-current" }));
+      await act(async () => { await Promise.resolve(); });
+      expect(isDotNotificationsEnabled()).toBe(true);
+      act(() => emitPrefs?.({ dotNotifications: false }));
+      expect(isDotNotificationsEnabled()).toBe(false);
+
+      // onDotNotification delivered -> marks background conversation unread dot; cleared -> removes unread dot
+      act(() => emitDot?.({ status: "delivered", dotId: "dot-1", conversationId: "conv-target" }));
+      expect(dotEvents.at(-1)?.detail).toEqual({ status: "delivered", dotId: "dot-1", conversationId: "conv-target" });
+      expect(hasDotUnreadForConversation("conv-target")).toBe(true);
+      act(() => emitDot?.({ status: "cleared", dotId: "dot-1", conversationId: "conv-target" }));
+      expect(hasDotUnreadForConversation("conv-target")).toBe(false);
+
+      // Re-deliver dot, then verify notification deep-link dismisses modals, switches chat, clears dot, and focuses card
+      act(() => emitDot?.({ status: "delivered", dotId: "dot-2", conversationId: "conv-target" }));
+      expect(hasDotUnreadForConversation("conv-target")).toBe(true);
+      await act(async () => {
+        await emitDeepLink!({
+          id: "dl-notify-approval",
+          target: { kind: "conversation", conversationId: "conv-target", requestId: "req-approval-9", turnId: "turn-9", focusPrompt: true },
+        });
+      });
+      expect(useAppStore.getState()).toMatchObject({ settingsOpen: false, modelsOpen: false, projectsOpen: false });
+      expect(switchChat).toHaveBeenCalledWith("conv-target");
+      act(() => {
+        useAppStore.setState({ conversationId: "conv-target", pendingConversationSwitchId: null });
+      });
+      expect(hasDotUnreadForConversation("conv-target")).toBe(false);
+      expect(focusEvents.at(-1)?.detail).toEqual({
+        conversationId: "conv-target",
+        requestId: "req-approval-9",
+        turnId: "turn-9",
+      });
+      expect(ackDeepLink).toHaveBeenCalledWith("dl-notify-approval");
+      view.unmount();
+    } finally {
+      resetDotUnreadForTests();
+      setDotNotificationsEnabled(true);
+      useAppStore.setState({ requestConversationSwitch: originalSwitch });
+      window.removeEventListener("inline-prompt:focus", onPromptFocus);
+      window.removeEventListener("desktop:dot-notification", onDot);
+    }
+  });
+
+  it("W10FW9A-02: handles send-feedback exclusively via FeedbackDiagnosticsModal with mapped category (no duplicate legacy prompt)", async () => {
+    const { closeFeedbackDiagnosticsModal, getFeedbackDiagnosticsState } = await import("../lib/feedback-diagnostics-navigation");
+    closeFeedbackDiagnosticsModal();
+    const view = render(<Harness />);
+    try {
+      act(() => {
+        window.dispatchEvent(new CustomEvent("send-feedback", { detail: { params: { category: "performance", summary: "slow scroll" } } }));
+      });
+      expect(getFeedbackDiagnosticsState()).toMatchObject({
+        open: true,
+        initialCategory: "performance",
+        initialSummary: "slow scroll",
+      });
+    } finally {
+      closeFeedbackDiagnosticsModal();
+      view.unmount();
+    }
+  });
+
+  it("AUDIT261204-W10CHK-08: syncs showBottomPanel=false to store, disables native toggle menu, blocks toggle-bottom-panel event, and routes toggle-terminal to right sidebar", async () => {
+    let emitPrefs: ((prefs: { showBottomPanel?: boolean }) => void) | null = null;
+    const setMenuState = vi.fn(async () => undefined);
+    window.__MINICODE_RUNTIME__ = {
+      desktop: {
+        platformInfo: { isDesktop: true, platform: "darwin", arch: "arm64" },
+        menu: { setState: setMenuState },
+        preferences: {
+          get: vi.fn(async () => ({ showBottomPanel: true })),
+          onChanged: (cb: (prefs: { showBottomPanel?: boolean }) => void) => {
+            emitPrefs = cb;
+            return () => { emitPrefs = null; };
+          },
+        },
+        windowControls: {
+          onStateChanged: vi.fn(() => () => {}),
+          getState: vi.fn(async () => ({ isMaximized: false, isFocused: true, isFullScreen: false, zoomFactor: 1 })),
+        },
+        onDeepLink: vi.fn(() => () => {}),
+        ackDeepLink: vi.fn(async () => true),
+        hideNotifications: vi.fn(async () => 0),
+        openExternal: vi.fn(async () => true),
+      } as unknown as NonNullable<Window["__MINICODE_RUNTIME__"]>["desktop"],
+    };
+
+    useAppStore.setState({
+      appMode: "code",
+      showBottomPanel: true,
+      defaultTerminalLocation: "bottom",
+      dockCollapsed: false,
+      activeBottomTab: "terminal",
+      rightPanelOpen: false,
+      rightStackTab: "tasks",
+      settingsOpen: false,
+      modelsOpen: false,
+    });
+
+    const view = render(<Harness />);
+    try {
+      await act(async () => { await Promise.resolve(); });
+      act(() => emitPrefs?.({ showBottomPanel: false }));
+      expect(useAppStore.getState()).toMatchObject({
+        showBottomPanel: false,
+        dockCollapsed: true,
+      });
+      expect(setMenuState).toHaveBeenLastCalledWith(expect.objectContaining({
+        bottomPanelToggleEnabled: false,
+      }));
+
+      // Dispatching toggle-bottom-panel while disabled must keep dockCollapsed=true.
+      act(() => { window.dispatchEvent(new Event("toggle-bottom-panel")); });
+      expect(useAppStore.getState().dockCollapsed).toBe(true);
+
+      // Dispatching toggle-terminal while disabled must open right sidebar terminal instead of bottom dock.
+      act(() => { window.dispatchEvent(new Event("toggle-terminal")); });
+      expect(useAppStore.getState()).toMatchObject({
+        dockCollapsed: true,
+        rightPanelOpen: true,
+        rightStackTab: "terminal",
+      });
+    } finally {
+      useAppStore.getState().setShowBottomPanel(true);
+      view.unmount();
     }
   });
 });

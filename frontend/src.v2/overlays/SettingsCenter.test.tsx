@@ -125,14 +125,16 @@ vi.mock("../protocol/ws-outbox", () => ({
   LONG_COMMAND_RESULT_TIMEOUT_MS: 300_000,
 }));
 
+const connectionsOpenMock = vi.hoisted(() => vi.fn(async () => {}));
+
 vi.mock("../desktop/runtime", () => ({
   runtime: () => (runtimeHostOverride.value ? { remoteHost: runtimeHostOverride.value } : undefined),
   desktop: () => {
     const base = appshotsNative.api
-      ? { platformInfo: { platform: "darwin" }, preferences: { getOpenSourceLicenses: licensesRequest }, windowControls: windowControlsMock, appshots: appshotsNative.api }
-      : desktopModeMock() ? { platformInfo: { platform: "linux" }, preferences: { getOpenSourceLicenses: licensesRequest }, windowControls: windowControlsMock } : null;
+      ? { platformInfo: { platform: "darwin" }, preferences: { getOpenSourceLicenses: licensesRequest }, windowControls: windowControlsMock, appshots: appshotsNative.api, connections: { open: connectionsOpenMock, onChanged: () => () => {} } }
+      : desktopModeMock() ? { platformInfo: { platform: "linux" }, preferences: { getOpenSourceLicenses: licensesRequest }, windowControls: windowControlsMock, connections: { open: connectionsOpenMock, onChanged: () => () => {} } } : null;
     if (!settingsNativeOverride.api) return base;
-    return { ...(base ?? { platformInfo: { platform: "linux" }, preferences: { getOpenSourceLicenses: licensesRequest }, windowControls: windowControlsMock }), settings: settingsNativeOverride.api };
+    return { ...(base ?? { platformInfo: { platform: "linux" }, preferences: { getOpenSourceLicenses: licensesRequest }, windowControls: windowControlsMock, connections: { open: connectionsOpenMock, onChanged: () => () => {} } }), settings: settingsNativeOverride.api };
   },
   embeddedBrowserGetSettings: vi.fn(async () => embeddedBrowserSettings()),
   browserHistorySearch: vi.fn(async () => []),
@@ -143,6 +145,10 @@ vi.mock("../desktop/runtime", () => ({
   envDetect: vi.fn(async () => null),
   isDesktop: () => desktopModeMock(),
   openExternal: (url: string) => openExternalMock(url),
+  trustWorkspace: vi.fn(async () => ({ ok: true })),
+  setDesktopPreferences: vi.fn(async () => null),
+  pickDirectory: vi.fn(async () => null),
+  pickWorkspaceDirectory: vi.fn(async () => null),
 }));
 
 describe("SettingsCenter reasoning effort visibility", () => {
@@ -670,7 +676,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
     expect(shortcutSearch).toHaveProperty("value", "终端");
     expect(useAppStore.getState()).toMatchObject({ leftSidebarWidth: collapsed ? 0 : 345, conversationId: "conv-shared-resize", draft: "未保存的共享拖动草稿" });
     fireEvent.click(handle, { detail: 2 });
-    expect(useAppStore.getState()).toMatchObject({ leftSidebarWidth: collapsed ? 0 : 340, leftSidebarExpandedWidth: 340 });
+    expect(useAppStore.getState()).toMatchObject({ leftSidebarWidth: collapsed ? 0 : 275, leftSidebarExpandedWidth: 275 });
     expect(document.body.classList.contains("layout-dragging")).toBe(false);
   });
 
@@ -684,7 +690,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
     try {
       settingsSidebarPointer(handle, "pointerdown", 290);
       settingsSidebarPointer(window, "pointermove", 0);
-      expect(useAppStore.getState().leftSidebarWidth).toBe(290);
+      expect(useAppStore.getState().leftSidebarWidth).toBe(240);
       expect(aside.hidden).toBe(false);
       settingsSidebarPointer(window, "pointermove", 900);
       expect(useAppStore.getState().leftSidebarWidth).toBe(520);
@@ -692,7 +698,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
       settingsSidebarPointer(window, "pointerup", 900);
       Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 600 });
       fireEvent(window, new Event("resize"));
-      expect(page.style.getPropertyValue("--settings-sidebar-width")).toBe("calc(360px - var(--desktop-rail-width))");
+      expect(page.style.getPropertyValue("--settings-sidebar-width")).toBe("calc(280px - var(--desktop-rail-width))");
       expect(localStorage.getItem("minicode.layout.left-width")).toBe("520");
       expect(useAppStore.getState().leftSidebarExpandedWidth).toBe(520);
       window.innerWidth = 1280;
@@ -2811,6 +2817,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
     const install = await screen.findByRole("button", { name: "安装插件 review@local-team" });
     await waitFor(() => expect(install).toHaveProperty("disabled", false));
     fireEvent.click(install);
+    fireEvent.click(await screen.findByTestId("plugin-install-confirm"));
     await waitFor(() => expect(fetchMock.mock.calls.some(([input, init]) => String(input).endsWith("/install") && init?.method === "POST")).toBe(true));
     const add = fetchMock.mock.calls.find(([input, init]) => new URL(String(input)).pathname.endsWith("/marketplaces") && init?.method === "POST")!;
     expect(JSON.parse(String(add[1]?.body))).toEqual({ source: "C:/team-market", ref_name: null, sparse_paths: null, workspace_root: useAppStore.getState().workingDirectory });
@@ -3201,10 +3208,10 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
       "general", "appearance", "notifications", "voice", "config", "personalization", "pets", "shortcuts",
     ]);
     expect(Array.from(groupNodes[1].querySelectorAll("button[data-settings-panel]")).map((b) => b.dataset.settingsPanel)).toEqual([
-      "import", "archived", "storage",
+      "import", "archived", "storage", "chronicle",
     ]);
     expect(Array.from(groupNodes[3].querySelectorAll("button[data-settings-panel]")).map((b) => b.dataset.settingsPanel)).toEqual([
-      "hooks", "connections", "codeReview", "workspaceGit", "advanced", "worktrees",
+      "hooks", "connections", "codeReview", "workspaceGit", "advanced", "worktrees", "gateways", "debug",
     ]);
 
     // GeneralTab no longer embeds Notification switches/selects
@@ -3242,7 +3249,7 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
       ["关闭窗口前确认", "关闭窗口前确认, 常规", "general"],
       ["自动归档不活跃的聊天", "自动归档不活跃的聊天, 常规", "general"],
       ["网页搜索", "网页搜索, 配置", "config"],
-      ["语言", "语言, 常规", "general"],
+      ["语言", "应用语言, 常规", "general"],
       ["界面字号", "界面字号, 外观", "appearance"],
       ["启用代码导航", "启用代码导航, 代码审查", "codeReview"],
     ] as const;
@@ -4245,5 +4252,422 @@ describe("FE-SETTINGS-CLOSE-LOSES-PLUGIN-RETURN-PAGE: closing settings restores 
       conversationId: "chat-owner-plugin-return",
       draft: "Keep unsent chat draft",
     });
+  });
+
+  it("W10FW2-02 (SETTINGS-01): keeps worktrees and storage tabs reachable on remote hosts without redirecting to general", async () => {
+    const remoteHost = { id: "ssh-prod", displayName: "Prod Box", kind: "ssh" as const };
+    runtimeHostOverride.value = remoteHost;
+    useSettingsHostStore.setState({
+      selectedHostId: "ssh-prod",
+      hosts: [{ id: "local", displayName: "Local", kind: "local" }, remoteHost],
+      error: "",
+    });
+    try {
+      act(() => {
+        useAppStore.setState({ settingsOpen: true, settingsTab: "worktrees" });
+      });
+      render(<SettingsCenter />);
+      await waitFor(() => {
+        expect(useAppStore.getState().settingsTab).toBe("worktrees");
+      });
+      expect(screen.getByRole("button", { name: "Worktrees" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "设备存储" })).toBeTruthy();
+
+      act(() => {
+        useAppStore.setState({ settingsTab: "storage" });
+      });
+      await waitFor(() => {
+        expect(useAppStore.getState().settingsTab).toBe("storage");
+      });
+    } finally {
+      runtimeHostOverride.value = null;
+      useSettingsHostStore.setState({
+        selectedHostId: "local",
+        hosts: [{ id: "local", displayName: "Local", kind: "local" }],
+        error: "",
+      });
+    }
+  });
+
+  it("W10ICO-05: renders native Codex 16px source icons across settings sidebar and search tabs without Lucide strokes or 24px pet drift", async () => {
+    act(() => {
+      useAppStore.setState({ settingsOpen: true, settingsTab: "fileTypeHandlers" });
+    });
+    render(<SettingsCenter />);
+    await waitFor(() => {
+      expect(document.body.querySelector('button[data-settings-panel="codeReview"]')).toBeTruthy();
+    });
+    expect(document.body.querySelector('button[data-settings-panel="codeReview"] svg[data-source-icon="pull-request-open-light-16"]')).toBeTruthy();
+    expect(document.body.querySelector('button[data-settings-panel="fileTypeHandlers"] svg[data-source-icon="document-light-16"]')).toBeTruthy();
+    const petSvg = document.body.querySelector<SVGSVGElement>('button[data-settings-panel="pets"] svg');
+    expect(petSvg).toBeTruthy();
+    expect(petSvg?.getAttribute("width")).toBe("16");
+    expect(petSvg?.getAttribute("height")).toBe("16");
+
+    // Search-only tabs (provider, scheduler) also render native Codex 16px source icons
+    const searchInput = screen.getByRole("searchbox", { name: "搜索设置" });
+    fireEvent.change(searchInput, { target: { value: "模型与账号" } });
+    expect(document.body.querySelector('.settings-search-results svg[data-source-icon="hard-drive-connector-light-16"]')).toBeTruthy();
+    fireEvent.change(searchInput, { target: { value: "已安排" } });
+    expect(document.body.querySelector('.settings-search-results svg[data-source-icon="calendar-check-light-20"]')).toBeTruthy();
+    const { SettingsSourceIcon } = await import("./SettingsSourceIcon");
+    const featuresIcon = render(<SettingsSourceIcon icon="features" />);
+    expect(featuresIcon.container.querySelector('svg[data-source-icon="flask-light-16"]')).toBeTruthy();
+  });
+
+  it("W11SET-01 / W10FW7-01..03: renders /settings/gateways with real Bedrock object discovery, MDM config-layers lock, live-only probe, native GCP/OpenAI/Anthropic payloads, no forged headers, and remote read-only guard", async () => {
+    const {
+      GatewaysSettingsTab,
+      buildVertexBaseUrl,
+      buildGatewaySettingsBody,
+      evaluateManagedProviderLock,
+      normalizeBedrockDiscovery,
+    } = await import("./GatewaysSettingsTab");
+
+    expect(buildVertexBaseUrl("my-proj-1", "us-central1")).toBe(
+      "https://aiplatform.googleapis.com/v1/projects/my-proj-1/locations/us-central1/publishers/openai/v1",
+    );
+    expect(() => buildVertexBaseUrl("bad project!", "global")).toThrow();
+
+    // W10FW7-01: Bedrock discovery object schema normalization
+    const normalizedBedrock = normalizeBedrockDiscovery({
+      profiles: [{ name: "dev-aws", region: "us-west-2" }, { name: "prod-aws", region: "eu-west-1" }],
+      environmentCredentials: [{ type: "accessKeys", region: "us-east-1" }],
+    });
+    expect(normalizedBedrock.profiles).toEqual([
+      { name: "dev-aws", region: "us-west-2" },
+      { name: "prod-aws", region: "eu-west-1" },
+    ]);
+    expect(normalizedBedrock.hasEnvCredentials).toBe(true);
+
+    // W10FW7-02: Real backend /api/settings/config-layers MDM lock evaluation (true vs false)
+    expect(evaluateManagedProviderLock({
+      layers: [{ source: { type: "user", display: "user (settings.json)" }, version: "v1", disabled_reason: null }],
+      origins: { "llm.provider": { source: { type: "user" } } },
+      requirements: { configured: false, fields: {} },
+    }).locked).toBe(false);
+    expect(evaluateManagedProviderLock({
+      layers: [{ source: { type: "enterprise_managed", display: "enterprise-managed (corp)" }, version: "v1", disabled_reason: null }],
+      origins: {},
+      requirements: { configured: false, fields: {} },
+    }).locked).toBe(true);
+    expect(evaluateManagedProviderLock({
+      layers: [{ source: { type: "user" }, disabled_reason: null }],
+      origins: { "llm.provider": { source: { type: "legacy_managed_config_mdm", display: "legacy managed config (MDM)" } } },
+      requirements: { configured: false, fields: {} },
+    }).locked).toBe(true);
+    expect(evaluateManagedProviderLock({
+      layers: [{ source: { type: "user" }, disabled_reason: null }],
+      origins: {},
+      requirements: { configured: true, fields: { allowed_login_methods: { value: ["chatgpt"], source: { type: "policy" } } } },
+    }).locked).toBe(true);
+
+    // W10FW7-03c: Native openai / anthropic payload routing (never stuffed into custom)
+    const openAiBody = buildGatewaySettingsBody({
+      id: "openai-main",
+      provider: "openai",
+      profileId: "openai-main",
+      kind: "custom_gateway",
+      name: "OpenAI Official",
+      subtitle: "https://api.openai.com/v1",
+      baseUrl: "https://api.openai.com/v1",
+      model: "gpt-5",
+      wireApi: "responses",
+      active: false,
+      entry: { provider: "openai", profile_id: "openai-main", base_url: "https://api.openai.com/v1", model: "gpt-5" },
+    }, { mode: "activate", confirmSensitiveChange: true });
+    expect(openAiBody.provider).toBe("openai");
+    expect(openAiBody.openai).toBeTruthy();
+    expect(openAiBody.custom).toBeUndefined();
+
+    const anthropicBody = buildGatewaySettingsBody({
+      id: "anthropic-main",
+      provider: "anthropic",
+      profileId: "anthropic-main",
+      kind: "custom_gateway",
+      name: "Anthropic Official",
+      subtitle: "https://api.anthropic.com",
+      baseUrl: "https://api.anthropic.com",
+      model: "claude-sonnet-4-5",
+      wireApi: "anthropic",
+      active: false,
+      entry: { provider: "anthropic", profile_id: "anthropic-main", base_url: "https://api.anthropic.com", model: "claude-sonnet-4-5" },
+    }, { mode: "activate", confirmSensitiveChange: true });
+    expect(anthropicBody.provider).toBe("anthropic");
+    expect(anthropicBody.anthropic).toBeTruthy();
+    expect(anthropicBody.custom).toBeUndefined();
+
+    const apiMod = await import("../protocol/api");
+    const putBodies: Array<Record<string, unknown>> = [];
+    let refreshAttempt = 0;
+    const fetchSpy = vi.spyOn(apiMod, "fetchWithTimeout").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.includes("/api/settings/config-layers")) {
+        return new Response(JSON.stringify({
+          layers: [{ source: { type: "user", display: "user" }, version: "1", disabled_reason: null }],
+          origins: {},
+          requirements: { configured: false, fields: {} },
+        }), { status: 200 });
+      }
+      if (url.includes("/api/llm/bedrock/discover")) {
+        return new Response(JSON.stringify({
+          profiles: [
+            { name: "dev-aws", region: "us-west-2" },
+            { name: "prod-aws", region: "eu-west-1" },
+          ],
+          environmentCredentials: [{ type: "accessKeys", region: "us-west-2" }],
+        }), { status: 200 });
+      }
+      if (url.includes("/api/llm/gcp/discover")) {
+        return new Response(JSON.stringify({ gcloudAvailable: true, adcAvailable: true, projectId: "demo-gcp-42", location: "global" }), { status: 200 });
+      }
+      if (url.includes("/api/llm/models/refresh")) {
+        refreshAttempt += 1;
+        if (refreshAttempt === 1) {
+          // HTTP 200 fallback with source="manual" + failure_kind MUST be marked Failed, NOT Connected
+          return new Response(JSON.stringify({
+            source: "manual",
+            failure_kind: "auth_error",
+            source_message: "401 Unauthorized from upstream",
+            models: ["gpt-6.1-sol"],
+          }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ source: "live", models: ["gpt-6.1-sol", "gpt-6-luna"] }), { status: 200 });
+      }
+      if (url.includes("/api/llm/settings") && init?.method === "PUT") {
+        const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+        putBodies.push(body);
+        const gcpSection = body.gcp as Record<string, string> | undefined;
+        return new Response(JSON.stringify({
+          provider: body.provider || "custom",
+          active_provider_id: body.profile_id || "gcp-vertex",
+          provider_profiles: {
+            "bedrock-rt": { profile_id: "bedrock-rt", provider: "custom", display_name: "Bedrock RT", base_url: "https://bedrock-runtime.us-east-1.amazonaws.com", aws: { endpoint: "runtime", region: "us-east-1" }, model: "claude-sonnet" },
+            "gcp-vertex": { profile_id: "gcp-vertex", provider: "gcp", display_name: gcpSection?.display_name || "Google Cloud Vertex AI", base_url: gcpSection?.base_url || "https://aiplatform.googleapis.com/v1/projects/demo-gcp-42/locations/global/publishers/openai/v1", model: "gpt-6.1-sol" },
+          },
+        }), { status: 200 });
+      }
+      if (url.includes("/api/llm/provider-history") && init?.method === "DELETE") {
+        return new Response(JSON.stringify({
+          provider: "custom",
+          active_provider_id: "bedrock-rt",
+          provider_profiles: {
+            "bedrock-rt": { profile_id: "bedrock-rt", provider: "custom", display_name: "Bedrock RT", base_url: "https://bedrock-runtime.us-east-1.amazonaws.com", aws: { endpoint: "runtime", region: "us-east-1" }, model: "claude-sonnet" },
+          },
+        }), { status: 200 });
+      }
+      return new Response(JSON.stringify({
+        provider: "custom",
+        active_provider_id: "bedrock-rt",
+        provider_profiles: {
+          "bedrock-rt": { profile_id: "bedrock-rt", provider: "custom", display_name: "Bedrock RT", base_url: "https://bedrock-runtime.us-east-1.amazonaws.com", aws: { endpoint: "runtime", region: "us-east-1" }, model: "claude-sonnet" },
+          "bedrock-mantle": { profile_id: "bedrock-mantle", provider: "custom", display_name: "Bedrock Mantle", base_url: "https://bedrock-mantle.us-east-1.api.aws", aws: { endpoint: "mantle", region: "us-east-1" }, model: "claude-sonnet" },
+        },
+      }), { status: 200 });
+    });
+
+    try {
+      useAppStore.setState({ isStreaming: false, conversationStreaming: {}, settingsOpen: true, settingsTab: "general" });
+      const view = render(<GatewaysSettingsTab active />);
+      expect(await screen.findByText("Bedrock RT")).toBeTruthy();
+
+      // W10FW7-01: Opening Bedrock wizard renders object profiles cleanly without crashing and auto-fills region on chip click
+      fireEvent.click(screen.getByRole("button", { name: /Amazon Bedrock Runtime/ }));
+      const bedrockDialog = screen.getByRole("dialog", { name: "Amazon Bedrock Runtime" });
+      expect(within(bedrockDialog).getByRole("button", { name: /prod-aws \(eu-west-1\)/ })).toBeTruthy();
+      fireEvent.change(within(bedrockDialog).getByPlaceholderText("搜索 Profile 名称…"), { target: { value: "prod" } });
+      expect(within(bedrockDialog).queryByRole("button", { name: /dev-aws/ })).toBeNull();
+      fireEvent.click(within(bedrockDialog).getByRole("button", { name: /prod-aws \(eu-west-1\)/ }));
+      expect((within(bedrockDialog).getByPlaceholderText("us-east-1") as HTMLInputElement).value).toBe("eu-west-1");
+      fireEvent.click(within(bedrockDialog).getByRole("button", { name: "取消" }));
+
+      // W10FW7-03a: HTTP 200 with source="manual" + failure_kind marks Failed; second attempt with source="live" marks Connected
+      const testButtons = screen.getAllByRole("button", { name: "测试连接" });
+      fireEvent.click(testButtons[0]);
+      await waitFor(() => expect(screen.getByText("连接失败")).toBeTruthy());
+      expect(screen.getByText(/401 Unauthorized/)).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "重试测试" }));
+      await waitFor(() => expect(screen.getByText("已连接")).toBeTruthy());
+
+      // W10FW7-03b: Google Cloud Vertex AI submits native provider="gcp" with ZERO forged X-GCP-* headers
+      fireEvent.click(screen.getByRole("button", { name: /Google Cloud Vertex AI/ }));
+      const gcpDialog = screen.getByRole("dialog", { name: "Google Cloud Vertex AI" });
+      expect(within(gcpDialog).getByTestId("gcp-discovery-status")).toBeTruthy();
+      fireEvent.change(within(gcpDialog).getByRole("textbox", { name: "Google Cloud Project ID" }), { target: { value: "demo-gcp-42" } });
+      fireEvent.click(within(gcpDialog).getByRole("button", { name: "保存配置" }));
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: "Google Cloud Vertex AI" })).toBeNull());
+      expect(putBodies[0]?.provider).toBe("gcp");
+      expect(JSON.stringify(putBodies[0])).not.toContain("X-GCP-");
+      expect(JSON.stringify(putBodies[0])).not.toContain("X-API-Key-Env");
+      expect(screen.getByTestId("gateways-restart-banner")).toBeTruthy();
+
+      // Deleting currently active provider opens mandatory replacement dialog
+      fireEvent.click(screen.getByRole("button", { name: "删除 Google Cloud Vertex AI" }));
+      const replaceDialog = screen.getByRole("dialog", { name: "删除当前激活提供商" });
+      expect(within(replaceDialog).getByRole("combobox", { name: "替代提供商" })).toBeTruthy();
+      fireEvent.click(within(replaceDialog).getByRole("button", { name: "切换并删除" }));
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: "删除当前激活提供商" })).toBeNull());
+
+      // Running chat activates busy switch guard
+      act(() => useAppStore.setState({ isStreaming: true }));
+      expect(screen.getByTestId("gateways-busy-guard")).toBeTruthy();
+      expect(screen.getByRole("button", { name: /Amazon Bedrock Runtime/ })).toHaveProperty("disabled", true);
+      act(() => useAppStore.setState({ isStreaming: false }));
+
+      // W10FW7-03d: Remote host mode disables all write buttons to prevent local mutation
+      act(() => {
+        useSettingsHostStore.setState({
+          selectedHostId: "ssh:prod-box",
+          hosts: [
+            { id: "local", displayName: "Local", kind: "local" },
+            { id: "ssh:prod-box", displayName: "Prod Box", kind: "ssh" },
+          ],
+        });
+      });
+      expect(await screen.findByTestId("gateways-remote-host-banner")).toBeTruthy();
+      expect(screen.getByRole("button", { name: /Amazon Bedrock Runtime/ })).toHaveProperty("disabled", true);
+      expect(screen.queryByRole("button", { name: /删除 Bedrock RT/ })).toBeNull();
+      view.unmount();
+
+      // W10FW7-02 UI: Enterprise managed config layer locks Gateways page read-only
+      act(() => {
+        useSettingsHostStore.setState({
+          selectedHostId: "local",
+          hosts: [{ id: "local", displayName: "Local", kind: "local" }],
+        });
+      });
+      fetchSpy.mockImplementationOnce(async () => new Response(JSON.stringify({
+        provider: "custom",
+        active_provider_id: "bedrock-rt",
+        provider_profiles: {
+          "bedrock-rt": { profile_id: "bedrock-rt", provider: "custom", display_name: "Bedrock RT", base_url: "https://bedrock-runtime.us-east-1.amazonaws.com", aws: { endpoint: "runtime", region: "us-east-1" }, model: "claude-sonnet" },
+        },
+      }), { status: 200 }));
+      fetchSpy.mockImplementationOnce(async () => new Response(JSON.stringify({
+        layers: [{ source: { type: "enterprise_managed", display: "enterprise-managed (corp)" }, version: "1", disabled_reason: null }],
+        origins: { "llm.provider": { source: { type: "enterprise_managed", display: "enterprise-managed (corp)" } } },
+        requirements: { configured: false, fields: {} },
+      }), { status: 200 }));
+      render(<GatewaysSettingsTab active />);
+      expect(await screen.findByTestId("gateways-managed-lock")).toBeTruthy();
+      expect(screen.getByRole("button", { name: /Amazon Bedrock Runtime/ })).toHaveProperty("disabled", true);
+      expect(screen.getByRole("button", { name: "查看" })).toBeTruthy();
+
+      // W10FW7-07: Cold-opening SettingsCenter after publishSettingsDeepLink lands directly on gateways panel
+      const { openSettings, publishSettingsDeepLink } = await import("../lib/settings-navigation");
+      act(() => {
+        useAppStore.setState({ settingsOpen: false, settingsTab: "general" });
+        publishSettingsDeepLink({ section: "general", subpath: "gateways" });
+        openSettings("general");
+      });
+      render(<SettingsCenter />);
+      await waitFor(() => {
+        expect(document.querySelector('section.settings-center-main[data-settings-panel="gateways"]')).toBeTruthy();
+      });
+    } finally {
+      fetchSpy.mockRestore();
+      useAppStore.setState({ isStreaming: false, conversationStreaming: {} });
+      useSettingsHostStore.setState({
+        selectedHostId: "local",
+        hosts: [{ id: "local", displayName: "Local", kind: "local" }],
+      });
+    }
+  });
+
+  it("AUDIT261204-W8VIS-05 & W8VIS-10: aligns 32px surface search pill, 42rem/24px settings rhythm, and text-scale-safe hex pill width", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { resolve } = await import("node:path");
+    const settingsCss = readFileSync(resolve(process.cwd(), "src.v2/overlays/SettingsCenter.css"), "utf8");
+    const appearanceColorsCss = readFileSync(resolve(process.cwd(), "src.v2/overlays/AppearanceColors.css"), "utf8");
+
+    expect(settingsCss).toMatch(/\.settings-workspace\s+\.settings-search\s*\{[^}]*height:\s*32px;[^}]*border:\s*1px solid var\(--codex-border-default,\s*var\(--border-subtle\)\);[^}]*background:\s*var\(--codex-surface-elevated-secondary,\s*var\(--surface-base\)\);/s);
+    expect(settingsCss).toMatch(/\.settings-workspace\s+\.settings-search:focus-within\s*\{[^}]*border-color:\s*var\(--(?:border-focus|focus-ring)\);[^}]*box-shadow:/s);
+    expect(settingsCss).toMatch(/\.settings-center-content\s*\{[^}]*width:\s*min\(42rem,\s*100%\);/s);
+    expect(settingsCss).toMatch(/\.settings-page-heading\s+:is\(h1,\s*h2\)\s*\{[^}]*font-size:\s*calc\(24px \* var\(--app-text-scale\)\);/s);
+    expect(settingsCss).toContain('html[data-reduced-motion="true"] .settings-workspace .settings-search');
+
+    expect(appearanceColorsCss).toMatch(/\.appearance-color-control\s*\{[^}]*min-width:\s*calc\(112px \* var\(--app-text-scale,\s*1\)\);[^}]*width:\s*auto;/s);
+    expect(appearanceColorsCss).toMatch(/\.appearance-color-control\s*>\s*input\s*\{[^}]*min-width:\s*calc\(64px \* var\(--app-text-scale,\s*1\)\);[^}]*width:\s*7\.5ch;[^}]*font-size:\s*calc\(12px \* var\(--app-text-scale,\s*1\)\);/s);
+    expect(appearanceColorsCss).toContain('html[data-reduced-motion="true"] .appearance-colors-advanced > summary > svg');
+  });
+
+  it("W15A-HOLD-03: blocks cross-host local miswrites with RemoteHostMismatchCard on local window while allowing remote window tabs directly", async () => {
+    const localHost = { id: "local", displayName: "Local", kind: "local" as const };
+    const remoteHost = { id: "ssh-prod", displayName: "Prod Box", kind: "ssh" as const };
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    connectionsOpenMock.mockClear();
+    desktopModeMock.mockReturnValue(true);
+    settingsNativeOverride.api = {
+      listHosts: vi.fn(async () => [localHost, remoteHost]),
+      request: vi.fn(async () => ({})),
+    };
+    runtimeHostOverride.value = null;
+    useSettingsHostStore.setState({
+      selectedHostId: "ssh-prod",
+      hosts: [localHost, remoteHost],
+      error: "",
+    });
+    try {
+      // Case A: Local window viewing remote host "ssh-prod" -> plugins/connectors/advanced/archived/voice/gateways render guard card and never fetch local plugin/gateway APIs
+      act(() => {
+        useAppStore.setState({ settingsOpen: true, settingsTab: "plugins" });
+      });
+      const view = render(<SettingsCenter />);
+      expect(await screen.findByTestId("settings-cross-host-guard")).toBeTruthy();
+      expect(fetchSpy.mock.calls.some(([input]) => String(input).includes("/api/plugins"))).toBe(false);
+
+      // Clicking "Open Prod Box window" calls desktop().connections.open("ssh-prod")
+      fireEvent.click(screen.getByTestId("settings-cross-host-open-window"));
+      await waitFor(() => expect(connectionsOpenMock).toHaveBeenCalledWith("ssh-prod"));
+
+      // Clicking gateways sidebar tab on mismatched host also shows cross-host guard (0 local /api/llm/settings fetch)
+      fireEvent.click(screen.getByRole("button", { name: "模型提供商与网关" }));
+      expect(await screen.findByTestId("settings-cross-host-guard")).toBeTruthy();
+      expect(fetchSpy.mock.calls.some(([input]) => String(input).includes("/api/llm/settings"))).toBe(false);
+
+      // Clicking "Switch to Local" restores local host
+      fireEvent.click(screen.getByTestId("settings-cross-host-back-local"));
+      expect(useSettingsHostStore.getState().selectedHostId).toBe("local");
+      view.unmount();
+
+      // Case B: Window itself IS remote host "ssh-prod" -> remote tabs render directly without cross-host guard
+      runtimeHostOverride.value = remoteHost;
+      useSettingsHostStore.setState({
+        selectedHostId: "ssh-prod",
+        hosts: [localHost, remoteHost],
+        error: "",
+      });
+      act(() => {
+        useAppStore.setState({ settingsOpen: true, settingsTab: "archived" });
+      });
+      const remoteView = render(<SettingsCenter />);
+      await waitFor(() => expect(useAppStore.getState().settingsTab).toBe("archived"));
+      expect(screen.queryByTestId("settings-cross-host-guard")).toBeNull();
+      expect(screen.getByRole("region", { name: "已归档聊天" })).toBeTruthy();
+      remoteView.unmount();
+    } finally {
+      fetchSpy.mockRestore();
+      settingsNativeOverride.api = null;
+      runtimeHostOverride.value = null;
+      desktopModeMock.mockReturnValue(false);
+      useSettingsHostStore.setState({
+        selectedHostId: "local",
+        hosts: [localHost],
+        error: "",
+      });
+    }
+  });
+
+  it("W8FE1-05: advances OnboardingRoutes across /welcome, /select-workspace, and /first-run steps", async () => {
+    const { OnboardingRoutes } = await import("./OnboardingRoutes");
+    const onComplete = vi.fn();
+    render(<OnboardingRoutes initialStep="welcome" onComplete={onComplete} />);
+    expect(screen.getByTestId("onboarding-step-welcome")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("onboarding-import-continue"));
+    expect(screen.getByTestId("onboarding-step-select-workspace")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("onboarding-start-scratch"));
+    expect(await screen.findByTestId("onboarding-step-first-run")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("onboarding-finish"));
+    await waitFor(() => expect(onComplete).toHaveBeenCalledOnce());
   });
 });

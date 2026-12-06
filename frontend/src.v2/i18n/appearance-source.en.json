@@ -20,7 +20,6 @@
   "{variant}{font}": "{variant} {font}",
   "{variant}{font}样式": "{variant} {font} style",
   "常规字形": "Regular",
-  "{variant}主题": "{variant} theme",
   "部分外观设置未能恢复。请重试：{error}": "Some appearance settings could not be reset. Try again: {error}",
   "部分外观设置未能恢复，请重试。": "Some appearance settings could not be reset. Try again.",
   "部分外观设置未能恢复（平台外观选项未保存），请重试。": "Some appearance settings could not be reset (platform settings were not saved). Try again.",

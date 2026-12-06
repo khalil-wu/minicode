@@ -86,6 +86,11 @@ def build_wire_adapter(
             input_modalities=settings.input_modalities,
             parallel_tool_calls=settings.parallel_tool_calls,
             proxy_mode=str(getattr(settings, "proxy_mode", "inherit") or "inherit"),
+            query_params=tuple(getattr(settings, "query_params", ()) or ()),
+            command_auth=getattr(settings, "command_auth", None),
+            stream_idle_timeout_ms=getattr(settings, "stream_idle_timeout_ms", None),
+            request_max_retries=getattr(settings, "request_max_retries", None),
+            stream_max_retries=getattr(settings, "stream_max_retries", None),
             **({"network_policy": network_policy} if network_policy is not None and network_policy.managed else {}),
         )
     raise ValueError(f"Unsupported LLM wire API: {wire_api or '<empty>'}")
@@ -148,9 +153,24 @@ def _openai_compatible_settings(
         # OpenAI-compatible Images API boundary.
         wire_api = "chat"
     metadata = get_provider_model_metadata(section, selected_model)
+    supports_websockets = (
+        bool(section["responses_websocket"])
+        if "responses_websocket" in section and section.get("responses_websocket") is not None
+        else (
+            bool(section["supports_websockets"])
+            if "supports_websockets" in section and section.get("supports_websockets") is not None
+            else metadata["responses_websocket"]
+        )
+    )
+    supports_hosted_web_search = (
+        section.get("supports_hosted_web_search")
+        if section.get("supports_hosted_web_search") is not None
+        else metadata["supports_hosted_web_search"]
+    )
     return LLMSettings(
         api_key=api_key,
         aws=section.get("aws"),
+        command_auth=section.get("command_auth"),
         provider=provider,
         base_url=base_url,
         model=selected_model,
@@ -181,8 +201,8 @@ def _openai_compatible_settings(
         model_messages=metadata["model_messages"],
         truncation_policy=metadata["truncation_policy"],
         supports_image_detail_original=metadata["supports_image_detail_original"],
-        supports_hosted_web_search=metadata["supports_hosted_web_search"],
-        responses_websocket=metadata["responses_websocket"],
+        supports_hosted_web_search=supports_hosted_web_search,
+        responses_websocket=supports_websockets,
         native_compaction=metadata["native_compaction"],
         comp_hash=metadata["comp_hash"],
         model_instructions=metadata["model_instructions"],
@@ -194,6 +214,15 @@ def _openai_compatible_settings(
         image_quality=image_quality,
         default_headers=_section_default_headers(section),
         auth_header=bool(section.get("auth_header", section.get("authHeader", False))),
+        query_params=tuple(section.get("query_params") or ()),
+        env_http_headers=tuple(section.get("env_http_headers") or ()),
+        request_max_retries=section.get("request_max_retries"),
+        stream_max_retries=section.get("stream_max_retries"),
+        stream_idle_timeout_ms=section.get("stream_idle_timeout_ms"),
+        websocket_connect_timeout_ms=section.get("websocket_connect_timeout_ms"),
+        supports_standalone_web_search=bool(section.get("supports_standalone_web_search", False)),
+        env_key=str(section.get("env_key") or ""),
+        env_key_instructions=str(section.get("env_key_instructions") or ""),
     )
 
 
@@ -217,13 +246,24 @@ def build_provider_adapter(
     )
 
     if model_runtime is not None:
+        from backend.llm.oss_providers import DEFAULT_OSS_MODEL, OSS_PROVIDER_IDS
+
         models = model_runtime.get_models(normalized)
         model_id = str(model_override or "").strip()
+        base_providers = getattr(model_runtime, "_base_providers", None)
+        base_provider_def = (
+            base_providers.get(normalized) if isinstance(base_providers, Mapping) else None
+        )
+        dynamic_models_allowed = bool(
+            isinstance(base_provider_def, Mapping) and base_provider_def.get("dynamic_models_allowed")
+        )
+        if not model_id and normalized.lower() in OSS_PROVIDER_IDS:
+            model_id = models[0].id if models else DEFAULT_OSS_MODEL
         if not model_id:
             raise ValueError(
                 f"Selected provider '{normalized}' requires an explicit model selection"
             )
-        if not models:
+        if not models and not dynamic_models_allowed:
             raise ValueError(f"Selected provider '{normalized}' has no model configuration")
         spec = model_runtime.resolve_adapter_spec(normalized, model_id)
         adapter = _build_registered_provider_adapter(spec, network_policy=network_policy)
@@ -247,6 +287,8 @@ def build_provider_adapter(
         return build_wire_adapter(settings, network_policy=network_policy)
 
     if normalized == "anthropic":
+        from backend.config_helpers import _apply_model_provider_overrides
+
         anthropic_settings = get_anthropic_settings(settings_snapshot)
         api_key = anthropic_settings["api_key"]
 
@@ -261,7 +303,7 @@ def build_provider_adapter(
         # Transport follows the explicit provider selection. Do not infer
         # it from a hostname; custom Messages gateways use the `custom`
         # branch below.
-        return build_wire_adapter(
+        anthropic_llm = _apply_model_provider_overrides(
             LLMSettings(
                 api_key=api_key,
                 provider="anthropic",
@@ -286,6 +328,12 @@ def build_provider_adapter(
                 default_headers=tuple(anthropic_settings.get("default_headers") or ()),
                 auth_header=bool(anthropic_settings.get("auth_header")),
             ),
+            "anthropic",
+            settings_snapshot,
+            resolve_credentials=True,
+        )
+        return build_wire_adapter(
+            anthropic_llm,
             thinking_budget=int(anthropic_settings["thinking_budget"]) or None,
             cache_editing_beta_header=os.getenv(
                 "MINICODE_ANTHROPIC_CACHE_EDITING_BETA_HEADER", ""
@@ -295,6 +343,8 @@ def build_provider_adapter(
         )
 
     if normalized in ("openai", "custom"):
+        from backend.config_helpers import _apply_model_provider_overrides
+
         if normalized == "custom":
             custom = get_custom_settings(settings_snapshot)
             from backend.llm.capabilities import is_gpt_image_model
@@ -302,13 +352,19 @@ def build_provider_adapter(
             selected_model = str(model_override or custom.get("model") or "").strip()
             if not selected_model:
                 raise ValueError("Selected provider 'custom' requires an explicit model selection")
-            if custom["wire_api"] == "anthropic" and not is_gpt_image_model(selected_model):
+            custom_llm = _apply_model_provider_overrides(
+                _openai_compatible_settings(
+                    custom,
+                    provider="custom",
+                    model_override=model_override,
+                ),
+                "custom",
+                settings_snapshot,
+                resolve_credentials=True,
+            )
+            if custom_llm.wire_api == "anthropic" and not is_gpt_image_model(selected_model):
                 return build_wire_adapter(
-                    _openai_compatible_settings(
-                        custom,
-                        provider="custom",
-                        model_override=model_override,
-                    ),
+                    custom_llm,
                     thinking_budget=int(custom["thinking_budget"]) or None,
                     cache_editing_beta_header=os.getenv(
                         "MINICODE_ANTHROPIC_CACHE_EDITING_BETA_HEADER", ""
@@ -316,19 +372,20 @@ def build_provider_adapter(
                     provider_id="custom",
                     network_policy=network_policy,
                 )
-            openai_settings = _openai_compatible_settings(
-                custom,
-                provider="custom",
-                model_override=model_override,
-            )
+            openai_settings = custom_llm
         else:
             openai_section = get_openai_settings(settings_snapshot)
             if not str(model_override or openai_section.get("model") or "").strip():
                 raise ValueError("Selected provider 'openai' requires an explicit model selection")
-            openai_settings = _openai_compatible_settings(
-                openai_section,
-                provider="openai",
-                model_override=model_override,
+            openai_settings = _apply_model_provider_overrides(
+                _openai_compatible_settings(
+                    openai_section,
+                    provider="openai",
+                    model_override=model_override,
+                ),
+                "openai",
+                settings_snapshot,
+                resolve_credentials=True,
             )
         return build_wire_adapter(openai_settings, network_policy=network_policy)
 
@@ -359,6 +416,62 @@ def build_provider_adapter(
                 profile,
                 provider=normalized,
                 model_override=model_override,
+            ),
+            network_policy=network_policy,
+        )
+
+    from backend.llm.oss_providers import (
+        DEFAULT_OSS_MODEL,
+        OSS_PROVIDER_IDS,
+        get_configured_model_provider_settings,
+        validate_required_env_key,
+    )
+
+    configured_provider = get_configured_model_provider_settings(
+        requested_provider,
+        settings_snapshot,
+        resolve_credentials=True,
+    )
+    if configured_provider is not None:
+        provider_id_label = configured_provider["provider_id"]
+        validate_required_env_key(
+            provider_id_label,
+            env_key=str(configured_provider.get("env_key") or ""),
+            env_key_instructions=str(configured_provider.get("env_key_instructions") or ""),
+            api_key=str(configured_provider.get("api_key") or ""),
+            command_auth=configured_provider.get("command_auth"),
+            aws=configured_provider.get("aws"),
+        )
+        selected_model = str(model_override or configured_provider.get("model") or "").strip()
+        if not selected_model and provider_id_label.lower() in OSS_PROVIDER_IDS:
+            selected_model = DEFAULT_OSS_MODEL
+        if not selected_model:
+            raise ValueError(
+                f"Selected provider '{provider_id_label}' requires an explicit model selection"
+            )
+        from backend.llm.capabilities import is_gpt_image_model
+
+        wire = str(configured_provider.get("wire_api") or "responses").strip().lower()
+        effective_model_override = selected_model
+        if wire == "anthropic" and not is_gpt_image_model(selected_model):
+            return build_wire_adapter(
+                _openai_compatible_settings(
+                    configured_provider,
+                    provider=provider_id_label,
+                    model_override=effective_model_override,
+                ),
+                thinking_budget=int(configured_provider.get("thinking_budget") or 0) or None,
+                cache_editing_beta_header=os.getenv(
+                    "MINICODE_ANTHROPIC_CACHE_EDITING_BETA_HEADER", ""
+                ),
+                provider_id=provider_id_label,
+                network_policy=network_policy,
+            )
+        return build_wire_adapter(
+            _openai_compatible_settings(
+                configured_provider,
+                provider=provider_id_label,
+                model_override=effective_model_override,
             ),
             network_policy=network_policy,
         )
@@ -394,6 +507,7 @@ def _build_registered_provider_adapter(spec: "ProviderAdapterSpec", *, network_p
             thinking_budget=spec.thinking_budget,
             reasoning_effort=spec.reasoning_effort,
             reasoning_effort_levels=tuple(spec.reasoning_effort_levels),
+            use_auth_token=bool(spec.auth_header),
             cache_editing_beta_header="",
             default_headers=spec.headers,
             provider_id=spec.provider_id,
@@ -401,6 +515,11 @@ def _build_registered_provider_adapter(spec: "ProviderAdapterSpec", *, network_p
             input_modalities=spec.model.input if spec.model is not None else (),
             parallel_tool_calls=spec.parallel_tool_calls,
             proxy_mode=spec.proxy_mode,
+            query_params=tuple(spec.query_params),
+            command_auth=spec.command_auth,
+            stream_idle_timeout_ms=spec.stream_idle_timeout_ms,
+            request_max_retries=spec.request_max_retries,
+            stream_max_retries=spec.stream_max_retries,
             **({"network_policy": network_policy} if network_policy is not None and network_policy.managed else {}),
         )
 
@@ -408,6 +527,7 @@ def _build_registered_provider_adapter(spec: "ProviderAdapterSpec", *, network_p
         settings = LLMSettings(
             api_key=spec.api_key,
             aws=spec.aws,
+            command_auth=spec.command_auth,
             provider=spec.provider_id,
             base_url=spec.base_url,
             model=spec.model_id,
@@ -454,6 +574,15 @@ def _build_registered_provider_adapter(spec: "ProviderAdapterSpec", *, network_p
                 (str(key), str(value)) for key, value in spec.headers.items()
             ),
             auth_header=bool(spec.auth_header),
+            query_params=tuple(spec.query_params),
+            env_http_headers=tuple(spec.env_http_headers),
+            request_max_retries=spec.request_max_retries,
+            stream_max_retries=spec.stream_max_retries,
+            stream_idle_timeout_ms=spec.stream_idle_timeout_ms,
+            websocket_connect_timeout_ms=spec.websocket_connect_timeout_ms,
+            supports_standalone_web_search=spec.supports_standalone_web_search,
+            env_key=spec.env_key,
+            env_key_instructions=spec.env_key_instructions,
         )
         return OpenAIAdapter(settings=settings, **({"request_auth": spec.request_auth} if spec.request_auth is not None else {}),
             **({"network_policy": network_policy} if network_policy is not None and network_policy.managed else {}))
@@ -469,6 +598,35 @@ def _bind_config_model_request_policy(adapter: LLMAdapter, config: "AppConfig", 
     effective = config.config_layer_stack.effective_config() if config.config_layer_stack is not None else {}
     if isinstance(adapter, OpenAIAdapter):
         settings = adapter._settings
+        from backend.llm.oss_providers import (
+            extract_model_provider_overrides,
+            resolve_provider_headers,
+        )
+
+        mp_overrides = extract_model_provider_overrides(settings.provider, effective)
+        if mp_overrides:
+            if "http_headers" in mp_overrides or "env_http_headers" in mp_overrides:
+                merged_headers = resolve_provider_headers(
+                    mp_overrides.get("http_headers"),
+                    mp_overrides.get("env_http_headers"),
+                    base_headers=tuple(adapter._default_headers.items()),
+                )
+                adapter._default_headers = {k: v for k, v in merged_headers}
+            if "query_params" in mp_overrides and not adapter._query_params:
+                adapter._query_params = tuple(mp_overrides["query_params"])
+            if "stream_idle_timeout_ms" in mp_overrides and settings.stream_idle_timeout_ms is None:
+                adapter._stream_idle_timeout_seconds = max(
+                    0.001, float(mp_overrides["stream_idle_timeout_ms"]) / 1000.0
+                )
+            if "websocket_connect_timeout_ms" in mp_overrides and settings.websocket_connect_timeout_ms is None:
+                adapter._websocket_connect_timeout_seconds = max(
+                    0.001, float(mp_overrides["websocket_connect_timeout_ms"]) / 1000.0
+                )
+            if "request_max_retries" in mp_overrides and adapter._request_max_retries is None:
+                adapter._request_max_retries = mp_overrides["request_max_retries"]
+            if "stream_max_retries" in mp_overrides and adapter._stream_max_retries is None:
+                adapter._stream_max_retries = mp_overrides["stream_max_retries"]
+                adapter._compaction_stream_max_retries = adapter._stream_max_retries
         provider = effective.get("model_providers", {}).get(settings.provider, {})
         support = provider.get("capabilities", {}).get("remote_compaction")
         if support is None and settings.wire_api == "responses" and (
@@ -490,8 +648,46 @@ def _bind_config_model_request_policy(adapter: LLMAdapter, config: "AppConfig", 
                 retain_client_developer_messages=bool(
                     getattr(config, "retain_client_developer_messages", False)
                 ),
+                retain_client_tool_outputs=config.feature_flags.enabled(
+                    "retain_client_tool_outputs",
+                    True,
+                ),
                 stream_max_retries=stream_retries,
             )
+        if callable(getattr(adapter, "configure_interrupt_on_cancel", None)):
+            adapter.configure_interrupt_on_cancel(
+                config.feature_flags.enabled("interrupt_on_cancel", False)
+            )
+    else:
+        from backend.llm.anthropic_adapter import AnthropicAdapter
+
+        if isinstance(adapter, AnthropicAdapter):
+            from backend.llm.oss_providers import (
+                extract_model_provider_overrides,
+                resolve_provider_headers,
+            )
+
+            mp_overrides = extract_model_provider_overrides(adapter._provider_id, effective)
+            if mp_overrides:
+                if "http_headers" in mp_overrides or "env_http_headers" in mp_overrides:
+                    merged_headers = resolve_provider_headers(
+                        mp_overrides.get("http_headers"),
+                        mp_overrides.get("env_http_headers"),
+                        base_headers=tuple(adapter._default_headers.items()),
+                    )
+                    adapter._default_headers = {k: v for k, v in merged_headers}
+                if "query_params" in mp_overrides and not adapter._query_params:
+                    adapter._query_params = tuple(mp_overrides["query_params"])
+                if "stream_idle_timeout_ms" in mp_overrides and adapter._stream_idle_timeout_seconds is None:
+                    adapter._stream_idle_timeout_seconds = max(
+                        0.001, float(mp_overrides["stream_idle_timeout_ms"]) / 1000.0
+                    )
+                if "request_max_retries" in mp_overrides and adapter._request_max_retries is None:
+                    adapter._request_max_retries = mp_overrides["request_max_retries"]
+                if "stream_max_retries" in mp_overrides and adapter._stream_max_retries is None:
+                    adapter._stream_max_retries = mp_overrides["stream_max_retries"]
+                if "command_auth" in mp_overrides and adapter._command_auth is None:
+                    adapter._command_auth = dict(mp_overrides["command_auth"])
     definition = adapter.provider_adapter_spec.model if adapter.provider_adapter_spec is not None else None
     policy = config.model_request_policy or resolve_model_request_policy(config, model=model, definition=definition,
         root_service_tier=effective.get("service_tier"))
@@ -528,11 +724,11 @@ def create_session_llm(
     )
     if (
         model_runtime is None
-        and primary_provider == config.llm.provider
+        and primary_provider.lower() == str(config.llm.provider or "").lower()
         and (
             snapshot_profile is None
             or not isinstance(settings_snapshot, dict)
-            or get_active_provider_id(settings_snapshot) == primary_provider
+            or get_active_provider_id(settings_snapshot).lower() == primary_provider.lower()
         )
     ):
         selected_model = str(model_override or config.llm.model).strip()
@@ -549,14 +745,26 @@ def create_session_llm(
                 cache_editing_beta_header=os.getenv("MINICODE_ANTHROPIC_CACHE_EDITING_BETA_HEADER", ""),
             )
             return _bind_config_model_request_policy(adapter, config, selected_model)
-    has_snapshot_provider = isinstance(settings_snapshot, dict) and (
-        primary_provider in settings_snapshot.get("llm", {})
-        or snapshot_profile is not None
+    from backend.llm.oss_providers import OSS_PROVIDER_IDS, lookup_configured_model_provider_entry
+
+    has_snapshot_provider = (
+        primary_provider.lower() in OSS_PROVIDER_IDS
+        or (
+            isinstance(settings_snapshot, dict)
+            and (
+                primary_provider in settings_snapshot.get("llm", {})
+                or snapshot_profile is not None
+                or lookup_configured_model_provider_entry(requested_provider, settings_snapshot) is not None
+            )
+        )
     )
-    if model_runtime is None and (settings_snapshot is None or not has_snapshot_provider):
+    if model_runtime is None and (
+        (settings_snapshot is None and primary_provider.lower() not in OSS_PROVIDER_IDS)
+        or not has_snapshot_provider
+    ):
         raise ValueError(f"Provider '{primary_provider}' is not configured in this session")
     adapter = build_provider_adapter(
-        primary_provider,
+        requested_provider if model_runtime is not None else primary_provider,
         model_override=model_override,
         model_runtime=model_runtime,
         settings_snapshot=settings_snapshot,

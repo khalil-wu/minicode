@@ -1,23 +1,27 @@
 import { translateApp, useI18n, type TranslationKey, type TranslationValues } from "../i18n";
-import { forwardRef, useEffect, useImperativeHandle, useRef, useState, type HTMLAttributes } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState, type HTMLAttributes } from "react";
 import { createPortal } from "react-dom";
 import { TerminalTab, type TerminalTabSummary } from "./TerminalTab";
 export type { TerminalTabSummary } from "./TerminalTab";
 import { formatHex8 } from "culori";
-import { ChevronDown, ChevronUp, Columns2, Plus, RotateCcw, X } from "../lib/icons";
+import { AlertTriangle, ChevronDown, ChevronUp, ClipboardPaste, Columns2, Copy, MessageSquare, MessageSquarePlus, Plus, RotateCcw, Search, Trash2, X } from "../lib/icons";
 import "@xterm/xterm/css/xterm.css";
 import { getWebSocket } from "../hooks/useWebSocket";
 import { useAppStore } from "../stores";
 import { useShallow } from "zustand/react/shallow";
-import { desktop, isDesktop, openExternal, ptyAckExit, ptyClear, ptyKill, ptyList, ptyResize, ptyRestart, ptySnapshot, ptySpawn, ptyWrite } from "../desktop/runtime";
+import { desktop, isDesktop, openExternal, ptyAckExit, ptyClear, ptyKill, ptyList, ptyResize, ptyRestart, ptySnapshot, ptySpawn, ptyWrite, type PtySession } from "../desktop/runtime";
 import type { TerminalSessionInfo } from "../stores/types";
 import { commandResultSucceeded, sendClientCommand, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
 import { consumeTerminalLoginCommand, runTerminalLoginCommandEvent } from "../protocol/official-agents";
-import { consumeTerminalTaskCommand, RUN_TERMINAL_TASK_EVENT } from "../lib/workspace-tasks";
+import { consumeTerminalTask, RUN_TERMINAL_TASK_EVENT, type PendingWorkspaceTaskRequest } from "../lib/workspace-tasks";
+import { normalizeWorkspacePath, normalizeWorkspaceRoot, workspacePathWithin, workspaceRootsEqual } from "../lib/workspace-path";
+import { projectOwnsConversation, projectOwnsWorkspace, projectWorkspaceRoots } from "../lib/project-registry";
+import { appendOutputLog } from "../lib/output-channels";
 import { extractDroppedFilePaths, formatDroppedPathsForShell, hasDroppedFilePayload } from "../lib/terminal-drop-paths";
 import { focusSplitPane, resolveVisibleSplitPanes } from "./terminal-split";
 import { TerminalCommandTracker, type TerminalShellProfileName } from "../lib/terminal-shell-integration";
 import { TerminalShellProfilePicker } from "./TerminalShellProfilePicker";
+import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
 import { registerTerminalSnapshotReader } from "../composer/workbenchContextSources";
 import { terminalFontFamily as themeTerminalFontFamily, prepareThemeFonts } from "../lib/theme-fonts";
 import { terminalSessionLabel } from "../lib/terminal-session-title";
@@ -91,18 +95,221 @@ type XtermWithOptions = XtermLike & {
 
 type TerminalView = {
   owner: string;
+  sessionId: string | null;
   term: XtermWithOptions;
   fit: FitAddonLike;
   host: HTMLDivElement;
   hydrated: boolean;
-  output: string;
+  outputBuffer: BoundedTerminalBuffer;
   cursor?: number;
   requestedSize?: { cols: number; rows: number; pid?: number };
   commandTracker?: TerminalCommandTracker;
+  pendingWrites: string[];
+  pendingWriteChars: number;
+  pendingEndCursor?: number;
+  inFlightWriteChars: number;
+  writeGeneration: number;
+  flushScheduled: "none" | "microtask" | "frame";
+  flushRafId: number | null;
+  flushTimerId: number | null;
+  burstWindowStart: number;
+  burstFlushesInWindow: number;
 };
 
 const DEV_SERVER_URL_RE = /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0):\d+(?:[/?#][^\s'"<>]*)?/gi;
 const TERMINAL_OUTPUT_BUFFER_CHARS = 80_000;
+const TERMINAL_OUTPUT_COMPACT_CHARS = TERMINAL_OUTPUT_BUFFER_CHARS + 48_000;
+const TERMINAL_OUTPUT_COMPACT_CHUNKS = 64;
+const XTERM_WRITE_HIGH_WATER_CHARS = 128 * 1024;
+const XTERM_FRAME_CHUNK_CHARS = 64 * 1024;
+const XTERM_FRAME_FALLBACK_MS = 16;
+const XTERM_IMMEDIATE_FLUSH_WINDOW_MS = 16;
+const XTERM_IMMEDIATE_FLUSH_BUDGET = 2;
+
+const sharedTextEncoder = typeof TextEncoder !== "undefined" ? new TextEncoder() : null;
+const sharedTextDecoder = typeof TextDecoder !== "undefined" ? new TextDecoder() : null;
+
+/**
+ * Detach a V8 SlicedString from a larger parent buffer on infrequent compaction
+ * so retained scrollback slices cannot pin multi-megabyte chunks in heap.
+ */
+const detachStringSlice = (text: string): string => {
+  if (!text) return "";
+  if (sharedTextEncoder && sharedTextDecoder) {
+    try {
+      return sharedTextDecoder.decode(sharedTextEncoder.encode(text));
+    } catch {
+      return text;
+    }
+  }
+  return text;
+};
+
+/**
+ * Amortized bounded chunk ring buffer modeled after Codex Desktop's `eRa`
+ * scrollback buffer: avoids O(N) full-string slicing on every PTY data chunk.
+ */
+export class BoundedTerminalBuffer {
+  private chunks: string[] = [];
+  private totalChars = 0;
+
+  constructor(
+    private readonly maxChars = TERMINAL_OUTPUT_BUFFER_CHARS,
+    private readonly compactChars = TERMINAL_OUTPUT_COMPACT_CHARS,
+    private readonly compactChunks = TERMINAL_OUTPUT_COMPACT_CHUNKS,
+  ) {}
+
+  get length(): number {
+    return Math.min(this.totalChars, this.maxChars);
+  }
+
+  get chunkCount(): number {
+    return this.chunks.length;
+  }
+
+  get isEmpty(): boolean {
+    return this.totalChars === 0;
+  }
+
+  clear(): void {
+    this.chunks.length = 0;
+    this.totalChars = 0;
+  }
+
+  replace(text: string): void {
+    this.chunks.length = 0;
+    this.totalChars = 0;
+    if (!text) return;
+    const bounded = text.length > this.maxChars
+      ? detachStringSlice(text.slice(text.length - this.maxChars))
+      : text;
+    this.chunks.push(bounded);
+    this.totalChars = bounded.length;
+  }
+
+  append(chunk: string): void {
+    if (!chunk) return;
+    if (chunk.length >= this.maxChars) {
+      const bounded = detachStringSlice(chunk.slice(chunk.length - this.maxChars));
+      this.chunks = [bounded];
+      this.totalChars = bounded.length;
+      return;
+    }
+    this.chunks.push(chunk);
+    this.totalChars += chunk.length;
+    if (this.totalChars >= this.compactChars || this.chunks.length >= this.compactChunks) {
+      this.compact();
+    }
+  }
+
+  read(): string {
+    if (this.chunks.length === 0) return "";
+    if (this.chunks.length === 1 && this.totalChars <= this.maxChars) {
+      return this.chunks[0];
+    }
+    return this.compact();
+  }
+
+  private compact(): string {
+    let excess = this.totalChars - this.maxChars;
+    if (excess > 0) {
+      let dropCount = 0;
+      while (dropCount < this.chunks.length && excess >= this.chunks[dropCount].length) {
+        excess -= this.chunks[dropCount].length;
+        dropCount += 1;
+      }
+      if (dropCount > 0) this.chunks.splice(0, dropCount);
+      if (excess > 0 && this.chunks.length > 0) {
+        this.chunks[0] = detachStringSlice(this.chunks[0].slice(excess));
+      }
+    }
+    const joined = this.chunks.length === 1 ? this.chunks[0] : this.chunks.join("");
+    const detached = joined.length > 0 ? detachStringSlice(joined) : "";
+    this.chunks = detached ? [detached] : [];
+    this.totalChars = detached.length;
+    return detached;
+  }
+}
+
+const mightContainLocalDevUrl = (text: string): boolean => {
+  if (!text || text.length < 14 || !text.includes("://")) return false;
+  const lower = text.toLowerCase();
+  return lower.includes("localhost:") || lower.includes("127.0.0.1:") || lower.includes("0.0.0.0:");
+};
+
+export const formatShellChangeDirectoryCommand = (
+  shell: string | undefined,
+  targetDir: string,
+  platform?: string,
+): string => {
+  const executable = (shell ?? "").split(/[/\\]/).pop()?.toLowerCase() ?? "";
+  if (executable === "pwsh" || executable === "pwsh.exe" || executable === "powershell" || executable === "powershell.exe") {
+    return `Set-Location -LiteralPath '${targetDir.replace(/'/g, "''")}'`;
+  }
+  if (executable === "cmd" || executable === "cmd.exe" || (platform === "win32" && !executable)) {
+    return `cd /d "${targetDir.replace(/"/g, '""')}"`;
+  }
+  return `cd ${JSON.stringify(targetDir)}`;
+};
+
+const parseOsc7Cwd = (data: string): string | null => {
+  const trimmed = data.trim();
+  if (!trimmed) return null;
+  if (/^file:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      let pathname = decodeURIComponent(parsed.pathname);
+      if (/^\/[A-Za-z]:(?:\/|$)/.test(pathname)) pathname = pathname.slice(1);
+      return normalizeWorkspacePath(pathname) || null;
+    } catch {
+      return null;
+    }
+  }
+  return normalizeWorkspacePath(trimmed) || null;
+};
+
+const parseOsc633Cwd = (data: string): string | null => {
+  const trimmed = data.trim();
+  if (!trimmed.startsWith("P;")) return null;
+  const body = trimmed.slice(2);
+  const eqIndex = body.indexOf("=");
+  if (eqIndex <= 0) return null;
+  const key = body.slice(0, eqIndex).trim().toLowerCase();
+  if (key !== "cwd") return null;
+  const rawValue = body.slice(eqIndex + 1).trim();
+  if (!rawValue) return null;
+  return parseOsc7Cwd(rawValue) ?? (normalizeWorkspacePath(rawValue) || null);
+};
+
+const workspaceRootDisplayName = (root: string): string => {
+  const normalized = normalizeWorkspacePath(root);
+  if (!normalized) return root;
+  const parts = normalized.split("/").filter(Boolean);
+  return parts[parts.length - 1] || normalized;
+};
+
+const ackDesktopPtyOutput = (
+  sessionId: string,
+  ack: { endCursor?: number; chars: number },
+  ownerConversationId: string,
+): void => {
+  if (!isDesktop() || !sessionId || !ownerConversationId || ack.chars <= 0) return;
+  const d = desktop() as (ReturnType<typeof desktop> & {
+    pty?: {
+      ackOutput?: (sessionId: string, payload: { endCursor?: number; chars: number }, conversationId: string) => Promise<unknown> | void;
+    };
+    terminal?: {
+      ackOutput?: (sessionId: string, payload: { endCursor?: number; chars: number }, conversationId: string) => Promise<unknown> | void;
+    };
+  }) | null;
+  const ackFn = d?.pty?.ackOutput ?? d?.terminal?.ackOutput;
+  if (typeof ackFn !== "function") return;
+  try {
+    void Promise.resolve(ackFn(sessionId, ack, ownerConversationId)).catch(() => {});
+  } catch {
+    // Backpressure ack is best-effort and must never throw on output hot path.
+  }
+};
 
 export const mergeTerminalOutputByCursor = (
   snapshot: string,
@@ -334,10 +541,37 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
   const openTerminalSearchRef = useRef<() => void>(() => {});
   const [searchOpen, setSearchOpen] = useState(false);
   const [dragOver, setDragOver] = useState(false);
+  const [dragOverSessionId, setDragOverSessionId] = useState<string | null>(null);
   const [splitSessionId, setSplitSessionId] = useState<string | null>(null);
   const splitSessionRef = useRef<string | null>(null);
   splitSessionRef.current = splitSessionId;
+  const [awaitingSplitSession, setAwaitingSplitSession] = useState(false);
+  const pendingSplitCreationRef = useRef<{
+    sourceSessionId: string;
+    ownerConversationId: string;
+    knownIds: Set<string>;
+    timerId: number | null;
+  } | null>(null);
   const splitActiveTerminalRef = useRef<() => Promise<void>>(async () => {});
+  const [liveCwdBySession, setLiveCwdBySession] = useState<Record<string, string>>({});
+  const [dismissedWorkspaceWarningKey, setDismissedWorkspaceWarningKey] = useState<string | null>(null);
+  const [workspaceRootsHintDismissed, setWorkspaceRootsHintDismissed] = useState(false);
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+    sessionId: string | null;
+    viewKey: string;
+    selectedText: string;
+  } | null>(null);
+  const contextMenuOpenRef = useRef(false);
+  contextMenuOpenRef.current = Boolean(contextMenu);
+  const focusTerminalIfIdle = () => {
+    if (!visibleRef.current || contextMenuOpenRef.current) return;
+    const active = document.activeElement;
+    if (active instanceof Element && active.closest('[role="menu"], [role="dialog"], [role="listbox"]')) return;
+    termRef.current?.focus?.();
+  };
+  const sessionShellProfileRef = useRef<Record<string, TerminalShellProfileName>>({});
   const [searchQuery, setSearchQuery] = useState("");
   const [searchMatches, setSearchMatches] = useState<TerminalBufferMatch[]>([]);
   const [searchIndex, setSearchIndex] = useState(0);
@@ -348,8 +582,35 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
     Unicode11Addon?: typeof import("@xterm/addon-unicode11").Unicode11Addon;
     WebglAddon?: typeof import("@xterm/addon-webgl").WebglAddon;
   } | null>(null);
-  const outputBufferRef = useRef<Record<string, string>>({});
+  const outputBuffersRef = useRef<Map<string, BoundedTerminalBuffer>>(new Map());
   const outputCursorRef = useRef<Record<string, number>>({});
+  const getOrCreateOutputBuffer = (id: string): BoundedTerminalBuffer => {
+    let buffer = outputBuffersRef.current.get(id);
+    if (!buffer) {
+      buffer = new BoundedTerminalBuffer();
+      outputBuffersRef.current.set(id, buffer);
+    }
+    return buffer;
+  };
+  const readOutputBuffer = (id: string): string => outputBuffersRef.current.get(id)?.read() ?? "";
+  const setOutputBufferText = (id: string, text: string): void => {
+    getOrCreateOutputBuffer(id).replace(text);
+  };
+  const appendOutputBufferText = (id: string, chunk: string): void => {
+    getOrCreateOutputBuffer(id).append(chunk);
+  };
+  const deleteOutputBuffer = (id: string): void => {
+    outputBuffersRef.current.delete(id);
+  };
+  const hasOutputBuffer = (id: string): boolean => outputBuffersRef.current.has(id);
+  const clearPendingSplitCreation = () => {
+    const pending = pendingSplitCreationRef.current;
+    if (pending?.timerId !== null && pending?.timerId !== undefined) {
+      window.clearTimeout(pending.timerId);
+    }
+    pendingSplitCreationRef.current = null;
+    if (mountedRef.current) setAwaitingSplitSession(false);
+  };
   const refreshEpochRef = useRef(0);
   const inputQueueRef = useRef<Record<string, string[]>>({});
   const webLineRef = useRef("");
@@ -367,6 +628,19 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
   // xterm views. Subscribing to the full conversation objects makes every
   // streamed message re-render this panel, even while it is hidden.
   const conversationIdsKey = useAppStore((s) => s.conversations.map((conversation) => conversation.id).join("\0"));
+  const activeConversationMeta = useAppStore(useShallow((s) => {
+    const conv = s.conversations.find((item) => item.id === s.conversationId);
+    if (!conv) return null;
+    return {
+      id: conv.id,
+      projectId: conv.projectId ?? null,
+      workspaceRoot: conv.workspaceRoot ?? "",
+      executionCwd: conv.executionCwd ?? "",
+      worktreePath: conv.worktreePath ?? "",
+      gitIsolated: Boolean(conv.gitIsolated),
+    };
+  }));
+  const recentWorkspaces = useAppStore((s) => s.recentWorkspaces);
   const activeTerminalIdRef = useRef<string | null>(activeTerminalSessionId);
   activeTerminalIdRef.current = activeTerminalSessionId;
   const conversationIdSnapshotRef = useRef<string | null>(conversationId);
@@ -388,7 +662,7 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
       const text = lines.join("\n").trim();
       if (text) return text;
     }
-    return (view.output || "").trim();
+    return view.outputBuffer.read().trim();
   }), []);
   const [booting, setBooting] = useState(true);
   const [loadedConversationId, setLoadedConversationId] = useState<string | null>(null);
@@ -407,7 +681,8 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
   const autoCreateAttemptedRef = useRef(false);
   const pendingLoginCommandRef = useRef<string | null>(null);
   const pendingLoginTimerRef = useRef<number | null>(null);
-  const pendingTaskCommandRef = useRef<string | null>(null);
+  const pendingTaskRequestRef = useRef<PendingWorkspaceTaskRequest | null>(null);
+  const awaitingTaskSessionRef = useRef<{ request: PendingWorkspaceTaskRequest; knownIds: Set<string> } | null>(null);
   const pendingTaskTimerRef = useRef<number | null>(null);
 
   const activeSession = terminalSessions.find((session) => (
@@ -465,7 +740,7 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
         setTerminalReady(true);
         requestAnimationFrame(() => {
           safeFit();
-          if (visibleRef.current) termRef.current?.focus?.();
+          focusTerminalIfIdle();
         });
       })
       .catch((error) => {
@@ -476,7 +751,11 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
       disposed = true;
       mountedRef.current = false;
       refreshEpochRef.current += 1;
-      for (const view of terminalViewsRef.current.values()) view.term.dispose();
+      clearPendingSplitCreation();
+      for (const view of terminalViewsRef.current.values()) {
+        cancelPendingViewWrites(view);
+        view.term.dispose();
+      }
       terminalViewsRef.current.clear();
       terminalModulesRef.current = null;
       setTerminalReady(false);
@@ -554,8 +833,9 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
         if (useAppStore.getState().terminatingTerminalSessions[e.session_id]) return;
         appendOutput(e.session_id, `\r\n[Process exited with code ${terminalExitCodeLabel(e.exit_code)}]\r\n`);
       } else if (e.type === "terminal.killed" && e.session_id) {
-        delete outputBufferRef.current[e.session_id];
+        deleteOutputBuffer(e.session_id);
         delete outputCursorRef.current[e.session_id];
+        delete sessionShellProfileRef.current[e.session_id];
         disposeTerminalView(e.session_id);
       } else if (e.type === "terminal.list") {
         if (mountedRef.current) setBooting(false);
@@ -583,8 +863,12 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
     autoCreateAttemptedRef.current = false;
     webLineRef.current = "";
     fallbackIntroOnlyRef.current = false;
+    clearPendingSplitCreation();
     setSplitSessionId(null);
-    delete outputBufferRef.current["web-fallback"];
+    setContextMenu(null);
+    setDragOverSessionId(null);
+    setWorkspaceRootsHintDismissed(false);
+    deleteOutputBuffer("web-fallback");
     disposeTerminalView(`fallback:${conversationId || ""}`);
     // restoreWorkbenchState has already projected the target conversation's
     // cached sessions and preferred terminal. Keep them visible until the
@@ -597,10 +881,32 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
   }, [hasSplit, onSplitChanged]);
 
   useEffect(() => {
-    if (!creatingRef.current && !autoCreating && splitSessionId && !visibleSplit.secondaryId) {
+    const pending = pendingSplitCreationRef.current;
+    if (!pending) return;
+    if (conversationId !== pending.ownerConversationId) {
+      clearPendingSplitCreation();
+      return;
+    }
+    const arrived = terminalSessions.find(
+      (session) => session.conversationId === pending.ownerConversationId
+        && !pending.knownIds.has(session.id)
+        && session.id !== pending.sourceSessionId,
+    );
+    if (arrived) {
+      clearPendingSplitCreation();
+      splitSessionRef.current = pending.sourceSessionId;
+      setSplitSessionId(pending.sourceSessionId);
+      if (useAppStore.getState().activeTerminalSessionId !== arrived.id) {
+        useAppStore.getState().setActiveTerminalSession(arrived.id);
+      }
+    }
+  }, [terminalSessions, conversationId]);
+
+  useEffect(() => {
+    if (!creatingRef.current && !autoCreating && !awaitingSplitSession && splitSessionId && !visibleSplit.secondaryId) {
       setSplitSessionId(null);
     }
-  }, [autoCreating, splitSessionId, visibleSplit.secondaryId]);
+  }, [autoCreating, awaitingSplitSession, splitSessionId, visibleSplit.secondaryId]);
 
   useEffect(() => {
     if (!activeTerminalSessionId && terminalSessions.length > 0) {
@@ -610,10 +916,11 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
 
   useEffect(() => {
     redrawActiveSession();
-    requestAnimationFrame(() => {
+    const frame = requestAnimationFrame(() => {
       safeFit();
-      if (visibleRef.current) termRef.current?.focus?.();
+      focusTerminalIfIdle();
     });
+    return () => cancelAnimationFrame(frame);
   }, [activeTerminalSessionId, splitSessionId, activeSession?.terminalMode, workingDirectory, conversationId]);
 
   useEffect(() => {
@@ -630,15 +937,17 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
     const owner = state.conversationId || "";
     const view = terminalViewsRef.current.get(`fallback:${owner}`);
     if (!view) return;
-    if (fallbackIntroOnlyRef.current && outputBufferRef.current["web-fallback"] !== undefined && !webLineRef.current) {
+    if (fallbackIntroOnlyRef.current && hasOutputBuffer("web-fallback") && !webLineRef.current) {
       const nextIntro = `${tr("terminal.runner.intro")}\r\n$ `;
-      outputBufferRef.current["web-fallback"] = nextIntro;
+      setOutputBufferText("web-fallback", nextIntro);
+      cancelPendingViewWrites(view);
       view.term.reset();
-      view.output = "";
-      writeViewOutput(view, nextIntro);
+      view.outputBuffer.clear();
+      writeViewOutputImmediate(view, nextIntro);
       return;
     }
-    if (outputBufferRef.current["web-fallback"] === undefined && state.conversationId && state.workingDirectory) {
+    if (!hasOutputBuffer("web-fallback") && state.conversationId && state.workingDirectory) {
+      cancelPendingViewWrites(view);
       view.term.reset();
       view.term.writeln(
         booting || autoCreating
@@ -652,7 +961,7 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
     const onVisibilityFit = () => {
       requestAnimationFrame(() => {
         safeFit();
-        if (visibleRef.current) termRef.current?.focus?.();
+        focusTerminalIfIdle();
       });
     };
     window.addEventListener("focus", onVisibilityFit);
@@ -683,12 +992,12 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
 
   useEffect(() => {
     const queueTask = () => {
-      const cmd = consumeTerminalTaskCommand();
-      if (cmd) pendingTaskCommandRef.current = cmd;
+      const req = consumeTerminalTask();
+      if (req) pendingTaskRequestRef.current = req;
       setTaskTrigger(value => value + 1);
     };
-    const initialTask = consumeTerminalTaskCommand();
-    if (initialTask) pendingTaskCommandRef.current = initialTask;
+    const initialTask = consumeTerminalTask();
+    if (initialTask) pendingTaskRequestRef.current = initialTask;
     window.addEventListener(RUN_TERMINAL_TASK_EVENT, queueTask);
     return () => {
       window.removeEventListener(RUN_TERMINAL_TASK_EVENT, queueTask);
@@ -703,37 +1012,108 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
   const [taskTrigger, setTaskTrigger] = useState(0);
 
   useEffect(() => {
-    const cmd = pendingTaskCommandRef.current;
-    if (!cmd) return;
     const state = useAppStore.getState();
-    const owner = state.conversationId || "";
-    if (!owner || !state.workingDirectory) return;
-    if (!visible || !terminalReady || booting || loadedConversationId !== conversationId) return;
-    const runningSession = (state.activeTerminalSessionId
-      ? state.terminalSessions.find(s => s.id === state.activeTerminalSessionId && s.status === "running" && s.conversationId === owner)
-      : undefined)
-      ?? state.terminalSessions.find(s => s.status === "running" && s.conversationId === owner);
-    if (!runningSession) {
-      if (!creatingRef.current && termRef.current) {
-        autoCreateAttemptedRef.current = true;
-        void createSession();
+    const isTaskOwnerCurrent = (req: PendingWorkspaceTaskRequest) => (
+      isCurrentConversation(req.conversationId)
+      && Boolean(state.workingDirectory)
+      && workspaceRootsEqual(state.workingDirectory, req.workspaceRoot)
+    );
+    const dispatchTaskToSession = (sessionId: string, req: PendingWorkspaceTaskRequest) => {
+      const liveState = useAppStore.getState();
+      if (liveState.activeTerminalSessionId !== sessionId) {
+        liveState.setActiveTerminalSession(sessionId);
       }
+      if (pendingTaskTimerRef.current !== null) {
+        window.clearTimeout(pendingTaskTimerRef.current);
+      }
+      pendingTaskTimerRef.current = window.setTimeout(() => {
+        pendingTaskTimerRef.current = null;
+        const latest = useAppStore.getState();
+        if (
+          !isCurrentConversation(req.conversationId)
+          || !latest.workingDirectory
+          || !workspaceRootsEqual(latest.workingDirectory, req.workspaceRoot)
+        ) {
+          appendOutputLog("Runtime", "info", `Cancelled stale task "${req.label}" after workspace/conversation switch.`);
+          return;
+        }
+        const target = latest.terminalSessions.find(
+          (s) => s.id === sessionId && s.status === "running" && s.conversationId === req.conversationId,
+        );
+        if (!target) return;
+        writeToSession(sessionId, `${req.executionCommand}\r`);
+        termRef.current?.focus?.();
+      }, 120);
+    };
+
+    const awaiting = awaitingTaskSessionRef.current;
+    if (awaiting) {
+      if (
+        (state.conversationId && state.conversationId !== awaiting.request.conversationId)
+        || (state.workingDirectory && !workspaceRootsEqual(state.workingDirectory, awaiting.request.workspaceRoot))
+      ) {
+        appendOutputLog("Runtime", "info", `Cancelled stale task "${awaiting.request.label}" after workspace/conversation switch.`);
+        awaitingTaskSessionRef.current = null;
+      } else {
+        const created = state.terminalSessions.find(
+          (s) => s.status === "running"
+            && s.conversationId === awaiting.request.conversationId
+            && !awaiting.knownIds.has(s.id),
+        );
+        if (created) {
+          awaitingTaskSessionRef.current = null;
+          state.upsertTerminalSession({
+            ...created,
+            sessionKind: "task",
+            taskLabel: awaiting.request.label,
+          });
+          dispatchTaskToSession(created.id, awaiting.request);
+          return;
+        }
+      }
+    }
+
+    const req = pendingTaskRequestRef.current;
+    if (!req) return;
+    if (
+      (state.conversationId && state.conversationId !== req.conversationId)
+      || (state.workingDirectory && !workspaceRootsEqual(state.workingDirectory, req.workspaceRoot))
+    ) {
+      appendOutputLog("Runtime", "info", `Cancelled stale task "${req.label}" after workspace/conversation switch.`);
+      pendingTaskRequestRef.current = null;
       return;
     }
-    pendingTaskCommandRef.current = null;
-    if (state.activeTerminalSessionId !== runningSession.id) {
-      state.setActiveTerminalSession(runningSession.id);
+    if (!isTaskOwnerCurrent(req)) return;
+    if (!visible || !terminalReady || booting || loadedConversationId !== conversationId) return;
+    if (creatingRef.current) return;
+
+    // Never inject workspace tasks into a user's interactive shell (which may be running
+    // a REPL, pager, or have cd'd away from the workspace). Always spawn a dedicated
+    // task-owned terminal session at the task's declared cwd/workspace root.
+    pendingTaskRequestRef.current = null;
+    const knownIds = new Set(state.terminalSessions.map((s) => s.id));
+    if (!isDesktop()) {
+      awaitingTaskSessionRef.current = { request: req, knownIds };
     }
-    if (pendingTaskTimerRef.current !== null) {
-      window.clearTimeout(pendingTaskTimerRef.current);
-    }
-    pendingTaskTimerRef.current = window.setTimeout(() => {
-      pendingTaskTimerRef.current = null;
-      if (!isCurrentConversation(owner)) return;
-      writeToSession(runningSession.id, `${cmd}\r`);
-      termRef.current?.focus?.();
-    }, 120);
-  }, [visible, terminalReady, booting, autoCreating, loadedConversationId, conversationId, terminalSessions, activeTerminalSessionId, taskTrigger]);
+    autoCreateAttemptedRef.current = true;
+    void createSession(undefined, {
+      cwd: req.cwd || req.workspaceRoot,
+      sessionKind: "task",
+      taskLabel: req.label,
+    }).then((createdId) => {
+      if (!createdId) return;
+      const latest = useAppStore.getState();
+      if (
+        !isCurrentConversation(req.conversationId)
+        || !latest.workingDirectory
+        || !workspaceRootsEqual(latest.workingDirectory, req.workspaceRoot)
+      ) {
+        appendOutputLog("Runtime", "info", `Cancelled stale task "${req.label}" after workspace/conversation switch.`);
+        return;
+      }
+      dispatchTaskToSession(createdId, req);
+    });
+  }, [visible, terminalReady, booting, autoCreating, loadedConversationId, conversationId, workingDirectory, terminalSessions, activeTerminalSessionId, taskTrigger]);
 
   useEffect(() => {
     const cmd = pendingLoginCommandRef.current;
@@ -815,10 +1195,10 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
             session.output,
             session.outputStartCursor,
             session.outputEndCursor,
-            outputBufferRef.current[session.sessionId] ?? "",
+            readOutputBuffer(session.sessionId),
             outputCursorRef.current[session.sessionId],
           );
-          outputBufferRef.current[session.sessionId] = merged.output;
+          setOutputBufferText(session.sessionId, merged.output);
           if (merged.endCursor != null) outputCursorRef.current[session.sessionId] = merged.endCursor;
           applySnapshotToView(session.sessionId, merged.output, merged.endCursor);
         }
@@ -866,37 +1246,47 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
   };
   refreshSessionsRef.current = refreshSessions;
 
-  const createSession = async (shellProfile?: TerminalShellProfileName) => {
-    if (creatingRef.current) return;
+  const createSession = async (
+    shellProfile?: TerminalShellProfileName,
+    options?: { cwd?: string; sessionKind?: "user" | "task"; taskLabel?: string },
+  ): Promise<string | null> => {
+    if (creatingRef.current) return null;
     const ownerConversationId = useAppStore.getState().conversationId || "";
     if (!ownerConversationId) {
       setStatusNotice(keyNotice("terminal.status.selectConversationToOpen"));
-      return;
+      return null;
     }
-    const cwd = useAppStore.getState().workingDirectory;
-    if (!cwd) {
+    const workspaceRoot = useAppStore.getState().workingDirectory;
+    if (!workspaceRoot) {
       setStatusNotice(keyNotice("terminal.status.openWorkspaceFirst"));
-      return;
+      return null;
     }
+    const cwd = options?.cwd || workspaceRoot;
     const isCurrent = () => isCurrentConversation(ownerConversationId)
-      && useAppStore.getState().workingDirectory === cwd;
+      && workspaceRootsEqual(useAppStore.getState().workingDirectory, workspaceRoot);
     creatingRef.current = true;
     setAutoCreating(true);
     setStatusNotice(null);
     try {
       if (isDesktop()) {
-        const session = await ptySpawn(cwd, ownerConversationId);
+        const requestedProfile = shellProfile?.trim() || "";
+        const session: PtySession | null = requestedProfile
+          ? await ptySpawn(cwd, ownerConversationId, { shellProfile: requestedProfile })
+          : await ptySpawn(cwd, ownerConversationId);
         if (!session) {
-          if (!isCurrent()) return;
+          if (!isCurrent()) return null;
           setStatusNotice(keyNotice("terminal.status.runnerReady"));
-          if (!outputBufferRef.current["web-fallback"]) {
-            outputBufferRef.current["web-fallback"] = `${trRef.current("terminal.runner.intro")}\r\n$ `;
+          if (!hasOutputBuffer("web-fallback")) {
+            setOutputBufferText("web-fallback", `${trRef.current("terminal.runner.intro")}\r\n$ `);
             fallbackIntroOnlyRef.current = true;
           }
           useAppStore.getState().setActiveTerminalSession(null);
           redrawActiveSession();
-          requestAnimationFrame(() => { if (visibleRef.current) termRef.current?.focus?.(); });
-          return;
+          requestAnimationFrame(() => { focusTerminalIfIdle(); });
+          return null;
+        }
+        if (shellProfile) {
+          sessionShellProfileRef.current[session.sessionId] = shellProfile;
         }
         const terminalSession: TerminalSessionInfo = {
           id: session.sessionId,
@@ -907,15 +1297,17 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
           status: "running",
           createdAt: Date.now(),
           terminalMode: "pty",
+          sessionKind: options?.sessionKind ?? "user",
+          taskLabel: options?.taskLabel,
         };
-        if (!isCurrent()) return;
+        if (!isCurrent()) return null;
         useAppStore.getState().upsertTerminalSession(terminalSession);
         useAppStore.getState().setActiveTerminalSession(session.sessionId);
         requestAnimationFrame(() => {
           safeFit();
-          const term = termRef.current;
-          if (visibleRef.current) term?.focus?.();
+          focusTerminalIfIdle();
         });
+        return session.sessionId;
       } else {
         const result = await sendClientCommandAwaitResult(
           {
@@ -923,32 +1315,36 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
             cwd,
             shell: shellProfile || "system",
             conversation_id: ownerConversationId,
-            workspace_root: useAppStore.getState().workingDirectory || undefined,
+            workspace_root: workspaceRoot || undefined,
           },
           "terminal.create",
         );
-        if (!isCurrent()) return;
+        if (!isCurrent()) return null;
         if (commandResultSucceeded(result)) {
           setStatusNotice(keyNotice("terminal.status.startingBackendShell"));
         } else {
+          clearPendingSplitCreation();
           setStatusNotice(rawOrKeyNotice(result.message, "terminal.status.runnerReady"));
           useAppStore.getState().setActiveTerminalSession(null);
-          if (!outputBufferRef.current["web-fallback"]) {
-            outputBufferRef.current["web-fallback"] = `${trRef.current("terminal.runner.intro")}\r\n$ `;
+          if (!hasOutputBuffer("web-fallback")) {
+            setOutputBufferText("web-fallback", `${trRef.current("terminal.runner.intro")}\r\n$ `);
             fallbackIntroOnlyRef.current = true;
           }
           redrawActiveSession();
         }
         requestAnimationFrame(() => {
           safeFit();
-          if (visibleRef.current) termRef.current?.focus?.();
+          focusTerminalIfIdle();
         });
+        return null;
       }
     } catch (error) {
-      if (!isCurrent()) return;
+      clearPendingSplitCreation();
+      if (!isCurrent()) return null;
       setStatusNotice(keyNotice("terminal.status.startFailedWithError", { error: String(error) }));
       useAppStore.getState().setActiveTerminalSession(null);
       redrawActiveSession();
+      return null;
     } finally {
       creatingRef.current = false;
       if (mountedRef.current) setAutoCreating(false);
@@ -990,8 +1386,9 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
             }
             return;
           }
-          delete outputBufferRef.current[sessionId];
+          deleteOutputBuffer(sessionId);
           delete outputCursorRef.current[sessionId];
+          delete sessionShellProfileRef.current[sessionId];
           disposeTerminalView(sessionId);
           removeMirroredTerminal(sessionId, session.conversationId);
         } catch (error) {
@@ -1076,18 +1473,28 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
           if (isCurrentConversation(owner)) setStatusNotice(rawOrKeyNotice(result.message, "terminal.status.restartFailed"));
           return;
         }
-        delete outputBufferRef.current[sessionId];
+        deleteOutputBuffer(sessionId);
         delete outputCursorRef.current[sessionId];
-      disposeTerminalView(sessionId);
+        delete sessionShellProfileRef.current[sessionId];
+        disposeTerminalView(sessionId);
         return;
       }
-      const replacement = await ptyRestart(sessionId, owner);
+      const rememberedProfile = sessionShellProfileRef.current[sessionId];
+      const replacement = rememberedProfile
+        ? await (ptyRestart as (
+            id: string,
+            ownerId: string,
+            opts?: { cwd?: string; shellProfile?: string },
+          ) => Promise<PtySession | null>)(sessionId, owner, { shellProfile: rememberedProfile })
+        : await ptyRestart(sessionId, owner);
       if (!replacement) {
         if (isCurrentConversation(owner)) setStatusNotice(keyNotice("terminal.status.restartFailedCreateNew"));
         return;
       }
-      delete outputBufferRef.current[sessionId];
+      deleteOutputBuffer(sessionId);
       delete outputCursorRef.current[sessionId];
+      delete sessionShellProfileRef.current[sessionId];
+      if (rememberedProfile) sessionShellProfileRef.current[replacement.sessionId] = rememberedProfile;
       disposeTerminalView(sessionId);
       removeMirroredTerminal(sessionId, owner);
       const terminalSession: TerminalSessionInfo = {
@@ -1110,6 +1517,176 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
     }
   };
 
+  const scanBatchForDevServers = (batch: string, owner: string) => {
+    if (!isCurrentConversation(owner) || !mightContainLocalDevUrl(batch)) return;
+    const found = Array.from(batch.matchAll(DEV_SERVER_URL_RE), (match) => normalizeDetectedUrl(match[0]));
+    if (found.length > 0) {
+      const store = useAppStore.getState();
+      for (const url of found) {
+        const port = portFromUrl(url);
+        if (port != null) {
+          store.addPreviewServer({ port, url, name: `:${port}`, framework: "terminal" });
+        }
+      }
+    }
+  };
+
+  const cancelPendingViewWrites = (view: TerminalView) => {
+    view.writeGeneration += 1;
+    if (view.flushRafId !== null) {
+      cancelAnimationFrame(view.flushRafId);
+      view.flushRafId = null;
+    }
+    if (view.flushTimerId !== null) {
+      window.clearTimeout(view.flushTimerId);
+      view.flushTimerId = null;
+    }
+    view.flushScheduled = "none";
+    view.pendingWrites.length = 0;
+    view.pendingWriteChars = 0;
+    view.pendingEndCursor = undefined;
+    view.inFlightWriteChars = 0;
+  };
+
+  const dequeueViewWriteBatch = (view: TerminalView, maxChars: number | null): string => {
+    if (view.pendingWrites.length === 0) return "";
+    if (maxChars == null || view.pendingWriteChars <= maxChars) {
+      const joined = view.pendingWrites.length === 1
+        ? view.pendingWrites[0]
+        : view.pendingWrites.join("");
+      view.pendingWrites.length = 0;
+      view.pendingWriteChars = 0;
+      return joined;
+    }
+    const parts: string[] = [];
+    let remaining = maxChars;
+    let taken = 0;
+    while (remaining > 0 && view.pendingWrites.length > 0) {
+      const head = view.pendingWrites[0];
+      if (head.length <= remaining) {
+        parts.push(view.pendingWrites.shift()!);
+        remaining -= head.length;
+        taken += head.length;
+      } else {
+        parts.push(head.slice(0, remaining));
+        view.pendingWrites[0] = head.slice(remaining);
+        taken += remaining;
+        remaining = 0;
+      }
+    }
+    view.pendingWriteChars = Math.max(0, view.pendingWriteChars - taken);
+    return parts.length === 1 ? parts[0] : parts.join("");
+  };
+
+  const scheduleViewFlush = (view: TerminalView, mode: "microtask" | "frame") => {
+    if (view.pendingWriteChars === 0) return;
+    if (view.flushScheduled === "frame" || (view.flushScheduled === "microtask" && mode === "microtask")) return;
+    view.flushScheduled = mode;
+    const generation = view.writeGeneration;
+    const run = () => {
+      if (view.flushRafId !== null) {
+        cancelAnimationFrame(view.flushRafId);
+        view.flushRafId = null;
+      }
+      if (view.flushTimerId !== null) {
+        window.clearTimeout(view.flushTimerId);
+        view.flushTimerId = null;
+      }
+      if (view.writeGeneration !== generation) return;
+      view.flushScheduled = "none";
+      flushViewWrites(view, mode === "frame");
+    };
+    if (mode === "microtask") {
+      queueMicrotask(run);
+      return;
+    }
+    if (typeof requestAnimationFrame === "function") {
+      view.flushRafId = requestAnimationFrame(run);
+    }
+    // Fallback timer guarantees background tabs (where rAF is throttled/paused) still drain & ack PTY output.
+    view.flushTimerId = window.setTimeout(run, XTERM_FRAME_FALLBACK_MS);
+  };
+
+  const flushViewWrites = (view: TerminalView, enforceChunkCap: boolean) => {
+    if (view.pendingWriteChars === 0) return;
+    if (view.inFlightWriteChars >= XTERM_WRITE_HIGH_WATER_CHARS) {
+      return;
+    }
+    const maxChars = enforceChunkCap || view.inFlightWriteChars > 0
+      ? Math.max(1024, Math.min(XTERM_FRAME_CHUNK_CHARS, XTERM_WRITE_HIGH_WATER_CHARS - view.inFlightWriteChars))
+      : null;
+    const batch = dequeueViewWriteBatch(view, maxChars);
+    if (!batch) return;
+    const endCursor = view.pendingWriteChars === 0 ? view.pendingEndCursor : undefined;
+    if (view.pendingWriteChars === 0) view.pendingEndCursor = undefined;
+    const now = performance.now();
+    if (now - view.burstWindowStart >= XTERM_IMMEDIATE_FLUSH_WINDOW_MS) {
+      view.burstWindowStart = now;
+      view.burstFlushesInWindow = 1;
+    } else {
+      view.burstFlushesInWindow += 1;
+    }
+    view.outputBuffer.append(batch);
+    if (endCursor !== undefined) view.cursor = endCursor;
+    view.inFlightWriteChars += batch.length;
+    const generation = view.writeGeneration;
+    const batchLen = batch.length;
+    const targetSessionId = view.sessionId;
+    const targetOwner = view.owner;
+    let settled = false;
+    const onParsed = () => {
+      if (settled) return;
+      settled = true;
+      if (view.writeGeneration !== generation) return;
+      view.inFlightWriteChars = Math.max(0, view.inFlightWriteChars - batchLen);
+      if (targetSessionId) {
+        ackDesktopPtyOutput(targetSessionId, { ...(endCursor !== undefined ? { endCursor } : {}), chars: batchLen }, targetOwner);
+      }
+      if (view.pendingWriteChars > 0) {
+        scheduleViewFlush(view, "frame");
+      }
+    };
+    scanBatchForDevServers(batch, targetOwner);
+    view.term.write(batch, onParsed);
+    if (view.pendingWriteChars > 0 && view.inFlightWriteChars < XTERM_WRITE_HIGH_WATER_CHARS) {
+      scheduleViewFlush(view, "frame");
+    }
+  };
+
+  const writeViewOutputImmediate = (view: TerminalView, data: string, cursor?: number) => {
+    if (!data) {
+      if (cursor !== undefined) view.cursor = cursor;
+      return;
+    }
+    view.outputBuffer.append(data);
+    if (cursor !== undefined) view.cursor = cursor;
+    view.term.write(data);
+  };
+
+  const enqueueViewWrite = (view: TerminalView, data: string, cursor?: number) => {
+    if (!data) {
+      if (cursor !== undefined) view.cursor = cursor;
+      return;
+    }
+    view.pendingWrites.push(data);
+    view.pendingWriteChars += data.length;
+    if (cursor !== undefined) view.pendingEndCursor = cursor;
+    const now = performance.now();
+    if (now - view.burstWindowStart >= XTERM_IMMEDIATE_FLUSH_WINDOW_MS) {
+      view.burstWindowStart = now;
+      view.burstFlushesInWindow = 0;
+    }
+    const canFlushImmediately = view.flushScheduled === "none"
+      && view.inFlightWriteChars === 0
+      && view.burstFlushesInWindow < XTERM_IMMEDIATE_FLUSH_BUDGET
+      && view.pendingWrites.length === 1;
+    if (canFlushImmediately) {
+      flushViewWrites(view, false);
+      return;
+    }
+    scheduleViewFlush(view, "frame");
+  };
+
   const appendOutput = (
     sessionId: string, data: string, startCursor?: number, endCursor?: number,
     owner = useAppStore.getState().conversationId || "",
@@ -1124,34 +1701,29 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
       }
       if (currentCursor != null && startCursor > currentCursor) {
         // Keep a contiguous suffix until the reconnect snapshot fills the gap.
-        outputBufferRef.current[sessionId] = "";
+        setOutputBufferText(sessionId, "");
         missingOutput = true;
       }
       outputCursorRef.current[sessionId] = endCursor;
-      outputBufferRef.current[sessionId] = `${outputBufferRef.current[sessionId] ?? ""}${appendedData}`.slice(-TERMINAL_OUTPUT_BUFFER_CHARS);
+      appendOutputBufferText(sessionId, appendedData);
     } else {
-      outputBufferRef.current[sessionId] = `${outputBufferRef.current[sessionId] ?? ""}${appendedData}`.slice(-TERMINAL_OUTPUT_BUFFER_CHARS);
+      appendOutputBufferText(sessionId, appendedData);
     }
     const key = sessionId === "web-fallback" ? `fallback:${owner}` : sessionId;
     const view = terminalViewsRef.current.get(key);
     if (view?.owner === owner) {
       if (missingOutput) {
+        cancelPendingViewWrites(view);
         view.term.reset();
-        view.output = "";
+        view.outputBuffer.clear();
         view.term.writeln(trRef.current("terminal.output.gapNotice"));
       }
-      writeViewOutput(view, appendedData, endCursor);
-    }
-    if (!isCurrentConversation(owner)) return;
-    const found = Array.from(appendedData.matchAll(DEV_SERVER_URL_RE), (match) => normalizeDetectedUrl(match[0]));
-    if (found.length > 0) {
-      const store = useAppStore.getState();
-      for (const url of found) {
-        const port = portFromUrl(url);
-        if (port != null) {
-          store.addPreviewServer({ port, url, name: `:${port}`, framework: "terminal" });
-        }
+      enqueueViewWrite(view, appendedData, endCursor);
+    } else {
+      if (sessionId !== "web-fallback" && appendedData.length > 0) {
+        ackDesktopPtyOutput(sessionId, { ...(endCursor !== undefined ? { endCursor } : {}), chars: appendedData.length }, owner);
       }
+      scanBatchForDevServers(appendedData, owner);
     }
   };
 
@@ -1211,16 +1783,11 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
   const disposeTerminalView = (key: string) => {
     const view = terminalViewsRef.current.get(key);
     if (!view) return;
+    cancelPendingViewWrites(view);
     if (termRef.current === view.term) { termRef.current = null; fitRef.current = null; }
     view.term.dispose();
     view.host.remove();
     terminalViewsRef.current.delete(key);
-  };
-
-  const writeViewOutput = (view: TerminalView, data: string, cursor?: number) => {
-    view.term.write(data);
-    view.output = `${view.output}${data}`.slice(-TERMINAL_OUTPUT_BUFFER_CHARS);
-    if (cursor !== undefined) view.cursor = cursor;
   };
 
   const applySnapshotToView = (sessionId: string, output: string, endCursor?: number) => {
@@ -1232,18 +1799,22 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
         // A late snapshot can fill the prefix of an already displayed live
         // suffix without advancing its end cursor. Repaint that recovered
         // contiguous range once; repeated snapshots retain the same bounds.
-        if (endCursor === view.cursor && startCursor < view.cursor - view.output.length) {
+        if (endCursor === view.cursor && startCursor < view.cursor - view.outputBuffer.length) {
+          cancelPendingViewWrites(view);
           view.term.reset();
-          view.output = "";
-          writeViewOutput(view, output, endCursor);
+          view.outputBuffer.clear();
+          writeViewOutputImmediate(view, output, endCursor);
         }
         return;
       }
       const skipped = startCursor > view.cursor;
       const gapPrefix = skipped ? `\r\n${trRef.current("terminal.output.gapNotice")}\r\n` : "";
-      writeViewOutput(view, `${gapPrefix}${output.slice(Math.max(0, view.cursor - startCursor))}`, endCursor);
-    } else if (output.startsWith(view.output)) {
-      writeViewOutput(view, output.slice(view.output.length), endCursor);
+      writeViewOutputImmediate(view, `${gapPrefix}${output.slice(Math.max(0, view.cursor - startCursor))}`, endCursor);
+    } else {
+      const existing = view.outputBuffer.read();
+      if (output.startsWith(existing)) {
+        writeViewOutputImmediate(view, output.slice(existing.length), endCursor);
+      }
     }
   };
 
@@ -1271,7 +1842,22 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
         host.addEventListener("mousedown", () => {
           const curState = useAppStore.getState();
           const next = focusSplitPane(sessionId, curState.activeTerminalSessionId, splitSessionRef.current);
+          const clickedView = terminalViewsRef.current.get(sessionId);
+          if (clickedView) {
+            termRef.current = clickedView.term;
+            fitRef.current = clickedView.fit;
+          }
           if (next.nextActiveId !== curState.activeTerminalSessionId) {
+            const previousPrimary = curState.activeTerminalSessionId
+              ? terminalViewsRef.current.get(curState.activeTerminalSessionId)
+              : undefined;
+            if (clickedView && next.nextSplitId) {
+              clickedView.host.dataset.splitPane = "primary";
+            }
+            if (previousPrimary && next.nextSplitId === curState.activeTerminalSessionId) {
+              previousPrimary.host.dataset.splitPane = "secondary";
+            }
+            activeRef.current = next.nextActiveId;
             splitSessionRef.current = next.nextSplitId;
             setSplitSessionId(next.nextSplitId);
             curState.setActiveTerminalSession(next.nextActiveId);
@@ -1313,18 +1899,36 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
       const writeInput = (input: string) => {
         if (!isCurrentConversation(owner)) return;
         if (sessionId) writeToSession(sessionId, input);
-        else if (outputBufferRef.current["web-fallback"] !== undefined) writeWebFallbackInput(input);
+        else if (hasOutputBuffer("web-fallback")) writeWebFallbackInput(input);
       };
       const commandTracker = new TerminalCommandTracker();
       term.parser?.registerOscHandler?.(633, (data: string) => {
+        if (sessionId) {
+          const oscCwd = parseOsc633Cwd(data);
+          if (oscCwd) {
+            setLiveCwdBySession((prev) => (prev[sessionId] === oscCwd ? prev : { ...prev, [sessionId]: oscCwd }));
+          }
+        }
         const line = (term.buffer?.active?.baseY ?? 0) + (term.buffer?.active?.cursorY ?? 0);
         return commandTracker.handleOsc633(data, line);
+      });
+      term.parser?.registerOscHandler?.(7, (data: string) => {
+        if (sessionId) {
+          const oscCwd = parseOsc7Cwd(data);
+          if (oscCwd) {
+            setLiveCwdBySession((prev) => (prev[sessionId] === oscCwd ? prev : { ...prev, [sessionId]: oscCwd }));
+          }
+        }
+        return true;
       });
       const desktopPlatform = isDesktop() ? desktop()!.platformInfo.platform : null;
       const isMacOS = desktopPlatform !== null ? desktopPlatform === "darwin" : navigator.platform.startsWith("Mac");
       const pasteOnCtrlV = desktopPlatform !== null ? desktopPlatform === "win32" : navigator.platform.startsWith("Win");
       term.attachCustomKeyEventHandler?.((event: KeyboardEvent) => {
         if (event.type !== "keydown") return true;
+        if (handleWorkspaceRootShortcutRef.current(event, sessionId)) {
+          return false;
+        }
         const jumpPressed = (isMacOS ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey)
           && event.shiftKey && !event.altKey && (event.key === "ArrowUp" || event.key === "ArrowDown");
         if (jumpPressed) {
@@ -1413,7 +2017,25 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
           callback(links.length ? links : undefined);
         },
       });
-      view = { owner, term, fit, host, hydrated: false, output: "", commandTracker };
+      view = {
+        owner,
+        sessionId,
+        term,
+        fit,
+        host,
+        hydrated: false,
+        outputBuffer: new BoundedTerminalBuffer(),
+        commandTracker,
+        pendingWrites: [],
+        pendingWriteChars: 0,
+        inFlightWriteChars: 0,
+        writeGeneration: 0,
+        flushScheduled: "none",
+        flushRafId: null,
+        flushTimerId: null,
+        burstWindowStart: 0,
+        burstFlushesInWindow: 0,
+      };
       terminalViewsRef.current.set(key, view);
       if (sessionId) term.onTitleChange((title) => {
         if (terminalViewsRef.current.get(key)?.term === term) {
@@ -1427,13 +2049,20 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
     }
     view.term.options.convertEol = !sessionId || session?.terminalMode === "pipe";
     if (!sessionId) {
-      const runnerOutput = outputBufferRef.current["web-fallback"];
+      const runnerOutput = readOutputBuffer("web-fallback");
       if (runnerOutput) {
-        if (!view.output) { view.term.reset(); writeViewOutput(view, runnerOutput); }
-        else applySnapshotToView(key, runnerOutput);
+        if (view.outputBuffer.isEmpty) {
+          cancelPendingViewWrites(view);
+          view.term.reset();
+          writeViewOutputImmediate(view, runnerOutput);
+        } else {
+          applySnapshotToView(key, runnerOutput);
+        }
       } else if (!state.conversationId || !state.workingDirectory) {
+        cancelPendingViewWrites(view);
         view.term.reset();
       } else {
+        cancelPendingViewWrites(view);
         view.term.reset();
         view.term.writeln(statusMessage || trRef.current(booting || autoCreating ? "terminal.placeholder.starting" : "terminal.placeholder.empty"));
       }
@@ -1441,7 +2070,7 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
       return view;
     }
     if (!view.hydrated) {
-      writeViewOutput(view, outputBufferRef.current[sessionId] ?? "", outputCursorRef.current[sessionId]);
+      writeViewOutputImmediate(view, readOutputBuffer(sessionId), outputCursorRef.current[sessionId]);
       view.hydrated = true;
     }
     if (isPrimary) {
@@ -1498,12 +2127,12 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
       // separate lifetime and must not replace its authoritative scrollback.
       if (isDesktop() && snapshot.terminalMode === "pty") continue;
       if (snapshot.error) continue;
-      const current = outputBufferRef.current[snapshot.id] ?? "";
+      const current = readOutputBuffer(snapshot.id);
       const merged = mergeTerminalOutputByCursor(
         snapshot.output, snapshot.outputStartCursor, snapshot.outputEndCursor,
         current, outputCursorRef.current[snapshot.id],
       );
-      outputBufferRef.current[snapshot.id] = merged.output;
+      setOutputBufferText(snapshot.id, merged.output);
       if (merged.endCursor != null) outputCursorRef.current[snapshot.id] = merged.endCursor;
       applySnapshotToView(snapshot.id, merged.output, merged.endCursor);
       if (activeRef.current === snapshot.id) activeSnapshotWasApplied = true;
@@ -1526,8 +2155,9 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
     for (const [key, view] of terminalViewsRef.current) {
       if (view.owner !== conversationId && !owners.has(view.owner)) {
         disposeTerminalView(key);
-        delete outputBufferRef.current[key];
+        deleteOutputBuffer(key);
         delete outputCursorRef.current[key];
+        delete sessionShellProfileRef.current[key];
       }
     }
   }, [conversationIdsKey, conversationId]);
@@ -1616,8 +2246,8 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
     }
   };
 
-  const copyTerminalSelection = async (term = termRef.current) => {
-    const text = term?.getSelection?.() ?? "";
+  const copyTerminalSelection = async (term = termRef.current, overrideText?: string) => {
+    const text = overrideText ?? term?.getSelection?.() ?? "";
     if (!text) return;
     const owner = useAppStore.getState().conversationId || "";
     try {
@@ -1629,19 +2259,22 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
     }
   };
 
-  const clearActiveTerminal = async () => {
+  const clearTerminalSession = async (targetSessionId?: string | null) => {
     const state = useAppStore.getState();
-    const sessionId = state.activeTerminalSessionId;
+    const sessionId = targetSessionId ?? state.activeTerminalSessionId;
     const session = state.terminalSessions.find((item) => item.id === sessionId);
     if (!sessionId || !session) {
       webLineRef.current = "";
       fallbackIntroOnlyRef.current = false;
       termRef.current?.clear();
-      if (outputBufferRef.current["web-fallback"] !== undefined) {
-        outputBufferRef.current["web-fallback"] = "$ ";
+      if (hasOutputBuffer("web-fallback")) {
+        setOutputBufferText("web-fallback", "$ ");
         termRef.current?.write("$ ");
         const fallback = terminalViewsRef.current.get(`fallback:${state.conversationId || ""}`);
-        if (fallback) fallback.output = "$ ";
+        if (fallback) {
+          cancelPendingViewWrites(fallback);
+          fallback.outputBuffer.replace("$ ");
+        }
       }
       termRef.current?.focus?.();
       return;
@@ -1692,18 +2325,19 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
 
       const merged = mergeTerminalOutputByCursor(
         "", clearCursor, clearCursor,
-        outputBufferRef.current[session.id] ?? "", outputCursorRef.current[session.id],
+        readOutputBuffer(session.id), outputCursorRef.current[session.id],
       );
-      outputBufferRef.current[session.id] = merged.output;
+      setOutputBufferText(session.id, merged.output);
       outputCursorRef.current[session.id] = merged.endCursor ?? clearCursor;
       if (!isCurrentConversation(session.conversationId)) return;
       const view = terminalViewsRef.current.get(session.id);
       if (view) {
+        cancelPendingViewWrites(view);
         view.term.reset();
-        view.output = "";
+        view.outputBuffer.clear();
         view.cursor = clearCursor;
         view.commandTracker?.reset();
-        writeViewOutput(view, merged.output, merged.endCursor);
+        writeViewOutputImmediate(view, merged.output, merged.endCursor);
       }
       state.upsertTerminalSnapshot({
         id: session.id,
@@ -1729,6 +2363,8 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
       if (activeRef.current === session.id) {
         redrawActiveSession();
         if (visibleRef.current) termRef.current?.focus?.();
+      } else if (view && visibleRef.current) {
+        view.term.focus?.();
       }
     } catch (error) {
       if (isCurrentConversation(session.conversationId)) {
@@ -1736,6 +2372,7 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
       }
     }
   };
+  const clearActiveTerminal = () => clearTerminalSession(null);
   clearActiveTerminalRef.current = clearActiveTerminal;
 
   const focusMatch = (matches: TerminalBufferMatch[], index: number) => {
@@ -1794,23 +2431,47 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
   };
 
   const closeSplitPane = () => {
+    clearPendingSplitCreation();
     splitSessionRef.current = null;
     setSplitSessionId(null);
   };
 
   const splitActiveTerminal = async () => {
     const state = useAppStore.getState();
+    const owner = state.conversationId || "";
     const curActive = state.activeTerminalSessionId;
     if (curActive) {
       splitSessionRef.current = curActive;
       setSplitSessionId(curActive);
+      if (!isDesktop() && owner) {
+        clearPendingSplitCreation();
+        const knownIds = new Set(
+          state.terminalSessions
+            .filter((item) => item.conversationId === owner)
+            .map((item) => item.id),
+        );
+        const timerId = window.setTimeout(() => {
+          if (pendingSplitCreationRef.current?.sourceSessionId === curActive) {
+            clearPendingSplitCreation();
+          }
+        }, 8000);
+        pendingSplitCreationRef.current = {
+          sourceSessionId: curActive,
+          ownerConversationId: owner,
+          knownIds,
+          timerId,
+        };
+        setAwaitingSplitSession(true);
+      }
     }
     await createSession();
   };
   splitActiveTerminalRef.current = splitActiveTerminal;
 
   useImperativeHandle(ref, () => ({
-    create: createSession,
+    create: async (shellProfile) => {
+      await createSession(shellProfile);
+    },
     close: closeSession,
     refresh: () => refreshSessions(),
     clear: clearActiveTerminal,
@@ -1860,10 +2521,279 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
       onClose={() => void closeSession(session.id)} />;
   };
 
+  const desktopPlatform = isDesktop() ? desktop()?.platformInfo?.platform : undefined;
+  const isMacPlatform = desktopPlatform !== undefined
+    ? desktopPlatform === "darwin"
+    : typeof navigator !== "undefined" && navigator.platform.startsWith("Mac");
+
+  const workspaceRoots = useMemo(() => {
+    const matchedProject = recentWorkspaces.find((project) => (
+      (activeConversationMeta && projectOwnsConversation(project, activeConversationMeta))
+      || (workingDirectory && projectOwnsWorkspace(project, workingDirectory))
+      || (Boolean(activeConversationMeta?.workspaceRoot) && workspaceRootsEqual(project.path, activeConversationMeta?.workspaceRoot))
+      || (Boolean(workingDirectory) && (workspaceRootsEqual(project.path, workingDirectory) || workspacePathWithin(workingDirectory, project.path)))
+    ));
+    const rawRoots = matchedProject ? projectWorkspaceRoots(matchedProject) : [];
+    const seen = new Set<string>();
+    const result: string[] = [];
+    for (const root of rawRoots) {
+      const key = normalizeWorkspaceRoot(root);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      result.push(root);
+    }
+    if (result.length === 0 && workingDirectory) {
+      result.push(workingDirectory);
+    }
+    return result;
+  }, [recentWorkspaces, activeConversationMeta, workingDirectory]);
+
+  const expectedTerminalCwd = useMemo(() => (
+    activeConversationMeta?.executionCwd
+    || activeConversationMeta?.worktreePath
+    || workingDirectory
+    || activeConversationMeta?.workspaceRoot
+    || ""
+  ), [activeConversationMeta, workingDirectory]);
+
+  const allowedWorkspaceRoots = useMemo(() => {
+    const hasIsolatedExecutionTarget = Boolean(
+      activeConversationMeta?.worktreePath
+      || activeConversationMeta?.executionCwd
+      || activeConversationMeta?.gitIsolated,
+    );
+    const candidates = hasIsolatedExecutionTarget
+      ? [
+          activeConversationMeta?.executionCwd || "",
+          activeConversationMeta?.worktreePath || "",
+          ...(workspaceRoots.length >= 2 ? workspaceRoots : []),
+        ]
+      : [
+          workingDirectory,
+          activeConversationMeta?.workspaceRoot || "",
+          ...workspaceRoots,
+        ];
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (const candidate of candidates) {
+      const key = normalizeWorkspaceRoot(candidate);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      list.push(candidate);
+    }
+    return list;
+  }, [activeConversationMeta, workingDirectory, workspaceRoots]);
+
+  const activeTerminalCwd = activeSession
+    ? (liveCwdBySession[activeSession.id] || activeSession.cwd || "")
+    : "";
+
+  const isTerminalOutsideWorkspace = Boolean(
+    activeSession
+    && activeTerminalCwd
+    && allowedWorkspaceRoots.length > 0
+    && !allowedWorkspaceRoots.some((root) => workspacePathWithin(activeTerminalCwd, root)),
+  );
+
+  const workspaceWarningKey = isTerminalOutsideWorkspace && activeSession
+    ? `${activeSession.id}::${normalizeWorkspaceRoot(expectedTerminalCwd)}::${normalizeWorkspaceRoot(activeTerminalCwd)}`
+    : null;
+  const showWorkspaceWarning = Boolean(
+    workspaceWarningKey && dismissedWorkspaceWarningKey !== workspaceWarningKey,
+  );
+
+  const changeDirectoryToWorkspaceRoot = (targetRoot: string, targetSessionId?: string | null) => {
+    const state = useAppStore.getState();
+    const resolvedId = targetSessionId ?? state.activeTerminalSessionId;
+    const session = resolvedId
+      ? state.terminalSessions.find((item) => item.id === resolvedId && item.conversationId === state.conversationId)
+      : null;
+    if (!session || session.status !== "running") return;
+    const cmd = formatShellChangeDirectoryCommand(session.shell, targetRoot, desktopPlatform);
+    writeToSession(session.id, `${cmd}\r`);
+    setLiveCwdBySession((prev) => (prev[session.id] === targetRoot ? prev : { ...prev, [session.id]: targetRoot }));
+    const view = terminalViewsRef.current.get(session.id);
+    (view?.term ?? termRef.current)?.focus?.();
+  };
+
+  const handleWorkspaceRootShortcut = (event: KeyboardEvent, targetSessionId?: string | null): boolean => {
+    if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return false;
+    if (workspaceRoots.length < 2) return false;
+    let digit = 0;
+    if (/^Digit[1-9]$/.test(event.code)) {
+      digit = Number(event.code.slice(5));
+    } else if (/^[1-9]$/.test(event.key)) {
+      digit = Number(event.key);
+    }
+    if (digit < 1 || digit > Math.min(9, workspaceRoots.length)) return false;
+    const targetRoot = workspaceRoots[digit - 1];
+    if (!targetRoot) return false;
+    event.preventDefault();
+    event.stopPropagation();
+    changeDirectoryToWorkspaceRoot(targetRoot, targetSessionId);
+    return true;
+  };
+  const handleWorkspaceRootShortcutRef = useRef<(event: KeyboardEvent, targetSessionId?: string | null) => boolean>(() => false);
+  handleWorkspaceRootShortcutRef.current = handleWorkspaceRootShortcut;
+
+  const resolvePaneFromTarget = (target: EventTarget | null): {
+    viewKey: string;
+    sessionId: string | null;
+    view: TerminalView | undefined;
+    session: TerminalSessionInfo | null;
+  } => {
+    const state = useAppStore.getState();
+    const owner = state.conversationId || "";
+    const hostEl = target instanceof Element
+      ? target.closest<HTMLElement>("[data-terminal-session]")
+      : null;
+    const key = hostEl?.dataset.terminalSession || activeRef.current || `fallback:${owner}`;
+    const view = terminalViewsRef.current.get(key);
+    const resolvedSessionId = key.startsWith("fallback:") ? null : key;
+    const session = resolvedSessionId
+      ? state.terminalSessions.find((item) => item.id === resolvedSessionId && item.conversationId === owner) ?? null
+      : null;
+    return { viewKey: key, sessionId: resolvedSessionId, view, session };
+  };
+
+  useEffect(() => {
+    for (const [viewKey, existing] of terminalViewsRef.current) {
+      existing.host.classList.toggle("is-drag-over", Boolean(dragOverSessionId && viewKey === dragOverSessionId));
+    }
+  }, [dragOverSessionId]);
+
+  const pasteIntoTerminal = (targetTerm: XtermLike | null, owner: string) => {
+    if (!targetTerm) return;
+    void navigator.clipboard.readText().then((text) => {
+      if (!isCurrentConversation(owner)) return;
+      if (text.length > 0) targetTerm.paste(text);
+    }).catch((error) => {
+      if (isCurrentConversation(owner)) {
+        setStatusNotice(keyNotice("terminal.status.pasteFailedWithError", { error: String(error) }));
+      }
+    });
+  };
+
+  const quoteSelectionToChat = (selectedText: string, targetSessionId: string | null) => {
+    const trimmed = selectedText.trim();
+    if (!trimmed) return;
+    const store = useAppStore.getState();
+    store.setQuotedMessage({
+      id: `terminal-${targetSessionId || "output"}-${Date.now()}`,
+      role: "user",
+      content: trimmed,
+    });
+    window.dispatchEvent(new Event("composer:focus"));
+  };
+
+  const quoteSelectionToSideChat = (selectedText: string, targetSession: TerminalSessionInfo | null) => {
+    const trimmed = selectedText.trim();
+    if (!trimmed) return;
+    const store = useAppStore.getState();
+    const sourceLabel = targetSession
+      ? terminalSessionLabel(tr, targetSession, Math.max(0, terminalSessions.findIndex((s) => s.id === targetSession.id)), terminalSessions.length)
+      : (locale === "en-US" ? "Terminal" : "终端");
+    store.openSideChatWithSelection(trimmed, sourceLabel, {
+      workspaceRoot: targetSession?.cwd || workingDirectory,
+    });
+  };
+
+  const contextMenuItems = useMemo<ContextMenuItem[]>(() => {
+    if (!contextMenu) return [];
+    const owner = useAppStore.getState().conversationId || "";
+    const targetView = terminalViewsRef.current.get(contextMenu.viewKey);
+    const targetTerm = targetView?.term ?? termRef.current;
+    const targetSession = contextMenu.sessionId
+      ? terminalSessions.find((item) => item.id === contextMenu.sessionId) ?? null
+      : activeSession;
+    const hasSelection = contextMenu.selectedText.length > 0;
+    const isEn = locale === "en-US";
+    const items: ContextMenuItem[] = [
+      {
+        id: "terminal-copy",
+        label: isEn ? "Copy" : tr("复制"),
+        icon: <Copy size={14} />,
+        shortcut: isMacPlatform ? "⌘C" : "Ctrl+Shift+C",
+        disabled: !hasSelection,
+        onClick: () => { void copyTerminalSelection(targetTerm, contextMenu.selectedText); },
+      },
+      {
+        id: "terminal-paste",
+        label: isEn ? "Paste" : tr("粘贴"),
+        icon: <ClipboardPaste size={14} />,
+        shortcut: isMacPlatform ? "⌘V" : "Ctrl+Shift+V",
+        onClick: () => { pasteIntoTerminal(targetTerm, owner); },
+      },
+      { id: "terminal-sep-quote", label: "", separator: true },
+      {
+        id: "terminal-quote-chat",
+        label: isEn ? "Quote to chat" : "引用到聊天",
+        icon: <MessageSquare size={14} />,
+        disabled: !hasSelection,
+        onClick: () => { quoteSelectionToChat(contextMenu.selectedText, contextMenu.sessionId); },
+      },
+      {
+        id: "terminal-quote-sidechat",
+        label: isEn ? "Ask in side chat" : "在侧聊中提问",
+        icon: <MessageSquarePlus size={14} />,
+        disabled: !hasSelection,
+        onClick: () => { quoteSelectionToSideChat(contextMenu.selectedText, targetSession); },
+      },
+      { id: "terminal-sep-actions", label: "", separator: true },
+      {
+        id: "terminal-clear",
+        label: isEn ? "Clear terminal" : "清空终端",
+        icon: <Trash2 size={14} />,
+        shortcut: isMacPlatform ? "⌘K" : "Ctrl+L",
+        onClick: () => { void clearTerminalSession(contextMenu.sessionId); },
+      },
+      {
+        id: "terminal-find",
+        label: isEn ? "Find in terminal" : "在终端中查找",
+        icon: <Search size={14} />,
+        shortcut: isMacPlatform ? "⌘F" : "Ctrl+F",
+        onClick: () => { openTerminalSearch(); },
+      },
+      {
+        id: "terminal-split",
+        label: hasSplit ? tr("关闭分屏") : tr("分屏终端"),
+        icon: <Columns2 size={14} />,
+        onClick: () => {
+          if (hasSplit) closeSplitPane();
+          else void splitActiveTerminal();
+        },
+      },
+    ];
+    return items;
+  }, [contextMenu, locale, isMacPlatform, hasSplit, terminalSessions, activeSession, tr, workingDirectory]);
+
+  const activeWorkspaceRootIndex = workspaceRoots.length >= 2
+    ? workspaceRoots.findIndex((root) => workspacePathWithin(activeTerminalCwd || workingDirectory, root))
+    : -1;
+  const showWorkspaceRootsHint = workspaceRoots.length >= 2 && !workspaceRootsHintDismissed;
+
   return <div ref={panelRef} className="mc-terminal-panel" data-terminal-visible={visible ? "true" : "false"}
-    onMouseDown={event => { if (containerRef.current?.contains(event.target as Node)) termRef.current?.focus?.(); }}
+    onKeyDown={(event) => {
+      handleWorkspaceRootShortcut(event.nativeEvent, activeRef.current);
+    }}
+    onMouseDown={event => {
+      if (!containerRef.current?.contains(event.target as Node)) return;
+      const pane = resolvePaneFromTarget(event.target);
+      if (pane.view) pane.view.term.focus?.();
+      else termRef.current?.focus?.();
+    }}
     onContextMenu={event => {
-      if (termRef.current?.hasSelection?.()) { event.preventDefault(); void copyTerminalSelection(); }
+      if (!containerRef.current?.contains(event.target as Node)) return;
+      event.preventDefault();
+      const pane = resolvePaneFromTarget(event.target);
+      const selectedText = (pane.view?.term.getSelection?.() ?? termRef.current?.getSelection?.() ?? "").trim();
+      setContextMenu({
+        x: event.clientX,
+        y: event.clientY,
+        sessionId: pane.sessionId,
+        viewKey: pane.viewKey,
+        selectedText,
+      });
     }}>
     {externalTabs ? null : tabHosts ? terminalSessions.map((session, index) => tabHosts[session.id]
       ? createPortal(renderTab(session, index), tabHosts[session.id], session.id) : null)
@@ -1883,6 +2813,85 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
           onClick={() => { if (hasSplit) closeSplitPane(); else void splitActiveTerminal(); }}
         ><Columns2 size={15} /></button>
       </div>}
+    {showWorkspaceWarning && (
+      <div className="mc-terminal-workspace-warning" role="status" data-testid="terminal-workspace-warning">
+        <span className="mc-terminal-workspace-warning-copy" title={activeTerminalCwd}>
+          <AlertTriangle size={14} aria-hidden="true" />
+          <span>
+            {locale === "en-US"
+              ? "This terminal is outside this chat's workspaces"
+              : "当前终端目录位于本会话工作区之外"}
+          </span>
+        </span>
+        <span className="mc-terminal-workspace-warning-actions">
+          <button
+            type="button"
+            className="mc-terminal-workspace-warning-btn"
+            onClick={() => setDismissedWorkspaceWarningKey(workspaceWarningKey)}
+          >
+            {locale === "en-US" ? "Dismiss" : "忽略"}
+          </button>
+          <button
+            type="button"
+            className="mc-terminal-workspace-warning-btn"
+            data-primary="true"
+            onClick={() => {
+              setDismissedWorkspaceWarningKey(workspaceWarningKey);
+              void createSession(undefined, { cwd: expectedTerminalCwd || workingDirectory });
+            }}
+          >
+            {locale === "en-US" ? "Open new terminal" : "在当前工作区新建终端"}
+          </button>
+        </span>
+      </div>
+    )}
+    {showWorkspaceRootsHint && (
+      <div
+        className="mc-terminal-workspace-roots"
+        role="group"
+        data-testid="terminal-workspace-roots-hint"
+        aria-label={locale === "en-US" ? "Terminal source directories" : "终端工作区源目录"}
+      >
+        <span className="mc-terminal-workspace-roots-title">
+          {locale === "en-US" ? "Source directories" : "源目录"}
+        </span>
+        <div className="mc-terminal-workspace-roots-list">
+          {workspaceRoots.slice(0, 9).map((root, index) => {
+            const folderName = workspaceRootDisplayName(root);
+            const isCurrent = index === activeWorkspaceRootIndex;
+            return (
+              <button
+                key={root}
+                type="button"
+                className="mc-terminal-workspace-root-item"
+                title={root}
+                aria-label={`${index + 1} ${folderName}`}
+                aria-current={isCurrent ? "location" : undefined}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => changeDirectoryToWorkspaceRoot(root)}
+              >
+                <span className="mc-terminal-workspace-root-index">{index + 1}</span>
+                <span className="mc-terminal-workspace-root-name">{folderName}</span>
+              </button>
+            );
+          })}
+        </div>
+        <span className="mc-terminal-workspace-roots-hint">
+          {isMacPlatform
+            ? (locale === "en-US" ? "Press ⌥ Opt + Number to change directory" : "按 ⌥ Opt + 数字切换目录")
+            : (locale === "en-US" ? "Press Alt + Number to change directory" : "按 Alt + 数字切换目录")}
+        </span>
+        <button
+          type="button"
+          className="mc-icon-button mc-icon-button-compact"
+          aria-label={locale === "en-US" ? "Dismiss source directory hint" : "收起源目录切换提示"}
+          title={locale === "en-US" ? "Dismiss" : "收起"}
+          onClick={() => setWorkspaceRootsHintDismissed(true)}
+        >
+          <X size={13} />
+        </button>
+      </div>
+    )}
     {(statusMessage || removalMessage || activeSession?.status === "exited") && <div className="mc-terminal-status" role="status">
       {removalMessage && <span>{removalMessage}</span>}{removalMessage && statusMessage ? " " : null}{statusMessage}
       {removalFeedback && terminalSessions.some((session) => session.id === removalFeedback.sessionId) && (
@@ -1959,28 +2968,47 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
       )}
       <div
         ref={containerRef}
-        className={`mc-terminal-canvas${dragOver ? " is-drag-over" : ""}${hasSplit ? " is-split" : ""}`}
+        className={`mc-terminal-canvas${dragOver && !dragOverSessionId ? " is-drag-over" : ""}${hasSplit ? " is-split" : ""}`}
         onDragOver={(event) => {
           if (!hasDroppedFilePayload(event.dataTransfer)) return;
           event.preventDefault();
           event.dataTransfer.dropEffect = "copy";
           setDragOver(true);
+          const pane = resolvePaneFromTarget(event.target);
+          setDragOverSessionId(pane.sessionId);
         }}
-        onDragLeave={() => setDragOver(false)}
+        onDragLeave={(event) => {
+          if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
+          setDragOver(false);
+          setDragOverSessionId(null);
+        }}
         onDrop={(event) => {
           setDragOver(false);
+          setDragOverSessionId(null);
           const dropped = extractDroppedFilePaths(event.dataTransfer);
           if (!dropped.length) return;
-          const formatted = formatDroppedPathsForShell(dropped, workingDirectory);
+          const pane = resolvePaneFromTarget(event.target);
+          const targetSession = pane.session ?? activeSession;
+          const baseDir = targetSession?.cwd || workingDirectory;
+          const formatted = formatDroppedPathsForShell(dropped, baseDir);
           if (!formatted) return;
           event.preventDefault();
           event.stopPropagation();
-          if (activeSession?.status === "running") {
-            writeToSession(activeSession.id, `${formatted} `);
-            termRef.current?.focus?.();
+          if (targetSession?.status === "running") {
+            writeToSession(targetSession.id, `${formatted} `);
+            const targetView = terminalViewsRef.current.get(targetSession.id);
+            (targetView?.term ?? termRef.current)?.focus?.();
           }
         }}
       />
     </div>
+    {contextMenu && (
+      <ContextMenu
+        ariaLabel={locale === "en-US" ? "Terminal actions" : "终端操作"}
+        position={{ x: contextMenu.x, y: contextMenu.y }}
+        items={contextMenuItems}
+        onClose={() => setContextMenu(null)}
+      />
+    )}
   </div>;
 });

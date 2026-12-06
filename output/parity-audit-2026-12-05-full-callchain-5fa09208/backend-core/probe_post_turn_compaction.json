@@ -1,0 +1,30 @@
+{
+  "token_budget_enabled": false,
+  "async_compaction_enabled": false,
+  "before_status": {
+    "active_context_tokens": 600,
+    "auto_compact_scope_tokens": 600,
+    "auto_compact_scope_limit": 900,
+    "full_context_window_limit": 950,
+    "full_context_window_limit_reached": false,
+    "tokens_left": 300,
+    "token_limit_reached": false,
+    "turn_end_compaction_threshold_reached": true
+  },
+  "settlement_events": [],
+  "subsequent_admission_events": [],
+  "compaction_count_before": 0,
+  "compaction_count_after": 0,
+  "after_status": {
+    "active_context_tokens": 600,
+    "auto_compact_scope_tokens": 600,
+    "auto_compact_scope_limit": 900,
+    "full_context_window_limit": 950,
+    "full_context_window_limit_reached": false,
+    "tokens_left": 300,
+    "token_limit_reached": false,
+    "turn_end_compaction_threshold_reached": true
+  },
+  "external_network_requests": 0,
+  "scope": "Real parsed config, ContextBuilder.status, executor.settle_context and manage_context_budget; synthetic accepted usage; no full turn or AppServer request"
+}

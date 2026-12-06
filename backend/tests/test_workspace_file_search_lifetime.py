@@ -231,19 +231,26 @@ async def test_remote_disconnect_preserves_the_existing_uncancellable_rpc(tmp_pa
     request = asgi_search(search_application(service_factory), workspace)
     try:
         await asyncio.wait_for(transport.entered.wait(), 5)
-        assert len(transport.sent) == 1 and transport.sent[0]["method"] == "fs/walk"
+        assert len(transport.sent) == 1 and transport.sent[0]["method"] == "fs/getMetadata"
+        meta_call = transport.sent[0]
+        transport.entered.clear()
+        transport.incoming.put_nowait(json.dumps({"id": meta_call["id"], "result": {
+            "isDirectory": True, "isFile": False, "size": 0, "modifiedAtMs": 0,
+        }}))
+        await asyncio.wait_for(transport.entered.wait(), 5)
+        assert len(transport.sent) == 2 and transport.sent[1]["method"] == "fs/walk"
         request.incoming.put_nowait({"type": "http.disconnect"})
         await asyncio.sleep(0)
         assert not request.task.done() and len(connection.pending) == 1
-        assert len(transport.sent) == 1, "the Source contract has no cancellation message for this walk"
-        call = transport.sent[0]
+        assert len(transport.sent) == 2, "the Source contract has no cancellation message for this walk"
+        call = transport.sent[1]
         transport.incoming.put_nowait(json.dumps({"id": call["id"], "result": {
             "entries": [{"path": workspace.as_uri() + "/app.ts", "kind": "file"}], "errors": [], "truncated": False,
         }}))
         await asyncio.wait_for(request.task, 5)
         status, payload = response(request)
         assert status == 200 and payload["results"][0]["name"] == "app.ts"
-        assert len(transport.sent) == 1 and not connection.pending
+        assert len(transport.sent) == 2 and not connection.pending
         assert request.incoming.qsize() == 2, "the remote route retains its original await, including disconnect behavior"
     finally:
         request.task.cancel()

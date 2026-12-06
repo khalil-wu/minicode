@@ -32,11 +32,12 @@ const settle = async (command: ClientCommand, level = "success") => act(async ()
 });
 
 describe("actual Codex Ax reply actions", () => {
-  it("offers Copy and Fork on a settled work reply and retains literal clipboard contents", async () => {
+  it("offers Copy, Quote, Regenerate, and Fork on a settled work reply and retains literal clipboard contents", async () => {
     const { container } = view();
-    expect(container.querySelectorAll(".assistant-cell-action-buttons button")).toHaveLength(2);
-    expect(screen.queryByRole("button", { name: "引用回复" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "重新生成" })).toBeNull();
+    expect(container.querySelectorAll(".assistant-cell-action-buttons button")).toHaveLength(4);
+    expect(screen.getByRole("button", { name: "引用回复" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "重新生成" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "从此处分支" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "复制回复" }));
     await waitFor(() => expect(mocks.clipboard).toHaveBeenCalledWith("Literal answer"));
     expect(await screen.findByRole("button", { name: "已复制" })).toBeTruthy();
@@ -49,7 +50,7 @@ describe("actual Codex Ax reply actions", () => {
     expect(commands).toHaveLength(1);
     expect(commands[0]).toMatchObject({ type: "context.fork", conversation_id: "owner", workspace_root: "C:/project", message_id: "answer", create_branch: true, activate: true });
     expect((fork as HTMLButtonElement).disabled).toBe(true); expect(fork.getAttribute("aria-busy")).toBe("true");
-    expect(container.querySelector(".lucide-loader-circle")).toBeTruthy();
+    expect(container.querySelector('[data-source-icon="loading-indicator-24"]')).toBeTruthy();
     act(() => notifyClientCommandReceived(commands[0].client_command_id!));
     expect((fork as HTMLButtonElement).disabled).toBe(true);
     await settle(commands[0]);

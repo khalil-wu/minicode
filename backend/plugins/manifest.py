@@ -18,18 +18,28 @@ from backend.plugins.identity import (
     parse_plugin_id_strict,
     plugin_id,
 )
-from backend.plugins.layout import PLUGIN_MANIFEST_DIRECTORIES, plugin_install_root, plugin_manifest_path
+from backend.plugins.layout import (
+    PLUGIN_MANIFEST_DIRECTORIES,
+    find_plugin_manifest_path,
+    is_safe_plugin_manifest_path,
+    plugin_install_root,
+    plugin_manifest_path,
+)
 from backend.plugins.source_agent_manifest import resolve_agent_manifest
 
 def plugin_name_from_directory(plugin_dir: Path) -> str:
     plugin_dir = Path(plugin_dir)
-    name = plugin_name_from_manifest(plugin_manifest_path(plugin_dir))
-    if name:
-        return name
+    manifest = find_plugin_manifest_path(plugin_dir)
+    if manifest is not None:
+        name = plugin_name_from_manifest(manifest)
+        if name:
+            return name
     return plugin_dir.name
 
 def plugin_name_from_manifest(manifest_path: Path) -> str:
     manifest_path = Path(manifest_path)
+    if not is_safe_plugin_manifest_path(manifest_path):
+        return ""
     try:
         raw = json.loads(manifest_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError, UnicodeDecodeError):
@@ -72,8 +82,11 @@ def _resolve_plugin_manifest(payload: Mapping[str, Any], manifest_path: Path) ->
 
 
 def _load_plugin_manifest(manifest_path: Path) -> LoadedPluginManifest | None:
+    manifest_path = Path(manifest_path)
+    if not is_safe_plugin_manifest_path(manifest_path):
+        return None
     try:
-        contents = Path(manifest_path).read_text(encoding="utf-8")
+        contents = manifest_path.read_text(encoding="utf-8")
         payload = json.loads(contents)
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return None
@@ -86,12 +99,9 @@ def _read_plugin_manifest(manifest_path: Path) -> Mapping[str, Any] | None:
     return loaded.payload if loaded is not None else None
 
 def _primary_plugin_manifest(plugin_dir: Path) -> Path | None:
-    """Return the canonical MiniCode plugin manifest."""
+    """Return the canonical MiniCode plugin manifest without following symlinks."""
 
-    for manifest in _plugin_manifest_paths(Path(plugin_dir)):
-        if manifest.is_file():
-            return manifest
-    return None
+    return find_plugin_manifest_path(Path(plugin_dir))
 
 
 def _bundled_plugin_asset_manifest(entry: Mapping[str, Any]) -> Path | None:
@@ -139,6 +149,49 @@ def _looks_like_versioned_store(plugin_dir: Path) -> bool:
         re.fullmatch(r"v?\d+(?:\.\d+){1,3}(?:[-+][0-9A-Za-z.-]+)?", candidate)
     )
 
+_STORE_LIST_CACHE_TTL_SECONDS = 2.0
+_STORE_LIST_CACHE: dict[str, tuple[float, tuple[int, int], tuple[Any, ...]]] = {}
+
+
+def _store_directory_stamp(root: Path) -> tuple[int, int]:
+    try:
+        active_st = (root / "active.json").stat()
+        active_mtime = active_st.st_mtime_ns
+    except OSError:
+        active_mtime = 0
+    try:
+        root_mtime = root.stat().st_mtime_ns
+    except OSError:
+        root_mtime = 0
+    return (root_mtime, active_mtime)
+
+
+def invalidate_plugin_store_cache(root: Path | None = None) -> None:
+    if root is None:
+        _STORE_LIST_CACHE.clear()
+        return
+    resolved = root.resolve() if root.exists() else root.absolute()
+    _STORE_LIST_CACHE.pop(str(resolved), None)
+    _STORE_LIST_CACHE.pop(str(root.absolute()), None)
+
+
+def _cached_plugin_store_records(root: Path, *, force_refresh: bool = False) -> tuple[Any, ...]:
+    import time
+    from backend.plugins.store import PluginStore
+
+    resolved = root.resolve() if root.exists() else root.absolute()
+    key = str(resolved)
+    stamp = _store_directory_stamp(resolved)
+    now = time.monotonic()
+    if not force_refresh:
+        cached = _STORE_LIST_CACHE.get(key)
+        if cached is not None and cached[1] == stamp and (now - cached[0]) <= _STORE_LIST_CACHE_TTL_SECONDS:
+            return cached[2]
+    records = tuple(PluginStore(root).list())
+    _STORE_LIST_CACHE[key] = (now, _store_directory_stamp(resolved), records)
+    return records
+
+
 def _validate_versioned_store_path(
     plugin_dir: Path,
     plugin_roots: Iterable[Path],
@@ -158,16 +211,16 @@ def _validate_versioned_store_path(
             continue
         if root.name.casefold() != "store" and not (plugin_dir / ".plugin-store.json").is_file():
             continue
-        try:
-            from backend.plugins.store import PluginStore
-            records = PluginStore(root).list()
-        except Exception as exc:
-            return f"invalid plugin store record: {exc}"
-        for record in records:
-            if record.path.absolute() == resolved:
-                if not record.active:
-                    return "plugin store record is not the active version"
-                return ""
+        for attempt_refresh in (False, True):
+            try:
+                records = _cached_plugin_store_records(root, force_refresh=attempt_refresh)
+            except Exception as exc:
+                return f"invalid plugin store record: {exc}"
+            for record in records:
+                if record.path.absolute() == resolved:
+                    if not record.active:
+                        return "plugin store record is not the active version"
+                    return ""
         return "plugin store record failed integrity validation"
     return ""
 
@@ -204,10 +257,8 @@ def _plugin_marketplace_for_manifest(
             # Older imports replaced '@' with '-', losing the market identity.
             # Recover only a projection backed by the validated canonical store;
             # an arbitrary directory/manifest cannot claim a marketplace.
-            from backend.plugins.store import PluginStore
-
             manifest_name = str((raw_manifest or {}).get("name") or "").strip()
-            for record in PluginStore(root.parent / "store").list():
+            for record in _cached_plugin_store_records(root.parent / "store"):
                 legacy_folder = f"{record.name}-{record.marketplace}".strip(".-")[:80]
                 if record.active and record.name == manifest_name and parts[0] == legacy_folder:
                     return record.marketplace
@@ -227,12 +278,19 @@ def _manifest_source_descriptor(
     # installer boundary and may carry the verified source descriptor.
     if _looks_like_versioned_store(plugin_dir):
         try:
-            from backend.plugins.store import PluginStore
             store_root = plugin_dir.parents[2]
-            record = next(
-                (item for item in PluginStore(store_root).list() if item.path.absolute() == plugin_dir.absolute()),
-                None,
-            )
+            record = None
+            for attempt_refresh in (False, True):
+                record = next(
+                    (
+                        item
+                        for item in _cached_plugin_store_records(store_root, force_refresh=attempt_refresh)
+                        if item.path.absolute() == plugin_dir.absolute()
+                    ),
+                    None,
+                )
+                if record is not None:
+                    break
             if record is not None and isinstance(record.source, Mapping) and record.source.get("source"):
                 return dict(record.source)
         except Exception:
@@ -377,6 +435,25 @@ def plugin_skill_sources(plugin_dir: Path, manifest_paths: Iterable[Path] | None
         return [], direct_children
     if not skills_dirs:
         skills_dirs.append(plugin_dir / "skills")
+    if not direct_children:
+        from backend.plugins.command_migration import (
+            legacy_migrated_command_skills_root,
+            migrated_command_skills_root,
+        )
+
+        resolved_root = plugin_dir.resolve()
+        for migrated_root in (
+            migrated_command_skills_root(plugin_dir),
+            legacy_migrated_command_skills_root(plugin_dir),
+        ):
+            if migrated_root.is_symlink() or not migrated_root.is_dir():
+                continue
+            try:
+                resolved_migrated = migrated_root.resolve()
+                resolved_migrated.relative_to(resolved_root)
+            except (OSError, ValueError):
+                continue
+            skills_dirs.append(resolved_migrated)
     return list(dict.fromkeys(skills_dirs)), direct_children
 
 
@@ -397,8 +474,8 @@ def _count_plugin_skills(plugin_dir: Path, manifest_paths: Iterable[Path] | None
     return len(paths)
 
 def _plugin_manifest_paths(plugin_dir: Path) -> list[Path]:
-    manifest = plugin_manifest_path(plugin_dir)
-    return [manifest] if manifest.is_file() else []
+    manifest = find_plugin_manifest_path(Path(plugin_dir))
+    return [manifest] if manifest is not None else []
 
 def _plugin_metadata(plugin_dir: Path, manifest_paths: list[Path]) -> dict[str, str]:
     metadata = {
@@ -449,7 +526,8 @@ def _validate_plugin_manifest(manifest_path: Path) -> dict[str, Any]:
             "errors": [f"{rel_manifest}: manifest must be a JSON object."],
         }
     try:
-        raw = _resolve_plugin_manifest(raw, manifest_path).payload
+        resolved_loaded = _resolve_plugin_manifest(raw, manifest_path)
+        raw = resolved_loaded.payload
     except ValueError as exc:
         return {"manifest": {"path": rel_manifest}, "warnings": warnings, "errors": [str(exc)]}
     plugin_name = str(raw.get("name") or "").strip()
@@ -475,18 +553,31 @@ def _validate_plugin_manifest(manifest_path: Path) -> dict[str, Any]:
         errors.append(
             f"{rel_manifest}: unsupported manifest fields: {', '.join(unsupported)}."
         )
+    plugin_root = plugin_directory_for_manifest(manifest_path)
     skills = raw.get("skills")
     if skills is not None and not (
         isinstance(skills, str)
         or isinstance(skills, list) and all(isinstance(item, str) for item in skills)
     ):
         errors.append(f"{rel_manifest}: skills must be a relative path string or string array.")
+    else:
+        skill_items = [skills] if isinstance(skills, str) else (skills if isinstance(skills, list) else [])
+        for skill_path in skill_items:
+            if not str(skill_path).strip() or _declared_plugin_component_path(plugin_root, str(skill_path)) is None:
+                errors.append(f"{rel_manifest}: skills path escapes the plugin root: {skill_path!r}.")
     hooks = raw.get("hooks")
     if hooks is not None and not (
         isinstance(hooks, (str, Mapping))
         or isinstance(hooks, list) and all(isinstance(item, (str, Mapping)) for item in hooks)
     ):
         errors.append(f"{rel_manifest}: hooks must be a path, path array, object, or object array.")
+    else:
+        hook_items = [hooks] if isinstance(hooks, str) else (hooks if isinstance(hooks, list) else [])
+        for hook_item in hook_items:
+            if isinstance(hook_item, str) and (
+                not hook_item.strip() or _declared_plugin_component_path(plugin_root, hook_item) is None
+            ):
+                errors.append(f"{rel_manifest}: hooks path escapes the plugin root: {hook_item!r}.")
     extensions = raw.get("extensions")
     if extensions is not None and not (
         isinstance(extensions, str)
@@ -499,7 +590,6 @@ def _validate_plugin_manifest(manifest_path: Path) -> dict[str, Any]:
     if isinstance(extensions, str):
         extensions = [extensions]
     if isinstance(extensions, list):
-        plugin_root = plugin_directory_for_manifest(manifest_path)
         for extension_path in extensions:
             if not str(extension_path).strip() or _declared_plugin_component_path(
                 plugin_root, str(extension_path)
@@ -510,9 +600,15 @@ def _validate_plugin_manifest(manifest_path: Path) -> dict[str, Any]:
     apps = raw.get("apps")
     if apps is not None and not isinstance(apps, str):
         errors.append(f"{rel_manifest}: apps must be a relative path string.")
+    elif isinstance(apps, str) and (not apps.strip() or _declared_plugin_component_path(plugin_root, apps) is None):
+        errors.append(f"{rel_manifest}: apps path escapes the plugin root: {apps!r}.")
     mcp_servers = raw.get("mcp_servers")
     if mcp_servers is not None and not isinstance(mcp_servers, (str, Mapping)):
         errors.append(f"{rel_manifest}: mcp_servers must be a relative path string or object.")
+    elif isinstance(mcp_servers, str) and (
+        not mcp_servers.strip() or _declared_plugin_component_path(plugin_root, mcp_servers) is None
+    ):
+        errors.append(f"{rel_manifest}: mcp_servers path escapes the plugin root: {mcp_servers!r}.")
     dependencies = raw.get("dependencies")
     if dependencies is not None and not (
         isinstance(dependencies, str)
@@ -538,7 +634,7 @@ def _validate_plugin_manifest(manifest_path: Path) -> dict[str, Any]:
         "manifest": {
             "path": rel_manifest,
             "plugin_name": plugin_name,
-            **_manifest_component_counts(manifest_path),
+            **_manifest_component_counts(manifest_path, loaded=resolved_loaded),
         },
         "warnings": warnings,
         "errors": errors,

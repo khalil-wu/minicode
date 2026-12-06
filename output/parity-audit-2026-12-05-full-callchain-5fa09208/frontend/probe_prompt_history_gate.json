@@ -1,0 +1,204 @@
+{
+  "hashes": {
+    "frontend/src.v2/composer/Composer.tsx": "209e49570076a3fb9b9f1bf293b71e972ed6cb544b710bc648a35ca8d406f1a5",
+    "frontend/src.v2/composer/ComposerTextarea.tsx": "2c123c3c9cf05acf549084dc9e52da6817a937b3c8ed3a1f2186315d8d8d6f40",
+    "frontend/src.v2/composer/RichComposerEditor.tsx": "9dbf2a5943ff389302afcadf53496c867065419099b0dd762563da2cd46d0a12",
+    "webview.asar:webview/assets/async/581645.1df6916461.js": "6d27c9d1fe20bb6777054a53c10d9aba32d510453ad7e4b52732d17b8dc0586b",
+    "webview.asar:webview/assets/async/579325.881a87c015.js": "1ab3687abd7ccc4d8222d8a21f2aedebcdba483515da01213d5f53e217396a41"
+  },
+  "extracted": {
+    "rich-handleKeyDown": {
+      "file": "frontend/src.v2/composer/RichComposerEditor.tsx",
+      "startLine": 569,
+      "endLine": 582
+    },
+    "recallHistory": {
+      "file": "frontend/src.v2/composer/Composer.tsx",
+      "startLine": 869,
+      "endLine": 896
+    },
+    "handleKeyDown": {
+      "file": "frontend/src.v2/composer/ComposerTextarea.tsx",
+      "startLine": 223,
+      "endLine": 324
+    },
+    "SIrR": {
+      "startCharacter": 123723,
+      "endCharacterExclusive": 128205
+    },
+    "reference-isCursorAtEnd": {
+      "file": "reference-editor.js",
+      "startLine": 1,
+      "endLine": 1,
+      "startCharacter": 55578,
+      "endCharacterExclusive": 55876
+    }
+  },
+  "cases": [
+    {
+      "name": "nonempty-single-middle",
+      "local": {
+        "input": "live draft",
+        "caret": 2,
+        "options": {},
+        "displayed": "OLD_SENT_PROMPT",
+        "savedDraft": "live draft",
+        "handled": true,
+        "prevented": true,
+        "changes": [
+          {
+            "value": "OLD_SENT_PROMPT",
+            "selection": {
+              "start": 15,
+              "end": 15
+            }
+          }
+        ]
+      },
+      "reference": {
+        "input": "live draft",
+        "caret": 2,
+        "options": {},
+        "displayed": "live draft",
+        "handled": false,
+        "prevented": false,
+        "writes": []
+      }
+    },
+    {
+      "name": "nonempty-single-end",
+      "local": {
+        "input": "live draft",
+        "caret": 10,
+        "options": {},
+        "displayed": "OLD_SENT_PROMPT",
+        "savedDraft": "live draft",
+        "handled": true,
+        "prevented": true,
+        "changes": [
+          {
+            "value": "OLD_SENT_PROMPT",
+            "selection": {
+              "start": 15,
+              "end": 15
+            }
+          }
+        ]
+      },
+      "reference": {
+        "input": "live draft",
+        "caret": 10,
+        "options": {},
+        "displayed": "live draft",
+        "handled": false,
+        "prevented": false,
+        "writes": []
+      }
+    },
+    {
+      "name": "nonempty-multiline-first",
+      "local": {
+        "input": "first\nsecond",
+        "caret": 3,
+        "options": {},
+        "displayed": "OLD_SENT_PROMPT",
+        "savedDraft": "first\nsecond",
+        "handled": true,
+        "prevented": true,
+        "changes": [
+          {
+            "value": "OLD_SENT_PROMPT",
+            "selection": {
+              "start": 15,
+              "end": 15
+            }
+          }
+        ]
+      },
+      "reference": {
+        "input": "first\nsecond",
+        "caret": 3,
+        "options": {},
+        "displayed": "first\nsecond",
+        "handled": false,
+        "prevented": false,
+        "writes": []
+      }
+    },
+    {
+      "name": "empty-control",
+      "local": {
+        "input": "",
+        "caret": 0,
+        "options": {},
+        "displayed": "OLD_SENT_PROMPT",
+        "savedDraft": "",
+        "handled": true,
+        "prevented": true,
+        "changes": [
+          {
+            "value": "OLD_SENT_PROMPT",
+            "selection": {
+              "start": 15,
+              "end": 15
+            }
+          }
+        ]
+      },
+      "reference": {
+        "input": "",
+        "caret": 0,
+        "options": {},
+        "displayed": "OLD_SENT_PROMPT",
+        "handled": true,
+        "prevented": true,
+        "writes": [
+          "OLD_SENT_PROMPT"
+        ]
+      }
+    },
+    {
+      "name": "modifier-control",
+      "local": {
+        "input": "live draft",
+        "caret": 2,
+        "options": {
+          "shiftKey": true
+        },
+        "displayed": "live draft",
+        "savedDraft": "",
+        "handled": false,
+        "prevented": false,
+        "changes": []
+      },
+      "reference": {
+        "input": "live draft",
+        "caret": 2,
+        "options": {
+          "shiftKey": true
+        },
+        "displayed": "live draft",
+        "handled": false,
+        "prevented": false,
+        "writes": []
+      }
+    },
+    {
+      "name": "ime-control",
+      "local": {
+        "input": "live draft",
+        "caret": 2,
+        "options": {
+          "isComposing": true
+        },
+        "displayed": "live draft",
+        "savedDraft": "",
+        "handled": false,
+        "prevented": false,
+        "changes": []
+      },
+      "reference": null
+    }
+  ],
+  "limitations": "Exact local main recall, textarea key handler and RichComposerEditor delegation method. Actual reference SIrR module + editor isCursorAtEnd method, with hook/memo/keymap/DOM/state fixtures. Reference queue-edit fallback false reflects no queued messages. Plain string history; no React or ProseMirror UI mount, visual caret movement, real user storage or network. Local saved draft permits ArrowDown recovery; no permanent-loss claim. Reference IME pipeline not executed."
+}

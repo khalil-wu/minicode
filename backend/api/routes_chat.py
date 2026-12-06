@@ -11,7 +11,7 @@ from backend.artifact.media import AUDIO_MEDIA_EXTENSIONS
 
 from urllib.parse import quote
 
-from fastapi import APIRouter, File, HTTPException, Query, Request, Response, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile
 from starlette.concurrency import run_in_threadpool
 
 from backend.agent.query_engine import QueryEngine
@@ -22,6 +22,7 @@ from backend.services.chat_api_service import (
     ChatApiServiceError,
     attachment_native_payload,
     attachment_preview_payload,
+    delete_uploaded_attachment_payload,
     generated_artifact_native_payload,
     reserve_attachment_upload_context,
     run_rest_chat,
@@ -29,6 +30,7 @@ from backend.services.chat_api_service import (
 )
 
 from . import _state
+from .i18n import bind_request_locale, t_api
 from .models import (
     ChatRequest,
     ChatResponse,
@@ -46,7 +48,10 @@ from backend.services.conversation_resources_service import (
     conversation_resource_page,
     resolve_background_command_owner,
 )
-from backend.services.conversation_search_service import conversation_search_page
+from backend.services.conversation_search_service import (
+    conversation_search_occurrences_page,
+    conversation_search_page,
+)
 from backend.services.conversation_directory_service import ConversationDirectoryRequest, conversation_directory_page
 from backend.services.conversation_payload_service import restore_tool_artifact_sources
 from backend.ws.command_scope import resolve_command_scope
@@ -54,7 +59,7 @@ from backend.conversations.import_export import import_conversation_tree
 
 _UPLOAD_READ_CHUNK = 1024 * 1024
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(bind_request_locale)])
 logger = logging.getLogger(__name__)
 
 
@@ -88,6 +93,34 @@ async def search_conversations(
     except ChatApiServiceError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
+
+@router.get("/api/conversations/{conversation_id}/search-occurrences")
+async def search_conversation_occurrences(
+    conversation_id: str,
+    response: Response,
+    session_id: str = Query(..., min_length=1),
+    query: str = Query(..., min_length=1, max_length=512),
+    case_sensitive: bool = Query(False),
+    cursor: str = Query(""),
+    limit: int = Query(50, ge=1, le=200),
+) -> dict:
+    session = _state.ws_manager.get_session(session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="Session is not connected.")
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return await run_in_threadpool(
+            conversation_search_occurrences_page,
+            session,
+            conversation_id=conversation_id,
+            query=query,
+            case_sensitive=case_sensitive,
+            cursor=cursor,
+            limit=limit,
+        )
+    except ChatApiServiceError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
 @router.post("/api/conversations/import")
 async def import_conversations(
     file: UploadFile = File(...), session_id: str = Query(..., min_length=1), workspace_root: str = Query(""),
@@ -98,13 +131,13 @@ async def import_conversations(
     session = _state.ws_manager.get_session(session_id)
     if session is None: raise HTTPException(status_code=404, detail="Session is not connected.")
     if workspace_root and not is_workspace_trusted(Path(workspace_root)):
-        raise HTTPException(status_code=403, detail="目标项目尚未受信任。")
+        raise HTTPException(status_code=403, detail=t_api("chat.workspace_untrusted"))
     content = await file.read(25 * 1024 * 1024 + 1)
-    if len(content) > 25 * 1024 * 1024: raise HTTPException(status_code=413, detail="会话导入文件不能超过 25 MiB。")
+    if len(content) > 25 * 1024 * 1024: raise HTTPException(status_code=413, detail=t_api("chat.import_too_large"))
     try:
         payload = json.loads(content)
     except (json.JSONDecodeError, UnicodeError) as exc:
-        raise HTTPException(status_code=422, detail=f"会话文件不是有效 JSON：{exc}") from exc
+        raise HTTPException(status_code=422, detail=t_api("chat.import_invalid_json", error=exc)) from exc
     try:
         return await run_in_threadpool(
             import_conversation_tree, session.conversation_repo, payload, workspace_root,
@@ -112,7 +145,7 @@ async def import_conversations(
         )
     except (OSError, json.JSONDecodeError, UnicodeError, ExceptionGroup) as exc:
         logger.exception("Conversation import could not preserve its stored resources")
-        raise HTTPException(status_code=500, detail="会话导入未完成：附件或工件存储读写失败，请查看诊断记录后重试。") from exc
+        raise HTTPException(status_code=500, detail=t_api("chat.import_storage_failed")) from exc
     except (ValueError, KeyError, TypeError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -132,7 +165,7 @@ async def conversation_resources(
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     except (OSError, UnicodeError) as exc:
         logger.exception("Failed to read the attachment inventory")
-        raise HTTPException(status_code=500, detail=f"附件列表存储读取失败（{type(exc).__name__}）。") from exc
+        raise HTTPException(status_code=500, detail=t_api("chat.resources_storage_failed", error_type=type(exc).__name__)) from exc
 
 
 @router.get("/api/conversations/{conversation_id}/background-commands/{command_id}")
@@ -325,6 +358,7 @@ def _validate_conversation_id(conversation_id: str, *, allow_empty: bool = False
 
 @router.post("/api/uploads", response_model=UploadResponse)
 async def upload_document(
+    request: Request,
     session_id: str = Query(..., min_length=1),
     conversation_id: str = Query(""),
     workspace_root: str = Query(""),
@@ -355,6 +389,33 @@ async def upload_document(
     # body fully into memory (and then base64/vectorizing it) before the store's
     # post-hoc size check runs. Closes the upload OOM window.
     upload_task: asyncio.Task[dict] | None = None
+    client_aborted = False
+
+    def _cleanup_aborted_upload(finished: asyncio.Task[dict]) -> None:
+        if finished.cancelled():
+            return
+        try:
+            result = finished.result()
+        except Exception:
+            return
+        aborted_artifact_id = str(result.get("artifact_id") or "").strip() if isinstance(result, dict) else ""
+        if not aborted_artifact_id:
+            return
+        try:
+            upload_context.attachment_store.delete_one(
+                aborted_artifact_id,
+                conversation_id=upload_context.conversation_id,
+                workspace_root=str(upload_context.workspace_root or ""),
+            )
+            if upload_context.artifact_store is not None and callable(getattr(upload_context.artifact_store, "delete_one", None)):
+                upload_context.artifact_store.delete_one(
+                    aborted_artifact_id,
+                    conversation_id=upload_context.conversation_id,
+                    workspace_root=str(upload_context.workspace_root or ""),
+                )
+        except Exception:
+            logger.debug("Failed to clean up aborted upload %s", aborted_artifact_id, exc_info=True)
+
     try:
         chunks: list[bytes] = []
         total = 0
@@ -366,6 +427,9 @@ async def upload_document(
             if total > MAX_ATTACHMENT_CONTENT_BYTES:
                 raise HTTPException(status_code=413, detail="Upload exceeds the 50 MB limit.")
             chunks.append(chunk)
+        if await request.is_disconnected():
+            client_aborted = True
+            raise HTTPException(status_code=499, detail="Upload cancelled by client.")
         raw_content = b"".join(chunks)
         try:
             # PDF/Office/archive extraction is synchronous and can be CPU or disk
@@ -382,10 +446,38 @@ async def upload_document(
                     upload_context.release()
 
             # Cancelling the HTTP request does not stop a parsing thread. Its
-            # owner reservation must remain live until its final disk write.
+            # owner reservation must remain live until its final disk write,
+            # and if the client cancelled mid-flight we delete the orphan upload
+            # once persistence completes.
             upload_task = asyncio.create_task(run_in_threadpool(persist_upload))
             upload_task.add_done_callback(_consume_task_result)
-            payload = await asyncio.shield(upload_task)
+            try:
+                payload = await asyncio.shield(upload_task)
+            except asyncio.CancelledError:
+                client_aborted = True
+                if upload_task.done():
+                    _cleanup_aborted_upload(upload_task)
+                else:
+                    upload_task.add_done_callback(_cleanup_aborted_upload)
+                raise
+            if await request.is_disconnected():
+                client_aborted = True
+                aborted_id = str(payload.get("artifact_id") or "").strip() if isinstance(payload, dict) else ""
+                if aborted_id:
+                    await run_in_threadpool(
+                        upload_context.attachment_store.delete_one,
+                        aborted_id,
+                        conversation_id=upload_context.conversation_id,
+                        workspace_root=str(upload_context.workspace_root or ""),
+                    )
+                    if upload_context.artifact_store is not None and callable(getattr(upload_context.artifact_store, "delete_one", None)):
+                        await run_in_threadpool(
+                            upload_context.artifact_store.delete_one,
+                            aborted_id,
+                            conversation_id=upload_context.conversation_id,
+                            workspace_root=str(upload_context.workspace_root or ""),
+                        )
+                raise HTTPException(status_code=499, detail="Upload cancelled by client.")
         except ChatApiServiceError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     finally:
@@ -394,6 +486,29 @@ async def upload_document(
         await file.close()
 
     return UploadResponse(**payload)
+
+
+@router.delete("/api/uploads/{artifact_id}")
+async def delete_uploaded_attachment(
+    artifact_id: str,
+    session_id: str = Query(..., min_length=1),
+    conversation_id: str = Query(..., min_length=1),
+    workspace_root: str = Query(""),
+) -> dict[str, object]:
+    """Delete one unreferenced or draft uploaded attachment for a session owner."""
+    clean_conversation_id = _validate_conversation_id(conversation_id)
+    try:
+        return await run_in_threadpool(
+            delete_uploaded_attachment_payload,
+            session_id=session_id,
+            conversation_id=clean_conversation_id,
+            artifact_id=artifact_id,
+            workspace_root=workspace_root,
+            ws_manager=_state.ws_manager,
+            attachment_store=_get_attachment_store(),
+        )
+    except ChatApiServiceError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
 
 @router.get("/api/attachments/preview")
@@ -417,7 +532,7 @@ async def preview_attachment(
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     except (OSError, ValueError, UnicodeError) as exc:
         logger.exception("Failed to read the requested stored attachment")
-        raise HTTPException(status_code=500, detail=f"附件存储读取失败（{type(exc).__name__}）。原文件尚未删除。") from exc
+        raise HTTPException(status_code=500, detail=t_api("chat.attachment_storage_failed", error_type=type(exc).__name__)) from exc
 
 
 def _is_ascii_digits(value: str) -> bool:
@@ -528,7 +643,7 @@ async def raw_attachment(
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
     except (OSError, ValueError, UnicodeError) as exc:
         logger.exception("Failed to read the original stored attachment")
-        raise HTTPException(status_code=500, detail=f"附件存储读取失败（{type(exc).__name__}）。原文件尚未删除。") from exc
+        raise HTTPException(status_code=500, detail=t_api("chat.attachment_storage_failed", error_type=type(exc).__name__)) from exc
 
     return _native_body_response(
         request,

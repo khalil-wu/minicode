@@ -20,7 +20,11 @@ from backend.atomic_io import atomic_write_text, file_mutation_locks
 from backend.application_network import ApplicationNetworkDenied, ApplicationNetworkPolicy, application_network_policy
 from backend.config_requirements import normalize_string_array
 from backend.feature_flags import FeatureFlags, coerce_feature_bool, load_feature_flags
-from backend.llm.model_catalog import responses_model_catalog_entry
+from backend.llm.model_catalog import (
+    resolve_custom_model_catalog_from_settings,
+    responses_model_catalog_entry,
+    scoped_custom_model_catalog,
+)
 from backend.llm.model_request_policy import ModelRequestPolicy
 from backend.permissions.approval_policy import ApprovalPolicy
 from backend.memory.settings import MemorySettings, memory_settings_from_config
@@ -180,10 +184,10 @@ _load_env_file(PROJECT_ROOT / "backend" / ".env")
 
 # Published model capacities live separately from the common application default.
 
-def resolve_context_window(model: str) -> int:
+def resolve_context_window(model: str, *, custom_catalog: Mapping[str, Any] | None = None) -> int:
     """Backward-compatible numeric context-window resolver."""
 
-    return resolve_context_window_details(model).tokens
+    return resolve_context_window_details(model, custom_catalog=custom_catalog).tokens
 
 
 @dataclass(frozen=True)
@@ -359,6 +363,29 @@ class AgentSettings:
     image_resize_notice: bool = False
 
 @dataclass(frozen=True)
+class RealtimeAudioConfig:
+    """Machine-local realtime audio device preferences (`[audio]` / `RealtimeAudioToml`)."""
+
+    microphone: str | None = None
+    speaker: str | None = None
+    microphone_channel: int | tuple[int, ...] | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {}
+        if self.microphone is not None:
+            payload["microphone"] = self.microphone
+        if self.speaker is not None:
+            payload["speaker"] = self.speaker
+        if self.microphone_channel is not None:
+            payload["microphone_channel"] = (
+                list(self.microphone_channel)
+                if isinstance(self.microphone_channel, tuple)
+                else self.microphone_channel
+            )
+        return payload
+
+
+@dataclass(frozen=True)
 class UISettings:
     """UI appearance and behavior settings."""
 
@@ -394,8 +421,52 @@ class AppConfig:
     mcp_lazy_startup: bool = False
     enable_shell_snapshot: bool = False
     enable_network_credential_masking: bool = False
+    include_environment_context: bool = True
+    include_environment_context_time: bool = True
+    include_permissions_instructions: bool = True
+    include_collaboration_mode_instructions: bool = True
+    include_apps_instructions: bool = True
+    update_plan_enabled: bool = True
     base_instructions: str | None = None
     developer_instructions: str | None = None
+    notify: tuple[str, ...] = ()
+    # W8RS1-14: 9 core model/reasoning/compaction/tool-budget keys (+ profile overrides)
+    review_model: str | None = None
+    plan_mode_reasoning_effort: str | None = None
+    model_post_turn_compact_threshold_percent: int | None = None
+    tool_output_token_limit: int | None = None
+    thread_unload_delay_secs: int = 60
+    responses_api_metadata: dict[str, str] = field(default_factory=dict)
+    oss_provider: str | None = None
+    client_search_provider: str | None = None
+    # W8RS1-15: MCP OAuth callback/credentials & storage path policies
+    mcp_oauth_credentials_store: str = "auto"
+    mcp_oauth_callback_port: int | None = None
+    mcp_oauth_callback_url: str | None = None
+    sqlite_home: Path | None = None
+    log_dir: Path | None = None
+    allow_symlinked_codex_home: bool = False
+    # W8RS1-16: Guardian / Browser Use / Computer Use fine-grained security policies
+    auto_review: Any = None
+    browser_use: Any = None
+    computer_use: Any = None
+    # W8RS1-17: Full [otel] configuration (11 fields)
+    otel: Any = None
+    # W8RS1-18: Plugin/marketplace metadata & 4 minor top-level config keys
+    file_opener: str = "vscode"
+    hide_agent_reasoning: bool = False
+    show_raw_agent_reasoning: bool = False
+    suppress_unstable_features_warning: bool = False
+    plugin_configs: dict[str, Any] = field(default_factory=dict)
+    marketplace_configs: dict[str, Any] = field(default_factory=dict)
+    # W11RPC-11: Remaining ConfigToml top-level keys
+    default_permissions: str | None = None
+    active_permission_profile: dict[str, Any] | None = None
+    model_catalog_json: Path | None = None
+    custom_model_catalog: dict[str, Any] = field(default_factory=dict)
+    openai_base_url: str | None = None
+    audio: RealtimeAudioConfig = field(default_factory=RealtimeAudioConfig)
+    check_for_update_on_startup: bool = True
 
 
 def _configured_base_instructions(
@@ -430,6 +501,217 @@ def _configured_developer_instructions(settings_data: dict[str, Any]) -> str | N
     if not isinstance(raw, str) or not raw.strip():
         return None
     return raw
+
+
+_VALID_PLAN_MODE_REASONING_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh"})
+_VALID_FILE_OPENERS = frozenset({"vscode", "vscode-insiders", "windsurf", "cursor", "none"})
+_VALID_MCP_OAUTH_STORES = frozenset({"auto", "file", "keyring", "ephemeral"})
+_AUDIO_TOML_KEYS = frozenset({"microphone", "speaker", "microphone_channel"})
+
+
+def _configured_audio(settings_data: Mapping[str, Any]) -> RealtimeAudioConfig:
+    raw = settings_data.get("audio")
+    if raw is None:
+        return RealtimeAudioConfig()
+    if not isinstance(raw, Mapping):
+        raise SettingsError("audio configuration section must be a table/object")
+    unknown = sorted(set(str(k) for k in raw) - _AUDIO_TOML_KEYS)
+    if unknown:
+        raise SettingsError(f"audio contains unsupported key(s): {', '.join(unknown)}")
+    microphone: str | None = None
+    if "microphone" in raw and raw["microphone"] is not None:
+        if not isinstance(raw["microphone"], str) or not raw["microphone"].strip():
+            raise SettingsError("audio.microphone must be a non-empty string")
+        microphone = raw["microphone"].strip()
+    speaker: str | None = None
+    if "speaker" in raw and raw["speaker"] is not None:
+        if not isinstance(raw["speaker"], str) or not raw["speaker"].strip():
+            raise SettingsError("audio.speaker must be a non-empty string")
+        speaker = raw["speaker"].strip()
+    channel: int | tuple[int, ...] | None = None
+    if "microphone_channel" in raw and raw["microphone_channel"] is not None:
+        raw_ch = raw["microphone_channel"]
+        if isinstance(raw_ch, list):
+            if not raw_ch:
+                raise SettingsError("audio.microphone_channel list cannot be empty")
+            channels: list[int] = []
+            for item in raw_ch:
+                if isinstance(item, bool) or not isinstance(item, int) or item < 1:
+                    raise SettingsError("audio.microphone_channel entries must be positive 1-based integers")
+                if item not in channels:
+                    channels.append(item)
+            channel = tuple(channels)
+        elif isinstance(raw_ch, bool) or not isinstance(raw_ch, int) or raw_ch < 1:
+            raise SettingsError("audio.microphone_channel must be a positive 1-based integer or list")
+        else:
+            channel = raw_ch
+    return RealtimeAudioConfig(microphone=microphone, speaker=speaker, microphone_channel=channel)
+
+
+def _configured_model_catalog_json(
+    settings_data: Mapping[str, Any],
+    *,
+    cwd: Path | None | object = _CONFIG_CWD_UNSET,
+) -> tuple[Path | None, dict[str, Any]]:
+    base_dir = cwd.expanduser().resolve() if isinstance(cwd, Path) else STATE_ROOT.resolve()
+    try:
+        return resolve_custom_model_catalog_from_settings(settings_data, base_dir=base_dir)
+    except ValueError as exc:
+        raise SettingsError(str(exc)) from exc
+
+
+def _configured_openai_base_url(settings_data: Mapping[str, Any]) -> str | None:
+    if "openai_base_url" not in settings_data or settings_data.get("openai_base_url") is None:
+        return None
+    raw = settings_data.get("openai_base_url")
+    if not isinstance(raw, str) or not raw.strip():
+        raise SettingsError("openai_base_url must be a non-empty string")
+    return _normalize_openai_base_url(raw.strip())
+
+
+def _configured_optional_nonempty_str(settings_data: Mapping[str, Any], key: str) -> str | None:
+    raw = settings_data.get(key)
+    if raw is None:
+        return None
+    if not isinstance(raw, str):
+        raise SettingsError(f"{key} must be a string")
+    cleaned = raw.strip()
+    return cleaned or None
+
+
+def _configured_plan_mode_reasoning_effort(settings_data: Mapping[str, Any]) -> str | None:
+    raw = settings_data.get("plan_mode_reasoning_effort")
+    if raw is None:
+        return None
+    if not isinstance(raw, str) or raw.strip().lower() not in _VALID_PLAN_MODE_REASONING_EFFORTS:
+        raise SettingsError(
+            "plan_mode_reasoning_effort must be one of: none, minimal, low, medium, high, xhigh"
+        )
+    return raw.strip().lower()
+
+
+def _configured_optional_positive_int(settings_data: Mapping[str, Any], key: str) -> int | None:
+    raw = settings_data.get(key)
+    if raw is None:
+        return None
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw < 1:
+        raise SettingsError(f"{key} must be a positive integer")
+    return raw
+
+
+def _configured_post_turn_compact_percent(settings_data: Mapping[str, Any]) -> int | None:
+    raw = settings_data.get("model_post_turn_compact_threshold_percent")
+    if raw is None:
+        return None
+    if isinstance(raw, bool) or not isinstance(raw, int) or not (0 <= raw <= 100):
+        raise SettingsError("model_post_turn_compact_threshold_percent must be an integer between 0 and 100")
+    return raw
+
+
+def _configured_thread_unload_delay_secs(settings_data: Mapping[str, Any]) -> int:
+    raw = settings_data.get("thread_unload_delay_secs", 60)
+    if raw is None:
+        return 60
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw < 0:
+        raise SettingsError("thread_unload_delay_secs must be a non-negative integer")
+    return raw
+
+
+def _configured_responses_api_metadata(settings_data: Mapping[str, Any]) -> dict[str, str]:
+    raw = settings_data.get("responses_api_metadata")
+    if raw is None:
+        return {}
+    if not isinstance(raw, Mapping):
+        raise SettingsError("responses_api_metadata must be a table/object of string values")
+    result: dict[str, str] = {}
+    for k, v in raw.items():
+        if not isinstance(k, str) or not k.strip() or not isinstance(v, str):
+            raise SettingsError("responses_api_metadata entries must map non-empty strings to strings")
+        result[k.strip()] = v
+    return result
+
+
+def _configured_client_search_provider(settings_data: Mapping[str, Any]) -> str | None:
+    tools_cfg = settings_data.get("tools")
+    if not isinstance(tools_cfg, Mapping):
+        return None
+    raw = tools_cfg.get("client_search_provider")
+    if raw is None:
+        return None
+    if not isinstance(raw, str):
+        raise SettingsError("tools.client_search_provider must be a string")
+    cleaned = raw.strip()
+    return cleaned or None
+
+
+def _configured_mcp_oauth_settings(
+    settings_data: Mapping[str, Any],
+) -> tuple[str, int | None, str | None]:
+    raw_store = settings_data.get("mcp_oauth_credentials_store")
+    if raw_store is None:
+        store = "auto"
+    elif isinstance(raw_store, str) and raw_store.strip().lower() in _VALID_MCP_OAUTH_STORES:
+        store = raw_store.strip().lower()
+    else:
+        raise SettingsError(
+            "mcp_oauth_credentials_store must be one of: auto, file, keyring, ephemeral"
+        )
+    raw_port = settings_data.get("mcp_oauth_callback_port")
+    callback_port: int | None = None
+    if raw_port is not None:
+        if isinstance(raw_port, bool) or not isinstance(raw_port, int) or not (1 <= raw_port <= 65535):
+            raise SettingsError("mcp_oauth_callback_port must be an integer between 1 and 65535")
+        callback_port = raw_port
+    raw_url = settings_data.get("mcp_oauth_callback_url")
+    callback_url: str | None = None
+    if raw_url is not None:
+        if not isinstance(raw_url, str) or "\x00" in raw_url:
+            raise SettingsError("mcp_oauth_callback_url must be a valid HTTP(S) URL string")
+        cleaned = raw_url.strip()
+        if cleaned:
+            parsed = urlsplit(cleaned)
+            if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+                raise SettingsError("mcp_oauth_callback_url must be a valid HTTP(S) URL")
+            try:
+                url_port = parsed.port
+            except ValueError as exc:
+                raise SettingsError(f"mcp_oauth_callback_url has invalid port: {exc}") from exc
+            if url_port is not None and callback_port is not None and int(url_port) != callback_port:
+                raise SettingsError(
+                    f"mcp_oauth_callback_url port {url_port} conflicts with mcp_oauth_callback_port {callback_port}"
+                )
+            callback_url = cleaned
+    return store, callback_port, callback_url
+
+
+def _configured_optional_path(settings_data: Mapping[str, Any], key: str) -> Path | None:
+    raw = settings_data.get(key)
+    if raw is None:
+        return None
+    if not isinstance(raw, str) or not raw.strip():
+        raise SettingsError(f"{key} must be a non-empty path string")
+    return Path(raw.strip()).expanduser().resolve()
+
+
+def _configured_file_opener(settings_data: Mapping[str, Any]) -> str:
+    raw = settings_data.get("file_opener")
+    if raw is None:
+        return "vscode"
+    if not isinstance(raw, str) or raw.strip().lower() not in _VALID_FILE_OPENERS:
+        raise SettingsError(
+            "file_opener must be one of: vscode, vscode-insiders, windsurf, cursor, none"
+        )
+    return raw.strip().lower()
+
+
+def _configured_notify(settings_data: Mapping[str, Any]) -> tuple[str, ...]:
+    raw = settings_data.get("notify")
+    if raw is None:
+        return ()
+    if not isinstance(raw, (list, tuple)) or any(not isinstance(item, str) for item in raw):
+        raise SettingsError("notify must be an array of command argument strings")
+    argv = tuple(item for item in raw if item)
+    return argv
 
 
 def _scoped_vault_name(provider: str, base_url: str) -> str:
@@ -519,10 +801,14 @@ def provider_reasoning_effort_levels(
         normalized = _normalize_provider(str(section.get("provider") or "custom"))
     else:
         normalized = _normalize_provider(provider)
-    if normalized == "anthropic":
-        return ()
     data = section if isinstance(section, dict) else {}
-    default_wire_api = "responses" if normalized == "openai" else "chat"
+    default_wire_api = (
+        "anthropic"
+        if normalized == "anthropic"
+        else "responses"
+        if normalized == "openai"
+        else "chat"
+    )
     wire_api = str(data.get("wire_api") or default_wire_api).strip().lower()
     if normalized != "anthropic":
         wire_api = normalize_custom_wire_api(
@@ -963,6 +1249,114 @@ def load_config(*, cwd: Path | None | object = _CONFIG_CWD_UNSET, resolve_creden
         "enable_network_credential_masking",
         "MINICODE_ENABLE_NETWORK_CREDENTIAL_MASKING",
     )
+    include_environment_context = _resolve_bool_setting(
+        settings_data,
+        "include_environment_context",
+        "MINICODE_INCLUDE_ENVIRONMENT_CONTEXT",
+        default=True,
+    )
+    include_environment_context_time = _resolve_bool_setting(
+        settings_data,
+        "include_environment_context_time",
+        "MINICODE_INCLUDE_ENVIRONMENT_CONTEXT_TIME",
+        default=True,
+    )
+    include_permissions_instructions = _resolve_bool_setting(
+        settings_data,
+        "include_permissions_instructions",
+        "MINICODE_INCLUDE_PERMISSIONS_INSTRUCTIONS",
+        default=True,
+    )
+    include_collaboration_mode_instructions = _resolve_bool_setting(
+        settings_data,
+        "include_collaboration_mode_instructions",
+        "MINICODE_INCLUDE_COLLABORATION_MODE_INSTRUCTIONS",
+        default=True,
+    )
+    include_apps_instructions = _resolve_bool_setting(
+        settings_data,
+        "include_apps_instructions",
+        "MINICODE_INCLUDE_APPS_INSTRUCTIONS",
+        default=True,
+    )
+    update_plan_enabled = _resolve_bool_setting(
+        settings_data,
+        "update_plan_enabled",
+        "MINICODE_UPDATE_PLAN_ENABLED",
+        default=True,
+    )
+    review_model = _configured_optional_nonempty_str(settings_data, "review_model")
+    plan_mode_reasoning_effort = _configured_plan_mode_reasoning_effort(settings_data)
+    model_post_turn_compact_threshold_percent = _configured_post_turn_compact_percent(settings_data)
+    tool_output_token_limit = _configured_optional_positive_int(settings_data, "tool_output_token_limit")
+    thread_unload_delay_secs = _configured_thread_unload_delay_secs(settings_data)
+    responses_api_metadata = _configured_responses_api_metadata(settings_data)
+    oss_provider = _configured_optional_nonempty_str(settings_data, "oss_provider")
+    client_search_provider = _configured_client_search_provider(settings_data)
+    mcp_oauth_credentials_store, mcp_oauth_callback_port, mcp_oauth_callback_url = _configured_mcp_oauth_settings(
+        settings_data
+    )
+    sqlite_home = _configured_optional_path(settings_data, "sqlite_home")
+    log_dir = _configured_optional_path(settings_data, "log_dir")
+    allow_symlinked_codex_home = _resolve_bool_setting(
+        settings_data,
+        "allow_symlinked_codex_home",
+        "MINICODE_ALLOW_SYMLINKED_CODEX_HOME",
+        default=False,
+    )
+    file_opener = _configured_file_opener(settings_data)
+    hide_agent_reasoning = _resolve_bool_setting(
+        settings_data, "hide_agent_reasoning", "MINICODE_HIDE_AGENT_REASONING", default=False
+    )
+    show_raw_agent_reasoning = _resolve_bool_setting(
+        settings_data, "show_raw_agent_reasoning", "MINICODE_SHOW_RAW_AGENT_REASONING", default=False
+    )
+    suppress_unstable_features_warning = _resolve_bool_setting(
+        settings_data,
+        "suppress_unstable_features_warning",
+        "MINICODE_SUPPRESS_UNSTABLE_FEATURES_WARNING",
+        default=False,
+    )
+    check_for_update_on_startup = _resolve_bool_setting(
+        settings_data,
+        "check_for_update_on_startup",
+        "MINICODE_CHECK_FOR_UPDATE_ON_STARTUP",
+        default=True,
+    )
+    default_permissions = _configured_optional_nonempty_str(settings_data, "default_permissions")
+    active_permission_profile = (
+        dict(settings_data["active_permission_profile"])
+        if isinstance(settings_data.get("active_permission_profile"), Mapping)
+        else None
+    )
+    if default_permissions is not None and active_permission_profile is None:
+        resolved_profile = config_layer_stack.resolve_permission_profile(default_permissions)
+        if isinstance(resolved_profile, Mapping):
+            active_permission_profile = {"id": default_permissions, **resolved_profile}
+    model_catalog_json, custom_model_catalog = _configured_model_catalog_json(settings_data, cwd=cwd)
+    openai_base_url = _configured_openai_base_url(settings_data)
+    audio_cfg = _configured_audio(settings_data)
+    from backend.agent.guardian.config import AutoReviewConfig
+    from backend.agent.otlp_exporter import parse_otel_config
+    from backend.plugins.policy import parse_marketplace_configs, parse_plugin_configs
+    from backend.services.computer_use_settings import resolve_computer_use_policy
+    from backend.tools.browser_approval import BrowserUsePolicyConfig, _merge_browser_policy
+
+    try:
+        auto_review_cfg = AutoReviewConfig.from_mapping(settings_data.get("auto_review"))
+        browser_use_cfg = BrowserUsePolicyConfig.from_mapping(settings_data.get("browser_use"))
+        req_raw = getattr(getattr(config_layer_stack, "requirements", None), "raw", None)
+        if isinstance(req_raw, Mapping) and req_raw.get("browser_use") is not None:
+            browser_use_cfg = _merge_browser_policy(
+                browser_use_cfg,
+                BrowserUsePolicyConfig.from_mapping(req_raw.get("browser_use")),
+            )
+        computer_use_cfg = resolve_computer_use_policy(config_layer_stack)
+        otel_cfg = parse_otel_config(settings_data.get("otel"))
+        plugin_configs = parse_plugin_configs(settings_data.get("plugins"))
+        marketplace_configs = parse_marketplace_configs(settings_data.get("marketplaces"))
+    except ValueError as exc:
+        raise SettingsError(str(exc)) from exc
     feature_flags = load_feature_flags(
         settings_data,
         managed_requirements=config_layer_stack.requirements.feature_requirements,
@@ -972,14 +1366,32 @@ def load_config(*, cwd: Path | None | object = _CONFIG_CWD_UNSET, resolve_creden
     # load_llm_settings raises only for contradictory provider configuration;
     # those errors must remain visible instead of being replaced with an empty
     # provider that silently changes the runtime boundary.
-    if get_llm_provider(settings_data) == "gcp":
-        llm = load_llm_settings(settings_data, resolve_credentials=resolve_credentials,
-            cwd=cwd if isinstance(cwd, Path) else STATE_ROOT)
-    else:
-        llm = (load_llm_settings(settings_data) if resolve_credentials
-               else load_llm_settings(settings_data, resolve_credentials=False))
+    llm_settings_data = settings_data
+    resolve_provider = getattr(config_layer_stack, "resolve_configured_provider", None)
+    layer_provider = resolve_provider() if callable(resolve_provider) else None
+    if not layer_provider and oss_provider:
+        raw_llm_tbl = settings_data.get("llm") if isinstance(settings_data.get("llm"), Mapping) else {}
+        if not str(raw_llm_tbl.get("provider") or "").strip() and not str(settings_data.get("model_provider") or "").strip():
+            layer_provider = oss_provider
+    if layer_provider:
+        raw_llm_tbl = settings_data.get("llm") if isinstance(settings_data.get("llm"), Mapping) else {}
+        if str(raw_llm_tbl.get("provider") or "").strip() != layer_provider:
+            llm_settings_data = dict(settings_data)
+            llm_copy = dict(raw_llm_tbl)
+            llm_copy["provider"] = layer_provider
+            llm_settings_data["llm"] = llm_copy
+    resolved_provider = get_llm_provider(llm_settings_data)
+    resolved_cwd = cwd if isinstance(cwd, Path) else STATE_ROOT
+    with scoped_custom_model_catalog(custom_model_catalog):
+        if resolved_provider == "gcp" or resolved_provider in {"ollama", "lmstudio"} or resolved_provider.lower() not in BUILTIN_PROVIDERS:
+            llm = load_llm_settings(llm_settings_data, resolve_credentials=resolve_credentials, cwd=resolved_cwd)
+        else:
+            llm = (load_llm_settings(llm_settings_data) if resolve_credentials
+                   else load_llm_settings(llm_settings_data, resolve_credentials=False))
     if llm.enable_request_compression != enable_req_compression:
         llm = replace(llm, enable_request_compression=enable_req_compression)
+    if responses_api_metadata:
+        llm = replace(llm, responses_api_metadata=tuple(responses_api_metadata.items()))
 
     permissions = permission_settings_from_config(settings_data)
     if permissions.approval_policy is not None:
@@ -1045,13 +1457,23 @@ def load_config(*, cwd: Path | None | object = _CONFIG_CWD_UNSET, resolve_creden
         ),
         live_text_streaming=coerce_feature_bool(agent_data.get("live_text_streaming", True), True),
         stream_timeout_seconds=_coerce_nonnegative_float(
-            agent_data.get("stream_timeout_seconds"), AgentSettings.stream_timeout_seconds
+            agent_data.get("stream_timeout_seconds"),
+            (
+                float(llm.stream_idle_timeout_ms) / 1000.0
+                if llm.stream_idle_timeout_ms is not None and llm.stream_idle_timeout_ms > 0
+                else AgentSettings.stream_timeout_seconds
+            ),
         ),
         first_byte_timeout_seconds=_coerce_nonnegative_float(
             agent_data.get("first_byte_timeout_seconds"), AgentSettings.first_byte_timeout_seconds
         ),
         stream_max_attempts=_coerce_nonnegative_int(
-            agent_data.get("stream_max_attempts"), AgentSettings.stream_max_attempts
+            agent_data.get("stream_max_attempts"),
+            (
+                int(llm.stream_max_retries)
+                if llm.stream_max_retries is not None
+                else AgentSettings.stream_max_attempts
+            ),
         ),
         stream_retry_delay_seconds=_coerce_nonnegative_float(
             agent_data.get("stream_retry_delay_seconds"), AgentSettings.stream_retry_delay_seconds
@@ -1080,7 +1502,10 @@ def load_config(*, cwd: Path | None | object = _CONFIG_CWD_UNSET, resolve_creden
     # unverified provenance on the LLM settings payload.
     default_total = int(getattr(llm, "context_window", 0) or 0)
     if default_total <= 0:
-        default_total = resolve_context_window(getattr(llm, "model", ""))
+        default_total = resolve_context_window(
+            getattr(llm, "model", ""),
+            custom_catalog=custom_model_catalog,
+        )
     total = _coerce_nonnegative_int(budget_data.get("total"), default_total)
     if total < 2:
         total = default_total
@@ -1121,8 +1546,46 @@ def load_config(*, cwd: Path | None | object = _CONFIG_CWD_UNSET, resolve_creden
         mcp_lazy_startup=mcp_lazy_startup,
         enable_shell_snapshot=enable_shell_snapshot,
         enable_network_credential_masking=enable_network_credential_masking,
+        include_environment_context=include_environment_context,
+        include_environment_context_time=include_environment_context_time,
+        include_permissions_instructions=include_permissions_instructions,
+        include_collaboration_mode_instructions=include_collaboration_mode_instructions,
+        include_apps_instructions=include_apps_instructions,
+        update_plan_enabled=update_plan_enabled,
         base_instructions=_configured_base_instructions(settings_data, cwd=cwd),
         developer_instructions=_configured_developer_instructions(settings_data),
+        notify=_configured_notify(settings_data),
+        review_model=review_model,
+        plan_mode_reasoning_effort=plan_mode_reasoning_effort,
+        model_post_turn_compact_threshold_percent=model_post_turn_compact_threshold_percent,
+        tool_output_token_limit=tool_output_token_limit,
+        thread_unload_delay_secs=thread_unload_delay_secs,
+        responses_api_metadata=responses_api_metadata,
+        oss_provider=oss_provider,
+        client_search_provider=client_search_provider,
+        mcp_oauth_credentials_store=mcp_oauth_credentials_store,
+        mcp_oauth_callback_port=mcp_oauth_callback_port,
+        mcp_oauth_callback_url=mcp_oauth_callback_url,
+        sqlite_home=sqlite_home,
+        log_dir=log_dir,
+        allow_symlinked_codex_home=allow_symlinked_codex_home,
+        auto_review=auto_review_cfg,
+        browser_use=browser_use_cfg,
+        computer_use=computer_use_cfg,
+        otel=otel_cfg,
+        file_opener=file_opener,
+        hide_agent_reasoning=hide_agent_reasoning,
+        show_raw_agent_reasoning=show_raw_agent_reasoning,
+        suppress_unstable_features_warning=suppress_unstable_features_warning,
+        plugin_configs=plugin_configs,
+        marketplace_configs=marketplace_configs,
+        default_permissions=default_permissions,
+        active_permission_profile=active_permission_profile,
+        model_catalog_json=model_catalog_json,
+        custom_model_catalog=custom_model_catalog,
+        openai_base_url=openai_base_url,
+        audio=audio_cfg,
+        check_for_update_on_startup=check_for_update_on_startup,
     )
 
 

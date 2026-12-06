@@ -44,7 +44,7 @@ it.each(["interrupted", "failed", "completed"] as const)("retains summary record
   } else {
     expect(screen.queryByRole("button", { name: "收起处理步骤" })).toBeNull();
     if (terminalStatus === "interrupted") {
-      expect(screen.getByRole("status", { name: "你已停止" })).toBeTruthy();
+      expect(screen.getByRole("status", { name: "处理已中断" })).toBeTruthy();
     }
   }
 });

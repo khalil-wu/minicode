@@ -103,11 +103,8 @@ class _ToolCallAccumulator:
         existing = self._slots.get(key)
         if existing is not None:
             existing_id = str(existing.id or "")
-            existing_name = str(existing.name or "")
             if call_id and existing_id and call_id != existing_id:
                 key = f"idx:{index}:{call_id}"
-            elif not call_id and name and existing_name and existing_name != name:
-                key = f"idx:{index}:{name}"
 
         if key not in self._slots:
             self._slots[key] = _ToolCallSlot(id=call_id, name=name)
@@ -117,7 +114,16 @@ class _ToolCallAccumulator:
         if call_id:
             slot.id = call_id
         if name:
-            slot.name = name
+            if not slot.name:
+                slot.name = name
+            elif name == slot.name:
+                pass
+            elif name.startswith(slot.name):
+                slot.name = name
+            elif not slot.arguments:
+                # Some OpenAI-compatible gateways stream function.name in pieces
+                # across deltas on the same index (with or without repeating id).
+                slot.name = f"{slot.name}{name}"
         argument_delta = str(function.get("arguments") or "")
         if argument_delta:
             # A complete JSON snapshot is not a lifecycle boundary. Keep

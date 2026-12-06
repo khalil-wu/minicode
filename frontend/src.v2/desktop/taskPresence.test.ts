@@ -5,9 +5,31 @@ import { useAppStore } from "../stores";
 import { buildTaskPresenceSnapshot, startTaskPresenceMirror } from "./taskPresence";
 import type { AppStore } from "../stores/types";
 
-const bridge = vi.hoisted(() => ({ update: vi.fn(), clear: vi.fn(), remote: false }));
+const bridge = vi.hoisted(() => ({
+  update: vi.fn(),
+  updateThreadTitle: vi.fn(),
+  clear: vi.fn(),
+  remote: false,
+  bootstrapThreads: [] as Array<Record<string, unknown>>,
+  upsertCatalog: vi.fn(),
+  listCatalog: vi.fn(),
+}));
 vi.mock("./runtime", () => ({
-  desktop: () => ({ preferences: sidebarWidthHost, taskPresence: { update: bridge.update, clear: bridge.clear } }),
+  desktop: () => ({
+    preferences: sidebarWidthHost,
+    taskPresence: {
+      update: bridge.update,
+      updateThreadTitle: bridge.updateThreadTitle,
+      clear: bridge.clear,
+    },
+    sidebar: {
+      getInitialBootstrap: () => ({ hosts: [], threads: bridge.bootstrapThreads }),
+    },
+    threadCatalog: {
+      upsert: bridge.upsertCatalog,
+      list: bridge.listCatalog,
+    },
+  }),
   runtime: () => bridge.remote ? { remoteHost: { id: "ssh-original" } } : {},
 }));
 
@@ -16,8 +38,12 @@ let stop: (() => void) | undefined;
 beforeEach(() => {
   initial = useAppStore.getState();
   bridge.remote = false;
+  bridge.bootstrapThreads = [];
   bridge.update.mockReset().mockResolvedValue(undefined);
+  bridge.updateThreadTitle.mockReset().mockResolvedValue(undefined);
   bridge.clear.mockReset().mockResolvedValue(undefined);
+  bridge.upsertCatalog.mockReset().mockResolvedValue({ upserted: 0 });
+  bridge.listCatalog.mockReset().mockResolvedValue([]);
   useAppStore.setState({ isConnected: true, runtimeSession: { active_stream_conversation_ids: [], active_subagents: [] },
     conversations: [{ id: "original", title: "Original", updatedAt: "2026-11-14" },
       { id: "hidden", title: "Hidden workspace task", updatedAt: "2026-11-13", workspaceRoot: "/original/project" }],
@@ -77,4 +103,124 @@ it("publishes native presence changes without retransmitting text-stream updates
   await Promise.resolve();
   expect(bridge.clear).toHaveBeenCalledOnce();
   expect(useAppStore.getState().draft).toBe("Keep this unsent draft");
+});
+
+it("W11DESK-01: calls updateThreadTitle on conversation rename and includes usageLimits when context usage exists", () => {
+  useAppStore.setState({
+    contextUsage: { used: 40_000, limit: 100_000 },
+    usageTotals: { input: 12_000, output: 3_000, cacheRead: 0, cacheWrite: 0, turns: 2 },
+  });
+  const snap = buildTaskPresenceSnapshot(useAppStore.getState());
+  expect(snap.usageLimits).toEqual([
+    expect.objectContaining({ id: "context-window", label: expect.stringContaining("40%") }),
+    expect.objectContaining({ id: "session-tokens", label: expect.stringContaining("15K") }),
+  ]);
+
+  stop = startTaskPresenceMirror();
+  expect(bridge.updateThreadTitle).not.toHaveBeenCalled();
+
+  useAppStore.setState({
+    conversations: [
+      { id: "original", title: "Renamed Live Thread", updatedAt: "2026-11-14" },
+      { id: "hidden", title: "Hidden workspace task", updatedAt: "2026-11-13", workspaceRoot: "/original/project" },
+    ],
+  });
+  expect(bridge.updateThreadTitle).toHaveBeenCalledWith("original", "Renamed Live Thread");
+});
+
+it("W8DT1-05: hydrates cold-start conversations from sidebar.getInitialBootstrap and upserts authoritative updates to threadCatalog", async () => {
+  const { hydrateConversationsFromThreadCatalog, startThreadCatalogSync } = await import("./threadCatalogSync");
+  bridge.bootstrapThreads = [
+    {
+      hostId: "local",
+      threadId: "cached-1",
+      title: "Cached Thread",
+      preview: "Last snippet",
+      workspaceRoot: "/repo/cached",
+      branch: "main",
+      updatedAt: Date.parse("2026-12-01T10:00:00Z"),
+      archived: false,
+      pinned: true,
+      unread: true,
+    },
+  ];
+  useAppStore.setState({ conversations: [], pinnedConversationIds: [], conversationInventoryRevision: 0 });
+  expect(hydrateConversationsFromThreadCatalog()).toBe(1);
+  expect(useAppStore.getState().conversations).toMatchObject([
+    { id: "cached-1", title: "Cached Thread", workspaceRoot: "/repo/cached", gitBranch: "main", pinned: true, hasUnreadTurn: true },
+  ]);
+  expect(useAppStore.getState().pinnedConversationIds).toEqual(["cached-1"]);
+
+  // Does not write back before authoritative backend revision > 0
+  const stopCatalog = startThreadCatalogSync({ debounceMs: 0 });
+  expect(bridge.upsertCatalog).not.toHaveBeenCalled();
+
+  // Authoritative inventory update triggers threadCatalog.upsert
+  useAppStore.setState({
+    conversationInventoryRevision: 3,
+    conversations: [
+      { id: "live-1", title: "Live Thread", updatedAt: "2026-12-04T12:00:00Z", workspaceRoot: "/repo/live", pinned: false },
+    ],
+  });
+  expect(bridge.upsertCatalog).toHaveBeenCalledWith(expect.objectContaining({
+    hostId: "local",
+    hostKind: "local",
+    threads: [expect.objectContaining({ threadId: "live-1", title: "Live Thread", workspaceRoot: "/repo/live" })],
+  }));
+  stopCatalog();
+});
+
+it("AUDIT261205-FE-016: preserves cross-host catalog rows and routes cross-host navigation without switching current host to foreign id", async () => {
+  const {
+    hydrateConversationsFromThreadCatalog,
+    listCrossHostCatalogThreads,
+    navigateToHostConversation,
+    resetCrossHostCatalogForTests,
+    resolveCatalogHostDisplayName,
+  } = await import("./threadCatalogSync");
+  resetCrossHostCatalogForTests();
+  const openConnection = vi.fn(async () => {});
+  const switchSpy = vi.fn();
+  const originalSwitch = useAppStore.getState().requestConversationSwitch;
+  bridge.bootstrapThreads = [
+    { hostId: "local", hostKind: "local", hostName: "Local", threadId: "local-1", title: "Local Chat", updatedAt: Date.parse("2026-12-05T10:00:00Z") },
+    { hostId: "ssh-prod", hostKind: "ssh", hostName: "Prod Box", threadId: "remote-7", title: "Prod Chat", updatedAt: Date.parse("2026-12-05T11:00:00Z") },
+  ];
+  useAppStore.setState({
+    conversations: [],
+    pinnedConversationIds: [],
+    conversationInventoryRevision: 0,
+    requestConversationSwitch: switchSpy,
+  });
+
+  // Hydrate: store.conversations stays scoped to local host, cross-host catalog keeps both hosts.
+  expect(hydrateConversationsFromThreadCatalog()).toBe(1);
+  expect(useAppStore.getState().conversations.map((c) => c.id)).toEqual(["local-1"]);
+  expect(listCrossHostCatalogThreads().map((t) => `${t.hostId}:${t.conversation.id}`)).toEqual(["local:local-1", "ssh-prod:remote-7"]);
+  expect(resolveCatalogHostDisplayName("ssh-prod")).toBe("Prod Box");
+
+  // Same-host navigation switches locally.
+  const localNav = await navigateToHostConversation({ conversationId: "local-1", hostId: "local" });
+  expect(localNav).toMatchObject({ ok: true, crossHost: false, hostId: "local" });
+  expect(switchSpy).toHaveBeenCalledWith("local-1");
+  switchSpy.mockClear();
+
+  // Cross-host navigation emits event & does not call requestConversationSwitch on Host A.
+  const events: Array<Record<string, unknown>> = [];
+  const onOpenHost = (ev: Event) => events.push((ev as CustomEvent).detail as Record<string, unknown>);
+  window.addEventListener("desktop:open-host-conversation", onOpenHost);
+  try {
+    // Patch desktop() bridge dynamically through runtime mock not needed when verifying event;
+    // verify non-connections fallback doesn't leak foreign ID into Host A store.
+    const crossNav = await navigateToHostConversation({ conversationId: "remote-7", hostId: "ssh-prod", hostName: "Prod Box" });
+    expect(crossNav.crossHost).toBe(true);
+    expect(crossNav.hostId).toBe("ssh-prod");
+    expect(switchSpy).not.toHaveBeenCalled();
+    expect(events).toEqual([expect.objectContaining({ hostId: "ssh-prod", hostName: "Prod Box", conversationId: "remote-7" })]);
+    void openConnection;
+  } finally {
+    window.removeEventListener("desktop:open-host-conversation", onOpenHost);
+    useAppStore.setState({ requestConversationSwitch: originalSwitch });
+    resetCrossHostCatalogForTests();
+  }
 });

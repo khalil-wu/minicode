@@ -13,21 +13,92 @@ export interface DiffCommentState {
 interface Entry { raw: string | null; snapshot: DiffCommentState }
 const entries = new Map<string, Entry>();
 const listeners = new Set<() => void>();
+const EMPTY_SNAPSHOT: DiffCommentState = Object.freeze({ comments: [], drafts: {}, revision: 0 });
+const MAX_CACHED_SCOPES = 64;
+
+function readStorageRaw(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function writeStorageRaw(key: string, value: string | null): boolean {
+  try {
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isValidDiffComment(value: unknown): value is DiffComment {
+  if (!value || typeof value !== "object") return false;
+  const candidate = value as Partial<DiffComment>;
+  if (candidate.type !== "comment") return false;
+  if (!Array.isArray(candidate.content)) return false;
+  if (!candidate.content.every(block => Boolean(
+    block && typeof block === "object"
+    && (block as { content_type?: unknown }).content_type === "text"
+    && typeof (block as { text?: unknown }).text === "string",
+  ))) return false;
+  const pos = candidate.position;
+  if (!pos || typeof pos !== "object") return false;
+  return typeof pos.path === "string"
+    && (pos.side === "left" || pos.side === "right")
+    && typeof pos.line === "number"
+    && Number.isFinite(pos.line);
+}
+
+function parseStoredComments(scope: string, raw: string | null): DiffComment[] {
+  if (raw === null) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) {
+      writeStorageRaw(storagePrefix + scope, null);
+      return [];
+    }
+    return parsed.filter(isValidDiffComment);
+  } catch {
+    writeStorageRaw(storagePrefix + scope, null);
+    return [];
+  }
+}
+
+function setEntry(scope: string, entry: Entry): void {
+  entries.delete(scope);
+  if (entry.snapshot.comments.length === 0 && Object.keys(entry.snapshot.drafts).length === 0 && entry.raw === null) {
+    return;
+  }
+  entries.set(scope, entry);
+  while (entries.size > MAX_CACHED_SCOPES) {
+    const oldestKey = entries.keys().next().value;
+    if (oldestKey === undefined || oldestKey === scope) break;
+    entries.delete(oldestKey);
+  }
+}
 
 /** New chats share the existing window-owned workspace composer identity. */
 export const getDiffCommentScope = (conversationId: string | null | undefined, workingDirectory: string): string =>
   conversationId || `workspace:${windowDraftWorkspaceKey(normalizeWorkspaceRoot(workingDirectory))}`;
 
 function readEntry(scope: string): Entry {
-  const raw = localStorage.getItem(storagePrefix + scope);
+  const raw = readStorageRaw(storagePrefix + scope);
   const entry = entries.get(scope);
-  if (entry?.raw === raw) return entry;
-  const next = { raw, snapshot: {
-    comments: raw === null ? [] : JSON.parse(raw) as DiffComment[],
-    drafts: entry?.snapshot.drafts ?? {},
-    revision: entry ? entry.snapshot.revision + 1 : 0,
-  } };
-  entries.set(scope, next);
+  if (entry && entry.raw === raw) return entry;
+  if (!entry && raw === null) return { raw: null, snapshot: EMPTY_SNAPSHOT };
+  const comments = parseStoredComments(scope, raw);
+  const next: Entry = {
+    raw: comments.length === 0 && raw !== null ? readStorageRaw(storagePrefix + scope) : raw,
+    snapshot: {
+      comments,
+      drafts: entry?.snapshot.drafts ?? {},
+      revision: entry ? entry.snapshot.revision + 1 : 1,
+    },
+  };
+  setEntry(scope, next);
   return next;
 }
 
@@ -38,9 +109,16 @@ const emit = () => { for (const listener of listeners) listener(); };
 function onStorage(event: StorageEvent) {
   if (event.key !== null && !event.key.startsWith(storagePrefix)) return;
   let changed = false;
-  for (const [scope, entry] of entries) {
-    if (event.key !== null && event.key !== storagePrefix + scope) continue;
-    if (readEntry(scope) !== entry) changed = true;
+  if (event.key !== null) {
+    const scope = event.key.slice(storagePrefix.length);
+    const prev = entries.get(scope);
+    const next = readEntry(scope);
+    if (!prev || next !== prev) changed = true;
+  } else {
+    for (const [scope, entry] of [...entries.entries()]) {
+      const next = readEntry(scope);
+      if (next !== entry) changed = true;
+    }
   }
   if (changed) emit();
 }
@@ -58,9 +136,9 @@ export function setDiffComments(scope: string, value: readonly DiffComment[] | (
   const entry = readEntry(scope);
   const comments = cloneDiffComments(typeof value === "function" ? value(entry.snapshot.comments) : value);
   const raw = comments.length === 0 ? null : JSON.stringify(comments);
-  if (raw === null) localStorage.removeItem(storagePrefix + scope);
-  else localStorage.setItem(storagePrefix + scope, raw);
-  entries.set(scope, { raw, snapshot: { ...entry.snapshot, comments, revision: entry.snapshot.revision + 1 } });
+  const persisted = writeStorageRaw(storagePrefix + scope, raw);
+  const nextRaw = persisted ? raw : readStorageRaw(storagePrefix + scope);
+  setEntry(scope, { raw: nextRaw, snapshot: { ...entry.snapshot, comments, revision: entry.snapshot.revision + 1 } });
   emit();
 }
 
@@ -89,15 +167,34 @@ export function restoreSubmittedDiffComments(scope: string, submitted: readonly 
 
 export function transferDiffComments(fromScope: string, toScope: string): void {
   if (fromScope === toScope) return;
-  const incoming = readDiffCommentState(fromScope).comments;
-  if (incoming.length > 0) setDiffComments(toScope, comments => mergeDiffComments(comments, incoming));
-  setDiffComments(fromScope, []);
+  const fromState = readDiffCommentState(fromScope);
+  const incomingComments = fromState.comments;
+  const incomingDrafts = fromState.drafts;
+  const hasDrafts = Object.keys(incomingDrafts).length > 0;
+  if (incomingComments.length > 0) {
+    setDiffComments(toScope, comments => mergeDiffComments(comments, incomingComments));
+  }
+  if (hasDrafts) {
+    const targetEntry = readEntry(toScope);
+    const mergedDrafts: Record<string, DiffCommentDraft> = { ...targetEntry.snapshot.drafts };
+    for (const [key, draft] of Object.entries(incomingDrafts)) {
+      if (!mergedDrafts[key]) {
+        mergedDrafts[key] = { ...draft, position: { ...draft.position } };
+      }
+    }
+    setEntry(toScope, {
+      ...targetEntry,
+      snapshot: { ...targetEntry.snapshot, drafts: mergedDrafts, revision: targetEntry.snapshot.revision + 1 },
+    });
+  }
+  writeStorageRaw(storagePrefix + fromScope, null);
+  entries.delete(fromScope);
+  emit();
 }
 
 export function clearDiffCommentScope(scope: string): void {
-  const entry = readEntry(scope);
-  localStorage.removeItem(storagePrefix + scope);
-  entries.set(scope, { raw: null, snapshot: { comments: [], drafts: {}, revision: entry.snapshot.revision + 1 } });
+  writeStorageRaw(storagePrefix + scope, null);
+  entries.delete(scope);
   emit();
 }
 
@@ -106,7 +203,7 @@ export function setDiffCommentDraft(scope: string, draft: DiffCommentDraft): voi
   const snapshot = { ...entry.snapshot, drafts: { ...entry.snapshot.drafts, [draft.key]: {
     ...draft, position: { ...draft.position },
   } }, revision: entry.snapshot.revision + 1 };
-  entries.set(scope, { ...entry, snapshot });
+  setEntry(scope, { ...entry, snapshot });
   emit();
 }
 
@@ -114,19 +211,19 @@ export function removeDiffCommentDraft(scope: string, key: string): void {
   const entry = readEntry(scope);
   const { [key]: removed, ...drafts } = entry.snapshot.drafts;
   if (!removed) return;
-  entries.set(scope, { ...entry, snapshot: { ...entry.snapshot, drafts, revision: entry.snapshot.revision + 1 } });
+  setEntry(scope, { ...entry, snapshot: { ...entry.snapshot, drafts, revision: entry.snapshot.revision + 1 } });
   emit();
 }
 
 /** A reader host owns all of its source views, including currently hidden scopes. */
 export function clearDiffReaderDrafts(readerOwnerId: string): void {
   let changed = false;
-  for (const scope of entries.keys()) {
+  for (const scope of [...entries.keys()]) {
     const entry = readEntry(scope);
     const drafts = Object.fromEntries(Object.entries(entry.snapshot.drafts)
       .filter(([, draft]) => !draft.ownerId.startsWith(`${readerOwnerId}::`)));
     if (Object.keys(drafts).length === Object.keys(entry.snapshot.drafts).length) continue;
-    entries.set(scope, { ...entry, snapshot: { ...entry.snapshot, drafts, revision: entry.snapshot.revision + 1 } });
+    setEntry(scope, { ...entry, snapshot: { ...entry.snapshot, drafts, revision: entry.snapshot.revision + 1 } });
     changed = true;
   }
   if (changed) emit();

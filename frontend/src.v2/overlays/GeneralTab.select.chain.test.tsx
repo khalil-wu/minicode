@@ -53,7 +53,7 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-it.each(["发送快捷键", "默认文件打开位置", "集成终端 Shell", "语言", "关闭窗口前确认", "自动归档不活跃的聊天"])(
+it.each(["发送快捷键", "默认文件打开位置", "集成终端 Shell", "应用语言", "关闭窗口前确认", "自动归档不活跃的聊天"])(
   "retires the %s dropdown with its page without changing the saved preference or draft", async label => {
     const view = render(<GeneralTab active />);
     await act(async () => {});
@@ -174,7 +174,7 @@ it("keeps every General preference on the shared menu without embedding notifica
   const view = render(<GeneralTab />);
   const menus = [...view.container.querySelectorAll(".settings-row-control > .mc-select-menu.settings-select")];
   expect(menus.map(menu => menu.querySelector("button")!.getAttribute("aria-label")!.split("，当前：")[0])).toEqual([
-    "默认文件打开位置", "集成终端 Shell", "语言", "关闭窗口前确认", "自动归档不活跃的聊天", "发送快捷键",
+    "默认文件打开位置", "集成终端 Shell", "应用语言", "关闭窗口前确认", "自动归档不活跃的聊天", "发送快捷键",
   ]);
   expect(screen.queryByRole("button", { name: /轮次完成通知/ })).toBeNull();
   expect(screen.queryByRole("button", { name: /通知提示音/ })).toBeNull();
@@ -335,4 +335,20 @@ it("shows loading state and disables the notification sound menu when notificati
   expect(trigger.querySelector("[data-loading-indicator] svg")).toBeTruthy();
   fireEvent.click(trigger);
   expect(screen.queryByRole("listbox", { name: "通知提示音" })).toBeNull();
+});
+
+it("W8VIS-07 & W6CSS-05: renders Desktop notifications heading, Dot notification toggle, and unified ellipsis task-path styling", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { resolve } = await import("node:path");
+  const generalCss = readFileSync(resolve(process.cwd(), "src.v2/overlays/GeneralTab.css"), "utf8");
+  const settingsCss = readFileSync(resolve(process.cwd(), "src.v2/overlays/SettingsCenter.css"), "utf8");
+  expect(generalCss).toMatch(/\.settings-general-task-path\s*\{[^}]*text-overflow:\s*ellipsis/);
+  expect(settingsCss).not.toContain(".settings-general-task-path");
+
+  render(<NotificationsTab active />);
+  expect(screen.getByRole("heading", { level: 3, name: "桌面通知" })).toBeTruthy();
+  const dotSwitch = screen.getByRole("switch", { name: "启用 Dot 通知" });
+  expect(dotSwitch.getAttribute("aria-checked")).toBe("true");
+  fireEvent.click(dotSwitch);
+  expect(native.update).toHaveBeenLastCalledWith({ dotNotifications: false });
 });

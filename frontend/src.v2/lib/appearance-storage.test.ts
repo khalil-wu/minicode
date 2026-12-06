@@ -37,12 +37,17 @@ it("retains an already migrated variant and removes legacy maps only after both 
     if (key === keys.dark) throw new DOMException("Storage full", "QuotaExceededError");
     save.call(this, key, value);
   });
-  expect(() => readAppearanceStorage()).toThrow("Storage full");
+  expect(readAppearanceStorage().appearanceColors.light).toEqual(authored.colors);
+  expect(localStorage.getItem(keys.legacyColors)).not.toBeNull();
+  expect(localStorage.getItem(keys.legacyThemes)).not.toBeNull();
+  expect(() => writeAppearanceVariant("light", authored)).toThrow("Storage full");
   expect(localStorage.getItem(keys.legacyColors)).not.toBeNull();
   expect(localStorage.getItem(keys.legacyThemes)).not.toBeNull();
   vi.restoreAllMocks();
   expect(readAppearanceStorage().appearanceColors.light).toEqual(authored.colors);
   expect(JSON.parse(localStorage.getItem(keys.dark)!)).toEqual(dark);
+  expect(localStorage.getItem(keys.legacyColors)).toBeNull();
+  expect(localStorage.getItem(keys.legacyThemes)).toBeNull();
 });
 
 it("writing one window's variant never writes the other variant or separates code theme from colors", () => {

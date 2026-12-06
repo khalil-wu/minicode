@@ -1,6 +1,7 @@
 interface:
   display_name: "Skill Creator"
   short_description: "编写并验证任务专用技能"
-  icon_small: "./assets/skill-creator.svg"
-  icon_large: "./assets/skill-creator.svg"
+  icon_small: "./assets/skill-creator-small.svg"
+  icon_large: "./assets/skill-creator.png"
   brand_color: "#8b5cf6"
+  default_prompt: "Use $skill-creator to design, write, and validate a new Agent Skill."

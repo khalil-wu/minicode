@@ -86,7 +86,7 @@ RIPGREP_TIMEOUT_SECONDS = 20.0
 REGEX_MAX_LINE_CHARS = 1_000_000
 
 RIPGREP_TRANSPORT_LIMIT_BYTES = 20_000_000
-RIPGREP_ARGV_LIMIT = 24_000
+RIPGREP_ARGV_LIMIT = 24_000 if os.name == "nt" else 128_000
 
 PYTHON_SEARCH_TIMEOUT_SECONDS = RIPGREP_TIMEOUT_SECONDS
 
@@ -258,13 +258,13 @@ def _apply_pagination(items: list[str], *, offset: int, head_limit: int | None) 
 
 
 def _sort_glob_matches(search_root: Path, matches: list[str]) -> list[str]:
-    """Keep glob ordering stable across ripgrep and Python implementations."""
+    """Keep glob ordering newest-first and stable across ripgrep, Python, and executor paths."""
     def sort_key(relative: str) -> tuple[int, str, str]:
         try:
             modified_ns = (search_root / relative).stat().st_mtime_ns
         except OSError:
             modified_ns = 0
-        return modified_ns, relative.casefold(), relative
+        return -modified_ns, relative.casefold(), relative
 
     return sorted(matches, key=sort_key)
 
@@ -555,22 +555,47 @@ def _grep_file_matches(
             output_bytes = 0
             output_lines = 0
             output_limit_reached = False
+            all_lines = content.splitlines()
+            emitted_lines: set[int] = set()
+            match_count = 0
             for match in regex_matches:
-                line_num = content.count("\n", 0, match.start()) + 1
-                excerpt = match.group(0).strip()
-                excerpt, was_truncated = _display_search_line(excerpt)
-                if was_truncated:
-                    context_truncated = True
-                excerpt = excerpt.replace("\r\n", "\n").replace("\n", "\\n")
-                locator = f"{rel_path}:{line_num}" if line_numbers else rel_path
-                rendered = f"  {locator}: {excerpt}"
+                start_line = content.count("\n", 0, match.start()) + 1
+                end_line = content.count("\n", 0, match.end()) + 1
+                if bounded_ctx_before > 0 or bounded_ctx_after > 0:
+                    ctx_start = max(1, start_line - bounded_ctx_before)
+                    ctx_end = min(len(all_lines), end_line + bounded_ctx_after)
+                    block_rows: list[str] = []
+                    for cur_line in range(ctx_start, ctx_end + 1):
+                        if cur_line in emitted_lines:
+                            continue
+                        emitted_lines.add(cur_line)
+                        raw_line = all_lines[cur_line - 1] if 1 <= cur_line <= len(all_lines) else ""
+                        clipped, was_truncated = _display_search_line(raw_line)
+                        if was_truncated:
+                            context_truncated = True
+                        is_match_line = start_line <= cur_line <= end_line
+                        sep = ":" if is_match_line else "-"
+                        locator = f"{rel_path}{sep}{cur_line}" if line_numbers else rel_path
+                        block_rows.append(f"  {locator}{sep} {clipped}")
+                    if not block_rows:
+                        continue
+                    rendered = "\n".join(block_rows)
+                else:
+                    excerpt = match.group(0).strip()
+                    excerpt, was_truncated = _display_search_line(excerpt)
+                    if was_truncated:
+                        context_truncated = True
+                    excerpt = excerpt.replace("\r\n", "\n").replace("\n", "\\n")
+                    locator = f"{rel_path}:{start_line}" if line_numbers else rel_path
+                    rendered = f"  {locator}: {excerpt}"
                 matches.append(rendered)
+                match_count += 1
                 output_bytes += len(rendered.encode("utf-8")) + (1 if len(matches) > 1 else 0)
                 output_lines += rendered.count("\n") + 1
                 if output_bytes > MAX_TOOL_RESULT_BYTES or output_lines > MAX_TOOL_RESULT_LINES:
                     output_limit_reached = True
                     break
-                if max_results is not None and len(matches) >= max_results:
+                if max_results is not None and match_count >= max_results:
                     break
         except TimeoutError as exc:
             raise RegexSafetyLimitError(
@@ -1002,8 +1027,8 @@ async def _grep_with_ripgrep(
         output_lines = [_relativize_prefixed_line(line, search_root) for line in output.splitlines()]
         if output_mode == "files_with_matches":
             # A permitted path batch is only transport, not a new result page.
+            # _sort_glob_matches is already newest-first.
             output_lines = await to_thread_cancel_safe(_sort_glob_matches, search_root, output_lines)
-            output_lines.reverse()
         output_lines, truncated = _apply_pagination(output_lines, offset=offset, head_limit=limit)
         output = "\n".join(output_lines) or "(no matches on this page)"
         output += _pagination_suffix(offset=offset, head_limit=limit, truncated=truncated)
@@ -1041,7 +1066,7 @@ async def _glob_with_ripgrep(
             cmd.extend(["--iglob", f"!**/{reserved}.*"])
     for exclude in exclude_globs or []:
         cmd.extend(["--glob", exclude])
-    cmd.append(str(search_root))
+    cmd.extend(["--", str(search_root)])
 
     try:
         proc = await spawn_exec(

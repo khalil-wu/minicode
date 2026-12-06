@@ -50,6 +50,68 @@ def _validate_zip_archive(archive: zipfile.ZipFile) -> None:
             raise AttachmentSecurityError(f"Archive member '{info.filename}' exceeds the compression-ratio limit.")
 
 
+_ZIP_READ_CHUNK_BYTES = 64 * 1024
+
+
+def _read_zip_member_bounded(
+    archive: zipfile.ZipFile,
+    member: str | zipfile.ZipInfo,
+    *,
+    max_bytes: int = MAX_ZIP_MEMBER_BYTES,
+    budget: list[int] | None = None,
+    discard: bool = False,
+) -> bytes:
+    """Stream-decompress a ZIP member with real byte/ratio caps immune to spoofed headers."""
+    info = member if isinstance(member, zipfile.ZipInfo) else archive.getinfo(member)
+    compress_size = int(getattr(info, "compress_size", 0) or 0)
+    chunks: list[bytes] = []
+    member_bytes = 0
+    with archive.open(info, "r") as stream:
+        while True:
+            chunk = stream.read(_ZIP_READ_CHUNK_BYTES)
+            if not chunk:
+                break
+            member_bytes += len(chunk)
+            if member_bytes > max_bytes:
+                raise AttachmentSecurityError(
+                    f"Archive member '{info.filename}' exceeds the {max_bytes} byte decompressed limit."
+                )
+            if budget is not None:
+                budget[0] += len(chunk)
+                if budget[0] > MAX_ZIP_UNCOMPRESSED_BYTES:
+                    raise AttachmentSecurityError("Archive uncompressed content exceeds the 100 MB limit.")
+            if compress_size == 0 and member_bytes > 0:
+                raise AttachmentSecurityError(f"Archive member '{info.filename}' has an invalid compression size.")
+            if compress_size > 0 and member_bytes / compress_size > MAX_ZIP_COMPRESSION_RATIO:
+                raise AttachmentSecurityError(
+                    f"Archive member '{info.filename}' exceeds the compression-ratio limit."
+                )
+            if not discard:
+                chunks.append(chunk)
+    return b"" if discard else b"".join(chunks)
+
+
+def _verify_docx_archive_bounds(raw_content: bytes) -> None:
+    """Verify OOXML .docx archive safety before handing it to python-docx/lxml."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw_content)) as archive:
+            _validate_zip_archive(archive)
+            budget = [0]
+            for info in archive.infolist():
+                if info.is_dir():
+                    continue
+                _read_zip_member_bounded(
+                    archive,
+                    info,
+                    max_bytes=MAX_ZIP_MEMBER_BYTES,
+                    budget=budget,
+                    discard=True,
+                )
+    except zipfile.BadZipFile:
+        # Let python-docx produce the standard safe fallback diagnostic for corrupt non-zip files.
+        return
+
+
 @dataclass(frozen=True)
 class AttachmentRecord:
     id: str
@@ -190,6 +252,19 @@ def ingest_uploaded_document(
     parsed = parse_document_preview(safe_name, raw_content)
     full_text = str(parsed.get("full_text", ""))
     parse_error = str(parsed.get("parse_error") or "").strip()
+    parse_warning = str(parsed.get("parse_warning") or "").strip()
+    from backend.artifact.store import MAX_CONTENT_LENGTH
+
+    if len(full_text) > MAX_CONTENT_LENGTH:
+        original_len = len(full_text)
+        suffix_note = f"\n\n[Truncated extracted text to {MAX_CONTENT_LENGTH:,} of {original_len:,} characters; original file bytes remain preserved.]"
+        keep = max(0, MAX_CONTENT_LENGTH - len(suffix_note))
+        full_text = full_text[:keep] + suffix_note
+        trunc_warning = (
+            f"Extracted text exceeded the {MAX_CONTENT_LENGTH:,}-character artifact limit "
+            f"({original_len:,} characters) and was truncated for indexing; original bytes remain stored."
+        )
+        parse_warning = f"{parse_warning}; {trunc_warning}" if parse_warning else trunc_warning
     if parse_error:
         logger.warning(
             "Document parsing encountered an issue for %s: %s. Proceeding with a safe attachment preview.",
@@ -222,7 +297,7 @@ def ingest_uploaded_document(
         summary=str(parsed.get("summary") or ""),
         data=native_data,
         parse_error=parse_error,
-        parse_warning=str(parsed.get("parse_warning") or ""),
+        parse_warning=parse_warning,
     )
 
     return UploadedDocument(
@@ -322,6 +397,8 @@ def _cleanup_temp_file(path: str, attempts: int = 8) -> None:
 
 def _parse_binary_document(file_name: str, raw_content: bytes) -> dict[str, Any]:
     suffix = Path(file_name).suffix.lower()
+    if suffix == ".docx":
+        _verify_docx_archive_bounds(raw_content)
     fd, temp_path = tempfile.mkstemp(suffix=suffix)
     try:
         with os.fdopen(fd, "wb") as handle:
@@ -329,7 +406,7 @@ def _parse_binary_document(file_name: str, raw_content: bytes) -> dict[str, Any]
 
         try:
             parsed = _parse_pdf(temp_path) if suffix == ".pdf" else _parse_docx(temp_path)
-        except PDFPageLimitError:
+        except (PDFPageLimitError, AttachmentSecurityError):
             raise
         except Exception as exc:
             logger.info("Could not extract text from %s: %s", file_name, exc)
@@ -538,8 +615,9 @@ def _parse_xlsx_workbook(file_name: str, raw_content: bytes) -> dict[str, Any]:
     try:
         with zipfile.ZipFile(io.BytesIO(raw_content)) as archive:
             _validate_zip_archive(archive)
-            shared_strings = _read_xlsx_shared_strings(archive)
-            sheets = _read_xlsx_sheets(archive, shared_strings)
+            budget = [0]
+            shared_strings = _read_xlsx_shared_strings(archive, budget=budget)
+            sheets = _read_xlsx_sheets(archive, shared_strings, budget=budget)
     except AttachmentSecurityError:
         raise
     except Exception as exc:
@@ -573,12 +651,15 @@ def _parse_pptx_presentation(file_name: str, raw_content: bytes) -> dict[str, An
     try:
         with zipfile.ZipFile(io.BytesIO(raw_content)) as archive:
             _validate_zip_archive(archive)
-            slide_names = [part for _, part in _read_openxml_parts(archive, "ppt/presentation.xml", "sldId")]
+            budget = [0]
+            slide_names = [
+                part for _, part in _read_openxml_parts(archive, "ppt/presentation.xml", "sldId", budget=budget)
+            ]
             slides: list[str] = []
             failed_slides: list[str] = []
             for index, slide_name in enumerate(slide_names, start=1):
                 try:
-                    xml_bytes = archive.read(slide_name)
+                    xml_bytes = _read_zip_member_bounded(archive, slide_name, budget=budget)
                 except KeyError:
                     failed_slides.append(f"slide {index}")
                     continue
@@ -651,11 +732,17 @@ def _parse_zip_archive(file_name: str, raw_content: bytes, depth: int = 0) -> di
             parse_warnings: list[str] = []
             if len(file_entries) > 12:
                 parse_warnings.append(f"Only the first 12 of {len(file_entries)} members were considered for text extraction")
+            budget = [0]
             for info in file_entries[:12]:
                 if info.file_size > 1_000_000:
                     parse_warnings.append(f"{info.filename}: text extraction skipped because the member exceeds 1 MB")
                     continue
-                member_bytes = archive.read(info.filename)
+                member_bytes = _read_zip_member_bounded(
+                    archive,
+                    info,
+                    max_bytes=1_000_000,
+                    budget=budget,
+                )
                 if not _supports_embedded_parse(info.filename):
                     continue
                 try:
@@ -790,9 +877,9 @@ def _extract_text_from_openxml_slide(raw_content: bytes) -> str | None:
     return "\n".join(texts)
 
 
-def _read_xlsx_shared_strings(archive: zipfile.ZipFile) -> list[str]:
+def _read_xlsx_shared_strings(archive: zipfile.ZipFile, *, budget: list[int] | None = None) -> list[str]:
     try:
-        xml_bytes = archive.read("xl/sharedStrings.xml")
+        xml_bytes = _read_zip_member_bounded(archive, "xl/sharedStrings.xml", budget=budget)
     except KeyError:
         return []
 
@@ -806,11 +893,16 @@ def _read_xlsx_shared_strings(archive: zipfile.ZipFile) -> list[str]:
     return strings
 
 
-def _read_xlsx_sheets(archive: zipfile.ZipFile, shared_strings: list[str]) -> list[str]:
-    workbook_names = _read_openxml_parts(archive, "xl/workbook.xml", "sheet")
+def _read_xlsx_sheets(
+    archive: zipfile.ZipFile,
+    shared_strings: list[str],
+    *,
+    budget: list[int] | None = None,
+) -> list[str]:
+    workbook_names = _read_openxml_parts(archive, "xl/workbook.xml", "sheet", budget=budget)
     sheets: list[str] = []
     for sheet_name, sheet_path in workbook_names:
-        xml_bytes = archive.read(sheet_path)
+        xml_bytes = _read_zip_member_bounded(archive, sheet_path, budget=budget)
         rows = _extract_xlsx_rows(xml_bytes, shared_strings)
         if not rows:
             continue
@@ -820,11 +912,19 @@ def _read_xlsx_sheets(archive: zipfile.ZipFile, shared_strings: list[str]) -> li
     return sheets
 
 
-def _read_openxml_parts(archive: zipfile.ZipFile, manifest: str, element: str) -> list[tuple[str, str]]:
+def _read_openxml_parts(
+    archive: zipfile.ZipFile,
+    manifest: str,
+    element: str,
+    *,
+    budget: list[int] | None = None,
+) -> list[tuple[str, str]]:
     """Resolve ordered OPC relationships for workbooks and slide decks."""
     directory, name = posixpath.split(manifest)
-    root = ElementTree.fromstring(archive.read(manifest))
-    rels_root = ElementTree.fromstring(archive.read(f"{directory}/_rels/{name}.rels"))
+    root = ElementTree.fromstring(_read_zip_member_bounded(archive, manifest, budget=budget))
+    rels_root = ElementTree.fromstring(
+        _read_zip_member_bounded(archive, f"{directory}/_rels/{name}.rels", budget=budget)
+    )
 
     relationships: dict[str, str] = {}
     for rel in rels_root.iter():
@@ -864,8 +964,9 @@ def _extract_xlsx_rows(xml_bytes: bytes, shared_strings: list[str]) -> list[str]
                 continue
             cell_type = cell.attrib.get("t", "")
             reference = cell.attrib.get("r", "")
-            if reference:
-                letters = re.match(r"[A-Za-z]+", reference).group()
+            letter_match = re.match(r"[A-Za-z]+", reference) if reference else None
+            if letter_match is not None:
+                letters = letter_match.group()
                 column = 0
                 for letter in letters.upper():
                     column = column * 26 + ord(letter) - ord("A") + 1

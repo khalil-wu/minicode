@@ -192,6 +192,154 @@ test("preload relays only the child frame and keeps host-to-app messages inside 
   assert.deepEqual(received, [["minicode:mcpApp:message", message]]);
   receive({}, message);
   assert.deepEqual(sent, [[message, "http://mcp-app-real.localhost:8799"]]);
+
+  // Mouse side buttons fire once per press (only on mouseup), preventing double triggers
+  for (const [button, direction] of [[3, "back"], [4, "forward"]]) {
+    const before = received.length;
+    for (const type of ["mousedown", "mouseup", "auxclick"]) {
+      let prevented = false, stopped = false;
+      events[type]({
+        type,
+        button,
+        isTrusted: true,
+        preventDefault() { prevented = true; },
+        stopImmediatePropagation() { stopped = true; },
+      });
+      assert.equal(prevented, true);
+      assert.equal(stopped, true);
+    }
+    assert.deepEqual(JSON.parse(JSON.stringify(received.slice(before))), [["minicode:mcpApp:mouseNavigation", { direction }]]);
+  }
+});
+
+test("sandbox-services enforces MCP egress gating by permissionDeclarations and allowedOrigins and bridges IPC/preload", async () => {
+  const { createSandboxServices } = require("./sandbox-services");
+  const path = require("node:path");
+  const byPartition = new Map();
+  const session = {
+    fromPartition(partition) {
+      if (byPartition.has(partition)) return byPartition.get(partition);
+      const s = {
+        partition,
+        on() {},
+        protocol: { handle() {} },
+        webRequest: { onBeforeRequest(handler) { this.checkRequest = handler; } },
+        setPermissionRequestHandler() {},
+        setPermissionCheckHandler() {},
+        async clearData() {},
+      };
+      byPartition.set(partition, s);
+      return s;
+    },
+  };
+  const ipcListeners = new Map();
+  const services = createSandboxServices({
+    session,
+    ipcMain: { on(ch, fn) { ipcListeners.set(ch, fn); } },
+    logger() {},
+  });
+  const owner = new EventEmitter();
+  owner.id = 88;
+  owner.mainFrame = {};
+  owner.isDestroyed = () => false;
+  const ownerSent = [];
+  owner.send = (ch, payload) => ownerSent.push({ ch, payload });
+  services.attachOwner(owner);
+
+  const frameUrl = `http://mcp-app-${"c".repeat(48)}.localhost:8799/mcp-app/frame/gate_1`;
+  const mcp = services.mcpAppSandbox.prepare(owner.id, frameUrl, "http://127.0.0.1:8799", {
+    permissionDeclarations: { "local-network": false, "loopback-network": false },
+    allowedOrigins: ["https://api.allowed.test"],
+  });
+  const prefs = {};
+  owner.emit("will-attach-webview", { preventDefault() { assert.fail("unexpected preventDefault"); } }, prefs, {
+    src: mcp.src, partition: mcp.partition, instanceId: 12,
+  });
+  const guest = new EventEmitter();
+  guest.id = 701;
+  guest.viewInstanceId = 12;
+  guest.session = prefs.session;
+  guest.getURL = () => "";
+  guest.setWindowOpenHandler = () => {};
+  owner.emit("did-attach-webview", {}, guest);
+
+  const check = (url, resourceType = "xhr") => {
+    let outcome;
+    prefs.session.webRequest.checkRequest({ url, resourceType, webContentsId: guest.id }, v => { outcome = v; });
+    return outcome;
+  };
+  // Same origin and allowed public origin pass; loopback/private/disallowed public are blocked
+  assert.deepEqual(check(frameUrl, "subFrame"), { cancel: false });
+  assert.deepEqual(check("https://api.allowed.test/v1/data"), { cancel: false });
+  assert.deepEqual(check("http://127.0.0.1:8799/api/secret"), { cancel: true });
+  assert.deepEqual(check("http://192.168.1.25/internal"), { cancel: true });
+  assert.deepEqual(check("https://evil.example/exfil"), { cancel: true });
+  const diags = services.mcpAppSandbox.getDiagnostics(owner.id, mcp.id);
+  assert.equal(diags.filter(d => d.type === "network-blocked").length, 3);
+
+  // Updating permission declarations dynamically unlocks authorized targets
+  assert.equal(services.mcpAppSandbox.setPermissionDeclarations(owner.id, mcp.id, {
+    "loopback-network": true,
+    "local-network": true,
+    allowedOrigins: ["https://api.allowed.test", "http://127.0.0.1:8799", "http://192.168.1.25"],
+  }), true);
+  assert.deepEqual(check("http://127.0.0.1:8799/api/ok"), { cancel: false });
+  assert.deepEqual(check("http://192.168.1.25/ok"), { cancel: false });
+  assert.deepEqual(check("https://evil.example/still-blocked"), { cancel: true });
+
+  // End-to-end IPC + preload wiring for prepare options, setPermissionDeclarations, getDiagnostics, navigation & shortcut
+  const ipcHandlersMap = new Map();
+  const moduleBox = { exports: {} };
+  vm.runInNewContext(readFileSync(path.join(__dirname, "ipc-handlers.js"), "utf8"), {
+    module: moduleBox, process, console, __dirname, Buffer, URL, setTimeout, clearTimeout,
+    require: name => name === "electron"
+      ? { ipcMain: { on() {}, handle(ch, fn) { ipcHandlersMap.set(ch, fn); } } }
+      : require(name),
+  });
+  const win = { webContents: owner, isDestroyed: () => false };
+  moduleBox.exports.init({
+    getWindowForSender: s => s === owner ? win : null,
+    getWindowRecord: () => ({ windowInstanceId: "sandbox-ipc-win" }),
+    getRuntimeConfig: () => ({ apiBaseUrl: "http://127.0.0.1:8799", wsBaseUrl: "ws://127.0.0.1:8799" }),
+    getMcpAppSandbox: () => services.mcpAppSandbox,
+    getVisualizationSandbox: () => services.visualizations,
+  });
+  moduleBox.exports.registerIpcHandlers();
+
+  const preloadIpc = new EventEmitter();
+  const event = { sender: owner, senderFrame: owner.mainFrame };
+  preloadIpc.sendSync = () => ({ apiBaseUrl: "http://127.0.0.1:8799", wsBaseUrl: "ws://127.0.0.1:8799" });
+  preloadIpc.invoke = (ch, ...args) => Promise.resolve(ipcHandlersMap.get(ch)(event, ...args));
+  const dispatchedEvents = [];
+  let exposed;
+  vm.runInNewContext(readFileSync(path.join(__dirname, "preload.js"), "utf8"), {
+    require: () => ({ ipcRenderer: preloadIpc, contextBridge: { exposeInMainWorld(_k, v) { exposed = v; } } }),
+    process: { env: {}, argv: [], contextIsolated: true, platform: process.platform, arch: process.arch },
+    window: { dispatchEvent: e => dispatchedEvents.push(e) },
+    Event: class { constructor(type) { this.type = type; } },
+    CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init?.detail; } },
+    console,
+  });
+  const prepared = await exposed.desktop.mcpAppSandbox.prepare(frameUrl, {
+    permissionDeclarations: { "local-network": true },
+    allowedOrigins: ["https://api.allowed.test"],
+  });
+  assert.equal(await exposed.desktop.mcpAppSandbox.setPermissionDeclarations(prepared.id, { "loopback-network": true }), true);
+  assert.ok(Array.isArray(await exposed.desktop.mcpAppSandbox.getDiagnostics(prepared.id)));
+
+  const navEvents = [], shortcutEvents = [];
+  const offNav = exposed.desktop.mcpAppSandbox.onNavigation(p => navEvents.push(p));
+  const offShortcut = exposed.desktop.mcpAppSandbox.onShortcut(p => shortcutEvents.push(p));
+  preloadIpc.emit("minicode:sandbox:navigation", {}, { surfaceId: prepared.id, direction: "back" });
+  preloadIpc.emit("minicode:sandbox:shortcut", {}, { surfaceId: prepared.id, key: "k", shift: false });
+  assert.equal(navEvents.length, 1);
+  assert.equal(navEvents[0].direction, "back");
+  assert.equal(shortcutEvents.length, 1);
+  assert.equal(shortcutEvents[0].key, "k");
+  assert.ok(dispatchedEvents.some(e => e.type === "minicode:sandbox-navigation"));
+  assert.ok(dispatchedEvents.some(e => e.type === "minicode:sandbox-shortcut"));
+  offNav();
+  offShortcut();
 });
 
 test("sandbox-services binds visualization and mcp guests via viewInstanceId without additionalArguments", () => {
@@ -415,6 +563,7 @@ app.whenReady().then(async () => {
   if (process.platform !== "win32") electronArgs.push("--no-sandbox");
   electronArgs.push(probeFile);
   const child = spawn(electronPath, electronArgs, { cwd: __dirname, env, stdio: ["ignore", "pipe", "pipe"] });
+  t.after(() => { if (child.exitCode === null) try { child.kill("SIGKILL"); } catch {} });
   let stderr = "";
   child.stderr.on("data", chunk => { stderr += chunk.toString(); });
   const [code] = await once(child, "close");
@@ -425,4 +574,709 @@ app.whenReady().then(async () => {
   assert.equal(report.attached, 2);
   assert.equal(report.finished.length, 2, JSON.stringify(report));
   assert.equal(report.failed.length, 0, JSON.stringify(report.failed));
+});
+
+test("MCP annotation runtime runs strictly inside CDP isolated world, rejects main-world spoofing, and bridges setAnnotationState/onAnnotationEvent", async () => {
+  const path = require("node:path");
+  const { createSandboxServices } = require("./sandbox-services");
+  const { MCP_ANNOTATION_WORLD_NAME, MCP_ANNOTATION_BINDING_NAME } = require("./mcp-annotation-runtime");
+  const byPartition = new Map();
+  const session = {
+    fromPartition(partition) {
+      if (byPartition.has(partition)) return byPartition.get(partition);
+      const s = {
+        partition,
+        on() {},
+        removeListener() {},
+        protocol: { handle() {}, unhandle() {} },
+        webRequest: { onBeforeRequest(handler) { this.checkRequest = handler; } },
+        setPermissionRequestHandler() {},
+        setPermissionCheckHandler() {},
+        async clearData() {},
+      };
+      byPartition.set(partition, s);
+      return s;
+    },
+  };
+  const ipcMain = { on() {} };
+  const services = createSandboxServices({ session, ipcMain, logger() {} });
+  const owner = new EventEmitter();
+  owner.id = 91;
+  owner.isDestroyed = () => false;
+  const ownerSent = [];
+  owner.send = (channel, payload) => ownerSent.push({ channel, payload });
+  services.attachOwner(owner);
+
+  const frameUrl = `http://mcp-app-${"c".repeat(48)}.localhost:8801/mcp-app/frame/iso_1`;
+  const mcp = services.mcpAppSandbox.prepare(owner.id, frameUrl, "http://127.0.0.1:8801");
+  const prefs = {};
+  owner.emit("will-attach-webview", { preventDefault() { assert.fail("unexpected preventDefault"); } }, prefs, {
+    src: mcp.src, partition: mcp.partition, instanceId: 33,
+  });
+
+  const cdpCalls = [];
+  const dbg = new EventEmitter();
+  dbg.attached = false;
+  dbg.attach = () => { dbg.attached = true; };
+  dbg.isAttached = () => dbg.attached;
+  dbg.detach = () => { dbg.attached = false; };
+  dbg.sendCommand = async (method, params) => {
+    cdpCalls.push({ method, params });
+    if (method === "Page.getFrameTree") {
+      return { frameTree: { frame: { id: "root-frame" }, childFrames: [{ frame: { id: "child-frame" } }] } };
+    }
+    if (method === "Page.createIsolatedWorld") {
+      return { executionContextId: 777 };
+    }
+    if (method === "Runtime.evaluate") {
+      return { result: { value: true } };
+    }
+    return {};
+  };
+
+  const guest = new EventEmitter();
+  guest.id = 701;
+  guest.viewInstanceId = 33;
+  guest.session = prefs.session;
+  guest.debugger = dbg;
+  guest.getURL = () => "";
+  guest.setWindowOpenHandler = () => {};
+  owner.emit("did-attach-webview", {}, guest);
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
+
+  const addBinding = cdpCalls.find(c => c.method === "Runtime.addBinding");
+  assert.deepEqual(addBinding?.params, {
+    name: MCP_ANNOTATION_BINDING_NAME,
+    executionContextName: MCP_ANNOTATION_WORLD_NAME,
+  });
+  const newDoc = cdpCalls.find(c => c.method === "Page.addScriptToEvaluateOnNewDocument");
+  assert.equal(newDoc?.params?.worldName, MCP_ANNOTATION_WORLD_NAME);
+  const isolatedWorld = cdpCalls.find(c => c.method === "Page.createIsolatedWorld");
+  assert.equal(isolatedWorld?.params?.frameId, "child-frame");
+  assert.equal(isolatedWorld?.params?.worldName, MCP_ANNOTATION_WORLD_NAME);
+  assert.equal(isolatedWorld?.params?.grantUniveralAccess, false);
+
+  // Untrusted main-world spoof (executionContextId !== 777) must be rejected and logged
+  dbg.emit("message", {}, "Runtime.bindingCalled", {
+    name: MCP_ANNOTATION_BINDING_NAME,
+    executionContextId: 1,
+    payload: JSON.stringify({ type: "element-selected", selector: "#spoofed" }),
+  });
+  assert.equal(ownerSent.filter(m => m.channel === "minicode:mcpApp:annotationEvent").length, 0);
+  const diagnostics = services.mcpAppSandbox.getDiagnostics(owner.id, mcp.id);
+  assert.ok(diagnostics.some(d => d.type === "annotation-bridge-rejected"));
+
+  // Legitimate isolated-world event (executionContextId === 777) reaches host renderer
+  dbg.emit("message", {}, "Runtime.bindingCalled", {
+    name: MCP_ANNOTATION_BINDING_NAME,
+    executionContextId: 777,
+    payload: JSON.stringify({ type: "element-selected", selector: "#real-btn" }),
+  });
+  const forwarded = ownerSent.filter(m => m.channel === "minicode:mcpApp:annotationEvent");
+  assert.equal(forwarded.length, 1);
+  assert.equal(forwarded[0].payload.surfaceId, mcp.id);
+  assert.equal(forwarded[0].payload.selector, "#real-btn");
+
+  // setAnnotationState runs control expression inside the isolated contextId 777
+  const applied = await services.mcpAppSandbox.setAnnotationState(owner.id, mcp.id, { mode: "comment", markersVisible: true });
+  assert.equal(applied, true);
+  const lastEval = cdpCalls.filter(c => c.method === "Runtime.evaluate").at(-1);
+  assert.equal(lastEval.params.contextId, 777);
+  assert.match(lastEval.params.expression, /"mode":"comment"/);
+
+  // Verify preload exposes setAnnotationState and onAnnotationEvent
+  const preloadListeners = new Map();
+  const invoked = [];
+  let exposed = null;
+  vm.runInNewContext(readFileSync(path.join(__dirname, "preload.js"), "utf8"), {
+    require: name => {
+      assert.equal(name, "electron");
+      return {
+        contextBridge: { exposeInMainWorld: (_k, v) => { exposed = v; } },
+        ipcRenderer: {
+          sendSync: ch => ch === "minicode:runtime:get" ? { apiBaseUrl: "http://127.0.0.1:8000", wsBaseUrl: "ws://127.0.0.1:8000", runtimeToken: "tok", revision: 1 } : null,
+          invoke: (ch, ...args) => { invoked.push({ ch, args }); return Promise.resolve(true); },
+          on: (ch, fn) => {
+            if (!preloadListeners.has(ch)) preloadListeners.set(ch, new Set());
+            preloadListeners.get(ch).add(fn);
+          },
+          removeListener: (ch, fn) => { preloadListeners.get(ch)?.delete(fn); },
+          send() {},
+        },
+      };
+    },
+    process: { argv: [], env: {}, platform: "darwin", arch: "arm64", contextIsolated: true },
+    window: { addEventListener() {}, dispatchEvent() {}, location: { reload() {} } },
+    Event: class Event { constructor(type) { this.type = type; } },
+    CustomEvent: class CustomEvent { constructor(type, init) { this.type = type; this.detail = init?.detail; } },
+  });
+  await exposed.desktop.mcpAppSandbox.setAnnotationState(mcp.id, { mode: "design" });
+  assert.deepEqual(JSON.parse(JSON.stringify(invoked[0])), { ch: "minicode:mcpApp:setAnnotationState", args: [mcp.id, { mode: "design" }] });
+  const received = [];
+  const off = exposed.desktop.mcpAppSandbox.onAnnotationEvent(payload => received.push(payload));
+  for (const fn of preloadListeners.get("minicode:mcpApp:annotationEvent") || []) {
+    fn({}, { surfaceId: mcp.id, type: "element-selected" });
+  }
+  assert.equal(received.length, 1);
+  assert.equal(received[0].surfaceId, mcp.id);
+  off();
+});
+
+test("visualization sandbox removes allow-same-origin, enforces dynamic CSP & unhandledrejection, blocks subframe loopback, and disposes sessions on release", async t => {
+  const { JSDOM } = require("jsdom");
+  const { createSandboxServices } = require("./sandbox-services");
+  const widgetRuntime = require("./visualization-sandbox/widget-runtime");
+
+  // 1. Dynamic CSP builder + disableNetworkRequests
+  const customCsp = widgetRuntime.buildDocumentCsp({
+    resourceDomains: ["https://cdn.example.com"],
+    connectDomains: ["https://api.example.com"],
+    frameDomains: ["https://embed.example.com"],
+    includeDefaultDomains: false,
+  });
+  assert.match(customCsp, /script-src 'unsafe-inline' 'unsafe-eval' blob: data: https:\/\/cdn\.example\.com/);
+  assert.match(customCsp, /connect-src blob: data: https:\/\/api\.example\.com/);
+  assert.match(customCsp, /frame-src https:\/\/embed\.example\.com/);
+  const offlineCsp = widgetRuntime.buildDocumentCsp({ connectDomains: ["https://api.example.com"] }, { disableNetworkRequests: true });
+  assert.equal(offlineCsp.includes("https://"), false);
+
+  // 2. srcdoc iframe uses sandbox="allow-scripts" (no allow-same-origin), blocks openExternal when disabled, and reports unhandledrejection
+  const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "https://viz-check.test/" });
+  const hostMessages = new EventTarget();
+  const guestEvents = new EventTarget();
+  const hostCalls = [];
+  const rt = widgetRuntime.create({
+    document: dom.window.document,
+    DOMParser: dom.window.DOMParser,
+    crypto: { randomUUID: () => "run-sec-1" },
+    addEventListener: hostMessages.addEventListener.bind(hostMessages),
+    removeEventListener: hostMessages.removeEventListener.bind(hostMessages),
+  }, async (name, args) => {
+    hostCalls.push({ name, args });
+    return undefined;
+  });
+  t.after(() => {
+    guestEvents.dispatchEvent(new Event("pagehide"));
+    rt.dispose();
+    dom.window.close();
+  });
+  const eventsIter = rt.run({
+    html: "<section>Viz</section>",
+    widgetId: "w-1",
+    csp: { connectDomains: ["https://api.example.com"] },
+    disableExternalNavigation: true,
+  });
+  const frame = dom.window.document.querySelector("iframe");
+  assert.equal(frame.getAttribute("sandbox"), "allow-scripts");
+  assert.equal(frame.getAttribute("sandbox").includes("allow-same-origin"), false);
+  const authored = new dom.window.DOMParser().parseFromString(frame.srcdoc, "text/html");
+  assert.match(authored.querySelector('meta[http-equiv="Content-Security-Policy"]').content, /https:\/\/api\.example\.com/);
+
+  const sdkSource = authored.querySelector("head > script").textContent;
+  const guestGlobal = vm.runInNewContext(`${sdkSource}\nglobalThis`, {
+    document: authored,
+    MessageChannel,
+    CustomEvent: dom.window.CustomEvent,
+    setTimeout,
+    clearTimeout,
+    queueMicrotask,
+    addEventListener: guestEvents.addEventListener.bind(guestEvents),
+    removeEventListener: guestEvents.removeEventListener.bind(guestEvents),
+    dispatchEvent: guestEvents.dispatchEvent.bind(guestEvents),
+    parent: {
+      postMessage(message, _origin, transfer) {
+        const ev = new Event("message");
+        Object.defineProperties(ev, {
+          source: { value: frame.contentWindow },
+          data: { value: structuredClone(message, { transfer }) },
+        });
+        hostMessages.dispatchEvent(ev);
+      },
+    },
+  });
+  // Dispatch unhandledrejection before microtask run_complete so it lands in the run event iterator
+  const initialRejection = Object.assign(new Event("unhandledrejection"), { reason: new Error("initial chart promise failed") });
+  guestEvents.dispatchEvent(initialRejection);
+  const initialEvents = [];
+  for (let i = 0; i < 3; i++) {
+    const step = await eventsIter.next();
+    if (step.done) break;
+    initialEvents.push(step.value);
+  }
+  assert.equal(initialEvents[0].type, "error");
+  assert.equal(initialEvents[0].error.message, "initial chart promise failed");
+  assert.equal(initialEvents.at(-1).type, "run_complete");
+  assert.equal(initialEvents.at(-1).wasFatalError, true);
+
+  // Post-render unhandledrejection is forwarded to host notifyEnvironmentError
+  const postRejection = Object.assign(new Event("unhandledrejection"), { reason: new Error("post-render rejection") });
+  guestEvents.dispatchEvent(postRejection);
+  await new Promise(resolve => setTimeout(resolve, 25));
+  assert.ok(hostCalls.some(c => c.name === "notifyEnvironmentError" && c.args[0]?.message === "post-render rejection"));
+
+  await assert.rejects(() => guestGlobal.openai.openExternal({ href: "https://example.com" }), /External navigation is disabled/);
+
+  // 3. Visualization session disposes cleanly on release and blocks loopback/private subframe access
+  let unhandledCount = 0;
+  let clearedStorage = 0;
+  let clearedCache = 0;
+  const byPartition = new Map();
+  const session = {
+    fromPartition(partition) {
+      if (byPartition.has(partition)) return byPartition.get(partition);
+      const s = {
+        partition,
+        on() {},
+        removeListener() {},
+        protocol: { handle() {}, unhandle() { unhandledCount += 1; } },
+        webRequest: { onBeforeRequest(handler) { this.checkRequest = handler; } },
+        setPermissionRequestHandler() {},
+        setPermissionCheckHandler() {},
+        clearStorageData: async () => { clearedStorage += 1; },
+        clearCache: async () => { clearedCache += 1; },
+      };
+      byPartition.set(partition, s);
+      return s;
+    },
+  };
+  const services = createSandboxServices({ session, ipcMain: { on() {} }, logger() {} });
+  const owner = new EventEmitter();
+  owner.id = 92;
+  owner.isDestroyed = () => false;
+  services.attachOwner(owner);
+
+  const viz = services.visualizations.prepare(owner.id, {
+    sandboxId: "sb-dispose", initId: "init-dispose", scopeId: "t-dispose", locale: "en-US",
+  });
+  assert.equal(services.visualizations.getActiveSessionCount(), 1);
+  const prefs = {};
+  owner.emit("will-attach-webview", { preventDefault() {} }, prefs, {
+    src: viz.src, partition: viz.partition, instanceId: 44,
+  });
+  const guest = new EventEmitter();
+  guest.id = 801; guest.viewInstanceId = 44; guest.session = prefs.session;
+  guest.getURL = () => ""; guest.setWindowOpenHandler = () => {};
+  owner.emit("did-attach-webview", {}, guest);
+
+  let loopbackBlocked;
+  prefs.session.webRequest.checkRequest(
+    { url: "http://127.0.0.1:8000/api/secret", resourceType: "xhr", webContentsId: guest.id },
+    value => { loopbackBlocked = value; },
+  );
+  assert.deepEqual(loopbackBlocked, { cancel: true });
+
+  let privateBlocked;
+  prefs.session.webRequest.checkRequest(
+    { url: "http://192.168.1.50/admin", resourceType: "subFrame", webContentsId: guest.id },
+    value => { privateBlocked = value; },
+  );
+  assert.deepEqual(privateBlocked, { cancel: true });
+
+  let frameNavPrevented = false;
+  guest.emit("will-frame-navigate", { isMainFrame: false, url: "http://127.0.0.1:9222/json", preventDefault() { frameNavPrevented = true; } });
+  assert.equal(frameNavPrevented, true);
+
+  let badUrlBlocked;
+  prefs.session.webRequest.checkRequest(
+    { url: "not-a-valid-url://[::1", resourceType: "xhr", webContentsId: guest.id },
+    value => { badUrlBlocked = value; },
+  );
+  assert.deepEqual(badUrlBlocked, { cancel: true });
+
+  services.visualizations.release(owner.id, viz.id);
+  assert.equal(services.visualizations.getActiveSessionCount(), 0);
+  assert.equal(unhandledCount, 1);
+  assert.equal(clearedStorage, 1);
+  assert.equal(clearedCache, 1);
+});
+
+test("DTX-02: visualization sandbox enforces disableNetwork at CSP + network layers, strips loopback CSP sources, requires channelToken, and supports CDP freeze + findInPage", async () => {
+  const widgetRuntime = require("./visualization-sandbox/widget-runtime");
+  const { createSandboxServices } = require("./sandbox-services");
+
+  // 1) buildDocumentCsp supports disableNetwork alias & strips loopback/private hosts
+  const cspWithLocal = widgetRuntime.buildDocumentCsp({
+    resourceDomains: ["https://cdn.tailwindcss.com", "http://127.0.0.1:8000", "http://localhost:3000", "http://192.168.1.5"],
+    connectDomains: ["https://api.example.com", "http://[::1]:9000"],
+    includeDefaultDomains: false,
+  });
+  assert.equal(cspWithLocal.includes("https://cdn.tailwindcss.com"), true);
+  assert.equal(cspWithLocal.includes("127.0.0.1"), false);
+  assert.equal(cspWithLocal.includes("localhost"), false);
+  assert.equal(cspWithLocal.includes("192.168.1.5"), false);
+  assert.equal(cspWithLocal.includes("[::1]"), false);
+
+  const disabledNetCsp = widgetRuntime.buildDocumentCsp({
+    disableNetwork: true,
+    resourceDomains: ["https://cdn.tailwindcss.com"],
+  });
+  assert.equal(disabledNetCsp.includes("https://"), false);
+
+  // 2) Network-layer disableNetwork, CDP Page.setWebLifecycleState freeze/active, and findInPage/stopFindInPage
+  const byPartition = new Map();
+  const cdpCalls = [];
+  const findCalls = [];
+  const session = {
+    fromPartition(partition) {
+      if (byPartition.has(partition)) return byPartition.get(partition);
+      const s = {
+        partition,
+        on() {},
+        removeListener() {},
+        protocol: { handle(_scheme, fn) { this.handler = fn; }, unhandle() {} },
+        webRequest: { onBeforeRequest(fn) { this.checkRequest = fn; } },
+        setPermissionRequestHandler() {},
+        setPermissionCheckHandler() {},
+        clearStorageData: async () => {},
+        clearCache: async () => {},
+      };
+      byPartition.set(partition, s);
+      return s;
+    },
+  };
+  const services = createSandboxServices({ session, ipcMain: { on() {} }, logger() {} });
+  const owner = new EventEmitter();
+  owner.id = 95;
+  owner.isDestroyed = () => false;
+  services.attachOwner(owner);
+
+  const viz = services.visualizations.prepare(owner.id, {
+    sandboxId: "sb-offline", initId: "init-offline", scopeId: "t-offline", locale: "en-US", disableNetwork: true,
+  });
+  assert.equal(viz.disableNetwork, true);
+  const prefs = {};
+  owner.emit("will-attach-webview", { preventDefault() {} }, prefs, {
+    src: viz.src, partition: viz.partition, instanceId: 55,
+  });
+  let dbgAttached = false;
+  const guest = Object.assign(new EventEmitter(), {
+    id: 855,
+    viewInstanceId: 55,
+    session: prefs.session,
+    getURL: () => "",
+    isDestroyed: () => false,
+    setWindowOpenHandler() {},
+    debugger: {
+      isAttached: () => dbgAttached,
+      attach(ver) { dbgAttached = true; cdpCalls.push({ op: "attach", ver }); },
+      detach() { dbgAttached = false; cdpCalls.push({ op: "detach" }); },
+      async sendCommand(method, params) { cdpCalls.push({ op: "send", method, params }); return {}; },
+    },
+    findInPage(text, opts) { findCalls.push({ op: "find", text, opts }); return 77; },
+    stopFindInPage(action) { findCalls.push({ op: "stop", action }); },
+  });
+  owner.emit("did-attach-webview", {}, guest);
+
+  let extDecision;
+  prefs.session.webRequest.checkRequest(
+    { url: "https://cdn.tailwindcss.com/app.js", resourceType: "script", webContentsId: guest.id },
+    res => { extDecision = res; },
+  );
+  assert.deepEqual(extDecision, { cancel: true }, "disableNetwork must block external HTTPS requests at network layer too");
+
+  const frozen = await services.visualizations.setGuestLifecycle(owner.id, viz.id, "frozen");
+  assert.deepEqual(frozen, { ok: true, state: "frozen" });
+  const active = await services.visualizations.setGuestLifecycle(owner.id, viz.id, "active");
+  assert.deepEqual(active, { ok: true, state: "active" });
+  assert.ok(cdpCalls.some(c => c.method === "Page.setWebLifecycleState" && c.params.state === "frozen"));
+  assert.ok(cdpCalls.some(c => c.method === "Page.setWebLifecycleState" && c.params.state === "active"));
+
+  const found = services.visualizations.findInPage(owner.id, viz.id, "Revenue", { matchCase: true });
+  assert.deepEqual(found, { ok: true, requestId: 77 });
+  assert.equal(services.visualizations.stopFindInPage(owner.id, viz.id, "clearSelection"), true);
+  assert.equal(findCalls.length, 2);
+
+  guest.emit("destroyed");
+  assert.equal(dbgAttached, false, "lazy CDP lifecycle debugger must detach on guest destroy");
+  services.visualizations.release(owner.id, viz.id);
+
+  // W10DW4-08: widget-runtime buildDocumentCsp blocks IPv4-mapped IPv6, 0.0.0.0, and trailing-dot localhost
+  const mappedCsp = widgetRuntime.buildDocumentCsp({
+    connectDomains: [
+      "http://[::ffff:127.0.0.1]:8080",
+      "http://[::ffff:7f00:1]:8080",
+      "http://[::ffff:192.168.1.5]:3000",
+      "http://[::ffff:10.0.0.1]:9000",
+      "http://[::ffff:172.16.0.5]:9000",
+      "http://[::ffff:169.254.169.254]",
+      "http://0.0.0.0:8000",
+      "http://localhost.:8000",
+      "https://api.example.com",
+    ],
+    includeDefaultDomains: false,
+  });
+  assert.equal(mappedCsp.includes("ffff"), false, "IPv4-mapped IPv6 local/private hosts must be stripped from CSP");
+  assert.equal(mappedCsp.includes("0.0.0.0"), false, "0.0.0.0 must be stripped from CSP");
+  assert.equal(mappedCsp.includes("localhost"), false, "trailing-dot localhost. must be stripped from CSP");
+  assert.match(mappedCsp, /connect-src blob: data: https:\/\/api\.example\.com/);
+});
+
+test("DESKTOP-05 & W9FDR-07: per-app MCP partition isolation, preload empty-frame/shortcut/side-button guards, and ipc-message host relay dedup", () => {
+  const path = require("node:path");
+  const { createSandboxServices } = require("./sandbox-services");
+  const byPartition = new Map();
+  const session = {
+    fromPartition(partition) {
+      if (byPartition.has(partition)) return byPartition.get(partition);
+      const s = {
+        partition,
+        setPermissionCheckHandler() {},
+        setPermissionRequestHandler() {},
+        on() {},
+        webRequest: { onBeforeRequest() {} },
+        protocol: { handle() {} },
+        clearCache: async () => {},
+        clearStorageData: async () => {},
+      };
+      byPartition.set(partition, s);
+      return s;
+    },
+  };
+  let now = 1_000;
+  const services = createSandboxServices({
+    session,
+    ipcMain: { on() {} },
+    clock: () => now,
+    logger() {},
+  });
+  const owner = new EventEmitter();
+  owner.id = 95;
+  owner.isDestroyed = () => false;
+  const ownerSent = [];
+  owner.send = (ch, payload) => ownerSent.push({ ch, payload });
+  services.attachOwner(owner);
+
+  const frameUrl = `http://mcp-app-${"d".repeat(48)}.localhost:8799/mcp-app/frame/app_iso`;
+  const appA = services.mcpAppSandbox.prepare(owner.id, frameUrl, "http://127.0.0.1:8799", { appId: "github-app" });
+  const appB = services.mcpAppSandbox.prepare(owner.id, frameUrl, "http://127.0.0.1:8799", { appId: "linear-app" });
+  assert.match(appA.partition, /^persist:minicode-mcp-app-[a-f0-9]{32}$/);
+  assert.match(appB.partition, /^persist:minicode-mcp-app-[a-f0-9]{32}$/);
+  assert.notEqual(appA.partition, appB.partition, "distinct MCP apps must receive isolated partitions");
+
+  // Attach guest for appA and verify ipc-message relay + deduplication with before-mouse-event/before-input-event
+  const prefs = {};
+  owner.emit("will-attach-webview", { preventDefault() { assert.fail("unexpected preventDefault"); } }, prefs, {
+    src: appA.src, partition: appA.partition, instanceId: 55,
+  });
+  const guest = new EventEmitter();
+  guest.id = 755;
+  guest.viewInstanceId = 55;
+  guest.session = prefs.session;
+  guest.getURL = () => "";
+  guest.setWindowOpenHandler = () => {};
+  let devToolsOpens = 0;
+  guest.isDevToolsOpened = () => false;
+  guest.openDevTools = () => { devToolsOpens += 1; };
+  owner.emit("did-attach-webview", {}, guest);
+
+  guest.emit("before-mouse-event", { preventDefault() {} }, { type: "mouseDown", button: 3 });
+  guest.emit("ipc-message", {}, "minicode:mcpApp:mouseNavigation", { direction: "back" }); // deduped within 150ms
+  assert.equal(ownerSent.filter(e => e.ch === "minicode:sandbox:navigation").length, 1);
+
+  now += 200;
+  guest.emit("ipc-message", {}, "minicode:mcpApp:mouseNavigation", { direction: "forward" });
+  assert.equal(ownerSent.filter(e => e.ch === "minicode:sandbox:navigation").length, 2);
+  assert.equal(ownerSent.at(-1).payload.direction, "forward");
+
+  guest.emit("ipc-message", {}, "minicode:mcpApp:shortcut", { key: "k", shift: false });
+  assert.equal(ownerSent.filter(e => e.ch === "minicode:sandbox:shortcut").length, 1);
+  assert.equal(ownerSent.at(-1).payload.key, "k");
+
+  guest.emit("ipc-message", {}, "minicode:mcpApp:openDevTools");
+  assert.equal(devToolsOpens, 1);
+
+  // Preload empty-frame guard, side-button single emission, and shortcut/DevTools forwarding
+  const winListeners = new Map();
+  const ipcOn = new Map();
+  const sentToHost = [];
+  let iframe = null;
+  vm.runInNewContext(readFileSync(path.join(__dirname, "mcp-app-preload.js"), "utf8"), {
+    URL,
+    document: { querySelector: () => iframe },
+    window: { addEventListener: (name, cb) => winListeners.set(name, cb) },
+    require: (name) => {
+      assert.equal(name, "electron");
+      return {
+        ipcRenderer: {
+          on: (ch, cb) => ipcOn.set(ch, cb),
+          sendToHost: (ch, payload) => sentToHost.push({ ch, payload }),
+        },
+      };
+    },
+  });
+
+  // Empty / disconnected / about:blank frame drops messages silently
+  iframe = { isConnected: false, src: "http://mcp-app.localhost:8799/frame", contentWindow: { postMessage() { assert.fail("disconnected iframe must not receive messages"); } } };
+  ipcOn.get("minicode:mcpApp:message")(null, { hello: 1 });
+  winListeners.get("message")({ source: iframe.contentWindow, origin: "http://mcp-app.localhost:8799", data: { forged: 1 } });
+  iframe = { isConnected: true, src: "about:blank", contentWindow: { postMessage() { assert.fail("about:blank iframe must not receive messages"); } } };
+  ipcOn.get("minicode:mcpApp:message")(null, { hello: 2 });
+  assert.equal(sentToHost.length, 0);
+
+  // Side mouse button triggers once on mouseup only
+  for (const type of ["mousedown", "mouseup", "auxclick"]) {
+    winListeners.get(type)({ type, button: 3, isTrusted: true, preventDefault() {}, stopImmediatePropagation() {} });
+  }
+  assert.equal(sentToHost.filter(x => x.ch === "minicode:mcpApp:mouseNavigation").length, 1);
+
+  // Cmd/Ctrl+K and F12 forward to host
+  winListeners.get("keydown")({ isTrusted: true, metaKey: true, ctrlKey: false, altKey: false, shiftKey: false, key: "k", preventDefault() {}, stopImmediatePropagation() {} });
+  winListeners.get("keydown")({ isTrusted: true, metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, key: "F12", preventDefault() {}, stopImmediatePropagation() {} });
+  assert.ok(sentToHost.some(x => x.ch === "minicode:mcpApp:shortcut" && x.payload.key === "k"));
+  assert.ok(sentToHost.some(x => x.ch === "minicode:mcpApp:openDevTools"));
+});
+
+test("W10DW5-03: MCP App and in-memory Visualization sandbox partitions enforce managed blocked domains (including trailing dot) inside their own onBeforeRequest chains", () => {
+  const { createSandboxServices } = require("./sandbox-services");
+  const security = require("./security");
+  const byPartition = new Map();
+  const session = {
+    fromPartition(partition) {
+      if (byPartition.has(partition)) return byPartition.get(partition);
+      let reqHandler = null;
+      const s = {
+        partition,
+        websiteReportingDisabled: false,
+        setWebsiteReportingEnabled(flag) { this.websiteReportingDisabled = flag === false; },
+        setPermissionCheckHandler() {},
+        setPermissionRequestHandler() {},
+        on() {},
+        webRequest: {
+          onBeforeRequest(fn) { reqHandler = fn; },
+          checkRequest(details, cb) { return reqHandler(details, cb); },
+        },
+        protocol: { handle() {} },
+        clearCache: async () => {},
+        clearStorageData: async () => {},
+      };
+      byPartition.set(partition, s);
+      return s;
+    },
+  };
+  const services = createSandboxServices({
+    session,
+    ipcMain: { on() {} },
+    logger() {},
+    getManagedBlockedHosts: () => new Set(["evil.com", "*.denied.corp"]),
+  });
+  const owner = new EventEmitter();
+  owner.id = 99;
+  owner.isDestroyed = () => false;
+  owner.send = () => {};
+  services.attachOwner(owner);
+
+  // 1) MCP App partition blocks managed-denied hosts (with trailing dot) even when allowedOrigins permits "*"
+  const frameUrl = `http://mcp-app-${"e".repeat(48)}.localhost:8799/mcp-app/frame/w10dw5`;
+  const mcp = services.mcpAppSandbox.prepare(owner.id, frameUrl, "http://127.0.0.1:8799", {
+    allowedOrigins: ["*"],
+  });
+  const mcpPrefs = {};
+  owner.emit("will-attach-webview", { preventDefault() { assert.fail("unexpected preventDefault"); } }, mcpPrefs, {
+    src: mcp.src, partition: mcp.partition, instanceId: 61,
+  });
+  const mcpGuest = Object.assign(new EventEmitter(), {
+    id: 861, viewInstanceId: 61, session: mcpPrefs.session, getURL: () => "", setWindowOpenHandler() {},
+  });
+  owner.emit("did-attach-webview", {}, mcpGuest);
+  assert.equal(security.isManagedNetworkSession(mcpPrefs.session), true);
+  assert.equal(mcpPrefs.session.websiteReportingDisabled, true);
+
+  let mcpMainBlocked = null;
+  mcpPrefs.session.webRequest.checkRequest({ url: "https://evil.com./frame", resourceType: "mainFrame", webContentsId: mcpGuest.id }, r => { mcpMainBlocked = r; });
+  assert.deepEqual(mcpMainBlocked, { cancel: true });
+  let mcpBlocked = null;
+  mcpPrefs.session.webRequest.checkRequest({ url: "https://evil.com./steal", resourceType: "xhr", webContentsId: mcpGuest.id }, r => { mcpBlocked = r; });
+  assert.deepEqual(mcpBlocked, { cancel: true });
+  let mcpAllowed = null;
+  mcpPrefs.session.webRequest.checkRequest({ url: "https://safe.example/ok", resourceType: "xhr", webContentsId: mcpGuest.id }, r => { mcpAllowed = r; });
+  assert.deepEqual(mcpAllowed, { cancel: false });
+
+  // 2) In-memory Visualization partition blocks managed-denied hosts (with trailing dot) inside its own onBeforeRequest
+  const viz = services.visualizations.prepare(owner.id, {
+    sandboxId: "sb-w10dw5",
+    initId: "init-w10dw5",
+    scopeId: "scope-w10dw5",
+    locale: "en-US",
+  });
+  const vizPrefs = {};
+  owner.emit("will-attach-webview", { preventDefault() { assert.fail("unexpected preventDefault"); } }, vizPrefs, {
+    src: viz.src, partition: viz.partition, instanceId: 62,
+  });
+  const vizGuest = Object.assign(new EventEmitter(), {
+    id: 862, viewInstanceId: 62, session: vizPrefs.session, getURL: () => "", setWindowOpenHandler() {},
+  });
+  owner.emit("did-attach-webview", {}, vizGuest);
+  assert.equal(security.isManagedNetworkSession(vizPrefs.session), true);
+  assert.equal(vizPrefs.session.websiteReportingDisabled, true);
+
+  let vizBlocked = null;
+  vizPrefs.session.webRequest.checkRequest({ url: "https://sub.denied.corp./script.js", resourceType: "script", webContentsId: vizGuest.id }, r => { vizBlocked = r; });
+  assert.deepEqual(vizBlocked, { cancel: true });
+  let vizAllowed = null;
+  vizPrefs.session.webRequest.checkRequest({ url: "https://cdn.jsdelivr.net/npm/chart.js", resourceType: "script", webContentsId: vizGuest.id }, r => { vizAllowed = r; });
+  assert.deepEqual(vizAllowed, { cancel: false });
+});
+
+test("DESK-007: clearMcpAppData clears pre-restart persisted MCP connector and isolated app partitions on disk", async (t) => {
+  const fs = require("node:fs");
+  const os = require("node:os");
+  const path = require("node:path");
+  const { createSandboxServices, MCP_APP_PARTITION } = require("./sandbox-services");
+
+  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-desk007-"));
+  t.after(() => fs.rmSync(userDataDir, { recursive: true, force: true }));
+  const partitionsDir = path.join(userDataDir, "Partitions");
+  const diskConnDir = `minicode-mcp-conn-${"a".repeat(48)}`;
+  const diskAppDir = `minicode-mcp-app-${"b".repeat(32)}`;
+  fs.mkdirSync(path.join(partitionsDir, diskConnDir), { recursive: true });
+  fs.mkdirSync(path.join(partitionsDir, diskAppDir), { recursive: true });
+  fs.mkdirSync(path.join(partitionsDir, "minicode-embedded-browser"), { recursive: true });
+
+  const cleared = [];
+  const makeSession = () => {
+    const byPartition = new Map();
+    return {
+      defaultSession: { storagePath: userDataDir },
+      fromPartition(partition) {
+        if (byPartition.has(partition)) return byPartition.get(partition);
+        const s = {
+          partition,
+          on() {},
+          protocol: { handle() {} },
+          webRequest: { onBeforeRequest() {} },
+          setPermissionRequestHandler() {},
+          setPermissionCheckHandler() {},
+          async clearData(opts) { cleared.push({ partition, opts }); },
+        };
+        byPartition.set(partition, s);
+        return s;
+      },
+    };
+  };
+
+  // Run 1: prepare an isolated connector partition (records in durable registry)
+  const session1 = makeSession();
+  const svc1 = createSandboxServices({ session: session1, ipcMain: { on() {} }, logger() {}, userDataDir });
+  const prepared = svc1.mcpAppSandbox.prepare(
+    1,
+    `http://mcp-app-${"f".repeat(48)}.localhost:8799/mcp-app/frame/tok1`,
+    "http://127.0.0.1:8799",
+    { connectorId: "linear-workspace" },
+  );
+  assert.match(prepared.partition, /^persist:minicode-mcp-conn-/);
+
+  // Run 2 (simulated restart with fresh service instance; apps NOT reopened yet)
+  const session2 = makeSession();
+  const svc2 = createSandboxServices({ session: session2, ipcMain: { on() {} }, logger() {}, userDataDir });
+  await svc2.mcpAppSandbox.clearData();
+  const clearedPartitions = new Set(cleared.map(item => item.partition));
+  assert.equal(clearedPartitions.has(MCP_APP_PARTITION), true);
+  assert.equal(clearedPartitions.has(`persist:${diskConnDir}`), true);
+  assert.equal(clearedPartitions.has(`persist:${diskAppDir}`), true);
+  assert.equal(clearedPartitions.has(prepared.partition), true);
+  assert.equal(clearedPartitions.has("persist:minicode-embedded-browser"), false, "non-MCP browser partition must NEVER be cleared");
+  for (const item of cleared) {
+    assert.deepEqual(item.opts, { dataTypes: ["cache", "siteData"] });
+  }
 });

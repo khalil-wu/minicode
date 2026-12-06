@@ -17,6 +17,7 @@ const OPTIMISTIC_PREFERENCE_KEYS: ReadonlySet<PreferenceKey> = new Set([
   "turnCompletionNotifications",
   "permissionNotifications",
   "questionNotifications",
+  "dotNotifications",
 ]);
 
 type Snapshot = {
@@ -187,7 +188,7 @@ const webOwner = { getSnapshot: () => webSnapshot, subscribe: () => () => {}, re
 export function useDesktopPreferences() {
   const api = desktop();
   let owner: ReturnType<typeof createPreferencesOwner> = webOwner;
-  if (api) {
+  if (api?.preferences && typeof api.preferences.get === "function" && typeof api.preferences.onChanged === "function") {
     if (!owners.has(api)) owners.set(api, createPreferencesOwner(api));
     owner = owners.get(api)!;
   }

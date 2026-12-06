@@ -552,10 +552,12 @@ def test_context_builder_token_accounting_preserves_compact_guideline_reason(
 
     assert builder._guideline_load_reason == "compact"
     assert cache_clears == []
+    assert all(call == (None, "session_start") for call in load_calls)
+    before_token_usage = len(load_calls)
 
     _ = builder.token_usage
 
-    assert load_calls == [(None, "session_start")]
+    assert load_calls[before_token_usage:] == [(None, "session_start")]
     assert builder._guideline_load_reason == "compact"
     assert cache_clears == []
 

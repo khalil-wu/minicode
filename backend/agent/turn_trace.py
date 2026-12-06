@@ -14,6 +14,7 @@ import logging
 import os
 import time
 from typing import Any
+from uuid import uuid4
 
 logger = logging.getLogger("backend.agent.turn_trace")
 
@@ -24,9 +25,12 @@ _traces: dict[str, "TurnTrace"] = {}
 
 
 def _otlp_traces_enabled() -> bool:
-    return bool(
-        (os.getenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT") or os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT") or "").strip()
-    )
+    try:
+        from backend.agent.otlp_exporter import resolve_otlp_endpoint
+
+        return bool(resolve_otlp_endpoint("traces"))
+    except Exception:
+        return False
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,13 +41,14 @@ class CriticalPathSpan:
     start_ms: float
     end_ms: float
     depends_on: tuple[str, ...] = ()
+    parent_span_id: str | None = None
 
     @property
     def duration_ms(self) -> float:
         return max(0.0, float(self.end_ms) - float(self.start_ms))
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "span_id": self.span_id,
             "kind": self.kind,
             "name": self.name,
@@ -52,6 +57,9 @@ class CriticalPathSpan:
             "duration_ms": round(self.duration_ms, 3),
             "depends_on": list(self.depends_on),
         }
+        if self.parent_span_id:
+            payload["parent_span_id"] = self.parent_span_id
+        return payload
 
 
 @dataclass(frozen=True, slots=True)
@@ -205,10 +213,60 @@ def compute_critical_path_timing(spans: Sequence[CriticalPathSpan]) -> CriticalP
 class TurnTrace:
     def __init__(self, label: str) -> None:
         self.label = label
+        self.trace_id = uuid4().hex
         self.started = time.monotonic()
+        self.started_epoch_ns = time.time_ns()
         self.last = self.started
+        self.root_span_id = f"turn_root:{label}"
         self._marks: list[tuple[str, float]] = []
         self._spans: list[CriticalPathSpan] = []
+        try:
+            from backend.agent.otlp_exporter import register_otlp_event_loop
+
+            register_otlp_event_loop()
+        except Exception:
+            pass
+
+    def traceparent(self, span_id: str | None = None) -> str:
+        from backend.agent.otlp_exporter import format_traceparent
+
+        return format_traceparent(self.trace_id, span_id or self.root_span_id)
+
+    def root_span(self, *, end_ms: float | None = None) -> CriticalPathSpan:
+        resolved_end = (
+            round(max(0.0, float(end_ms)), 3)
+            if end_ms is not None
+            else round(max(0.0, (time.monotonic() - self.started) * 1000.0), 3)
+        )
+        return CriticalPathSpan(
+            span_id=self.root_span_id,
+            kind="turn",
+            name=self.label,
+            start_ms=0.0,
+            end_ms=resolved_end,
+        )
+
+    def start_llm_attempt(self, iteration_id: str, attempt_index: int, llm: Any) -> tuple[str, Any]:
+        span_id = f"llm:{iteration_id}:attempt:{attempt_index}"
+        start_ms = round(max(0.0, (time.monotonic() - self.started) * 1000.0), 3)
+        recorded = False
+
+        def finish() -> None:
+            nonlocal recorded
+            if recorded:
+                return
+            recorded = True
+            model_label = str(getattr(llm, "model", "") or getattr(getattr(llm, "_settings", None), "model", "") or "provider")
+            self.record_span(
+                span_id,
+                kind="llm",
+                name=f"llm:{model_label}",
+                start_ms=start_ms,
+                end_ms=round(max(start_ms, (time.monotonic() - self.started) * 1000.0), 3),
+                parent_span_id=self.root_span_id,
+            )
+
+        return span_id, finish
 
     def mark(self, name: str) -> None:
         if not ENABLED:
@@ -229,6 +287,7 @@ class TurnTrace:
         start_ms: float,
         end_ms: float,
         depends_on: Sequence[str] = (),
+        parent_span_id: str | None = None,
     ) -> CriticalPathSpan:
         span = CriticalPathSpan(
             span_id=str(span_id),
@@ -237,6 +296,7 @@ class TurnTrace:
             start_ms=float(start_ms),
             end_ms=float(end_ms),
             depends_on=tuple(str(dep) for dep in depends_on if str(dep)),
+            parent_span_id=str(parent_span_id).strip() or None if parent_span_id is not None else None,
         )
         if len(self._spans) >= MAX_TRACE_SPANS:
             self._spans.pop(0)

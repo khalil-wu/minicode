@@ -157,9 +157,56 @@ def select_environment(root: Path, config_path: str, worktree: Path | None = Non
         atomic_write_text(SELECTIONS_FILE, json.dumps(selections, ensure_ascii=False, indent=2))
 
 
-def bind_worktree_environment(root: Path, worktree: Path, *,
-                             git_metadata: Callable[..., Any] | None = None) -> None:
-    selected = selected_config(root, git_metadata=git_metadata)
+def resolve_environment_config_by_name(
+    root: Path,
+    environment_name: str,
+    *,
+    git_metadata: Callable[..., Any] | None = None,
+) -> Path | None:
+    """Resolve a discovered local environment TOML path by display name, filename, or path."""
+    target = str(environment_name or "").strip()
+    if not target:
+        return None
+    discovered = discover_environments(root, git_metadata=git_metadata)
+    valid = [entry for entry in discovered if entry.get("type") == "success"]
+    target_folded = target.casefold()
+    # 1. Exact config path match
+    for entry in valid:
+        config_path = str(entry.get("config_path") or "")
+        if config_path and config_path == target:
+            return Path(config_path)
+    # 2. Exact display name match (case-sensitive, then case-insensitive)
+    for entry in valid:
+        env_doc = entry.get("environment") or {}
+        name = str(env_doc.get("name") or "").strip()
+        if name and name == target:
+            return Path(entry["config_path"])
+    for entry in valid:
+        env_doc = entry.get("environment") or {}
+        name = str(env_doc.get("name") or "").strip()
+        if name and name.casefold() == target_folded:
+            return Path(entry["config_path"])
+    # 3. File name or stem match (e.g. "environment.toml" or "environment")
+    for entry in valid:
+        file_name = str(entry.get("file_name") or "").strip()
+        if file_name and (file_name.casefold() == target_folded or Path(file_name).stem.casefold() == target_folded):
+            return Path(entry["config_path"])
+    return None
+
+
+def bind_worktree_environment(
+    root: Path,
+    worktree: Path,
+    *,
+    git_metadata: Callable[..., Any] | None = None,
+    environment_name: str | None = None,
+) -> None:
+    selected: Path | None = None
+    cleaned_name = str(environment_name or "").strip()
+    if cleaned_name:
+        selected = resolve_environment_config_by_name(root, cleaned_name, git_metadata=git_metadata)
+    if selected is None:
+        selected = selected_config(root, git_metadata=git_metadata)
     if selected is None:
         select_environment(root, "", worktree)
         return
@@ -192,13 +239,32 @@ def release_worktree_environment(worktree: Path) -> None:
             atomic_write_text(SELECTIONS_FILE, json.dumps(selections, ensure_ascii=False, indent=2))
 
 
-def read_environment(root: Path, config_path: str = "") -> dict:
+def read_environment(root: Path, config_path: str = "", *, allow_invalid: bool = False) -> dict:
     path = config_path_for(root, config_path)
     exists = path.exists()
     raw = path.read_bytes() if exists else b""
-    environment = LocalEnvironment.model_validate(tomllib.loads(raw.decode("utf-8"))) if exists else None
-    return {"config_path": str(path), "revision": hashlib.sha256(raw).hexdigest(),
-            "environment": environment.model_dump(exclude_none=True) if environment is not None else None}
+    revision = hashlib.sha256(raw).hexdigest()
+    if not exists:
+        return {"config_path": str(path), "revision": revision, "environment": None}
+    try:
+        environment = LocalEnvironment.model_validate(tomllib.loads(raw.decode("utf-8")))
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError, ValidationError) as exc:
+        if not allow_invalid:
+            raise
+        return {
+            "config_path": str(path),
+            "revision": revision,
+            "environment": None,
+            "error": {
+                "code": "invalid_environment_toml",
+                "message": str(exc),
+            },
+        }
+    return {
+        "config_path": str(path),
+        "revision": revision,
+        "environment": environment.model_dump(exclude_none=True),
+    }
 
 
 def _toml_value(value) -> str:
@@ -239,8 +305,9 @@ def save_environment(root: Path, config_path: str, revision: str, environment: L
         if not action.name or not action.command: raise ValueError("Every action needs both a name and a script.")
     path = config_path_for(root, config_path)
     with file_mutation_locks([path]):
-        current = read_environment(root, str(path))
-        if current["revision"] != revision:
+        current_raw = path.read_bytes() if path.exists() else b""
+        current_revision = hashlib.sha256(current_raw).hexdigest()
+        if current_revision != revision:
             raise EnvironmentConflict("The environment file changed since it was opened. Your draft has been kept.")
         # Unknown TOML fields travel through the editable document, just as the
         # original configuration does; saving never rewrites a different file.
@@ -444,24 +511,61 @@ def environment_action(path: Path, request: LocalEnvironmentActionRequest) -> st
     return action["command"]
 
 
+def _normalize_shell_environment_delta(values: Any) -> dict[str, Any] | None:
+    if not isinstance(values, dict):
+        return None
+    raw_set = values.get("set")
+    raw_exclude = values.get("exclude")
+    if raw_set is not None and not isinstance(raw_set, dict):
+        return None
+    if raw_exclude is not None and not isinstance(raw_exclude, list):
+        return None
+    normalized_set = {
+        str(k): str(v)
+        for k, v in (raw_set or {}).items()
+        if isinstance(k, str) and k and isinstance(v, str) and "\n" not in v and "\r" not in v and "\0" not in k and "\0" not in v
+    }
+    normalized_exclude = list(dict.fromkeys(
+        str(item) for item in (raw_exclude or []) if isinstance(item, str) and item and "\0" not in item
+    ))
+    return {"set": normalized_set, "exclude": normalized_exclude}
+
+
 def store_worktree_shell_environment(worktree: Path, values: dict) -> None:
+    normalized = _normalize_shell_environment_delta(values) or {"set": {}, "exclude": []}
     with file_mutation_locks([SHELL_ENVIRONMENTS_FILE]):
         saved = json.loads(SHELL_ENVIRONMENTS_FILE.read_text(encoding="utf-8")) if SHELL_ENVIRONMENTS_FILE.exists() else {}
-        saved[canonical_file_path_key(worktree)] = values
+        if not isinstance(saved, dict):
+            saved = {}
+        saved[canonical_file_path_key(worktree)] = normalized
         SHELL_ENVIRONMENTS_FILE.parent.mkdir(parents=True, exist_ok=True)
         atomic_write_text(SHELL_ENVIRONMENTS_FILE, json.dumps(saved, ensure_ascii=False, indent=2))
 
 
+def read_worktree_shell_environment(cwd: Path) -> dict[str, Any] | None:
+    if not SHELL_ENVIRONMENTS_FILE.exists():
+        return None
+    with file_mutation_locks([SHELL_ENVIRONMENTS_FILE]):
+        try:
+            saved = json.loads(SHELL_ENVIRONMENTS_FILE.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+    if not isinstance(saved, dict):
+        return None
+    resolved = cwd.resolve()
+    for path in (resolved, *resolved.parents):
+        delta = _normalize_shell_environment_delta(saved.get(canonical_file_path_key(path)))
+        if delta is not None:
+            return delta
+    return None
+
+
 def worktree_shell_policy(policy, cwd: Path):
     from dataclasses import replace
-    if not SHELL_ENVIRONMENTS_FILE.exists(): return policy
-    with file_mutation_locks([SHELL_ENVIRONMENTS_FILE]):
-        saved = json.loads(SHELL_ENVIRONMENTS_FILE.read_text(encoding="utf-8"))
-    for path in (cwd.resolve(), *cwd.resolve().parents):
-        delta = saved.get(canonical_file_path_key(path))
-        if delta is not None:
-            # Explicit configured values and per-command overrides retain their
-            # usual precedence over exports from a successful setup script.
-            return replace(policy, set_values={**delta["set"], **policy.set_values},
-                exclude=tuple(dict.fromkeys((*policy.exclude, *delta["exclude"]))))
-    return policy
+    delta = read_worktree_shell_environment(cwd)
+    if delta is None:
+        return policy
+    # Explicit configured values and per-command overrides retain their
+    # usual precedence over exports from a successful setup script.
+    return replace(policy, set_values={**delta["set"], **policy.set_values},
+        exclude=tuple(dict.fromkeys((*policy.exclude, *delta["exclude"]))))

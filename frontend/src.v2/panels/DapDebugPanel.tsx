@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
-import { ArrowDown, ArrowRight, ArrowUp, Bug, ChevronDown, ChevronRight, Play, Square, Trash2 } from "../lib/icons";
+import { useEffect, useRef, useState } from "react";
+import { ArrowDown, ArrowRight, ArrowUp, Bug, ChevronDown, ChevronRight, PencilLine, Play, Square, Trash2, X } from "../lib/icons";
 import { useI18n } from "../i18n";
 import { useAppStore } from "../stores";
+import { workspaceRootsEqual } from "../lib/workspace-path";
 import { toWorkspaceRelativePath } from "./useGitGutterDecorations";
 import {
   clearWorkspaceDebugBreakpoints,
@@ -90,10 +91,6 @@ export function DapDebugPanel() {
   const workingDirectory = useAppStore((s) => s.workingDirectory);
   const activeEditorPath = useAppStore((s) => s.activeEditorPath);
   const openEditorFile = useAppStore((s) => s.openEditorFile);
-  const messagesCount = useAppStore((s) => s.messages.length);
-  const toolCallCount = useAppStore((s) => s.toolCallCount);
-  const isStreaming = useAppStore((s) => s.isStreaming);
-  const isConnected = useAppStore((s) => s.isConnected);
 
   const [program, setProgram] = useState("");
   const [argsInput, setArgsInput] = useState("");
@@ -108,8 +105,9 @@ export function DapDebugPanel() {
   const [editingCondKey, setEditingCondKey] = useState<string | null>(null);
   const [condDraft, setCondDraft] = useState("");
   const [, setEpoch] = useState(0);
+  const prevWorkspaceRef = useRef(workingDirectory);
 
-  const session: DebugSessionSnapshot | null = getActiveDebugSession();
+  const session: DebugSessionSnapshot | null = workingDirectory ? getActiveDebugSession(workingDirectory) : null;
   const breakpoints = workingDirectory ? listWorkspaceDebugBreakpoints(workingDirectory) : {};
 
   useEffect(() => {
@@ -119,22 +117,45 @@ export function DapDebugPanel() {
   }, []);
 
   useEffect(() => {
-    if (!activeEditorPath || !workingDirectory) return;
-    const rel = toWorkspaceRelativePath(activeEditorPath, workingDirectory);
-    if (rel && rel.endsWith(".py")) {
-      setProgram((prev) => prev || rel);
+    const workspaceChanged = !workspaceRootsEqual(prevWorkspaceRef.current, workingDirectory);
+    if (workspaceChanged) {
+      prevWorkspaceRef.current = workingDirectory;
+      setEvalOutput("");
+      setBusy(false);
+      setSelectedFrameId(null);
+      setFrameVarsOverride(null);
+      setExpandedRefs({});
+      setChildrenByRef({});
+      setEditingCondKey(null);
+      setCondDraft("");
     }
-  }, [activeEditorPath, workingDirectory]);
+    const rel = activeEditorPath && workingDirectory ? toWorkspaceRelativePath(activeEditorPath, workingDirectory) : null;
+    const pyRel = rel && rel.endsWith(".py") ? rel : "";
+    if (workspaceChanged) {
+      setProgram(session?.program || pyRel);
+    } else if (pyRel) {
+      setProgram((prev) => prev || pyRel);
+    }
+  }, [activeEditorPath, workingDirectory, session?.program]);
 
   useEffect(() => {
     if (!workingDirectory || !session || (session.status !== "running" && session.status !== "starting")) {
       return;
     }
+    const capturedWorkspace = workingDirectory;
+    const capturedSessionId = session.session_id;
+    let cancelled = false;
     const timer = window.setInterval(() => {
-      void fetchDebugSessionSnapshot(workingDirectory, session.session_id).catch(() => {});
+      if (cancelled || !workspaceRootsEqual(useAppStore.getState().workingDirectory, capturedWorkspace)) {
+        return;
+      }
+      void fetchDebugSessionSnapshot(capturedWorkspace, capturedSessionId).catch(() => {});
     }, 400);
-    return () => window.clearInterval(timer);
-  }, [workingDirectory, session]);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [workingDirectory, session?.session_id, session?.status]);
 
   useEffect(() => {
     const top = session?.status === "paused" ? session.stack_frames[0] : undefined;
@@ -142,14 +163,15 @@ export function DapDebugPanel() {
     setFrameVarsOverride(null);
     setExpandedRefs({});
     setChildrenByRef({});
-    if (top?.path) {
+    if (workingDirectory && top?.path && workspaceRootsEqual(useAppStore.getState().workingDirectory, workingDirectory)) {
       openEditorFile(top.path, undefined, { line: top.line, exact: true });
     }
-  }, [session?.session_id, session?.status, session?.stack_frames?.[0]?.id, session?.stack_frames?.[0]?.path, session?.stack_frames?.[0]?.line, openEditorFile]);
+  }, [workingDirectory, session?.session_id, session?.status, session?.stack_frames?.[0]?.id, session?.stack_frames?.[0]?.path, session?.stack_frames?.[0]?.line, openEditorFile]);
 
   const handleLaunch = async () => {
     if (!workingDirectory) return;
-    const target = program.trim() || (activeEditorPath ? toWorkspaceRelativePath(activeEditorPath, workingDirectory) ?? "" : "");
+    const capturedWorkspace = workingDirectory;
+    const target = program.trim() || (activeEditorPath ? toWorkspaceRelativePath(activeEditorPath, capturedWorkspace) ?? "" : "");
     if (!target) {
       pushToast(tr("请先输入或打开需要调试的 Python 脚本路径"), "error");
       return;
@@ -158,23 +180,33 @@ export function DapDebugPanel() {
     setEvalOutput("");
     try {
       const parsedArgs = argsInput.trim() ? argsInput.trim().split(/\s+/) : [];
-      await launchDebugSession(workingDirectory, { program: target, args: parsedArgs, stopOnEntry });
+      await launchDebugSession(capturedWorkspace, { program: target, args: parsedArgs, stopOnEntry });
     } catch (error) {
-      pushToast(error instanceof Error ? error.message : String(error), "error");
+      if (workspaceRootsEqual(useAppStore.getState().workingDirectory, capturedWorkspace)) {
+        pushToast(error instanceof Error ? error.message : String(error), "error");
+      }
     } finally {
-      setBusy(false);
+      if (workspaceRootsEqual(useAppStore.getState().workingDirectory, capturedWorkspace)) {
+        setBusy(false);
+      }
     }
   };
 
   const handleControl = async (action: DebugControlAction) => {
     if (!workingDirectory || !session) return;
+    const capturedWorkspace = workingDirectory;
+    const capturedSessionId = session.session_id;
     setBusy(true);
     try {
-      await sendDebugControlAction(workingDirectory, session.session_id, action);
+      await sendDebugControlAction(capturedWorkspace, capturedSessionId, action);
     } catch (error) {
-      pushToast(error instanceof Error ? error.message : String(error), "error");
+      if (workspaceRootsEqual(useAppStore.getState().workingDirectory, capturedWorkspace)) {
+        pushToast(error instanceof Error ? error.message : String(error), "error");
+      }
     } finally {
-      setBusy(false);
+      if (workspaceRootsEqual(useAppStore.getState().workingDirectory, capturedWorkspace)) {
+        setBusy(false);
+      }
     }
   };
 
@@ -190,11 +222,18 @@ export function DapDebugPanel() {
       setFrameVarsOverride(null);
       return;
     }
+    const capturedWorkspace = workingDirectory;
+    const capturedSessionId = session.session_id;
     try {
-      const vars = await fetchFrameVariables(workingDirectory, session.session_id, frameId);
-      setFrameVarsOverride(vars);
+      const vars = await fetchFrameVariables(capturedWorkspace, capturedSessionId, frameId);
+      if (workspaceRootsEqual(useAppStore.getState().workingDirectory, capturedWorkspace)
+        && getActiveDebugSession(capturedWorkspace)?.session_id === capturedSessionId) {
+        setFrameVarsOverride(vars);
+      }
     } catch (error) {
-      pushToast(error instanceof Error ? error.message : String(error), "error");
+      if (workspaceRootsEqual(useAppStore.getState().workingDirectory, capturedWorkspace)) {
+        pushToast(error instanceof Error ? error.message : String(error), "error");
+      }
     }
   };
 
@@ -203,27 +242,41 @@ export function DapDebugPanel() {
     const nextOpen = !expandedRefs[ref];
     setExpandedRefs((prev) => ({ ...prev, [ref]: nextOpen }));
     if (nextOpen && !childrenByRef[ref]) {
+      const capturedWorkspace = workingDirectory;
+      const capturedSessionId = session.session_id;
       try {
-        const items = await fetchChildVariables(workingDirectory, session.session_id, ref);
-        setChildrenByRef((prev) => ({ ...prev, [ref]: items }));
+        const items = await fetchChildVariables(capturedWorkspace, capturedSessionId, ref);
+        if (workspaceRootsEqual(useAppStore.getState().workingDirectory, capturedWorkspace)
+          && getActiveDebugSession(capturedWorkspace)?.session_id === capturedSessionId) {
+          setChildrenByRef((prev) => ({ ...prev, [ref]: items }));
+        }
       } catch (error) {
-        pushToast(error instanceof Error ? error.message : String(error), "error");
+        if (workspaceRootsEqual(useAppStore.getState().workingDirectory, capturedWorkspace)) {
+          pushToast(error instanceof Error ? error.message : String(error), "error");
+        }
       }
     }
   };
 
   const handleEvaluate = async () => {
     if (!workingDirectory || !session || !evalInput.trim()) return;
+    const capturedWorkspace = workingDirectory;
+    const capturedSessionId = session.session_id;
     try {
       const res = await evaluateDebugExpression(
-        workingDirectory,
-        session.session_id,
+        capturedWorkspace,
+        capturedSessionId,
         evalInput.trim(),
         selectedFrameId ?? session.stack_frames[0]?.id ?? null,
       );
-      setEvalOutput(`${res.result}${res.type ? ` (${res.type})` : ""}`);
+      if (workspaceRootsEqual(useAppStore.getState().workingDirectory, capturedWorkspace)
+        && getActiveDebugSession(capturedWorkspace)?.session_id === capturedSessionId) {
+        setEvalOutput(`${res.result}${res.type ? ` (${res.type})` : ""}`);
+      }
     } catch (error) {
-      setEvalOutput(error instanceof Error ? error.message : String(error));
+      if (workspaceRootsEqual(useAppStore.getState().workingDirectory, capturedWorkspace)) {
+        setEvalOutput(error instanceof Error ? error.message : String(error));
+      }
     }
   };
 
@@ -232,16 +285,15 @@ export function DapDebugPanel() {
   const visibleVariables = frameVarsOverride ?? session?.variables ?? [];
 
   return (
-    <div className="p-2.5 flex flex-col gap-2 text-xs h-full overflow-auto" style={{ color: "var(--text-primary)" }}>
-      <div className="flex flex-wrap items-center gap-1.5">
-        <span className="inline-flex items-center gap-1 font-medium" style={{ color: "var(--text-secondary)" }}>
+    <div className="mc-dap-panel">
+      <div className="mc-dap-toolbar">
+        <span className="mc-dap-brand">
           <Bug size={13} aria-hidden="true" />
           DAP
         </span>
         <input
           type="text"
-          className="px-2 py-1 rounded border text-xs flex-1 min-w-[160px]"
-          style={{ borderColor: "var(--border-subtle)", background: "var(--surface-base)", fontFamily: "var(--font-mono)" }}
+          className="mc-dap-input mc-dap-program-input"
           placeholder={tr("脚本路径（如 app.py）")}
           aria-label={tr("调试脚本路径")}
           value={program}
@@ -249,14 +301,13 @@ export function DapDebugPanel() {
         />
         <input
           type="text"
-          className="px-2 py-1 rounded border text-xs w-36"
-          style={{ borderColor: "var(--border-subtle)", background: "var(--surface-base)", fontFamily: "var(--font-mono)" }}
+          className="mc-dap-input mc-dap-args-input"
           placeholder={tr("参数（可选）")}
           aria-label={tr("调试参数")}
           value={argsInput}
           onChange={(e) => setArgsInput(e.target.value)}
         />
-        <label className="inline-flex items-center gap-1 cursor-pointer select-none" style={{ color: "var(--text-secondary)" }}>
+        <label className="mc-dap-checkbox">
           <input
             type="checkbox"
             checked={stopOnEntry}
@@ -266,82 +317,85 @@ export function DapDebugPanel() {
         </label>
         <button
           type="button"
-          className="px-2 py-1 rounded border inline-flex items-center gap-1 cursor-pointer"
-          style={{ borderColor: "var(--accent-primary)", background: "var(--accent-soft)", color: "var(--text-primary)" }}
+          className="mc-dap-launch-btn"
           disabled={busy || !workingDirectory}
           onClick={() => { void handleLaunch(); }}
         >
           <Play size={12} aria-hidden="true" />
           {tr("启动调试")}
         </button>
-        <button
-          type="button"
-          className="mc-icon-btn"
-          title={tr("继续")}
-          aria-label={tr("继续")}
-          disabled={!canStep}
-          onClick={() => { void handleControl("continue"); }}
-        >
-          <Play size={13} aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          className="mc-icon-btn"
-          title={tr("单步跳过")}
-          aria-label={tr("单步跳过")}
-          disabled={!canStep}
-          onClick={() => { void handleControl("next"); }}
-        >
-          <ArrowRight size={13} aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          className="mc-icon-btn"
-          title={tr("步入")}
-          aria-label={tr("步入")}
-          disabled={!canStep}
-          onClick={() => { void handleControl("stepIn"); }}
-        >
-          <ArrowDown size={13} aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          className="mc-icon-btn"
-          title={tr("步出")}
-          aria-label={tr("步出")}
-          disabled={!canStep}
-          onClick={() => { void handleControl("stepOut"); }}
-        >
-          <ArrowUp size={13} aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          className="mc-icon-btn"
-          title={tr("停止调试")}
-          aria-label={tr("停止调试")}
-          disabled={!canStop}
-          onClick={() => { void handleControl("terminate"); }}
-        >
-          <Square size={12} aria-hidden="true" />
-        </button>
+        <div className="mc-dap-step-controls">
+          <button
+            type="button"
+            className="mc-icon-button mc-icon-button-compact"
+            title={tr("继续")}
+            aria-label={tr("继续")}
+            disabled={!canStep}
+            onClick={() => { void handleControl("continue"); }}
+          >
+            <Play size={13} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="mc-icon-button mc-icon-button-compact"
+            title={tr("单步跳过")}
+            aria-label={tr("单步跳过")}
+            disabled={!canStep}
+            onClick={() => { void handleControl("next"); }}
+          >
+            <ArrowRight size={13} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="mc-icon-button mc-icon-button-compact"
+            title={tr("步入")}
+            aria-label={tr("步入")}
+            disabled={!canStep}
+            onClick={() => { void handleControl("stepIn"); }}
+          >
+            <ArrowDown size={13} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="mc-icon-button mc-icon-button-compact"
+            title={tr("步出")}
+            aria-label={tr("步出")}
+            disabled={!canStep}
+            onClick={() => { void handleControl("stepOut"); }}
+          >
+            <ArrowUp size={13} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="mc-icon-button mc-icon-button-compact"
+            title={tr("停止调试")}
+            aria-label={tr("停止调试")}
+            disabled={!canStop}
+            onClick={() => { void handleControl("terminate"); }}
+          >
+            <Square size={12} aria-hidden="true" />
+          </button>
+        </div>
         {session && (
-          <span style={{ color: session.status === "paused" ? "var(--accent-primary)" : "var(--text-muted)", fontFamily: "var(--font-mono)" }}>
+          <span className="mc-dap-status" data-paused={session.status === "paused" ? "true" : undefined}>
             [{session.status}{session.stop_reason ? ` · ${session.stop_reason}` : ""}]
           </span>
         )}
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-2 min-h-[110px]">
-        <div className="rounded border p-2 overflow-auto max-h-40" style={{ borderColor: "var(--border-subtle)", background: "var(--surface-base)" }}>
-          <div className="flex items-center justify-between mb-1 font-medium" style={{ color: "var(--text-secondary)" }}>
+      <div className="mc-dap-sections">
+        <details open className="mc-dap-section">
+          <summary className="mc-dap-section-header">
             <span>{tr("断点")}</span>
             {Object.keys(breakpoints).length > 0 && workingDirectory && (
               <button
                 type="button"
-                className="mc-icon-btn"
+                className="mc-icon-button mc-icon-button-compact"
                 title={tr("清空断点")}
                 aria-label={tr("清空断点")}
-                onClick={() => {
+                onClick={(event) => {
+                  event.preventDefault();
+                  event.stopPropagation();
                   const files = Object.keys(breakpoints);
                   clearWorkspaceDebugBreakpoints(workingDirectory);
                   if (session && (session.status === "paused" || session.status === "running")) {
@@ -354,9 +408,10 @@ export function DapDebugPanel() {
                 <Trash2 size={11} aria-hidden="true" />
               </button>
             )}
-          </div>
+          </summary>
+          <div className="mc-dap-section-body">
           {Object.keys(breakpoints).length === 0 ? (
-            <div style={{ color: "var(--text-muted)" }}>{tr("点击行号旁或按 F9 设置断点")}</div>
+            <div className="mc-dap-muted">{tr("点击行号旁或按 F9 设置断点")}</div>
           ) : (
             Object.entries(breakpoints).flatMap(([file, lines]) => {
               const conds = workingDirectory ? getFileBreakpointConditions(workingDirectory, file) : {};
@@ -376,21 +431,21 @@ export function DapDebugPanel() {
                       </button>
                       <button
                         type="button"
-                        className="border-0 bg-transparent px-1 py-0 cursor-pointer text-[10px]"
-                        style={{ color: "var(--text-muted)" }}
+                        className="mc-dap-row-action"
+                        aria-label={tr("设置条件")}
                         title={tr("设置条件")}
                         onClick={() => {
                           setEditingCondKey((prev) => (prev === bpKey ? null : bpKey));
                           setCondDraft(cond);
                         }}
                       >
-                        ?
+                        <PencilLine size={11} aria-hidden="true" />
                       </button>
                       <button
                         type="button"
-                        className="border-0 bg-transparent p-0 cursor-pointer"
-                        style={{ color: "var(--text-muted)" }}
+                        className="mc-dap-row-action"
                         aria-label={bpKey}
+                        title={bpKey}
                         onClick={() => {
                           if (!workingDirectory) return;
                           const updated = toggleDebugBreakpoint(workingDirectory, file, ln);
@@ -399,14 +454,13 @@ export function DapDebugPanel() {
                           }
                         }}
                       >
-                        ×
+                        <X size={11} aria-hidden="true" />
                       </button>
                     </div>
                     {editingCondKey === bpKey && workingDirectory && (
                       <input
                         type="text"
-                        className="px-1 py-0.5 rounded border text-[11px] font-mono"
-                        style={{ borderColor: "var(--border-subtle)", background: "var(--surface-sidebar)" }}
+                        className="mc-dap-input text-[11px]"
                         placeholder={tr("条件表达式（如 i == 3）")}
                         value={condDraft}
                         onChange={(e) => setCondDraft(e.target.value)}
@@ -433,12 +487,14 @@ export function DapDebugPanel() {
               });
             })
           )}
-        </div>
+          </div>
+        </details>
 
-        <div className="rounded border p-2 overflow-auto max-h-40" style={{ borderColor: "var(--border-subtle)", background: "var(--surface-base)" }}>
-          <div className="mb-1 font-medium" style={{ color: "var(--text-secondary)" }}>{tr("调用栈")}</div>
+        <details open className="mc-dap-section">
+          <summary className="mc-dap-section-header"><span>{tr("调用栈")}</span></summary>
+          <div className="mc-dap-section-body">
           {!session || session.stack_frames.length === 0 ? (
-            <div style={{ color: "var(--text-muted)" }}>{tr("未暂停在栈帧")}</div>
+            <div className="mc-dap-muted">{tr("未暂停在栈帧")}</div>
           ) : (
             session.stack_frames.map((frame) => {
               const selected = (selectedFrameId ?? session.stack_frames[0]?.id) === frame.id;
@@ -458,15 +514,16 @@ export function DapDebugPanel() {
               );
             })
           )}
-        </div>
+          </div>
+        </details>
 
-        <div className="rounded border p-2 overflow-auto max-h-40 flex flex-col gap-1" style={{ borderColor: "var(--border-subtle)", background: "var(--surface-base)" }}>
-          <div className="font-medium" style={{ color: "var(--text-secondary)" }}>{tr("变量与求值")}</div>
+        <details open className="mc-dap-section">
+          <summary className="mc-dap-section-header"><span>{tr("变量与求值")}</span></summary>
+          <div className="mc-dap-section-body flex flex-col gap-1">
           <div className="flex items-center gap-1">
             <input
               type="text"
-              className="px-1.5 py-0.5 rounded border text-xs flex-1 min-w-0 font-mono"
-              style={{ borderColor: "var(--border-subtle)", background: "var(--surface-sidebar)" }}
+              className="mc-dap-input flex-1 min-w-0"
               placeholder={tr("表达式求值...")}
               value={evalInput}
               onChange={(e) => setEvalInput(e.target.value)}
@@ -476,8 +533,7 @@ export function DapDebugPanel() {
             />
             <button
               type="button"
-              className="px-1.5 py-0.5 rounded border cursor-pointer"
-              style={{ borderColor: "var(--border-subtle)", background: "var(--surface-raised)" }}
+              className="mc-dap-eval-btn"
               disabled={!canStep || !evalInput.trim()}
               onClick={() => { void handleEvaluate(); }}
             >
@@ -503,24 +559,15 @@ export function DapDebugPanel() {
               />
             ))}
           </div>
-        </div>
+          </div>
+        </details>
       </div>
 
       {session?.output && (
-        <pre
-          className="max-h-24 overflow-auto m-0 p-1.5 rounded border text-[11px] font-mono"
-          style={{ borderColor: "var(--border-subtle)", background: "var(--surface-base)", color: "var(--text-secondary)" }}
-        >
+        <pre className="mc-dap-output">
           {session.output.slice(-2000)}
         </pre>
       )}
-
-      <div className="flex flex-wrap gap-3 text-[11px] pt-1 border-t font-mono" style={{ borderColor: "var(--border-subtle)", color: "var(--text-muted)" }}>
-        <span>{tr("连接：")}{String(isConnected)}</span>
-        <span>{tr("流式输出：")}{String(isStreaming)}</span>
-        <span>{tr("消息：")}{messagesCount}</span>
-        <span>{tr("工具调用：")}{toolCallCount}</span>
-      </div>
     </div>
   );
 }

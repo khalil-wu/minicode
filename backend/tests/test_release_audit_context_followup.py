@@ -93,7 +93,9 @@ def test_compaction_noop_does_not_poison_across_turn_failure_counter(monkeypatch
             state = AgentState(user_message="continue")
             assert ctx.context_window_status(state)["token_limit_reached"]
             events = [event async for event in manage_context_budget(ctx, state, TokenBudget(total=1000), [])]
-            assert not events and state.stopped_reason is None
+            assert [event.type for event in events] == ["item.started", "item.completed"]
+            assert all(event.data["item"]["type"] == "context_compaction" for event in events)
+            assert state.stopped_reason is None
     asyncio.run(run())
     assert compact.await_count == 4 and ctx.consecutive_autocompact_failures == 0
 

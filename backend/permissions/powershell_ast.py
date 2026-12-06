@@ -21,6 +21,10 @@ import threading
 from typing import Any
 
 from backend.permissions.shell_ast import DYNAMIC_WORD, MAX_WRAPPER_DEPTH, LiteralShell
+from backend.permissions.windows_dangerous_commands import (
+    powershell_commands_are_independent,
+    split_embedded_cmd_operators,
+)
 
 try:
     import tree_sitter as _ts
@@ -87,6 +91,143 @@ def _get_parser() -> Any:
     return _parser
 
 
+_ALLOWED_INDEPENDENT_KINDS = frozenset({
+    "program",
+    "statement_list",
+    "pipeline",
+    "pipeline_chain",
+    "pipeline_chain_tail",
+    "command",
+    "command_name",
+    "command_elements",
+    "command_argument_sep",
+    "command_parameter",
+    "generic_token",
+    "array_literal_expression",
+    "unary_expression",
+    "string_literal",
+    "verbatim_string_characters",
+    "expandable_string_literal",
+    "integer_literal",
+    "decimal_integer_literal",
+    "comment",
+    "empty_statement",
+    "expression_with_unary_operator",
+})
+
+_BACKTICK_ESCAPES: dict[str, str] = {
+    "0": "\0",
+    "a": "\a",
+    "b": "\b",
+    "f": "\f",
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+    "v": "\v",
+}
+
+
+def _decode_powershell_bare_word(text: str) -> str | None:
+    """Decode PowerShell backtick escapes (`powershell_tree_sitter.rs:399-439`).
+
+    Rejects trailing backticks and version-dependent `` `e `` escapes (returns None).
+    """
+    if "`" not in text:
+        return text
+    out: list[str] = []
+    idx = 0
+    length = len(text)
+    while idx < length:
+        ch = text[idx]
+        if ch == "`":
+            if idx + 1 >= length:
+                return None
+            nxt = text[idx + 1]
+            if nxt == "e":
+                return None
+            out.append(_BACKTICK_ESCAPES.get(nxt, nxt))
+            idx += 2
+            continue
+        out.append(ch)
+        idx += 1
+    return "".join(out)
+
+
+def _has_requires_directive(root: Any, source: bytes) -> bool:
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        if node.type == "comment":
+            text = _text(node, source).lstrip().lower()
+            if text.startswith("#requires"):
+                return True
+        stack.extend(node.named_children)
+    return False
+
+
+def _has_using_declaration(root: Any, source: bytes) -> bool:
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        if node.type in {"using_statement", "using_expression"}:
+            return True
+        stack.extend(node.named_children)
+    return False
+
+
+def _has_unrecognized_independent_kind(root: Any) -> bool:
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        if node.is_named and node.type not in _ALLOWED_INDEPENDENT_KINDS:
+            return True
+        stack.extend(node.named_children)
+    return False
+
+
+def _source_is_covered_by_commands(source: bytes, command_ranges: list[tuple[int, int]]) -> bool:
+    """Verify bytes outside lowered command nodes are only known whitespace/separators/comments."""
+    if not command_ranges:
+        return False
+    sorted_ranges = sorted(command_ranges)
+    idx = 0
+    range_idx = 0
+    length = len(source)
+    while idx < length:
+        if range_idx < len(sorted_ranges) and idx == sorted_ranges[range_idx][0]:
+            idx = sorted_ranges[range_idx][1]
+            range_idx += 1
+            continue
+        if range_idx < len(sorted_ranges) and idx > sorted_ranges[range_idx][0]:
+            # Nested command range inside an already-covered span.
+            idx = max(idx, sorted_ranges[range_idx][1])
+            range_idx += 1
+            continue
+        ch = chr(source[idx])
+        if ch in " \t\r\n;()":
+            idx += 1
+            continue
+        if source[idx : idx + 2] in {b"&&", b"||"}:
+            idx += 2
+            continue
+        if ch in {"&", "|"}:
+            idx += 1
+            continue
+        if ch == "#":
+            # Line comment; `#requires` was already rejected.
+            nl = source.find(b"\n", idx)
+            idx = length if nl < 0 else nl + 1
+            continue
+        if source[idx : idx + 2] == b"<#":
+            end = source.find(b"#>", idx + 2)
+            if end < 0:
+                return False
+            idx = end + 2
+            continue
+        return False
+    return True
+
+
 def parse_literal_commands(script: str, *, _depth: int = 0) -> LiteralShell | None:
     """Return every literal command in a PowerShell *script*, or ``None``."""
     if not _AVAILABLE or not script or not script.strip():
@@ -99,16 +240,25 @@ def parse_literal_commands(script: str, *, _depth: int = 0) -> LiteralShell | No
     root = tree.root_node
     if root.has_error:
         return None
+    if _has_requires_directive(root, source) or _has_using_declaration(root, source):
+        return None
 
     result = LiteralShell(compound=_is_compound(root))
+    if _has_unrecognized_independent_kind(root):
+        result.independent = False
+    command_ranges: list[tuple[int, int]] = []
     stack = [root]
     while stack:
         node = stack.pop()
         if node.type == "command":
+            command_ranges.append((node.start_byte, node.end_byte))
             argv = _lower_command(node, source)
             if argv is None:
                 result.dynamic_command_names += 1
+                result.independent = False
             else:
+                if argv and argv[0].lower() == "using":
+                    return None
                 result.commands.append(argv)
                 nested = _unwrap(argv, _depth)
                 if nested is _UNPARSEABLE:
@@ -117,11 +267,25 @@ def parse_literal_commands(script: str, *, _depth: int = 0) -> LiteralShell | No
                     result.commands.extend(nested.commands)
                     result.dynamic_command_names += nested.dynamic_command_names
                     result.compound = result.compound or nested.compound
+                    result.independent = result.independent and nested.independent
         stack.extend(node.children)
+    if result.independent and not _source_is_covered_by_commands(source, command_ranges):
+        result.independent = False
+    if result.independent and not powershell_commands_are_independent(script, result.commands):
+        result.independent = False
     return result
 
 
+def parse_independent_literal_commands(script: str) -> LiteralShell | None:
+    """Return literal PowerShell commands only when every command can be judged independently."""
+    parsed = parse_literal_commands(script)
+    if parsed is None or not parsed.independent:
+        return None
+    return parsed
+
+
 _UNPARSEABLE = LiteralShell()
+_INVALID_PAYLOAD = object()
 
 
 def _is_compound(root: Any) -> bool:
@@ -146,14 +310,20 @@ def _unwrap(argv: list[str], depth: int) -> LiteralShell | None:
     name = _executable_key(argv[0])
     if name in _POWERSHELL_HOSTS:
         payload = _powershell_payload(argv[1:])
-        if payload is None or payload == DYNAMIC_WORD:
+        if payload is _INVALID_PAYLOAD:
+            return _UNPARSEABLE
+        if payload is None:
             return None
+        if payload == DYNAMIC_WORD:
+            return LiteralShell(dynamic_command_names=1, independent=False)
         nested = parse_literal_commands(payload, _depth=depth + 1)
         return _UNPARSEABLE if nested is None else nested
     if name in _CMD_HOSTS:
         payload = _cmd_payload(argv[1:])
-        if payload is None or payload == DYNAMIC_WORD:
+        if payload is None:
             return None
+        if payload == DYNAMIC_WORD:
+            return LiteralShell(dynamic_command_names=1, independent=False)
         if depth + 1 > MAX_WRAPPER_DEPTH:
             return _UNPARSEABLE
         return _lower_cmd_script(payload, depth + 1)
@@ -168,21 +338,67 @@ def _executable_key(raw: str) -> str:
     return name
 
 
-def _powershell_payload(args: list[str]) -> str | None:
+def _classify_ps_payload_flag(raw_flag: str) -> tuple[str | None, str | None]:
+    """Match PowerShell `-Command`, `-EncodedCommand`, and `-File` (including unique prefixes and `:value`)."""
+    head, sep, inline_value = raw_flag.partition(":")
+    low = head.lower()
+    if low.startswith("/"):
+        low = "-" + low[1:]
+    value = inline_value if sep else None
+    if low in {"-c", "-commandwithargs"} or (low.startswith("-co") and "-command".startswith(low)):
+        return "command", value
+    if low in {"-e", "-ec"} or (low.startswith("-en") and "-encodedcommand".startswith(low)):
+        return "encoded", value
+    if low == "-f" or (low.startswith("-fi") and "-file".startswith(low)):
+        return "file", value
+    return None, None
+
+
+def _decode_encoded_powershell_command(encoded: str) -> Any:
+    if encoded == DYNAMIC_WORD or not encoded:
+        return DYNAMIC_WORD if encoded == DYNAMIC_WORD else _INVALID_PAYLOAD
+    stripped = "".join(encoded.split())
+    if not stripped:
+        return _INVALID_PAYLOAD
+    # PowerShell accepts Base64 with omitted trailing '=' padding; add padding
+    # when length % 4 is 2 or 3, and fail closed on any invalid Base64/UTF-16LE.
+    rem = len(stripped) % 4
+    if rem == 1:
+        return _INVALID_PAYLOAD
+    if rem in {2, 3}:
+        stripped += "=" * (4 - rem)
+    try:
+        raw = base64.b64decode(stripped, validate=True)
+        if not raw or len(raw) % 2 != 0:
+            return _INVALID_PAYLOAD
+        return raw.decode("utf-16-le")
+    except (ValueError, UnicodeDecodeError):
+        return _INVALID_PAYLOAD
+
+
+def _powershell_payload(args: list[str]) -> Any:
     index = 0
     while index < len(args):
-        flag = args[index].lower()
-        if flag in {"-command", "-c", "-commandwithargs"} and index + 1 < len(args):
-            return " ".join(args[index + 1 :])
-        if flag in {"-encodedcommand", "-e", "-ec", "-enc"} and index + 1 < len(args):
-            encoded = args[index + 1]
-            if encoded == DYNAMIC_WORD:
-                return DYNAMIC_WORD
-            try:
-                return base64.b64decode(encoded, validate=True).decode("utf-16-le")
-            except (ValueError, UnicodeDecodeError):
-                return None
-        if flag in {"-file", "-f"}:
+        kind, inline_val = _classify_ps_payload_flag(args[index])
+        if kind == "command":
+            if inline_val is not None:
+                parts = [inline_val, *args[index + 1 :]]
+                if DYNAMIC_WORD in parts:
+                    return DYNAMIC_WORD
+                return " ".join(part for part in parts if part)
+            if index + 1 < len(args):
+                parts = args[index + 1 :]
+                if DYNAMIC_WORD in parts:
+                    return DYNAMIC_WORD
+                return " ".join(parts)
+            return _INVALID_PAYLOAD
+        if kind == "encoded":
+            if inline_val is not None:
+                return _decode_encoded_powershell_command(inline_val)
+            if index + 1 < len(args):
+                return _decode_encoded_powershell_command(args[index + 1])
+            return _INVALID_PAYLOAD
+        if kind == "file":
             return None
         index += 1
     return None
@@ -196,9 +412,22 @@ def _cmd_payload(args: list[str]) -> str | None:
 
 
 def _lower_cmd_script(script: str, depth: int) -> LiteralShell:
-    """cmd.exe has no grammar worth a parser; split on its operators."""
+    """cmd.exe has no grammar worth a parser; split on its operators (including unspaced)."""
     result = LiteralShell()
-    segments = [segment for segment in _CMD_SEPARATORS.split(script) if segment.strip()]
+    raw_parts = split_embedded_cmd_operators(script)
+    segments: list[str] = []
+    current_parts: list[str] = []
+    for part in raw_parts:
+        if part in {"&", "&&", "|", "||"}:
+            seg = " ".join(current_parts).strip()
+            if seg:
+                segments.append(seg)
+            current_parts.clear()
+        else:
+            current_parts.append(part)
+    tail = " ".join(current_parts).strip()
+    if tail:
+        segments.append(tail)
     result.compound = len(segments) >= 2
     for segment in segments:
         try:
@@ -225,7 +454,10 @@ def _lower_command(node: Any, source: bytes) -> list[str] | None:
     name: str | None = None
     for child in node.named_children:
         if child.type == "command_name":
-            name = _text(child, source)
+            decoded = _decode_powershell_bare_word(_text(child, source))
+            if decoded is None:
+                return None
+            name = decoded
         elif child.type == "command_name_expr":
             name = _literal_value(child, source)
             if name is None or name == DYNAMIC_WORD:
@@ -235,7 +467,8 @@ def _lower_command(node: Any, source: bytes) -> list[str] | None:
                 if element.type == "command_argument_sep":
                     continue
                 if element.type == "command_parameter":
-                    words.append(_text(element, source))
+                    decoded_param = _decode_powershell_bare_word(_text(element, source))
+                    words.append(DYNAMIC_WORD if decoded_param is None else decoded_param)
                     continue
                 words.extend(_lower_argument(element, source))
         elif child.type == "command_invokation_operator":
@@ -248,9 +481,11 @@ def _lower_command(node: Any, source: bytes) -> list[str] | None:
 def _lower_argument(node: Any, source: bytes) -> list[str]:
     kind = node.type
     if kind == "generic_token" or kind.endswith("integer_literal"):
-        return [_text(node, source)]
+        decoded = _decode_powershell_bare_word(_text(node, source))
+        return [DYNAMIC_WORD if decoded is None else decoded]
     if kind == "expression_with_unary_operator":
-        return [_text(node, source)]
+        decoded = _decode_powershell_bare_word(_text(node, source))
+        return [DYNAMIC_WORD if decoded is None else decoded]
     if kind == "string_literal":
         value = _literal_value(node, source)
         return [DYNAMIC_WORD if value is None else value]
@@ -262,9 +497,16 @@ def _lower_argument(node: Any, source: bytes) -> list[str]:
         unary = _descendants(node, "expression_with_unary_operator")
         if unary and not _descendants(node, "string_literal"):
             # Negative numeric flags such as ``git log -1``.
-            return [_text(part, source) for part in unary]
+            out: list[str] = []
+            for part in unary:
+                decoded = _decode_powershell_bare_word(_text(part, source))
+                out.append(DYNAMIC_WORD if decoded is None else decoded)
+            return out
         literals = [_literal_value(part, source) for part in _descendants(node, "string_literal")]
-        tokens = [_text(part, source) for part in _descendants(node, "generic_token")]
+        tokens = []
+        for part in _descendants(node, "generic_token"):
+            decoded = _decode_powershell_bare_word(_text(part, source))
+            tokens.append(DYNAMIC_WORD if decoded is None else decoded)
         values = [value for value in literals if value is not None] + tokens
         return values or [DYNAMIC_WORD]
     return [DYNAMIC_WORD]
@@ -311,7 +553,7 @@ def _literal_value(node: Any, source: bytes) -> str | None:
             return None
         return "".join(parts)  # type: ignore[arg-type]
     if node.type == "generic_token":
-        return raw
+        return _decode_powershell_bare_word(raw)
     return None
 
 

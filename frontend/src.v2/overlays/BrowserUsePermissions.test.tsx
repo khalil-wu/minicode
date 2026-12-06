@@ -166,7 +166,7 @@ describe("Browser Use permission preferences and exceptions", () => {
 
 describe("Browser Use permission matrix paging", () => {
   it.each([["ltr", false, 400, "smooth"], ["rtl", true, -400, "instant"]] as const)("uses actual scroll position and %s direction with reduced motion %s", (direction, reduced, left, behavior) => {
-    show();
+    show(browserUseSettings({ fullCdpAccessEnabled: true }));
     act(() => resize(584));
     const table = screen.getByRole("table", { name: "网站权限" });
     Object.defineProperties(table, { scrollWidth: { configurable: true, value: 1184 }, clientWidth: { configurable: true, value: 584 } });
@@ -185,7 +185,7 @@ describe("Browser Use permission matrix paging", () => {
   });
 
   it("uses app-resolved reducedMotion across on/OS-false, off/OS-true, and system while updating page offsets", () => {
-    show();
+    show(browserUseSettings({ fullCdpAccessEnabled: true }));
     act(() => resize(584));
     const table = screen.getByRole("table", { name: "网站权限" });
     Object.defineProperties(table, { scrollWidth: { configurable: true, value: 1184 }, clientWidth: { configurable: true, value: 584 } });
@@ -212,5 +212,59 @@ describe("Browser Use permission matrix paging", () => {
     fireEvent.scroll(table);
     fireEvent.click(screen.getByRole("button", { name: "下一组权限" }));
     expect(scrolling).toHaveBeenLastCalledWith({ left: 400, behavior: "instant" });
+  });
+
+  it("W6FE2-03: hides fullCdp when disabled, matches Codex column order when enabled, and resets dialogs when inactive", () => {
+    const disabled = browserUseSettings({ fullCdpAccessEnabled: false, exceptions: [] });
+    const { rerender, onChange } = show(disabled);
+    const disabledHeaders = Array.from(screen.getByRole("table", { name: "网站权限" }).querySelectorAll("thead tr:first-child th"))
+      .map((cell) => cell.textContent?.trim());
+    expect(disabledHeaders).toEqual(["网站或模式", "浏览", "下载", "上传", "网站工具", "操作"]);
+
+    const dialog = addDialog();
+    fireEvent.click(within(dialog).getByRole("button", { name: "更多选项" }));
+    expect(within(dialog).queryByRole("button", { name: /完整 CDP 权限/ })).toBeNull();
+    expect(screen.getByRole("dialog", { name: "添加网站权限" })).toBeTruthy();
+
+    // Switching tab inactive closes open modal state so returning does not leak stale dialog
+    rerender(<BrowserUsePermissions active={false} settings={disabled} onChange={onChange} />);
+    rerender(<BrowserUsePermissions active settings={browserUseSettings({ fullCdpAccessEnabled: true, exceptions: [] })} onChange={onChange} />);
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    const enabledHeaders = Array.from(screen.getByRole("table", { name: "网站权限" }).querySelectorAll("thead tr:first-child th"))
+      .map((cell) => cell.textContent?.trim());
+    expect(enabledHeaders).toEqual(["网站或模式", "浏览", "下载", "上传", "调试 / CDP", "网站工具", "操作"]);
+  });
+
+  it("W10SF2-05: exposes chromeHistoryApprovalMode and fullCdpApprovalMode controls aligned with Desktop policy", async () => {
+    const settings = browserUseSettings({
+      chromeHistoryApprovalMode: "alwaysAsk",
+      fullCdpAccessEnabled: true,
+      defaults: { origin: "ask", download: "ask", upload: "ask", webMcp: "allow", fullCdp: "ask" },
+    });
+    const { onChange } = show(settings);
+    choose("Chrome 历史记录权限", "始终允许");
+    choose("完整 CDP 审批模式", "允许");
+    await waitFor(() => expect(onChange.mock.calls).toEqual([
+      [{ operation: "preferences", chromeHistoryApprovalMode: "neverAsk" }],
+      [{ operation: "default", resource: "fullCdp", value: "allow" }],
+    ]));
+  });
+
+  it("W11SET-06: displays managed policy legend, network block notice, and locks policy-blocked Full CDP toggle", () => {
+    const settings = browserUseSettings({
+      managedByPolicy: true,
+      networkBlocked: true,
+      networkBlockedReason: "Blocked by corporate proxy policy",
+      fullCdpBlockedByPolicy: true,
+      fullCdpBlockedReason: "Disabled by enterprise policy",
+      sites: [{ origin: "https://locked.example", values, managed: true }],
+    });
+    show(settings);
+    expect(screen.getByTestId("browser-use-managed-legend")).toBeTruthy();
+    expect(screen.getByTestId("browser-use-network-blocked").textContent).toContain("Blocked by corporate proxy policy");
+    expect(screen.getByTestId("browser-use-cdp-policy-blocked").textContent).toContain("Disabled by enterprise policy");
+    expect((screen.getByRole("switch", { name: "启用完整 CDP 访问权限" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "移除 https://locked.example 的自定义权限" }) as HTMLButtonElement).disabled).toBe(true);
   });
 });

@@ -6,6 +6,8 @@ description: "Use when the task requires automating a real browser from the term
 
 # Playwright CLI Skill
 
+> **Offline preview note:** Companion files under `scripts/`, `references/`, and `assets/` are bundled when the full skill package is installed into MiniCode.
+
 Drive a real browser from the terminal using `playwright-cli`. Prefer the bundled wrapper script so the CLI works even when it is not globally installed.
 Treat this skill as CLI-first automation. Do not pivot to `@playwright/test` unless the user explicitly asks for test files.
 
@@ -34,11 +36,11 @@ Once `npx` is present, proceed with the wrapper script. A global install of `pla
 ## Skill path (set once)
 
 ```bash
-export CODEX_HOME="${CODEX_HOME:-$HOME/.codex}"
-export PWCLI="$CODEX_HOME/skills/playwright/scripts/playwright_cli.sh"
+export MINICODE_HOME="${MINICODE_HOME:-$HOME/.minicode}"
+export PWCLI="$MINICODE_HOME/skills/playwright/scripts/playwright_cli.sh"
 ```
 
-User-scoped skills install under `$CODEX_HOME/skills` (default: `~/.codex/skills`).
+User-scoped skills install under `${MINICODE_HOME:-$HOME/.minicode}/skills` (default: `~/.minicode/skills`).
 
 ## Quick start
 

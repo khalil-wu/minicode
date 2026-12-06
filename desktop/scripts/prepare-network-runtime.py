@@ -16,6 +16,20 @@ import tarfile
 ROOT = Path(__file__).resolve().parents[2]
 BRIDGE = ROOT / "desktop/native-network"
 SOURCE_COMMIT = "970111f6cb62cc02fe36a82ea7d71b37a2889c97"
+DEFAULT_RUST_TOOLCHAIN = "1.99.1"
+RUST_TOOLCHAIN = os.environ.get("MINICODE_NETWORK_RUST_TOOLCHAIN") or DEFAULT_RUST_TOOLCHAIN
+
+
+def resolve_rust_toolchain(source: Path) -> str:
+    override = os.environ.get("MINICODE_NETWORK_RUST_TOOLCHAIN", "").strip()
+    if override:
+        return override
+    toolchain_file = source / "codex-rs/rust-toolchain.toml"
+    if toolchain_file.is_file():
+        match = re.search(r'^\s*channel\s*=\s*"([^"]+)"', toolchain_file.read_text(encoding="utf-8"), flags=re.M)
+        if match and match.group(1).strip():
+            return match.group(1).strip()
+    return DEFAULT_RUST_TOOLCHAIN
 
 
 def original_image_source(history: bytes) -> bytes:
@@ -131,11 +145,13 @@ def main():
     script_hash = digest(Path(__file__).resolve())
     build, output = args.build_directory.resolve(), args.output_directory.resolve()
     environment = {**os.environ, "PATH": str(cargo.parent) + os.pathsep + os.environ["PATH"]}
+    source = prepare_source_tree(checkout, build, environment)
+    rust_toolchain = resolve_rust_toolchain(source)
     compiler = run([str(cargo.parent / ("rustc.exe" if sys.platform == "win32" else "rustc")), "-Vv"],
         cwd=ROOT, environment=environment, capture=True).stdout.decode("utf-8")
-    if not compiler.startswith("rustc 1.99.1 "):
-        raise RuntimeError("The Source network runtime requires Rust 1.99.1")
-    source = prepare_source_tree(checkout, build, environment)
+    if not compiler.startswith(f"rustc {rust_toolchain} "):
+        actual = compiler.splitlines()[0] if compiler.splitlines() else compiler.strip()
+        raise RuntimeError(f"The Source network runtime requires Rust {rust_toolchain} (got: {actual})")
     workspace = source / "codex-rs"
     project = workspace / "minicode-network"
     bridge_inputs = prepare_bridge(project)
@@ -192,7 +208,11 @@ def main():
         if message != expected_identity:
             raise RuntimeError("The compiled network runtime has a different Source identity")
         if sys.platform == "linux":
-            run([str(binary), "--sandbox-policy-cwd", "/", "--help"], cwd=project,
+            help_text = run([str(binary), "--sandbox-policy-cwd", "/", "--help"], cwd=project,
+                environment=environment, capture=True).stdout.decode("utf-8", errors="replace")
+            if "--sandbox-policy-cwd" not in help_text or "--no-proc" not in help_text:
+                raise RuntimeError("The compiled Linux network runtime is missing expected sandbox helper CLI flags")
+            run([str(binary), "--sandbox-policy-cwd", "/", "--use-legacy-landlock", "--help"], cwd=project,
                 environment=environment, capture=True)
     else:
         message = expected_identity
@@ -227,7 +247,7 @@ def main():
     shutil.copyfile(source / "NOTICE", output / "NOTICE.openai-codex")
     (output / "THIRD_PARTY_NOTICES.txt").write_text("\n\n".join(notices) + "\n", encoding="utf-8", newline="\n")
     source_manifest = {"source": "https://github.com/openai/codex", "source_commit": SOURCE_COMMIT,
-        "rust_toolchain": "1.99.1", "target": target,
+        "rust_toolchain": rust_toolchain, "target": target,
         "source_files": {relative: digest(workspace / relative) for relative in pinned_files},
         "source_adaptations": source_adaptations,
         "source_derivations": {"src/source_original_image.rs": {
@@ -245,9 +265,9 @@ def main():
     (output / "source-manifest.json").write_text(json.dumps(source_manifest, indent=2) + "\n", encoding="utf-8", newline="\n")
     runtime = {**message["result"], "target": target, "files": {path.name: digest(path)
         for path in output.iterdir() if path.is_file() and path.name != "runtime.json"}}
-    if sys.platform == "win32":
+    if "windows" in target:
         runtime["managed_network_ready_protocol"] = 1
-    if sys.platform == "linux":
+    if "linux" in target:
         runtime["linux_sandbox_routing_protocol"] = 1
     (output / "runtime.json").write_text(json.dumps(runtime, indent=2) + "\n", encoding="utf-8", newline="\n")
     print(json.dumps({"runtime": str(output), "identity": message["result"]}))

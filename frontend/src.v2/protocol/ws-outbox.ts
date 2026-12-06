@@ -1,6 +1,7 @@
 import type { ClientCommand, CommandResultEvent } from "./events";
 import { pushToast } from "../overlays/ToastContainer";
 import { desktop, isDesktop } from "../desktop/runtime";
+import { markTurnLocallyInterrupted } from "../chat/localInterruptedTurns";
 
 type Sender = (command: ClientCommand) => boolean;
 type SendClientCommandOptions = { silent?: boolean; sender?: Sender };
@@ -80,6 +81,9 @@ export const sendClientCommand = (command: ClientCommand, options?: SendClientCo
     return false;
   }
   const sent = transportSender(command);
+  if (sent && command.type === "interrupt") {
+    markTurnLocallyInterrupted(command.turn_id, command.message_id);
+  }
   if (!sent && shouldNotifyOffline(command, options)) {
     pushToast(`操作失败：${sendFailureMessage()}。`, "error", 3000);
   }

@@ -1,27 +1,143 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
-import { MoreHorizontal, Plus, Search, X } from "../lib/icons";
+import { AlertTriangle, MoreHorizontal, Plus, Search, Sparkles, X } from "../lib/icons";
 import { SidebarSortSourceIcon } from "../lib/sidebar-sort-icons";
 import { useI18n, type Translate } from "../i18n";
 import { useAppStore } from "../stores";
 import type { ScheduledTaskEntry, ScheduledTaskRunEntry } from "../stores/types";
-import { commandResultSucceeded, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
+import { apiBase, authHeaders, errorMessageFromResponseText, fetchWithTimeout } from "../protocol/api";
+import { commandResultSucceeded, sendClientCommand, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
+import { setThreadReadState } from "../chat/threadReadState";
 import {
-  closeAutomations, removeThreadAutomationEditor, saveThreadAutomationEditor, subscribeSchedulerChanges, useAutomationsPageState, useAutomationSettingsIntent, useThreadAutomationEditors,
+  closeAutomations, consumeAutomationDeepLinkIntent, removeThreadAutomationEditor, saveThreadAutomationEditor, subscribeSchedulerChanges, useAutomationDeepLinkIntent, useAutomationsPageState, useAutomationSettingsIntent, useThreadAutomationEditors,
   type ThreadAutomationEditor, type ThreadAutomationOwner,
 } from "../lib/automations-navigation";
 import { formatScheduledTimestamp, readAutomationSchedule, readCustomSchedule } from "../lib/automation-schedule";
 import { workspaceDisplayName } from "../lib/workspace-display";
 import { ContextMenu } from "../components/ContextMenu";
 import { useFocusTrap } from "../hooks/useFocusTrap";
-import { ThreadAutomationPanel } from "./ThreadAutomationPanel";
+import { readAutomationAutoArchive, ThreadAutomationPanel, type AutomationTemplateSeed } from "./ThreadAutomationPanel";
 import { showConfirm } from "./DialogService";
 import { pushToast } from "./ToastContainer";
+import { copyText } from "../lib/clipboard";
 import "./ScheduledTasksPage.css";
 
 interface ScheduledTaskRow { task: ScheduledTaskEntry; owner: ThreadAutomationOwner }
-interface PageEditor { editor: ThreadAutomationEditor; creating: boolean }
+interface PageEditor { editor: ThreadAutomationEditor; creating: boolean; template?: AutomationTemplateSeed | null }
 type StatusFilter = "all" | "active" | "paused" | "completed";
+type InstalledPluginSummary = {
+  id?: string;
+  name: string;
+  displayName?: string;
+  description?: string;
+  shortDescription?: string;
+  defaultPrompt?: string[];
+  enabled: boolean;
+};
+
+const RUN_INBOX_STORAGE_KEY = "minicode.automation.runInboxState";
+
+type RunInboxState = {
+  readIds: string[];
+  unreadIds: string[];
+  archivedIds: string[];
+};
+
+const readRunInboxState = (): RunInboxState => {
+  try {
+    const raw = window.localStorage.getItem(RUN_INBOX_STORAGE_KEY);
+    if (!raw) return { readIds: [], unreadIds: [], archivedIds: [] };
+    const parsed = JSON.parse(raw) as Partial<RunInboxState>;
+    return {
+      readIds: Array.isArray(parsed.readIds) ? parsed.readIds : [],
+      unreadIds: Array.isArray(parsed.unreadIds) ? parsed.unreadIds : [],
+      archivedIds: Array.isArray(parsed.archivedIds) ? parsed.archivedIds : [],
+    };
+  } catch {
+    return { readIds: [], unreadIds: [], archivedIds: [] };
+  }
+};
+
+const writeRunInboxState = (state: RunInboxState): void => {
+  try {
+    window.localStorage.setItem(RUN_INBOX_STORAGE_KEY, JSON.stringify(state));
+  } catch {
+    // Ignore storage errors.
+  }
+};
+
+const getRunDateBucket = (timestamp: string, locale: string): { key: string; label: string } => {
+  const isEn = locale === "en-US";
+  const parsed = new Date(timestamp);
+  if (Number.isNaN(parsed.getTime())) {
+    return { key: "other", label: isEn ? "Earlier" : "更早" };
+  }
+  const now = new Date();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startOfTarget = new Date(parsed.getFullYear(), parsed.getMonth(), parsed.getDate()).getTime();
+  const diffDays = Math.floor((startOfToday - startOfTarget) / 86_400_000);
+  if (diffDays <= 0) return { key: "today", label: isEn ? "Today" : "今天" };
+  if (diffDays === 1) return { key: "yesterday", label: isEn ? "Yesterday" : "昨天" };
+  if (diffDays < 7) return { key: "last7days", label: isEn ? "Last 7 days" : "近 7 天" };
+  const ymKey = `${parsed.getFullYear()}-${String(parsed.getMonth() + 1).padStart(2, "0")}`;
+  const label = isEn
+    ? parsed.toLocaleDateString("en-US", { year: "numeric", month: "short" })
+    : `${parsed.getFullYear()}年${parsed.getMonth() + 1}月`;
+  return { key: ymKey, label };
+};
+
+const buildEmptySuggestions = (locale: string): Array<AutomationTemplateSeed & { id: string; summary: string }> => {
+  const isEn = locale === "en-US";
+  return [
+    {
+      id: "daily-brief",
+      name: isEn ? "Daily brief" : "每日简报",
+      summary: isEn ? "Summarize yesterday's commits, open TODOs, and today's priorities every weekday morning." : "每个工作日早上汇总昨日提交、未完成待办与今日优先事项。",
+      prompt: isEn
+        ? "Summarize yesterday's commits, open TODOs, and today's top priorities into a concise daily brief."
+        : "汇总昨日代码提交、未解决的待办事项与今日优先任务，生成简洁的每日简报。",
+      schedule: "0 9 * * 1-5",
+    },
+    {
+      id: "follow-up-monitor",
+      name: isEn ? "Follow-up monitor" : "跟进监控",
+      summary: isEn ? "Track open branches, review feedback, and failing checks needing action." : "定期检查未合并分支、审查意见与失败测试并提示需要跟进的项。",
+      prompt: isEn
+        ? "Check open branches, pending review comments, and recent test failures, then list follow-up actions."
+        : "检查打开的分支、待处理的审查意见与近期测试状态，列出今天需要跟进的关键事项。",
+      schedule: "0 10 * * 1-5",
+    },
+    {
+      id: "weekly-review",
+      name: isEn ? "Weekly review" : "周报复盘",
+      summary: isEn ? "Compile a structured weekly recap of shipped changes, risks, and next steps." : "每周五下午整理本周已完成改动、风险项与下周计划。",
+      prompt: isEn
+        ? "Review this week's completed changes, highlight risks or regressions, and draft a weekly review."
+        : "回顾本周完成的改动、梳理风险项与下周计划，生成结构化的周报复盘。",
+      schedule: "0 17 * * 5",
+    },
+  ];
+};
+
+const findDisabledSourcePlugin = (
+  task: ScheduledTaskEntry,
+  plugins: InstalledPluginSummary[],
+): InstalledPluginSummary | null => {
+  const haystack = `${task.name || ""}\n${task.prompt || ""}`.toLocaleLowerCase();
+  if (!haystack.trim()) return null;
+  for (const plugin of plugins) {
+    if (plugin.enabled) continue;
+    const id = (plugin.id || plugin.name).toLocaleLowerCase();
+    const name = plugin.name.toLocaleLowerCase();
+    if (
+      (id && (haystack.includes(`plugin://${id}`) || haystack.includes(`$${id}`)))
+      || (name && (haystack.includes(`plugin://${name}`) || haystack.includes(`$${name}`)))
+    ) {
+      return plugin;
+    }
+  }
+  return null;
+};
 
 const isImeComposing = (event: KeyboardEvent<HTMLElement>): boolean =>
   Boolean(event.nativeEvent?.isComposing)
@@ -52,22 +168,39 @@ function scheduleLabel(tr: Translate, value: string) {
 }
 
 export function ScheduledTasksPage({ active = true }: { active?: boolean }) {
-  const { t: tr } = useI18n();
+  const { t: tr, locale } = useI18n();
+  const isEn = locale === "en-US";
   const { sidebarOpen, navigationId } = useAutomationsPageState();
   const settingsIntent = useAutomationSettingsIntent();
+  const deepLinkIntent = useAutomationDeepLinkIntent();
   const conversations = useAppStore(state => state.conversations);
+  const recentWorkspaces = useAppStore(state => state.recentWorkspaces);
   const conversationId = useAppStore(state => state.conversationId);
   const workingDirectory = useAppStore(state => state.workingDirectory);
   const permissionMode = useAppStore(state => state.permissionMode);
   const isConnected = useAppStore(state => state.isConnected);
   const sidebarWidth = useAppStore(state => state.leftSidebarExpandedWidth);
   const threadEditors = useThreadAutomationEditors();
-  const currentOwner = useMemo(() => {
+  const currentOwner = useMemo<ThreadAutomationOwner | null>(() => {
     const conversation = conversations.find(item => item.id === conversationId);
-    if (!conversation || conversation.archived || conversation.environment === "remote" || conversation.environment === "ssh") return null;
-    return { id: conversation.id, title: conversation.title, permissionMode,
-      workspaceRoot: conversation.executionCwd || conversation.worktreePath || conversation.workspaceRoot || workingDirectory };
-  }, [conversations, conversationId, workingDirectory, permissionMode]);
+    if (conversation && !conversation.archived && conversation.environment !== "remote" && conversation.environment !== "ssh") {
+      const root = conversation.executionCwd || conversation.worktreePath || conversation.workspaceRoot || workingDirectory;
+      if (root) {
+        return { id: conversation.id, title: conversation.title, permissionMode, workspaceRoot: root };
+      }
+    }
+    const isRemoteActive = Boolean(conversation && (conversation.environment === "remote" || conversation.environment === "ssh"));
+    const fallbackWorkspace = !isRemoteActive && workingDirectory
+      ? workingDirectory
+      : (recentWorkspaces[0]?.path ?? "");
+    return {
+      id: "",
+      title: "",
+      permissionMode,
+      workspaceRoot: fallbackWorkspace,
+      schedulerScope: "global",
+    };
+  }, [conversations, recentWorkspaces, conversationId, workingDirectory, permissionMode]);
   const [rows, setRows] = useState<ScheduledTaskRow[]>([]);
   const [runs, setRuns] = useState<ScheduledTaskRunEntry[]>([]);
   const [query, setQuery] = useState("");
@@ -85,7 +218,23 @@ export function ScheduledTasksPage({ active = true }: { active?: boolean }) {
   const [editors, setEditors] = useState<PageEditor[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [createId, setCreateId] = useState<string | null>(null);
+  const [installedPlugins, setInstalledPlugins] = useState<InstalledPluginSummary[]>([]);
+  const [enablingPluginId, setEnablingPluginId] = useState("");
   useEffect(() => { if (searchOpen && active) searchRef.current!.focus(); }, [searchOpen, active]);
+
+  useEffect(() => {
+    if (!active || !isConnected || typeof fetch !== "function") return;
+    let cancelled = false;
+    const qs = new URLSearchParams({ workspace_root: workingDirectory });
+    void fetchWithTimeout(`${apiBase()}/api/plugins?${qs}`, { cache: "no-store", headers: authHeaders() })
+      .then(async (response) => {
+        if (!response.ok || cancelled) return;
+        const payload = await response.json() as { plugins?: InstalledPluginSummary[] };
+        if (!cancelled && Array.isArray(payload.plugins)) setInstalledPlugins(payload.plugins);
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [active, isConnected, workingDirectory, reload]);
 
   // The local aggregate is independent of the loaded chat history. Its ACK
   // never replaces the current workspace's scoped task inventory or draft.
@@ -146,13 +295,107 @@ export function ScheduledTasksPage({ active = true }: { active?: boolean }) {
     const row = { owner: taskOwner(settingsIntent.task), task: settingsIntent.task };
     acknowledgeTask(row.task, row.owner); openTask(row);
   }, [settingsIntent, navigationId]);
-  const createTask = () => {
+  useEffect(() => {
+    if (!active || !deepLinkIntent || !loaded) return;
+    const targetId = deepLinkIntent.automationId.trim();
+    const targetSource = deepLinkIntent.source?.trim().toLowerCase() || "";
+    const matchesSource = (row: ScheduledTaskRow): boolean => {
+      if (!targetSource) return true;
+      if (targetSource === "thread" || targetSource === "conversation") return Boolean(row.task.conversation_id);
+      if (targetSource === "global" || targetSource === "local") return !row.task.conversation_id || row.owner.schedulerScope === "global";
+      return row.task.workspace_root?.toLowerCase().includes(targetSource)
+        || row.task.conversation_id?.toLowerCase() === targetSource;
+    };
+    const matched = rows.find(row => (row.task.id === targetId || row.task.name === targetId) && matchesSource(row))
+      ?? rows.find(row => row.task.id === targetId || row.task.name === targetId);
+    if (matched) {
+      openTask(matched);
+      if (deepLinkIntent.edit) {
+        window.requestAnimationFrame(() => {
+          const editable = document.querySelector<HTMLElement>(
+            ".scheduled-task-detail:not([hidden]) input:not([disabled]), .scheduled-task-detail:not([hidden]) textarea:not([disabled])",
+          );
+          editable?.focus();
+        });
+      }
+      consumeAutomationDeepLinkIntent();
+    }
+  }, [active, deepLinkIntent, loaded, rows]);
+  const createTask = (template?: AutomationTemplateSeed) => {
     const owner = currentOwner!;
-    const id = `scheduled-draft:${JSON.stringify([owner.id, owner.workspaceRoot])}`;
+    const suffix = template ? `:tpl:${template.name}` : "";
+    const id = `scheduled-draft:${JSON.stringify([owner.id, owner.workspaceRoot])}${suffix}`;
     setEditors(previous => previous.some(entry => entry.editor.id === id) ? previous : [...previous,
-      { creating: true, editor: { id, owner: { ...owner }, open: true } }]);
+      { creating: true, template: template ?? null, editor: { id, owner: { ...owner }, open: true } }]);
     setCreateId(id);
   };
+  const createWithMiniCode = () => {
+    const state = useAppStore.getState();
+    const root = currentOwner?.workspaceRoot || workingDirectory || "";
+    const prompt = isEn
+      ? "Help me design and create a scheduled automation. Ask me about the goal, cadence, target workspace, and whether to use worktree isolation."
+      : "请帮我设计并创建一个定时任务：先确认任务目标、执行频率、目标项目以及是否使用独立 Worktree 隔离，再完成配置。";
+    closeAutomations();
+    state.startConversationDraft({
+      forceNew: true,
+      workspaceRoot: root || undefined,
+      bindWorkspace: Boolean(root),
+      appMode: state.appMode,
+    });
+    state.setDraft(prompt);
+    const chat = state.panelSlots.find((slot) => slot.kind === "chat");
+    if (chat) {
+      const maximized = state.panelSlots.find((slot) => slot.maximized && slot.id !== chat.id);
+      if (maximized) state.togglePanelMaximized(maximized.id);
+      state.focusPanel(chat.id);
+    }
+    window.requestAnimationFrame(() => window.dispatchEvent(new Event("composer:focus")));
+  };
+  const enableSourcePlugin = async (plugin: InstalledPluginSummary, workspaceRoot: string) => {
+    const pluginKey = plugin.id || plugin.name;
+    setEnablingPluginId(pluginKey);
+    try {
+      const response = await fetchWithTimeout(`${apiBase()}/api/plugins/${encodeURIComponent(pluginKey)}/state`, {
+        method: "PUT",
+        headers: authHeaders({ "content-type": "application/json" }),
+        body: JSON.stringify({ enabled: true, workspace_root: workspaceRoot || workingDirectory }),
+      });
+      if (!response.ok) {
+        throw new Error(errorMessageFromResponseText(await response.text(), isEn ? "Failed to enable plugin" : "启用插件失败"));
+      }
+      sendClientCommand({ type: "skills.list" }, { silent: true });
+      sendClientCommand({ type: "mcp.list" }, { silent: true });
+      setInstalledPlugins((prev) => prev.map((item) => ((item.id || item.name) === pluginKey ? { ...item, enabled: true } : item)));
+      pushToast(isEn ? `Enabled plugin: ${plugin.displayName || plugin.name}` : `已启用插件：${plugin.displayName || plugin.name}`, "success");
+    } catch (error) {
+      pushToast(errorMessage(error), "error");
+    } finally {
+      setEnablingPluginId("");
+    }
+  };
+  const emptySuggestions = useMemo(() => buildEmptySuggestions(locale), [locale]);
+  const showHomepageSuggestions = useAppStore((state) => state.workbenchPreferences.showHomepageSuggestions);
+  const pluginTemplates = useMemo<Array<AutomationTemplateSeed & { id: string; pluginName: string }>>(() => (
+    installedPlugins
+      .filter((plugin) => plugin.enabled && (plugin.defaultPrompt?.some((p) => p.trim()) || plugin.description || plugin.shortDescription))
+      .slice(0, 4)
+      .map((plugin) => {
+        const pluginKey = plugin.id || plugin.name;
+        const displayName = plugin.displayName || plugin.name;
+        const basePrompt = plugin.defaultPrompt?.map((item) => item.trim()).find(Boolean)
+          || plugin.shortDescription
+          || plugin.description
+          || "";
+        return {
+          id: pluginKey,
+          pluginName: displayName,
+          pluginId: pluginKey,
+          name: isEn ? `${displayName} automation` : `${displayName} 自动化`,
+          prompt: `plugin://${pluginKey}\n${basePrompt}`,
+          schedule: "0 9 * * 1-5",
+        };
+      })
+  ), [installedPlugins, isEn]);
   const runTaskAction = async (row: ScheduledTaskRow, action: "scheduler.run_now" | "scheduler.toggle" | "scheduler.remove") => {
     if (action === "scheduler.remove" && !await showConfirm({ title: tr("删除 {name}？", { name: row.task.name }),
       message: tr("这将永久删除定时任务并停止后续运行。"), confirmLabel: tr("删除定时任务"), danger: true })) return;
@@ -173,7 +416,7 @@ export function ScheduledTasksPage({ active = true }: { active?: boolean }) {
     && [task.name, task.prompt, workspaceDisplayName(owner.workspaceRoot), scheduleLabel(tr, task.schedule)].join(" ").toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()))
     .sort((left, right) => Number(scheduledTaskStatus(right.task) === "active") - Number(scheduledTaskStatus(left.task) === "active")
       || (left.task.next_run_at ?? "9999").localeCompare(right.task.next_run_at ?? "9999") || left.task.name.localeCompare(right.task.name));
-  const canCreate = Boolean(currentOwner?.workspaceRoot);
+  const canCreate = Boolean(isConnected && currentOwner);
 
   return <div className="scheduled-tasks-page">
     <nav className="scheduled-tasks-sidebar" aria-label={tr("已安排任务文件夹")} hidden={!sidebarOpen} style={{ width: sidebarWidth }}>
@@ -192,7 +435,18 @@ export function ScheduledTasksPage({ active = true }: { active?: boolean }) {
           searchTriggerRef.current?.focus();
         }
       }} /></label>}
-      <button type="button" className="scheduled-sidebar-create" title={canCreate ? tr("新建任务") : tr("请先打开项目任务。")} disabled={!canCreate} onClick={createTask}><Plus size={17} />{tr("新建任务")}</button>
+      <button type="button" className="scheduled-sidebar-create" title={canCreate ? tr("新建任务") : tr("请先打开项目任务。")} disabled={!canCreate} onClick={() => createTask()}><Plus size={17} />{tr("新建任务")}</button>
+      <button
+        type="button"
+        className="scheduled-sidebar-create"
+        data-testid="scheduled-create-with-ai"
+        disabled={!isConnected}
+        onClick={createWithMiniCode}
+        style={{ marginTop: 4, opacity: 0.9 }}
+      >
+        <Sparkles size={15} aria-hidden="true" />
+        {isEn ? "Create with MiniCode" : "与 MiniCode 对话创建"}
+      </button>
       <div className="scheduled-task-group-heading"><span>{filter === "paused" || filter === "completed" ? labels(tr)[filter] : tr("即将执行")}</span>
         <button type="button" className="mc-icon-button" aria-label={tr("筛选任务")} title={tr("筛选任务")} aria-haspopup="menu" aria-expanded={Boolean(filterAnchor)} data-active={filter !== "all"} onClick={event => setFilterAnchor(event.currentTarget)}><SidebarSortSourceIcon kind="sort" /></button>
       </div>
@@ -215,19 +469,145 @@ export function ScheduledTasksPage({ active = true }: { active?: boolean }) {
       </div>
     </nav>
     <main className="scheduled-tasks-main" aria-label={tr("定时任务")}>
-      {!selectedId && <div className="scheduled-tasks-welcome"><span className="scheduled-tasks-clock" aria-hidden="true">🕗</span><h2>{tr("安排任务")}</h2><p>{tr("MiniCode 可以帮你处理持续性任务，让你不必亲自动手。")}</p><button type="button" className="scheduled-create-button" disabled={!canCreate} title={canCreate ? undefined : tr("请先打开项目任务。")} onClick={createTask}>{tr("新建任务")}</button></div>}
+      {!selectedId && <div className="scheduled-tasks-welcome"><span className="scheduled-tasks-clock" aria-hidden="true">🕗</span><h2>{tr("安排任务")}</h2><p>{tr("MiniCode 可以帮你处理持续性任务，让你不必亲自动手。")}</p>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 8, flexWrap: "wrap" }}>
+          <button type="button" className="scheduled-create-button" disabled={!canCreate} title={canCreate ? undefined : tr("请先打开项目任务。")} onClick={() => createTask()}>{tr("新建任务")}</button>
+          <button
+            type="button"
+            className="settings-action-button"
+            data-testid="scheduled-welcome-create-with-ai"
+            disabled={!isConnected}
+            onClick={createWithMiniCode}
+            style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
+          >
+            <Sparkles size={14} aria-hidden="true" />
+            {isEn ? "Create with MiniCode" : "与 MiniCode 对话创建"}
+          </button>
+        </div>
+        {showHomepageSuggestions && <div data-testid="scheduled-empty-suggestions" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: 10, width: "100%", maxWidth: 680, marginTop: 18, textAlign: "left" }}>
+          {emptySuggestions.map((suggestion) => (
+            <button
+              key={suggestion.id}
+              type="button"
+              disabled={!canCreate}
+              data-testid={`scheduled-suggestion-${suggestion.id}`}
+              onClick={() => createTask(suggestion)}
+              style={{
+                border: "1px solid var(--border-subtle)",
+                borderRadius: 10,
+                padding: 12,
+                background: "var(--surface-card, var(--surface-panel))",
+                color: "inherit",
+                textAlign: "left",
+                cursor: canCreate ? "pointer" : "default",
+                display: "grid",
+                gap: 4,
+              }}
+            >
+              <strong style={{ fontSize: 13 }}>{suggestion.name}</strong>
+              <span style={{ fontSize: 12, color: "var(--text-muted)", lineHeight: 1.4 }}>{suggestion.summary}</span>
+            </button>
+          ))}
+        </div>}
+        {showHomepageSuggestions && pluginTemplates.length > 0 && (
+          <div data-testid="scheduled-plugin-templates" style={{ width: "100%", maxWidth: 680, marginTop: 14, textAlign: "left" }}>
+            <div style={{ fontSize: 12, fontWeight: 600, color: "var(--text-muted)", marginBottom: 8 }}>
+              {isEn ? "Templates from installed plugins" : "来自已安装插件的自动化模板"}
+            </div>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: 10 }}>
+              {pluginTemplates.map((tpl) => (
+                <button
+                  key={tpl.id}
+                  type="button"
+                  disabled={!canCreate}
+                  data-testid={`scheduled-plugin-template-${tpl.id}`}
+                  onClick={() => createTask(tpl)}
+                  style={{
+                    border: "1px solid var(--border-subtle)",
+                    borderRadius: 10,
+                    padding: 10,
+                    background: "var(--surface-card, var(--surface-panel))",
+                    color: "inherit",
+                    textAlign: "left",
+                    cursor: canCreate ? "pointer" : "default",
+                    display: "grid",
+                    gap: 4,
+                  }}
+                >
+                  <strong style={{ fontSize: 13 }}>{tpl.name}</strong>
+                  <span style={{ fontSize: 12, color: "var(--text-muted)", lineHeight: 1.4 }}>{tpl.pluginName}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>}
       {editors.filter(entry => !entry.creating).map(({ editor }) => {
         const currentTask = rows.find(row => row.task.id === editor.task?.id)?.task
           ?? threadEditors.find(item => item.task?.id === editor.task?.id)?.task
           ?? editor.task!;
+        const disabledPlugin = findDisabledSourcePlugin(currentTask, installedPlugins);
         return <div className="scheduled-task-detail" key={editor.id} hidden={selectedId !== editor.task?.id}>
+          <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: 8 }}>
+            <button
+              type="button"
+              className="settings-action-button"
+              data-testid="scheduled-copy-task-link"
+              onClick={() => void copyText(
+                `minicode://automations/${encodeURIComponent(currentTask.id)}`,
+                isEn ? "task link" : "任务链接",
+                isEn ? "Task link copied" : "已复制任务链接",
+              )}
+            >
+              {isEn ? "Copy task link" : "复制任务链接"}
+            </button>
+          </div>
+          {disabledPlugin && (
+            <div
+              role="alert"
+              data-testid="automation-plugin-unavailable-banner"
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 10,
+                padding: "10px 12px",
+                marginBottom: 10,
+                borderRadius: 8,
+                border: "1px solid var(--status-warn)",
+                background: "var(--surface-hover)",
+                fontSize: 12.5,
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <AlertTriangle size={15} aria-hidden="true" />
+                <span>
+                  {isEn
+                    ? `Source plugin "${disabledPlugin.displayName || disabledPlugin.name}" is disabled. Enable it to resume this automation.`
+                    : `此定时任务关联的插件“${disabledPlugin.displayName || disabledPlugin.name}”已停用，启用插件以恢复此定时任务。`}
+                </span>
+              </div>
+              <button
+                type="button"
+                className="settings-action-button"
+                data-testid="automation-enable-source-plugin"
+                disabled={enablingPluginId === (disabledPlugin.id || disabledPlugin.name)}
+                onClick={() => void enableSourcePlugin(disabledPlugin, currentTask.workspace_root || workingDirectory)}
+              >
+                {enablingPluginId === (disabledPlugin.id || disabledPlugin.name)
+                  ? (isEn ? "Enabling…" : "正在启用…")
+                  : (isEn ? "Enable plugin" : "启用插件")}
+              </button>
+            </div>
+          )}
           <ThreadAutomationPanel editor={{ ...editor, task: currentTask }} inSettings active={active && selectedId === editor.task?.id}
             onTaskSaved={task => acknowledgeTask(task, editor.owner)} onTaskRemoved={forgetTask} />
           <ScheduledTaskHistory task={currentTask} owner={editor.owner} recentRuns={runs} active={active && selectedId === editor.task?.id} />
         </div>;
       })}
     </main>
-    {editors.filter(entry => entry.creating).map(({ editor }) => <ScheduledTaskCreateDialog key={editor.id} editor={editor} open={active && createId === editor.id} onClose={() => setCreateId(null)}
+    {editors.filter(entry => entry.creating).map(({ editor, template }) => <ScheduledTaskCreateDialog key={editor.id} editor={editor} template={template} open={active && createId === editor.id} onClose={() => setCreateId(null)}
+      onDiscard={() => { setCreateId(null); setEditors(previous => previous.filter(entry => entry.editor.id !== editor.id)); }}
       onSaved={(task, draftUnchanged) => {
         acknowledgeTask(task, taskOwner(task));
         setReload(version => version + 1);
@@ -237,13 +617,14 @@ export function ScheduledTasksPage({ active = true }: { active?: boolean }) {
     {taskMenu && <ContextMenu anchor={taskMenu.anchor} position={{ x: taskMenu.anchor.getBoundingClientRect().right, y: taskMenu.anchor.getBoundingClientRect().bottom }} ariaLabel={tr("已安排任务操作")} onClose={() => setTaskMenu(null)} items={[
       { label: tr("立即运行"), onClick: () => { void runTaskAction(taskMenu.row, "scheduler.run_now"); } },
       { label: taskMenu.row.task.enabled ? tr("暂停") : tr("恢复"), onClick: () => { void runTaskAction(taskMenu.row, "scheduler.toggle"); } },
+      { label: isEn ? "Copy task link" : "复制任务链接", onClick: () => { void copyText(`minicode://automations/${encodeURIComponent(taskMenu.row.task.id)}`, isEn ? "task link" : "任务链接", isEn ? "Task link copied" : "已复制任务链接"); } },
       { label: tr("删除"), onClick: () => { void runTaskAction(taskMenu.row, "scheduler.remove"); } },
     ]} />}
   </div>;
 }
 
-function ScheduledTaskCreateDialog({ editor, open, onClose, onSaved }: {
-  editor: ThreadAutomationEditor; open: boolean; onClose: () => void; onSaved: (task: ScheduledTaskEntry, draftUnchanged: boolean) => void;
+function ScheduledTaskCreateDialog({ editor, template, open, onClose, onDiscard, onSaved }: {
+  editor: ThreadAutomationEditor; template?: AutomationTemplateSeed | null; open: boolean; onClose: () => void; onDiscard: () => void; onSaved: (task: ScheduledTaskEntry, draftUnchanged: boolean) => void;
 }) {
   const { t: tr } = useI18n();
   const id = useId();
@@ -261,7 +642,7 @@ function ScheduledTaskCreateDialog({ editor, open, onClose, onSaved }: {
       }
     }}>
       <div className="automation-dialog-heading"><h2 id={id}>{tr("设置定时任务")}</h2></div>
-      <ThreadAutomationPanel editor={editor} variant="create-dialog" active={open} onClose={onClose} onTaskSaved={onSaved} />
+      <ThreadAutomationPanel editor={editor} initialTemplate={template} variant="create-dialog" active={open} onClose={onClose} onDiscard={onDiscard} onTaskSaved={onSaved} />
       <button type="button" className="automation-dialog-close" aria-label={tr("关闭对话框")} onClick={onClose}><X size={14} /></button>
     </div>
   </div>, document.body);
@@ -271,9 +652,14 @@ function ScheduledTaskHistory({ task, owner, recentRuns, active }: {
   task: ScheduledTaskEntry; owner: ThreadAutomationOwner; recentRuns: ScheduledTaskRunEntry[]; active: boolean;
 }) {
   const { t: tr, locale } = useI18n();
+  const isEn = locale === "en-US";
+  const conversations = useAppStore(state => state.conversations);
   const [page, setPage] = useState<{ runs: ScheduledTaskRunEntry[]; next_offset: number; has_more: boolean } | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [inboxState, setInboxState] = useState<RunInboxState>(() => readRunInboxState());
+  const [showArchived, setShowArchived] = useState(false);
+  const [runMenu, setRunMenu] = useState<{ run: ScheduledTaskRunEntry; position: { x: number; y: number } } | null>(null);
   const mountedRef = useRef(true);
   const requestSeqRef = useRef(0);
   useEffect(() => {
@@ -288,9 +674,67 @@ function ScheduledTaskHistory({ task, owner, recentRuns, active }: {
     setPage(null);
     setLoading(false);
     setError("");
+    setShowArchived(false);
+    setRunMenu(null);
   }, [task.id]);
+  const updateInboxState = (updater: (prev: RunInboxState) => RunInboxState) => {
+    setInboxState((prev) => {
+      const next = updater(prev);
+      writeRunInboxState(next);
+      return next;
+    });
+  };
   const runs = [...new Map([...(page?.runs ?? []), ...recentRuns.filter(run => run.task_id === task.id)].map(run => [run.id, run])).values()]
     .sort((left, right) => (right.started_at || right.scheduled_at).localeCompare(left.started_at || left.scheduled_at));
+  const autoArchiveEnabled = readAutomationAutoArchive(task.id);
+  const isRunArchived = (run: ScheduledTaskRunEntry): boolean => {
+    if (inboxState.archivedIds.includes(run.id)) return true;
+    const conv = run.conversation_id ? conversations.find((c) => c.id === run.conversation_id) : undefined;
+    if (conv?.archived) return true;
+    return autoArchiveEnabled && run.status === "completed";
+  };
+  const isRunUnread = (run: ScheduledTaskRunEntry): boolean => {
+    if (inboxState.unreadIds.includes(run.id)) return true;
+    if (inboxState.readIds.includes(run.id)) return false;
+    const conv = run.conversation_id ? conversations.find((c) => c.id === run.conversation_id) : undefined;
+    if (conv?.readState) return Boolean(conv.hasUnreadTurn || conv.readState.firstUnread !== null);
+    return false;
+  };
+  const markRunReadState = async (targetRuns: ScheduledTaskRunEntry[], unread: boolean) => {
+    const ids = targetRuns.map((run) => run.id);
+    updateInboxState((prev) => ({
+      ...prev,
+      readIds: unread
+        ? prev.readIds.filter((id) => !ids.includes(id))
+        : [...new Set([...prev.readIds, ...ids])],
+      unreadIds: unread
+        ? [...new Set([...prev.unreadIds, ...ids])]
+        : prev.unreadIds.filter((id) => !ids.includes(id)),
+    }));
+    for (const run of targetRuns) {
+      const conv = run.conversation_id ? conversations.find((c) => c.id === run.conversation_id) : undefined;
+      if (conv?.readState) {
+        void setThreadReadState(conv.id, unread, conv.readState.revision).catch(() => {});
+      }
+    }
+  };
+  const setRunsArchivedState = async (targetRuns: ScheduledTaskRunEntry[], archived: boolean) => {
+    const ids = targetRuns.map((run) => run.id);
+    updateInboxState((prev) => ({
+      ...prev,
+      archivedIds: archived
+        ? [...new Set([...prev.archivedIds, ...ids])]
+        : prev.archivedIds.filter((id) => !ids.includes(id)),
+    }));
+    for (const run of targetRuns) {
+      if (run.conversation_id) {
+        void sendClientCommandAwaitResult(
+          { type: archived ? "conversation.archive" : "conversation.unarchive", conversation_id: run.conversation_id },
+          archived ? "conversation.archive" : "conversation.unarchive",
+        ).catch(() => {});
+      }
+    }
+  };
   const loadMore = async () => {
     const seq = ++requestSeqRef.current;
     setLoading(true); setError("");
@@ -314,17 +758,164 @@ function ScheduledTaskHistory({ task, owner, recentRuns, active }: {
       run,
       timestamp,
       formatted: formatScheduledTimestamp(timestamp, locale, task.timezone),
+      archived: isRunArchived(run),
+      unread: isRunUnread(run),
     };
   });
+  const archivedCount = formattedRuns.filter((item) => item.archived).length;
+  const displayedRuns = formattedRuns.filter((item) => (showArchived ? item.archived : !item.archived));
+  const groupedRuns = useMemo(() => {
+    const groups: Array<{ key: string; label: string; items: typeof displayedRuns }> = [];
+    for (const item of displayedRuns) {
+      const bucket = getRunDateBucket(item.timestamp, locale);
+      const last = groups[groups.length - 1];
+      if (last && last.key === bucket.key) last.items.push(item);
+      else groups.push({ key: bucket.key, label: bucket.label, items: [item] });
+    }
+    return groups;
+  }, [displayedRuns, locale]);
   const invalidTimezone = formattedRuns.find(item => item.formatted.invalidTimezone)?.formatted.invalidTimezone ?? null;
   const emptyConfirmed = !loading && !error && page !== null && formattedRuns.length === 0;
   return <section className="scheduled-task-history" aria-label={tr("运行历史")}>
+    {formattedRuns.length > 0 && (
+      <div
+        data-testid="scheduled-history-toolbar"
+        style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 8, flexWrap: "wrap" }}
+      >
+        <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+          {!showArchived && (
+            <>
+              <button
+                type="button"
+                className="settings-action-button"
+                data-testid="scheduled-history-mark-all-read"
+                onClick={() => void markRunReadState(displayedRuns.map((item) => item.run), false)}
+              >
+                {isEn ? "Mark all read" : "全部标为已读"}
+              </button>
+              <button
+                type="button"
+                className="settings-action-button"
+                data-testid="scheduled-history-archive-all"
+                disabled={displayedRuns.length === 0}
+                onClick={async () => {
+                  const confirmed = await showConfirm({
+                    title: isEn ? "Archive all automation runs?" : "确定归档全部运行记录？",
+                    message: isEn
+                      ? `Archive all ${displayedRuns.length} visible runs for this automation.`
+                      : `将归档当前显示的全部 ${displayedRuns.length} 条运行记录。`,
+                    confirmLabel: isEn ? "Archive all" : "全部归档",
+                    danger: true,
+                  });
+                  if (!confirmed) return;
+                  await setRunsArchivedState(displayedRuns.map((item) => item.run), true);
+                }}
+              >
+                {isEn ? "Archive all" : "全部归档"}
+              </button>
+            </>
+          )}
+          {showArchived && displayedRuns.length > 0 && (
+            <button
+              type="button"
+              className="settings-action-button"
+              data-testid="scheduled-history-unarchive-all"
+              onClick={() => void setRunsArchivedState(displayedRuns.map((item) => item.run), false)}
+            >
+              {isEn ? "Unarchive all" : "全部取消归档"}
+            </button>
+          )}
+        </div>
+        {(archivedCount > 0 || showArchived) && (
+          <button
+            type="button"
+            className="settings-action-button"
+            data-testid="scheduled-history-toggle-archived"
+            onClick={() => setShowArchived((value) => !value)}
+          >
+            {showArchived
+              ? (isEn ? "Show active runs" : "返回运行记录")
+              : (isEn ? `Archived (${archivedCount})` : `已归档（${archivedCount}）`)}
+          </button>
+        )}
+      </div>
+    )}
     {invalidTimezone && <p className="scheduled-task-note" role="status">{tr("任务时区“{timezone}”无效，已按本地时间显示运行历史。", { timezone: invalidTimezone })}</p>}
     {emptyConfirmed && <p className="scheduled-task-note" role="status">{tr("尚无运行记录")}</p>}
-    {formattedRuns.map(({ run, timestamp, formatted }) => <button type="button" key={run.id} data-run-status={run.status} disabled={!run.conversation_id} onClick={() => { closeAutomations(); useAppStore.getState().requestConversationSwitch(run.conversation_id!); }}>
-      <span>{run.result_summary || (run.status === "failed" && run.error ? `${run.status}: ${run.error}` : run.status)}</span><time dateTime={timestamp}>{formatted.text}</time>
-    </button>)}
+    {groupedRuns.map((group) => (
+      <div key={group.key} data-testid={`scheduled-history-date-group-${group.key}`} style={{ display: "grid", gap: 4, marginBottom: 10 }}>
+        <div style={{ fontSize: 11, fontWeight: 600, color: "var(--text-muted)", padding: "2px 4px" }}>{group.label}</div>
+        {group.items.map(({ run, timestamp, formatted, archived, unread }) => (
+          <div
+            key={run.id}
+            style={{ display: "flex", alignItems: "center", gap: 4 }}
+            onContextMenu={(event) => {
+              event.preventDefault();
+              setRunMenu({ run, position: { x: event.clientX, y: event.clientY } });
+            }}
+          >
+            <button
+              type="button"
+              style={{ flex: 1, fontWeight: unread ? 600 : undefined }}
+              data-run-status={run.status}
+              data-unread={unread ? "true" : undefined}
+              disabled={!run.conversation_id}
+              onClick={() => {
+                void markRunReadState([run], false);
+                closeAutomations();
+                useAppStore.getState().requestConversationSwitch(run.conversation_id!);
+              }}
+            >
+              <span>{run.result_summary || (run.status === "failed" && run.error ? `${run.status}: ${run.error}` : run.status)}</span>
+              <time dateTime={timestamp}>{formatted.text}</time>
+            </button>
+            <button
+              type="button"
+              className="mc-icon-button"
+              data-testid={`scheduled-run-menu-${run.id}`}
+              aria-label={isEn ? "Run actions" : "运行记录操作"}
+              aria-haspopup="menu"
+              onClick={(event) => {
+                const rect = event.currentTarget.getBoundingClientRect();
+                setRunMenu({ run, position: { x: rect.right, y: rect.bottom } });
+              }}
+            >
+              <MoreHorizontal size={14} />
+            </button>
+          </div>
+        ))}
+      </div>
+    ))}
     {active && (!page || page.has_more) && <button type="button" className="scheduled-history-more" disabled={loading} onClick={() => { void loadMore(); }}>{loading ? tr("正在读取…") : tr("显示更多运行记录")}</button>}
     {error && <p role="alert">{error}</p>}
+    {runMenu && (
+      <ContextMenu
+        position={runMenu.position}
+        ariaLabel={isEn ? "Run actions" : "运行记录操作"}
+        onClose={() => setRunMenu(null)}
+        items={[
+          ...(runMenu.run.conversation_id ? [{
+            label: isEn ? "Open run chat" : "打开运行对话",
+            onClick: () => {
+              void markRunReadState([runMenu.run], false);
+              closeAutomations();
+              useAppStore.getState().requestConversationSwitch(runMenu.run.conversation_id!);
+            },
+          }] : []),
+          {
+            label: isRunUnread(runMenu.run)
+              ? (isEn ? "Mark as read" : "标为已读")
+              : (isEn ? "Mark as unread" : "标为未读"),
+            onClick: () => void markRunReadState([runMenu.run], !isRunUnread(runMenu.run)),
+          },
+          {
+            label: isRunArchived(runMenu.run)
+              ? (isEn ? "Unarchive run" : "取消归档")
+              : (isEn ? "Archive run" : "归档此运行"),
+            onClick: () => void setRunsArchivedState([runMenu.run], !isRunArchived(runMenu.run)),
+          },
+        ]}
+      />
+    )}
   </section>;
 }

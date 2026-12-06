@@ -37,6 +37,7 @@
     "pack:dir": "npm run version:check && npm run language:prepare && npm run github:prepare && npm run runtime:windows-sandbox && npm run runtime:execpolicy && npm run runtime:network && npm run runtime:prepare && npm run build:frontend:release && npm run native:check && chcp 65001 > nul && set ELECTRON_RUN_AS_NODE=&& electron-builder --dir --config release-build.config.cjs",
     "dist:win": "npm run version:check && npm run language:prepare && npm run github:prepare && npm run runtime:windows-sandbox && npm run runtime:execpolicy && npm run runtime:network && npm run runtime:prepare && npm run build:frontend:release && npm run native:check && chcp 65001 > nul && set ELECTRON_RUN_AS_NODE=&& electron-builder --win nsis --config release-build.config.cjs",
     "runtime:execpolicy": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/prepare-execpolicy-runtime.ps1",
+    "runtime:execpolicy:build": "node scripts/build-native-execpolicy.js",
     "runtime:network": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/prepare-network-runtime.ps1"
   },
   "devDependencies": {
@@ -53,6 +54,15 @@
     "artifactName": "${productName}-${version}-${os}-${arch}.${ext}",
     "copyright": "Copyright (c) MiniCode",
     "asar": true,
+    "asarUnpack": [
+      "workspace-search-worker.js",
+      "chat-search-worker.js",
+      "thread-catalog-worker.js",
+      "thread-catalog-store.js",
+      "artifact-template-picker-mcp.mjs",
+      "sounds/codex-notification.wav",
+      "sounds/codex-classic.wav"
+    ],
     "protocols": [
       {
         "name": "MiniCode",
@@ -83,6 +93,11 @@
     ],
     "files": [
       "main.js",
+      "about-window.js",
+      "about-preload.js",
+      "cua-pip-window.js",
+      "cua-pip-preload.js",
+      "startup-env.js",
       "task-presence.js",
       "build/trayTemplate.png",
       "dictation-hotkeys.js",
@@ -94,6 +109,7 @@
       "preferences.js",
     "reasoning-effort-options.json",
     "dock-icon.js",
+    "build/icon.ico",
     "build/icon.png",
     "build/dock-icon-light.png",
     "build/dock-icon-dark.png",
@@ -101,6 +117,7 @@
       "open-targets.js",
       "native-open-file-extensions.json",
       "browser-history.js",
+      "browser-bookmarks.js",
       "browser-profile-import.js",
       "pet-manager.js",
       "pet-action-bridge.js",
@@ -123,6 +140,7 @@
       "browser-command-capture.js",
       "browser-cdp-policy.js",
       "browser-webmcp.js",
+      "browser-tab-lifecycle.js",
       "realtime-voice-manager.js",
       "ipc-handlers.js",
       "pty-manager.js",
@@ -143,7 +161,14 @@
       "!node_modules/node-pty/third_party/conpty/**/win10-arm64/**",
       "mcp-app-sandbox.js",
       "mcp-app-preload.js",
+      "mcp-annotation-runtime.js",
       "sandbox-services.js",
+      "deep-link.js",
+      "folder-file-count.js",
+      "thread-catalog-worker.js",
+      "thread-catalog-store.js",
+      "workspace-search-worker.js",
+      "chat-search-worker.js",
       "visualization-preload.js",
       "visualization-sandbox/bootstrap.html",
       "visualization-sandbox/bootstrap.js",
@@ -151,6 +176,15 @@
       "browser-personal-data.js",
       "browser-autofill.js",
       "general-maintenance.js",
+      "orphan-reaper.js",
+      "managed-network-policy.js",
+      "native-browser-proxy.js",
+      "artifact-session-host.js",
+      "artifact-template-picker-mcp.mjs",
+      "presentation-slideshow-preload.js",
+      "codex-app-pipe.js",
+      "native-execpolicy.js",
+      "platform-resilience.js",
       "notification-sounds.js",
       "system-settings.js",
       "system-fonts.js",
@@ -170,7 +204,16 @@
       },
       {
         "from": "../bundled-skills",
-        "to": "bundled-skills"
+        "to": "bundled-skills",
+        "filter": [
+          "**/*",
+          "!**/__pycache__/**",
+          "!**/.pytest_cache/**",
+          "!**/*.pyc",
+          "!**/*.pyo",
+          "!**/tests/**",
+          "!**/*.test.*"
+        ]
       },
       {
         "from": ".tmp/release-identity.json",
@@ -234,7 +277,16 @@
       },
       {
         "from": "../skills",
-        "to": "skills"
+        "to": "skills",
+        "filter": [
+          "**/*",
+          "!**/__pycache__/**",
+          "!**/.pytest_cache/**",
+          "!**/*.pyc",
+          "!**/*.pyo",
+          "!**/tests/**",
+          "!**/*.test.*"
+        ]
       },
       {
         "from": "python-runtime",

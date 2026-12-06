@@ -1,10 +1,10 @@
 import { useI18n } from "../i18n";
-import { memo, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent } from "react";
 import { ChevronRight, LoaderCircle } from "../lib/icons";
 import type { WorkspaceTreeNode } from "../protocol/workspace";
 import { useAppStore } from "../stores";
 import { pushToast } from "../overlays/ToastContainer";
-import { desktop } from "../desktop/runtime";
+import { desktop, fsPrepareDrag, isDesktop } from "../desktop/runtime";
 import { normalizeWorkspacePath, workspaceFilePathComparisonKey, workspaceRootsEqual } from "../lib/workspace-path";
 import {
   clearActiveTreeDrag,
@@ -46,6 +46,8 @@ export const TreeNode = memo(({
   node,
   depth,
   gitMap,
+  folderGitMap,
+  activeAncestors,
   loadingPaths,
   expandedPaths,
   query,
@@ -70,13 +72,15 @@ export const TreeNode = memo(({
   node: WorkspaceTreeNode;
   depth: number;
   gitMap: Map<string, GitStatus>;
+  folderGitMap?: Map<string, GitStatus>;
+  activeAncestors?: ReadonlySet<string>;
   loadingPaths: Set<string>;
   expandedPaths: Set<string>;
   query: string;
   workingDirectory: string;
   activeEditorPath: string | null;
   density: ExplorerDensity;
-  onToggleExpanded: (path: string, shouldLoad?: boolean) => void;
+  onToggleExpanded: (path: string, shouldLoad?: boolean, chainPaths?: readonly string[]) => void;
   onContextMenu: (menu: ContextMenuState) => void;
   onNavigate?: () => void;
   onMovePath?: (sourcePath: string, sourceIsDir: boolean, targetDirPath: string) => void;
@@ -91,7 +95,7 @@ export const TreeNode = memo(({
   onCancelInlineRename?: () => void;
   onCommitInlineRename?: (sourcePath: string, newName: string) => Promise<boolean>;
 }) => {
-  const { t: tr } = useI18n();
+  const { t: tr, locale } = useI18n();
   const [isDropTarget, setIsDropTarget] = useState(false);
   const [draftName, setDraftName] = useState("");
   const renameInputRef = useRef<HTMLInputElement | null>(null);
@@ -138,9 +142,19 @@ export const TreeNode = memo(({
     [fileNesting, hasQuery, visibleChildren],
   );
   const childCount = targetNode.is_dir ? visibleChildren.length : 0;
-  const gitStatus = gitMap.get(workspaceFilePathComparisonKey(targetNode.path, workingDirectory));
+  const nodePathKey = workspaceFilePathComparisonKey(targetNode.path, workingDirectory);
+  const gitStatus = gitMap.get(nodePathKey);
+  const folderGitStatus = targetNode.is_dir ? folderGitMap?.get(nodePathKey) : undefined;
+  const isActiveAncestor = targetNode.is_dir && Boolean(activeAncestors?.has(nodePathKey));
+  const toggleChainPaths = compacted.chainPaths.length > 1 ? compacted.chainPaths : undefined;
   const toggle = () => {
-    if (targetNode.is_dir) onToggleExpanded(targetNode.path, !expanded && (targetNode.children?.length ?? 0) === 0);
+    if (targetNode.is_dir) {
+      if (toggleChainPaths) {
+        onToggleExpanded(targetNode.path, !expanded && (targetNode.children?.length ?? 0) === 0, toggleChainPaths);
+      } else {
+        onToggleExpanded(targetNode.path, !expanded && (targetNode.children?.length ?? 0) === 0);
+      }
+    }
   };
 
   const openFile = (preserveFocus = false) => {
@@ -172,10 +186,18 @@ export const TreeNode = memo(({
       targetNode.is_dir ? toggle() : openFile();
     } else if (e.key === "ArrowRight" && targetNode.is_dir && !expanded) {
       e.preventDefault();
-      onToggleExpanded(targetNode.path, (targetNode.children?.length ?? 0) === 0);
+      if (toggleChainPaths) {
+        onToggleExpanded(targetNode.path, (targetNode.children?.length ?? 0) === 0, toggleChainPaths);
+      } else {
+        onToggleExpanded(targetNode.path, (targetNode.children?.length ?? 0) === 0);
+      }
     } else if (e.key === "ArrowLeft" && targetNode.is_dir && expanded) {
       e.preventDefault();
-      onToggleExpanded(targetNode.path, false);
+      if (toggleChainPaths) {
+        onToggleExpanded(targetNode.path, false, toggleChainPaths);
+      } else {
+        onToggleExpanded(targetNode.path, false);
+      }
     } else if (e.key === "ArrowRight" && hasNestedChildren && !nestedExpanded) {
       e.preventDefault();
       onToggleExpanded(targetNode.path, false);
@@ -196,8 +218,10 @@ export const TreeNode = memo(({
       <div
         role="treeitem"
         tabIndex={0}
-        className="tree-node-hover"
+        className="tree-node-hover file-tree-row"
         draggable={draggable}
+        data-density={density}
+        data-dir={targetNode.is_dir || undefined}
         data-selected={selected || undefined}
         data-multi-selected={multiSelected || undefined}
         data-cut={isCut || undefined}
@@ -225,6 +249,18 @@ export const TreeNode = memo(({
         onDoubleClick={() => { if (!targetNode.is_dir) useAppStore.getState().openEditorFile(targetNode.path, targetNode.name, { exact: true, preview: false }); }}
         onKeyDown={handleKeyDown}
         onContextMenu={handleContextMenu}
+        onPointerDown={() => {
+          if (!draggable || targetNode.is_dir || !isDesktop()) return;
+          const rawPath = targetNode.path;
+          const isAbs = rawPath.startsWith("/") || /^[A-Za-z]:[\\/]/.test(rawPath);
+          const normalizedRoot = normalizeWorkspacePath(workingDirectory);
+          const absolutePath = isAbs
+            ? rawPath
+            : normalizedRoot
+              ? `${normalizedRoot.replace(/\/+$/, "")}/${rawPath.replace(/^[./\\]+/, "")}`
+              : rawPath;
+          void fsPrepareDrag(absolutePath);
+        }}
         onDragStart={(e) => {
           if (!draggable) return;
           if (e.altKey && !targetNode.is_dir && desktop()?.fs?.startDrag) {
@@ -236,10 +272,12 @@ export const TreeNode = memo(({
               : normalizedRoot
                 ? `${normalizedRoot.replace(/\/+$/, "")}/${rawPath.replace(/^[./\\]+/, "")}`
                 : rawPath;
-            e.preventDefault();
-            clearActiveTreeDrag();
-            desktop()?.fs?.startDrag?.(absolutePath);
-            return;
+            const started = desktop()?.fs?.startDrag?.(absolutePath);
+            if (started !== false) {
+              e.preventDefault();
+              clearActiveTreeDrag();
+              return;
+            }
           }
           const payload: FileTreeDragPayload = {
             path: targetNode.path,
@@ -280,23 +318,11 @@ export const TreeNode = memo(({
         }}
         title={formatFileMeta(targetNode)}
         style={{
-          display: "flex",
-          alignItems: "center",
-          gap: 4,
+          "--tree-depth": depth,
           height: ROW_HEIGHT[density],
-          margin: "0 4px",
-          padding: "0 6px",
-          paddingLeft: 6 + depth * 8,
-          cursor: "pointer",
-          opacity: isCut ? 0.6 : undefined,
-          color: isHighlighted ? "var(--text-primary)" : targetNode.is_dir ? "var(--text-primary)" : "var(--text-secondary)",
-          background: isDropTarget ? "var(--surface-hover)" : isHighlighted ? "var(--surface-active)" : "transparent",
-          border: "1px solid transparent",
-          borderColor: isDropTarget ? "var(--accent-primary)" : "transparent",
           borderRadius: 4,
-          boxShadow: "none",
-          transition: "background-color var(--transition-micro), border-color var(--transition-micro), box-shadow var(--transition-micro)",
-        }}
+          paddingLeft: 6 + depth * 8,
+        } as CSSProperties}
       >
         <span className="file-tree-chevron" style={treeChevronStyle} aria-hidden={!hasNestedChildren || undefined}>
           {targetNode.is_dir ? (
@@ -324,7 +350,7 @@ export const TreeNode = memo(({
             ? expanded
               ? folderIcon(true, 16, targetNode.name)
               : folderIcon(false, 16, targetNode.name)
-            : fileIcon(targetNode.name)}
+            : fileIcon(targetNode.name, { size: 16 })}
         </span>
         {isRenaming ? (
           <input
@@ -392,11 +418,11 @@ export const TreeNode = memo(({
             overflow: "hidden",
             textOverflow: "ellipsis",
             whiteSpace: "nowrap",
-            fontSize: "var(--text-xs)",
+            fontSize: "13px",
             lineHeight: "20px",
             fontFamily: "var(--font-ui)",
             color: gitStatus ? GIT_STATUS_COLOR[gitStatus] : undefined,
-            fontWeight: isHighlighted ? 600 : targetNode.is_dir ? 520 : 440,
+            fontWeight: isHighlighted ? 600 : 400,
           }}>
             {displayName}
           </span>
@@ -412,6 +438,14 @@ export const TreeNode = memo(({
             {GIT_STATUS_LABEL[gitStatus]}
           </span>
         )}
+        {!gitStatus && !expanded && folderGitStatus && (
+          <span
+            className="file-tree-folder-git-dot"
+            style={{ background: GIT_STATUS_COLOR[folderGitStatus] }}
+            aria-label={locale === "en-US" ? "Contains uncommitted changes" : "包含未提交变更"}
+            title={locale === "en-US" ? "Contains uncommitted changes" : "包含未提交变更"}
+          />
+        )}
         {loading && (
           <span role="status" aria-label={tr("正在加载 {v0}", { v0: targetNode.name })} style={{ color: "var(--text-muted)", flexShrink: 0, display: "inline-flex" }}>
             <LoaderCircle size={14} className="animate-spin" aria-hidden="true" />
@@ -419,18 +453,20 @@ export const TreeNode = memo(({
         )}
       </div>
       {expanded && targetNode.children && (
-        <div style={{ position: "relative", marginLeft: depth > 0 ? 0 : 0 }}>
+        <div style={{ position: "relative" }}>
           {depth >= 0 && (
-            <span style={{
-              position: "absolute",
-              left: 16 + depth * 8,
-              top: 0,
-              bottom: 0,
-              width: 1,
-              background: "var(--border-subtle)",
-              opacity: 0.35,
-              pointerEvents: "none",
-            }} />
+            <span
+              className="file-tree-indent-guide"
+              data-active={isActiveAncestor || undefined}
+              style={{
+                position: "absolute",
+                left: 16 + depth * 8,
+                top: 0,
+                bottom: 0,
+                width: 1,
+                pointerEvents: "none",
+              }}
+            />
           )}
           {visibleNestedEntries.map(({ node: child, nestedChildren: childNested }) => (
             <TreeNode
@@ -438,6 +474,8 @@ export const TreeNode = memo(({
               node={child}
               depth={depth + 1}
               gitMap={gitMap}
+              folderGitMap={folderGitMap}
+              activeAncestors={activeAncestors}
               loadingPaths={loadingPaths}
               expandedPaths={expandedPaths}
               query={query}
@@ -464,22 +502,25 @@ export const TreeNode = memo(({
       )}
       {!targetNode.is_dir && nestedExpanded && nestedChildren && (
         <div style={{ position: "relative" }}>
-          <span style={{
-            position: "absolute",
-            left: 16 + depth * 8,
-            top: 0,
-            bottom: 0,
-            width: 1,
-            background: "var(--border-subtle)",
-            opacity: 0.35,
-            pointerEvents: "none",
-          }} />
+          <span
+            className="file-tree-indent-guide"
+            style={{
+              position: "absolute",
+              left: 16 + depth * 8,
+              top: 0,
+              bottom: 0,
+              width: 1,
+              pointerEvents: "none",
+            }}
+          />
           {nestedChildren.map((child) => (
             <TreeNode
               key={child.path}
               node={child}
               depth={depth + 1}
               gitMap={gitMap}
+              folderGitMap={folderGitMap}
+              activeAncestors={activeAncestors}
               loadingPaths={loadingPaths}
               expandedPaths={expandedPaths}
               query={query}

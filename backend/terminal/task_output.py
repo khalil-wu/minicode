@@ -138,16 +138,95 @@ class DurableTaskOutput:
             self._file.close()
 
 
+def _decode_bounded_utf8_prefix(
+    raw: bytes,
+    max_chars: int,
+    *,
+    at_eof: bool,
+) -> tuple[str, int]:
+    """Decode up to ``max_chars`` UTF-8 characters and return ``(text, consumed_source_bytes)``.
+
+    Tracks exact source byte offsets so invalid UTF-8 bytes or EOF-truncated
+    multibyte sequences neither drop subsequent valid bytes nor inflate the
+    returned byte cursor past the underlying file size.
+    """
+    if max_chars <= 0 or not raw:
+        return "", 0
+    decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+    chars: list[str] = []
+    char_count = 0
+    consumed = 0
+    raw_len = len(raw)
+    idx = 0
+    while idx < raw_len and char_count < max_chars:
+        is_last = at_eof and idx == raw_len - 1
+        out = decoder.decode(raw[idx:idx + 1], final=is_last)
+        idx += 1
+        if not out:
+            continue
+        remaining = max_chars - char_count
+        if len(out) <= remaining:
+            chars.append(out)
+            char_count += len(out)
+            consumed = idx - len(decoder.getstate()[0])
+        else:
+            # Feeding raw[idx - 1] flushed a prior invalid/incomplete sequence
+            # plus this byte's own character (e.g. b"\xc3a" -> "\ufffda").
+            # Emit only the preceding flushed prefix and leave raw[idx - 1]
+            # unconsumed for the next chunk so valid trailing bytes are never dropped.
+            prior_bytes = raw[consumed:idx - 1]
+            if prior_bytes:
+                prior_out = codecs.getincrementaldecoder("utf-8")(errors="replace").decode(
+                    prior_bytes, final=True
+                )
+                if prior_out and len(prior_out) <= remaining:
+                    chars.append(prior_out)
+                    char_count += len(prior_out)
+                    consumed = idx - 1
+                    break
+                # Multiple invalid leading bytes exceed remaining: consume one
+                # source byte per emitted replacement character.
+                take = min(remaining, len(prior_bytes))
+                chars.append("\ufffd" * take)
+                char_count += take
+                consumed += take
+                break
+            chars.append(out[:remaining])
+            char_count += remaining
+            consumed = idx
+            break
+    if at_eof and idx == raw_len and char_count < max_chars:
+        tail = decoder.decode(b"", final=True)
+        if tail:
+            remaining = max_chars - char_count
+            if len(tail) <= remaining:
+                chars.append(tail)
+                consumed = raw_len
+            else:
+                chars.append(tail[:remaining])
+                consumed = min(raw_len, consumed + remaining)
+        else:
+            consumed = raw_len
+    elif consumed == 0 and raw_len > 0:
+        # Fallback if a single truncated sequence filled the entire read buffer.
+        text = raw.decode("utf-8", errors="replace")[:max_chars]
+        return text, raw_len
+    return "".join(chars), consumed
+
+
 def read_task_output_chunk(path: str | Path, cursor: int, max_chars: int) -> tuple[str, int, bool]:
-    """Read UTF-8 output from a previously returned byte cursor."""
+    """Read UTF-8 output from a previously returned byte cursor without crashing or stalling on invalid/partial bytes."""
     with Path(path).open("rb") as stream:
         size = os.fstat(stream.fileno()).st_size
         if cursor < 0 or cursor > size:
             raise ValueError("Output cursor is outside the stored command output")
+        if max_chars <= 0 or cursor == size:
+            return "", cursor, cursor < size
         stream.seek(cursor)
         raw = stream.read(max_chars * 4)
-    text = codecs.getincrementaldecoder("utf-8")().decode(raw, final=False)[:max_chars]
-    next_cursor = cursor + len(text.encode("utf-8"))
+    at_eof = cursor + len(raw) >= size
+    text, consumed = _decode_bounded_utf8_prefix(raw, max_chars, at_eof=at_eof)
+    next_cursor = min(size, cursor + consumed)
     return text, next_cursor, next_cursor < size
 
 
@@ -156,28 +235,42 @@ def _join_output_preview(head: str, tail: str, omitted_bytes: int) -> str:
 
 
 def preview_text_output(text: str, max_chars: int) -> str:
+    if max_chars <= 0:
+        return ""
     if len(text) <= max_chars:
         return text
     head_chars = max_chars // 2
-    head, tail = text[:head_chars], text[-(max_chars - head_chars):]
-    return _join_output_preview(head, tail, len(text[head_chars:len(text) - len(tail)].encode("utf-8")))
+    tail_chars = max_chars - head_chars
+    head = text[:head_chars]
+    tail = text[-tail_chars:] if tail_chars > 0 else ""
+    return _join_output_preview(head, tail, max(0, len(text[head_chars:len(text) - len(tail)].encode("utf-8"))))
 
 
 def read_task_output_preview(path: str | Path, max_chars: int) -> tuple[str, int, bool, int]:
     """Bounded head/tail view; next cursor follows the head, end cursor follows the snapshot."""
     with Path(path).open("rb") as stream:
         size = os.fstat(stream.fileno()).st_size
+        if max_chars <= 0:
+            return "", 0, size > 0, size
         raw = stream.read(min(size, max_chars * 4))
-        text = codecs.getincrementaldecoder("utf-8")().decode(raw, final=False)
+        text = codecs.getincrementaldecoder("utf-8")(errors="replace").decode(raw, final=len(raw) == size)
         if len(raw) == size and len(text) <= max_chars:
             return text, size, False, size
-        head = text[:max_chars // 2]
+        head_chars = max_chars // 2
+        head, next_cursor = _decode_bounded_utf8_prefix(
+            raw,
+            head_chars,
+            at_eof=(len(raw) == size),
+        )
+        next_cursor = min(size, next_cursor)
         tail_chars = max_chars - len(head)
-        tail_offset = max(0, size - tail_chars * 4 - 4)
-        stream.seek(tail_offset)
-        tail = stream.read(size - tail_offset).decode("utf-8", errors="ignore")[-tail_chars:]
-    next_cursor = len(head.encode("utf-8"))
-    omitted = size - next_cursor - len(tail.encode("utf-8"))
+        if tail_chars > 0:
+            tail_offset = max(0, size - tail_chars * 4 - 4)
+            stream.seek(tail_offset)
+            tail = stream.read(size - tail_offset).decode("utf-8", errors="ignore")[-tail_chars:]
+        else:
+            tail = ""
+    omitted = max(0, size - next_cursor - len(tail.encode("utf-8")))
     return _join_output_preview(head, tail, omitted), next_cursor, True, size
 
 

@@ -12,16 +12,20 @@ const sent: unknown[] = [];
 
 const runtimeMocks = vi.hoisted(() => ({
   pickWorkspaceDirectory: vi.fn(),
+  trustWorkspace: vi.fn(async (path: string) => path),
   isDesktop: vi.fn(() => true),
   showPrompt: vi.fn(),
 }));
 
 vi.mock("../desktop/runtime", () => ({
+  runtime: () => (typeof window !== "undefined" ? window.__MINICODE_RUNTIME__ : undefined),
   desktop: () => ({
     preferences: sidebarWidthHost,
     pickWorkspaceDirectory: runtimeMocks.pickWorkspaceDirectory,
+    trustWorkspace: runtimeMocks.trustWorkspace,
   }),
   pickWorkspaceDirectory: runtimeMocks.pickWorkspaceDirectory,
+  trustWorkspace: runtimeMocks.trustWorkspace,
   isDesktop: runtimeMocks.isDesktop,
 }));
 
@@ -199,6 +203,55 @@ describe("openWorkspaceFolder", () => {
     expect(await openWorkspaceFolder()).toBeNull();
     expect(pushToast).toHaveBeenCalledWith(expect.stringContaining("请先在桌面端打开并信任"), "error", 5000);
     expect(useAppStore.getState().workingDirectory).toBe("");
+  });
+
+  it("prompts desktop users to trust or open in restricted mode when workspace is untrusted (W11UI-17)", async () => {
+    runtimeMocks.isDesktop.mockReturnValue(true);
+    runtimeMocks.pickWorkspaceDirectory.mockResolvedValueOnce("C:/untrusted-local");
+    runtimeMocks.trustWorkspace.mockResolvedValueOnce("C:/untrusted-local");
+    vi.mocked(sendClientCommandAwaitResult)
+      .mockResolvedValueOnce({
+        command: "workspace.set",
+        level: "error",
+        message: "Workspace is not trusted",
+        data: { error_code: "workspace_untrusted" },
+      } as never)
+      .mockResolvedValueOnce({
+        command: "workspace.set",
+        level: "success",
+        message: "Workspace activated",
+        data: { conversation_id: "conv-project", workspace_root: "C:/untrusted-local" },
+      } as never);
+
+    const openPromise = openWorkspaceFolder();
+    const trustBtn = await vi.waitFor(() => {
+      const btn = document.querySelector(".mc-folder-trust-btn[data-primary='true']") as HTMLButtonElement | null;
+      if (!btn) throw new Error("waiting for trust dialog");
+      return btn;
+    });
+    trustBtn.click();
+    expect(await openPromise).toBe("C:/untrusted-local");
+    expect(runtimeMocks.trustWorkspace).toHaveBeenCalledWith("C:/untrusted-local");
+
+    // Restricted mode path: does not call trustWorkspace and switches permissionMode to plan
+    runtimeMocks.pickWorkspaceDirectory.mockResolvedValueOnce("C:/restricted-dir");
+    vi.mocked(sendClientCommandAwaitResult).mockResolvedValueOnce({
+      command: "workspace.set",
+      level: "error",
+      message: "Workspace is not trusted",
+      data: { error_code: "workspace_untrusted" },
+    } as never);
+    const restrictedPromise = openWorkspaceFolder();
+    const restrictedBtn = await vi.waitFor(() => {
+      const buttons = Array.from(document.querySelectorAll(".mc-folder-trust-btn")) as HTMLButtonElement[];
+      const match = buttons.find((b) => b.textContent?.includes("受限模式"));
+      if (!match) throw new Error("waiting for restricted button");
+      return match;
+    });
+    restrictedBtn.click();
+    expect(await restrictedPromise).toBeNull();
+    expect(runtimeMocks.trustWorkspace).toHaveBeenCalledTimes(1);
+    expect(useAppStore.getState().permissionMode).toBe("plan");
   });
 
 });

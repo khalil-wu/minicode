@@ -125,42 +125,68 @@ def _normalize_posix_target(target: str) -> str:
 
 
 def _rm_target_reason(target: str) -> str:
-    if target in {"~", "~/"} or target.startswith("~/") and target.count("/") == 1 and not target[2:]:
+    stripped = target.strip()
+    if stripped in {"~", "~/", "~/*", "~\\", "~\\*"}:
         return "recursive delete of home directory"
-    if target.startswith(("%USERPROFILE%", "$HOME", "${HOME}")):
-        rest = target.split("}", 1)[-1] if target.startswith("${HOME}") else target[len("$HOME") if target.startswith("$HOME") else len("%USERPROFILE%"):]
-        if rest in {"", "/", "\\"}:
+    if stripped.startswith(("~/", "~\\")):
+        tail = stripped[2:].replace("\\", "/").strip("/")
+        if tail in {"", "*", ".", "./*"}:
             return "recursive delete of home directory"
-    if not target.startswith("/"):
+    lowered = stripped.lower()
+    for home_prefix in ("%userprofile%", "$env:userprofile", "${home}", "$home"):
+        if lowered.startswith(home_prefix):
+            rest = stripped[len(home_prefix) :].replace("\\", "/")
+            if rest in {"", "/", "/*", "/*/", "/.", "/./*"}:
+                return "recursive delete of home directory"
+    if not stripped.startswith("/"):
         return ""
-    if target.endswith("/*") and _normalize_posix_target(target[:-2] or "/") == "/":
+    if stripped.endswith("/*") and _normalize_posix_target(stripped[:-2] or "/") == "/":
         return "recursive delete of root filesystem"
-    normalized = _normalize_posix_target(target)
+    normalized = _normalize_posix_target(stripped)
     if normalized == "/":
         return "recursive delete of root filesystem"
     parts = normalized.strip("/").split("/")
     if parts[0] in _SYSTEM_ROOT_DIRS:
         return "recursive delete of system directory"
-    if parts[0] in _ACCOUNT_ROOT_DIRS and len(parts) <= 2:
+    if parts[0] in _ACCOUNT_ROOT_DIRS and (len(parts) <= 2 or (len(parts) == 3 and parts[2] == "*")):
         return "recursive delete of system directory"
     return ""
 
 
-_WINDOWS_DRIVE_ROOT = re.compile(r"^[A-Za-z]:[\\/]*$")
-_WINDOWS_USER_HOME = re.compile(r"^[A-Za-z]:[\\/]+Users[\\/]+[^\\/]+[\\/]*$", re.IGNORECASE)
+_WINDOWS_DRIVE_ROOT = re.compile(r"^[A-Za-z]:[\\/]*(?:\*[\\/]*)?$")
+_WINDOWS_USER_HOME = re.compile(r"^[A-Za-z]:[\\/]+Users[\\/]+[^\\/]+[\\/]*(?:\*[\\/]*)?$", re.IGNORECASE)
 _WINDOWS_SYSTEM_DIR = re.compile(r"^[A-Za-z]:[\\/]+(?:Windows|Program Files(?: \(x86\))?)(?:[\\/]|$)", re.IGNORECASE)
 _POWERSHELL_DELETE_ALIASES = frozenset({"remove-item", "ri", "rd", "rmdir", "rm", "del", "erase"})
 _PROCESS_KILL_CMDLETS = frozenset({"stop-process", "spps", "kill"})
 
 
 def _windows_target_reason(target: str) -> str:
-    if target.lower() in {"$home", "$env:userprofile", "%userprofile%", "~"}:
+    cleaned = target.strip().strip("'\"")
+    low = cleaned.lower()
+    if low in {
+        "$home",
+        "$home/*",
+        "$home\\*",
+        "${home}",
+        "${home}/*",
+        "$env:userprofile",
+        "$env:userprofile\\*",
+        "$env:userprofile/*",
+        "%userprofile%",
+        "%userprofile%\\*",
+        "%userprofile%/*",
+        "~",
+        "~/",
+        "~/*",
+        "~\\",
+        "~\\*",
+    }:
         return "recursive delete of home directory"
-    if _WINDOWS_DRIVE_ROOT.match(target):
+    if _WINDOWS_DRIVE_ROOT.match(cleaned):
         return "recursive delete of drive root"
-    if _WINDOWS_USER_HOME.match(target):
+    if _WINDOWS_USER_HOME.match(cleaned):
         return "recursive delete of system directory"
-    if _WINDOWS_SYSTEM_DIR.match(target):
+    if _WINDOWS_SYSTEM_DIR.match(cleaned):
         return "delete Windows system directory"
     return ""
 
@@ -169,13 +195,70 @@ def _powershell_flag_set(args: list[str]) -> set[str]:
     return {argument.split(":", 1)[0].lower() for argument in args if argument.startswith("-")}
 
 
+def _powershell_flag_matches(
+    arg: str,
+    full_name: str,
+    *,
+    short_aliases: tuple[str, ...] = (),
+    min_prefix: int = 3,
+) -> tuple[bool, str | None]:
+    if not arg.startswith("-"):
+        return False, None
+    head, sep, val = arg.partition(":")
+    low = head.lower()
+    matched = low in short_aliases or (len(low) >= min_prefix and full_name.startswith(low))
+    if not matched:
+        return False, None
+    return True, (val if sep else None)
+
+
+def _powershell_targets(args: list[str]) -> list[str]:
+    targets = list(_operands(args))
+    for arg in args:
+        for param_name, aliases, min_len in (
+            ("-path", ("-pa",), 3),
+            ("-literalpath", ("-lp",), 4),
+        ):
+            matched, inline_val = _powershell_flag_matches(
+                arg, param_name, short_aliases=aliases, min_prefix=min_len
+            )
+            if matched and inline_val:
+                cleaned = inline_val.strip().strip("'\"")
+                if cleaned:
+                    targets.append(cleaned)
+    return targets
+
+
+def _powershell_has_switch(
+    args: list[str],
+    full_name: str,
+    *,
+    short_aliases: tuple[str, ...] = (),
+    min_prefix: int = 3,
+) -> bool:
+    for arg in args:
+        matched, inline_val = _powershell_flag_matches(
+            arg, full_name, short_aliases=short_aliases, min_prefix=min_prefix
+        )
+        if not matched:
+            continue
+        if inline_val is None:
+            return True
+        if inline_val.strip().lower() not in {"$false", "false", "0"}:
+            return True
+    return False
+
+
 def _powershell_reason(name: str, args: list[str]) -> str:
     """Rules for cmdlets and their aliases as PowerShell would resolve them."""
+    from backend.permissions.windows_dangerous_commands import args_have_url
+
+    if name in {"start-process", "start", "saps", "invoke-item", "ii"} and args_have_url(args):
+        return "Windows PowerShell URL ShellExecute launch"
     if name in {"remove-item", "ri", "rm"} or (name in {"rd", "rmdir", "del", "erase"} and any(a.startswith("-") and a.lower() not in {"-rf", "-r", "-f", "-fr"} for a in args)):
-        flags = _powershell_flag_set(args)
-        recursive = bool(flags & {"-recurse", "-r"}) or any(a.lower() == "-recurse:$true" for a in args)
-        for target in _operands(args):
-            reason = _windows_target_reason(target)
+        recursive = _powershell_has_switch(args, "-recurse", short_aliases=("-r",), min_prefix=3)
+        for target in _powershell_targets(args):
+            reason = _windows_target_reason(target) or _rm_target_reason(target)
             if reason and (recursive or "root" in reason):
                 return reason
         return ""
@@ -198,8 +281,10 @@ def _powershell_reason(name: str, args: list[str]) -> str:
     if name == "format":
         return "drive format"
     if name in _PROCESS_KILL_CMDLETS:
-        flags = _powershell_flag_set(args)
-        if flags & {"-name", "-n", "-processname"}:
+        if (
+            _powershell_has_switch(args, "-name", short_aliases=("-n",), min_prefix=3)
+            or _powershell_has_switch(args, "-processname", min_prefix=5)
+        ):
             return "process-name termination is not scoped to an owned background command"
         return ""
     if name == "taskkill":
@@ -222,6 +307,15 @@ def catastrophic_reason(argv: list[str]) -> str:
     windows_reason = _powershell_reason(name, args)
     if windows_reason:
         return windows_reason
+    from backend.permissions.windows_dangerous_commands import windows_dangerous_command_reason
+
+    win_shell_reason = windows_dangerous_command_reason(argv)
+    if win_shell_reason and (
+        "URL" in win_shell_reason
+        or "ShellExecute" in win_shell_reason
+        or "FileProtocolHandler" in win_shell_reason
+    ):
+        return win_shell_reason
     if name == "rm":
         for target in _operands(args):
             reason = _rm_target_reason(target)

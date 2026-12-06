@@ -498,26 +498,62 @@ test("real MiniCode daemon multiplexes HTTP and reverse window binding, then rea
   const python = process.env.MINICODE_TEST_PYTHON || (fs.existsSync(bundled) ? bundled : "python");
   const state = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-remote-host-chain-"));
   const desktopId = crypto.randomBytes(16).toString("hex");
-  const workspace = path.join(state, "workspace");
-  fs.mkdirSync(workspace);
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-remote-host-ws-"));
   fs.writeFileSync(path.join(workspace, "owner.txt"), "remote-owned-file\n");
+  const payload = crypto.randomBytes(8 * 1024 * 1024);
+  const payloadFile = path.join(workspace, "preview-payload.bin");
+  fs.writeFileSync(payloadFile, payload);
+  fs.mkdirSync(path.join(workspace, ".minicode"), { recursive: true });
+  fs.writeFileSync(
+    path.join(workspace, "preview-fixture.js"),
+    `const crypto = require("node:crypto");
+const fs = require("node:fs");
+const http = require("node:http");
+const payload = fs.readFileSync(${JSON.stringify(payloadFile)});
+const port = Number(process.env.PORT || 0);
+const server = http.createServer((request, response) => {
+  if (request.method === "POST") {
+    const hash = crypto.createHash("sha256");
+    let bytes = 0;
+    request.pause();
+    request.on("data", chunk => { bytes += chunk.length; hash.update(chunk); });
+    request.on("end", () => { response.setHeader("content-type", "application/json"); response.end(JSON.stringify({ bytes, sha256: hash.digest("hex") })); });
+    setTimeout(() => request.resume(), 100);
+  } else if (request.url === "/large-preview") {
+    response.writeHead(200, { "content-length": payload.length });
+    response.end(payload);
+  } else {
+    response.writeHead(200, { "content-type": "text/plain" });
+    response.end("ready");
+  }
+});
+server.listen(port, "127.0.0.1", () => {
+  console.log("READY http://127.0.0.1:" + server.address().port);
+});
+`,
+  );
+  fs.writeFileSync(
+    path.join(workspace, ".minicode", "launch.json"),
+    JSON.stringify({
+      configurations: [{
+        name: "preview-fixture",
+        runtimeExecutable: process.execPath,
+        runtimeArgs: ["preview-fixture.js"],
+        autoPort: true,
+      }],
+    }),
+  );
   const windows = new Map();
   bridge.init({ token: "local-backend-private", getWindowRecordByInstanceId: id => windows.get(id),
     manager: { async executeControlCommand() { return { ok: true }; } } });
   const endpoint = await bridge.start();
-  const payload = crypto.randomBytes(8 * 1024 * 1024);
-  const preview = http.createServer((request, response) => {
-    if (request.method === "POST") {
-      const hash = crypto.createHash("sha256");
-      let bytes = 0;
-      request.pause();
-      request.on("data", chunk => { bytes += chunk.length; hash.update(chunk); });
-      request.on("end", () => { response.setHeader("content-type", "application/json"); response.end(JSON.stringify({ bytes, sha256: hash.digest("hex") })); });
-      setTimeout(() => request.resume(), 100);
-    } else { response.writeHead(200, { "content-length": payload.length }); response.end(payload); }
+  const unregisteredPreview = http.createServer((_request, response) => {
+    response.writeHead(200);
+    response.end("unregistered");
   });
-  preview.listen(0, "127.0.0.1");
-  await once(preview, "listening");
+  unregisteredPreview.listen(0, "127.0.0.1");
+  await once(unregisteredPreview, "listening");
+  const wsClients = [];
   const peers = [];
   const children = [];
   const connection = { id: "owned-real-host", kind: "ssh", displayName: "Owned local transport", sshHost: "owned-test-peer" };
@@ -541,6 +577,7 @@ test("real MiniCode daemon multiplexes HTTP and reverse window binding, then rea
     return host;
   };
   t.after(async () => {
+    for (const ws of wsClients) { try { ws.close(); } catch {} }
     for (const peer of peers) { bridge.unregisterRemoteHost(connection.id, peer); await peer.close(); }
     if (fs.existsSync(path.join(state, "desktop-hosts", desktopId, "daemon.json"))) {
       const stopped = spawn(python, ["-m", "backend.desktop_remote", "stop", "--desktop-id", desktopId, "--state-root", state], { cwd: root, windowsHide: true, stdio: "pipe" });
@@ -550,7 +587,8 @@ test("real MiniCode daemon multiplexes HTTP and reverse window binding, then rea
       assert.equal(code, 0, stopError);
     }
     await bridge.stop();
-    await new Promise(resolve => preview.close(resolve));
+    await new Promise(resolve => unregisteredPreview.close(resolve));
+    fs.rmSync(workspace, { recursive: true, force: true });
   });
     const host = await attach();
     const record = { remoteHostId: connection.id, windowInstanceId: "remote-fixture-window", windowOwnerId: "primary",
@@ -565,7 +603,54 @@ test("real MiniCode daemon multiplexes HTTP and reverse window binding, then rea
     await host.native(record, "minicode:workspace:trust", [workspace]);
     const read = await host.native(record, "minicode:fs:readFile", [path.join(workspace, "owner.txt")]);
     assert.equal(read.content, "remote-owned-file\n");
-    const localPreview = await host.mapUrl(`http://127.0.0.1:${preview.address().port}/large-preview`);
+    const wsUrl = `${(runtime.wsBaseUrl || runtime.apiBaseUrl.replace(/^http/, "ws").replace(/\/api$/, "")).replace(/\/$/, "")}/ws?session_id=remote-fixture-ws&protocol=control_v1`;
+    const ws = new WebSocket(wsUrl, [
+      "minicode",
+      `minicode-token.${Buffer.from(runtime.runtimeToken, "utf8").toString("base64url")}`,
+    ]);
+    wsClients.push(ws);
+    const registeredPreviewUrl = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("timed out waiting for registered preview process")), 15_000);
+      let launchRequested = false;
+      ws.addEventListener("error", err => { clearTimeout(timer); reject(new Error(`ws error on ${wsUrl}: ${err?.message || err?.error?.message || String(err)}`)); });
+      ws.addEventListener("close", ev => { clearTimeout(timer); reject(new Error(`ws closed early code=${ev.code} reason=${ev.reason}`)); });
+      ws.addEventListener("open", () => {
+        ws.send(JSON.stringify({
+          type: "conversation.create",
+          workspace_root: workspace,
+          activate: true,
+          client_command_id: "create-preview-conv",
+        }));
+      });
+      ws.addEventListener("message", event => {
+        const msg = JSON.parse(String(event.data));
+        if (!launchRequested && (msg?.type === "conversation.switched" || (msg?.type === "command.result" && msg?.command === "conversation.create" && msg?.level !== "error"))) {
+          const conversationId = msg?.conversation_id || msg?.conversation?.id || msg?.data?.conversation_id;
+          if (conversationId) {
+            launchRequested = true;
+            ws.send(JSON.stringify({
+              type: "preview.launch.start",
+              conversation_id: conversationId,
+              workspace_root: workspace,
+              name: "preview-fixture",
+              client_command_id: "start-preview-fixture",
+            }));
+          }
+        }
+        const url = msg?.url || msg?.process?.url || msg?.data?.url || msg?.data?.process?.url;
+        if (msg?.type === "preview.verified" && msg?.ok && typeof url === "string" && /^http:\/\/127\.0\.0\.1:\d+/.test(url)) {
+          clearTimeout(timer);
+          resolve(url);
+        } else if (msg?.type === "command.result" && msg?.command === "preview.launch.start" && msg?.level !== "error" && typeof url === "string" && /^http:\/\/127\.0\.0\.1:\d+/.test(url)) {
+          clearTimeout(timer);
+          resolve(url);
+        } else if (msg?.type === "command.result" && msg?.level === "error") {
+          clearTimeout(timer);
+          reject(new Error(`${msg?.command || "ws"} failed: ${msg?.message || JSON.stringify(msg)}`));
+        }
+      });
+    });
+    const localPreview = await host.mapUrl(`${registeredPreviewUrl.replace(/\/$/, "")}/large-preview`);
     const posted = await fetch(localPreview, { method: "POST", body: payload });
     assert.equal(posted.status, 200);
     assert.deepEqual(await posted.json(), { bytes: payload.length, sha256: crypto.createHash("sha256").update(payload).digest("hex") });
@@ -625,6 +710,8 @@ test("real MiniCode daemon multiplexes HTTP and reverse window binding, then rea
     windows.delete(record.windowInstanceId);
     await assert.rejects(resumed.native(record, "minicode:window:release", []), /403/);
     await resumed.native(record, "minicode:window:release", [], { lifecycle: true });
+    const blockedPreview = await resumed.mapUrl(`http://127.0.0.1:${unregisteredPreview.address().port}/`);
+    await assert.rejects(() => fetch(blockedPreview), /fetch failed|EPIPE|ECONNRESET|socket/);
     t.diagnostic(`same generation ${generation}; actual task completed while proxy detached; same live PTY pid ${terminal.pid}; exact preview bytes ${payload.length}; actual CLI, HTTP, reverse bridge and lifecycle secret`);
 });
 
@@ -651,4 +738,107 @@ test("FE-CONNECTION-IDENTITY-WHITESPACE-FALLBACK rejects empty or whitespace ide
 
   const defaultAuth = hosts.save({ id: "default-auth", kind: "ssh", displayName: "Default", sshHost: "carol@example.test", identity: null });
   assert.equal(defaultAuth.identity, null);
+});
+
+test("W11SET-08: remote host enforces minimum CLI version with structured SSH/WSL upgrade guidance, detects login_required, and validates remote project paths", async (t) => {
+  const {
+    checkRemoteVersionCompatibility,
+    validateRemoteProjectPath,
+    isRemoteLoginRequiredError,
+  } = require("./remote-host");
+
+  // 1) Version compatibility & WSL-specific tooltip
+  const sshOld = checkRemoteVersionCompatibility("minicode-host 0.0.9", { kind: "ssh", sshHost: "dev.internal" }, "0.1.0");
+  assert.equal(sshOld.compatible, false);
+  assert.equal(sshOld.updateRequired, true);
+  assert.equal(sshOld.currentVersion, "0.0.9");
+  assert.equal(sshOld.minRequiredVersion, "0.1.0");
+  assert.match(sshOld.upgradeCommand, /minicode-host upgrade/);
+  assert.equal(sshOld.wslTooltip, null);
+
+  const wslOld = checkRemoteVersionCompatibility("0.0.5", { kind: "wsl", distribution: "Ubuntu-24.04" }, "0.1.0");
+  assert.equal(wslOld.updateRequired, true);
+  assert.match(wslOld.upgradeCommand, /wsl\.exe -d Ubuntu-24\.04/);
+  assert.match(wslOld.wslTooltip, /Ubuntu-24\.04.*0\.1\.0/);
+
+  const okVer = checkRemoteVersionCompatibility("minicode-host 0.2.3", { kind: "ssh" }, "0.1.0");
+  assert.equal(okVer.compatible, true);
+  assert.equal(okVer.updateRequired, false);
+
+  // 2) RemoteHost.connect() rejects too-old SSH CLI before spawning proxy transport
+  const spawnedCommands = [];
+  const spawnMock = (_program, args) => {
+    const cmdText = args.join(" ");
+    spawnedCommands.push(cmdText);
+    const child = Object.assign(new (require("node:events").EventEmitter)(), {
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      stdin: { end() {}, on() {}, write() { return true; } },
+      kill() {},
+    });
+    queueMicrotask(() => {
+      if (cmdText.includes("--version")) {
+        child.stdout.end("minicode-host 0.0.4\n");
+      } else {
+        child.stdout.end("");
+      }
+      child.emit("close", 0, null);
+    });
+    return child;
+  };
+  const oldHost = new RemoteHost(
+    { id: "old-ssh", kind: "ssh", displayName: "Old SSH", sshHost: "old.example" },
+    "desktop-1",
+    { spawnTransport: spawnMock, minAppServerVersion: "0.2.0" },
+  );
+  await assert.rejects(
+    oldHost.connect(),
+    (err) => err.code === "ERR_REMOTE_APP_SERVER_UPDATE_REQUIRED"
+      && err.details?.currentVersion === "0.0.4"
+      && err.details?.minRequiredVersion === "0.2.0"
+      && /minicode-host upgrade/.test(err.details?.upgradeCommand || ""),
+  );
+  assert.equal(spawnedCommands.some((c) => c.includes("proxy")), false, "must abort before launching proxy when CLI version is too old");
+
+  // 3) Login required detection & logout
+  assert.equal(isRemoteLoginRequiredError("HTTP 401 Login required: Authenticate the MiniCode CLI"), true);
+  assert.equal(isRemoteLoginRequiredError({ status: 401 }), true);
+  assert.equal(isRemoteLoginRequiredError("normal network timeout"), false);
+
+  const authHost = new RemoteHost({ id: "auth-ssh", kind: "ssh", displayName: "Auth SSH", sshHost: "auth.example" }, "desktop-1");
+  authHost.status = "connected";
+  authHost.backendPort = 43210;
+  authHost.ready = { runtime_token: "tok", platform: "linux", home: "/home/dev", generation: "g1" };
+  const authResult = await authHost.checkAuthStatus({
+    fetchImpl: async () => ({ status: 401, ok: false, text: async () => "Login required on remote host" }),
+  });
+  assert.equal(authResult.loginRequired, true);
+  assert.equal(authResult.status, "login_required");
+
+  let logoutHit = false;
+  const logoutResult = await authHost.logout({
+    fetchImpl: async (url, init) => {
+      if (String(url).endsWith("/api/settings/auth/logout") && init.method === "POST") logoutHit = true;
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    },
+  });
+  assert.equal(logoutHit, true);
+  assert.equal(logoutResult.loggedOut, true);
+  assert.equal(logoutResult.authStatus, "login_required");
+  assert.equal(authHost.closed, true);
+
+  // 4) Remote path validation
+  assert.equal(validateRemoteProjectPath("/home/dev/app", { connected: false }).code, "connect_first");
+  assert.equal(validateRemoteProjectPath("", { connected: true }).code, "invalid");
+  assert.equal(validateRemoteProjectPath("/home/dev/\x00bad", { connected: true }).code, "invalid");
+  assert.equal(validateRemoteProjectPath("/home/dev/../../etc/passwd", { connected: true }).code, "invalid");
+  assert.equal(validateRemoteProjectPath("relative/path", { connected: true, platform: "linux" }).code, "invalid");
+  assert.deepEqual(
+    validateRemoteProjectPath("~/workspace/app", { connected: true, platform: "linux", home: "/home/dev" }),
+    { valid: true, normalizedPath: "/home/dev/workspace/app", platform: "linux" },
+  );
+  assert.deepEqual(
+    validateRemoteProjectPath("C:\\Users\\Dev\\Repo", { connected: true, platform: "win32" }),
+    { valid: true, normalizedPath: "C:\\Users\\Dev\\Repo", platform: "win32" },
+  );
 });

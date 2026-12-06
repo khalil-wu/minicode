@@ -101,3 +101,57 @@ it.each([[11, 24], [14.5, 24], [14.555, 13.555], [16, 24]])("restores a saved %s
     root.style.cssText = savedRoot; document.body.style.cssText = savedBody; localStorage.clear();
   }
 });
+
+it("recovers cleanly on cold startup when appearance, permissions, and preferences localStorage are corrupted", async () => {
+  localStorage.clear();
+  localStorage.setItem("minicode.composer.permissionMode", "read-only");
+  localStorage.setItem("minicode.appearance.light", "{truncated-json");
+  localStorage.setItem("minicode.appearance.dark", JSON.stringify({
+    colors: { accent: "#123456", surface: "#181818", ink: "#ffffff" },
+    theme: { codeThemeId: "removed-legacy-theme-id", contrast: 60, opaqueWindows: false, semanticColors: { diffAdded: "#00ff00", diffRemoved: "#ff0000", skill: "#aabbcc" } },
+  }));
+  localStorage.setItem("minicode.appearance.themes", "{bad-legacy");
+  localStorage.setItem("minicode.workbench.preferences", "null");
+  localStorage.setItem("minicode.keyboard.bindings", "[null, 123]");
+  localStorage.setItem("minicode.agentPromptDrafts", "null");
+  localStorage.setItem("minicode.editor.review-kept", "null");
+  const addedListeners = vi.spyOn(window, "addEventListener");
+  const originalMatchMedia = window.matchMedia;
+  window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) as MediaQueryList;
+  try {
+    vi.resetModules();
+    const { useAppStore, waitComposerDraftRecovery, waitEditorDraftRecovery } = await import(".");
+    await Promise.all([waitComposerDraftRecovery(), waitEditorDraftRecovery()]);
+    expect(useAppStore.getState().permissionMode).toBe("confirm");
+    expect(useAppStore.getState().appearanceColors.light).toBeNull();
+    expect(useAppStore.getState().appearanceColors.dark).toEqual({ accent: "#123456", surface: "#181818", ink: "#ffffff" });
+    expect(useAppStore.getState().appearanceThemes).toEqual({ light: null, dark: null });
+    expect(useAppStore.getState().promptDrafts).toEqual({});
+    expect(useAppStore.getState().agentEditReviewKept).toEqual({});
+  } finally {
+    for (const [type, listener, options] of addedListeners.mock.calls) window.removeEventListener(type, listener, options);
+    addedListeners.mockRestore();
+    localStorage.clear();
+    window.matchMedia = originalMatchMedia;
+  }
+});
+
+it("W7FE5-01: does not throw during startup migration when localStorage is full (QuotaExceededError)", async () => {
+  localStorage.clear();
+  localStorage.setItem("minicode.appearance.colors.light", JSON.stringify({ accent: "#123456", surface: "#ffffff", ink: "#111111" }));
+  const originalSetItem = Storage.prototype.setItem;
+  const setItemSpy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key: string, value: string) {
+    if (key.startsWith("minicode.appearance")) {
+      throw new DOMException("Storage full", "QuotaExceededError");
+    }
+    return originalSetItem.call(this, key, value);
+  });
+  try {
+    const { readAppearanceStorage, readAppearanceVariant } = await import("../lib/appearance-storage");
+    expect(() => readAppearanceStorage()).not.toThrow();
+    expect(() => readAppearanceVariant("light")).not.toThrow();
+  } finally {
+    setItemSpy.mockRestore();
+    localStorage.clear();
+  }
+});

@@ -21,6 +21,9 @@ def test_personalization_settings_round_trip_and_clear(tmp_path: Path, monkeypat
         "instructions": "",
         "path": str(instructions_file),
         "exists": False,
+        "hasOverride": False,
+        "has_override": False,
+        "overridePath": str(instructions_file.with_name("AGENTS.override.md")),
     }
 
     saved = routes_llm.update_personalization_settings_api(
@@ -75,7 +78,14 @@ def test_personalization_settings_save_and_discover_full_local_instructions(
     assert response.headers["Cache-Control"] == "no-store"
     assert instructions_file.read_bytes() == authored.encode("utf-8")
     assert instructions_file.read_text(encoding="utf-8") == authored
-    assert saved == {"instructions": authored, "path": str(instructions_file), "exists": True}
+    assert saved == {
+        "instructions": authored,
+        "path": str(instructions_file),
+        "exists": True,
+        "hasOverride": False,
+        "has_override": False,
+        "overridePath": str(instructions_file.with_name("AGENTS.override.md")),
+    }
     get_response = Response()
     assert routes_llm.get_personalization_settings_api(get_response) == saved
     assert get_response.headers["Cache-Control"] == "no-store"
@@ -110,7 +120,14 @@ def test_global_agents_migration_preserves_legacy_and_uses_same_prompt_owner(tmp
     instruction_discovery.clear_guideline_cache()
 
     initial = routes_llm.get_personalization_settings_api(Response())
-    assert initial == {"path": str(canonical), "instructions": "Legacy authored guidance", "exists": True}
+    assert initial == {
+        "path": str(canonical),
+        "instructions": "Legacy authored guidance",
+        "exists": True,
+        "hasOverride": False,
+        "has_override": False,
+        "overridePath": str(canonical.with_name("AGENTS.override.md")),
+    }
     assert not canonical.exists()
     bundle = instruction_discovery.load_project_guideline_bundle(workspace)
     assert next(block.path for block in bundle.blocks if block.source_kind == "user_instruction") == legacy
@@ -118,7 +135,14 @@ def test_global_agents_migration_preserves_legacy_and_uses_same_prompt_owner(tmp
     saved = routes_llm.update_personalization_settings_api(
         PersonalizationUpdateRequest(instructions="Canonical guidance"), Response(),
     )
-    assert saved == {"path": str(canonical), "instructions": "Canonical guidance", "exists": True}
+    assert saved == {
+        "path": str(canonical),
+        "instructions": "Canonical guidance",
+        "exists": True,
+        "hasOverride": False,
+        "has_override": False,
+        "overridePath": str(canonical.with_name("AGENTS.override.md")),
+    }
     assert legacy.read_text() == "Legacy authored guidance"
     bundle = instruction_discovery.load_project_guideline_bundle(workspace)
     user = next(block for block in bundle.blocks if block.source_kind == "user_instruction")
@@ -130,7 +154,14 @@ def test_global_agents_migration_preserves_legacy_and_uses_same_prompt_owner(tmp
     cleared = routes_llm.update_personalization_settings_api(
         PersonalizationUpdateRequest(instructions=" \n"), Response(),
     )
-    assert cleared == {"path": str(canonical), "instructions": "", "exists": True}
+    assert cleared == {
+        "path": str(canonical),
+        "instructions": "",
+        "exists": True,
+        "hasOverride": False,
+        "has_override": False,
+        "overridePath": str(canonical.with_name("AGENTS.override.md")),
+    }
     assert canonical.read_text() == ""
     assert legacy.read_text() == "Legacy authored guidance"
     assert project.read_text() == "Independent project guidance"

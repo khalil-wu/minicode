@@ -1,4 +1,4 @@
-import { mcpBrowserPageUrl, mcpInvocationTitle, mcpToolSurface } from "../../protocol/mcp-tool-source";
+import { mcpBrowserPageUrl, mcpInvocationTitle, mcpToolSurface, mcpWebMcpCalls, type WebMcpCall } from "../../protocol/mcp-tool-source";
 import type { ToolCallRecord } from "../../lib/tool-call-reducer";
 import type { McpToolResult } from "../../protocol/mcp-tool-result";
 import { mcpJsonPayload, parseMcpSourceContentBlock, type McpSourceContentBlock } from "../conversationMcpResult";
@@ -45,6 +45,10 @@ export function mcpCallIconKind(record: ToolCallRecord): McpCallIconKind {
 export function mcpCallFaviconPage(record: ToolCallRecord): string | null {
   return record.status === "success" && record.mcpResult !== undefined && record.mcpResult.isError !== true
     ? mcpBrowserPageUrl(record.mcpSource!) : null;
+}
+
+export function mcpCallWebMcpCalls(record: ToolCallRecord): WebMcpCall[] {
+  return mcpWebMcpCalls(record.mcpSource);
 }
 
 /** Main BGqp.T retains text beside structured content and recognizes lone JSON. */

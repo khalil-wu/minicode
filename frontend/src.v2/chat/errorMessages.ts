@@ -1,3 +1,5 @@
+import { getAppLocale, translate, type Locale } from "../i18n";
+
 const ERROR_PREFIX_RE = /^Error:\s*/i;
 
 /**
@@ -44,20 +46,21 @@ export const normalizeToolErrorMessage = (text: string): string =>
 
 type NormalizeAgentErrorMessageOptions = {
   includeProviderDetails?: boolean;
+  locale?: Locale;
 };
 
-const RATE_LIMIT_MESSAGE = "\u6a21\u578b\u6682\u65f6\u7e41\u5fd9\u6216\u8fbe\u5230\u5e76\u53d1\u9650\u5236\uff0c\u8bf7\u7a0d\u540e\u91cd\u8bd5\u6216\u5207\u6362\u6a21\u578b\u3002";
-const PROXY_MESSAGE = "\u8054\u7f51\u8bf7\u6c42\u5931\u8d25\uff1a\u4ee3\u7406\u8ba4\u8bc1\u5931\u8d25\uff08407 Proxy Authentication Required\uff09\u3002\u8bf7\u68c0\u67e5 HTTP_PROXY / HTTPS_PROXY \u6216\u4ee3\u7406\u8ba4\u8bc1\u4fe1\u606f\u3002";
-const AUTH_MESSAGE = "\u6a21\u578b\u9274\u6743\u5931\u8d25\uff0c\u8bf7\u68c0\u67e5 API Key \u548c\u6a21\u578b\u8bbe\u7f6e\u3002";
-const BILLING_MESSAGE = "\u6a21\u578b\u670d\u52a1\u989d\u5ea6\u6216\u8ba1\u8d39\u4e0d\u53ef\u7528\uff0c\u8bf7\u68c0\u67e5\u8d26\u6237\u72b6\u6001\u3002";
-const BLOCKED_MESSAGE = "模型请求被服务商或网关拦截，请检查模型、Base URL、网关规则或请求内容。";
-const NETWORK_MESSAGE = "\u6a21\u578b\u670d\u52a1\u7f51\u7edc\u8bf7\u6c42\u5931\u8d25\uff0c\u8bf7\u7a0d\u540e\u91cd\u8bd5\u3002";
-const PROTOCOL_MESSAGE = "\u6240\u9009 API \u683c\u5f0f\u65e0\u6cd5\u88ab\u5f53\u524d\u670d\u52a1\u5546\u6216\u7f51\u5173\u5904\u7406\uff0c\u8bf7\u68c0\u67e5 API \u683c\u5f0f\u4e0e Base URL\u3002MiniCode \u672a\u5207\u6362\u5230\u5176\u4ed6\u534f\u8bae\u3002";
-const GENERIC_MODEL_MESSAGE = "\u6a21\u578b\u8c03\u7528\u5931\u8d25\uff0c\u8bf7\u7a0d\u540e\u91cd\u8bd5\u6216\u5207\u6362\u6a21\u578b\u3002";
-const UNSUPPORTED_IMAGE_MESSAGE = "\u5f53\u524d\u6a21\u578b\u4e0d\u652f\u6301\u56fe\u7247\u8f93\u5165\uff0c\u8bf7\u5207\u6362\u5230\u652f\u6301\u89c6\u89c9\u8f93\u5165\u7684\u6a21\u578b\u3002";
-const CONTENT_FILTER_MESSAGE = "\u6a21\u578b\u670d\u52a1\u5546\u56e0\u5185\u5bb9\u5b89\u5168\u7b56\u7565\u62d2\u7edd\u4e86\u672c\u6b21\u8bf7\u6c42\u3002\u8bf7\u7f16\u8f91\u4e0a\u4e00\u6761\u6d88\u606f\u6216\u65b0\u5efa\u4f1a\u8bdd\u540e\u91cd\u8bd5\uff1b\u8054\u7f51\u67e5\u8be2\u65f6\u53ef\u7f29\u5c0f\u8303\u56f4\u6216\u66f4\u6362\u6765\u6e90\uff0c\u53cd\u590d\u53d1\u751f\u65f6\u53ef\u624b\u52a8\u5207\u6362\u6a21\u578b\u3002";
+const RATE_LIMIT_KEY = "模型暂时繁忙或达到并发限制，请稍后重试或切换模型。" as const;
+const PROXY_KEY = "联网请求失败：代理认证失败（407 Proxy Authentication Required）。请检查 HTTP_PROXY / HTTPS_PROXY 或代理认证信息。" as const;
+const AUTH_KEY = "模型鉴权失败，请检查 API Key 和模型设置。" as const;
+const BILLING_KEY = "模型服务额度或计费不可用，请检查账户状态。" as const;
+const BLOCKED_KEY = "模型请求被服务商或网关拦截，请检查模型、Base URL、网关规则或请求内容。" as const;
+const NETWORK_KEY = "模型服务网络请求失败，请稍后重试。" as const;
+const PROTOCOL_KEY = "所选 API 格式无法被当前服务商或网关处理，请检查 API 格式与 Base URL。MiniCode 未切换到其他协议。" as const;
+const GENERIC_MODEL_KEY = "模型调用失败，请稍后重试或切换模型。" as const;
+const UNSUPPORTED_IMAGE_KEY = "当前模型不支持图片输入，请切换到支持视觉输入的模型。" as const;
+const CONTENT_FILTER_KEY = "模型服务商因内容安全策略拒绝了本次请求。请编辑上一条消息或新建会话后重试；联网查询时可缩小范围或更换来源，反复发生时可手动切换模型。" as const;
 
-function providerDetailSuffix(text: string, includeTechnicalDetails = false): string {
+function providerDetailSuffix(text: string, includeTechnicalDetails = false, locale: Locale = getAppLocale()): string {
   const parts: string[] = [];
   const provider =
     text.match(/\bprovider_error_type=([A-Za-z0-9._:-]{1,80})/i)?.[1] ||
@@ -74,22 +77,28 @@ function providerDetailSuffix(text: string, includeTechnicalDetails = false): st
   const schemaType = text.match(/\bprovider_error_schema_type=([A-Za-z0-9._:-]{1,80})/i)?.[1];
   if (includeTechnicalDetails && schemaType) parts.push(`type=${schemaType}`);
 
-  return parts.length ? `（${parts.join(", ")}）` : "";
+  return parts.length ? translate(locale, "errorMessages.detailSuffix", { details: parts.join(", ") }) : "";
 }
 
 function modelConfigMessage(text: string, options: NormalizeAgentErrorMessageOptions = {}): string {
+  const locale = options.locale ?? getAppLocale();
   const match = text.match(/\bmodel\s+([A-Za-z0-9._:/-]+)\s+(?:does not exist|not found|is invalid|invalid)/i);
   const model = match?.[1]?.replace(/[),.;:]+$/, "");
-  const suffix = model ? ` (${model})` : "";
-  return `\u6a21\u578b\u540d\u6216\u6a21\u578b\u914d\u7f6e\u65e0\u6548${suffix}\uff0c\u8bf7\u68c0\u67e5 provider\u3001Base URL \u548c model \u8bbe\u7f6e\u3002${options.includeProviderDetails === false ? "" : providerDetailSuffix(text, options.includeProviderDetails === true)}`;
+  const modelSuffix = model ? ` (${model})` : "";
+  const detailSuffix = options.includeProviderDetails === false
+    ? ""
+    : providerDetailSuffix(text, options.includeProviderDetails === true, locale);
+  return `${translate(locale, "模型名或模型配置无效{modelSuffix}，请检查 provider、Base URL 和 model 设置。", { modelSuffix })}${detailSuffix}`;
 }
 
 export function normalizeAgentErrorMessage(raw: string, options: NormalizeAgentErrorMessageOptions = {}): string {
+  const locale = options.locale ?? getAppLocale();
+  const tr = (key: Parameters<typeof translate>[1], values?: Parameters<typeof translate>[2]) => translate(locale, key, values);
   const text = raw.replace(ERROR_PREFIX_RE, "").replace(/\s+/g, " ").trim();
-  if (!text) return "发生了意外错误。";
+  if (!text) return tr("发生了意外错误。");
   const suffix = options.includeProviderDetails === false
     ? ""
-    : providerDetailSuffix(text, options.includeProviderDetails === true);
+    : providerDetailSuffix(text, options.includeProviderDetails === true, locale);
   // Backend model failures are already user-facing. Keep their semantic
   // classification rather than reclassifying their diagnostic HTTP suffix.
   if (/^(?:模型|联网请求失败|所选 API|请求超出了模型|图片或 PDF)/.test(text)) {
@@ -97,69 +106,69 @@ export function normalizeAgentErrorMessage(raw: string, options: NormalizeAgentE
   }
   const declaredKind = text.match(/\bprovider_error_type=([a-z_]+)\b/i)?.[1]?.toLowerCase();
   switch (declaredKind) {
-    case "auth": return AUTH_MESSAGE + suffix;
-    case "billing": return BILLING_MESSAGE + suffix;
-    case "proxy": return PROXY_MESSAGE + suffix;
+    case "auth": return tr(AUTH_KEY) + suffix;
+    case "billing": return tr(BILLING_KEY) + suffix;
+    case "proxy": return tr(PROXY_KEY) + suffix;
     case "busy":
-    case "rate_limit": return RATE_LIMIT_MESSAGE + suffix;
-    case "network": return NETWORK_MESSAGE + suffix;
-    case "blocked": return BLOCKED_MESSAGE + suffix;
-    case "content_filter": return CONTENT_FILTER_MESSAGE + suffix;
-    case "unsupported_capability": return UNSUPPORTED_IMAGE_MESSAGE + suffix;
-    case "protocol": return PROTOCOL_MESSAGE + suffix;
+    case "rate_limit": return tr(RATE_LIMIT_KEY) + suffix;
+    case "network": return tr(NETWORK_KEY) + suffix;
+    case "blocked": return tr(BLOCKED_KEY) + suffix;
+    case "content_filter": return tr(CONTENT_FILTER_KEY) + suffix;
+    case "unsupported_capability": return tr(UNSUPPORTED_IMAGE_KEY) + suffix;
+    case "protocol": return tr(PROTOCOL_KEY) + suffix;
     case "model": return modelConfigMessage(text, options);
   }
   const statuses = httpStatusCodes(text);
   if (/backend connection is not ready|connection is offline|operation failed:\s*connection is offline/i.test(text)) {
-    return "后端连接尚未就绪，请稍后重试。";
+    return tr("后端连接尚未就绪，请稍后重试。");
   }
   if (/insufficient[_ ]balance|insufficient[_ ]quota|quota exceeded|billing|payment required/i.test(text) || statuses.has("402")) {
-    return BILLING_MESSAGE + suffix;
+    return tr(BILLING_KEY) + suffix;
   }
   if (/concurrency limit exceeded|rate limit|too many requests|retry later/i.test(text) || statuses.has("429") || statuses.has("529")) {
-    return RATE_LIMIT_MESSAGE + suffix;
+    return tr(RATE_LIMIT_KEY) + suffix;
   }
   if (/proxy authentication required|proxy auth|代理鉴权失败|代理认证失败/i.test(text) || statuses.has("407")) {
-    return PROXY_MESSAGE + suffix;
+    return tr(PROXY_KEY) + suffix;
   }
   if (/invalid api key|incorrect api key|unauthorized|authentication/i.test(text) || statuses.has("401")) {
-    return AUTH_MESSAGE + suffix;
+    return tr(AUTH_KEY) + suffix;
   }
   if (/provider_error_type=unsupported_capability|no endpoints found that support image input|does not support image input|image inputs? (?:is|are) not supported|unsupported image input/i.test(text)) {
-    return UNSUPPORTED_IMAGE_MESSAGE + suffix;
+    return tr(UNSUPPORTED_IMAGE_KEY) + suffix;
   }
   if (/content exists risk|content_filter|provider_error_type=content_filter/i.test(text)) {
-    return CONTENT_FILTER_MESSAGE + suffix;
+    return tr(CONTENT_FILTER_KEY) + suffix;
   }
   if (/your request was blocked|request was blocked|blocked by|waf|cloudflare|provider_error_type=blocked/i.test(text) || statuses.has("403")) {
-    return BLOCKED_MESSAGE + suffix;
+    return tr(BLOCKED_KEY) + suffix;
   }
   if (/provider_error_type=model|model_not_found|invalid_model|model does not exist|model\s+[A-Za-z0-9._:/-]+\s+does not exist|model .*not found|invalid model|unknown model|no such model/i.test(text)) {
     return modelConfigMessage(text, options);
   }
   if (/provider_error_type=protocol|provider_error_code=convert_request_failed|convert_request_failed|tool_schema_invalid/i.test(text)) {
-    return PROTOCOL_MESSAGE + suffix;
+    return tr(PROTOCOL_KEY) + suffix;
   }
   if (/timeout|timed out|connection reset|connection refused|connection error|bad gateway|service unavailable|gateway timeout/i.test(text)
     || [...statuses].some((status) => status === "408" || (Number(status) >= 500 && Number(status) < 600))) {
-    return NETWORK_MESSAGE + suffix;
+    return tr(NETWORK_KEY) + suffix;
   }
   if (/MiniCode Anthropic Messages 请求失败|LLM API 调用失败|LLM API request failed|model request failed/i.test(text)) {
-    return GENERIC_MODEL_MESSAGE + suffix;
+    return tr(GENERIC_MODEL_KEY) + suffix;
   }
   if (/workspace .*does not exist|invalid project path|workspace does not exist/i.test(text)) {
-    return "工作区文件夹不存在，请打开其他文件夹后继续。";
+    return tr("工作区文件夹不存在，请打开其他文件夹后继续。");
   }
   if (/Stopped because the model kept attempting the exact same tool call and the system blocked it/i.test(text)) {
-    return "模型重复调用同一个被阻止的工具，任务已停止。请改写请求，或直接说明下一步操作。";
+    return tr("模型重复调用同一个被阻止的工具，任务已停止。请改写请求，或直接说明下一步操作。");
   }
   if (/Try rephrasing the request or specify the next step more directly/i.test(text)) {
-    return text.replace(/Try rephrasing the request or specify the next step more directly\.?/i, "请改写请求，或直接说明下一步操作。");
+    return text.replace(/Try rephrasing the request or specify the next step more directly\.?/i, tr("请改写请求，或直接说明下一步操作。"));
   }
   if (/outside (?:the )?(?:allowed|trusted) workspace|forbidden path/i.test(text)) {
-    return "请求尝试访问当前工作区之外的路径，已被阻止。请切换到正确的工作区，或使用工作区内的路径。";
+    return tr("请求尝试访问当前工作区之外的路径，已被阻止。请切换到正确的工作区，或使用工作区内的路径。");
   }
   return options.includeProviderDetails === true
     ? text
-    : stripTechnicalErrorDetails(text) || "发生了意外错误。";
+    : stripTechnicalErrorDetails(text) || tr("发生了意外错误。");
 }

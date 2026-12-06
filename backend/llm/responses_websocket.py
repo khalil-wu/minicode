@@ -87,6 +87,7 @@ class _Connection:
     response_id: str = ""
     turn_state: str = ""
     last_request_warmup: bool = False
+    retired_response_ids: set[str] = field(default_factory=set)
 
 
 class ResponsesWebSocketPool:
@@ -136,9 +137,121 @@ class ResponsesWebSocketRequest:
         self.accepted = False
         self.payload: dict[str, Any] = {}
         self.response: dict[str, Any] | None = None
+        self.active_response_id: str | None = None
+        self.interrupt_on_cancel: bool = True
+        self._interrupt_attempted = False
+        self._interrupt_reusable = False
+        self._interrupted_response: dict[str, Any] | None = None
         self.info: dict[str, Any] = {"mode": "websocket", "incremental": False, "connection_reused": False}
 
-    async def connect(self, *, url, headers, proxy, on_handshake, proxy_resolver=None):
+    async def interrupt(
+        self,
+        *,
+        mode: str = "discard_partial_items",
+        ack_timeout: float = 1.0,
+    ) -> bool:
+        """Send Codex ``response.interrupt`` and drain both matching ACK and terminal completion.
+
+        Matches Codex `responses_websocket.rs:920-1031`: a cancelled socket is
+        reusable only when BOTH a matching ``response.interrupt.accepted`` AND
+        the interrupted response's terminal completion arrive (in either order).
+        Wrong/missing response IDs, rejected interrupts, stream errors, or
+        timeouts retire the socket so stale events never leak to the next request.
+        """
+        if self._interrupt_attempted:
+            return self._interrupt_reusable
+        self._interrupt_attempted = True
+        self._interrupt_reusable = False
+        connection = self.connection
+        response_id = self.active_response_id
+        if (
+            not self.interrupt_on_cancel
+            or connection is None
+            or not response_id
+            or connection.socket.state != State.OPEN
+        ):
+            return False
+        connection.retired_response_ids.add(response_id)
+        payload = json.dumps(
+            {
+                "type": "response.interrupt",
+                "response_id": response_id,
+                "mode": mode,
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        awaiting_ack = True
+        completion_drained = False
+        try:
+            await asyncio.wait_for(connection.socket.send(payload), timeout=ack_timeout)
+            deadline = asyncio.get_running_loop().time() + ack_timeout
+            while awaiting_ack or not completion_drained:
+                remaining = deadline - asyncio.get_running_loop().time()
+                if remaining <= 0:
+                    return False
+                raw = await asyncio.wait_for(connection.socket.recv(), timeout=remaining)
+                if isinstance(raw, bytes):
+                    return False
+                event = json.loads(raw)
+                if not isinstance(event, dict):
+                    return False
+                ev_type = str(event.get("type") or "")
+                if ev_type in {"response.interrupt.accepted", "response.interrupt.failed"}:
+                    ack_id = event.get("response_id")
+                    if (
+                        not awaiting_ack
+                        or not isinstance(ack_id, str)
+                        or ack_id.strip() != response_id
+                    ):
+                        return False
+                    if ev_type == "response.interrupt.failed":
+                        return False
+                    awaiting_ack = False
+                    continue
+                if ev_type in {"error", "response.error", "response.failed"}:
+                    return False
+                if ev_type in {"response.completed", "response.incomplete"}:
+                    if completion_drained:
+                        return False
+                    resp_obj = event.get("response")
+                    if not isinstance(resp_obj, dict):
+                        return False
+                    term_id = resp_obj.get("id")
+                    if (
+                        isinstance(term_id, str)
+                        and term_id.strip()
+                        and term_id.strip() != response_id
+                    ):
+                        return False
+                    if ev_type == "response.incomplete":
+                        details = resp_obj.get("incomplete_details")
+                        reason = (
+                            str(details.get("reason") or "").strip().lower()
+                            if isinstance(details, dict)
+                            else ""
+                        )
+                        if reason and reason != "interrupted":
+                            return False
+                    self._interrupted_response = resp_obj
+                    completion_drained = True
+                    continue
+                resp_obj = event.get("response")
+                if isinstance(resp_obj, dict):
+                    ev_rid = resp_obj.get("id")
+                    if (
+                        isinstance(ev_rid, str)
+                        and ev_rid.strip()
+                        and ev_rid.strip() != response_id
+                    ):
+                        return False
+            self._interrupt_reusable = True
+            self.info["interrupted_reusable"] = True
+            return True
+        except (TimeoutError, ConnectionClosed, OSError, ValueError, RuntimeError):
+            return False
+
+    async def connect(self, *, url, headers, proxy, on_handshake, proxy_resolver=None, open_timeout: float | None = None):
         from backend.application_network import application_websocket_connect
         self.pool.policy.acquire(url).check()
         if proxy_resolver is not None:
@@ -149,7 +262,13 @@ class ResponsesWebSocketRequest:
         owner_key = thread_owner(self.owner)
         identity = (owner_key, url, proxy, tuple(sorted(
             (key, value) for key, value in headers.items()
-            if key.lower() not in {TURN_STATE_HEADER, "x-codex-turn-metadata", "x-minicode-turn-metadata"}
+            if key.lower() not in {
+                TURN_STATE_HEADER,
+                "x-codex-turn-metadata",
+                "x-minicode-turn-metadata",
+                "traceparent",
+                "tracestate",
+            }
         )))
         connection = self.pool.idle.pop(owner_key, None)
         # No suspension occurs while taking the idle connection. A second
@@ -163,11 +282,14 @@ class ResponsesWebSocketRequest:
             connection = None
         self.info["connection_reused"] = connection is not None
         if connection is None:
+            effective_open_timeout = (
+                float(open_timeout) if open_timeout is not None and open_timeout > 0 else 10
+            )
             socket = await application_websocket_connect(url, connect, policy=self.pool.policy,
                 proxy_resolver=proxy_resolver if proxy_resolver is not None else lambda _url: proxy,
                 additional_headers=headers,
                 max_size=(RESPONSES_WEBSOCKET_MAX_MESSAGE_BYTES, RESPONSES_WEBSOCKET_MAX_FRAME_BYTES),
-                max_queue=1, open_timeout=10, close_timeout=1,
+                max_queue=1, open_timeout=effective_open_timeout, close_timeout=1,
             )
             if self.closed or self.pool.closed:
                 await socket.close()
@@ -218,9 +340,12 @@ class ResponsesWebSocketRequest:
         proxy: str | None, wire_payload_sink: dict[str, Any] | None,
         on_handshake: Any,
         proxy_resolver=None,
+        open_timeout: float | None = None,
+        interrupt_on_cancel: bool = True,
     ) -> AsyncIterator[dict[str, Any]]:
+        self.interrupt_on_cancel = bool(interrupt_on_cancel)
         connection, request_turn_state = await self.connect(url=url, headers=headers, proxy=proxy,
-            on_handshake=on_handshake, proxy_resolver=proxy_resolver)
+            on_handshake=on_handshake, proxy_resolver=proxy_resolver, open_timeout=open_timeout)
         self.payload = payload
         inputs = payload.get("input", [])
         comparable = [_replay_item(item) for item in inputs]
@@ -263,17 +388,64 @@ class ResponsesWebSocketRequest:
                         connection.turn_state = turn_state
                         self.info["turn_state_present"] = True
                 response = event.get("response")
+                event_response_id = ""
+                if isinstance(response, dict):
+                    rid = response.get("id")
+                    if isinstance(rid, str) and rid.strip():
+                        event_response_id = rid.strip()
+                if event_response_id:
+                    if event_response_id in connection.retired_response_ids:
+                        raise httpx.ReadError(
+                            "Responses WebSocket received stale event from a retired response; reopening connection"
+                        )
+                    if event_type in {"response.created", "response.in_progress"}:
+                        if self.active_response_id is None:
+                            self.active_response_id = event_response_id
+                        elif self.active_response_id != event_response_id:
+                            raise httpx.ReadError(
+                                "Responses WebSocket received mismatched response_id; reopening connection"
+                            )
+                    elif (
+                        self.active_response_id is not None
+                        and event_response_id != self.active_response_id
+                    ):
+                        raise httpx.ReadError(
+                            "Responses WebSocket terminal event response_id mismatch; reopening connection"
+                        )
                 error = event.get("error") or (response.get("error") if isinstance(response, dict) else None) or event
+                error_code = str(error.get("code") or "").strip().lower() if isinstance(error, dict) else ""
+                if (event_type in {"error", "response.error", "response.failed"}
+                        and error_code == "websocket_connection_limit_reached"):
+                    # OpenAI Responses WS 60-minute single-connection lifetime cap:
+                    # drop this socket and raise a retryable ReadError so the caller
+                    # transparently opens a fresh WebSocket and continues the session.
+                    raise httpx.ReadError(
+                        "Responses websocket connection limit reached (60 minutes). "
+                        "Create a new websocket connection to continue."
+                    )
                 if (incremental and event_type in {"error", "response.error", "response.failed"}
-                        and error.get("code") in {"previous_response_not_found", "previous_response_id_not_found"}):
+                        and error_code in {"previous_response_not_found", "previous_response_id_not_found"}):
                     # The server rejected this continuation. Clearing this
                     # lease lets the harness's existing retry use full input.
                     raise httpx.ReadError("Responses WebSocket connection lost continuation state; retry with full context")
                 if event_type == "response.completed":
                     self.response = event.get("response")
+                if event_type in {"response.completed", "response.incomplete", "response.failed"}:
+                    terminal_rid = event_response_id or self.active_response_id
+                    if terminal_rid:
+                        connection.retired_response_ids.add(terminal_rid)
                 yield event
                 if event_type in {"response.completed", "response.incomplete", "response.failed", "error", "response.error"}:
                     break
+        except asyncio.CancelledError:
+            if self.active_response_id:
+                connection.retired_response_ids.add(self.active_response_id)
+            if self.interrupt_on_cancel and self.active_response_id and connection.socket.state == State.OPEN:
+                try:
+                    await asyncio.shield(self.interrupt())
+                except BaseException:
+                    pass
+            raise
         except ConnectionClosed as exc:
             close_code = exc.rcvd.code if exc.rcvd is not None else 1006
             failure = f"Responses WebSocket connection closed before request completion (WebSocket code {close_code})"
@@ -304,5 +476,15 @@ class ResponsesWebSocketRequest:
             self.pool.idle[key] = connection
             if previous is not None:
                 await previous.socket.close()
+        elif (self._interrupt_reusable and self.owner is not None and not self.pool.closed
+                and connection.socket.state == State.OPEN):
+            # Server accepted response.interrupt (discard_partial_items) AND the
+            # old response's terminal completion was fully drained: preserve the
+            # clean socket unless a newer request already populated idle.
+            key = thread_owner(self.owner)
+            if key in self.pool.idle:
+                await connection.socket.close()
+            else:
+                self.pool.idle[key] = connection
         else:
             await connection.socket.close()

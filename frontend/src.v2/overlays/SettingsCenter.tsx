@@ -2,9 +2,10 @@ import { useI18n } from "../i18n";
 import { lazy, memo, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import {
   Bell,
-  CalendarClock,
-  FileDiff,
-  FlaskConical,
+  Bug,
+  CalendarCheck,
+  Clock,
+  Globe,
   Search,
   X,
 } from "../lib/icons";
@@ -15,20 +16,21 @@ import { desktop, isDesktop, runtime } from "../desktop/runtime";
 import { capabilityFeatureEnabled } from "../protocol/capabilities";
 import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
 import { openDictationProviderSettings } from "../lib/dictation-preferences";
-import { openModelsAccounts, consumePendingIntegrationSearch, consumePendingReturnFocus, captureMarketplaceReturnFocus, type SettingsReturnFocus } from "../lib/settings-navigation";
+import { openModelsAccounts, consumePendingIntegrationSearch, consumePendingReturnFocus, consumePendingSettingsDeepLink, captureMarketplaceReturnFocus, type SettingsDeepLinkIntent, type SettingsReturnFocus } from "../lib/settings-navigation";
 import { pushToast } from "./ToastContainer";
 import { sendClientCommand } from "../protocol/ws-outbox";
 import { useEscapeKey } from "../hooks/useFocusTrap";
 import "../styles/shared-controls.css";
 import "./SettingsCenter.css";
 import {
+  RemoteHostMismatchCard,
   type Tab,
 } from "./settingsShared";
 import { GeneralTab as GeneralTabComponent } from "./GeneralTab";
 import { FeatureFlagsTab as FeatureFlagsTabComponent } from "./FeatureFlagsTab";
 import { PluginsTab as PluginsTabComponent, PluginSettingsToolbar } from "./PluginsTab";
-import { SETTINGS_OPTIONS, rankSettingsSearchResults, settingsPanelTab } from "./settingsSearch";
-import { formatShortcut, isCodeShortcut, SHORTCUT_DEFINITIONS } from "../lib/keyboard-shortcuts";
+import { SETTINGS_OPTIONS, rankSettingsSearchResults, settingsPanelTab, translateSettingsOptionDescription, translateSettingsOptionTitle } from "./settingsSearch";
+import { formatShortcut, isCodeShortcut, isDesktopOnlyShortcut, SHORTCUT_DEFINITIONS, translateShortcutLabel } from "../lib/keyboard-shortcuts";
 import { ImportSettingsTab as ImportSettingsTabComponent } from "./ImportSettingsTab";
 import { createPetChat } from "../pets/createPetChat";
 import { SourcePetIcon } from "../pets/SourcePetIcon";
@@ -39,6 +41,10 @@ import { SettingsSourceIcon } from "./SettingsSourceIcon";
 import { AppshotsSourceIcon } from "../lib/appshot-source-icons";
 import { useAppshotsAvailability, useAppshotsState } from "../desktop/appshots";
 import { useFileTypeHandlersVisible } from "../hooks/usePluginViewerCatalog";
+import { useSettingsHost } from "../hooks/useSettingsHost";
+import { currentSettingsHost } from "../protocol/settings-host";
+import { SelectMenu } from "../components/SelectMenu";
+import { SettingsHostIcon } from "./SettingsHostIcon";
 
 const OpenSourceLicenses = lazy(() => import("./OpenSourceLicenses").then(m => ({ default: memo(m.OpenSourceLicenses) })));
 const NotificationsTab = lazy(() => import("./NotificationsTab").then(m => ({ default: memo(m.NotificationsTab) })));
@@ -61,6 +67,11 @@ const ConfigTab = lazy(() => import("./ConfigTab").then(m => ({ default: memo(m.
 const HooksTab = lazy(() => import("./HooksTab").then(m => ({ default: memo(m.HooksTab) })));
 const StorageTab = lazy(() => import("./StorageTab").then(m => ({ default: memo(m.StorageTab) })));
 const WorktreesTab = lazy(() => import("./WorktreesTab").then(m => ({ default: memo(m.WorktreesTab) })));
+const GatewaysSettingsTab = lazy(() => import("./GatewaysSettingsTab").then(m => ({ default: memo(m.GatewaysSettingsTab) })));
+const DebugSettingsTab = lazy(() => import("./DebugSettingsTab").then(m => ({ default: memo(m.DebugSettingsTab) })));
+const BrowserExtensionSettingsTab = lazy(() => import("./BrowserExtensionSettingsTab").then(m => ({ default: memo(m.BrowserExtensionSettingsTab) })));
+const ChronicleSettingsTab = lazy(() => import("./ChronicleSettingsTab").then(m => ({ default: memo(m.ChronicleSettingsTab) })));
+const McpExtensionSettingsPage = lazy(() => import("./McpExtensionSettingsPage").then(m => ({ default: memo(m.McpExtensionSettingsPage) })));
 const SourcePetsTab = lazy(() => import("./SourcePetsTab").then(m => ({ default: memo(m.SourcePetsTab) })));
 const ComputerUseSettings = lazy(() => import("./ComputerUseSettings").then(m => ({ default: memo(m.ComputerUseSettings) })));
 
@@ -70,7 +81,7 @@ const PluginsTab = memo(PluginsTabComponent);
 const ImportSettingsTab = memo(ImportSettingsTabComponent);
 
 export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = false }: { withGlobalRail?: boolean }) {
-  const { t: tr } = useI18n();
+  const { t: tr, locale } = useI18n();
   const settingsOpen = useAppStore((s) => s.settingsOpen);
   const { sidebarRef, contentTotalWidth: sidebarTotalWidth, resizeHandleProps } = useLeftSidebarResize({ withGlobalRail, collapsible: false });
   const toggleSettings = useAppStore((s) => s.toggleSettings);
@@ -238,6 +249,25 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
     return () => window.removeEventListener("settings:set-integration-search", onSetIntegrationSearch);
   }, [settingsOpen, activeTab]);
   const [licensesOpen, setLicensesOpen] = useState(false);
+  type ExtraSettingsSection =
+    | null
+    | { kind: "gateways" }
+    | { kind: "debug" }
+    | { kind: "extension" }
+    | { kind: "chronicle" }
+    | { kind: "mcp-extension"; server: string; toolName: string };
+  const [extraSection, setExtraSection] = useState<ExtraSettingsSection>(null);
+  const [visitedExtraSections, setVisitedExtraSections] = useState<Set<string>>(() => new Set());
+  const gatewaysOpen = extraSection?.kind === "gateways";
+  const debugOpen = extraSection?.kind === "debug";
+  const extensionOpen = extraSection?.kind === "extension";
+  const chronicleOpen = extraSection?.kind === "chronicle";
+  const mcpExtensionOpen = extraSection?.kind === "mcp-extension" ? extraSection : null;
+  const hasExtraSection = extraSection !== null;
+  useEffect(() => {
+    if (!extraSection) return;
+    setVisitedExtraSections((prev) => (prev.has(extraSection.kind) ? prev : new Set([...prev, extraSection.kind])));
+  }, [extraSection]);
   const generalBeforeLicenses = useRef(0);
   const openLicenses = useCallback(() => { generalBeforeLicenses.current = contentRef.current?.scrollTop || 0; setLicensesOpen(true); }, []);
   const closeLicenses = useCallback(() => setLicensesOpen(false), []);
@@ -246,7 +276,81 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
   useLayoutEffect(() => {
     if (activeTab === "general" && contentRef.current) contentRef.current.scrollTop = licensesOpen ? 0 : generalBeforeLicenses.current;
   }, [licensesOpen]);
+  const [connectionsDeepLink, setConnectionsDeepLink] = useState<SettingsDeepLinkIntent | null>(null);
+  const [environmentsDeepLink, setEnvironmentsDeepLink] = useState<SettingsDeepLinkIntent | null>(null);
+  const [browserBookmarksDeepLinkSeq, setBrowserBookmarksDeepLinkSeq] = useState(0);
+  const [computerUseSubpath, setComputerUseSubpath] = useState<string | null>(null);
+  useEffect(() => {
+    if (!settingsOpen) return;
+    const applyDeepLink = (intent: SettingsDeepLinkIntent | null) => {
+      if (!intent) return;
+      if (intent.params?.recording) {
+        setVoiceRecordingId(intent.params.recording);
+      }
+      const rawSubpath = (intent.subpath || "").trim();
+      const subpath = rawSubpath.toLowerCase();
+      const sectionPath = (intent.sectionPath || "").trim().toLowerCase();
+      const pluginExtMatch = rawSubpath.match(/^plugins\/([^/]+)\/([^/]+)$/i);
+      if (subpath === "gateways" || sectionPath === "gateways") {
+        setExtraSection({ kind: "gateways" });
+      } else if (subpath === "debug" || sectionPath === "debug") {
+        setExtraSection({ kind: "debug" });
+      } else if (subpath === "extension" || sectionPath === "extension") {
+        setExtraSection({ kind: "extension" });
+      } else if (subpath === "chronicle" || sectionPath === "chronicle") {
+        setExtraSection({ kind: "chronicle" });
+      } else if (pluginExtMatch) {
+        setExtraSection({
+          kind: "mcp-extension",
+          server: decodeURIComponent(pluginExtMatch[1]),
+          toolName: decodeURIComponent(pluginExtMatch[2]),
+        });
+      } else if (intent.section === "browser" && subpath === "bookmarks") {
+        setExtraSection(null);
+        setBrowserBookmarksDeepLinkSeq((seq) => seq + 1);
+      } else if (intent.section === "computerUse" && rawSubpath) {
+        setExtraSection(null);
+        setComputerUseSubpath(rawSubpath);
+      } else if (intent.section === "general" && subpath === "licenses") {
+        setExtraSection(null);
+        openLicenses();
+      } else if (intent.section === "plugins" && (subpath === "marketplaces" || subpath === "sources")) {
+        setExtraSection(null);
+        setMarketplaceRequest(v => v + 1);
+      } else if (intent.section === "connectors" && (subpath === "add" || subpath === "new")) {
+        setExtraSection(null);
+        setMcpEditorRequest(v => v + 1);
+      } else if (intent.section === "connections") {
+        setExtraSection(null);
+        setConnectionsDeepLink(intent);
+      } else if (intent.section === "advanced") {
+        setExtraSection(null);
+        setEnvironmentsDeepLink(intent);
+      }
+      const anchor = (intent.hash || intent.app || intent.params?.view || "").trim().replace(/^#/, "");
+      if (anchor) {
+        window.requestAnimationFrame(() => {
+          const root = pageRef.current;
+          if (!root) return;
+          const escaped = typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(anchor) : anchor.replace(/["\\]/g, "\\$&");
+          const target = root.querySelector<HTMLElement>(
+            `#${escaped}, [data-settings-anchor="${escaped}"], [data-section="${escaped}"], [data-app-id="${escaped}"]`,
+          );
+          target?.scrollIntoView?.({ block: "nearest" });
+        });
+      }
+    };
+    applyDeepLink(consumePendingSettingsDeepLink());
+    const onSettingsDeepLink = (event: Event) => {
+      const detail = (event as CustomEvent<SettingsDeepLinkIntent>).detail;
+      consumePendingSettingsDeepLink();
+      applyDeepLink(detail ?? null);
+    };
+    window.addEventListener("settings:deep-link", onSettingsDeepLink);
+    return () => window.removeEventListener("settings:deep-link", onSettingsDeepLink);
+  }, [settingsOpen, activeTab, openLicenses]);
   const [marketplaceRequest, setMarketplaceRequest] = useState(0);
+  const [pluginImportRequest, setPluginImportRequest] = useState<{ seq: number; mode: "folder" | "archive" } | null>(null);
   const [mcpEditorRequest, setMcpEditorRequest] = useState(0);
   const pagePositions = useRef(new Map<Tab, number>());
   useLayoutEffect(() => {
@@ -307,18 +411,18 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
   }, [activeTab, settingsOpen, reducedMotion]);
 
   const tabs = useMemo(() => [
-    { id: "general" as const, group: tr("settings.nav.group.app"), label: tr("常规"), description: tr("设置工作方式、消息跟进、过程展示与内容加载。"), keywords: "permissions composer terminal updates", icon: <SettingsSourceIcon icon="general" /> },
+    { id: "general" as const, group: tr("settings.nav.group.app"), label: tr("常规"), description: locale === "en-US" ? "Set your app language and other preferences" : "设置应用语言和其他偏好", keywords: "permissions composer terminal updates", icon: <SettingsSourceIcon icon="general" /> },
     { id: "appearance" as const, group: tr("settings.nav.group.app"), label: tr("外观"), description: tr("选择应用中显示的颜色和字体"), keywords: tr("系统 浅色 深色 紧凑 字号"), icon: <SettingsSourceIcon icon="appearance" /> },
-    { id: "notifications" as const, group: tr("settings.nav.group.app"), label: tr("通知"), description: tr("管理轮次完成、权限、问题提醒与提示音。"), keywords: "notifications alert sound turn completion permission question 通知 提示音", icon: <Bell size={16} /> },
+    { id: "notifications" as const, group: tr("settings.nav.group.app"), label: tr("通知"), description: locale === "en-US" ? "Choose which notifications you get and how you get them" : "选择要接收的通知及接收方式", keywords: "notifications alert sound turn completion permission question dot 通知 提示音", icon: <Bell size={16} /> },
     { id: "voice" as const, group: tr("settings.nav.group.app"), label: tr("语音"), description: tr("设置麦克风与听写服务，录音转成可编辑草稿。"), keywords: tr("听写 录音 转录 麦克风 词汇"), icon: <SettingsSourceIcon icon="voice" /> },
     { id: "config" as const, group: tr("settings.nav.group.app"), label: tr("配置"), description: tr("为新聊天配置权限、网络访问和智能体回复。"), keywords: "config model permissions web search agent", icon: <SettingsSourceIcon icon="config" /> },
     { id: "personalization" as const, group: tr("settings.nav.group.app"), label: tr("个性化"), description: tr("管理主机记忆与自定义指令。"), keywords: tr("INSTRUCTIONS.md AGENTS.md 摘要 偏好 规则"), icon: <SettingsSourceIcon icon="personalization" /> },
-    { id: "pets" as const, group: tr("settings.nav.group.app"), label: tr("Mini 与虚拟宠物"), description: tr("Mini 管理聊天并显示需要关注的事项"), keywords: "mini pets avatar sprite hatch", icon: <SourcePetIcon active={activeTab === "pets"} /> },
+    { id: "pets" as const, group: tr("settings.nav.group.app"), label: tr("Mini 与虚拟宠物"), description: tr("Mini 管理聊天并显示需要关注的事项"), keywords: "mini pets avatar sprite hatch", icon: <SourcePetIcon active={activeTab === "pets"} size={16} /> },
     { id: "shortcuts" as const, group: tr("settings.nav.group.app"), label: tr("键盘快捷键"), description: tr("查看当前可用的键盘操作。"), keywords: tr("命令面板 终端 侧栏 发送 换行"), icon: <SettingsSourceIcon icon="shortcuts" /> },
-    { id: "provider" as const, group: tr("settings.nav.group.app"), label: tr("模型与账号"), description: tr("配置提供商、接口、认证与默认模型。"), keywords: tr("API 密钥 Base URL 推理 供应商"), icon: <SettingsSourceIcon icon="config" /> },
+    { id: "provider" as const, group: tr("settings.nav.group.app"), label: tr("模型与账号"), description: tr("配置提供商、接口、认证与默认模型。"), keywords: tr("API 密钥 Base URL 推理 供应商"), icon: <SettingsSourceIcon icon="provider" /> },
     { id: "import" as const, group: tr("settings.nav.group.dataPrivacy"), label: tr("导入"), description: tr("将其他 AI 应用的设置、项目和聊天导入 MiniCode"), keywords: "Claude Code Cursor", icon: <SettingsSourceIcon icon="import" /> },
     { id: "archived" as const, group: tr("settings.nav.group.dataPrivacy"), label: tr("已归档的聊天"), description: tr("存放已归档任务及消息，并可恢复到任务列表。"), keywords: tr("会话 消息 恢复 隐藏"), icon: <SettingsSourceIcon icon="archived" /> },
-    { id: "storage" as const, group: tr("settings.nav.group.dataPrivacy"), label: tr("存储"), description: tr("管理保存在这台电脑上的聊天和工作树。"), keywords: "disk storage cleanup", icon: <SettingsSourceIcon icon="storage" /> },
+    { id: "storage" as const, group: tr("settings.nav.group.dataPrivacy"), label: locale === "en-US" ? "Device storage" : "设备存储", description: tr("管理保存在这台电脑上的聊天和工作树。"), keywords: "disk storage cleanup device storage 设备存储 存储", icon: <SettingsSourceIcon icon="storage" /> },
     { id: "plugins" as const, group: tr("集成"), label: tr("插件"), description: tr("管理插件、技能和 MCP"), keywords: tr("导入 Zip 验证 打包 Hook App MCP 技能 服务"), icon: <SettingsSourceIcon icon="plugins" /> },
     { id: "fileTypeHandlers" as const, group: tr("集成"), label: tr("查看器"), description: tr("选择用于打开特定文件扩展名和 URL 来源的插件查看器。"), keywords: "viewers file type handlers extensions url origin plugin 查看器 文件类型 扩展名 插件 处理程序", icon: <SettingsSourceIcon icon="fileTypeHandlers" /> },
     { id: "marketplace" as const, group: tr("集成"), label: tr("插件市场"), description: tr("管理插件市场"), keywords: "marketplace git source upgrade", icon: <SettingsSourceIcon icon="plugins" /> },
@@ -327,15 +431,15 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
     { id: "computerUse" as const, group: tr("集成"), label: tr("电脑操控"), description: tr("管理 MiniCode 如何使用电脑上的其他应用。"), keywords: "computer use apps approvals permissions 电脑 应用 授权", icon: <ComputerUseSourceIcon /> },
     { id: "appshots" as const, group: tr("集成"), label: tr("应用快照"), description: tr("应用快照包含视觉和文本内容，包括滚动到屏幕外的文本。"), keywords: "appshot screenshot snapshot application 应用 截图 快照", icon: <AppshotsSourceIcon /> },
     { id: "browser" as const, group: tr("集成"), label: tr("浏览器"), description: tr("管理内置浏览器页面、下载与站点权限。"), keywords: tr("控制台 网络 下载 数据 网站"), icon: <SettingsSourceIcon icon="browser" /> },
-    { id: "scheduler" as const, group: tr("集成"), label: tr("已安排"), description: tr("管理自动运行的任务与最近记录。"), keywords: tr("计划 Cron 时区 Worktree 自动"), icon: <CalendarClock /> },
+    { id: "scheduler" as const, group: tr("集成"), label: tr("已安排"), description: tr("管理自动运行的任务与最近记录。"), keywords: tr("计划 Cron 时区 Worktree 自动"), icon: <CalendarCheck size={16} /> },
     { id: "hooks" as const, group: tr("编码"), label: tr("钩子"), description: tr("管理来自配置和已启用插件的生命周期钩子。"), keywords: "hooks lifecycle command", icon: <SettingsSourceIcon icon="hooks" /> },
     { id: "connections" as const, group: tr("编码"), label: tr("连接"), description: tr("连接到远程设备。"), keywords: tr("SSH WSL 远程 设备"), icon: <SettingsSourceIcon icon="connections" /> },
-    { id: "codeReview" as const, group: tr("编码"), label: tr("代码审查"), description: tr("管理代码导航的全局、项目与语言范围。"), keywords: "code review navigation lsp pyright clangd yaml definition references 代码审查 代码导航", icon: <FileDiff size={16} /> },
+    { id: "codeReview" as const, group: tr("编码"), label: tr("代码审查"), description: tr("管理代码导航的全局、项目与语言范围。"), keywords: "code review navigation lsp pyright clangd yaml definition references 代码审查 代码导航", icon: <SettingsSourceIcon icon="codeReview" /> },
     { id: "workspaceGit" as const, group: tr("编码"), label: "Git", description: tr("选择应用与你的 Git 代码仓库的交互方式"), keywords: tr("diff 状态 文件 提交"), icon: <SettingsSourceIcon icon="workspaceGit" /> },
-    { id: "features" as const, group: tr("编码"), label: tr("实验功能"), description: tr("启用或停用当前运行时支持的实验能力。"), keywords: tr("开关 运行时 SDK 预览"), icon: <FlaskConical /> },
+    { id: "features" as const, group: tr("编码"), label: tr("实验功能"), description: tr("启用或停用当前运行时支持的实验能力。"), keywords: tr("开关 运行时 SDK 预览"), icon: <SettingsSourceIcon icon="features" /> },
     { id: "advanced" as const, group: tr("编码"), label: tr("环境"), description: tr("本地环境用于配置项目工作树的设置脚本和操作。"), keywords: "environment setup cleanup actions worktree", icon: <SettingsSourceIcon icon="advanced" /> },
     { id: "worktrees" as const, group: tr("编码"), label: "Worktrees", description: tr("管理项目的独立工作副本"), keywords: "worktree root upstream cleanup", icon: <SettingsSourceIcon icon="worktrees" /> },
-  ], [tr, activeTab === "pets"]);
+  ], [tr, locale, activeTab === "pets"]);
   useLayoutEffect(() => {
     if (!settingsOpen || !integrationOpen) return;
     const tabs = integrationTabsRef.current!;
@@ -363,29 +467,80 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
   }, [activeTab, pluginCount, settingsOpen, setActiveTab, skillCount, marketplaceCount, pluginsEnabled]);
   const navigationTab = settingsPanelTab(activeTab);
   const activeTabMeta = tabs.find((tab) => tab.id === navigationTab)!;
+  const { hosts: settingsHosts = [], selectedHost, hostId: settingsHostId, selectHost: selectSettingsHost, loadHosts: loadSettingsHosts } = useSettingsHost(settingsOpen);
+  const windowSettingsHost = currentSettingsHost();
+  const isRemoteSettingsHost = Boolean(selectedHost && selectedHost.kind !== "local");
+  const isDifferentFromWindowHost = Boolean(selectedHost && selectedHost.id !== windowSettingsHost.id);
+  const showGlobalHostSelector = settingsHosts.length > 1 || isRemoteSettingsHost;
+  // Remote hosts support host-scoped settings (config/hooks/worktrees/storage/etc.) and window-host-scoped tabs
+  // (plugins/skills/connectors/advanced/archived/voice/gateways, protected by cross-host guard when viewing a different host).
+  const remoteSupportedTabs = useMemo(
+    () => new Set<Tab | "gateways">([
+      "config",
+      "personalization",
+      "fileTypeHandlers",
+      "hooks",
+      "codeReview",
+      "connections",
+      "worktrees",
+      "storage",
+      "plugins",
+      "skills",
+      "connectors",
+      "advanced",
+      "archived",
+      "voice",
+      "gateways",
+    ]),
+    [],
+  );
+  const crossHostWindowTabs = useMemo(
+    () => new Set<Tab | "gateways">(["plugins", "skills", "connectors", "advanced", "archived", "voice", "gateways"]),
+    [],
+  );
+  const activeCrossHostBlocked = Boolean(
+    isDifferentFromWindowHost
+    && selectedHost
+    && (gatewaysOpen || extensionOpen || crossHostWindowTabs.has(activeTab)),
+  );
+  useEffect(() => {
+    if (settingsOpen && isRemoteSettingsHost && !hasExtraSection && !remoteSupportedTabs.has(activeTab)) {
+      setActiveTab("config");
+    }
+  }, [settingsOpen, isRemoteSettingsHost, hasExtraSection, activeTab, remoteSupportedTabs, setActiveTab]);
   const documentationHref = activeTab === "config" ? "https://developers.openai.com/codex/config-basic"
     : activeTab === "hooks" ? "https://developers.openai.com/codex/hooks"
     : activeTab === "advanced" ? "https://developers.openai.com/codex/app/local-environments" : null;
   const normalizedSettingsQuery = settingsQuery.trim().toLowerCase();
   const availableTabs = tabs.filter(tab => (tab.id !== "computerUse" || computerUse.data?.navigation_visible)
     && (tab.id !== "appshots" || appshotsVisible)
-    && (tab.id !== "fileTypeHandlers" || fileTypeHandlersVisible || activeTab === "fileTypeHandlers"));
+    && (tab.id !== "fileTypeHandlers" || fileTypeHandlersVisible || activeTab === "fileTypeHandlers")
+    && (!isRemoteSettingsHost || remoteSupportedTabs.has(tab.id)));
   const navigationTabs = availableTabs.filter(tab => !["skills", "connectors", "marketplace", "provider", "features", "scheduler"].includes(tab.id));
   const visibleTabs = normalizedSettingsQuery ? [] : navigationTabs;
 
+  const availableTabIds = useMemo(() => new Set(availableTabs.map((tab) => tab.id)), [availableTabs]);
   const currentPlatform = isDesktop() ? desktop()?.platformInfo?.platform : undefined;
   const bottomPanelVisible = desktopPreferences?.showBottomPanel;
   const searchableOptions = useMemo(() => [...SETTINGS_OPTIONS
     .filter(option => {
+      if (!availableTabIds.has(settingsPanelTab(option.tab))) return false;
       if (option.tab === "appshots" && option.title === "可见时使用 Mini" && appshots.state?.quickChatEnabled !== true) return false;
       if (option.featureFlag && !capabilityFeatureEnabled(runtimeCapabilities, option.featureFlag, true)) return false;
       if (option.platforms && currentPlatform && !option.platforms.includes(currentPlatform as "darwin" | "win32" | "linux")) return false;
       if (option.requiresBottomPanel && bottomPanelVisible === false) return false;
       return true;
     })
-    .map((option) => ({ ...option, sourceTitle: option.title, title: tr(option.title), description: tr(option.description) })),
-    ...SHORTCUT_DEFINITIONS.filter(shortcut => appMode === "code" || !isCodeShortcut(shortcut.id)).map((shortcut) => ({ tab: "shortcuts" as const, sourceTitle: shortcut.label, title: tr(shortcut.label), description: tr("快捷键绑定：{binding}", { binding: formatShortcut(shortcutBindings[shortcut.id]) || tr("未绑定") }), keywords: `${shortcut.action} ${formatShortcut(shortcutBindings[shortcut.id])}` })),
-  ], [tr, appMode, shortcutBindings, appshots.state?.quickChatEnabled, runtimeCapabilities, currentPlatform, bottomPanelVisible]);
+    .map((option) => ({
+      ...option,
+      sourceTitle: option.title,
+      title: translateSettingsOptionTitle(option, tr, locale),
+      description: translateSettingsOptionDescription(option, tr, locale),
+    })),
+    ...(availableTabIds.has("shortcuts")
+      ? SHORTCUT_DEFINITIONS.filter(shortcut => (appMode === "code" || !isCodeShortcut(shortcut.id)) && (isDesktop() || !isDesktopOnlyShortcut(shortcut.id))).map((shortcut) => ({ tab: "shortcuts" as const, sourceTitle: shortcut.label, title: translateShortcutLabel(shortcut, tr, locale), description: tr("快捷键绑定：{binding}", { binding: formatShortcut(shortcutBindings[shortcut.id]) || tr("未绑定") }), keywords: `${shortcut.action} ${formatShortcut(shortcutBindings[shortcut.id])}` }))
+      : []),
+  ], [availableTabIds, tr, locale, appMode, shortcutBindings, appshots.state?.quickChatEnabled, runtimeCapabilities, currentPlatform, bottomPanelVisible]);
   const matchingOptions = rankSettingsSearchResults(availableTabs
     .map(tab => ({ tab: tab.id, label: tab.label, terms: tab.keywords.split(/\s+/) })), searchableOptions, settingsQuery);
   const searchResultKeys = matchingOptions.map(option => JSON.stringify([option.tab, option.label, option.target?.sourceTitle])).join("\0");
@@ -395,6 +550,7 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
     (searchResultsRef.current!.children[highlightedSearchIndex] as HTMLElement).scrollIntoView({ block: "nearest" });
   }, [highlightedSearchIndex]);
   const selectSearchOption = (option: typeof matchingOptions[number]) => {
+    setExtraSection(null);
     if (option.tab === "provider" && option.target?.sourceTitle === "听写模型" && runtime()?.remoteHost) {
       void openDictationProviderSettings().catch(error => pushToast(error instanceof Error ? error.message : String(error), "error"));
       return;
@@ -475,6 +631,34 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
           {settingsQuery.length > 0 && <button type="button" className="settings-search-clear" aria-label={tr("清除搜索")}
             onClick={() => { settingsSearchRef.current!.focus(); clearSettingsSearch(); }}><XmarkCircleFill size={16} aria-hidden="true" /></button>}
         </div>
+        {showGlobalHostSelector && (
+          <div className="settings-global-host-selector" data-testid="settings-global-host-selector">
+            <SelectMenu
+              className="settings-select settings-global-host-select"
+              ariaLabel={locale === "en-US" ? "Settings host" : "选择设置主机"}
+              value={settingsHostId}
+              align="start"
+              menuWidth={228}
+              sideOffset={6}
+              menuTitle={locale === "en-US" ? "Host" : "主机"}
+              optionListMaxHeight={180}
+              onOpen={() => { void loadSettingsHosts(); }}
+              onValueChange={selectSettingsHost}
+              renderOptionIcon={value => {
+                const matched = settingsHosts.find(host => host.id === value);
+                return matched ? <SettingsHostIcon host={matched} /> : null;
+              }}
+            >
+              {settingsHosts.map(host => (
+                <option key={host.id} value={host.id}>
+                  {host.kind === "local"
+                    ? (locale === "en-US" ? "All settings" : "全部设置（本地）")
+                    : host.displayName}
+                </option>
+              ))}
+            </SelectMenu>
+          </div>
+        )}
         <nav className="settings-center-tabs" data-search-active={normalizedSettingsQuery ? "true" : undefined} aria-label={tr("设置分类")} onKeyDown={event => {
           if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
           const current = (event.target as Element).closest<HTMLButtonElement>("button[data-settings-panel]");
@@ -512,13 +696,75 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
                     key={tab.id}
                     ref={navigationTab === tab.id ? activeTabButtonRef : undefined}
                     aria-label={tab.label}
-                    aria-current={navigationTab === tab.id ? "page" : undefined}
-                    onClick={() => { setPendingReturnFocus(null); setSearchTarget(null); setActiveTab(tab.id); }}
+                    aria-current={!hasExtraSection && navigationTab === tab.id ? "page" : undefined}
+                    onClick={() => { setExtraSection(null); setPendingReturnFocus(null); setSearchTarget(null); setActiveTab(tab.id); }}
                   >
                     <span className="settings-center-tab-icon" aria-hidden="true">{tab.icon}</span>
                     <span className="settings-center-tab-label">{tab.label}</span>
                   </button>
                 ))}
+                {group === tr("settings.nav.group.dataPrivacy") && !isRemoteSettingsHost && (
+                  <button
+                    type="button"
+                    className="settings-center-tab"
+                    data-settings-panel="chronicle"
+                    key="chronicle"
+                    ref={chronicleOpen ? activeTabButtonRef : undefined}
+                    aria-label={locale === "en-US" ? "Chronicle" : "活动时间线"}
+                    aria-current={chronicleOpen ? "page" : undefined}
+                    onClick={() => { setPendingReturnFocus(null); setSearchTarget(null); setExtraSection({ kind: "chronicle" }); }}
+                  >
+                    <span className="settings-center-tab-icon" aria-hidden="true"><Clock size={16} /></span>
+                    <span className="settings-center-tab-label">{locale === "en-US" ? "Chronicle" : "活动时间线"}</span>
+                  </button>
+                )}
+                {group === tr("集成") && !isRemoteSettingsHost && (
+                  <button
+                    type="button"
+                    className="settings-center-tab"
+                    data-settings-panel="extension"
+                    key="extension"
+                    ref={extensionOpen ? activeTabButtonRef : undefined}
+                    aria-label={locale === "en-US" ? "Browser Extension" : "浏览器扩展"}
+                    aria-current={extensionOpen ? "page" : undefined}
+                    onClick={() => { setPendingReturnFocus(null); setSearchTarget(null); setExtraSection({ kind: "extension" }); }}
+                  >
+                    <span className="settings-center-tab-icon" aria-hidden="true"><Globe size={16} /></span>
+                    <span className="settings-center-tab-label">{locale === "en-US" ? "Browser Extension" : "浏览器扩展"}</span>
+                  </button>
+                )}
+                {group === tr("编码") && (
+                  <>
+                    <button
+                      type="button"
+                      className="settings-center-tab"
+                      data-settings-panel="gateways"
+                      key="gateways"
+                      ref={gatewaysOpen ? activeTabButtonRef : undefined}
+                      aria-label={locale === "en-US" ? "Model Providers & Gateways" : "模型提供商与网关"}
+                      aria-current={gatewaysOpen ? "page" : undefined}
+                      onClick={() => { setPendingReturnFocus(null); setSearchTarget(null); setExtraSection({ kind: "gateways" }); }}
+                    >
+                      <span className="settings-center-tab-icon" aria-hidden="true"><SettingsSourceIcon icon="provider" /></span>
+                      <span className="settings-center-tab-label">{locale === "en-US" ? "Model Providers & Gateways" : "模型提供商与网关"}</span>
+                    </button>
+                    {!isRemoteSettingsHost && (
+                      <button
+                        type="button"
+                        className="settings-center-tab"
+                        data-settings-panel="debug"
+                        key="debug"
+                        ref={debugOpen ? activeTabButtonRef : undefined}
+                        aria-label={locale === "en-US" ? "Debug" : "调试"}
+                        aria-current={debugOpen ? "page" : undefined}
+                        onClick={() => { setPendingReturnFocus(null); setSearchTarget(null); setExtraSection({ kind: "debug" }); }}
+                      >
+                        <span className="settings-center-tab-icon" aria-hidden="true"><Bug size={16} /></span>
+                        <span className="settings-center-tab-label">{locale === "en-US" ? "Debug" : "调试"}</span>
+                      </button>
+                    )}
+                  </>
+                )}
               </div>
             );
           })}
@@ -528,10 +774,54 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
         <LeftSidebarResizeHandle {...resizeHandleProps} />
       </aside>
 
-      <section className="settings-center-main" data-settings-panel={activeTab} ref={contentRef} onScroll={(event) => { if (!(activeTab === "general" && licensesOpen)) pagePositions.current.set(activeTab, event.currentTarget.scrollTop); }} aria-labelledby="settings-page-title">
+      <section className="settings-center-main" data-settings-panel={extraSection ? extraSection.kind : activeTab} ref={contentRef} onScroll={(event) => { if (!(activeTab === "general" && licensesOpen)) pagePositions.current.set(activeTab, event.currentTarget.scrollTop); }} aria-labelledby="settings-page-title">
             {!(activeTab === "general" && licensesOpen) && <div className="settings-page-header"><header className="settings-page-heading">
               <div className="settings-page-heading-copy">
-              <h1 id="settings-page-title">{activeTab === "storage" ? tr("存储空间") : activeTabMeta.label}</h1>
+              <div className="settings-page-heading-title-row">
+                <h1 id="settings-page-title">
+                  {gatewaysOpen
+                    ? (locale === "en-US" ? "Model Providers & Gateways" : "模型提供商与网关")
+                    : debugOpen
+                      ? (locale === "en-US" ? "Debug" : "调试")
+                      : extensionOpen
+                        ? (locale === "en-US" ? "Browser Extension" : "浏览器扩展")
+                        : chronicleOpen
+                          ? (locale === "en-US" ? "Chronicle" : "活动时间线")
+                          : mcpExtensionOpen
+                            ? (locale === "en-US" ? `Extension settings · ${mcpExtensionOpen.toolName}` : `扩展设置 · ${mcpExtensionOpen.toolName}`)
+                            : activeTabMeta.label}
+                </h1>
+                {showGlobalHostSelector && selectedHost && (
+                  <span
+                    className="settings-active-host-badge"
+                    data-remote={isRemoteSettingsHost ? "true" : "false"}
+                    data-testid="settings-active-host-indicator"
+                    title={isRemoteSettingsHost
+                      ? (locale === "en-US" ? `Editing remote host: ${selectedHost.displayName}` : `当前正在编辑远程主机：${selectedHost.displayName}`)
+                      : (locale === "en-US" ? "Editing local host settings" : "当前正在编辑本地主机设置")}
+                  >
+                    <SettingsHostIcon host={selectedHost} />
+                    <span>{selectedHost.kind === "local" ? (locale === "en-US" ? "Local" : "本地") : selectedHost.displayName}</span>
+                    {isDifferentFromWindowHost && (
+                      <button
+                        type="button"
+                        className="settings-active-host-switch-local"
+                        onClick={() => selectSettingsHost(windowSettingsHost.id)}
+                      >
+                        {windowSettingsHost.kind === "local"
+                          ? (locale === "en-US" ? "Local" : "切回本地")
+                          : (locale === "en-US" ? `Switch to ${windowSettingsHost.displayName}` : `切回 ${windowSettingsHost.displayName}`)}
+                      </button>
+                    )}
+                  </span>
+                )}
+              </div>
+              {gatewaysOpen && <p>{locale === "en-US" ? "Configure Amazon Bedrock Runtime/Mantle, Google Cloud Vertex AI, and custom OpenAI-compatible gateways." : "配置 Amazon Bedrock Runtime/Mantle、Google Cloud Vertex AI 与自定义兼容网关。"}</p>}
+              {debugOpen && <p>{locale === "en-US" ? "Diagnose compositor tearing, backdrop blur, scroll masks, and Chrome debug pages." : "排查渲染合成撕裂、背景模糊、滚动遮罩与 Chrome 调试页面。"}</p>}
+              {extensionOpen && <p>{locale === "en-US" ? "Manage external browser extension permissions for history, WebMCP site tools, and Full CDP." : "管理外部浏览器扩展的历史访问、WebMCP 站点工具与完整 CDP 操控权限。"}</p>}
+              {chronicleOpen && <p>{locale === "en-US" ? "Privately organize local activity timelines, app/domain allowlists, and retention windows." : "管理本地活动时间线、应用与域名过滤规则及隐私清理周期。"}</p>}
+              {mcpExtensionOpen && <p>{locale === "en-US" ? `Configure schema-backed parameters for ${mcpExtensionOpen.server}/${mcpExtensionOpen.toolName}.` : `管理 ${mcpExtensionOpen.server}/${mcpExtensionOpen.toolName} 的 Schema 扩展配置。`}</p>}
+              {!hasExtraSection && activeTab === "general" && <p>{activeTabMeta.description}</p>}
               {activeTab === "import" && <p>{activeTabMeta.description}</p>}
               {activeTab === "appearance" && <p>{activeTabMeta.description}</p>}
               {activeTab === "notifications" && <p>{activeTabMeta.description}</p>}
@@ -548,9 +838,11 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
               {activeTab === "browser" && browserSettingsSection === "general" && <p>{tr("管理你的 Browser Use 偏好设置和网站访问权限。")}</p>}
               </div>
               <div ref={setToolbarHost} className="settings-page-heading-actions">
-                {integrationOpen && <PluginSettingsToolbar
+                {integrationOpen && !activeCrossHostBlocked && <PluginSettingsToolbar
                   onAddMarketplace={() => { setActiveTab("plugins"); setMarketplaceRequest(request => request + 1); }}
                   onAddMcpServer={() => { setActiveTab("connectors"); setMcpEditorRequest(request => request + 1); }}
+                  onImportPlugin={() => { setActiveTab("plugins"); setPluginImportRequest(current => ({ seq: (current?.seq ?? 0) + 1, mode: "folder" })); }}
+                  onImportPluginArchive={() => { setActiveTab("plugins"); setPluginImportRequest(current => ({ seq: (current?.seq ?? 0) + 1, mode: "archive" })); }}
                   onBrowseDirectory={() => {
                     const trigger = typeof document !== "undefined" ? (document.activeElement as HTMLElement | null) : null;
                     const tab = activeTab;
@@ -587,8 +879,60 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
               }}><X size={16} aria-hidden="true" /></button>}
             </label></div>}
             <div className="settings-page-body">
-              {Array.from(new Set([...visitedTabs, ...(settingsOpen ? [activeTab, ...(integrationOpen ? ["plugins" as const, "connectors" as const, "skills" as const] : [])] : [])])).filter(tab => tab !== "marketplace" && tab !== "provider").map((tab) => <div
-                className="settings-tab-pane" key={tab} data-settings-tab={tab === "plugins" && activeTab === "marketplace" ? "marketplace" : tab} hidden={tab !== activeTab && !(activeTab === "marketplace" && tab === "plugins")}>
+              {activeCrossHostBlocked && selectedHost && (
+                <RemoteHostMismatchCard
+                  selectedHost={selectedHost}
+                  windowHost={windowSettingsHost}
+                  locale={locale}
+                  sectionLabel={gatewaysOpen
+                    ? (locale === "en-US" ? "model providers & gateways" : "模型提供商与网关")
+                    : extensionOpen
+                      ? (locale === "en-US" ? "browser extension settings" : "浏览器扩展设置")
+                      : activeTabMeta.label}
+                  onSelectHost={selectSettingsHost}
+                />
+              )}
+              {(gatewaysOpen || visitedExtraSections.has("gateways")) && !isDifferentFromWindowHost && (
+                <div className="settings-tab-pane" data-settings-tab="gateways" hidden={!gatewaysOpen}>
+                  <Suspense fallback={<div className="settings-load-state" role="status" aria-label={tr("正在加载设置")}><span className="settings-load-state-spinner" aria-hidden="true" /></div>}>
+                    <GatewaysSettingsTab active={settingsOpen && gatewaysOpen && !isDifferentFromWindowHost} />
+                  </Suspense>
+                </div>
+              )}
+              {(debugOpen || visitedExtraSections.has("debug")) && (
+                <div className="settings-tab-pane" data-settings-tab="debug" hidden={!debugOpen}>
+                  <Suspense fallback={<div className="settings-load-state" role="status" aria-label={tr("正在加载设置")}><span className="settings-load-state-spinner" aria-hidden="true" /></div>}>
+                    <DebugSettingsTab active={settingsOpen && debugOpen} />
+                  </Suspense>
+                </div>
+              )}
+              {(extensionOpen || visitedExtraSections.has("extension")) && !isDifferentFromWindowHost && (
+                <div className="settings-tab-pane" data-settings-tab="extension" hidden={!extensionOpen}>
+                  <Suspense fallback={<div className="settings-load-state" role="status" aria-label={tr("正在加载设置")}><span className="settings-load-state-spinner" aria-hidden="true" /></div>}>
+                    <BrowserExtensionSettingsTab active={settingsOpen && extensionOpen && !isDifferentFromWindowHost} />
+                  </Suspense>
+                </div>
+              )}
+              {(chronicleOpen || visitedExtraSections.has("chronicle")) && (
+                <div className="settings-tab-pane" data-settings-tab="chronicle" hidden={!chronicleOpen}>
+                  <Suspense fallback={<div className="settings-load-state" role="status" aria-label={tr("正在加载设置")}><span className="settings-load-state-spinner" aria-hidden="true" /></div>}>
+                    <ChronicleSettingsTab active={settingsOpen && chronicleOpen} />
+                  </Suspense>
+                </div>
+              )}
+              {mcpExtensionOpen && (
+                <div className="settings-tab-pane" data-settings-tab="mcp-extension">
+                  <Suspense fallback={<div className="settings-load-state" role="status" aria-label={tr("正在加载设置")}><span className="settings-load-state-spinner" aria-hidden="true" /></div>}>
+                    <McpExtensionSettingsPage
+                      server={mcpExtensionOpen.server}
+                      toolName={mcpExtensionOpen.toolName}
+                      onBack={() => setExtraSection(null)}
+                    />
+                  </Suspense>
+                </div>
+              )}
+              {Array.from(new Set([...visitedTabs, ...(settingsOpen ? [activeTab, ...(integrationOpen && !isDifferentFromWindowHost ? ["plugins" as const, "connectors" as const, "skills" as const] : [])] : [])])).filter(tab => tab !== "marketplace" && tab !== "provider" && !(isDifferentFromWindowHost && crossHostWindowTabs.has(tab))).map((tab) => <div
+                className="settings-tab-pane" key={tab} data-settings-tab={tab === "plugins" && activeTab === "marketplace" ? "marketplace" : tab} hidden={hasExtraSection || activeCrossHostBlocked || (tab !== activeTab && !(activeTab === "marketplace" && tab === "plugins"))}>
               <Suspense fallback={<div className="settings-load-state" role="status" aria-label={tr("正在加载设置")}><span className="settings-load-state-spinner" aria-hidden="true" /></div>}>
               {tab === "appearance" && <AppearanceTab active={settingsOpen && tab === activeTab} />}
               {tab === "notifications" && <NotificationsTab active={settingsOpen && tab === activeTab} />}
@@ -606,25 +950,25 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
                   onOpenLicenses={openLicenses}
                 /></div>{licensesOpen && <OpenSourceLicenses onBack={closeLicenses} />}</>
               )}
-              {tab === "skills" && <SkillsTab active={settingsOpen && tab === activeTab} loadInventory={settingsOpen && integrationOpen} search={integrationSearch} onSkillsChange={setSkillCount} />}
-              {tab === "voice" && <VoiceSettings active={settingsOpen && tab === activeTab} recordingId={voiceRecordingId} onShowAllRecordings={showAllVoiceRecordings} searchTarget={searchTarget?.tab === "voice" ? searchTarget.sourceTitle ?? searchTarget.title : undefined} />}
-              {tab === "computerUse" && <ComputerUseSettings model={computerUse} />}
+              {tab === "skills" && <SkillsTab active={settingsOpen && tab === activeTab && !isDifferentFromWindowHost} loadInventory={settingsOpen && integrationOpen && !isDifferentFromWindowHost} search={integrationSearch} onSkillsChange={setSkillCount} />}
+              {tab === "voice" && <VoiceSettings active={settingsOpen && tab === activeTab && !isDifferentFromWindowHost} recordingId={voiceRecordingId} onShowAllRecordings={showAllVoiceRecordings} searchTarget={searchTarget?.tab === "voice" ? searchTarget.sourceTitle ?? searchTarget.title : undefined} />}
+              {tab === "computerUse" && <ComputerUseSettings model={computerUse} deepLinkSubpath={computerUseSubpath} onClearDeepLink={() => setComputerUseSubpath(null)} />}
               {tab === "appshots" && <AppshotsTab active={settingsOpen && tab === activeTab} />}
-              {tab === "connectors" && <ConnectorsTab active={settingsOpen && tab === activeTab} search={integrationSearch} editorRequest={mcpEditorRequest}
+              {tab === "connectors" && <ConnectorsTab active={settingsOpen && tab === activeTab && !isDifferentFromWindowHost} search={integrationSearch} editorRequest={mcpEditorRequest}
                 onEditorChange={onMcpEditorChange} />}
-              {tab === "connections" && <ConnectionsTab active={settingsOpen && tab === activeTab} />}
-              {tab === "browser" && <BrowserIntegrationTab active={settingsOpen && tab === activeTab} />}
+              {tab === "connections" && <ConnectionsTab active={settingsOpen && tab === activeTab} deepLinkIntent={connectionsDeepLink} onDeepLinkHandled={() => setConnectionsDeepLink(null)} />}
+              {tab === "browser" && <BrowserIntegrationTab active={settingsOpen && tab === activeTab} bookmarksDeepLinkSeq={browserBookmarksDeepLinkSeq} />}
               {tab === "scheduler" && <SchedulerTab active={settingsOpen && tab === activeTab} title={tr("定时任务")} description={tr("自动运行的任务和最近结果。")} />}
               {tab === "workspaceGit" && <WorkspaceGitTab active={settingsOpen && tab === activeTab} />}
               {tab === "features" && <FeatureFlagsTab active={settingsOpen && tab === activeTab} searchTarget={searchTarget?.tab === "features" ? searchTarget.title : undefined} />}
-              {tab === "plugins" && <PluginsTab managedToolbar search={integrationSearch} marketplaceRequest={marketplaceRequest}
+              {tab === "plugins" && <PluginsTab managedToolbar search={integrationSearch} marketplaceRequest={marketplaceRequest} importRequest={pluginImportRequest}
                 onPluginsChange={setPluginCount} onMarketplacesChange={setMarketplaceCount} managedView={activeTab === "marketplace" ? "marketplaces" : "plugins"}
-                loadInventory={settingsOpen && integrationOpen} active={settingsOpen && (tab === activeTab || activeTab === "marketplace")}
+                loadInventory={settingsOpen && integrationOpen && !isDifferentFromWindowHost} active={settingsOpen && (tab === activeTab || activeTab === "marketplace") && !isDifferentFromWindowHost}
                 searchTarget={searchTarget?.tab === "plugins" ? searchTarget.sourceTitle ?? searchTarget.title : undefined}
                 onMarketplaceDialogClose={() => setSearchTarget(previous => previous?.tab === "plugins" ? null : previous)} />}
-              {tab === "advanced" && <SourceEnvironmentsTab active={settingsOpen && tab === activeTab} hideIntroDescription />}
+              {tab === "advanced" && <SourceEnvironmentsTab active={settingsOpen && tab === activeTab && !isDifferentFromWindowHost} hideIntroDescription deepLinkIntent={environmentsDeepLink} onDeepLinkHandled={() => setEnvironmentsDeepLink(null)} />}
               {tab === "pets" && <SourcePetsTab active={settingsOpen && tab === activeTab} onCreatePet={createPetChat} toolbarHost={toolbarHost} />}
-              {tab === "archived" && <ArchivedTab toolbarHost={toolbarHost} active={settingsOpen && tab === activeTab} />}
+              {tab === "archived" && <ArchivedTab toolbarHost={toolbarHost} active={settingsOpen && tab === activeTab && !isDifferentFromWindowHost} />}
               </Suspense>
               </div>)}
             </div>

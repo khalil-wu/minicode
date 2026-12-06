@@ -24,7 +24,7 @@ def validate_resource_identity(attachment_type, identity_key, payload=None):
         raise ValueError("Resource payload must not exceed 65536 bytes")
 
 
-def _is_github_public_host(host):
+def _is_github_public_host(host: str) -> bool:
     return host == "github.com" or host.endswith(".github.com") or host.endswith(".ghe.com")
 
 
@@ -33,6 +33,13 @@ def _has_invalid_project_parts(parts):
         not part or part in {".", ".."} or any(char.isspace() or char in "/\\" for char in part)
         for part in parts
     )
+
+
+def _bound_pull_request_identity(raw_identity: str) -> str:
+    encoded = raw_identity.encode("utf-8")
+    if len(encoded) <= 256:
+        return raw_identity
+    return "pull_request:sha256:" + hashlib.sha256(encoded).hexdigest()
 
 
 def _parse_gitlab_merge_request(url, parsed, host):
@@ -55,14 +62,16 @@ def _parse_gitlab_merge_request(url, parsed, host):
     number = parts[merge_route + 2] if len(parts) > merge_route + 2 else ""
     if not owner or not repository or not number.isascii() or not number.isdigit() or int(number) < 1:
         raise ValueError("Invalid pull request project identity")
-    return "gitlab", host, owner.lower(), repository.lower(), int(number)
+    return "gitlab", host, owner.lower(), repository.lower(), int(number), "https", None
 
 
-def _parse_github_pull_request(parsed, host):
-    if host == "gitlab.com":
+def _parse_github_pull_request(url, parsed, host):
+    if host == "gitlab.com" or "/-/merge_requests/" in (parsed.path or "").lower():
         return None
-    if parsed.username or parsed.password:
+    if parsed.username or parsed.password or "\\" in url:
         raise ValueError("Invalid pull request project identity")
+    if _is_github_public_host(host) and (parsed.scheme != "https" or parsed.port not in {None, 443}):
+        raise ValueError("A public GitHub pull request requires an HTTPS project URL")
     parts = [unquote(part) for part in parsed.path.strip("/").split("/")]
     if len(parts) < 4 or parts[2] != "pull":
         return None
@@ -76,7 +85,9 @@ def _parse_github_pull_request(parsed, host):
         or _has_invalid_project_parts(parts[:2])
     ):
         raise ValueError("Invalid pull request project identity")
-    return "github", host, owner.lower(), repository.lower(), int(number)
+    default_port = 443 if parsed.scheme == "https" else 80
+    explicit_port = parsed.port if parsed.port not in {None, default_port} else None
+    return "github", host, owner.lower(), repository.lower(), int(number), parsed.scheme, explicit_port
 
 
 def parse_pull_request_url(url):
@@ -89,24 +100,49 @@ def parse_pull_request_url(url):
     if not _is_github_public_host(host):
         gitlab = _parse_gitlab_merge_request(url, parsed, host)
         if gitlab is not None:
+            return gitlab[:5]
+    github = _parse_github_pull_request(url, parsed, host)
+    if github is not None:
+        return github[:5]
+    raise ValueError("A pull request URL must identify its original host, owner, repository and number")
+
+
+def _parse_pull_request_url_with_origin(url):
+    if not isinstance(url, str):
+        raise ValueError("A pull request URL must identify its original host, owner, repository and number")
+    parsed = urlparse(url)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        raise ValueError("A pull request URL must identify its original host, owner, repository and number")
+    host = parsed.hostname.lower().rstrip(".")
+    if not _is_github_public_host(host):
+        gitlab = _parse_gitlab_merge_request(url, parsed, host)
+        if gitlab is not None:
             return gitlab
-    github = _parse_github_pull_request(parsed, host)
+    github = _parse_github_pull_request(url, parsed, host)
     if github is not None:
         return github
     raise ValueError("A pull request URL must identify its original host, owner, repository and number")
 
 
 def pull_request_identity(url):
-    _provider, host, owner, repository, number = parse_pull_request_url(url)
-    return json.dumps([host, owner, repository, number], separators=(",", ":"))
+    _provider, host, owner, repository, number, scheme, port = _parse_pull_request_url_with_origin(url)
+    host_token = f"{host}:{port}" if port is not None else host
+    if scheme == "http":
+        host_token = f"http://{host_token}"
+    raw = json.dumps([host_token, owner, repository, number], separators=(",", ":"))
+    return _bound_pull_request_identity(raw)
 
 
 def pull_request_resource(url, *, root=None, head_branch=None):
-    provider, host, owner, repository, number = parse_pull_request_url(url)
-    identity = json.dumps([host, owner, repository, number], separators=(",", ":"))
+    provider, host, owner, repository, number, scheme, port = _parse_pull_request_url_with_origin(url)
+    host_token = f"{host}:{port}" if port is not None else host
+    identity_host = f"http://{host_token}" if scheme == "http" else host_token
+    identity = _bound_pull_request_identity(
+        json.dumps([identity_host, owner, repository, number], separators=(",", ":"))
+    )
     project = "/".join(quote(part, safe="") for part in [*owner.split("/"), repository])
     route = f"-/merge_requests/{number}" if provider == "gitlab" else f"pull/{number}"
-    return identity, {"url": f"https://{host}/{project}/{route}", "root": root, "headBranch": head_branch}
+    return identity, {"url": f"{scheme}://{host_token}/{project}/{route}", "root": root, "headBranch": head_branch}
 
 
 def worktree_identity_keys(path):
@@ -121,19 +157,115 @@ def worktree_identity(path):
     return worktree_identity_keys(path)[1]
 
 
-def set_worktree_reference(record, path, workspace_root, *, backend="git"):
+def set_worktree_reference(record, path, workspace_root, *, backend="git", source_cwd=None):
     canonical, identity = worktree_identity_keys(path)
     previous_identities = {identity, canonical}
     existing = next((item for item in record.resource_references
         if item["attachment_type"] == "worktree" and item["identity_key"] in previous_identities), None)
     if existing is not None:
         existing["identity_key"] = identity
-        return
+        return existing
     payload = {"root": path, "workspaceRoot": workspace_root, "backend": backend}
+    if source_cwd:
+        payload["sourceCwd"] = source_cwd
     validate_resource_identity("worktree", identity, payload)
     if len(record.resource_references) >= 100:
         raise ValueError("A conversation can retain at most 100 resource references")
-    record.resource_references.append(resource_reference("worktree", identity, payload))
+    created = resource_reference("worktree", identity, payload)
+    record.resource_references.append(created)
+    return created
+
+
+def merged_thread_attachments(record, thread_id: str | None = None) -> list[dict]:
+    """Return a unified view of `context_snapshot["app_server_attachments"]` and `record.resource_references`.
+
+    Deduplicates entries by `(attachmentType, identityKey)` and canonical path key for worktrees
+    so `thread/attachment/list`, `thread/attachment/ownerList`, and `list_worktrees` always share
+    one consistent ledger.
+    """
+    import time
+
+    if record is None:
+        return []
+    tid = str(thread_id or getattr(record, "id", "") or "")
+    snapshot = getattr(record, "context_snapshot", None)
+    raw_app = snapshot.get("app_server_attachments") if isinstance(snapshot, dict) else None
+    merged: list[dict] = []
+    seen_exact: set[tuple[str, str]] = set()
+    seen_worktree_paths: set[str] = set()
+
+    def _worktree_key_for(attachment_type: str, identity_key: str, payload: object) -> str | None:
+        if attachment_type != "worktree":
+            return None
+        raw_root = payload.get("root") if isinstance(payload, dict) else None
+        target = raw_root if isinstance(raw_root, str) and raw_root.strip() else identity_key
+        if not target:
+            return None
+        try:
+            return canonical_file_path_key(target)
+        except Exception:
+            return target
+
+    if isinstance(raw_app, list):
+        for item in raw_app:
+            if not isinstance(item, dict):
+                continue
+            entry = deepcopy(item)
+            att_type = str(entry.get("attachmentType") or "").strip()
+            id_key = str(entry.get("identityKey") or "").strip()
+            if not att_type or not id_key:
+                continue
+            if not entry.get("id"):
+                entry["id"] = new_uuid7()
+            if not entry.get("threadId") and tid:
+                entry["threadId"] = tid
+            if "createdAt" not in entry:
+                ms = entry.get("updatedAtMs")
+                entry["createdAt"] = int(ms // 1000) if isinstance(ms, (int, float)) else int(time.time())
+            merged.append(entry)
+            seen_exact.add((att_type, id_key))
+            wt_key = _worktree_key_for(att_type, id_key, entry.get("payload"))
+            if wt_key:
+                seen_worktree_paths.add(wt_key)
+
+    raw_refs = getattr(record, "resource_references", None)
+    if isinstance(raw_refs, list):
+        for ref in raw_refs:
+            if not isinstance(ref, dict):
+                continue
+            att_type = str(ref.get("attachment_type") or "").strip()
+            id_key = str(ref.get("identity_key") or "").strip()
+            if not att_type or not id_key:
+                continue
+            payload = deepcopy(ref.get("payload"))
+            wt_key = _worktree_key_for(att_type, id_key, payload)
+            if (att_type, id_key) in seen_exact:
+                continue
+            if wt_key and wt_key in seen_worktree_paths:
+                continue
+            created_at = ref.get("created_at")
+            created_s = int(created_at) if isinstance(created_at, (int, float)) else int(time.time())
+            identity_out = (
+                str(payload["root"])
+                if att_type == "worktree" and isinstance(payload, dict) and isinstance(payload.get("root"), str) and payload.get("root")
+                else id_key
+            )
+            entry = {
+                "id": str(ref.get("id") or new_uuid7()),
+                "threadId": tid,
+                "attachmentType": att_type,
+                "identityKey": identity_out,
+                "payload": payload,
+                "createdAt": created_s,
+                "updatedAtMs": created_s * 1000,
+            }
+            merged.append(entry)
+            seen_exact.add((att_type, id_key))
+            seen_exact.add((att_type, identity_out))
+            if wt_key:
+                seen_worktree_paths.add(wt_key)
+
+    return merged
 
 
 class ThreadResourceReferences:
@@ -158,6 +290,7 @@ class ThreadResourceReferences:
                     else:
                         repaired = True
                     if repaired and isinstance(payload, dict) and isinstance(payload.get("url"), str):
+                        parse_pull_request_url(payload["url"])
                         if not isinstance(existing.get("payload"), dict):
                             existing["payload"] = deepcopy(payload)
                         else:
@@ -232,7 +365,9 @@ class ThreadResourceReferences:
 
     @staticmethod
     def _page(items, after, limit, *, key):
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
+            raise ValueError("Resource pagination limit must be positive")
         remaining = items if after is None else [item for item in items if key(item) > after]
         page = remaining[:limit]
-        next_cursor = key(page[-1]) if len(remaining) > limit else None
+        next_cursor = key(page[-1]) if len(remaining) > limit and page else None
         return {"data": deepcopy(page), "next_cursor": next_cursor}

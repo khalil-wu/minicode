@@ -27,8 +27,11 @@ export interface ConversationMenuProps {
   onProjectChange: (projectId: string) => void;
   onRename: () => void;
   onCopy: () => void;
+  onCopyPath?: () => void;
   onCopyLink: () => void;
   onCopyMarkdown: () => void;
+  onFork?: () => void;
+  onDelete?: () => void;
   onHandoff: () => void;
   onArchive: () => void;
   onClose: () => void;

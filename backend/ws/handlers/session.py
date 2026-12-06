@@ -139,6 +139,8 @@ async def handle_runtime_capabilities_inspect(session: "WebSocketSession", data:
 
 
 async def handle_session_restore(session: "WebSocketSession", data: dict[str, Any]) -> bool:
+    if data.get("locale") and callable(getattr(session, "set_ui_locale", None)):
+        session.set_ui_locale(data.get("locale"))
     from backend.services.conversation_payload_service import restore_tool_artifact_sources
     from backend.services.session_restore_service import (
         build_restore_conversation_switched_payload,
@@ -188,6 +190,11 @@ async def handle_session_restore(session: "WebSocketSession", data: dict[str, An
                         return
                     if session.conversation_runtime.hydration_error is not None:
                         await session._on_conversation_hydration_complete(owner)
+                        await session.reemit_pending_state(
+                            conversation_id=owner,
+                            observe=True,
+                            send_observed_snapshot=False,
+                        )
                         return
                     generation = session.conversation_runtime._hydration_generation
                     conversation = await session.reconcile_persisted_ui_agent_state(owner)
@@ -214,7 +221,11 @@ async def handle_session_restore(session: "WebSocketSession", data: dict[str, An
                                 is_hydrating=False, runtime_snapshot=session.runtime_snapshot(),
                             ), log_context="conversation.switched", wait_for_delivery=False,
                         )
-                    await session.reemit_pending_state(conversation_id=owner)
+                    await session.reemit_pending_state(
+                        conversation_id=owner,
+                        observe=True,
+                        send_observed_snapshot=False,
+                    )
 
                 session.conversation_runtime.defer_repository_hydration(target.id, on_hydration_complete=restored)
                 is_hydrating = True
@@ -342,8 +353,17 @@ async def handle_session_restore(session: "WebSocketSession", data: dict[str, An
                 current_seq=current_seq, wait_for_delivery=False,
             )
     # Replay the frozen incremental window first, then replace it with the
-    # authoritative accumulated stream snapshot. This avoids duplicated text.
-    await session.reemit_pending_state()
+    # authoritative accumulated stream snapshot. When hydration is in flight,
+    # immediately reemit background conversations while deferring the hydrating
+    # active conversation to its completion callback so it never double-emits.
+    if is_hydrating and restored_conversation_id and not superseded:
+        await session.reemit_pending_state(
+            observe=False,
+            send_observed_snapshot=False,
+            exclude_conversation_id=restored_conversation_id,
+        )
+    else:
+        await session.reemit_pending_state(send_observed_snapshot=False)
     if restored_conversation_id and not superseded and session.session_lifecycle.foreground_navigation_is_current():
         # Durable follow-ups survive a process/WebSocket restart. Dispatch only
         # after the authoritative session snapshot and replay have been applied.
@@ -352,6 +372,8 @@ async def handle_session_restore(session: "WebSocketSession", data: dict[str, An
 
 
 async def handle_session_sync(session: "WebSocketSession", data: dict[str, Any]) -> bool:
+    if data.get("locale") and callable(getattr(session, "set_ui_locale", None)):
+        session.set_ui_locale(data.get("locale"))
     from backend.services.conversation_payload_service import restore_tool_artifact_sources
     from backend.services.session_restore_service import build_session_synced_payload, seq_from_restore_payload
     from backend.ws.session_restore import SessionRestoreManager
@@ -440,7 +462,7 @@ async def handle_session_sync(session: "WebSocketSession", data: dict[str, Any])
     # A stream or approval can change without changing transcript length.  The
     # replay log is the source of truth for those mutations; this snapshot is
     # only the authoritative fallback when the bounded log has a gap.
-    await session.reemit_pending_state()
+    await session.reemit_pending_state(send_observed_snapshot=False)
     active_conversation_id = str(session.active_conversation_id or "").strip()
     if active_conversation_id:
         session.schedule_next_queued_user_message(active_conversation_id)

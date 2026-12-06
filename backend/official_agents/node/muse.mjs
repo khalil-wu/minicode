@@ -2,6 +2,7 @@ import { createProjection, fullAccess, terminalStatus, asObject, BridgeError } f
 
 async function openMuse(input, context, onNotification = () => {}, sdk) {
   sdk ??= await import("@muse-code/sdk");
+  if (context?.signal?.aborted) throw new BridgeError("Muse cancelled before startup");
   const readOnly = input.action === "probe" || input.spec.permission_mode === "plan";
   const args = [...(input.spec.args ?? []), "serve"];
   if (readOnly) args.push("--disable-shell", "--disable-write");
@@ -104,13 +105,23 @@ export async function runMuse(input, context, sdk) {
             id: data.approvalId, args: asObject(data.rawArgs), choices: data.availableChoices,
             subject: data.subject,
           });
-          const wanted = answer.action === "approve" ? "approved" : "denied";
-          const choice = data.availableChoices.find((row) => row.decision === wanted && row.scope === "once")
-            ?? data.availableChoices.find((row) => row.decision === wanted);
+          const approved = ["approve", "allow", "approve_once"].includes(answer?.action);
+          const wanted = approved ? "approved" : "denied";
+          const feedback = !approved && typeof answer?.guidance === "string" && answer.guidance.trim()
+            ? answer.guidance.trim()
+            : undefined;
+          const choices = Array.isArray(data.availableChoices) ? data.availableChoices : [];
+          const choice = (feedback
+            ? choices.find((row) => row.decision === wanted && row.acceptsFeedback === true && row.scope === "once")
+              ?? choices.find((row) => row.decision === wanted && row.acceptsFeedback === true)
+            : undefined)
+            ?? choices.find((row) => row.decision === wanted && row.scope === "once")
+            ?? choices.find((row) => row.decision === wanted);
           if (!choice) throw new BridgeError("Muse approval has no matching native choice");
           await host.connection.command("approval/decide", {
             sessionId, approvalId: data.approvalId, requirementId: data.currentRequirementId,
             choiceId: choice.choiceId,
+            ...(feedback && choice.acceptsFeedback !== false ? { feedback } : {}),
           });
         })();
         approvals.set(key, task);
@@ -120,7 +131,9 @@ export async function runMuse(input, context, sdk) {
         const task = (async () => {
           const questions = Array.isArray(data.questions) ? data.questions : [];
           const answer = await context.approve("request_user_input", { id: data.userInputId, questions: questions.map((question) => ({
-            id: question.id, header: question.header, question: question.question, options: Array.isArray(question.options) ? question.options : [],
+            id: question.id, header: question.header, question: question.question,
+            multiSelect: question.selection?.mode === "multiple",
+            options: Array.isArray(question.options) ? question.options : [],
           })) });
           const answers = questions.map((question) => {
             const values = answer.answers?.[question.id]?.answers ?? [];
@@ -141,8 +154,19 @@ export async function runMuse(input, context, sdk) {
         approvals.set(`input:${data.userInputId}`, task);
         task.catch(rejectDone);
       } else if (method === "turn/completed" && data.turnId === turnId) {
-        resolveDone({ status: terminalStatus(data.terminal), ...(data.usage ? { usage: data.usage } : {}),
-          ...(data.error ? { reason: "Muse turn failed" } : {}) });
+        const status = terminalStatus(data.terminal);
+        const rawReason = (typeof data.error?.message === "string" && data.error.message.trim())
+          || (typeof data.reason === "string" && data.reason.trim())
+          || "";
+        const sanitizedReason = rawReason
+          .replace(/\b(sk-[A-Za-z0-9_-]{8,}|Bearer\s+\S+)/gi, "[REDACTED]")
+          .slice(0, 500);
+        const failureReason = sanitizedReason || (status === "failed" || data.error ? "Muse turn failed" : "");
+        resolveDone({
+          status,
+          ...(data.usage ? { usage: data.usage } : {}),
+          ...(failureReason ? { reason: failureReason } : {}),
+        });
       }
     } catch (error) { rejectDone(error); }
   };

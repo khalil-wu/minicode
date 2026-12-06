@@ -46,6 +46,10 @@ def conversation_search_page(
                   and (project_key is None or canonical_workspace_root(
                       summary.project_id if summary.project_id is not None
                       else summary.workspace_root or summary.worktree_path) == project_key)]
+    fts_candidates_fn = getattr(repository, "search_body_candidate_ids_fts", None)
+    if callable(fts_candidates_fn):
+        fts_matched_ids = fts_candidates_fn(query)
+        candidates = [summary for summary in candidates if summary.id in fts_matched_ids]
     candidates.sort(key=sort_key, reverse=sort != "alphabetical")
     if after is not None:
         candidates = [summary for summary in candidates if
@@ -69,3 +73,105 @@ def conversation_search_page(
     next_cursor = base64.urlsafe_b64encode(json.dumps({"owner": owner, "after": sort_key(candidates[scanned - 1])},
                                                    ensure_ascii=False).encode()).decode().rstrip("=")
     return {"data": results, "next_cursor": next_cursor}
+
+
+def _message_id_for_turn_item(item: dict[str, Any], turn_messages: list[dict[str, Any]]) -> str | None:
+    item_id = str(item.get("id") or "").strip()
+    if not item_id:
+        return None
+    for msg in turn_messages:
+        if not isinstance(msg, dict):
+            continue
+        msg_id = str(msg.get("id") or "").strip()
+        if not msg_id:
+            continue
+        if msg_id == item_id or item_id.startswith(f"{msg_id}_"):
+            return msg_id
+        for tc in msg.get("tool_calls") or ():
+            if isinstance(tc, dict) and str(tc.get("id") or "").strip() == item_id:
+                return msg_id
+        for block in msg.get("blocks") or ():
+            if not isinstance(block, dict):
+                continue
+            for key in ("id", "itemId", "item_id", "callId", "call_id"):
+                if str(block.get(key) or "").strip() == item_id:
+                    return msg_id
+            nested = block.get("record") or block.get("item")
+            if isinstance(nested, dict) and str(nested.get("id") or nested.get("call_id") or "").strip() == item_id:
+                return msg_id
+    return None
+
+
+def conversation_search_occurrences_page(
+    session: Any,
+    *,
+    conversation_id: str,
+    query: str,
+    case_sensitive: bool = False,
+    cursor: str = "",
+    limit: int = 50,
+) -> dict[str, Any]:
+    """Paged in-conversation match lookup aligned with App-Server ``thread/searchOccurrences``."""
+    from backend.app_server.service import (
+        _encode_pagination_cursor,
+        _extract_transcript_turns,
+    )
+    from backend.conversations.search import (
+        OccurrencesCursorError,
+        decode_occurrences_cursor,
+        search_turn_occurrences,
+    )
+
+    cid = str(conversation_id or "").strip()
+    if not cid:
+        raise ChatApiServiceError(422, "conversation_id is required.")
+    if not isinstance(query, str) or not query.strip():
+        raise ChatApiServiceError(422, "Search requires a non-empty query.")
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1 or limit > 200:
+        raise ChatApiServiceError(422, "limit must be an integer between 1 and 200.")
+
+    clean_cursor = str(cursor or "").strip()
+    if clean_cursor:
+        try:
+            decode_occurrences_cursor(
+                clean_cursor,
+                thread_id=cid,
+                search_term=query,
+                case_sensitive=case_sensitive,
+            )
+        except OccurrencesCursorError as exc:
+            raise ChatApiServiceError(400, str(exc)) from exc
+
+    repository = session.conversation_repo
+    record = repository.get_conversation(cid)
+    if record is None:
+        raise ChatApiServiceError(404, f"Conversation not found: {cid}")
+
+    turns, _entries, turn_messages = _extract_transcript_turns(record.transcript)
+
+    def _turn_cursor(turn_id: str) -> str:
+        return _encode_pagination_cursor({
+            "v": 1,
+            "kind": "turns",
+            "threadId": cid,
+            "turnId": turn_id,
+            "includeAnchor": True,
+        })
+
+    def _resolve_msg_id(item: dict[str, Any], turn_idx: int) -> str | None:
+        msgs_for_turn = turn_messages[turn_idx] if turn_idx < len(turn_messages) else []
+        return _message_id_for_turn_item(item, msgs_for_turn)
+
+    try:
+        return search_turn_occurrences(
+            thread_id=cid,
+            turns=turns,
+            search_term=query,
+            case_sensitive=case_sensitive,
+            cursor=clean_cursor or None,
+            limit=limit,
+            turn_cursor_builder=_turn_cursor,
+            message_id_resolver=_resolve_msg_id,
+        )
+    except OccurrencesCursorError as exc:
+        raise ChatApiServiceError(400, str(exc)) from exc

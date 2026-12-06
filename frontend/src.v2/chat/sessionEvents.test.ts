@@ -597,7 +597,7 @@ describe("handleSessionEvent", () => {
       console.info("PERF", JSON.stringify({ scenario: "session-provider-restore", records: 300,
         inspectorNotifications, elapsedMs: performance.now() - started }));
       expect(inspectorNotifications).toBeLessThanOrEqual(2); // Clear old owner, then publish the restored batch.
-      expect(useAppStore.getState().inspectorEntries).toHaveLength(50);
+      expect(useAppStore.getState().inspectorEntries).toHaveLength(300);
       expect(useAppStore.getState().inspectorEntries.at(-1)).toMatchObject({ targetId: "restore-trace-299", conversationId: "restore-perf-owner" });
       expect(useAppStore.getState().messages).toHaveLength(300);
     } finally { stop(); }
@@ -3751,5 +3751,91 @@ describe("authoritative empty resets clear stale history without disturbing draf
 
     expect(useAppStore.getState().messages).toEqual(cached);
     expect(useAppStore.getState().conversationMessages["conv-cache"]).toEqual(cached);
+  });
+
+  it("preserves worktree_repo_root on conversation summaries and avoids injecting llm.model.updated notices during reconnect or settings edits", () => {
+    const buffers = { textStreamBuffer: makeBuffer(), thinkingStreamBuffer: makeBuffer() };
+    const existingMessages: ChatMessage[] = [{ id: "m-existing", role: "user", content: "Hello", artifacts: [], timestamp: 1 }];
+    useAppStore.setState({
+      conversationId: "conv-model",
+      currentModel: "gpt-5.3",
+      settingsOpen: false,
+      messages: existingMessages,
+      conversationMessages: { "conv-model": existingMessages },
+    });
+
+    // Backend ConversationSummary.worktree_repo_root is preserved on ConversationMeta.
+    handleSessionEvent({
+      type: "conversation.list",
+      active_conversation_id: "conv-model",
+      conversations: [{
+        id: "conv-model",
+        title: "Worktree chat",
+        updated_at: "2026-12-04T00:00:00Z",
+        workspace_root: "/Users/dev/.minicode/worktrees/abc/repo",
+        worktree_path: "/Users/dev/.minicode/worktrees/abc/repo",
+        worktree_repo_root: "/Users/dev/repos/repo",
+        git_isolated: true,
+      }],
+    } as unknown as ServerEvent, buffers);
+    expect((useAppStore.getState().conversations[0] as unknown as { worktreeRepoRoot?: string }).worktreeRepoRoot).toBe("/Users/dev/repos/repo");
+
+    // Reconnect/global llm.model.updated (no client_command_type) must NOT insert a fake system message.
+    handleSessionEvent({
+      type: "llm.model.updated",
+      conversation_id: "conv-model",
+      current_model: "gpt-5.4",
+    } as unknown as ServerEvent, buffers);
+    expect(useAppStore.getState().currentModel).toBe("gpt-5.4");
+    expect(useAppStore.getState().messages).toHaveLength(1);
+
+    // Settings-open llm.model.set must NOT pollute the active conversation timeline either.
+    useAppStore.setState({ settingsOpen: true });
+    handleSessionEvent({
+      type: "llm.model.updated",
+      conversation_id: "conv-model",
+      current_model: "gpt-5.4-mini",
+      client_command_type: "llm.model.set",
+    } as unknown as ServerEvent, buffers);
+    expect(useAppStore.getState().messages).toHaveLength(1);
+
+    // Explicit in-conversation model switch DOES append a system notice.
+    useAppStore.setState({ settingsOpen: false });
+    handleSessionEvent({
+      type: "llm.model.updated",
+      conversation_id: "conv-model",
+      current_model: "gpt-5.5",
+      client_command_type: "llm.model.set",
+    } as unknown as ServerEvent, buffers);
+    expect(useAppStore.getState().messages).toHaveLength(2);
+    expect(useAppStore.getState().messages[1]?.role).toBe("system");
+    expect(useAppStore.getState().messages[1]?.content).toContain("gpt-5.5");
+  });
+
+  it("W10FW2-03 (UI13-03): routes archived conversation.switched into archived read-only preview instead of blank home", async () => {
+    const { closeArchivedConversationPreview, useArchivedPreviewStore } = await import("./archivedPreviewStore");
+    const buffers = { textStreamBuffer: makeBuffer(), thinkingStreamBuffer: makeBuffer() };
+    useAppStore.setState({
+      conversationId: "conv-active",
+      conversations: [
+        { id: "conv-active", title: "Active", updatedAt: "2026-12-04T00:00:00Z" },
+        { id: "conv-arch", title: "Archived deep link", archived: true, updatedAt: "2026-12-03T00:00:00Z" },
+      ],
+      conversationMessages: {
+        "conv-arch": [{ id: "am1", role: "user", content: "Archived body", artifacts: [], timestamp: 1 }],
+      },
+    });
+    try {
+      handleSessionEvent({
+        type: "conversation.switched",
+        conversation_id: "conv-arch",
+        conversation: { id: "conv-arch", title: "Archived deep link", archived: true, updated_at: "2026-12-03T00:00:00Z" },
+        messages: [],
+      } as unknown as ServerEvent, buffers);
+      expect(useArchivedPreviewStore.getState().conversation?.id).toBe("conv-arch");
+      expect(useArchivedPreviewStore.getState().conversation?.title).toBe("Archived deep link");
+    } finally {
+      closeArchivedConversationPreview();
+    }
   });
 });

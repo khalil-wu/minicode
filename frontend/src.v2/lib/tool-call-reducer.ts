@@ -25,6 +25,62 @@ export const isToolCallExecuting = (record: ToolCallRecord): boolean =>
   record.status === "running" && !record.waitingOn
   && !["queued", "prepared", "waiting_approval"].includes(record.transition || "");
 
+export interface ToolTerminalInteraction {
+  stdin: string;
+  processId?: string;
+  timestamp?: number;
+}
+
+export const normalizeTerminalInteractions = (value: unknown): ToolTerminalInteraction[] | undefined => {
+  if (!Array.isArray(value) || value.length === 0) return undefined;
+  const result: ToolTerminalInteraction[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object") continue;
+    const raw = item as Record<string, unknown>;
+    const stdin = typeof raw.stdin === "string" ? raw.stdin : "";
+    if (!stdin) continue;
+    const processId = typeof raw.processId === "string" && raw.processId.trim()
+      ? raw.processId.trim()
+      : typeof raw.process_id === "string" && raw.process_id.trim()
+        ? raw.process_id.trim()
+        : undefined;
+    const timestamp = typeof raw.timestamp === "number" && Number.isFinite(raw.timestamp)
+      ? raw.timestamp
+      : undefined;
+    result.push({
+      stdin,
+      ...(processId ? { processId } : {}),
+      ...(timestamp !== undefined ? { timestamp } : {}),
+    });
+  }
+  return result.length > 0 ? result : undefined;
+};
+
+export const mergeTerminalInteractions = (
+  existing?: readonly ToolTerminalInteraction[],
+  incoming?: readonly ToolTerminalInteraction[],
+): ToolTerminalInteraction[] | undefined => {
+  const merged: ToolTerminalInteraction[] = [];
+  const seen = new Set<string>();
+  for (const list of [existing, incoming]) {
+    if (!list?.length) continue;
+    for (const item of list) {
+      if (!item.stdin) continue;
+      const key = `${item.processId ?? ""}\u0000${item.stdin}\u0000${item.timestamp ?? ""}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      merged.push(item);
+    }
+  }
+  return merged.length > 0 ? merged : undefined;
+};
+
+const extractCommandIdFromArgs = (args?: Record<string, unknown>): string | undefined => {
+  if (!args || typeof args !== "object") return undefined;
+  const candidate = args.command_id ?? args.process_id ?? args.session_id;
+  return typeof candidate === "string" && candidate.trim() ? candidate.trim() : undefined;
+};
+
 export interface ToolCallRecord {
   mcpSource?: import("../protocol/mcp-tool-source").McpToolSource;
   mcpResult?: import("../protocol/mcp-tool-result").McpToolResult;
@@ -37,7 +93,9 @@ export interface ToolCallRecord {
   args: Record<string, unknown>;
   status: ToolCallStatus;
   callSource?: ToolCallEvent["call_source"];
+  commandId?: string;
   commandActions?: ToolCallEvent["command_actions"];
+  terminalInteractions?: ToolTerminalInteraction[];
   /** A provider block is still writing arguments; it is not a planned tool item. */
   streamingAnnouncement?: boolean;
   commandPresentation?: ToolCallEvent["command_presentation"];
@@ -195,7 +253,9 @@ export const mergeToolCallResultRecord = (
       recipientIds: existing.recipientIds ?? incoming.recipientIds,
       diff: existing.diff ?? incoming.diff,
       cleanupReceipt: existing.cleanupReceipt ?? incoming.cleanupReceipt,
+      commandId: existing.commandId ?? incoming.commandId,
       commandActions: existing.commandActions ?? incoming.commandActions,
+      terminalInteractions: mergeTerminalInteractions(existing.terminalInteractions, incoming.terminalInteractions),
       outputFiles: existing.outputFiles ?? incoming.outputFiles,
       delegations: mergeToolDelegations(existing.delegations, incoming.delegations),
       finishedAt: existing.finishedAt ?? incoming.finishedAt,
@@ -205,18 +265,34 @@ export const mergeToolCallResultRecord = (
     && TOOL_STATUS_RANK[incoming.status] < TOOL_STATUS_RANK[existing.status]) {
     return existing;
   }
-  return { ...incoming, delegations: mergeToolDelegations(existing.delegations, incoming.delegations), seq: incomingSeq ?? existingSeq };
+  return {
+    ...incoming,
+    commandId: incoming.commandId ?? existing.commandId,
+    terminalInteractions: mergeTerminalInteractions(existing.terminalInteractions, incoming.terminalInteractions),
+    delegations: mergeToolDelegations(existing.delegations, incoming.delegations),
+    seq: incomingSeq ?? existingSeq,
+  };
 };
 
 const normalizedProjectionValue = (value: string | undefined): string => String(value || "").trim().toLowerCase();
 
-export const isCommandToolRecord = (record: ToolCallRecord): boolean =>
-  normalizedProjectionValue(record.activityKind) === "commandexecution"
-  || normalizedProjectionValue(record.resultKind) === "command"
-  // Legacy tool_call events predate result/activity projection metadata, but
-  // command_output_chunk can still arrive without an id. The executable tool
-  // name is the only safe compatibility discriminator in that shape.
-  || normalizedProjectionValue(record.name) === "run_command";
+export const isCommandToolRecord = (record: ToolCallRecord): boolean => {
+  const name = normalizedProjectionValue(record.name);
+  return normalizedProjectionValue(record.activityKind) === "commandexecution"
+    || normalizedProjectionValue(record.resultKind) === "command"
+    // Legacy tool_call events predate result/activity projection metadata, but
+    // command_output_chunk can still arrive without an id. The executable tool
+    // name is the only safe compatibility discriminator in that shape.
+    || name === "run_command"
+    || name === "exec_command"
+    || name === "shell_command"
+    || name === "bash"
+    || name === "write_stdin"
+    || (name === "monitor" && (
+      String(record.args?.action || "").trim().toLowerCase() === "write_stdin"
+      || Boolean(record.terminalInteractions?.length)
+    ));
+};
 
 export const toolCleanupNotice = (receipt: ToolCallRecord["cleanupReceipt"]): string => {
   if (!receipt || !receipt.pending) return "";
@@ -362,14 +438,20 @@ export const reduceToolCallStart = (
   e: ToolCallEvent,
   now: number = Date.now(),
 ): Map<string, ToolCallRecord> => {
-  const next = new Map(prev);
   const existing = prev.get(e.id);
   const incomingSeq = typeof e.seq === "number" && Number.isFinite(e.seq) ? e.seq : undefined;
   const existingSeq = typeof existing?.seq === "number" && Number.isFinite(existing.seq) ? existing.seq : undefined;
   if (existing && incomingSeq !== undefined && existingSeq !== undefined && incomingSeq <= existingSeq) {
-    return next;
+    return prev instanceof Map ? prev : new Map(prev);
   }
+  const next = new Map(prev);
   const terminal = existing && isTerminalToolCallStatus(existing.status);
+  const waitingForApproval = Boolean(
+    !terminal
+    && existing
+    && (existing.transition === "waiting_approval" || existing.waitingOn !== undefined),
+  );
+  const preserveWait = waitingForApproval && e.status !== "running";
   next.set(e.id, {
     ...existing,
     id: e.id,
@@ -379,10 +461,12 @@ export const reduceToolCallStart = (
       ? existing.status
       : e.status === "pending"
         ? "pending"
-        : "running",
-    transition: terminal || e.status === "pending" ? existing?.transition : "running",
-    waitingOn: terminal || e.status === "pending" ? existing?.waitingOn : undefined,
-    blockingReason: terminal || e.status === "pending" ? existing?.blockingReason : undefined,
+        : preserveWait
+          ? existing!.status
+          : "running",
+    transition: terminal || e.status === "pending" || preserveWait ? existing?.transition : "running",
+    waitingOn: terminal || e.status === "pending" || preserveWait ? existing?.waitingOn : undefined,
+    blockingReason: terminal || e.status === "pending" || preserveWait ? existing?.blockingReason : undefined,
     startedAt: existing?.startedAt ?? e.started_at ?? now,
     displayHint: e.display_hint ?? existing?.displayHint,
     inputSummary: e.input_summary ?? existing?.inputSummary,
@@ -392,7 +476,12 @@ export const reduceToolCallStart = (
     resultKind: e.result_kind ?? existing?.resultKind,
     activityKind: e.activity_kind ?? existing?.activityKind,
     callSource: e.call_source ?? existing?.callSource,
+    commandId: e.command_id ?? existing?.commandId ?? extractCommandIdFromArgs(e.args ?? existing?.args),
     commandActions: e.command_actions ?? existing?.commandActions,
+    terminalInteractions: mergeTerminalInteractions(
+      existing?.terminalInteractions,
+      normalizeTerminalInteractions(e.terminal_interactions),
+    ),
     streamingAnnouncement: e.streaming_announcement ?? existing?.streamingAnnouncement,
     commandPresentation: existing?.commandPresentation ?? e.command_presentation,
     executionStartedAt: existing?.executionStartedAt ?? e.execution_started_at,
@@ -417,50 +506,61 @@ export const reduceToolCallResult = (
   now: number = Date.now(),
 ): Map<string, ToolCallRecord> => {
   const existing = prev.get(e.id);
-  if (!existing) return new Map(prev);
   const next = new Map(prev);
   const status = e.status === "blocked" || e.status === "failed" || e.status === "timeout"
     || e.status === "partial" || e.status === "cancelled"
     ? e.status : e.is_error ? "failed" : "success";
+  const base: ToolCallRecord = existing ?? {
+    id: e.id,
+    name: (e as { name?: string }).name || e.display_summary || "tool",
+    args: {},
+    status,
+    startedAt: e.execution_started_at ?? now,
+  };
   const incoming: ToolCallRecord = {
-    ...existing,
+    ...base,
     status,
     transition: status === "success" || status === "partial" ? "completed" : status,
     waitingOn: undefined,
     blockingReason: undefined,
     summary: e.summary,
-    mcpSource: e.mcp_source ?? existing.mcpSource,
-    mcpResult: e.mcp_result ?? existing.mcpResult,
-    mcpApp: e.mcp_app ?? existing.mcpApp,
-    mcpAppResourceUri: e.mcp_app_resource_uri ?? existing.mcpAppResourceUri,
-    mcpAppUi: e.mcp_app_ui ?? existing.mcpAppUi,
-    stdoutPreview: e.stdout_preview ?? existing.stdoutPreview,
-    stderrPreview: e.stderr_preview ?? existing.stderrPreview,
-    exitCode: e.exit_code ?? existing.exitCode,
-    recipientId: e.recipient_id ?? existing.recipientId,
-    recipientIds: e.recipient_ids ?? existing.recipientIds,
-    delegations: e.delegations ?? existing.delegations,
-    artifactId: e.artifact_id ?? existing.artifactId,
-    artifactKind: e.artifact_kind ?? existing.artifactKind,
-    artifactMediaType: e.artifact_media_type ?? existing.artifactMediaType,
-    artifactBytes: e.artifact_bytes ?? existing.artifactBytes,
+    mcpSource: e.mcp_source ?? base.mcpSource,
+    mcpResult: e.mcp_result ?? base.mcpResult,
+    mcpApp: e.mcp_app ?? base.mcpApp,
+    mcpAppResourceUri: e.mcp_app_resource_uri ?? base.mcpAppResourceUri,
+    mcpAppUi: e.mcp_app_ui ?? base.mcpAppUi,
+    stdoutPreview: e.stdout_preview ?? base.stdoutPreview,
+    stderrPreview: e.stderr_preview ?? base.stderrPreview,
+    exitCode: e.exit_code ?? base.exitCode,
+    recipientId: e.recipient_id ?? base.recipientId,
+    recipientIds: e.recipient_ids ?? base.recipientIds,
+    delegations: e.delegations ?? base.delegations,
+    artifactId: e.artifact_id ?? base.artifactId,
+    artifactKind: e.artifact_kind ?? base.artifactKind,
+    artifactMediaType: e.artifact_media_type ?? base.artifactMediaType,
+    artifactBytes: e.artifact_bytes ?? base.artifactBytes,
     sourceUrl: e.source_url,
     extractionStatus: e.extraction_status,
     contentPreview: e.content_preview,
     evidenceType: e.evidence_type,
     displaySummary: e.display_summary,
-    resultKind: e.result_kind ?? existing.resultKind,
-    activityKind: e.activity_kind ?? existing.activityKind,
-    callSource: e.call_source ?? existing.callSource,
-    commandActions: e.command_actions ?? existing.commandActions,
-    streamingAnnouncement: e.streaming_announcement ?? existing.streamingAnnouncement,
-    commandPresentation: existing.commandPresentation ?? e.command_presentation,
-    executionStartedAt: existing.executionStartedAt ?? e.execution_started_at,
-    visibility: e.visibility ?? existing.visibility,
-    groupId: e.group_id ?? existing.groupId,
-    stepId: e.step_id ?? existing.stepId,
-    taskId: e.task_id ?? existing.taskId,
-    turnId: e.turn_id ?? existing.turnId,
+    resultKind: e.result_kind ?? base.resultKind,
+    activityKind: e.activity_kind ?? base.activityKind,
+    callSource: e.call_source ?? base.callSource,
+    commandId: e.command_id ?? base.commandId ?? extractCommandIdFromArgs(base.args),
+    commandActions: e.command_actions ?? base.commandActions,
+    terminalInteractions: mergeTerminalInteractions(
+      base.terminalInteractions,
+      normalizeTerminalInteractions(e.terminal_interactions),
+    ),
+    streamingAnnouncement: e.streaming_announcement ?? base.streamingAnnouncement,
+    commandPresentation: base.commandPresentation ?? e.command_presentation,
+    executionStartedAt: base.executionStartedAt ?? e.execution_started_at,
+    visibility: e.visibility ?? base.visibility,
+    groupId: e.group_id ?? base.groupId,
+    stepId: e.step_id ?? base.stepId,
+    taskId: e.task_id ?? base.taskId,
+    turnId: e.turn_id ?? base.turnId,
     seq: e.seq,
     limitation: e.limitation,
     provider: e.provider,
@@ -472,11 +572,11 @@ export const reduceToolCallResult = (
     recoverable: e.recoverable ?? e.error_info?.recoverable,
     projection: e.projection ?? e.error_info?.projection,
     durationMs: e.duration_ms,
-    iterationId: e.iteration_id ?? existing.iterationId,
-    phase: e.phase ?? existing.phase,
-    // Streamed input diffs are proposals. A rejected/cancelled tool must not
-    // leave that proposal behind as an applied change in history or badges.
-    diff: normalizeToolDiff(e.diff) ?? (status === "success" ? existing.diff : undefined),
+    iterationId: e.iteration_id ?? base.iterationId,
+    phase: e.phase ?? base.phase,
+    // Streamed input diffs are proposals. A rejected/cancelled/error tool must not
+    // leave that proposal behind, while non-error partial progress preserves diff.
+    diff: normalizeToolDiff(e.diff) ?? (status === "success" || (status === "partial" && !e.is_error) ? base.diff : undefined),
     outputFiles: e.output_files?.map((file) => ({
       ...(file.purpose === "output" ? { purpose: "output" as const } : {}),
       path: file.path,
@@ -484,13 +584,37 @@ export const reduceToolCallResult = (
       size: file.size,
       mimeType: file.mime_type,
       isImage: file.is_image,
-    })) ?? existing.outputFiles,
-    cleanupReceipt: e.cleanup_receipt ?? existing.cleanupReceipt,
-    supersededToolCallIds: e.superseded_tool_call_ids ?? existing.supersededToolCallIds,
-    removedFilePaths: e.removed_file_paths ?? existing.removedFilePaths,
-    finishedAt: e.completed_at_ms ?? existing.finishedAt ?? now,
+    })) ?? base.outputFiles,
+    cleanupReceipt: e.cleanup_receipt ?? base.cleanupReceipt,
+    supersededToolCallIds: e.superseded_tool_call_ids ?? base.supersededToolCallIds,
+    removedFilePaths: e.removed_file_paths ?? base.removedFilePaths,
+    finishedAt: e.completed_at_ms ?? base.finishedAt ?? now,
   };
-  next.set(e.id, mergeToolCallResultRecord(existing, incoming));
+  const mergedRecord = existing ? mergeToolCallResultRecord(existing, incoming) : incoming;
+  next.set(e.id, mergedRecord);
+  const incomingName = normalizedProjectionValue(mergedRecord.name);
+  if (
+    mergedRecord.commandId
+    && mergedRecord.terminalInteractions?.length
+    && (incomingName === "monitor" || incomingName === "write_stdin")
+  ) {
+    for (const [id, candidate] of next.entries()) {
+      if (id === mergedRecord.id) continue;
+      const candidateName = normalizedProjectionValue(candidate.name);
+      if (
+        candidate.commandId === mergedRecord.commandId
+        && ["run_command", "exec_command", "shell_command", "bash", "commandexecution"].includes(candidateName)
+      ) {
+        next.set(id, {
+          ...candidate,
+          terminalInteractions: mergeTerminalInteractions(
+            candidate.terminalInteractions,
+            mergedRecord.terminalInteractions,
+          ),
+        });
+      }
+    }
+  }
   return next;
 };
 

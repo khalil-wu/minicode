@@ -3,6 +3,7 @@ import {
   hasVisiblePlanSteps,
   planStepProgressStatus,
 } from "./planVisibility";
+import { proposedPlanParts } from "./proposed-plan";
 import type { PlanState } from "../stores/types";
 
 const plan = (statuses: PlanState["plan"][number]["status"][]): PlanState => ({
@@ -48,5 +49,23 @@ describe("plan lifecycle visibility", () => {
     };
 
     expect(hasVisiblePlanSteps(blank)).toBe(true);
+  });
+
+  it("W7FE5-07: proposedPlanParts obeys CommonMark fence rules and trims leading/trailing delimiter whitespace", () => {
+    // Inline triple-backtick code span on a line must not open a fence.
+    const inlineTicks = "```inline```\n  <proposed_plan>  \nStep 1\n  </proposed_plan>  \nDone";
+    expect(proposedPlanParts(inlineTicks)).toEqual({
+      before: "```inline```\n",
+      plan: "Step 1",
+      after: "Done",
+      complete: true,
+    });
+
+    // A fenced block with trailing info string (` ```ts `) inside a fence must NOT close the fence.
+    const fencedSample = "````md\n```ts\n<proposed_plan>\nFake\n</proposed_plan>\n````\n<proposed_plan>\nReal\n</proposed_plan>";
+    expect(proposedPlanParts(fencedSample)).toMatchObject({
+      plan: "Real",
+      complete: true,
+    });
   });
 });

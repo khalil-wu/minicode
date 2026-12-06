@@ -48,11 +48,25 @@ def new_window_id() -> str:
                     | (2 << 62) | secrets.randbits(62)))
 
 
+_TOKEN_BUDGET_OPTION_KEYS = frozenset(
+    {
+        "use_history_notes_extension",
+        "reminder_threshold_tokens",
+        "reminder_message_template",
+        "guidance_message",
+        "auto_compact_fallback_prompt",
+        "auto_compact_fallback_buffer_tokens",
+        "model_post_turn_compact_threshold_percent",
+    }
+)
+
+
 @dataclass(frozen=True)
 class ContextWindowConfig:
     model_context_window: int | None = None
     model_auto_compact_token_limit: int | None = None
     model_auto_compact_token_limit_scope: Literal["total", "body_after_prefix"] = "total"
+    model_post_turn_compact_threshold_percent: int = 0
     use_history_notes_extension: bool = False
     reminder_threshold_tokens: int | None = None
     reminder_message_template: str = TOKEN_BUDGET_REMINDER_TEMPLATE
@@ -63,19 +77,44 @@ class ContextWindowConfig:
     @classmethod
     def from_settings(cls, settings: dict[str, Any]) -> "ContextWindowConfig":
         features = settings.get("features", {})
-        token_budget = features.get("token_budget", False)
-        options = {key: value for key, value in token_budget.items() if key != "enabled"} if isinstance(token_budget, dict) else {}
-        config = cls(**{
-            key: settings[key] for key in (
-                "model_context_window", "model_auto_compact_token_limit",
+        token_budget = features.get("token_budget", False) if isinstance(features, dict) else False
+        options: dict[str, Any] = {}
+        if isinstance(token_budget, dict):
+            unknown = sorted(
+                key for key in token_budget if key != "enabled" and key not in _TOKEN_BUDGET_OPTION_KEYS
+            )
+            if unknown:
+                raise ValueError(
+                    f"Unknown features.token_budget option(s): {', '.join(unknown)}"
+                )
+            options = {key: value for key, value in token_budget.items() if key != "enabled"}
+        top_level = {
+            key: settings[key]
+            for key in (
+                "model_context_window",
+                "model_auto_compact_token_limit",
                 "model_auto_compact_token_limit_scope",
-            ) if key in settings
-        }, **options)
+                "model_post_turn_compact_threshold_percent",
+            )
+            if key in settings
+        }
+        top_level.update(options)
+        config = cls(**top_level)
         config.validate()
         return config
 
     def validate(self) -> None:
         # These are Source configuration errors, not speculative recovery.
+        for name in ("model_context_window", "model_auto_compact_token_limit"):
+            value = getattr(self, name)
+            if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value <= 0):
+                raise ValueError(f"{name} must be a positive integer")
+        if (
+            isinstance(self.model_post_turn_compact_threshold_percent, bool)
+            or not isinstance(self.model_post_turn_compact_threshold_percent, int)
+            or not (0 <= self.model_post_turn_compact_threshold_percent <= 100)
+        ):
+            raise ValueError("model_post_turn_compact_threshold_percent must be an integer between 0 and 100")
         if self.model_auto_compact_token_limit_scope not in {"total", "body_after_prefix"}:
             raise ValueError("model_auto_compact_token_limit_scope must be total or body_after_prefix")
         for name in ("reminder_threshold_tokens", "auto_compact_fallback_buffer_tokens"):
@@ -107,11 +146,19 @@ class ContextWindowConfig:
         return model_window
 
     def limits(self, llm: Any, model_info: Any = None) -> tuple[int | None, int | None]:
+        model = model_info if model_info is not None else capabilities_for_adapter(llm)
+        extra = getattr(model, "extra", None)
+        if not isinstance(extra, dict):
+            extra = {}
         model_window = self.resolved_context_window(llm, model_info)
         context_limit = model_window * 9 // 10 if model_window is not None else None
         configured_limit = self.model_auto_compact_token_limit
-        if configured_limit is None and model_info is not None:
-            configured_limit = model_info.extra.get("auto_compact_token_limit")
+        if configured_limit is None:
+            raw_limit = extra.get("auto_compact_token_limit")
+            if raw_limit is None:
+                raw_limit = getattr(model, "auto_compact_token_limit", None)
+            if not isinstance(raw_limit, bool) and isinstance(raw_limit, int) and raw_limit > 0:
+                configured_limit = raw_limit
         auto_limit = configured_limit
         if context_limit is not None:
             auto_limit = min(configured_limit, context_limit) if configured_limit is not None else context_limit
@@ -119,7 +166,14 @@ class ContextWindowConfig:
             auto_limit = self.model_auto_compact_token_limit
         # The full window is the model's declared usable share of its context
         # (Source resolved_context_window * effective_context_window_percent).
-        percent = int(model_info.extra.get("effective_context_window_percent", 95)) if model_info is not None else 95
+        raw_percent = extra.get("effective_context_window_percent")
+        if raw_percent is None:
+            raw_percent = getattr(model, "effective_context_window_percent", None)
+        percent = (
+            int(raw_percent)
+            if not isinstance(raw_percent, bool) and isinstance(raw_percent, int) and 1 <= raw_percent <= 100
+            else 95
+        )
         full_limit = model_window * percent // 100 if model_window is not None else None
         return auto_limit, full_limit
 
@@ -167,16 +221,28 @@ class ContextWindowState:
         remaining = [max(0, limit - used) for limit, used in (
             (auto_limit, scoped_tokens), (full_limit, active_tokens),
         ) if limit is not None]
+        full_limit_reached = bool(full_limit is not None and active_tokens >= full_limit)
+        token_limit_reached = bool(
+            (auto_limit is not None and scoped_tokens >= auto_limit + config.fallback_buffer_tokens)
+            or full_limit_reached
+        )
+        post_turn_percent = config.model_post_turn_compact_threshold_percent
+        turn_end_compaction_threshold_reached = bool(
+            post_turn_percent > 0
+            and (
+                token_limit_reached
+                or (full_limit is not None and active_tokens * 100 >= full_limit * post_turn_percent)
+            )
+        )
         return {
             "active_context_tokens": active_tokens,
             "auto_compact_scope_tokens": scoped_tokens,
             "auto_compact_scope_limit": auto_limit,
             "full_context_window_limit": full_limit,
+            "full_context_window_limit_reached": full_limit_reached,
             "tokens_left": min(remaining) if remaining else None,
-            "token_limit_reached": (
-                auto_limit is not None and scoped_tokens >= auto_limit + config.fallback_buffer_tokens
-                or full_limit is not None and active_tokens >= full_limit
-            ),
+            "token_limit_reached": token_limit_reached,
+            "turn_end_compaction_threshold_reached": turn_end_compaction_threshold_reached,
         }
 
     def render(self, agent_path: str, thread_hint: str | None = None) -> str:

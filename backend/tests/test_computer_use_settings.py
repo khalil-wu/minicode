@@ -77,7 +77,8 @@ def test_live_always_target_never_defaults_to_allowed_after_store_disappears_or_
         expected, message = PermissionError, "approval was revoked"
     else:
         store.path.write_text("invalid-json")
-        expected, message = json.JSONDecodeError, "Expecting value"
+        # Corrupt store degrades to empty approvals (never defaults to allowed).
+        expected, message = PermissionError, "approval was revoked"
     with pytest.raises(expected, match=message):
         session.dispatch("get_state", args, OWNER)
     assert desktop.operations == []
@@ -176,7 +177,9 @@ async def test_policy_disabled_unconfigured_and_corrupt_store_are_distinct(tmp_p
         path = NativeAppApprovalStore(native_approval_home()).path
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("invalid-json")
-        assert (await client.get("/api/settings/computer-use", params=query)).status_code == 500
+        corrupt_resp = await client.get("/api/settings/computer-use", params=query)
+        assert corrupt_resp.status_code == 200
+        assert corrupt_resp.json()["approved_apps"] == []
 
 
 @pytest.mark.asyncio

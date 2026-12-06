@@ -81,11 +81,15 @@
 }
 
 .mc-account-back-btn:hover,
+.mc-account-refresh-btn:hover:not(:disabled) {
+  background: var(--workbench-hover);
+}
+
 .mc-account-back-btn:focus-visible,
-.mc-account-refresh-btn:hover:not(:disabled),
 .mc-account-refresh-btn:focus-visible {
   background: var(--workbench-hover);
-  outline: none;
+  outline: 2px solid var(--border-focus);
+  outline-offset: -2px;
 }
 
 .mc-account-header-title {
@@ -133,7 +137,6 @@
   max-height: min(300px, calc(100dvh - 180px));
   overflow-y: auto;
   overscroll-behavior: contain;
-  scrollbar-width: thin;
 }
 
 .mc-account-empty-note {
@@ -357,16 +360,28 @@
   background: var(--workbench-hover);
 }
 
+.mc-account-inline-btn:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}
+
 .mc-account-inline-btn.is-primary,
 .mc-account-inline-btn.is-primary:hover:not(:disabled),
 .mc-account-inline-btn.is-primary:focus-visible {
   border-color: transparent;
   background: var(--text-primary);
-  color: var(--text-on-accent);
+  color: var(--surface-page);
+}
+
+.mc-account-inline-btn.is-primary:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
 }
 
 .mc-account-inline-btn.is-primary:hover:not(:disabled) {
-  opacity: 0.88;
+  background: var(--codex-background-primary-solid-hover, var(--text-primary));
+  color: var(--surface-page);
+  opacity: 0.92;
 }
 
 .mc-account-inline-btn.is-danger {
@@ -452,7 +467,8 @@
 
 .mc-account-code-input:focus {
   outline: none;
-  border-color: var(--text-muted);
+  border-color: var(--border-focus);
+  box-shadow: 0 0 0 2px color-mix(in oklab, var(--border-focus) 32%, transparent);
 }
 
 .mc-account-channel-badge {
@@ -530,4 +546,16 @@
   font-family: var(--font-ui);
   font-size: 10px;
   color: var(--state-success);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html:not([data-reduced-motion="false"]) .mc-account-refresh-btn .is-spinning,
+  html:not([data-reduced-motion="false"]) .mc-account-spin {
+    animation: none;
+  }
+}
+
+html[data-reduced-motion="true"] .mc-account-refresh-btn .is-spinning,
+html[data-reduced-motion="true"] .mc-account-spin {
+  animation: none;
 }

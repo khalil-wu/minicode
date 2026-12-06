@@ -9,7 +9,12 @@ import { hydrateMessages } from "./transcriptHydration";
 import { projectMessagesToTurns } from "./chatSurfaceState";
 import { HistoryCellRenderer } from "./components/ChatTurn";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  // Reset module-level applicationLocale after tests that render <LanguageProvider locale="en-US">.
+  render(<LanguageProvider locale="zh-CN">{null}</LanguageProvider>);
+  cleanup();
+});
 
 const operation = "provider:connection:child:iteration-1";
 const fact = (id: string, payload: Record<string, unknown>) => ({ event_id: id, seq: 2, ts_ms: 1100,

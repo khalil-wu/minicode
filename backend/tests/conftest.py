@@ -20,6 +20,7 @@ def isolate_runtime_data_dirs(monkeypatch: pytest.MonkeyPatch, tmp_path, isolate
     vault_file = state_root / "vault.json"
     provider_models_file = state_root / "models-store.json"
 
+    monkeypatch.setenv("MINICODE_DISABLE_SYSTEM_PROXY", "1")
     for name in (
         "OPENAI_API_KEY",
         "ANTHROPIC_API_KEY",

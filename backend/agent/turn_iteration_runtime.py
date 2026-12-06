@@ -114,7 +114,11 @@ class TurnIterationRuntime:
         if snapshot is not None and self.context._context_window_source_config is not None:
             from backend.agent.token_budget_activation import register_context_window_tools
             self.context.bind_context_window_model(snapshot)
-            register_context_window_tools(active_registry, self.context._context_window_config)
+            register_context_window_tools(
+                active_registry,
+                self.context._context_window_config,
+                model_messages=getattr(getattr(snapshot.config, "llm", None), "model_messages", None),
+            )
         else:
             self.context.configure_context_window(context_tool.config if context_tool is not None else None)
         self.context.bind_history_notes(
@@ -139,6 +143,8 @@ class TurnIterationRuntime:
         trace = turn_trace_shared(f"turn[{getattr(self.tool_context, 'conversation_id', '') or ''}]")
         prepare_started_ms = max(0.0, (time.monotonic() - trace.started) * 1000.0)
         trace.mark("iteration.prepare.start")
+        if callable(getattr(run_context, "apply_pending_turn_settings", None)):
+            await run_context.apply_pending_turn_settings()
         if run_context.refresh_model_auth is not None:
             while (snapshot := run_context.model_execution) is not None:
                 refreshed = await run_context.refresh_model_auth(snapshot, False, run_context.model_owner_task)
@@ -171,6 +177,15 @@ class TurnIterationRuntime:
             effective_feature_flags = snapshot.config.feature_flags
         else:
             effective_feature_flags = None
+        if effective_feature_flags is not None:
+            self.context._feature_flags = effective_feature_flags
+            if (
+                isinstance(self.llm_request_metadata, dict)
+                and not isinstance(self.metadata.get("interrupt_on_cancel"), bool)
+            ):
+                self.llm_request_metadata["interrupt_on_cancel"] = bool(
+                    effective_feature_flags.enabled("interrupt_on_cancel", False)
+                )
         if plugin_dirty:
             from backend.async_cleanup import to_thread_cancel_safe
             from backend.hooks.manager import load_hook_manager_for_workspace
@@ -189,6 +204,7 @@ class TurnIterationRuntime:
                     config_stack=run_context.plugin_capability_config, force_reload=True)
                 self.context.bind_skill_manager(skills, self.workspace_root, config_stack=run_context.plugin_capability_config)
                 run_context.skill_manager = self.context.skill_manager
+                self.skill_manager = self.context.skill_manager
         if run_context.environment_manager is not None:
             from backend.agent.environment_runtime import refresh_run_environment_capabilities
             from backend.workspace.executor_local_policy import local_sandbox_policy
@@ -229,6 +245,17 @@ class TurnIterationRuntime:
                     conversation_id=self.tool_context.conversation_id, turn_id=self.tool_context.turn_id,
                     mcp_optional_startup_grace_ms=snapshot.config.mcp_optional_startup_grace_ms)
                 trace.mark("refresh_environment_capabilities")
+                if getattr(prepared, "executor_hook_sources", ()) and run_context.hook_manager is not None:
+                    from backend.hooks.environment import with_executor_plugin_hooks
+
+                    updated_hooks = with_executor_plugin_hooks(
+                        self.tool_context,
+                        prepared.executor_hook_sources,
+                        parent=run_context.hook_manager,
+                    )
+                    if updated_hooks is not None:
+                        run_context.hook_manager = updated_hooks
+                        self.context.bind_hook_manager(updated_hooks)
                 from backend.network.runtime import prepare_environment_network_step
 
                 run_context.network_step = await prepare_environment_network_step(
@@ -238,6 +265,9 @@ class TurnIterationRuntime:
                 from backend.mcp.node_repl import register_node_companion
 
                 await register_node_companion(run_context, self.base_tool_registry, self.agent_session, execution=snapshot)
+                from backend.mcp.artifact_template_picker import register_artifact_template_picker
+
+                await register_artifact_template_picker(run_context, self.base_tool_registry, execution=snapshot)
                 from backend.mcp.cua_repl import register_cua_companion
 
                 await register_cua_companion(run_context, self.agent_session, execution=snapshot)
@@ -249,6 +279,8 @@ class TurnIterationRuntime:
             # environment and instruction binding that follows runs for both
             # branches and previously appeared twice on the reuse path.
             self.context.bind_skill_manager(prepared.skill_manager, self.workspace_root)
+            run_context.skill_manager = self.context.skill_manager
+            self.skill_manager = self.context.skill_manager
             primary = run_context.turn_environments.primary()
             policy = local_sandbox_policy(primary.permission_scope.sandbox_context()) if primary is not None and not primary.is_remote else None
             self.tool_context.sandbox_policy = policy
@@ -257,17 +289,119 @@ class TurnIterationRuntime:
             if effective_config_stack is not None:
                 self.context.configure_project_instructions(effective_config_stack.project_instruction_config())
         model_events: list[AgentEvent] = []
-        if snapshot is not None and self.context._llm is not snapshot.llm and not self.context.auto_compaction_disabled:
-            target_budget = snapshot.config.token_budget
-            if (target_budget.total < self.context._budget.total
-                and self.context.token_usage > target_budget.total - target_budget.reserved_response_tokens):
-                before = context_ledger_snapshot(self.context)
-                summary = await self.context.compact(
-                    restore_state=self.state, replacement_budget=target_budget,
-                    replacement_llm=snapshot.llm,
-                    request_metadata=self.llm_request_metadata,
+        if snapshot is not None and not self.context.auto_compaction_disabled and self.context.history_length > 0:
+            from backend.agent.context import CompactionNoopError, comp_hash_changed
+            from backend.agent.token_budget_activation import resolve_model_context_window_config
+            from backend.llm.base import LLMAdapter
+
+            prev_settings = self.context.previous_turn_settings() or {}
+            in_turn_switch = self.context._llm is not None and self.context._llm is not snapshot.llm
+            prev_model = str(
+                prev_settings.get("model")
+                or (
+                    self.context._llm.model_id()
+                    if in_turn_switch and isinstance(self.context._llm, LLMAdapter)
+                    else ""
                 )
-                model_events.append(build_context_compacted_event(summary, before, context_ledger_snapshot(self.context)))
+            ).strip()
+            prev_provider = str(
+                prev_settings.get("provider")
+                or (
+                    getattr(getattr(self.context._llm, "_settings", None), "provider", "")
+                    if in_turn_switch
+                    else ""
+                )
+                or snapshot.provider
+            ).strip()
+            prev_comp_hash = prev_settings.get("comp_hash")
+            if prev_comp_hash is None and in_turn_switch:
+                prev_info = getattr(self.context, "_context_window_model_info", None)
+                prev_comp_hash = getattr(prev_info, "comp_hash", None) if prev_info is not None else None
+            current_comp_hash = (
+                getattr(snapshot.model_info, "comp_hash", None)
+                if snapshot.model_info is not None
+                else getattr(getattr(snapshot.llm, "_settings", None), "comp_hash", None)
+            )
+            current_model = str(snapshot.model or "").strip()
+
+            should_compact_for_comp_hash = comp_hash_changed(prev_comp_hash, current_comp_hash)
+            should_compact_for_downshift = False
+            if not should_compact_for_comp_hash and (
+                (prev_model and current_model and prev_model != current_model) or in_turn_switch
+            ):
+                new_window_cfg = resolve_model_context_window_config(snapshot.config, snapshot.model_info)
+                new_context_window = (
+                    new_window_cfg.model_context_window
+                    or (snapshot.config.token_budget.total if snapshot.config.token_budget else 0)
+                )
+                old_context_window = prev_settings.get("context_window")
+                if old_context_window is None and in_turn_switch and self.context._budget is not None:
+                    old_context_window = self.context._budget.total
+                if old_context_window and new_context_window and int(old_context_window) > int(new_context_window):
+                    active_tokens = self.context.token_usage
+                    scope = str(new_window_cfg.model_auto_compact_token_limit_scope or "total").strip().lower()
+                    if scope == "body_after_prefix":
+                        limit_reached = active_tokens >= int(new_context_window)
+                    else:
+                        auto_limit = new_window_cfg.model_auto_compact_token_limit
+                        if auto_limit is None:
+                            target_budget = snapshot.config.token_budget
+                            auto_limit = target_budget.total - target_budget.reserved_response_tokens
+                        limit_reached = active_tokens > int(auto_limit) or active_tokens >= int(new_context_window)
+                    should_compact_for_downshift = bool(limit_reached)
+
+            if should_compact_for_comp_hash or should_compact_for_downshift:
+                target_budget = snapshot.config.token_budget
+                previous_llm = self.context._llm if in_turn_switch else None
+                owned_previous_llm = None
+                if previous_llm is None and prev_model and prev_model != current_model:
+                    try:
+                        from backend.llm.model_registry import create_session_llm
+
+                        owned_previous_llm = create_session_llm(
+                            snapshot.config,
+                            provider_override=prev_provider or snapshot.provider,
+                            model_override=prev_model,
+                            model_runtime=snapshot.model_runtime,
+                        )
+                        previous_llm = owned_previous_llm
+                    except Exception as exc:
+                        logger.warning(
+                            "Unable to instantiate previous model %s/%s for pre-sampling compaction (%s); using current model",
+                            prev_provider,
+                            prev_model,
+                            exc,
+                        )
+                        previous_llm = snapshot.llm
+                try:
+                    if previous_llm is not None and previous_llm is not self.context._llm:
+                        self.context.bind_llm(previous_llm)
+                    before = context_ledger_snapshot(self.context)
+                    replacement_for_compact = (
+                        snapshot.llm if self.context._llm is not snapshot.llm else None
+                    )
+                    summary = await self.context.compact(
+                        restore_state=self.state,
+                        replacement_budget=target_budget,
+                        replacement_llm=replacement_for_compact,
+                        request_metadata=self.llm_request_metadata,
+                    )
+                    model_events.append(
+                        build_context_compacted_event(summary, before, context_ledger_snapshot(self.context))
+                    )
+                except CompactionNoopError:
+                    pass
+                finally:
+                    if owned_previous_llm is not None:
+                        close_fn = getattr(owned_previous_llm, "aclose", None)
+                        if callable(close_fn):
+                            try:
+                                await close_fn()
+                            except Exception:
+                                pass
+                    # Always restore active session model binding so self.context._llm
+                    # never dangles on a closed owned_previous_llm if compact() raises.
+                    self.sync_active_session_model(snapshot)
         self.sync_active_session_model(snapshot)
         from backend.agent.shell_version import shell_version_for_environment
         run_context.shell_version = await shell_version_for_environment(run_context.turn_environments,
@@ -298,7 +432,7 @@ class TurnIterationRuntime:
             base_policy=base_policy,
             tool_registry=self.tool_registry,
             disabled_tools=(
-                self.state.disabled_tools | {"read_terminal"}
+                self.state.disabled_tools | {"read_terminal", "read_thread_terminal"}
                 if self.tool_context.terminal_manager is None
                 else self.state.disabled_tools
             ),
@@ -318,14 +452,10 @@ class TurnIterationRuntime:
             supports_search_tool=(snapshot.model_info.supports_search_tool if snapshot is not None and snapshot.model_info is not None
                 else snapshot.config.llm.supports_search_tool if snapshot is not None
                 else getattr(getattr(self.llm, "_settings", None), "supports_search_tool", False)),
-            tool_mode=(
-                "code_mode"
-                if getattr(self.agent_session, "active_tool_names", None) is not None
-                else requested_tool_mode(
-                    default_code_mode_only=self.code_mode_only,
-                    model_execution=run_context.model_execution,
-                    llm=self.llm,
-                )
+            tool_mode=requested_tool_mode(
+                default_code_mode_only=self.code_mode_only,
+                model_execution=run_context.model_execution,
+                llm=self.llm,
             ),
         )
         loaded_deferred_tools = frozenset(
@@ -535,10 +665,16 @@ class TurnIterationRuntime:
                 return apply_context_snapshot_delta(admission_snapshot, changes)
 
             try:
-                if self.skill_manager is not None:
+                active_skill_manager = (
+                    self.context.skill_manager
+                    or run_context.skill_manager
+                    or self.skill_manager
+                )
+                if active_skill_manager is not None:
+                    self.skill_manager = active_skill_manager
                     primary = run_context.turn_environments.primary() if run_context.turn_environments is not None else None
                     async for skill_event in activate_turn_skills(
-                        self.skill_manager,
+                        active_skill_manager,
                         boundary_input.content,
                         self.state,
                         self.tool_context.run_context.mcp_manager if self.tool_context.run_context else None,
@@ -563,6 +699,28 @@ class TurnIterationRuntime:
                         if boundary_input.consumed_steer is not None else self.metadata)
                     if "_app_turn_input" in submitted_input:
                         self.state.prompt_context["app_turn_input"] = submitted_input["_app_turn_input"]
+                    if boundary_input.consumed_steer is not None:
+                        steer_additional = submitted_input.get("additional_context")
+                        if isinstance(steer_additional, list):
+                            for entry in steer_additional:
+                                if isinstance(entry, dict):
+                                    self.context.append_additional_context_entry(entry)
+                        steer_resp_meta = submitted_input.get("responsesapi_client_metadata")
+                        if isinstance(steer_resp_meta, dict) and steer_resp_meta:
+                            merged_meta = dict(self.metadata.get("_source_responses_metadata") or {})
+                            merged_meta.update({str(k): str(v) for k, v in steer_resp_meta.items()})
+                            self.metadata["_source_responses_metadata"] = merged_meta
+                            self.metadata["responsesapi_client_metadata"] = dict(merged_meta)
+                        steer_resp_patch = submitted_input.get("responsesapi_client_metadata_patch")
+                        if isinstance(steer_resp_patch, dict) and steer_resp_patch:
+                            merged_meta = dict(self.metadata.get("_source_responses_metadata") or {})
+                            for k, v in steer_resp_patch.items():
+                                if v is None:
+                                    merged_meta.pop(str(k), None)
+                                else:
+                                    merged_meta[str(k)] = str(v)
+                            self.metadata["_source_responses_metadata"] = merged_meta
+                            self.metadata["responsesapi_client_metadata"] = dict(merged_meta)
                     goal_steering = bool(self.metadata.get("_goal_continuation")) and boundary_input.consumed_steer is None
                     if goal_steering:
                         admitted_message = await self.context.start_turn(boundary_input.content, self.state, input_role="developer")
@@ -570,39 +728,64 @@ class TurnIterationRuntime:
                         admitted_message = await self.context.start_turn(boundary_input.content, self.state)
                 finally:
                     self.state.attachments = original_attachments
-                source = str(self.metadata.get("query_source") or "user")
-                if boundary_input.consumed_steer is not None:
-                    # A newly admitted input owns its provenance even when it
-                    # steers a turn originally started by a heartbeat/worker.
-                    origin = boundary_input.consumed_steer.input_origin
-                elif admitted_message.input_origin == "agent":
-                    origin = "agent"
-                elif "input_origin" in self.metadata:
-                    origin = self.metadata["input_origin"]
-                else:
-                    origin = "agent" if (
-                        self.turn_kernel.run_record.parent_run_id
-                        or source.startswith(("memory", "side_query", "extension", "guardian"))
-                        or source == "auto_followup" or goal_steering
-                    ) else "user"
-                admitted_message.input_origin = origin
-                accepted_id = (
-                    boundary_input.consumed_steer.original_command.data.get("user_message_id")
-                    if boundary_input.consumed_steer is not None
-                    else self.metadata.get("user_message_id")
-                )
-                evidence = self.context.guardian_evidence
-                accepted_input = (boundary_input.consumed_steer.original_command.data
-                    if boundary_input.consumed_steer is not None else self.metadata)
-                order = accepted_input.get("_guardian_acceptance_order")
-                if order is None:
-                    order = evidence.reserve_order()
-                # Native agent_message input has its own attribution. Other
-                # builders still commit admitted input with its actual origin.
-                if not goal_steering and not any(item.get("type") == "agent_message" for item in admitted_message.provider_items):
-                    self.context.record_admitted_user_input(admitted_message,
-                        text=boundary_input.content, turn_id=str(self.metadata["turn_id"]),
-                        message_id=accepted_id, acceptance_order=order)
+                if admitted_message is not None:
+                    source = str(self.metadata.get("query_source") or "user")
+                    if boundary_input.consumed_steer is not None:
+                        # A newly admitted input owns its provenance even when it
+                        # steers a turn originally started by a heartbeat/worker.
+                        origin = boundary_input.consumed_steer.input_origin
+                    elif admitted_message.input_origin == "agent":
+                        origin = "agent"
+                    elif "input_origin" in self.metadata:
+                        origin = self.metadata["input_origin"]
+                    else:
+                        origin = "agent" if (
+                            self.turn_kernel.run_record.parent_run_id
+                            or source.startswith(("memory", "side_query", "extension", "guardian"))
+                            or source == "auto_followup" or goal_steering
+                        ) else "user"
+                    admitted_message.input_origin = origin
+                    accepted_id = (
+                        boundary_input.consumed_steer.original_command.data.get("user_message_id")
+                        if boundary_input.consumed_steer is not None
+                        else self.metadata.get("user_message_id")
+                    )
+                    evidence = self.context.guardian_evidence
+                    accepted_input = (boundary_input.consumed_steer.original_command.data
+                        if boundary_input.consumed_steer is not None else self.metadata)
+                    order = accepted_input.get("_guardian_acceptance_order")
+                    if order is None:
+                        order = evidence.reserve_order()
+                    # Native agent_message input has its own attribution. Other
+                    # builders still commit admitted input with its actual origin.
+                    if not goal_steering and not any(item.get("type") == "agent_message" for item in admitted_message.provider_items):
+                        self.context.record_admitted_user_input(admitted_message,
+                            text=boundary_input.content, turn_id=str(self.metadata["turn_id"]),
+                            message_id=accepted_id, acceptance_order=order)
+                    # Capture host-authenticated sender user instructions for
+                    # cross-thread delegation deliveries (`sender_context.rs`).
+                    # Only turn-input admission runs this; ordinary tool outputs
+                    # carry `call_id != None` and can never establish provenance.
+                    delivery_candidates: list[Any] = [
+                        item
+                        for item in getattr(admitted_message, "provider_items", ())
+                        if isinstance(item, dict) and item.get("type") == "function_call_output" and item.get("call_id") is None
+                    ]
+                    host_delivery = accepted_input.get("turn_tool_output") or accepted_input.get("_guardian_delegation_delivery")
+                    if isinstance(host_delivery, dict):
+                        delivery_candidates.append(host_delivery)
+                    if delivery_candidates:
+                        from backend.agent.guardian.sender_context import capture_sender_user_messages
+
+                        receiver_id = str(getattr(self.tool_context, "conversation_id", "") or "")
+                        for delivery_item in delivery_candidates:
+                            sender_fragment = await capture_sender_user_messages(
+                                delivery_item,
+                                receiver_thread_id=receiver_id,
+                                repository=getattr(run_context, "conversation_repository", None),
+                            )
+                            if sender_fragment is not None:
+                                evidence.record_sender_messages(sender_fragment)
                 commit_turn_admission = self.metadata.get("commit_turn_admission")
                 if callable(commit_turn_admission):
                     committed = commit_turn_admission(
@@ -641,8 +824,10 @@ class TurnIterationRuntime:
         if callable(take_async_context):
             self.context.append_hook_contexts(take_async_context())
 
-        skill_delta = self.context.consume_skill_catalog_delta()
-        cmd_delta = self.context.consume_command_session_delta(self.state)
+        consume_skill_delta = getattr(self.context, "consume_skill_catalog_delta", None)
+        skill_delta = consume_skill_delta() if callable(consume_skill_delta) else ""
+        consume_cmd_delta = getattr(self.context, "consume_command_session_delta", None)
+        cmd_delta = consume_cmd_delta(self.state) if callable(consume_cmd_delta) else ""
         self.state.prompt_context["runtime_deltas"] = "\n\n".join(
             part for part in (skill_delta, cmd_delta) if part
         )
@@ -652,6 +837,7 @@ class TurnIterationRuntime:
             name="iteration.prepare",
             start_ms=prepare_started_ms,
             end_ms=max(prepare_started_ms, (time.monotonic() - trace.started) * 1000.0),
+            parent_span_id=trace.root_span_id,
         )
 
         capability = require_tool_calling(self.llm, tool_count=len(tool_schemas))

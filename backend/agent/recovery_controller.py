@@ -167,5 +167,13 @@ class RecoveryController:
             )
             return
 
+        if getattr(stream_text, "agent_message_started", False):
+            completed = stream_text.complete_active_agent_message(
+                getattr(stream_text, "active_agent_message_text", "") or full_text,
+                source=getattr(stream_text, "active_agent_message_source", "") or "partial",
+                status="partial",
+            )
+            if completed is not None:
+                yield completed
         state.stopped_reason = profile.failed_stopped_reason
         state.terminal_status = "failed"

@@ -6,6 +6,8 @@
     "plugin-creator/assets/plugin-creator-small.svg": "codex-rs/skills/src/assets/samples/plugin-creator/assets/plugin-creator-small.svg",
     "plugin-creator/assets/plugin-creator.png": "codex-rs/skills/src/assets/samples/plugin-creator/assets/plugin-creator.png",
     "skill-creator/assets/skill-creator-small.svg": "codex-rs/skills/src/assets/samples/skill-creator/assets/skill-creator-small.svg",
-    "skill-creator/assets/skill-creator.png": "codex-rs/skills/src/assets/samples/skill-creator/assets/skill-creator.png"
+    "skill-creator/assets/skill-creator.png": "codex-rs/skills/src/assets/samples/skill-creator/assets/skill-creator.png",
+    "skill-installer/assets/skill-installer-small.svg": "codex-rs/skills/src/assets/samples/skill-installer/assets/skill-installer-small.svg",
+    "skill-installer/assets/skill-installer.png": "codex-rs/skills/src/assets/samples/skill-installer/assets/skill-installer.png"
   }
 }

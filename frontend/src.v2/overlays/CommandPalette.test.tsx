@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.hoisted(() => {
@@ -110,6 +110,7 @@ describe("CommandPalette pending user action guard", () => {
     expect(screen.getByText(/needle-at-the-end/)).toBeTruthy();
   });
   beforeEach(() => {
+    localStorage.clear();
     vi.clearAllMocks();
     bodySearchRequest.mockResolvedValue({ data: [], next_cursor: null });
     __resetOpenWebInBrowserForTests();
@@ -132,6 +133,7 @@ describe("CommandPalette pending user action guard", () => {
 
   afterEach(() => {
     cleanup();
+    localStorage.removeItem("minicode.commandPalette.recentSearches");
   });
 
   it("merges body-only results with immediate metadata matches and reveals the producing message without overwriting drafts", async () => {
@@ -796,6 +798,433 @@ describe("CommandPalette pending user action guard", () => {
     } finally {
       style.remove();
       root.remove();
+    }
+  });
+
+  it("W8FE1-04: cycles 7 unified scopes with Tab/Shift+Tab/F6, filters skills & browser tabs, and renders standalone Spotlight with Alt+K shortcut", async () => {
+    const { SpotlightPage } = await import("./SpotlightPage");
+    const { SHORTCUT_DEFINITIONS } = await import("../lib/keyboard-shortcuts");
+    const { writeBrowserWorkbench } = await import("../stores/browser-workbench");
+
+    expect(SHORTCUT_DEFINITIONS.find((d) => d.id === "spotlightSearch")?.defaultBinding).toBe("Alt+K");
+
+    useAppStore.setState({
+      commandPaletteOpen: true,
+      conversationId: "conv-spot",
+      workingDirectory: "/repo",
+      availableSkills: [{ name: "review-pr", description: "Review pull requests", path: "/repo/skills/review-pr/SKILL.md" } as never],
+      draft: "",
+    });
+    writeBrowserWorkbench("conv-spot", {
+      tabs: [{ id: "bt-1", title: "Local Docs", url: "https://docs.example.com", draftUrl: "https://docs.example.com" }],
+      activeId: "bt-1",
+    });
+
+    const view = render(<CommandPalette />);
+    const dialog = screen.getByRole("dialog", { name: "命令面板" });
+    const tabs = within(dialog).getAllByRole("tab");
+    expect(tabs).toHaveLength(9);
+    expect(tabs[0].getAttribute("aria-selected")).toBe("true");
+
+    // Tab cycles All -> Chats -> Actions -> Files -> Text -> Browser tabs -> Skills
+    fireEvent.keyDown(dialog, { key: "Tab" });
+    expect(within(dialog).getByRole("tab", { name: "聊天" }).getAttribute("aria-selected")).toBe("true");
+    fireEvent.keyDown(dialog, { key: "Tab", shiftKey: true });
+    expect(within(dialog).getByRole("tab", { name: "全部" }).getAttribute("aria-selected")).toBe("true");
+
+    // Switch to Text scope -> exposes file types glob mask and F6 focuses it
+    fireEvent.click(within(dialog).getByRole("tab", { name: "文本" }));
+    const maskInput = within(dialog).getByRole("textbox", { name: "文件类型掩码" });
+    fireEvent.keyDown(dialog, { key: "F6" });
+    expect(document.activeElement).toBe(maskInput);
+
+    // Switch to Browser tabs & Skills scopes — clicking an open browser tab dispatches kind="resume" (never kind="open")
+    const { subscribeBrowserRequests, acknowledgeBrowserRequest, __resetOpenWebInBrowserForTests } = await import("../chat/openWebInBrowser");
+    __resetOpenWebInBrowserForTests();
+    const browserEvents: Array<{ kind: string; targetId?: string; url: string }> = [];
+    const unsubscribe = subscribeBrowserRequests((req) => {
+      browserEvents.push({ kind: req.kind, targetId: "targetId" in req ? req.targetId : undefined, url: req.url });
+      acknowledgeBrowserRequest(req.id);
+    });
+    try {
+      fireEvent.click(within(dialog).getByRole("tab", { name: "浏览器标签页" }));
+      expect(within(dialog).getByText("Local Docs")).toBeTruthy();
+      fireEvent.click(within(dialog).getByText("Local Docs"));
+      expect(browserEvents.some((ev) => ev.kind === "resume" && ev.targetId === "bt-1")).toBe(true);
+      expect(browserEvents.some((ev) => ev.kind === "open")).toBe(false);
+    } finally {
+      unsubscribe();
+      __resetOpenWebInBrowserForTests();
+    }
+
+    // Reopen palette for Skills & Gateways deep-link queue check (W10FW7-07)
+    act(() => {
+      useAppStore.setState({ commandPaletteOpen: true, settingsOpen: false });
+    });
+    const dialog2 = await screen.findByRole("dialog", { name: "命令面板" });
+    fireEvent.click(within(dialog2).getByRole("tab", { name: "技能" }));
+    fireEvent.click(within(dialog2).getByText("$review-pr"));
+    expect(useAppStore.getState().draft).toContain("$review-pr");
+
+    const { consumePendingSettingsDeepLink } = await import("../lib/settings-navigation");
+    act(() => {
+      useAppStore.setState({ commandPaletteOpen: true, settingsOpen: false });
+    });
+    const dialog3 = await screen.findByRole("dialog", { name: "命令面板" });
+    fireEvent.click(within(dialog3).getByRole("tab", { name: "全部" }));
+    fireEvent.change(within(dialog3).getByRole("combobox"), { target: { value: "gateways" } });
+    fireEvent.click(within(dialog3).getByRole("option", { name: /模型提供商与网关设置/ }));
+    expect(useAppStore.getState().settingsOpen).toBe(true);
+    expect(consumePendingSettingsDeepLink()).toEqual({ section: "general", subpath: "gateways" });
+
+    view.unmount();
+
+    // Standalone SpotlightPage renders as main surface with all 7 scopes and also queues Gateways deep-link cleanly
+    render(<SpotlightPage standalone />);
+    const main = screen.getByRole("main", { name: "全局 Spotlight 搜索" });
+    expect(within(main).getAllByRole("tab")).toHaveLength(7);
+    fireEvent.click(within(main).getByRole("tab", { name: "命令" }));
+    fireEvent.click(within(main).getByText("模型提供商与网关"));
+    expect(consumePendingSettingsDeepLink()).toEqual({ section: "general", subpath: "gateways" });
+  });
+
+  it("W11SET-10 + W7FE4-03 + W10APP-04: wires copySessionId, captureAppshot, and FeedbackDiagnosticsModal archive/progress/reveal/retry flow", async () => {
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const { FeedbackDiagnosticsModal } = await import("./FeedbackDiagnosticsModal");
+    const { closeFeedbackDiagnosticsModal, getFeedbackDiagnosticsState } = await import("../lib/feedback-diagnostics-navigation");
+    closeFeedbackDiagnosticsModal();
+
+    // 1. CommandPalette exposes copySessionId, captureAppshot, and sendFeedback commands
+    useAppStore.setState({ commandPaletteOpen: true, conversationId: "session-uuid-9a1", appMode: "cowork" });
+    const paletteView = render(<CommandPalette />);
+    const dialog = await screen.findByRole("dialog", { name: "命令面板" });
+    fireEvent.change(within(dialog).getByRole("combobox"), { target: { value: "copy session id" } });
+    fireEvent.click(within(dialog).getByRole("option", { name: /复制会话 ID/ }));
+    expect(writeText).toHaveBeenCalledWith("session-uuid-9a1");
+
+    act(() => useAppStore.setState({ commandPaletteOpen: true }));
+    const dialog2 = await screen.findByRole("dialog", { name: "命令面板" });
+    fireEvent.change(within(dialog2).getByRole("combobox"), { target: { value: "appshot" } });
+    expect(within(dialog2).getByRole("option", { name: /截取应用窗口快照/ })).toBeTruthy();
+
+    fireEvent.change(within(dialog2).getByRole("combobox"), { target: { value: "feedback" } });
+    fireEvent.click(within(dialog2).getByRole("option", { name: /发送反馈与本地诊断归档/ }));
+    await waitFor(() => expect(getFeedbackDiagnosticsState().open).toBe(true));
+    paletteView.unmount();
+    closeFeedbackDiagnosticsModal();
+
+    // 2. FeedbackDiagnosticsModal end-to-end: progress -> retry on failure -> export -> copy ID -> reveal archive -> safe GitHub Issue link
+    let progressCb: ((ev: { reportId: string; phase: string; progress: number; message: string }) => void) | null = null;
+    const exportMock = vi.fn()
+      .mockRejectedValueOnce(new Error("disk busy"))
+      .mockImplementationOnce(async () => {
+        progressCb?.({ reportId: "mc-diag-20261205-abcd", phase: "archiving", progress: 0.75, message: "Building bounded ZIP" });
+        return {
+          reportId: "mc-diag-20261205-abcd",
+          path: "/tmp/diag/mc-diag-20261205-abcd.zip",
+          archivePath: "/tmp/diag/mc-diag-20261205-abcd.zip",
+          format: "zip",
+          sizeBytes: 4096,
+          uncompressedBytes: 12000,
+          entryCount: 4,
+          redacted: true,
+        };
+      });
+    const revealDiagnosticArchive = vi.fn(async (p: string) => ({ revealed: true, path: p }));
+    const openExternalMock = vi.fn(async () => true);
+    const prevRuntime = window.__MINICODE_RUNTIME__;
+    window.__MINICODE_RUNTIME__ = {
+      ...(prevRuntime ?? {}),
+      desktop: {
+        ...(prevRuntime?.desktop ?? {}),
+        platformInfo: { isDesktop: true, platform: "darwin", arch: "arm64" },
+        openExternal: openExternalMock,
+        diagnostics: {
+          export: exportMock,
+          revealDiagnosticArchive,
+          onProgress: (cb: typeof progressCb) => { progressCb = cb; return () => { progressCb = null; }; },
+        },
+      } as never,
+    };
+
+    try {
+      const onClose = vi.fn();
+      render(<FeedbackDiagnosticsModal onClose={onClose} />);
+      fireEvent.change(screen.getByTestId("feedback-summary-input"), { target: { value: "Freeze when switching tab" } });
+      fireEvent.click(screen.getByTestId("feedback-export-btn"));
+      expect(await screen.findByTestId("feedback-error-panel")).toBeTruthy();
+
+      // Retry succeeds and renders desktop sizeBytes (4.0 KB) + reveals archivePath
+      fireEvent.click(screen.getByTestId("feedback-retry-btn"));
+      expect(await screen.findByTestId("feedback-archive-ready")).toBeTruthy();
+      expect(screen.getByTestId("feedback-report-id").textContent).toBe("mc-diag-20261205-abcd");
+      expect(screen.getByTestId("feedback-archive-meta").textContent).toContain("4.0 KiB");
+
+      fireEvent.click(screen.getByTestId("feedback-copy-report-id"));
+      expect(writeText).toHaveBeenCalledWith("mc-diag-20261205-abcd");
+
+      fireEvent.click(screen.getByTestId("feedback-reveal-archive"));
+      await waitFor(() => expect(revealDiagnosticArchive).toHaveBeenCalledWith("/tmp/diag/mc-diag-20261205-abcd.zip"));
+
+      fireEvent.click(screen.getByTestId("feedback-open-github-issue"));
+      expect(openExternalMock).toHaveBeenCalledWith(expect.stringMatching(/^https:\/\/github\.com\/minicode-ai\/minicode\/issues\/new\?/));
+    } finally {
+      window.__MINICODE_RUNTIME__ = prevRuntime;
+    }
+  });
+
+  it("W10FW9A-06: CommandPalette captureAppshot dispatches minicode:capture-appshot via AppshotsBridge without duplicate toasts", async () => {
+    const captureEventSpy = vi.fn();
+    window.addEventListener("minicode:capture-appshot", captureEventSpy);
+    const prevRuntime = window.__MINICODE_RUNTIME__;
+    window.__MINICODE_RUNTIME__ = {
+      ...(prevRuntime ?? {}),
+      desktop: {
+        ...(prevRuntime?.desktop ?? {}),
+        platformInfo: { isDesktop: true, platform: "darwin", arch: "arm64" },
+        appshots: { capture: vi.fn() },
+      } as never,
+    };
+    try {
+      useAppStore.setState({ commandPaletteOpen: true, appMode: "cowork" });
+      const view = render(<CommandPalette />);
+      const dialog = await screen.findByRole("dialog", { name: "命令面板" });
+      fireEvent.change(within(dialog).getByRole("combobox"), { target: { value: "appshot" } });
+      fireEvent.click(within(dialog).getByRole("option", { name: /截取应用窗口快照/ }));
+      await waitFor(() => expect(captureEventSpy).toHaveBeenCalledTimes(1));
+      view.unmount();
+    } finally {
+      window.removeEventListener("minicode:capture-appshot", captureEventSpy);
+      window.__MINICODE_RUNTIME__ = prevRuntime;
+    }
+  });
+
+  it("W11DESK-10 + W11SET-03: exposes non-codeOnly workspace review/tabs/focusTab1..9 and rich artifact editor commands in cowork mode", async () => {
+    const { closeArtifactEditor, getArtifactEditorRoute } = await import("../lib/artifact-editor-navigation");
+    const { closeWorkspaceTabsOverview, getWorkspaceTabsOverviewState } = await import("../desktop/workspaceTabsBridge");
+    closeArtifactEditor();
+    closeWorkspaceTabsOverview();
+
+    useAppStore.setState({
+      appMode: "cowork",
+      commandPaletteOpen: true,
+      rightPanelOpen: false,
+      rightStackTab: "tasks",
+      slashCommands: [],
+    });
+
+    const view = render(<CommandPalette />);
+    const dialog = await screen.findByRole("dialog", { name: "命令面板" });
+
+    // Non-codeOnly review & tabs overview commands available in cowork mode
+    expect(within(dialog).getByRole("option", { name: /打开审阅标签/ })).toBeTruthy();
+    expect(within(dialog).getByRole("option", { name: /切换审阅标签/ })).toBeTruthy();
+    expect(within(dialog).getByRole("option", { name: /聚焦工作区标签页 1/ })).toBeTruthy();
+    expect(within(dialog).getByRole("option", { name: /聚焦工作区标签页 9/ })).toBeTruthy();
+
+    fireEvent.click(within(dialog).getByRole("option", { name: /工作区标签页总览/ }));
+    expect(getWorkspaceTabsOverviewState().open).toBe(true);
+    closeWorkspaceTabsOverview();
+
+    act(() => useAppStore.setState({ commandPaletteOpen: true }));
+    const dialog2 = await screen.findByRole("dialog", { name: "命令面板" });
+    fireEvent.click(within(dialog2).getByRole("option", { name: /新建电子表格工作簿编辑器/ }));
+    expect(getArtifactEditorRoute()).toMatchObject({ open: true, artifactType: "spreadsheet" });
+
+    act(() => useAppStore.setState({ commandPaletteOpen: true }));
+    const dialog3 = await screen.findByRole("dialog", { name: "命令面板" });
+    fireEvent.click(within(dialog3).getByRole("option", { name: /新建演示文稿编辑器/ }));
+    expect(getArtifactEditorRoute()).toMatchObject({ open: true, artifactType: "presentation" });
+
+    closeArtifactEditor();
+    view.unmount();
+  });
+
+  it("A11Y-04 & W6CSS-05/06: exposes combobox aria-label, polite result-count live region, full-opacity AA options, and non-overriding ui-polish dialog/pdf/focus rules", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { resolve } = await import("node:path");
+    const commandCss = readFileSync(resolve(process.cwd(), "src.v2/overlays/CommandPalette.css"), "utf8");
+    const unifiedCss = readFileSync(resolve(process.cwd(), "src.v2/overlays/UnifiedSearchDialog.css"), "utf8");
+    const polishCss = readFileSync(resolve(process.cwd(), "src.v2/styles/ui-polish.css"), "utf8");
+
+    expect(commandCss).toMatch(/\.command-palette-option\s*\{[^}]*width:\s*calc\(100% - 10px\)/);
+    expect(commandCss).not.toMatch(/\.command-palette-option\s*\{[^}]*opacity:\s*0\.78/);
+    expect(unifiedCss).not.toMatch(/opacity:\s*0\.75/);
+    expect(polishCss).not.toContain(".mc-pdf-toolbar");
+    expect(polishCss).not.toContain(".mc-pdf-icon-button");
+    expect(polishCss).not.toContain(".mc-pdf-scale");
+    expect(polishCss).not.toContain(".mc-pdf-page-control");
+    expect(polishCss).toContain(".personalization-instructions-input");
+    expect(polishCss).toContain(".automation-title");
+    expect(polishCss).toContain(".source-environment-variables");
+    expect(polishCss).toContain(".mc-shortcuts-help-dialog");
+    expect(polishCss).toContain(".turn-plan-popover");
+
+    useAppStore.setState({ commandPaletteOpen: true, slashCommands: [] });
+    const view = render(<CommandPalette />);
+    const input = screen.getByRole("combobox", { name: "搜索命令或会话" });
+    expect(input).toBeTruthy();
+    const status = view.container.querySelector('[role="status"][aria-live="polite"]');
+    expect(status?.textContent).toMatch(/共 \d+ 条匹配结果/);
+
+    fireEvent.change(input, { target: { value: "definitely-no-such-command-xyz" } });
+    await waitFor(() => expect(status?.textContent).toContain("没有匹配结果"));
+    view.unmount();
+  });
+
+  it("ENV-10: saves redacted feedback ZIP via POST /api/feedback/save in Web mode with editable savePath and Copy path", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith("/api/feedback/save") && init?.method === "POST") {
+        const body = JSON.parse(String(init.body));
+        return new Response(JSON.stringify({ savedPath: body.savePath, threadId: "conv-1", promptHash: "abc123" }), { status: 200 });
+      }
+      return new Response("{}", { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const { FeedbackDiagnosticsModal } = await import("./FeedbackDiagnosticsModal");
+    render(<FeedbackDiagnosticsModal open onClose={vi.fn()} />);
+
+    const pathInput = screen.getByTestId("feedback-save-path-input") as HTMLInputElement;
+    fireEvent.change(pathInput, { target: { value: "/tmp/minicode-redacted-feedback.zip" } });
+    const summaryTextarea = document.querySelector("textarea") as HTMLTextAreaElement;
+    fireEvent.change(summaryTextarea, { target: { value: "Repro steps for export" } });
+    fireEvent.click(screen.getByTestId("feedback-export-btn"));
+
+    await waitFor(() => {
+      expect(fetchMock.mock.calls.some(([url, init]) => String(url).endsWith("/api/feedback/save") && init?.method === "POST")).toBe(true);
+    });
+    expect(await screen.findByTestId("feedback-copy-path")).toBeTruthy();
+    expect(screen.getByText(/\/tmp\/minicode-redacted-feedback\.zip/)).toBeTruthy();
+  });
+
+  it("W10APP-14: filters Code & Images scopes and persists Recent searches with click-to-fill and clear", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("search-content")) {
+        return new Response(JSON.stringify({
+          files: [{
+            path: "src/app.ts",
+            content: "",
+            original: "",
+            content_hash: "",
+            size_bytes: 20,
+            read_only: false,
+            from_buffer: false,
+            matches: [{ id: "m1", offset: 0, length: 10, line: 12, column: 3, end_line: 12, end_column: 13, snippet: "const tokenMatch = 1;", groups: [], named_groups: {} }],
+          }],
+        }), { status: 200 });
+      }
+      if (url.includes("/api/workspace/")) {
+        return new Response(JSON.stringify({
+          results: [
+            { path: "assets/diagram.png", name: "diagram.png", is_dir: false },
+            { path: "src/app.ts", name: "app.ts", is_dir: false },
+          ],
+        }), { status: 200 });
+      }
+      return new Response("{}", { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    useAppStore.setState({
+      isConnected: true,
+      workingDirectory: "/repo",
+      conversationId: "conv-w10app14",
+      commandPaletteOpen: true,
+      conversations: [],
+      slashCommands: [],
+    });
+
+    const view = render(<CommandPalette />);
+    const dialog = screen.getByRole("dialog", { name: "命令面板" });
+
+    // Switch to Code scope and verify code search results render
+    fireEvent.click(within(dialog).getByRole("tab", { name: "代码" }));
+    fireEvent.change(within(dialog).getByRole("combobox"), { target: { value: "tokenMatch" } });
+    expect(await within(dialog).findByText("src/app.ts:12")).toBeTruthy();
+
+    // Switch to Images scope and verify only image assets appear
+    fireEvent.click(within(dialog).getByRole("tab", { name: "图像" }));
+    fireEvent.change(within(dialog).getByRole("combobox"), { target: { value: "diagram" } });
+    expect(await within(dialog).findByRole("option", { name: /diagram\.png/ })).toBeTruthy();
+    expect(within(dialog).queryByRole("option", { name: /app\.ts/ })).toBeNull();
+
+    // Run a query in Actions scope to persist a recent search
+    fireEvent.click(within(dialog).getByRole("tab", { name: "命令" }));
+    fireEvent.change(within(dialog).getByRole("combobox"), { target: { value: "设置" } });
+    fireEvent.click(within(dialog).getByRole("option", { name: /打开设置/ }));
+
+    // Reopen with empty query -> Recent searches bar displays saved term and supports fill + clear
+    act(() => useAppStore.setState({ commandPaletteOpen: true }));
+    const reopened = await screen.findByRole("dialog", { name: "命令面板" });
+    const recentStrip = within(reopened).getByTestId("command-palette-recent-searches");
+    fireEvent.click(within(recentStrip).getByRole("button", { name: "设置" }));
+    expect((within(reopened).getByRole("combobox") as HTMLInputElement).value).toBe("设置");
+
+    fireEvent.change(within(reopened).getByRole("combobox"), { target: { value: "" } });
+    fireEvent.click(within(reopened).getByRole("button", { name: "清除最近搜索" }));
+    expect(within(reopened).queryByTestId("command-palette-recent-searches")).toBeNull();
+    view.unmount();
+  });
+
+  it("AUDIT261205-FE-016: surfaces cross-host desktop worker hits in CommandPalette and opens target remote host on selection", async () => {
+    const openConnection = vi.fn(async () => {});
+    const workerQuery = vi.fn(async () => ({
+      query: "terraform",
+      results: [
+        {
+          hostId: "ssh-ops",
+          hostKind: "ssh",
+          hostName: "Ops Bastion",
+          threadId: "remote-ops-42",
+          title: "Terraform State Plan",
+          snippet: "terraform apply prod cluster",
+          updatedAt: Date.parse("2026-12-05T15:00:00Z"),
+          archived: false,
+        },
+      ],
+      total: 1,
+      hasMore: false,
+      nextOffset: null,
+      cancelled: false,
+    }));
+    const onChunk = vi.fn(() => () => {});
+    const switchSpy = vi.fn();
+    const originalSwitch = useAppStore.getState().requestConversationSwitch;
+    const prevRuntime = window.__MINICODE_RUNTIME__;
+    window.__MINICODE_RUNTIME__ = {
+      ...(prevRuntime ?? {}),
+      desktop: {
+        ...(prevRuntime?.desktop ?? {}),
+        chatSearch: { query: workerQuery, onChunk },
+        connections: { open: openConnection },
+      } as never,
+    };
+
+    try {
+      useAppStore.setState({
+        isConnected: true,
+        conversationId: "local-active",
+        commandPaletteOpen: true,
+        conversations: [],
+        slashCommands: [],
+        requestConversationSwitch: switchSpy,
+      });
+
+      render(<CommandPalette />);
+      const dialog = screen.getByRole("dialog", { name: "命令面板" });
+      fireEvent.click(within(dialog).getByRole("tab", { name: "聊天" }));
+      fireEvent.change(within(dialog).getByRole("combobox"), { target: { value: "terraform" } });
+
+      const remoteOption = await within(dialog).findByRole("option", { name: /Terraform State Plan/ });
+      expect(remoteOption.textContent).toContain("Ops Bastion");
+
+      fireEvent.click(remoteOption);
+      await waitFor(() => expect(openConnection).toHaveBeenCalledWith("ssh-ops"));
+      expect(switchSpy).not.toHaveBeenCalled();
+    } finally {
+      window.__MINICODE_RUNTIME__ = prevRuntime;
+      useAppStore.setState({ requestConversationSwitch: originalSwitch });
     }
   });
 });

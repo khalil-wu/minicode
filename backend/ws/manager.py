@@ -107,7 +107,7 @@ async def _dispose_unadopted_connection_resources(
 
 
 class WebSocketManager:
-    def __init__(self, *, thread_unload_delay_seconds: float = DEFAULT_THREAD_UNLOAD_DELAY_SECONDS) -> None:
+    def __init__(self, *, thread_unload_delay_seconds: float | None = None) -> None:
         self._sessions: dict[str, WebSocketSession] = {}
         self._connecting_websockets: dict[str, WebSocket] = {}
         self._disconnect_tasks: dict[str, asyncio.Task] = {}
@@ -130,7 +130,12 @@ class WebSocketManager:
         self._attachment_upload_owners: dict[str, str] = {}
         self._conversation_delete_fences: dict[str, str] = {}
         self.execution_contexts = ConversationExecutionRegistry()
-        self._thread_unload_delay_seconds = thread_unload_delay_seconds
+        self._thread_unload_delay_seconds_override = thread_unload_delay_seconds
+        self._thread_unload_delay_seconds = (
+            DEFAULT_THREAD_UNLOAD_DELAY_SECONDS
+            if thread_unload_delay_seconds is None
+            else float(thread_unload_delay_seconds)
+        )
         self._execution_watch_tasks: dict[ConversationExecutionContext, asyncio.Task[None]] = {}
         self._execution_watch_events: dict[ConversationExecutionContext, asyncio.Event] = {}
         self._execution_host_shutdown_tasks: dict[str, asyncio.Task[None]] = {}
@@ -140,6 +145,14 @@ class WebSocketManager:
         self._conversation_stream_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         self._heartbeat_renderer_states: dict[str, tuple[ReferenceType, int, bool, str | None, float]] = {}
         self._heartbeat_renderer_requests: dict[tuple[str, int], set[str]] = {}
+
+    def _effective_thread_unload_delay_seconds(self, session: Any = None) -> float:
+        if self._thread_unload_delay_seconds_override is not None:
+            return float(self._thread_unload_delay_seconds_override)
+        configured = getattr(getattr(session, "config", None), "thread_unload_delay_secs", None)
+        if isinstance(configured, (int, float)) and not isinstance(configured, bool) and configured >= 0:
+            return float(configured)
+        return self._thread_unload_delay_seconds
 
     def record_heartbeat_renderer_state(self, session: WebSocketSession, generation: int, data: dict[str, Any]) -> bool:
         if (self._shutting_down or self._sessions.get(session.session_id) is not session
@@ -201,7 +214,11 @@ class WebSocketManager:
 
     def register_conversation_execution_owner(self, conversation_id: str, session: WebSocketSession) -> None:
         self.load_conversation_execution(conversation_id, session)
-        if session.is_connected and self._sessions.get(session.session_id) is session:
+        if (
+            session.is_connected
+            and self._sessions.get(session.session_id) is session
+            and session.active_conversation_id == conversation_id
+        ):
             self._conversation_observers.setdefault(session, set()).add(conversation_id)
         self.note_execution_activity(conversation_id)
         self.schedule_observer_runtime_updates(session)
@@ -213,7 +230,8 @@ class WebSocketManager:
         context = self.execution_contexts.load(
             conversation_id, session, has_subscribers=self._has_conversation_subscribers(conversation_id),
             is_active=self._execution_is_active(current) if current is not None else session.run_manager.running_task_for(conversation_id) is not None,
-            now=asyncio.get_running_loop().time(), unload_delay=self._thread_unload_delay_seconds,
+            now=asyncio.get_running_loop().time(),
+            unload_delay=self._effective_thread_unload_delay_seconds(session),
         )
         self.note_execution_activity(conversation_id)
         return context
@@ -258,6 +276,19 @@ class WebSocketManager:
         for conversation_id in self._conversation_observers.pop(session, set()):
             self.note_execution_activity(conversation_id)
 
+    def unobserve_conversation_stream(self, session: WebSocketSession, conversation_id: str) -> None:
+        """Unsubscribe a session from an inactive conversation so idle thread unloading can proceed."""
+        target = str(conversation_id or "").strip()
+        if not target:
+            return
+        subscriptions = self._conversation_observers.get(session)
+        if not subscriptions or target not in subscriptions:
+            return
+        subscriptions.discard(target)
+        if not subscriptions:
+            self._conversation_observers.pop(session, None)
+        self.note_execution_activity(target)
+
     def note_host_execution_activity(self, session: WebSocketSession) -> None:
         owner = self.execution_contexts.retained_host(session.session_id)
         if owner is not None and owner.session is session:
@@ -284,7 +315,7 @@ class WebSocketManager:
             context.unloading = ThreadUnloadingState.create(
                 has_subscribers=self._has_conversation_subscribers(conversation_id),
                 is_active=self._execution_is_active(context), now=asyncio.get_running_loop().time(),
-                delay=self._thread_unload_delay_seconds,
+                delay=self._effective_thread_unload_delay_seconds(context.host),
             )
         task = asyncio.create_task(self._watch_execution_context(context, event), name=f"thread-unload-watch:{conversation_id}")
         self._execution_watch_tasks[context] = task
@@ -384,6 +415,8 @@ class WebSocketManager:
                     logger.warning("Failed to close Guardian host for %s during %s", conversation_id, reason, exc_info=True)
         context = self.execution_contexts.context_for(conversation_id)
         if context is None:
+            for subscriptions in self._conversation_observers.values():
+                subscriptions.discard(conversation_id)
             return True
         request = self.execution_contexts.begin_unload(context)
         if request is None:
@@ -504,7 +537,13 @@ class WebSocketManager:
         for observer in notified:
             observer.session_lifecycle.schedule_task_runtime_update()
 
-    async def observe_conversation_stream(self, session: WebSocketSession, conversation_id: str) -> None:
+    async def observe_conversation_stream(
+        self,
+        session: WebSocketSession,
+        conversation_id: str,
+        *,
+        send_snapshot: bool = True,
+    ) -> None:
         """Order the public history/current turn snapshot and subscription together."""
         from backend.ws.conversation_stream import frozen_stream_pages, public_thread_payload
 
@@ -517,7 +556,8 @@ class WebSocketManager:
             # Re-read public history within the stream ordering boundary. A
             # completion between restore's disk read and subscription must not
             # disappear when no further delta will arrive.
-            await self.send_observed_conversation_snapshot(session, conversation_id)
+            if send_snapshot:
+                await self.send_observed_conversation_snapshot(session, conversation_id)
             stream = owner._conversation_streams.get(conversation_id)
             if stream and not stream.get("terminal_fenced") and owner.run_manager.running_task_for(conversation_id) is not None:
                 for page in frozen_stream_pages(conversation_id, stream):
@@ -528,6 +568,9 @@ class WebSocketManager:
                     continue
                 projection = public_thread_payload(pending)
                 if projection is not None:
+                    req_id = str(pending.get("request_id") or "").strip()
+                    if req_id:
+                        owner.__dict__.setdefault("_multi_window_control_requests", set()).add(req_id)
                     await session.event_outbox.send_payload(projection, connection_generation=session.connection_generation,
                         log_context="thread.observe.request", wait_for_delivery=False)
 
@@ -556,7 +599,7 @@ class WebSocketManager:
             base_url=provider.get("base_url", ""), wire_api=provider.get("wire_api", ""),
         )
         await session.event_outbox.send_payload(payload, connection_generation=session.connection_generation,
-            log_context="thread.observe.history", wait_for_delivery=False)
+            log_context="thread.observe.history", wait_for_delivery=False, sync_cursor_to_current=True)
 
     async def publish_conversation_payload(self, source: WebSocketSession, payload: dict[str, Any]) -> None:
         from backend.ws.conversation_stream import public_thread_payload
@@ -584,6 +627,10 @@ class WebSocketManager:
         for observer, subscriptions in tuple(self._conversation_observers.items()):
             if observer is source or conversation_id not in subscriptions or self._sessions.get(observer.session_id) is not observer:
                 continue
+            if event_type == "control_request":
+                req_id = str(payload.get("request_id") or "").strip()
+                if req_id:
+                    source.__dict__.setdefault("_multi_window_control_requests", set()).add(req_id)
             # Bypass send_event: observers do not acquire a run slot, execute
             # hooks, register waiters or mutate the original tool snapshot.
             await observer.event_outbox.send_payload(projection, connection_generation=observer.connection_generation,
@@ -592,14 +639,14 @@ class WebSocketManager:
             source.session_lifecycle.schedule_task_runtime_update()
 
     async def publish_turn_input_admission(self, source: WebSocketSession, conversation_id: str) -> None:
-        from backend.ws.conversation_stream import frozen_stream_pages
+        from backend.ws.conversation_stream import frozen_stream_pages, public_thread_payload
 
         if not any(observer is not source and conversation_id in subscriptions
                    for observer, subscriptions in self._conversation_observers.items()):
             return
         async with self.conversation_stream_lock(conversation_id):
             for observer, subscriptions in tuple(self._conversation_observers.items()):
-                if conversation_id not in subscriptions or self._sessions.get(observer.session_id) is not observer:
+                if observer is source or conversation_id not in subscriptions or self._sessions.get(observer.session_id) is not observer:
                     continue
                 await self.send_observed_conversation_snapshot(observer, conversation_id)
                 state = source._conversation_streams.get(conversation_id)
@@ -607,6 +654,21 @@ class WebSocketManager:
                     for page in frozen_stream_pages(conversation_id, state):
                         await observer.event_outbox.send_payload(page.to_ws_message(), connection_generation=observer.connection_generation,
                             log_context="thread.observe.admitted", wait_for_delivery=False)
+                if observer.active_conversation_id == conversation_id:
+                    for pending in tuple(source.turn_wait_state.pending_approval_payloads.values()):
+                        if pending.get("conversation_id") != conversation_id:
+                            continue
+                        projection = public_thread_payload(pending)
+                        if projection is not None:
+                            req_id = str(pending.get("request_id") or "").strip()
+                            if req_id:
+                                source.__dict__.setdefault("_multi_window_control_requests", set()).add(req_id)
+                            await observer.event_outbox.send_payload(
+                                projection,
+                                connection_generation=observer.connection_generation,
+                                log_context="thread.observe.admitted.request",
+                                wait_for_delivery=False,
+                            )
 
     @asynccontextmanager
     async def conversation_lifecycle_scope(self, conversation_ids: tuple[str, ...], *, exclusive: bool = False):

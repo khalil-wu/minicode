@@ -17,7 +17,10 @@ vi.mock("../../composer/uploads", () => ({ uploadComposerFiles: fixture.upload }
 vi.mock("../../overlays/ToastContainer", () => ({ pushToast: fixture.toast }));
 vi.mock("../../i18n", () => ({ useI18n: () => ({ t: (key: string) => key }) }));
 vi.mock("../../lib/clipboard", () => ({ copyText: vi.fn() }));
-vi.mock("./image-view-dialog-download", () => ({ downloadImageView: vi.fn().mockResolvedValue(true) }));
+vi.mock("./image-view-dialog-download", () => ({
+  downloadImageView: vi.fn().mockResolvedValue(true),
+  downloadImageViewResult: vi.fn().mockResolvedValue("saved"),
+}));
 
 const image = { src: "data:image/png;base64,AQ==", alt: "first.png", filename: "first.png" };
 const items = (overrides = {}) => getGeneratedImageContextMenuItems({ image: { ...image, ...overrides },
@@ -109,4 +112,16 @@ it("starts the clipboard write synchronously and passes the original PNG bytes t
   expect(navigator.clipboard.write).toHaveBeenCalledTimes(1);
   const clipboardItem = vi.mocked(navigator.clipboard.write).mock.calls[0][0][0] as unknown as { data: Record<string, Promise<Blob>> };
   expect(await clipboardItem.data["image/png"]).toBe(blob);
+});
+
+it("W4FE1-06: does not show an error toast when native Save-As is canceled, only on real download failure", async () => {
+  const downloadMod = await import("./image-view-dialog-download");
+  vi.mocked(downloadMod.downloadImageViewResult).mockResolvedValueOnce("canceled");
+  items().find(item => item.id === "download-a-copy")!.onClick!();
+  await waitFor(() => expect(downloadMod.downloadImageViewResult).toHaveBeenCalledTimes(1));
+  expect(fixture.toast).not.toHaveBeenCalled();
+
+  vi.mocked(downloadMod.downloadImageViewResult).mockResolvedValueOnce("failed");
+  items().find(item => item.id === "download-a-copy")!.onClick!();
+  await waitFor(() => expect(fixture.toast).toHaveBeenCalledWith("无法下载图像", "error"));
 });

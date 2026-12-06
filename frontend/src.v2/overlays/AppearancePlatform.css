@@ -9,5 +9,6 @@ html[data-pointer-cursors="true"] .appearance-dock-icon { cursor: pointer; }
 .appearance-dock-icon > input:focus-visible + span { outline: 2px solid var(--focus-ring); outline-offset: 0; }
 .appearance-reset-advanced:disabled { opacity: .5; cursor: default; }
 .settings-row input.appearance-font-size-input { width: 64px; height: 28px; min-height: 28px; box-sizing: border-box; padding: 0 8px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--workbench-tool); color: var(--text-primary); font: inherit; font-size: var(--text-chrome); line-height: calc(1.25 / .875); font-variant-numeric: tabular-nums; outline: none; }
-.settings-row input.appearance-font-size-input:focus { border-color: var(--border-focus); }
+.settings-row input.appearance-font-size-input:focus { border-color: var(--border-focus); box-shadow: 0 0 0 2px color-mix(in oklab, var(--border-focus) 28%, transparent); }
 .appearance-font-size-unit { font-size: var(--text-chrome); line-height: calc(1.25 / .875); color: var(--text-secondary); }
+.settings-appearance-advanced-body .settings-inline-error { margin: 6px 0 0; color: var(--color-text-danger, var(--state-danger)); font-size: var(--text-xs); line-height: 16px; overflow-wrap: anywhere; }

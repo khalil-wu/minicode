@@ -8,6 +8,10 @@ from __future__ import annotations
 
 import logging
 
+import asyncio
+import ipaddress
+import socket
+from backend.application_network import application_http_ssl_context
 from backend.permissions.network import actual_peer_network_error as _network_actual_peer_network_error
 from backend.permissions.network import _ip_is_private_or_local
 from backend.tools.untrusted import wrap_untrusted_content
@@ -31,9 +35,41 @@ HOSTILE_FETCH_DOMAINS = {
 
 WEB_FETCH_MAX_WIRE_BYTES = 10 * 1024 * 1024
 
+_CLOUD_METADATA_HOSTS = {
+    "metadata.google.internal",
+    "metadata.goog",
+    "metadata",
+    "169.254.169.254",
+    "100.100.100.200",
+    "fd00:ec2::254",
+    "localhost",
+    "localhost.localdomain",
+}
+
+
+def _proxy_target_block_reason(url: str) -> str:
+    """Reject literal private/local/CGNAT IPs and cloud metadata hosts even behind a proxy."""
+    try:
+        parsed = urlparse(str(url or "").strip())
+    except ValueError:
+        return "URL is malformed"
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not host:
+        return "URL has no host"
+    if host in _CLOUD_METADATA_HOSTS or host.endswith(".localhost") or host.endswith(".internal"):
+        return f"Network target blocked: restricted host ({host})"
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return ""
+    private, local = _ip_is_private_or_local(host)
+    if private or local:
+        return f"Network target blocked: local or private IP ({host})"
+    return ""
+
 
 class _PublicConnectionBackend:
-    """Verify a direct TCP stream before httpcore can send TLS/HTTP bytes."""
+    """Resolve and validate public peers BEFORE initiating any TCP handshake."""
 
     def __init__(self, backend: Any) -> None:
         self._backend = backend
@@ -42,18 +78,55 @@ class _PublicConnectionBackend:
         self, host: str, port: int, timeout: float | None = None,
         local_address: str | None = None, socket_options: Any = None,
     ) -> Any:
-        stream = await self._backend.connect_tcp(
-            host, port, timeout=timeout, local_address=local_address,
-            socket_options=socket_options,
-        )
+        # Pre-connect DNS resolution + IP classification eliminates the
+        # DNS-rebinding TCP handshake / internal port-scan oracle.
+        clean_host = str(host or "").strip().strip("[]")
         try:
-            peer_ip = str(stream.get_extra_info("server_addr")[0])
-            private, local = _ip_is_private_or_local(peer_ip)
+            ipaddress.ip_address(clean_host.split("%", 1)[0])
+            resolved_ips = [clean_host]
+        except ValueError:
+            loop = asyncio.get_running_loop()
+            try:
+                infos = await loop.getaddrinfo(
+                    clean_host,
+                    port,
+                    type=socket.SOCK_STREAM,
+                )
+            except OSError as exc:
+                raise RuntimeError(
+                    f"DNS resolution failed for {clean_host}: {exc}"
+                ) from exc
+            resolved_ips = []
+            for info in infos:
+                sockaddr = info[4]
+                if isinstance(sockaddr, tuple) and sockaddr:
+                    ip_text = str(sockaddr[0]).split("%", 1)[0]
+                    if ip_text not in resolved_ips:
+                        resolved_ips.append(ip_text)
+        if not resolved_ips:
+            raise RuntimeError(f"DNS resolution returned no addresses for {clean_host}")
+        for candidate_ip in resolved_ips:
+            private, local = _ip_is_private_or_local(candidate_ip.split("%", 1)[0])
             if private or local:
                 raise RuntimeError(
                     "Network connection resolved to a local or private peer "
-                    f"({peer_ip}); rejected before sending the HTTP request"
+                    f"({candidate_ip}); rejected before sending the HTTP request"
                 )
+        connect_host = resolved_ips[0]
+        stream = await self._backend.connect_tcp(
+            connect_host, port, timeout=timeout, local_address=local_address,
+            socket_options=socket_options,
+        )
+        try:
+            server_addr = stream.get_extra_info("server_addr")
+            peer_ip = str(server_addr[0]) if isinstance(server_addr, (tuple, list)) and server_addr else ""
+            if peer_ip:
+                private, local = _ip_is_private_or_local(peer_ip.split("%", 1)[0])
+                if private or local:
+                    raise RuntimeError(
+                        "Network connection resolved to a local or private peer "
+                        f"({peer_ip}); rejected before sending the HTTP request"
+                    )
         except BaseException:
             # The pool does not own this stream until connect_tcp returns.
             await stream.aclose()
@@ -63,8 +136,9 @@ class _PublicConnectionBackend:
     async def connect_unix_socket(
         self, path: str, timeout: float | None = None, socket_options: Any = None,
     ) -> Any:
-        return await self._backend.connect_unix_socket(
-            path, timeout=timeout, socket_options=socket_options,
+        del path, timeout, socket_options
+        raise RuntimeError(
+            "Unix domain socket connections are not permitted for public web requests"
         )
 
     async def sleep(self, seconds: float) -> None:
@@ -75,7 +149,10 @@ def public_http_transport() -> Any:
     """Keep httpx's URL/Host/TLS contract and bind its direct connection boundary."""
     import httpx
 
-    transport = httpx.AsyncHTTPTransport(trust_env=False)
+    transport = httpx.AsyncHTTPTransport(
+        trust_env=False,
+        verify=application_http_ssl_context(),
+    )
     transport._pool._network_backend = _PublicConnectionBackend(transport._pool._network_backend)
     return transport
 

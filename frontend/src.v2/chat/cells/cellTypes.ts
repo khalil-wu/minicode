@@ -38,6 +38,7 @@ export interface UserMessageCellState {
     type: string;
     size?: number;
     dataUrl?: string;
+    unavailable?: boolean;
     sourceImage?: { transparentBackground?: boolean };
   }[];
   createdAt: number;
@@ -45,6 +46,9 @@ export interface UserMessageCellState {
   queuePosition?: number;
   queueMessageId?: string;
   steeredIntoMessageId?: string;
+  hookBlocked?: boolean;
+  hookFeedback?: string;
+  hookSource?: string;
 }
 
 export interface StatusNoticeCellState {
@@ -53,6 +57,7 @@ export interface StatusNoticeCellState {
   tone: "info" | "warning" | "success" | "danger";
   title: string;
   message?: string;
+  noticeKind?: "model_changed" | "personality_changed";
   createdAt: number;
   processing?: boolean;
 }
@@ -122,17 +127,29 @@ export interface SkillProcessMetadata {
   content?: string;
 }
 
+export type HookRunOutcome = "completed" | "blocked" | "failed" | "stopped";
+export type HookOutputKind = "message" | "feedback" | "error" | "stop_reason" | "output";
+export interface HookStructuredOutputEntry {
+  kind: HookOutputKind;
+  text: string;
+}
+
 export interface HookProcessMetadata {
   title?: string;
   summary?: string;
+  eventName?: string;
+  source?: string;
   sourceLevel?: string;
+  outcome?: HookRunOutcome;
   reason?: string;
   content?: string;
+  outputs?: HookStructuredOutputEntry[];
 }
 
 export interface ExecCellState {
   kind: "exec";
   id: string;
+  commandId?: string;
   automaticApprovalReviews?: import("../../protocol/guardian-types").GuardianAssessment[];
   guardianDeclined?: boolean;
   command: string;
@@ -153,7 +170,9 @@ export interface ExecCellState {
   stderrPreview: string[];
   stdoutFull?: string;
   stderrFull?: string;
+  terminalInteractions?: Array<{ stdin: string; processId?: string; timestamp?: number }>;
   diagnostic?: string;
+  errorMessage?: string;
   durationMs?: number;
   cleanupReceipt?: ToolCallRecord["cleanupReceipt"];
   collapsed: boolean;
@@ -196,6 +215,23 @@ export interface ErrorCellState {
   createdAt: number;
 }
 
+export interface TurnHookDiagnosticEntry {
+  title: string;
+  summary?: string;
+  status: string;
+  eventName?: string;
+  source?: string;
+  outcome?: HookRunOutcome;
+  outputs?: HookStructuredOutputEntry[];
+}
+
+export interface TurnDiagnosticsSummary {
+  autoReviews: Array<{ id: string; status: string; riskLevel?: string; rationale?: string }>;
+  hooks: TurnHookDiagnosticEntry[];
+  memoryCitations: Array<{ id: string; title: string; detail?: string }>;
+  skills: Array<{ name: string; sourceLevel?: string; triggerMode?: string }>;
+}
+
 export interface AssistantMarkdownCellState {
   kind: "assistant_markdown";
   id: string;
@@ -223,7 +259,14 @@ export interface AssistantMarkdownCellState {
   /** Terminal image-generation failure metadata owned by this assistant message. */
   failureMessage?: string;
   failureRecoverable?: boolean;
+  /** Turn-level diagnostics surfaced via the More actions menu on completed replies. */
+  turnDiagnostics?: TurnDiagnosticsSummary;
+  /** Structured heartbeat decision/message extracted from `<heartbeat>` or `DONT_NOTIFY`. */
+  structuredOutput?: import("../../lib/source-assistant-text").HeartbeatStructuredOutput;
+  /** True when the model emitted `::SKIP_COMPLETION::`. */
+  isSkippedCompletion?: boolean;
   createdAt: number;
+  completedAt?: number;
 }
 
 export interface AssistantReplyAttachment {
@@ -254,6 +297,8 @@ export interface ThinkingCellState {
   collapsible?: boolean;
   isStreaming?: boolean;
   createdAt: number;
+  completedAt?: number;
+  durationMs?: number;
   segment?: number;
   segmentClosed?: boolean;
 }
@@ -328,6 +373,9 @@ export interface ChatTurnState {
   activeCell: HistoryCellState | null;
   finalAnswerCell: AssistantMarkdownCellState | null;
   hasPostFinalActivity?: boolean;
+  hasCompletedFinalItem?: boolean;
+  /** Whether an interrupted turn was stopped by this client (vs external/runtime interruption). */
+  interruptedByThisClient?: boolean;
   status: "streaming" | "completed" | "partial" | "failed" | "interrupted";
   startedAt?: number;
   completedAt?: number;

@@ -3,7 +3,5 @@
 .context-menu-surface.mc-chat-actions-menu { min-width: min(220px, calc(100vw - 16px)); }
 .context-menu-surface.mc-profile-help-menu {
   min-width: min(220px, calc(100vw - 16px));
-  background: var(--menu-surface) !important;
   box-shadow: var(--menu-shadow);
-  backdrop-filter: none !important;
 }

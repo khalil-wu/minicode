@@ -83,10 +83,12 @@ export function createVisualizationPromptSchema(): Schema {
         "resource-mention-title": node.attrs.title, "resource-mention-connector-id": node.attrs.connectorId,
         "resource-mention-link-id": node.attrs.linkId, "resource-mention-icon-small": node.attrs.iconSmall }, { interactive: true })),
     browserTabMention: mentionSpec({ faviconUrl: emptyString, path: requiredString }, node => {
-      const tab = nativePromptBrowserTab(node.attrs.path)!;
-      return mentionDOM(node, tab.label.length > 60 ? `${tab.label.slice(0, 59)}…` : tab.label,
+      const tab = nativePromptBrowserTab(node.attrs.path);
+      const label = tab?.label || String(node.attrs.path || "Tab");
+      const ariaLabel = tab ? `${tab.label} ${tab.url}` : label;
+      return mentionDOM(node, label.length > 60 ? `${label.slice(0, 59)}…` : label,
         { "browser-tab-mention-path": node.attrs.path, "browser-tab-mention-favicon-url": node.attrs.faviconUrl,
-          "aria-label": `${tab.label} ${tab.url}`, role: "group", tabindex: "0" }, { interactive: true });
+          "aria-label": ariaLabel, role: "group", tabindex: "0" }, { interactive: true });
     }),
     chatGptConversationMention: mentionSpec({ conversationId: requiredString, path: requiredString, title: requiredString }, node =>
       mentionDOM(node, node.attrs.title, { "chatgpt-conversation-mention-conversation-id": node.attrs.conversationId,

@@ -298,18 +298,22 @@ def _capture_readonly_git_policy(root: Path) -> tuple[SandboxPolicy, Path | None
         if (is_workspace_trusted(original) and metadata.is_relative_to(original)
                 and may_read(metadata) and registry.is_dir()):
             for entry in registry.iterdir():
-                backlink = entry / "gitdir"
-                if not backlink.resolve().is_relative_to(metadata) or not backlink.is_file():
+                try:
+                    backlink = entry / "gitdir"
+                    resolved_backlink = backlink.resolve()
+                    if not resolved_backlink.is_relative_to(metadata) or not backlink.is_file():
+                        continue
+                    if not may_read(backlink) or not may_read(resolved_backlink):
+                        continue
+                    registered = Path(backlink.read_text(encoding="utf-8", errors="replace").strip())
+                    if not registered.is_absolute():
+                        registered = backlink.parent / registered
+                    if registered.resolve() == root / ".git":
+                        readable.append(metadata)
+                        metadata_owner = original
+                        break
+                except (OSError, ValueError):
                     continue
-                if not may_read(backlink) or not may_read(backlink.resolve()):
-                    continue
-                registered = Path(backlink.read_text(encoding="utf-8").strip())
-                if not registered.is_absolute():
-                    registered = backlink.parent / registered
-                if registered.resolve() == root / ".git":
-                    readable.append(metadata)
-                    metadata_owner = original
-                    break
     # Intersect the legacy snapshot grants with the captured canonical profile.
     # An ancestor managed DENY must not be reopened by a more precise READ.
     requested = SandboxPolicy(workspace_root=root, readable_roots=tuple(readable)).resolve(cwd=root)
@@ -371,8 +375,8 @@ def run_readonly_git(
         result = worker.submit(execute).result()
     return subprocess.CompletedProcess(
         result.args, result.returncode,
-        result.stdout.decode("utf-8"),
-        result.stderr.decode("utf-8"),
+        result.stdout.decode("utf-8", errors="replace"),
+        result.stderr.decode("utf-8", errors="replace"),
     )
 
 
@@ -458,9 +462,19 @@ def resolve_requested_workspace(
 
 
 def validate_git_relative_path(path: str) -> str:
-    value = str(path or "").replace("\\", "/").strip()
+    raw = str(path or "")
+    if "\x00" in raw or "\n" in raw or "\r" in raw:
+        raise ValueError("Git path must be a relative path inside the workspace")
+    value = raw.replace("\\", "/").strip()
+    if (
+        not value
+        or value.startswith("-")
+        or value.startswith((":(", ":/", ":!", ":^"))
+        or (len(value) >= 2 and value[0].isalpha() and value[1] == ":")
+    ):
+        raise ValueError("Git path must be a relative path inside the workspace")
     candidate = Path(value)
-    if not value or candidate.is_absolute() or ".." in candidate.parts:
+    if candidate.is_absolute() or ".." in candidate.parts:
         raise ValueError("Git path must be a relative path inside the workspace")
     return value
 
@@ -537,7 +551,11 @@ async def fetch_git_pr_status_payload(workspace_root: Any) -> dict[str, Any]:
         return payload
 
     try:
-        code, out = await _run_gh_pr_view(gh_path, cwd=str(resolved_workspace_root))
+        code, out = await _run_gh_pr_view(
+            gh_path,
+            cwd=str(resolved_workspace_root),
+            host=str(repository.get("host") or "") or None,
+        )
         if code == 0 and out:
             pr_info, checks = parse_gh_pr_status(out)
             # Only actual open PRs may drive automation. A branch named main
@@ -619,18 +637,32 @@ def write_pr_automation(workspace_root: Any, data: dict[str, Any]) -> dict[str, 
 
 
 async def set_git_pr_automation_payload(workspace_root: Any, data: dict[str, Any]) -> dict[str, Any]:
-    current = read_pr_automation(workspace_root)
+    from backend.async_cleanup import to_thread_cancel_safe
+
+    raw_workspace_root = str(workspace_root or "").strip()
+    if not raw_workspace_root:
+        raise ValueError("Open a workspace before configuring PR automation")
+    resolved_workspace_root = Path(raw_workspace_root).expanduser().resolve()
+    if not resolved_workspace_root.is_dir():
+        raise ValueError(f"Workspace does not exist or is not a directory: {resolved_workspace_root}")
+
+    current = await to_thread_cancel_safe(read_pr_automation, resolved_workspace_root)
     auto_merge_error = ""
     diagnostic = ""
     if "auto_merge" in data:
-        repository = await github_repository_context(Path(workspace_root))
+        repository = await github_repository_context(resolved_workspace_root)
         gh_path = github_cli_command()
+        repo_host = str(repository.get("host") or "") or None
         if not repository["eligible"]:
             auto_merge_error = "当前仓库未关联 GitHub，自动合并设置未更改。"
         elif not gh_path:
             auto_merge_error = "GitHub 连接组件尚未就绪，自动合并设置未更改。"
         else:
-            view_code, view_out = await _run_gh_pr_view(gh_path, cwd=str(workspace_root))
+            view_code, view_out = await _run_gh_pr_view(
+                gh_path,
+                cwd=str(resolved_workspace_root),
+                host=repo_host,
+            )
             pr_info = None
             if view_code == 0 and view_out:
                 try:
@@ -649,18 +681,26 @@ async def set_git_pr_automation_payload(workspace_root: Any, data: dict[str, Any
             else:
                 code, output = await _run_gh_pr_merge_auto(
                     gh_path,
-                    cwd=str(workspace_root),
+                    cwd=str(resolved_workspace_root),
                     pr_number=int(pr_info["number"]),
                     enabled=bool(data["auto_merge"]),
+                    host=repo_host,
                 )
                 if code != 0:
                     auto_merge_error = "GitHub 未能更新自动合并设置，请重试。"
                     diagnostic = output
     if not auto_merge_error:
-        current = write_pr_automation(workspace_root, data)
+        current = await to_thread_cancel_safe(write_pr_automation, resolved_workspace_root, data)
     else:
-        current = read_pr_automation(workspace_root)
-    payload = await fetch_git_pr_status_payload(workspace_root)
+        if "auto_fix" in data:
+            current = await to_thread_cancel_safe(
+                write_pr_automation,
+                resolved_workspace_root,
+                {"auto_fix": data["auto_fix"]},
+            )
+        else:
+            current = await to_thread_cancel_safe(read_pr_automation, resolved_workspace_root)
+    payload = await fetch_git_pr_status_payload(resolved_workspace_root)
     payload["automation"] = current
     if auto_merge_error:
         payload["error"] = auto_merge_error
@@ -669,7 +709,7 @@ async def set_git_pr_automation_payload(workspace_root: Any, data: dict[str, Any
     return payload
 
 
-async def _run_gh_pr_view(gh_path: str, *, cwd: str) -> tuple[int, str]:
+async def _run_gh_pr_view(gh_path: str, *, cwd: str, host: str | None = None) -> tuple[int, str]:
     proc = await spawn_exec(
         gh_path,
         "pr",
@@ -679,13 +719,22 @@ async def _run_gh_pr_view(gh_path: str, *, cwd: str) -> tuple[int, str]:
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         cwd=cwd,
-        env=github_command_env(),
+        env=github_command_env(host=host),
     )
     stdout, stderr = await communicate(proc, timeout=15)
-    return proc.returncode or 0, (stdout or stderr or b"").decode(errors="replace").strip()
+    rc = proc.returncode or 0
+    raw = (stderr or stdout or b"") if rc != 0 else (stdout or stderr or b"")
+    return rc, raw.decode(errors="replace").strip()
 
 
-async def _run_gh_pr_merge_auto(gh_path: str, *, cwd: str, pr_number: int, enabled: bool) -> tuple[int, str]:
+async def _run_gh_pr_merge_auto(
+    gh_path: str,
+    *,
+    cwd: str,
+    pr_number: int,
+    enabled: bool,
+    host: str | None = None,
+) -> tuple[int, str]:
     from backend.services.git_settings_service import get_git_preferences
 
     proc = await spawn_exec(
@@ -697,7 +746,9 @@ async def _run_gh_pr_merge_auto(gh_path: str, *, cwd: str, pr_number: int, enabl
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         cwd=cwd,
-        env=github_command_env(),
+        env=github_command_env(host=host),
     )
     stdout, stderr = await communicate(proc, timeout=20)
-    return proc.returncode or 0, (stdout or stderr or b"").decode(errors="replace").strip()
+    rc = proc.returncode or 0
+    raw = (stderr or stdout or b"") if rc != 0 else (stdout or stderr or b"")
+    return rc, raw.decode(errors="replace").strip()

@@ -250,3 +250,62 @@ it("updates title, localized enable errors, controls, and document.lang when des
     document.documentElement.lang = "";
   }
 });
+
+it("W4FE2-10 & W4FE2-20: retries actual failed enable action, keeps Escape safe while recording/composing, resets pressed state on trialPress failure, and draws 1-sample waveform without NaN", async () => {
+  const moveToSpy = vi.fn();
+  const lineToSpy = vi.fn();
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+    scale() {},
+    clearRect() {},
+    beginPath() {},
+    moveTo: moveToSpy,
+    lineTo: lineToSpy,
+    stroke() {},
+  } as unknown as CanvasRenderingContext2D);
+  vi.spyOn(dictationController, "getWaveform").mockReturnValue(new Uint8Array([128]));
+
+  const f = runtimeFixture();
+  f.runtime.enable
+    .mockResolvedValueOnce({ success: false, reason: "shortcut-conflict", error: "first conflict" })
+    .mockResolvedValueOnce({ success: true });
+  render(<DictationSetupWindow runtime={f.runtime} />);
+  const finishBtn = await screen.findByRole("button", { name: "完成" });
+
+  // 1. IME composing Escape does not close window.
+  fireEvent.keyDown(finishBtn, { key: "Escape", isComposing: true });
+  expect(f.runtime.close).not.toHaveBeenCalled();
+
+  // 2. Single-sample waveform renders finite coordinates (no NaN) and form-level Escape cancels trial without closing window.
+  const key = screen.getByRole("button", { name: "按住 Fn 按钮以试用听写" });
+  fireEvent.click(key);
+  await waitFor(() => expect(dictationController.getSnapshot().phase).toBe("recording"));
+  expect(moveToSpy).toHaveBeenCalled();
+  for (const [x, y] of [...moveToSpy.mock.calls, ...lineToSpy.mock.calls]) {
+    expect(Number.isFinite(x)).toBe(true);
+    expect(Number.isFinite(y)).toBe(true);
+  }
+  fireEvent.keyDown(finishBtn, { key: "Escape" });
+  await waitFor(() => expect(dictationController.getSnapshot().phase).toBe("idle"));
+  expect(f.runtime.trialCancel).toHaveBeenCalledTimes(1);
+  expect(f.runtime.close).not.toHaveBeenCalled();
+
+  // 3. trialPress(true) rejection clears pressed ref so subsequent blur does not invoke trialPress(false).
+  f.runtime.trialPress.mockClear();
+  f.runtime.trialPress.mockRejectedValueOnce(new Error("trial start failed"));
+  fireEvent.click(key);
+  expect((await screen.findByRole("alert")).textContent).toContain("trial start failed");
+  fireEvent.blur(key);
+  expect(f.runtime.trialPress).toHaveBeenCalledTimes(1);
+  expect(f.runtime.trialPress).toHaveBeenCalledWith(true);
+
+  // 4. Enable failure -> Retry button actually re-invokes runtime.enable() and closes on success.
+  fireEvent.click(finishBtn);
+  await waitFor(() => {
+    expect(screen.getAllByRole("alert").some(el => el.textContent?.includes("first conflict"))).toBe(true);
+  });
+  expect(f.runtime.enable).toHaveBeenCalledTimes(1);
+  const retryButtons = screen.getAllByRole("button", { name: "重试" });
+  fireEvent.click(retryButtons[retryButtons.length - 1]);
+  await waitFor(() => expect(f.runtime.enable).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(f.runtime.close).toHaveBeenCalledTimes(1));
+});

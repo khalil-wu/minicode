@@ -72,7 +72,7 @@ def test_local_import_publishes_complete_bundle_and_matching_catalog(tmp_path, m
 
 @pytest.mark.parametrize("content", [
     "No frontmatter", "---\nname: broken\n---\nBody",
-    "---\nname: broken\ndescription: [invalid\n---\nBody",
+    "---\nname: broken\n  bad: indent\n---\nBody",
     "---\nname: broken\ndescription: {}\n---\nBody",
 ])
 def test_invalid_local_skill_is_not_installed(tmp_path, content):

@@ -1,0 +1,98 @@
+{
+  "cases": [
+    {
+      "wire_error": {
+        "code": "policy_capacity_unavailable",
+        "message": "Policy capacity unavailable."
+      },
+      "mock_http_requests": 1,
+      "classification": {
+        "fatal": false,
+        "retryable": true,
+        "error_type": "api",
+        "provider_error_type": "network"
+      },
+      "projected_retry_after_seconds": null,
+      "action": "retry",
+      "waits_requested": [
+        0.4804903301108632
+      ]
+    },
+    {
+      "wire_error": {
+        "code": "server_is_overloaded",
+        "message": "Server overloaded."
+      },
+      "mock_http_requests": 1,
+      "classification": {
+        "fatal": false,
+        "retryable": true,
+        "error_type": "api",
+        "provider_error_type": "busy"
+      },
+      "projected_retry_after_seconds": null,
+      "action": "finish",
+      "waits_requested": []
+    },
+    {
+      "wire_error": {
+        "code": "server_is_overloaded",
+        "message": "Server overloaded. Try again in 123s."
+      },
+      "mock_http_requests": 1,
+      "classification": {
+        "fatal": false,
+        "retryable": true,
+        "error_type": "api",
+        "provider_error_type": "busy"
+      },
+      "projected_retry_after_seconds": 123.0,
+      "action": "retry",
+      "waits_requested": [
+        123.0
+      ]
+    },
+    {
+      "wire_error": {
+        "code": "server_is_overloaded",
+        "message": "Server overloaded.",
+        "headers": {
+          "Retry-After": "2"
+        }
+      },
+      "mock_http_requests": 1,
+      "classification": {
+        "fatal": false,
+        "retryable": true,
+        "error_type": "api",
+        "provider_error_type": "busy"
+      },
+      "projected_retry_after_seconds": 2.0,
+      "action": "retry",
+      "waits_requested": [
+        2.0
+      ]
+    },
+    {
+      "wire_error": {
+        "code": "rate_limit_exceeded",
+        "message": "Try again in 123s."
+      },
+      "mock_http_requests": 1,
+      "classification": {
+        "fatal": false,
+        "retryable": true,
+        "error_type": "api",
+        "provider_error_type": "rate_limit"
+      },
+      "projected_retry_after_seconds": 123.0,
+      "action": "retry",
+      "waits_requested": [
+        123.0
+      ]
+    }
+  ],
+  "external_network_requests": 0,
+  "actual_wait_seconds": 0,
+  "scope": "Real SSE stream_chat, classifier, policy and handle_provider_error_event; existing _drive supplies memory lifecycle/terminal sinks and records but skips delays; no full Agent turn or database"
+}

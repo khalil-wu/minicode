@@ -67,6 +67,7 @@ class Start(SourceParams):
     realtime_end_instructions: str | None = None
     prompt: str | None = None
     realtime_session_id: str | None = None
+    voice_session_id: str | None = None
 
     @model_validator(mode="before")
     @classmethod

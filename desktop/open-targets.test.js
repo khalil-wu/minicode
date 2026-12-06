@@ -506,3 +506,30 @@ test("macOS settings IPC retains bundled brand icons and validates real installe
   fs.unlinkSync(f.physicalPath(code));
   await assert.rejects(open(event, f.file, 14, { targetId: "vscode" }), /no longer installed/);
 });
+
+test("W8VIS-06 & SKL-09: default minicode target exposes brand icon without macOS getFileIcon lookup, and native extensions resolve macOS recommended app bundles", async t => {
+  const f = fixture(t, "darwin");
+  const minicodeTarget = await f.targets.fileOpenTarget("minicode");
+  assert.equal(minicodeTarget.id, "minicode");
+  assert.equal(minicodeTarget.icon, "favicon.svg");
+  assert.equal(minicodeTarget.iconPath, null);
+
+  // Verify extension catalog & macOS recommended app bundle resolution
+  assert.equal(f.targets.isNativeOpenFileExtension("/tmp/diagram.fig"), true);
+  assert.equal(f.targets.isNativeOpenFileExtension("/tmp/report.pdf"), true);
+  assert.equal(f.targets.isNativeOpenFileExtension("/tmp/index.ts"), false);
+  assert.deepEqual(Array.from(f.targets.recommendedMacBundleIdsForExtension("docx")), ["com.microsoft.Word", "com.apple.iWork.Pages"]);
+
+  f.install("/Applications/Figma.app/Contents/Info.plist");
+  const figResolved = await f.targets.resolveFileOpenTargetForPath("/tmp/mock.fig", { platform: "darwin" });
+  assert.equal(figResolved.id, "system");
+  assert.equal(figResolved.recommendedTargetId, "figma");
+  assert.equal(figResolved.bundleId, "com.figma.Desktop");
+  assert.equal(figResolved.label, "Figma");
+  assert.equal(figResolved.iconPath, "/Applications/Figma.app");
+
+  const fallbackResolved = await f.targets.resolveFileOpenTargetForPath("/tmp/slide.pptx", { platform: "darwin" });
+  assert.equal(fallbackResolved.id, "system");
+  assert.equal(fallbackResolved.isNativeExtension, true);
+  assert.equal(fallbackResolved.iconPath, "/tmp/slide.pptx");
+});

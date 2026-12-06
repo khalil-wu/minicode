@@ -10,6 +10,7 @@ from typing import Any, Literal
 from backend.config_requirements import normalize_string_array
 from backend.permissions.patterns import normalize_tool_patterns as normalize_permission_deny_rules
 from backend.conversations.read_state import initial_read_state
+from backend.conversations.rollout_lineage import normalize_history_base
 
 
 ConversationMemoryMode = Literal["enabled", "disabled", "polluted"]
@@ -179,6 +180,7 @@ class ConversationSummary:
     agent_mode_revision: int = 0
     conversation_type: ConversationType = DEFAULT_CONVERSATION_TYPE
     thread_source: str = "user"
+    ephemeral: bool = False
     memory_mode: ConversationMemoryMode = "enabled"
     memory_polluted: bool = False
     memory_pollution_sources: list[str] = field(default_factory=list)
@@ -187,7 +189,9 @@ class ConversationSummary:
     permission_previous_mode: ConversationPermissionMode | str = ""
     permission_deny_rules: list[str] = field(default_factory=list)
     permission_overrides: dict[str, ConversationPermissionRuleLevel] = field(default_factory=dict)
+    app_server_policy: dict[str, Any] = field(default_factory=dict)
     summary: str = ""
+    first_user_text: str = ""
     compaction_state: ConversationCompactionState = "clean"
     message_count: int = 0
     archived: bool = False
@@ -208,6 +212,7 @@ class ConversationSummary:
     git_sha: str = ""
     git_origin_url: str = ""
     worktree_path: str = ""
+    worktree_repo_root: str = ""
     git_isolated: bool = False
     goal: dict[str, Any] = field(default_factory=dict)
     parent_conversation_id: str = ""
@@ -215,6 +220,7 @@ class ConversationSummary:
     parent_message_index: int | None = None
     fork_id: str = ""
     branch_kind: str = ""
+    history_base: dict[str, Any] | None = None
     merged_into_conversation_id: str = ""
     merged_at: str = ""
 
@@ -229,6 +235,10 @@ class ConversationSummary:
             or payload.get("memory_pollution_sources")
             or payload.get("memory_generation_mode") == "polluted"
         )
+        raw_app_policy = payload.get("app_server_policy")
+        if not isinstance(raw_app_policy, dict):
+            raw_snapshot = payload.get("context_snapshot")
+            raw_app_policy = raw_snapshot.get("app_server_policy") if isinstance(raw_snapshot, dict) else None
         return cls(
             id=str(payload["id"]),
             title=str(payload.get("title") or "New chat"),
@@ -237,11 +247,12 @@ class ConversationSummary:
             revision=_normalize_revision(payload.get("revision")),
             content_revision=_normalize_revision(payload.get("content_revision", payload.get("revision"))),
             content_updated_at=str(payload.get("content_updated_at") or payload.get("updated_at") or ""),
-            model_selection={key: str(value) for key, value in (payload.get("model_selection") or {}).items() if key in {"provider", "model", "reasoning_effort", "selection_mode"}},
+            model_selection={key: str(value) for key, value in (payload.get("model_selection") or {}).items() if key in {"provider", "model", "reasoning_effort", "selection_mode", "service_tier", "personality"}},
             agent_mode=normalize_conversation_agent_mode(payload.get("agent_mode", "build")),
             agent_mode_revision=_normalize_revision(payload.get("agent_mode_revision")),
             conversation_type=conversation_type,
             thread_source=payload.get("thread_source", "user"),
+            ephemeral=bool(payload.get("ephemeral", False)),
             memory_mode=normalize_memory_mode(
                 payload.get("memory_generation_mode", payload.get("memory_mode")),
                 conversation_type=conversation_type,
@@ -258,7 +269,9 @@ class ConversationSummary:
             permission_previous_mode=_normalize_previous_permission_mode(payload.get("permission_previous_mode")),
             permission_deny_rules=normalize_permission_deny_rules(payload.get("permission_deny_rules", [])),
             permission_overrides=normalize_permission_overrides(payload.get("permission_overrides", {})),
+            app_server_policy=deepcopy(raw_app_policy) if isinstance(raw_app_policy, dict) else {},
             summary=str(payload.get("summary") or ""),
+            first_user_text=str(payload.get("first_user_text") or ""),
             compaction_state=payload.get("compaction_state", "clean"),
             message_count=int(payload.get("message_count") or 0),
             archived=bool(payload.get("archived") or False),
@@ -279,6 +292,7 @@ class ConversationSummary:
             git_sha=str(payload.get("git_sha") or ""),
             git_origin_url=str(payload.get("git_origin_url") or ""),
             worktree_path=str(payload.get("worktree_path") or ""),
+            worktree_repo_root=str(payload.get("worktree_repo_root") or ""),
             git_isolated=bool(payload.get("git_isolated") or False),
             goal=dict(payload.get("goal") or {}),
             parent_conversation_id=str(payload.get("parent_conversation_id") or ""),
@@ -290,6 +304,7 @@ class ConversationSummary:
             ),
             fork_id=str(payload.get("fork_id") or ""),
             branch_kind=str(payload.get("branch_kind") or ""),
+            history_base=normalize_history_base(payload.get("history_base")),
             merged_into_conversation_id=str(payload.get("merged_into_conversation_id") or ""),
             merged_at=str(payload.get("merged_at") or ""),
         )
@@ -310,6 +325,7 @@ class ConversationRecord:
     creation_command_id: str = ""
     conversation_type: ConversationType = DEFAULT_CONVERSATION_TYPE
     thread_source: str = "user"
+    ephemeral: bool = False
     memory_mode: ConversationMemoryMode = "enabled"
     memory_polluted: bool = False
     memory_pollution_sources: list[str] = field(default_factory=list)
@@ -319,6 +335,7 @@ class ConversationRecord:
     permission_deny_rules: list[str] = field(default_factory=list)
     permission_overrides: dict[str, ConversationPermissionRuleLevel] = field(default_factory=dict)
     summary: str = ""
+    first_user_text: str = ""
     compaction_state: ConversationCompactionState = "clean"
     compaction_summary: str = ""
     committed_compaction_commands: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -345,6 +362,7 @@ class ConversationRecord:
     git_sha: str = ""
     git_origin_url: str = ""
     worktree_path: str = ""
+    worktree_repo_root: str = ""
     git_isolated: bool = False
     goal: dict[str, Any] = field(default_factory=dict)
     parent_conversation_id: str = ""
@@ -352,6 +370,7 @@ class ConversationRecord:
     parent_message_index: int | None = None
     fork_id: str = ""
     branch_kind: str = ""
+    history_base: dict[str, Any] | None = None
     merged_into_conversation_id: str = ""
     merged_at: str = ""
 
@@ -369,6 +388,7 @@ class ConversationRecord:
             agent_mode_revision=self.agent_mode_revision,
             conversation_type=self.conversation_type,
             thread_source=self.thread_source,
+            ephemeral=self.ephemeral,
             memory_mode=self.memory_mode,
             memory_polluted=self.memory_polluted,
             memory_pollution_sources=list(self.memory_pollution_sources),
@@ -377,7 +397,13 @@ class ConversationRecord:
             permission_previous_mode=self.permission_previous_mode,
             permission_deny_rules=list(self.permission_deny_rules),
             permission_overrides=dict(self.permission_overrides),
+            app_server_policy=(
+                deepcopy(self.context_snapshot["app_server_policy"])
+                if isinstance(self.context_snapshot, dict) and isinstance(self.context_snapshot.get("app_server_policy"), dict)
+                else {}
+            ),
             summary=self.summary,
+            first_user_text=self.first_user_text,
             compaction_state=self.compaction_state,
             message_count=self.message_count or len(self.transcript),
             archived=self.archived,
@@ -398,6 +424,7 @@ class ConversationRecord:
             git_sha=self.git_sha,
             git_origin_url=self.git_origin_url,
             worktree_path=self.worktree_path,
+            worktree_repo_root=self.worktree_repo_root,
             git_isolated=self.git_isolated,
             goal=dict(self.goal or {}),
             parent_conversation_id=self.parent_conversation_id,
@@ -405,6 +432,7 @@ class ConversationRecord:
             parent_message_index=self.parent_message_index,
             fork_id=self.fork_id,
             branch_kind=self.branch_kind,
+            history_base=deepcopy(self.history_base) if isinstance(self.history_base, dict) else None,
             merged_into_conversation_id=self.merged_into_conversation_id,
             merged_at=self.merged_at,
         )
@@ -416,6 +444,13 @@ class ConversationRecord:
             if item.name not in {"transcript", "context_snapshot", "read_state", "last_published_turn"}
         }
         payload["message_count"] = self.message_count or len(self.transcript)
+        raw_app_policy = (
+            self.context_snapshot.get("app_server_policy")
+            if isinstance(self.context_snapshot, dict)
+            else None
+        )
+        if isinstance(raw_app_policy, dict) and raw_app_policy:
+            payload["app_server_policy"] = deepcopy(raw_app_policy)
         payload["encoding_version"] = "utf-8-v1"  # Mark all new writes as UTF-8
         return payload
 
@@ -444,12 +479,13 @@ class ConversationRecord:
             model_selection={
                 key: str(value)
                 for key, value in (payload.get("model_selection") or {}).items()
-                if key in {"provider", "model", "reasoning_effort", "selection_mode"}
+                if key in {"provider", "model", "reasoning_effort", "selection_mode", "service_tier", "personality"}
             },
             agent_mode=normalize_conversation_agent_mode(payload.get("agent_mode", "build")),
             agent_mode_revision=_normalize_revision(payload.get("agent_mode_revision")),
             conversation_type=conversation_type,
             thread_source=payload.get("thread_source", "user"),
+            ephemeral=bool(payload.get("ephemeral", False)),
             memory_mode=normalize_memory_mode(
                 payload.get("memory_generation_mode", payload.get("memory_mode")),
                 conversation_type=conversation_type,
@@ -467,6 +503,7 @@ class ConversationRecord:
             permission_deny_rules=normalize_permission_deny_rules(payload.get("permission_deny_rules", [])),
             permission_overrides=normalize_permission_overrides(payload.get("permission_overrides", {})),
             summary=str(payload.get("summary") or ""),
+            first_user_text=str(payload.get("first_user_text") or ""),
             compaction_state=payload.get("compaction_state", "clean"),
             compaction_summary=str(payload.get("compaction_summary") or ""),
             committed_compaction_commands=_normalize_committed_compaction_commands(
@@ -495,6 +532,7 @@ class ConversationRecord:
             git_sha=str(payload.get("git_sha") or ""),
             git_origin_url=str(payload.get("git_origin_url") or ""),
             worktree_path=str(payload.get("worktree_path") or ""),
+            worktree_repo_root=str(payload.get("worktree_repo_root") or ""),
             git_isolated=bool(payload.get("git_isolated") or False),
             goal=dict(payload.get("goal") or {}),
             parent_conversation_id=str(payload.get("parent_conversation_id") or ""),
@@ -506,6 +544,7 @@ class ConversationRecord:
             ),
             fork_id=str(payload.get("fork_id") or ""),
             branch_kind=str(payload.get("branch_kind") or ""),
+            history_base=normalize_history_base(payload.get("history_base")),
             merged_into_conversation_id=str(payload.get("merged_into_conversation_id") or ""),
             merged_at=str(payload.get("merged_at") or ""),
         )

@@ -484,3 +484,154 @@ async def test_thread_reuses_exec_policy_across_fresh_turn_builders_and_rebinds_
     finally:
         await thread.close_environments()
         runtime.close(release_lease=True)
+
+
+def _fallback_owner_setup(tmp_path, *, approval_policy="on-request", approved=(), managed=None, sources=(), allow_unsandboxed=True):
+    from backend.permissions.exec_policy import ExecPolicySource
+    missing_native_dir = tmp_path / "__missing_native_execpolicy__"
+    runtime = NativeExecPolicyRuntime(missing_native_dir)
+    assert not runtime.available
+    requirements = ConfigRequirements(raw={"rules": managed} if managed else {})
+    stack = ConfigLayerStack((), requirements)
+    config = AppConfig(llm=LLMSettings(api_key="", provider="custom", model="fallback-test-model"), config_layer_stack=stack)
+    model = ModelExecutionSnapshot(config=config, llm=SimpleNamespace(), provider="custom", model="fallback-test-model", model_info=None)
+    owner = ExecPolicyOwner(home=tmp_path / "home", stack=stack, runtime=runtime)
+    owner._approved_prefixes = tuple(tuple(p) for p in approved)
+    owner.sources = tuple(ExecPolicySource("memory.rules", text) for text in sources)
+    run = RunContext(model_execution=model, exec_policy_owner=owner, user_shell={"path": "/bin/sh", "type": "sh"})
+    permission = PermissionContext(
+        mode="confirm",
+        approval_policy=approval_policy,
+        workspace_root=tmp_path,
+        allow_unsandboxed_commands=allow_unsandboxed,
+    )
+    checker = PermissionChecker(PermissionSettings(
+        builtin_approval_routing=frozenset({"require_confirm", "require_diff_review"})), tmp_path)
+    context = ToolExecutionContext(
+        permission=permission,
+        run_context=run,
+        model_execution=model,
+        workspace_root=tmp_path,
+        permission_checker=checker,
+        sandbox_policy=replace(SandboxPolicy.workspace_default(tmp_path), allow_unsandboxed_commands=allow_unsandboxed),
+    )
+    tool = RunCommandTool(artifact_store=SimpleNamespace())
+    return SimpleNamespace(owner=owner, context=context, checker=checker, tool=tool, model=model, runtime=runtime)
+
+
+def _capture_and_evaluate(host, command: str, *, label: str = "fallback-case"):
+    from backend.agent.final_tool_request import FinalExecutableToolRequest
+    args = {"command": command, "shell": "/bin/sh", "login": False}
+    request = FinalExecutableToolRequest.freeze(
+        ToolCallEvent(id=label, name=host.tool.name, arguments=args),
+        policy_identity=host.tool.policy_identity,
+    )
+    native = host.tool.capture_exec_policy(request, host.context, host.context.permission)
+    perm_ctx = replace(host.context.permission, captured_exec_policy=native)
+    decision = host.checker.evaluate(host.tool.name, args, context=perm_ctx, tool=host.tool)
+    return native, decision
+
+
+@pytest.mark.parametrize(
+    "compound_cmd",
+    [
+        "echo ok; printf second",
+        "echo ok && printf second",
+        "echo ok || printf second",
+        "echo ok | printf second",
+        "echo ok && (printf second)",
+        "echo $(printf second)",
+        "if true; then printf second; fi",
+    ],
+)
+def test_desk013_python_fallback_compound_tail_forbidden_cannot_be_bypassed_by_head_allow(tmp_path, compound_cmd):
+    forbid_printf = {"prefix_rules": [{"pattern": [{"token": "printf"}], "decision": "forbidden", "justification": "printf disallowed"}]}
+    host = _fallback_owner_setup(tmp_path, approved=[["echo"]], managed=forbid_printf)
+    native, decision = _capture_and_evaluate(host, compound_cmd)
+    assert native.kind == "forbidden"
+    assert native.bypass_sandbox is False
+    assert decision.decision == "deny"
+    assert native.first_attempt_override(already_approved=False) == "no_override"
+
+
+def test_desk013_python_fallback_compound_unapproved_tail_does_not_bypass_sandbox(tmp_path):
+    host = _fallback_owner_setup(tmp_path, approval_policy="on-request", approved=[["echo"]])
+    simple_native, simple_decision = _capture_and_evaluate(host, "echo ok")
+    assert simple_native.kind == "skip"
+    assert simple_native.bypass_sandbox is True
+    assert simple_decision.decision == "allow"
+
+    compound_native, compound_decision = _capture_and_evaluate(host, "echo ok; printf second")
+    assert compound_native.parsed_commands == (("echo", "ok"), ("printf", "second"))
+    assert compound_native.kind == "skip"
+    assert compound_native.bypass_sandbox is False
+    assert compound_native.first_attempt_override(already_approved=False) == "no_override"
+    assert compound_decision.decision == "allow"
+
+    both_allowed_host = _fallback_owner_setup(tmp_path, approval_policy="on-request", approved=[["echo"], ["printf"]])
+    both_native, _ = _capture_and_evaluate(both_allowed_host, "echo ok && printf second")
+    assert both_native.kind == "skip"
+    assert both_native.bypass_sandbox is True
+
+    subshell_native, _ = _capture_and_evaluate(both_allowed_host, "echo ok && (printf second)")
+    assert subshell_native.bypass_sandbox is False
+
+
+def test_desk013_python_fallback_compound_tail_prompt_and_untrusted(tmp_path):
+    prompt_user_printf = {"prefix_rules": [{"pattern": [{"token": "printf"}], "decision": "prompt-user", "justification": "human check"}]}
+    host_human = _fallback_owner_setup(tmp_path, approval_policy="on-request", approved=[["echo"]], managed=prompt_user_printf)
+    native_human, _ = _capture_and_evaluate(host_human, "echo ok && printf second")
+    assert native_human.kind == "needs_human_approval"
+    assert native_human.bypass_sandbox is False
+    assert native_human.proposed_amendment is None
+
+    host_untrusted = _fallback_owner_setup(tmp_path, approval_policy="untrusted", approved=[["echo"]])
+    native_untrusted, decision_untrusted = _capture_and_evaluate(host_untrusted, "echo ok; printf second")
+    assert native_untrusted.kind == "needs_approval"
+    assert native_untrusted.bypass_sandbox is False
+    assert decision_untrusted.decision != "allow"
+
+
+def test_desk013_python_fallback_consumes_trusted_sources_under_never_and_validates_rules(tmp_path):
+    host = _fallback_owner_setup(
+        tmp_path,
+        approval_policy="never",
+        approved=[["echo"]],
+        sources=['prefix_rule(pattern=["printf"], decision="forbidden", justification="blocked in source")'],
+    )
+    native_single, decision_single = _capture_and_evaluate(host, "printf second")
+    assert native_single.kind == "forbidden"
+    assert native_single.bypass_sandbox is False
+    assert decision_single.decision == "deny"
+
+    native_compound, decision_compound = _capture_and_evaluate(host, "echo ok && printf second")
+    assert native_compound.kind == "forbidden"
+    assert native_compound.bypass_sandbox is False
+    assert decision_compound.decision == "deny"
+
+    host_prompt_never = _fallback_owner_setup(
+        tmp_path,
+        approval_policy="never",
+        approved=[["echo"]],
+        sources=['prefix_rule(pattern=["printf"], decision="prompt")'],
+    )
+    native_prompt_never, _ = _capture_and_evaluate(host_prompt_never, "echo ok; printf second")
+    assert native_prompt_never.kind == "forbidden"
+    assert native_prompt_never.bypass_sandbox is False
+
+    # Starlark loop + def + match validation under Python fallback
+    home = tmp_path / "rules_home"
+    (home / "rules").mkdir(parents=True, exist_ok=True)
+    (home / "rules" / "default.rules").write_text(
+        'def add(verb):\n    prefix_rule(pattern=["git", verb], decision="allow")\nfor verb in ["status", "diff"]:\n    add(verb)\n',
+        encoding="utf-8",
+    )
+    stack = ConfigLayerStack((ConfigLayer(ConfigLayerSource("user", file=str(home / "config.toml")), {}),))
+    owner = ExecPolicyOwner(home=home, stack=stack, runtime=NativeExecPolicyRuntime(tmp_path / "__missing__"))
+    assert owner.load_warning is None
+    assert owner._current_inspection["policy"]["allowed_prefixes"] == [["git", "diff"], ["git", "status"]]
+
+    (home / "rules" / "default.rules").write_text('prefix_rule(pattern=["git"], match=[["hg"]])', encoding="utf-8")
+    bad_owner = ExecPolicyOwner(home=home, stack=stack, runtime=NativeExecPolicyRuntime(tmp_path / "__missing__"))
+    assert bad_owner.load_warning is not None
+    assert bad_owner.load_warning.error.location["path"].endswith("default.rules")

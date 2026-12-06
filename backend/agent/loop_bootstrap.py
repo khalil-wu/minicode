@@ -136,6 +136,59 @@ async def bootstrap_agent_loop(
     request: AgentLoopBootstrapRequest,
 ) -> AsyncIterator[AgentEvent | AgentLoopBootstrap]:
     """Prepare one turn before skill activation and model iterations begin."""
+    from contextlib import aclosing
+
+    tracker: dict[str, Any] = {
+        "turn_kernel_owned": request.turn_kernel is None,
+        "turn_kernel": None,
+        "policy_task": None,
+        "permission_grants": None,
+        "permission_turn_id": "",
+        "completed": False,
+    }
+    try:
+        async with aclosing(_bootstrap_agent_loop_impl(request, tracker)) as stream:
+            async for item in stream:
+                if isinstance(item, AgentLoopBootstrap):
+                    tracker["completed"] = True
+                yield item
+    except BaseException as exc:
+        if not tracker["completed"]:
+            policy_task = tracker.get("policy_task")
+            if policy_task is not None and not policy_task.done():
+                policy_task.cancel()
+            if policy_task is not None:
+                await asyncio.gather(policy_task, return_exceptions=True)
+            grants = tracker.get("permission_grants")
+            if grants is not None:
+                try:
+                    grants.end_turn(str(tracker.get("permission_turn_id") or ""))
+                except Exception:
+                    pass
+            owned_kernel = tracker.get("turn_kernel")
+            if (
+                tracker.get("turn_kernel_owned")
+                and owned_kernel is not None
+                and not getattr(owned_kernel, "completion_emitted", False)
+            ):
+                status = "cancelled" if isinstance(exc, asyncio.CancelledError) else "failed"
+                reason = "interrupted" if status == "cancelled" else "bootstrap_failed"
+                try:
+                    owned_kernel.complete_run_record(
+                        status,
+                        summary=reason,
+                        terminal_reason=reason,
+                        error="" if status == "cancelled" else str(exc)[:500],
+                    )
+                except Exception:
+                    pass
+        raise
+
+
+async def _bootstrap_agent_loop_impl(
+    request: AgentLoopBootstrapRequest,
+    _tracker: dict[str, Any],
+) -> AsyncIterator[AgentEvent | AgentLoopBootstrap]:
 
     user_message = request.user_message
     skill_manager = request.skill_manager
@@ -187,9 +240,30 @@ async def bootstrap_agent_loop(
     settings = request.agent_settings or AgentSettings()
     rollout_budget = resolved_metadata.get("_rollout_budget")
     if not isinstance(rollout_budget, RolloutBudget):
-        rollout_budget = RolloutBudget(
-            token_limit=max(0, int(settings.max_turn_tokens or 0))
-        )
+        from backend.agent.rollout_budget import RolloutBudgetConfig
+
+        raw_rb = resolved_metadata.get("rollout_budget_config")
+        if isinstance(raw_rb, RolloutBudgetConfig):
+            rollout_budget = RolloutBudget(config=raw_rb)
+        elif isinstance(raw_rb, dict):
+            rollout_budget = RolloutBudget(
+                config=RolloutBudgetConfig(
+                    limit_tokens=max(
+                        0,
+                        int(raw_rb.get("limit_tokens", settings.max_turn_tokens or 0) or 0),
+                    ),
+                    enforce_limit=bool(raw_rb.get("enforce_limit", True)),
+                    reminder_at_remaining_tokens=tuple(
+                        int(v) for v in (raw_rb.get("reminder_at_remaining_tokens") or ())
+                    ),
+                    sampling_token_weight=float(raw_rb.get("sampling_token_weight", 1.0)),
+                    prefill_token_weight=float(raw_rb.get("prefill_token_weight", 1.0)),
+                )
+            )
+        else:
+            rollout_budget = RolloutBudget(
+                token_limit=max(0, int(settings.max_turn_tokens or 0))
+            )
     resolved_metadata["_rollout_budget"] = rollout_budget
 
     budget = request.token_budget or TokenBudget()
@@ -237,7 +311,11 @@ async def bootstrap_agent_loop(
         context.bind_context_window_model(model_snapshot,
             startup=context._context_window_source_config is None,
             inherit_activation=resolved_metadata.get("fork_turns", resolved_metadata.get("_fork_turns")) == "all")
-        register_context_window_tools(request.tool_registry, context._context_window_config)
+        register_context_window_tools(
+            request.tool_registry,
+            context._context_window_config,
+            model_messages=getattr(getattr(model_snapshot.config, "llm", None), "model_messages", None),
+        )
     else:
         context.configure_context_window(context_tool.config if context_tool is not None else None)
     if run_context.llm_turn_context is not None:
@@ -286,6 +364,7 @@ async def bootstrap_agent_loop(
         initial_user_message=user_message,
         run_context=run_context,
     )
+    _tracker["turn_kernel"] = turn_kernel
     for event in turn_kernel.start_events():
         yield event
     context.bind_history_notes(
@@ -358,6 +437,7 @@ async def bootstrap_agent_loop(
         # Native policy parsing is independent of environment/MCP discovery.
         # Join before constructing the network step or publishing tool policy.
         policy_task = asyncio.create_task(to_thread_cancel_safe(ExecPolicyOwner, home=home, stack=turn_config_stack))
+        _tracker["policy_task"] = policy_task
         retain_cleanup_task(policy_task, run_context.lifecycle_cleanup_tasks)
     from backend.skills.manager import SkillManager
 
@@ -397,9 +477,6 @@ async def bootstrap_agent_loop(
     )
     if requirement_violation is not None:
         raise requirement_violation
-    requirement_source = ""
-    if requirement_violation is not None and requirement_violation.source is not None:
-        requirement_source = str(requirement_violation.source)
     approval_source = managed_requirements.source_for("allowed_approval_policies")
     sandbox_source = managed_requirements.source_for("allowed_sandbox_modes")
     effective_permission_context = replace(
@@ -410,15 +487,8 @@ async def bootstrap_agent_loop(
         sandbox_mode=managed_requirements.sandbox_mode_for_permission_mode(
             resolved_mode, sandbox_mode=effective_permission_context.sandbox_mode,
         ),
-        requirements_source=(
-            requirement_source
-            or str(approval_source or sandbox_source or "")
-        ),
-        source=(
-            effective_permission_context.source
-            if requirement_violation is None
-            else f"managed_requirements:{requirement_source or 'system'}"
-        ),
+        requirements_source=str(approval_source or sandbox_source or ""),
+        source=effective_permission_context.source,
     )
     if managed_requirements.filesystem_deny_read:
         managed_constraints = {
@@ -559,7 +629,9 @@ async def bootstrap_agent_loop(
         workspace_root=Path(workspace_root).expanduser().resolve() if workspace_root else None,
     )
 
-    def _normalize_live_permission(current: PermissionContext) -> PermissionContext:
+    def _normalize_live_permission_with_policy(
+        current: PermissionContext,
+    ) -> tuple[PermissionContext, Any]:
         live_mode, live_violation = managed_requirements.resolve_permission_mode(
             current.mode, sandbox_mode=current.sandbox_mode, approval_policy=current.approval_policy_value(),
         )
@@ -591,14 +663,10 @@ async def bootstrap_agent_loop(
                 live_mode, sandbox_mode=current.sandbox_mode,
             ),
             filesystem_constraints=_with_skill_read_roots(live_constraints),
-            requirements_source=(
-                str(live_violation.source)
-                if live_violation is not None and live_violation.source is not None
-                else effective_permission_context.requirements_source
-            ),
+            requirements_source=effective_permission_context.requirements_source,
         )
         live_policy = _sandbox_policy_for(normalized)
-        return replace(
+        resolved = replace(
             normalized,
             **({"allow_unsandboxed_commands": live_policy.allow_unsandboxed_commands,
                 "sandbox_fail_if_unavailable": live_policy.fail_if_unavailable,
@@ -608,6 +676,11 @@ async def bootstrap_agent_loop(
             conversation_id=conversation_id,
             workspace_root=Path(workspace_root).expanduser().resolve() if workspace_root else None,
         )
+        return resolved, live_policy
+
+    def _normalize_live_permission(current: PermissionContext) -> PermissionContext:
+        normalized, _policy = _normalize_live_permission_with_policy(current)
+        return normalized
 
     hook_scope_id = str(session_id or "").strip() if run_context.is_subagent else conversation_id or str(session_id or "").strip()
     context.bind_background_commands(background_manager)
@@ -651,6 +724,8 @@ async def bootstrap_agent_loop(
             else "" if run_context.turn_environments is not None else "local"),
     )
     tool_context.permission_grants.begin_turn(tool_context.turn_id)
+    _tracker["permission_grants"] = tool_context.permission_grants
+    _tracker["permission_turn_id"] = tool_context.turn_id
     if policy_task is not None:
         owner = await asyncio.shield(policy_task)
         if owner.load_warning is not None and emit_event is not None:
@@ -670,6 +745,9 @@ async def bootstrap_agent_loop(
         from backend.mcp.node_repl import register_node_companion
 
         await register_node_companion(run_context, request.tool_registry, agent_session, execution=run_context.model_execution)
+        from backend.mcp.artifact_template_picker import register_artifact_template_picker
+
+        await register_artifact_template_picker(run_context, request.tool_registry, execution=run_context.model_execution)
         from backend.mcp.cua_repl import register_cua_companion
 
         await register_cua_companion(run_context, agent_session, execution=run_context.model_execution)
@@ -686,8 +764,7 @@ async def bootstrap_agent_loop(
     def _commit_live_permission_context(
         current: PermissionContext,
     ) -> tuple[PermissionContext, Any]:
-        normalized = _normalize_live_permission(current)
-        policy = _sandbox_policy_for(normalized)
+        normalized, policy = _normalize_live_permission_with_policy(current)
         tool_context.permission = normalized
         tool_context.sandbox_policy = policy
         tool_context.allow_network = bool(policy.allow_network) if policy is not None else False
@@ -791,6 +868,16 @@ async def bootstrap_agent_loop(
         tool_registry=request.tool_registry,
         tool_context=tool_context,
     )
+    if run_context.turn_environments is not None:
+        from backend.hooks.environment import with_environment_hooks
+
+        turn_hook_manager = with_environment_hooks(
+            tool_context,
+            run_context.turn_environments.turn_environments(),
+            parent=hook_manager,
+        )
+        if turn_hook_manager is not None:
+            hook_manager = turn_hook_manager
     run_context.hook_manager = hook_manager
     context.bind_hook_manager(hook_manager)
     from backend.network.approval import NetworkApprovalService
@@ -837,8 +924,11 @@ async def bootstrap_agent_loop(
     watch_paths = getattr(preflight, "watch_paths", ())
     if initial_user_message:
         resolved_metadata["hook_initial_user_message"] = initial_user_message
+        tool_context.metadata["hook_initial_user_message"] = initial_user_message
     if watch_paths:
-        resolved_metadata["hook_watch_paths"] = list(watch_paths)
+        watch_list = list(watch_paths)
+        resolved_metadata["hook_watch_paths"] = watch_list
+        tool_context.metadata["hook_watch_paths"] = list(watch_list)
     if not run_context.is_subagent and run_context.response_capture is None:
         register_hook_manager_for_session(
             hook_scope_id,
@@ -899,3 +989,31 @@ async def bootstrap_agent_loop(
 
     await start_remote_board_notifications(tool_context)
     yield bootstrap_result
+
+
+async def cleanup_failed_bootstrap(
+    context_builder: Any,
+    state: Any,
+    run_context: Any,
+) -> None:
+    """Clean up resources acquired before loop bootstrap failed or was cancelled."""
+    from backend.agent.terminal_projection import finish_loop_resources
+
+    bound_tool_ctx = (
+        getattr(context_builder, "_tool_execution_context", None)
+        if context_builder is not None
+        else None
+    )
+    if bound_tool_ctx is not None and getattr(bound_tool_ctx, "permission_grants", None) is not None:
+        try:
+            bound_tool_ctx.permission_grants.end_turn(getattr(bound_tool_ctx, "turn_id", ""))
+        except Exception:
+            pass
+    if run_context is not None:
+        pending_tasks = list(run_context.lifecycle_cleanup_tasks)
+        for pending in pending_tasks:
+            if not pending.done():
+                pending.cancel()
+        if pending_tasks:
+            await asyncio.gather(*pending_tasks, return_exceptions=True)
+        await finish_loop_resources(state, run_context)

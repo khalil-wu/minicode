@@ -40,6 +40,11 @@ class TurnDeadlineController:
         self.turn_deadline = started_at + limit if limit > 0 else None
         return started_at
 
+    def reset(self) -> None:
+        """Clear turn timing so a reused controller can start a fresh turn."""
+        self.turn_started_at = None
+        self.turn_deadline = None
+
     def elapsed(self, *, now: float | None = None) -> float:
         current = time.monotonic() if now is None else float(now)
         return (
@@ -165,6 +170,7 @@ class TurnBudgetController:
             max_retries=self.max_retries,
             max_turn_tokens=self.max_turn_tokens,
             max_turn_cost_usd=self.max_turn_cost_usd,
+            _unpriced_cost_reported=self._unpriced_cost_reported,
         )
 
     def evaluate(

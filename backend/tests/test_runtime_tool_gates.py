@@ -207,7 +207,7 @@ def test_clock_and_sleep_share_source_model_and_feature_selection_with_execution
     policy = policy_for(registry, config, info=model_info(supported))
     schemas = registry.get_schemas(toolset_policy=policy)
     names = {schema["function"]["name"] for schema in schemas}
-    assert ("clock__curr_time" in names, "sleep" in names) == (time_visible, sleep_visible)
+    assert ("clock__curr_time" in names, "clock__sleep" in names) == (time_visible, sleep_visible)
     if time_visible:
         clock_schema = next(schema for schema in schemas if schema["function"]["name"] == "clock__curr_time")
         assert clock_schema["_minicode_namespace"] == {
@@ -215,7 +215,14 @@ def test_clock_and_sleep_share_source_model_and_feature_selection_with_execution
             "description": "Tools for reading and waiting on time.",
             "tool_name": "curr_time",
         }
-    for name, visible in (("clock__curr_time", time_visible), ("sleep", sleep_visible)):
+    if sleep_visible:
+        sleep_schema = next(schema for schema in schemas if schema["function"]["name"] == "clock__sleep")
+        assert sleep_schema["_minicode_namespace"] == {
+            "name": "clock",
+            "description": "Tools for reading and waiting on time.",
+            "tool_name": "sleep",
+        }
+    for name, visible in (("clock__curr_time", time_visible), ("clock__sleep", sleep_visible)):
         # An explicit active selection cannot reopen a tool disabled by its source gate.
         forced = policy.with_active_tool_selection([name])
         context = ToolExecutionContext(permission=PermissionContext(), metadata={ACTIVE_TOOLSET_POLICY_METADATA_KEY: forced})
@@ -225,18 +232,18 @@ def test_clock_and_sleep_share_source_model_and_feature_selection_with_execution
 def test_factory_and_next_step_register_only_the_tools_enabled_for_that_snapshot(tmp_path):
     off = configured({"features": {"goals": False, "multi_agent": False}})
     registry = build_tool_registry(ArtifactStore(storage_dir=tmp_path / "artifacts"), config=off, workspace_root=None)
-    assert all(registry.get_tool(name) is None for name in ("sleep", "clock__curr_time", "curr_time", "update_plan", "create_goal",
+    assert all(registry.get_tool(name) is None for name in ("clock__sleep", "sleep", "clock__curr_time", "curr_time", "update_plan", "create_goal",
         "request_user_input_async", "send_message_to_user_async"))
     on = configured({"features": {"goals": True, "send_message_to_user_async": True,
         "current_time_reminder": {"enabled": True, "sleep_tool": True}}, "tools": {"update_plan": {"enabled": True}}})
     policy = policy_for(registry, on, info=model_info(("request_user_input_async",)))
     names = {schema["function"]["name"] for schema in registry.get_schemas(toolset_policy=policy)}
-    assert {"sleep", "clock__curr_time", "update_plan", "create_goal", "request_user_input_async", "send_message_to_user_async"} <= names
-    assert "curr_time" not in names
+    assert {"clock__sleep", "clock__curr_time", "update_plan", "create_goal", "request_user_input_async", "send_message_to_user_async"} <= names
+    assert "curr_time" not in names and "sleep" not in names
     assert "task" in names
     disabled = policy_for(registry, off, info=model_info())
     names = {schema["function"]["name"] for schema in registry.get_schemas(toolset_policy=disabled)}
-    assert not {"sleep", "clock__curr_time", "curr_time", "update_plan", "create_goal", "request_user_input_async", "send_message_to_user_async"} & names
+    assert not {"clock__sleep", "sleep", "clock__curr_time", "curr_time", "update_plan", "create_goal", "request_user_input_async", "send_message_to_user_async"} & names
     assert "task" not in names
 
 

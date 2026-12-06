@@ -1,0 +1,492 @@
+{
+  "hashes": {
+    "frontend/src.v2/composer/QueuedMessageList.tsx": "b11cc67aba7c0403b6c697c2d8038c296f30fdbf389b3044147fba5845b33ed2",
+    "frontend/src.v2/chat/openSideChat.ts": "154babddcf786e71190242fe934c27a8dce807d4e80909187cc26e1e95cd57cd",
+    "frontend/src.v2/panels/SideChatPanel.tsx": "a6589a0183e349603bdac1c942bfa020c7bc71de70afc752e31f86b9a5960292",
+    "frontend/src.v2/stores/chat-slice.ts": "984d45cfae5a7b128bcf5c45f85f75768ad26136af7794f94455921984ec0bb2",
+    "frontend/src.v2/composer/contextPayload.ts": "85f70a44b477f3fc748271d2264bb687158a6241acdb31a616754a6e5391319a",
+    "frontend/src.v2/lib/diff-comments.ts": "267ab5acb077e0fdc3fb20447a9ad4603551a8cdfb68af44ad8b382d7ebc1e95",
+    "webview.asar:webview/assets/async/852088.3d517e9177.js": "0f748f0ba8610aecfdee74c941c49227e1844dcb41649bca23f3323c4659ae3c"
+  },
+  "extracted": {
+    "side-transfer-menu-async": {
+      "file": "frontend/src.v2/composer/QueuedMessageList.tsx",
+      "startLine": 446,
+      "endLine": 474
+    },
+    "ensureSideChat": {
+      "file": "frontend/src.v2/stores/chat-slice.ts",
+      "startLine": 1992,
+      "endLine": 2007
+    },
+    "setSideChatDraft": {
+      "file": "frontend/src.v2/stores/chat-slice.ts",
+      "startLine": 2015,
+      "endLine": 2021
+    },
+    "openNewSideChat": {
+      "file": "frontend/src.v2/chat/openSideChat.ts",
+      "startLine": 423,
+      "endLine": 475
+    },
+    "submitWithBehavior": {
+      "file": "frontend/src.v2/panels/SideChatPanel.tsx",
+      "startLine": 344,
+      "endLine": 438
+    },
+    "actual-reference-side-transfer": {
+      "file": "reference.js",
+      "startLine": 5,
+      "endLine": 5,
+      "startCharacter": 493711,
+      "endCharacterExclusive": 494665
+    }
+  },
+  "local": [
+    {
+      "original": {
+        "id": "queued-user-a",
+        "queueMessageId": "queued-a",
+        "content": "Please address this.",
+        "backendContent": "File reference: /repo/src/parser.ts\nSelected code:\nSELECTED_SOURCE_BYTES\n\nPlease address this.",
+        "contextRefs": [
+          {
+            "kind": "file",
+            "name": "parser.ts",
+            "path": "/repo/src/parser.ts",
+            "workspaceRoot": "/repo",
+            "text": "SELECTED_SOURCE_BYTES",
+            "range": {
+              "startLineNumber": 11,
+              "startColumn": 1,
+              "endLineNumber": 13,
+              "endColumn": 9
+            }
+          }
+        ],
+        "quotedMessage": {
+          "id": "quoted-a",
+          "role": "assistant",
+          "content": "QUOTE_BYTES"
+        },
+        "attachmentRefs": [
+          {
+            "id": "image-a",
+            "artifactId": "artifact-a",
+            "name": "image.png",
+            "mediaType": "image/png",
+            "kind": "image"
+          }
+        ]
+      },
+      "removed": [
+        {
+          "id": "main-a",
+          "messageId": "queued-user-a",
+          "options": {
+            "preserveAttachments": true
+          }
+        }
+      ],
+      "scheduled": [
+        {
+          "id": "side-new",
+          "prompt": "Please address this."
+        }
+      ],
+      "created": {
+        "id": "side-new",
+        "messages": [],
+        "isStreaming": false,
+        "draft": "Please address this.",
+        "parentConversationId": "main-a",
+        "attachments": [
+          {
+            "id": "side-transfer-queued-user-a-0",
+            "name": "image.png",
+            "type": "image/png",
+            "size": 0,
+            "status": "ready",
+            "conversationId": "main-a",
+            "workspaceRoot": "/repo",
+            "artifactId": "artifact-a",
+            "attachment": {
+              "artifact_id": "artifact-a",
+              "name": "image.png",
+              "media_type": "image/png"
+            }
+          }
+        ],
+        "contextRefs": [],
+        "workspaceRoot": "/repo",
+        "permissionMode": "confirm"
+      },
+      "submitted": {
+        "displayContent": "Please address this.",
+        "backendContent": "Please address this.",
+        "conversationId": "side-new",
+        "attachments": [
+          {
+            "artifact_id": "artifact-a",
+            "name": "image.png",
+            "media_type": "image/png"
+          }
+        ],
+        "attachmentRefs": [
+          {
+            "artifactId": "artifact-a",
+            "name": "image.png"
+          }
+        ],
+        "contextRefs": [],
+        "allowWhileStreaming": false,
+        "busyBehavior": "queue",
+        "userMessageFormat": "plain",
+        "awaitAdmission": true
+      }
+    },
+    {
+      "original": {
+        "id": "queued-user-a",
+        "queueMessageId": "queued-a",
+        "content": "Please address this.",
+        "backendContent": "\n# Diff comments:\n\n## User Comment 1\nFile: src/parser.ts\nSide: R\nLines: 12\nComment:\nPreserve this validation.\n\n## My request:\nPlease address this.\n",
+        "contextRefs": [
+          {
+            "kind": "diff_comment",
+            "name": "parser.ts",
+            "path": "src/parser.ts",
+            "comment": {
+              "type": "comment",
+              "content": [
+                {
+                  "content_type": "text",
+                  "text": "Preserve this validation."
+                }
+              ],
+              "position": {
+                "path": "src/parser.ts",
+                "side": "right",
+                "line": 12
+              }
+            }
+          }
+        ],
+        "quotedMessage": {
+          "id": "quoted-a",
+          "role": "assistant",
+          "content": "QUOTE_BYTES"
+        },
+        "attachmentRefs": [
+          {
+            "id": "image-a",
+            "artifactId": "artifact-a",
+            "name": "image.png",
+            "mediaType": "image/png",
+            "kind": "image"
+          }
+        ]
+      },
+      "removed": [
+        {
+          "id": "main-a",
+          "messageId": "queued-user-a",
+          "options": {
+            "preserveAttachments": true
+          }
+        }
+      ],
+      "scheduled": [
+        {
+          "id": "side-new",
+          "prompt": "Please address this."
+        }
+      ],
+      "created": {
+        "id": "side-new",
+        "messages": [],
+        "isStreaming": false,
+        "draft": "Please address this.",
+        "parentConversationId": "main-a",
+        "attachments": [
+          {
+            "id": "side-transfer-queued-user-a-0",
+            "name": "image.png",
+            "type": "image/png",
+            "size": 0,
+            "status": "ready",
+            "conversationId": "main-a",
+            "workspaceRoot": "/repo",
+            "artifactId": "artifact-a",
+            "attachment": {
+              "artifact_id": "artifact-a",
+              "name": "image.png",
+              "media_type": "image/png"
+            }
+          }
+        ],
+        "contextRefs": [],
+        "workspaceRoot": "/repo",
+        "permissionMode": "confirm"
+      },
+      "submitted": {
+        "displayContent": "Please address this.",
+        "backendContent": "Please address this.",
+        "conversationId": "side-new",
+        "attachments": [
+          {
+            "artifact_id": "artifact-a",
+            "name": "image.png",
+            "media_type": "image/png"
+          }
+        ],
+        "attachmentRefs": [
+          {
+            "artifactId": "artifact-a",
+            "name": "image.png"
+          }
+        ],
+        "contextRefs": [],
+        "allowWhileStreaming": false,
+        "busyBehavior": "queue",
+        "userMessageFormat": "plain",
+        "awaitAdmission": true
+      }
+    },
+    {
+      "original": {
+        "id": "queued-user-a",
+        "queueMessageId": "queued-a",
+        "content": "Please address this.",
+        "backendContent": "Please address this.",
+        "contextRefs": [],
+        "quotedMessage": null,
+        "attachmentRefs": [
+          {
+            "id": "image-a",
+            "artifactId": "artifact-a",
+            "name": "image.png",
+            "mediaType": "image/png",
+            "kind": "image"
+          }
+        ]
+      },
+      "removed": [
+        {
+          "id": "main-a",
+          "messageId": "queued-user-a",
+          "options": {
+            "preserveAttachments": true
+          }
+        }
+      ],
+      "scheduled": [
+        {
+          "id": "side-new",
+          "prompt": "Please address this."
+        }
+      ],
+      "created": {
+        "id": "side-new",
+        "messages": [],
+        "isStreaming": false,
+        "draft": "Please address this.",
+        "parentConversationId": "main-a",
+        "attachments": [
+          {
+            "id": "side-transfer-queued-user-a-0",
+            "name": "image.png",
+            "type": "image/png",
+            "size": 0,
+            "status": "ready",
+            "conversationId": "main-a",
+            "workspaceRoot": "/repo",
+            "artifactId": "artifact-a",
+            "attachment": {
+              "artifact_id": "artifact-a",
+              "name": "image.png",
+              "media_type": "image/png"
+            }
+          }
+        ],
+        "contextRefs": [],
+        "workspaceRoot": "/repo",
+        "permissionMode": "confirm"
+      },
+      "submitted": {
+        "displayContent": "Please address this.",
+        "backendContent": "Please address this.",
+        "conversationId": "side-new",
+        "attachments": [
+          {
+            "artifact_id": "artifact-a",
+            "name": "image.png",
+            "media_type": "image/png"
+          }
+        ],
+        "attachmentRefs": [
+          {
+            "artifactId": "artifact-a",
+            "name": "image.png"
+          }
+        ],
+        "contextRefs": [],
+        "allowWhileStreaming": false,
+        "busyBehavior": "queue",
+        "userMessageFormat": "plain",
+        "awaitAdmission": true
+      }
+    }
+  ],
+  "reference": {
+    "original": {
+      "id": "queue-a",
+      "cwd": "/repo",
+      "text": "Please address this.",
+      "context": {
+        "prompt": "Please address this.",
+        "addedFiles": [
+          {
+            "kind": "file",
+            "name": "parser.ts",
+            "path": "/repo/src/parser.ts",
+            "workspaceRoot": "/repo",
+            "text": "SELECTED_SOURCE_BYTES",
+            "range": {
+              "startLineNumber": 11,
+              "startColumn": 1,
+              "endLineNumber": 13,
+              "endColumn": 9
+            }
+          }
+        ],
+        "commentAttachments": [
+          {
+            "type": "comment",
+            "content": [
+              {
+                "content_type": "text",
+                "text": "Preserve this validation."
+              }
+            ],
+            "position": {
+              "path": "src/parser.ts",
+              "side": "right",
+              "line": 12
+            }
+          }
+        ],
+        "fileAttachments": [],
+        "imageAttachments": [],
+        "selectedTextAttachments": [
+          {
+            "text": "SELECTED_SOURCE_BYTES"
+          }
+        ]
+      }
+    },
+    "submissionCall": {
+      "scope": {},
+      "turnTrigger": "queued_side_chat",
+      "managerHostId": "local",
+      "hostId": "local",
+      "context": {
+        "prompt": "Please address this.",
+        "addedFiles": [
+          {
+            "kind": "file",
+            "name": "parser.ts",
+            "path": "/repo/src/parser.ts",
+            "workspaceRoot": "/repo",
+            "text": "SELECTED_SOURCE_BYTES",
+            "range": {
+              "startLineNumber": 11,
+              "startColumn": 1,
+              "endLineNumber": 13,
+              "endColumn": 9
+            }
+          }
+        ],
+        "commentAttachments": [
+          {
+            "type": "comment",
+            "content": [
+              {
+                "content_type": "text",
+                "text": "Preserve this validation."
+              }
+            ],
+            "position": {
+              "path": "src/parser.ts",
+              "side": "right",
+              "line": 12
+            }
+          }
+        ],
+        "fileAttachments": [],
+        "imageAttachments": [],
+        "selectedTextAttachments": [
+          {
+            "text": "SELECTED_SOURCE_BYTES"
+          }
+        ],
+        "workspaceRoots": [
+          "/repo"
+        ]
+      },
+      "targetConversationId": "side-a",
+      "cwd": "/repo",
+      "agentMode": "auto",
+      "permissionProfileId": null,
+      "activeCollaborationMode": null,
+      "restoreMessage": {
+        "id": "queue-a",
+        "cwd": "/repo",
+        "text": "Please address this.",
+        "context": {
+          "prompt": "Please address this.",
+          "addedFiles": [
+            {
+              "kind": "file",
+              "name": "parser.ts",
+              "path": "/repo/src/parser.ts",
+              "workspaceRoot": "/repo",
+              "text": "SELECTED_SOURCE_BYTES",
+              "range": {
+                "startLineNumber": 11,
+                "startColumn": 1,
+                "endLineNumber": 13,
+                "endColumn": 9
+              }
+            }
+          ],
+          "commentAttachments": [
+            {
+              "type": "comment",
+              "content": [
+                {
+                  "content_type": "text",
+                  "text": "Preserve this validation."
+                }
+              ],
+              "position": {
+                "path": "src/parser.ts",
+                "side": "right",
+                "line": 12
+              }
+            }
+          ],
+          "fileAttachments": [],
+          "imageAttachments": [],
+          "selectedTextAttachments": [
+            {
+              "text": "SELECTED_SOURCE_BYTES"
+            }
+          ]
+        }
+      },
+      "clientUserMessageId": "queue-a"
+    }
+  },
+  "limitations": "Exact local queue-menu async callback, openNewSideChat, ensureSideChat/setSideChatDraft and submitWithBehavior; actual contextPayload module. Queued cancellation is a success fixture; store, rendering, transport, IDs and attachment normalization are memory fixtures. Reference exact transfer callback through captured seW7.bD call; transfer manager, new-thread creator and preparation are fixtures. Final reference seW7 consumer read separately, not dynamically executed. No live store, network, account, model or queue mutation."
+}

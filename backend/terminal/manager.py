@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import codecs
 import inspect
 import logging
 import os
@@ -12,6 +13,7 @@ import time
 import uuid
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 from typing import Any, Callable, Coroutine
 
 from backend.agent.execution_lifecycle import ExecutionLifecycle
@@ -22,9 +24,12 @@ from backend.async_cleanup import (
 from backend.sandbox import SandboxPolicy, SandboxRunner
 from backend.terminal.task_output import (
     DurableTaskOutput,
+    _decode_bounded_utf8_prefix,
+    _join_output_preview,
     cleanup_task_output_owner,
     delete_task_output,
     format_task_output,
+    preview_text_output,
 )
 from backend.terminal.task_persistence import (
     PersistedTaskState,
@@ -39,7 +44,30 @@ from backend.tools.base import MAX_TOOL_RESULT_BYTES, truncate_text_tail
 
 logger = logging.getLogger(__name__)
 
-MAX_BACKGROUND_COMMANDS = 10
+MAX_BACKGROUND_COMMANDS = 64
+UNIFIED_EXEC_PROTECTED_MRU = 8
+UNIFIED_EXEC_WARNING_THRESHOLD = 48
+# Codex parity (codex-rs/core/src/unified_exec/process_manager.rs:93-104):
+# non-interactive safety environment variables applied to Unified Exec processes.
+UNIFIED_EXEC_ENV: dict[str, str] = {
+    "NO_COLOR": "1",
+    "TERM": "dumb",
+    "LANG": "C.UTF-8",
+    "LC_CTYPE": "C.UTF-8",
+    "LC_ALL": "C.UTF-8",
+    "COLORTERM": "",
+    "PAGER": "cat",
+    "GIT_PAGER": "cat",
+    "GH_PAGER": "cat",
+    "CODEX_CI": "1",
+}
+
+
+def apply_unified_exec_env(env_overrides: dict[str, str] | None = None) -> dict[str, str]:
+    """Apply Codex UNIFIED_EXEC_ENV non-interactive safety overrides onto process env."""
+    merged = dict(env_overrides) if env_overrides else {}
+    merged.update(UNIFIED_EXEC_ENV)
+    return merged
 # cc LocalShellTask.tsx: check output growth every 5s and notify once when the
 # output has not grown for 45s and the tail looks like an interactive prompt.
 STALL_CHECK_INTERVAL_SECONDS = 5.0
@@ -63,6 +91,170 @@ def _stall_tail_looks_like_prompt(output: str) -> bool:
 
     return any(pattern.search(last_line) for pattern in _STALL_PROMPT_RE)
 MAX_BACKGROUND_LIVE_TAIL = MAX_TOOL_RESULT_BYTES
+UNIFIED_EXEC_PENDING_MAX_BYTES = 1024 * 1024
+
+
+@dataclass(frozen=True, slots=True)
+class ConsumedOutputChunk:
+    """One incrementally consumed model-facing terminal output delta."""
+
+    text: str
+    truncated: bool
+    output_path: str
+    raw_bytes: int
+    next_cursor: int | None
+    end_cursor: int | None
+    omitted_bytes: int = 0
+
+
+def _strip_leading_utf8_continuations(data: bytes | bytearray) -> tuple[bytes, int]:
+    """Drop leading UTF-8 continuation bytes so tail slices start on a valid codepoint."""
+    idx = 0
+    length = len(data)
+    while idx < length and (data[idx] & 0xC0) == 0x80:
+        idx += 1
+    return bytes(data[idx:]), idx
+
+
+def _utf8_complete_end(stream: Any, start: int, size: int, *, at_eof: bool) -> int:
+    """Return the byte offset <= size excluding any incomplete trailing UTF-8 sequence while running."""
+    if at_eof or size <= start:
+        return size
+    probe_len = min(size - start, 4)
+    stream.seek(size - probe_len)
+    probe = stream.read(probe_len)
+    if not probe:
+        return size
+    for offset in range(len(probe) - 1, -1, -1):
+        lead = probe[offset]
+        if (lead & 0xC0) == 0x80:
+            continue
+        if lead < 0x80:
+            return size
+        if (lead & 0xE0) == 0xC0:
+            expected = 2
+        elif (lead & 0xF0) == 0xE0:
+            expected = 3
+        elif (lead & 0xF8) == 0xF0:
+            expected = 4
+        else:
+            return size
+        avail = len(probe) - offset
+        return size - avail if avail < expected else size
+    return size
+
+
+class _BoundedPendingOutputBuffer:
+    """Bounded head/tail pending buffer for in-memory commands without a durable output file."""
+
+    def __init__(self, max_bytes: int = UNIFIED_EXEC_PENDING_MAX_BYTES) -> None:
+        self._max_bytes = max(1, int(max_bytes))
+        self._head_budget = self._max_bytes // 2
+        self._tail_budget = self._max_bytes - self._head_budget
+        self._head = bytearray()
+        self._tail = bytearray()
+        self._omitted_bytes = 0
+        self._total_bytes = 0
+
+    def push_text(self, piece: str) -> None:
+        if not piece:
+            return
+        encoded = piece.encode("utf-8")
+        self._total_bytes += len(encoded)
+        if not self._tail and self._omitted_bytes == 0 and len(self._head) < self._head_budget:
+            remaining_head = self._head_budget - len(self._head)
+            if len(encoded) <= remaining_head:
+                self._head.extend(encoded)
+                return
+            # Split on a UTF-8 boundary so head never ends mid-character.
+            split_at = remaining_head
+            while split_at > 0 and (encoded[split_at] & 0xC0) == 0x80:
+                split_at -= 1
+            if split_at > 0:
+                self._head.extend(encoded[:split_at])
+            encoded = encoded[split_at:]
+        if not encoded:
+            return
+        if self._tail_budget <= 0:
+            self._omitted_bytes += len(encoded)
+            return
+        self._tail.extend(encoded)
+        if len(self._tail) > self._tail_budget:
+            overflow = len(self._tail) - self._tail_budget
+            trimmed, extra = _strip_leading_utf8_continuations(self._tail[overflow:])
+            self._omitted_bytes += overflow + extra
+            self._tail = bytearray(trimmed)
+
+    def drain(self) -> tuple[str, int, int]:
+        if self._total_bytes == 0 and not self._head and not self._tail:
+            return "", 0, 0
+        head_text = self._head.decode("utf-8", errors="replace")
+        tail_text = self._tail.decode("utf-8", errors="replace")
+        omitted = self._omitted_bytes
+        total = self._total_bytes
+        self.clear()
+        if omitted > 0:
+            return _join_output_preview(head_text, tail_text, omitted), omitted, total
+        return head_text + tail_text, 0, total
+
+    def clear(self) -> None:
+        self._head.clear()
+        self._tail.clear()
+        self._omitted_bytes = 0
+        self._total_bytes = 0
+
+
+def _read_unconsumed_file_delta(
+    path: str,
+    start_cursor: int,
+    max_chars: int,
+    *,
+    at_eof: bool,
+) -> tuple[ConsumedOutputChunk, int]:
+    """Read only newly produced UTF-8 bytes from ``start_cursor`` without duplicating earlier output."""
+    limit = max(1, int(max_chars))
+    with Path(path).open("rb") as stream:
+        size = os.fstat(stream.fileno()).st_size
+        start = max(0, min(int(start_cursor), size))
+        effective_end = _utf8_complete_end(stream, start, size, at_eof=at_eof)
+        delta_bytes = effective_end - start
+        if delta_bytes <= 0:
+            return ConsumedOutputChunk("", False, path, 0, start, start, 0), start
+        stream.seek(start)
+        read_len = min(delta_bytes, max(4096, limit * 4 + 4))
+        raw = stream.read(read_len)
+        if len(raw) == delta_bytes:
+            decoded = codecs.getincrementaldecoder("utf-8")(errors="replace").decode(raw, final=True)
+            if len(decoded) <= limit:
+                return ConsumedOutputChunk(decoded, False, path, delta_bytes, effective_end, effective_end, 0), effective_end
+        head_chars = limit // 2
+        head, head_consumed = _decode_bounded_utf8_prefix(raw, head_chars, at_eof=True)
+        head_end = min(effective_end, start + head_consumed)
+        tail_chars = limit - len(head)
+        if tail_chars > 0 and effective_end > head_end:
+            tail_offset = max(head_end, effective_end - tail_chars * 4 - 4)
+            stream.seek(tail_offset)
+            tail_raw = stream.read(effective_end - tail_offset)
+            if tail_offset > head_end:
+                tail_raw, _ = _strip_leading_utf8_continuations(tail_raw)
+            tail = tail_raw.decode("utf-8", errors="replace")[-tail_chars:]
+        else:
+            tail = ""
+    omitted = max(0, effective_end - head_end - len(tail.encode("utf-8")))
+    text = _join_output_preview(head, tail, omitted) if omitted > 0 else (head + tail)
+    truncated = omitted > 0
+    return (
+        ConsumedOutputChunk(
+            text=text,
+            truncated=truncated,
+            output_path=path,
+            raw_bytes=delta_bytes,
+            next_cursor=head_end if truncated else effective_end,
+            end_cursor=effective_end,
+            omitted_bytes=omitted,
+        ),
+        effective_end,
+    )
 
 
 @dataclass
@@ -115,22 +307,36 @@ class BackgroundCommand:
     executor_remote: bool = False
     executor_process_id: str = ""
     executor_session_id: str = ""
+    unified_session_id: int = 0
     network_audit: list[dict] = field(default_factory=list, repr=False)
     startup_ready: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
     elicitations: Any = field(default=None, repr=False)
+    last_accessed_at: float = field(default_factory=time.monotonic, repr=False)
+    consumed_output_bytes: int = 0
+    _pending_output: _BoundedPendingOutputBuffer = field(
+        default_factory=_BoundedPendingOutputBuffer, repr=False
+    )
+
+    def __post_init__(self) -> None:
+        if self.output and not self.output_path:
+            self._pending_output.push_text(self.output)
 
     def append_live_output(self, piece: str) -> None:
         """Persist one streamed chunk and keep only a bounded in-memory tail."""
         self.output_changed.set()
         if not piece:
             return
+        wrote_to_file = False
         if self.task_output is not None and not self.output_write_error:
             try:
                 self.task_output.append(piece)
                 self.output_bytes = self.task_output.bytes_written
                 self.output_chars = self.task_output.characters_written
+                wrote_to_file = True
             except OSError as exc:
                 self.output_write_error = str(exc)
+        if not wrote_to_file:
+            self._pending_output.push_text(piece)
         combined = f"{self.output}{piece}"
         self.output = truncate_text_tail(
             combined,
@@ -239,6 +445,39 @@ class BackgroundCommandManager:
         self._on_stalled = None
         self._max_commands = max_commands
         self._session_id = session_id or ""
+        self._next_unified_session_id = 1000
+        self._session_id_to_command_id: dict[int, str] = {}
+
+    def resolve_command_id(
+        self,
+        session_or_command_id: int | str | None,
+        *,
+        conversation_id: str | None = None,
+    ) -> str | None:
+        """Resolve either a numeric Codex unified-exec session_id or a string command_id."""
+        if session_or_command_id is None or isinstance(session_or_command_id, bool):
+            return None
+        candidate_id: str | None = None
+        if isinstance(session_or_command_id, (int, float)):
+            if isinstance(session_or_command_id, float) and not session_or_command_id.is_integer():
+                return None
+            candidate_id = self._session_id_to_command_id.get(int(session_or_command_id))
+        else:
+            raw = str(session_or_command_id).strip()
+            if not raw:
+                return None
+            if raw in self._commands:
+                candidate_id = raw
+            elif raw.isdigit():
+                candidate_id = self._session_id_to_command_id.get(int(raw))
+        if not candidate_id:
+            return None
+        cmd = self._commands.get(candidate_id)
+        if cmd is None:
+            return None
+        if conversation_id and cmd.conversation_id and cmd.conversation_id != conversation_id:
+            return None
+        return candidate_id
 
     def add_completion_listener(
         self,
@@ -298,14 +537,21 @@ class BackgroundCommandManager:
             raise RuntimeError(
                 "Background commands require a session owner; the command was not started."
             )
-        # 清理已完成的命令
+        # 清理已完成的命令并按 Codex LRU 保护策略腾出槽位
         self._cleanup_completed()
+        await self._prune_processes_if_needed()
 
         running = [c for c in self._commands.values() if c.status == "running" or c.cleanup_pending]
         if len(running) >= self._max_commands:
             raise RuntimeError(
                 f"后台命令数已达上限（{self._max_commands}）。"
                 "请等待现有命令完成或取消后重试。"
+            )
+        if len(self._commands) >= UNIFIED_EXEC_WARNING_THRESHOLD and self._max_commands >= MAX_BACKGROUND_COMMANDS:
+            logger.warning(
+                "Unified exec process pool approaching capacity (%d/%d)",
+                len(self._commands),
+                self._max_commands,
             )
 
         display_command = command
@@ -327,9 +573,12 @@ class BackgroundCommandManager:
         sandbox_policy = replace(
             sandbox_policy,
             timeout=timeout_seconds,
+            env_overrides=apply_unified_exec_env(getattr(sandbox_policy, "env_overrides", None)),
         )
 
         command_id = f"bg_{uuid.uuid4().hex[:8]}"
+        unified_session_id = self._next_unified_session_id
+        self._next_unified_session_id += 1
         try:
             task_output = DurableTaskOutput(
                 session_id=self._session_id,
@@ -367,6 +616,7 @@ class BackgroundCommandManager:
             environment_id=sandbox_policy.scope.environment_id if isinstance(sandbox_policy, EnvironmentCommandPolicy) else "local",
             executor_remote=isinstance(sandbox_policy, EnvironmentCommandPolicy) and sandbox_policy.attachment.is_remote,
             executor_process_id=command_id if isinstance(sandbox_policy, EnvironmentCommandPolicy) else "",
+            unified_session_id=unified_session_id,
             task_output=task_output,
             lifecycle=ExecutionLifecycle(
                 run_id=command_id,
@@ -411,6 +661,7 @@ class BackgroundCommandManager:
             ) from exc
 
         self._commands[command_id] = bg_cmd
+        self._session_id_to_command_id[unified_session_id] = command_id
         try:
             if isinstance(sandbox_policy, EnvironmentCommandPolicy):
                 bg_cmd.runner = command_runner(sandbox_policy)
@@ -419,6 +670,7 @@ class BackgroundCommandManager:
             if bg_cmd.runner is not None:
                 await bg_cmd.runner.cleanup()
             self._commands.pop(command_id, None)
+            self._session_id_to_command_id.pop(unified_session_id, None)
             from backend.terminal.task_persistence import delete_task
 
             delete_task(self._session_id, command_id)
@@ -439,6 +691,8 @@ class BackgroundCommandManager:
                 return
         self._tasks.pop(bg_cmd.command_id, None)
         self._commands.pop(bg_cmd.command_id, None)
+        if bg_cmd.unified_session_id:
+            self._session_id_to_command_id.pop(bg_cmd.unified_session_id, None)
         self._completion_notified.discard(bg_cmd.command_id)
 
     async def _notify_completed_once(self, bg_cmd: BackgroundCommand) -> None:
@@ -624,7 +878,7 @@ class BackgroundCommandManager:
                     elicitations=bg_cmd.elicitations,
                     process_started_callback=_process_started,
                     process_ready_callback=_process_ready,
-                    keep_stdin_open=True,
+                    keep_stdin_open=(bool(bg_cmd.tty) if isinstance(runner, ExecutorCommandRunner) else True),
                     stream_callback=_stream_output,
                     **({"executor_started_callback": _executor_started, "process_id": bg_cmd.executor_process_id}
                        if isinstance(runner, ExecutorCommandRunner) else {}),
@@ -886,6 +1140,8 @@ class BackgroundCommandManager:
 
         process = runner.process
         command_id = f"bg_{uuid.uuid4().hex[:8]}"
+        unified_session_id = self._next_unified_session_id
+        self._next_unified_session_id += 1
         now = time.time()
         pid = process.pid if process is not None else None
         pgid = get_process_group_id(pid)
@@ -910,8 +1166,10 @@ class BackgroundCommandManager:
             executor_remote=isinstance(runner, ExecutorCommandRunner) and runner.policy.attachment.is_remote,
             executor_process_id=runner.handle.process_id if isinstance(runner, ExecutorCommandRunner) and runner.handle is not None else "",
             executor_session_id=runner.handle.client.session_id if isinstance(runner, ExecutorCommandRunner) and runner.policy.attachment.is_remote and runner.handle is not None else "",
+            unified_session_id=unified_session_id,
         )
         self._commands[command_id] = bg_cmd
+        self._session_id_to_command_id[unified_session_id] = command_id
         if process is not None:
             self._processes[command_id] = process
         await self._settle_cleanup(bg_cmd)
@@ -922,6 +1180,7 @@ class BackgroundCommandManager:
         command = self._commands.get(command_id)
         if not owner or command is None or command.conversation_id != owner:
             return None
+        command.last_accessed_at = time.monotonic()
         return command
 
     async def wait_for_startup(self, command_id: str, *, conversation_id: str) -> BackgroundCommand:
@@ -1055,6 +1314,79 @@ class BackgroundCommandManager:
             return False
         return await self._cancel_unscoped(command_id)
 
+    def mark_output_consumed(
+        self,
+        command_id: str,
+        byte_offset: int | None = None,
+        *,
+        conversation_id: str,
+    ) -> None:
+        """Advance the model's incremental output consumption cursor without mutating transcript."""
+        command = self.get_status(command_id, conversation_id=conversation_id)
+        if command is None:
+            return
+        if byte_offset is not None:
+            command.consumed_output_bytes = max(command.consumed_output_bytes, max(0, int(byte_offset)))
+        else:
+            command.consumed_output_bytes = max(command.consumed_output_bytes, int(command.output_bytes or 0))
+        if not command.output_path or command.output_write_error:
+            command._pending_output.clear()
+
+    def _consume_output_locked(
+        self,
+        command: BackgroundCommand,
+        *,
+        max_chars: int,
+    ) -> ConsumedOutputChunk:
+        """Drain only newly produced output since the last model consumption."""
+        if command.output_path and not command.output_write_error:
+            try:
+                chunk, next_consumed = _read_unconsumed_file_delta(
+                    command.output_path,
+                    command.consumed_output_bytes,
+                    max_chars,
+                    at_eof=(command.status != "running"),
+                )
+                command.consumed_output_bytes = max(command.consumed_output_bytes, next_consumed)
+                command._pending_output.clear()
+                return chunk
+            except OSError as exc:
+                logger.debug(
+                    "Incremental background output read failed for %s: %s",
+                    command.command_id,
+                    exc,
+                )
+        text, omitted_bytes, raw_bytes = command._pending_output.drain()
+        command.consumed_output_bytes = max(
+            command.consumed_output_bytes + raw_bytes,
+            int(command.output_bytes or 0),
+        )
+        truncated = omitted_bytes > 0
+        if max_chars > 0 and len(text) > max_chars:
+            text = preview_text_output(text, max_chars)
+            truncated = True
+        return ConsumedOutputChunk(
+            text=text,
+            truncated=truncated,
+            output_path="",
+            raw_bytes=raw_bytes,
+            next_cursor=command.consumed_output_bytes,
+            end_cursor=command.consumed_output_bytes,
+            omitted_bytes=omitted_bytes,
+        )
+
+    def consume_output(
+        self,
+        command_id: str,
+        *,
+        conversation_id: str,
+        max_chars: int,
+    ) -> ConsumedOutputChunk | None:
+        command = self.get_status(command_id, conversation_id=conversation_id)
+        if command is None:
+            return None
+        return self._consume_output_locked(command, max_chars=max_chars)
+
     async def write_stdin(
         self,
         command_id: str,
@@ -1067,6 +1399,60 @@ class BackgroundCommandManager:
         wait_ms: int = 0,
         cursor: int | None = None,
     ) -> int:
+        written, _ = await self._write_stdin_impl(
+            command_id,
+            chars,
+            conversation_id=conversation_id,
+            close_stdin=close_stdin,
+            context=context,
+            authorize_input=authorize_input,
+            wait_ms=wait_ms,
+            cursor=cursor,
+            consume_max_chars=None,
+        )
+        return written
+
+    async def write_stdin_consume(
+        self,
+        command_id: str,
+        chars: str,
+        *,
+        conversation_id: str,
+        close_stdin: bool = False,
+        context: Any = None,
+        authorize_input: Callable[[TerminalInputApproval], Any] | None = None,
+        wait_ms: int = 0,
+        cursor: int | None = None,
+        max_chars: int = MAX_BACKGROUND_LIVE_TAIL,
+    ) -> tuple[int, ConsumedOutputChunk]:
+        """Atomically write stdin, wait, and drain newly produced output under the terminal lock."""
+        written, consumed = await self._write_stdin_impl(
+            command_id,
+            chars,
+            conversation_id=conversation_id,
+            close_stdin=close_stdin,
+            context=context,
+            authorize_input=authorize_input,
+            wait_ms=wait_ms,
+            cursor=cursor,
+            consume_max_chars=max(1, int(max_chars)),
+        )
+        assert consumed is not None
+        return written, consumed
+
+    async def _write_stdin_impl(
+        self,
+        command_id: str,
+        chars: str,
+        *,
+        conversation_id: str,
+        close_stdin: bool = False,
+        context: Any = None,
+        authorize_input: Callable[[TerminalInputApproval], Any] | None = None,
+        wait_ms: int = 0,
+        cursor: int | None = None,
+        consume_max_chars: int | None = None,
+    ) -> tuple[int, ConsumedOutputChunk | None]:
         command = self.get_status(command_id, conversation_id=conversation_id)
         if command is None:
             raise KeyError(command_id)
@@ -1077,8 +1463,16 @@ class BackgroundCommandManager:
                 f"Background command {command_id} is {command.status}; stdin is closed."
             )
         process = self._processes.get(command_id)
+        if not command.tty and chars and not interrupt:
+            if isinstance(process, ExecutorCommandProcess) or process is None or process.stdin is None:
+                raise StdinAuthorityError(
+                    f"Background command {command_id} stdin is closed (non-TTY session); "
+                    "restart with tty=true for interactive input."
+                )
         if close_stdin and isinstance(process, ExecutorCommandProcess):
             raise StdinAuthorityError("The executor process protocol does not support closing stdin independently; no input was sent.")
+        if close_stdin and not command.tty and (process is None or process.stdin is None):
+            raise StdinAuthorityError(f"Background command {command_id} stdin is already closed (non-TTY session).")
         if context is not None and isinstance(process, ExecutorCommandProcess):
             from backend.agent.environment_selection import select_turn_environment
 
@@ -1113,10 +1507,20 @@ class BackgroundCommandManager:
                     intent = authority.review_requirement(current_policy, environment_id=context.environment_id)
                     strict = context.permission.strict_auto_review or context.permission_grants.strict_auto_review_enabled(context.turn_id)
                     if intent != "use_default" or strict:
+                        preapproved = False
+                        if intent == "with_additional_permissions" and authority.additional_permissions is not None:
+                            try:
+                                granted = context.permission_grants.granted(authority.environment_id, context.turn_id)
+                                if not granted.is_empty and granted == authority.additional_permissions:
+                                    preapproved = True
+                            except Exception:
+                                preapproved = False
                         action = TerminalInputApproval(command.original_tool_call_id, context.tool_call_id,
                             authority.environment_id, command_id,
                             process.process_id if isinstance(process, ExecutorCommandProcess) else process.pid, chars, command.cwd,
-                            command.tty, intent, authority.additional_permissions, authority.approval_reason(intent))
+                            command.tty, intent, authority.additional_permissions, authority.approval_reason(intent),
+                            original_command=str(getattr(command, "command", "") or ""),
+                            additional_permissions_preapproved=preapproved)
                         action.verify_reviewable()
                         if authorize_input is None:
                             raise StdinAuthorityError("terminal input requires approval but no approval channel is available")
@@ -1152,7 +1556,12 @@ class BackgroundCommandManager:
             await self._wait_for_output(command, wait_ms=wait_ms, cursor=cursor,
                 cancel_event=context.cancel_event if context is not None else None,
                 elicitations=context.run_context.elicitations if context is not None and context.run_context is not None else None)
-        return len(payload)
+            consumed = (
+                self._consume_output_locked(command, max_chars=consume_max_chars)
+                if consume_max_chars is not None
+                else None
+            )
+        return len(payload), consumed
 
     def _verify_interaction_instance(self, command_id, command, process, conversation_id, *, interrupt=False):
         if self.get_status(command_id, conversation_id=conversation_id) is not command or self._processes.get(command_id) is not process:
@@ -1168,8 +1577,12 @@ class BackgroundCommandManager:
         if not command.command_completed or command.status == "running" or command.cleanup_pending or command.completion_hook_claimed or not command.original_tool_call_id:
             return payload
         command.completion_hook_claimed = True
+        is_remote = bool(command.executor_remote) or (
+            bool(command.environment_id) and str(command.environment_id).strip() != "local"
+        )
+        tool_cwd = None if is_remote else (str(command.cwd or "").strip() or None)
         return {**payload, "ready": True, "tool_name": "Bash", "tool_use_id": command.original_tool_call_id,
-                "tool_input": {"command": command.command}, "output": output}
+                "tool_input": {"command": command.command}, "tool_cwd": tool_cwd, "output": output}
 
     async def _cancel_unscoped(self, command_id: str) -> bool:
         task = self._tasks.get(command_id)
@@ -1287,7 +1700,9 @@ class BackgroundCommandManager:
                     )
                     continue
             self._tasks.pop(command_id, None)
-            self._commands.pop(command_id, None)
+            removed = self._commands.pop(command_id, None)
+            if removed is not None and removed.unified_session_id:
+                self._session_id_to_command_id.pop(removed.unified_session_id, None)
             self._completion_notified.discard(command_id)
             removed_ids.append(command_id)
         if self._session_id and len(removed_ids) == len(command_ids):
@@ -1331,6 +1746,70 @@ class BackgroundCommandManager:
                 continue
             commands.append(cmd.to_dict())
         return commands
+
+    @staticmethod
+    def _select_process_id_to_prune(
+        meta: list[tuple[str, float, bool]],
+        *,
+        protected_mru: int = UNIFIED_EXEC_PROTECTED_MRU,
+    ) -> str | None:
+        """Codex parity (process_manager.rs:1774-1800): protect MRU 8, prune exited first, then LRU live."""
+        if not meta:
+            return None
+        by_recency = sorted(meta, key=lambda item: item[1], reverse=True)
+        protected = {cid for cid, _, _ in by_recency[:max(0, int(protected_mru))]}
+        lru = sorted(meta, key=lambda item: item[1])
+        for cid, _, exited in lru:
+            if cid not in protected and exited:
+                return cid
+        for cid, _, _ in lru:
+            if cid not in protected:
+                return cid
+        return None
+
+    async def _prune_processes_if_needed(self) -> str | None:
+        """Evict one unprotected command when pool reaches capacity (Codex process_manager.rs:1729-1771)."""
+        if len(self._commands) < self._max_commands:
+            return None
+        meta = [
+            (cid, cmd.last_accessed_at, cmd.status != "running")
+            for cid, cmd in self._commands.items()
+            if not cmd.cleanup_pending
+        ]
+        found_locked_exited = False
+        while True:
+            candidate_id = self._select_process_id_to_prune(meta)
+            if candidate_id is None:
+                return None
+            cmd = self._commands.get(candidate_id)
+            if cmd is None:
+                meta = [entry for entry in meta if entry[0] != candidate_id]
+                continue
+            candidate_exited = cmd.status != "running"
+            if found_locked_exited and not candidate_exited:
+                return None
+            lock = self._stdin_locks.get(candidate_id)
+            if lock is not None and lock.locked():
+                found_locked_exited = found_locked_exited or candidate_exited
+                meta = [entry for entry in meta if entry[0] != candidate_id]
+                continue
+            if not candidate_exited:
+                await self._cancel_unscoped(candidate_id)
+                cmd = self._commands.get(candidate_id)
+                if cmd is not None and cmd.cleanup_pending:
+                    meta = [entry for entry in meta if entry[0] != candidate_id]
+                    continue
+            if cmd is not None and cmd.output_path:
+                try:
+                    delete_task_output(cmd.output_path)
+                except OSError:
+                    pass
+            self._commands.pop(candidate_id, None)
+            self._tasks.pop(candidate_id, None)
+            self._processes.pop(candidate_id, None)
+            self._stdin_locks.pop(candidate_id, None)
+            self._completion_notified.discard(candidate_id)
+            return candidate_id
 
     def _cleanup_completed(self) -> None:
         """Drop settled commands after 30 minutes, keeping unproven ones.
@@ -1376,7 +1855,9 @@ class BackgroundCommandManager:
                         exc_info=True,
                     )
                     continue
-            self._commands.pop(cid, None)
+            removed = self._commands.pop(cid, None)
+            if removed is not None and removed.unified_session_id:
+                self._session_id_to_command_id.pop(removed.unified_session_id, None)
             self._tasks.pop(cid, None)
             self._completion_notified.discard(cid)
 
@@ -1421,5 +1902,7 @@ class BackgroundCommandManager:
                     )
                     continue
             self._tasks.pop(command_id, None)
-            self._commands.pop(command_id, None)
+            removed = self._commands.pop(command_id, None)
+            if removed is not None and removed.unified_session_id:
+                self._session_id_to_command_id.pop(removed.unified_session_id, None)
             self._completion_notified.discard(command_id)

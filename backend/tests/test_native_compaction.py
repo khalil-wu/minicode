@@ -285,6 +285,16 @@ def test_native_budget_counts_model_visible_state_and_not_wrapper_or_base64_expa
 
 
 def test_runtime_mode_updates_append_after_native_context_without_rewriting_it():
+    def _item_text(item: dict) -> str:
+        content = item.get("content", "")
+        if isinstance(content, str):
+            return content
+        if isinstance(content, list):
+            return "".join(
+                str(part.get("text") or "") for part in content if isinstance(part, dict)
+            )
+        return ""
+
     async def scenario():
         endpoint = Endpoint()
         async with httpx.AsyncClient(transport=httpx.MockTransport(endpoint)) as client:
@@ -295,21 +305,27 @@ def test_runtime_mode_updates_append_after_native_context_without_rewriting_it()
             await builder.compact(restore_state=state)
             request = adapter._build_responses_input(await builder.build(state))
             before = deepcopy(adapter._build_responses_input(builder._history))
-            collaboration = [item for item in request if item.get("role") == "developer"
-                and "<collaboration_mode>" in item.get("content", "")]
+            collaboration = [
+                item for item in request
+                if item.get("role") == "developer" and "<collaboration_mode>" in _item_text(item)
+            ]
             assert len(collaboration) == 1
-            assert "Plan Mode" in collaboration[0]["content"]
+            assert "Plan Mode" in _item_text(collaboration[0])
             await builder.build(state)
             assert adapter._build_responses_input(builder._history) == before
             state.prompt_context["collaboration_mode"] = "default"
             request = adapter._build_responses_input(await builder.build(state))
             after = adapter._build_responses_input(builder._history)
-            assert after == before
-            collaboration = [item for item in request if item.get("role") == "developer"
-                and "<collaboration_mode>" in item.get("content", "")]
-            assert len(collaboration) == 1
-            assert "Default" in collaboration[0]["content"]
-            assert "Plan Mode" not in collaboration[0]["content"]
+            assert after[:len(before)] == before
+            assert len(after) == len(before) + 1
+            collaboration = [
+                item for item in request
+                if item.get("role") == "developer" and "<collaboration_mode>" in _item_text(item)
+            ]
+            assert len(collaboration) == 2
+            assert "Plan Mode" in _item_text(collaboration[0])
+            assert "Default" in _item_text(collaboration[-1])
+            assert "Plan Mode" not in _item_text(collaboration[-1])
             assert after[:len(endpoint.output)] == endpoint.output
     asyncio.run(scenario())
 

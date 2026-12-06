@@ -2,36 +2,91 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from backend.agent.markdown_scopes import get_minicode_config_home_dir
+from backend.async_cleanup import to_thread_cancel_safe
 from backend.atomic_io import atomic_write_text, canonical_file_path_key, file_mutation_locks
-from backend.lsp.editor import editor_language_servers
+from backend.lsp.client import get_lsp_manager
+from backend.lsp.editor import CUSTOM_LSP_LANGUAGE_RE, editor_language_servers, load_custom_editor_lsp_servers
 from backend.workspace.recent_projects import RecentProject, RecentProjectPersistenceError, RecentProjectStore
+
+logger = logging.getLogger(__name__)
 
 
 CODE_NAVIGATION_PREFERENCES_FILE = get_minicode_config_home_dir() / "code-navigation-preferences.json"
 RECENT_PROJECTS_STORE_PATH: Path | None = None
 
-CodeNavigationLanguageId = Literal["python", "yaml", "c", "cpp"]
-CodeNavigationServerId = Literal["pyright", "yaml-language-server", "clangd"]
+CodeNavigationLanguageId = Literal[
+    "python",
+    "typescript",
+    "javascript",
+    "rust",
+    "go",
+    "java",
+    "kotlin",
+    "swift",
+    "latex",
+    "yaml",
+    "c",
+    "cpp",
+]
+CodeNavigationServerId = Literal[
+    "pyright",
+    "typescript-language-server",
+    "rust-analyzer",
+    "gopls",
+    "jdtls",
+    "kotlin-language-server",
+    "sourcekit-lsp",
+    "texlab",
+    "yaml-language-server",
+    "clangd",
+]
 
 SUPPORTED_CODE_NAVIGATION_LANGUAGES: tuple[tuple[CodeNavigationLanguageId, str, CodeNavigationServerId, str], ...] = (
     ("python", "Python", "pyright", "Pyright"),
+    ("typescript", "TypeScript", "typescript-language-server", "TypeScript Language Server"),
+    ("javascript", "JavaScript", "typescript-language-server", "TypeScript Language Server"),
+    ("rust", "Rust", "rust-analyzer", "rust-analyzer"),
+    ("go", "Go", "gopls", "gopls"),
+    ("java", "Java", "jdtls", "Eclipse JDT.LS"),
+    ("kotlin", "Kotlin", "kotlin-language-server", "Kotlin Language Server"),
+    ("swift", "Swift", "sourcekit-lsp", "SourceKit-LSP"),
+    ("latex", "LaTeX", "texlab", "TexLab"),
     ("yaml", "YAML", "yaml-language-server", "YAML Language Server"),
     ("c", "C", "clangd", "clangd"),
     ("cpp", "C++", "clangd", "clangd"),
 )
 
-SERVER_LANGUAGES: dict[CodeNavigationServerId, set[str]] = {
+SERVER_LANGUAGES: dict[str, set[str]] = {
     "pyright": {"python"},
+    "typescript-language-server": {"typescript", "javascript"},
+    "rust-analyzer": {"rust"},
+    "gopls": {"go"},
+    "jdtls": {"java"},
+    "kotlin-language-server": {"kotlin"},
+    "sourcekit-lsp": {"swift"},
+    "texlab": {"latex"},
     "yaml-language-server": {"yaml"},
     "clangd": {"c", "cpp"},
 }
+
+_LANGUAGE_ALIASES: dict[str, str] = {
+    "typescriptreact": "typescript",
+    "javascriptreact": "javascript",
+}
+_BUILTIN_LANGUAGE_IDS: set[str] = {entry[0] for entry in SUPPORTED_CODE_NAVIGATION_LANGUAGES}
+
+
+def _normalize_language_id(raw: str) -> str:
+    cleaned = str(raw or "").strip().lower()
+    return _LANGUAGE_ALIASES.get(cleaned, cleaned)
 
 
 class HostCodeNavigationPreferences(BaseModel):
@@ -52,22 +107,33 @@ class CodeNavigationStoreModel(BaseModel):
 class CodeNavigationProjectToggle(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
 
-    key: str = Field(min_length=1)
+    key: str = Field(min_length=1, max_length=4096)
     enabled: bool
 
 
 class CodeNavigationLanguageToggle(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
 
-    id: CodeNavigationLanguageId
+    id: str = Field(min_length=1, max_length=64)
     enabled: bool
+
+    @field_validator("id")
+    @classmethod
+    def validate_language_id(cls, value: str) -> str:
+        normalized = _normalize_language_id(value)
+        if normalized in _BUILTIN_LANGUAGE_IDS:
+            return normalized
+        custom = load_custom_editor_lsp_servers()
+        if normalized in custom and CUSTOM_LSP_LANGUAGE_RE.match(normalized):
+            return normalized
+        raise ValueError(f"Unsupported code navigation language: {value}")
 
 
 class CodeNavigationUpdateRequest(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
 
-    host_id: str = "local"
-    workspace_root: str = ""
+    host_id: str = Field(default="local", max_length=128)
+    workspace_root: str = Field(default="", max_length=4096)
     enabled: bool | None = None
     project: CodeNavigationProjectToggle | None = None
     language: CodeNavigationLanguageToggle | None = None
@@ -129,8 +195,19 @@ def _read_store() -> CodeNavigationStoreModel:
         contents = CODE_NAVIGATION_PREFERENCES_FILE.read_text(encoding="utf-8")
     except FileNotFoundError:
         return CodeNavigationStoreModel()
-    data = json.loads(contents)
-    return CodeNavigationStoreModel.model_validate(data)
+    except OSError as exc:
+        logger.warning("Failed to read code navigation preferences: %s", exc)
+        return CodeNavigationStoreModel()
+    try:
+        data = json.loads(contents)
+        return CodeNavigationStoreModel.model_validate(data)
+    except (json.JSONDecodeError, ValidationError, ValueError, TypeError, UnicodeDecodeError) as exc:
+        logger.warning(
+            "Corrupt code navigation preferences at %s; falling back to defaults: %s",
+            CODE_NAVIGATION_PREFERENCES_FILE,
+            exc,
+        )
+        return CodeNavigationStoreModel()
 
 
 def _write_store(store: CodeNavigationStoreModel) -> None:
@@ -211,14 +288,16 @@ def _resolve_project_navigation_state(
         return True, None, None
 
     disabled_entries = _expand_project_entries(host_prefs.disabled_projects, saved_projects)
-    enabled_entries = _expand_project_entries(host_prefs.enabled_projects, saved_projects)
+    # Explicit enabled_projects overrides scope to the enabled root (and its descendants)
+    # without expanding back out to sibling workspace_roots of a disabled multi-root project.
+    enabled_entries = _expand_project_entries(host_prefs.enabled_projects, [])
+    explicit_disabled_idents = {
+        _path_identity(raw)
+        for raw in host_prefs.disabled_projects
+        if _path_identity(raw)
+    }
 
-    direct_disabled_idents = {entry[1] for entry in disabled_entries}
-    for _root_norm, root_ident in normalized_roots:
-        if root_ident in direct_disabled_idents:
-            return False, None, None
-
-    for root_norm, _root_ident in normalized_roots:
+    for root_norm, root_ident in normalized_roots:
         covering_disabled = [entry for entry in disabled_entries if _path_covers(entry[0], root_norm)]
         if not covering_disabled:
             continue
@@ -228,6 +307,10 @@ def _resolve_project_navigation_state(
             best_enabled = max(covering_enabled, key=lambda entry: entry[2])
             if best_enabled[2] >= best_disabled[2]:
                 continue
+        if root_ident in explicit_disabled_idents or (
+            best_disabled[1] == root_ident and _path_identity(best_disabled[3]) == root_ident
+        ):
+            return False, None, None
         return False, best_disabled[3], best_disabled[4]
 
     return True, None, None
@@ -245,7 +328,8 @@ def check_code_navigation_enabled(
     host_prefs = store.hosts.get(resolved_host) or HostCodeNavigationPreferences()
     if not host_prefs.enabled:
         return False, "global_disabled"
-    if str(language or "").strip().lower() in set(host_prefs.disabled_languages):
+    normalized_lang = _normalize_language_id(language)
+    if normalized_lang in {_normalize_language_id(entry) for entry in host_prefs.disabled_languages}:
         return False, "language_disabled"
     root_text = _normalize_project_key(workspace_root)
     if root_text:
@@ -345,7 +429,7 @@ def get_code_navigation_snapshot(*, workspace_root: str = "", host_id: str = "lo
         }
         for lang_id, label, server_id, server_name in SUPPORTED_CODE_NAVIGATION_LANGUAGES
     ]
-    servers = editor_language_servers.installed_servers_inventory() if resolved_host == "local" else []
+    servers = editor_language_servers.installed_servers_inventory(host_id=resolved_host)
     return {
         "host_id": resolved_host,
         "enabled": host_prefs.enabled,
@@ -355,8 +439,10 @@ def get_code_navigation_snapshot(*, workspace_root: str = "", host_id: str = "lo
     }
 
 
-async def update_code_navigation_settings(request: CodeNavigationUpdateRequest) -> dict[str, Any]:
-    resolved_host = _normalize_host_id(request.host_id)
+def _mutate_store_sync(
+    request: CodeNavigationUpdateRequest,
+    resolved_host: str,
+) -> tuple[bool, list[str], set[str] | None]:
     project_roots_to_stop: list[str] = []
     languages_to_stop: set[str] | None = None
     stop_all = False
@@ -383,11 +469,12 @@ async def update_code_navigation_settings(request: CodeNavigationUpdateRequest) 
                 candidate_idents = {_path_identity(candidate.path), *(_path_identity(folder) for folder in candidate.workspace_roots)}
                 if target_ident in candidate_idents:
                     saved_project = candidate
-                    related_idents.update(ident for ident in candidate_idents if ident)
+                    if target_ident == _path_identity(candidate.path):
+                        related_idents.update(ident for ident in candidate_idents if ident)
                     break
             filtered = [entry for entry in updated.disabled_projects if _path_identity(entry) not in related_idents]
             target_roots = [norm_key]
-            if saved_project is not None:
+            if saved_project is not None and target_ident == _path_identity(saved_project.path):
                 target_roots.extend(
                     normalized
                     for normalized in (_normalize_project_key(folder) for folder in saved_project.workspace_roots)
@@ -425,28 +512,100 @@ async def update_code_navigation_settings(request: CodeNavigationUpdateRequest) 
         store.hosts[resolved_host] = updated
         _write_store(store)
 
-    if resolved_host == "local":
-        if stop_all:
-            await editor_language_servers.stop_matching(reason="global_disabled")
-        else:
-            for root in list(dict.fromkeys(project_roots_to_stop)):
-                await editor_language_servers.stop_matching(workspace_root=root, reason="project_disabled")
-            if languages_to_stop:
-                await editor_language_servers.stop_matching(languages=languages_to_stop, reason="language_disabled")
+    return stop_all, project_roots_to_stop, languages_to_stop
 
-    return get_code_navigation_snapshot(workspace_root=request.workspace_root, host_id=resolved_host)
+
+async def update_code_navigation_settings(request: CodeNavigationUpdateRequest) -> dict[str, Any]:
+    resolved_host = _normalize_host_id(request.host_id)
+    stop_all, project_roots_to_stop, languages_to_stop = await to_thread_cancel_safe(
+        _mutate_store_sync,
+        request,
+        resolved_host,
+    )
+
+    if stop_all:
+        await editor_language_servers.stop_matching(host_id=resolved_host, reason="global_disabled")
+        if resolved_host == "local":
+            await get_lsp_manager().stop_matching()
+    else:
+        for root in list(dict.fromkeys(project_roots_to_stop)):
+            await editor_language_servers.stop_matching(
+                workspace_root=root, host_id=resolved_host, reason="project_disabled",
+            )
+            if resolved_host == "local":
+                await get_lsp_manager().stop_matching(workspace_root=root)
+        if languages_to_stop:
+            await editor_language_servers.stop_matching(
+                languages=languages_to_stop, host_id=resolved_host, reason="language_disabled",
+            )
+            if resolved_host == "local":
+                await get_lsp_manager().stop_matching(languages=languages_to_stop)
+
+    return await to_thread_cancel_safe(
+        get_code_navigation_snapshot,
+        workspace_root=request.workspace_root,
+        host_id=resolved_host,
+    )
 
 
 async def stop_installed_language_server(
-    server_id: CodeNavigationServerId,
+    server_id: str,
     *,
     workspace_root: str = "",
     host_id: str = "local",
 ) -> dict[str, Any]:
     resolved_host = _normalize_host_id(host_id)
+    target_languages = SERVER_LANGUAGES.get(server_id)
+    if target_languages is None:
+        custom = await to_thread_cancel_safe(load_custom_editor_lsp_servers, workspace_root or None)
+        target_languages = {
+            lang for lang, spec in custom.items() if spec.get("server_id") == server_id
+        } or {server_id}
+    await editor_language_servers.stop_matching(
+        languages=target_languages,
+        host_id=resolved_host,
+        reason="server_stopped",
+    )
     if resolved_host == "local":
-        await editor_language_servers.stop_matching(
-            languages=SERVER_LANGUAGES[server_id],
-            reason="server_stopped",
-        )
-    return get_code_navigation_snapshot(workspace_root=workspace_root, host_id=resolved_host)
+        await get_lsp_manager().stop_matching(languages=target_languages)
+    return await to_thread_cancel_safe(
+        get_code_navigation_snapshot,
+        workspace_root=workspace_root,
+        host_id=resolved_host,
+    )
+
+
+async def remove_installed_language_server(
+    server_id: str,
+    *,
+    workspace_root: str = "",
+    host_id: str = "local",
+) -> dict[str, Any]:
+    resolved_host = _normalize_host_id(host_id)
+    if resolved_host != "local":
+        raise ValueError("Removing language servers is only supported on the local host.")
+    inventory = await to_thread_cancel_safe(
+        editor_language_servers.installed_servers_inventory,
+        host_id=resolved_host,
+    )
+    match = next((item for item in inventory if item.get("id") == server_id), None)
+    if match is None or not match.get("can_remove"):
+        raise ValueError(f"Language server '{server_id}' cannot be removed.")
+    target_languages = SERVER_LANGUAGES.get(server_id)
+    if target_languages is None:
+        custom = await to_thread_cancel_safe(load_custom_editor_lsp_servers, workspace_root or None)
+        target_languages = {
+            lang for lang, spec in custom.items() if spec.get("server_id") == server_id
+        } or {server_id}
+    await editor_language_servers.stop_matching(
+        languages=target_languages,
+        host_id=resolved_host,
+        reason="server_removed",
+    )
+    await get_lsp_manager().stop_matching(languages=target_languages)
+    await to_thread_cancel_safe(editor_language_servers.remove_user_managed_server, server_id)
+    return await to_thread_cancel_safe(
+        get_code_navigation_snapshot,
+        workspace_root=workspace_root,
+        host_id=resolved_host,
+    )

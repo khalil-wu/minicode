@@ -9,6 +9,7 @@ import { createProjection, fullAccess, asText, BridgeError } from "./bridge.mjs"
 const timeout = (milliseconds = 10000) => ({ signal: AbortSignal.timeout(milliseconds) });
 const modelRef = (value) => {
   if (!value) return undefined;
+  if (typeof value !== "string") throw new BridgeError("OpenCode model must include a provider ID");
   const separator = value.indexOf("/");
   if (separator < 1 || separator === value.length - 1) throw new BridgeError("OpenCode model must include a provider ID");
   return { providerID: value.slice(0, separator), id: value.slice(separator + 1) };
@@ -38,7 +39,9 @@ async function freePort() {
 
 export async function openOpenCode2(input, context, sdk) {
   sdk ??= await import("@opencode/client");
+  if (context?.signal?.aborted) throw new BridgeError("OpenCode 2 cancelled before startup");
   const port = await freePort(), password = randomBytes(32).toString("hex");
+  if (context?.signal?.aborted) throw new BridgeError("OpenCode 2 cancelled before startup");
   const env = { ...(input.spec.env ?? process.env), OPENCODE_PASSWORD: password };
   delete env.OPENCODE_SERVER_PASSWORD;
   const child = spawn(input.spec.command, [...(input.spec.args ?? []), "serve", "--hostname=127.0.0.1", `--port=${port}`], {
@@ -95,7 +98,7 @@ export async function probeOpenCode2(input, context, sdk, open = openOpenCode2) 
 }
 
 async function answerForm(client, form, context) {
-  const fields = form.fields;
+  const fields = Array.isArray(form?.fields) ? form.fields : [];
   if (fields.some((field) => !["string", "multiselect"].includes(field.type) || field.hidden || field.when?.length)) {
     await client.session.form.cancel({ sessionID: form.sessionID, formID: form.id,
       message: "This client cannot display the requested form." }, timeout());
@@ -128,16 +131,42 @@ export async function runOpenCode2(input, context, sdk, open = openOpenCode2) {
   const ready = Promise.withResolvers(), terminal = Promise.withResolvers();
   // A stream or process failure may precede the prompt's admission reply.
   terminal.promise.catch(() => {});
-  let sessionID, streamTask, watchdog, stopping = false, accepted = false;
+  let sessionID, streamTask, watchdog, stopping = false, accepted = false, pendingInteractions = 0;
+  const interactionTasks = new Set();
   const fail = (error) => terminal.reject(error);
   const pauseWatchdog = () => {
     clearTimeout(watchdog);
     watchdog = null;
   };
   const activity = () => {
+    if (stopping || pendingInteractions > 0) return;
     clearTimeout(watchdog);
     watchdog = setTimeout(() => fail(new BridgeError("OpenCode 2 stopped sending events")), 45000);
     watchdog.unref?.();
+  };
+  const beginInteraction = () => {
+    pendingInteractions += 1;
+    pauseWatchdog();
+  };
+  const endInteraction = () => {
+    pendingInteractions = Math.max(0, pendingInteractions - 1);
+    settle();
+    if (!stopping && pendingInteractions === 0) activity();
+  };
+  const trackInteraction = (run) => {
+    beginInteraction();
+    const task = (async () => {
+      try {
+        await run();
+      } finally {
+        endInteraction();
+      }
+    })();
+    interactionTasks.add(task);
+    task.finally(() => interactionTasks.delete(task));
+    task.catch((error) => {
+      if (!stopping) fail(error);
+    });
   };
   const interrupt = async () => {
     if (!accepted) return;
@@ -177,7 +206,11 @@ export async function runOpenCode2(input, context, sdk, open = openOpenCode2) {
       cursor = page.cursor?.next;
     } while (cursor);
   };
-  const settle = () => { if (rootResult && !runningChildren.size) terminal.resolve(rootResult); };
+  const settle = () => {
+    if (!rootResult || runningChildren.size) return;
+    if (rootResult.status === "completed" && pendingInteractions > 0) return;
+    terminal.resolve(rootResult);
+  };
   context.onCancel(async () => {
     stopping = true;
     try { await interrupt(); }
@@ -226,31 +259,31 @@ export async function runOpenCode2(input, context, sdk, open = openOpenCode2) {
         event.type.endsWith(".success") ? "completed" : data.error?.type === "aborted" ? "cancelled" : "failed");
     } else if (event.type === "permission.asked" && !requests.has(data.id)) {
       requests.add(data.id);
-      pauseWatchdog();
-      try {
+      trackInteraction(async () => {
         const answer = await context.approve(data.action, { id: data.id, args: data.metadata ?? {}, resources: data.resources, native_session_id: nativeID });
         const approved = ["approve", "allow", "approve_once"].includes(answer?.action);
+        const guidance = typeof answer?.guidance === "string" ? answer.guidance.trim() : "";
         await client.permission.reply({ sessionID: nativeID, requestID: data.id,
           decision: approved ? "once" : "reject",
-          ...(approved ? {} : { message: "The user declined this request." }) }, timeout());
-      } finally {
-        if (!stopping) activity();
-      }
+          ...(approved ? {} : { message: guidance || "The user declined this request." }) }, timeout());
+      });
     } else if (event.type === "form.created" && !requests.has(data.form.id)) {
       requests.add(data.form.id);
-      pauseWatchdog();
-      try {
+      trackInteraction(async () => {
         await answerForm(client, data.form, context);
-      } finally {
-        if (!stopping) activity();
-      }
+      });
     } else if (["session.step.ended", "session.step.failed"].includes(event.type) && data.tokens) {
       const tokens = data.tokens;
-      usage.input_tokens += tokens.input + tokens.cache.read + tokens.cache.write;
-      usage.output_tokens += tokens.output + tokens.reasoning;
-      usage.cache_read_input_tokens += tokens.cache.read;
-      usage.cache_creation_input_tokens += tokens.cache.write;
-      usage.reasoning_output_tokens += tokens.reasoning;
+      const inputTokens = tokens.input ?? 0;
+      const outputTokens = tokens.output ?? 0;
+      const cacheRead = tokens.cache?.read ?? 0;
+      const cacheWrite = tokens.cache?.write ?? 0;
+      const reasoning = tokens.reasoning ?? 0;
+      usage.input_tokens += inputTokens + cacheRead + cacheWrite;
+      usage.output_tokens += outputTokens + reasoning;
+      usage.cache_read_input_tokens += cacheRead;
+      usage.cache_creation_input_tokens += cacheWrite;
+      usage.reasoning_output_tokens += reasoning;
     } else if (event.type === "session.execution.started") {
       if (nativeID !== sessionID) runningChildren.add(nativeID);
       else rootResult = undefined;
@@ -293,7 +326,9 @@ export async function runOpenCode2(input, context, sdk, open = openOpenCode2) {
     accepted = true;
     // The SDK only acknowledges the enqueued input. Keep observing its native
     // execution until success/failure/interruption, even after prompt returns.
-    await Promise.race([client.session.prompt({ sessionID, text: input.prompt }, { signal: abort.signal }), terminal.promise]);
+    const promptTask = client.session.prompt({ sessionID, text: input.prompt }, { signal: abort.signal });
+    promptTask.catch(() => {});
+    await Promise.race([promptTask, terminal.promise]);
     const result = await terminal.promise;
     projection.finish(result.status);
     return result;

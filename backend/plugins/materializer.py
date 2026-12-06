@@ -14,6 +14,7 @@ staged below the caller-owned root and activated with one atomic rename.
 
 from __future__ import annotations
 
+import inspect
 import ipaddress
 import json
 import os
@@ -81,6 +82,7 @@ class MarketplaceSource:
     subpath: str = ""
     sha: str = ""
     sparse_paths: tuple[str, ...] = ()
+    registry: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {"source": self.kind}
@@ -90,6 +92,8 @@ class MarketplaceSource:
             payload["repo"] = self.locator
         elif self.kind == "npm":
             payload["package"] = self.locator
+            if self.registry:
+                payload["registry"] = self.registry
         else:
             payload["url"] = self.locator
         if self.ref:
@@ -193,7 +197,10 @@ def parse_marketplace_source(
             ref = str(source.get("version") or source.get("ref") or "").strip()
             if ref:
                 _validate_untrusted_component(ref, "npm version")
-            return MarketplaceSource("npm", package, ref=ref)
+            registry = str(source.get("registry") or "").strip()
+            if registry:
+                _validate_untrusted_component(registry, "npm registry")
+            return MarketplaceSource("npm", package, ref=ref, registry=registry)
         raise MaterializationError(f"unsupported marketplace source type: {kind or '<missing>'}")
 
     raw = str(source or "").strip()
@@ -247,6 +254,8 @@ def materialize_source(
     validate: Callable[[Path], None] | None = None,
     after_activate: Callable[[MaterializedSource], None] | None = None,
     activation_scope: Callable[[], ContextManager[None]] | None = None,
+    reference_git_dir: Path | None = None,
+    reference_revision: str = "",
 ) -> MaterializedSource:
     """Stage, validate, activate, and commit one source transactionally.
 
@@ -308,7 +317,14 @@ def materialize_source(
         if parsed.kind == "git":
             proxy_runner = _git_proxy_runner(parsed.locator) if command_runner is None else None
             _validate_git_locator(parsed.locator, resolve_host=command_runner is None, proxy_dns=proxy_runner is not None)
-            _clone_git(parsed, staged, command_runner=command_runner or proxy_runner, timeout_seconds=timeout_seconds)
+            _clone_git(
+                parsed,
+                staged,
+                command_runner=command_runner or proxy_runner,
+                timeout_seconds=timeout_seconds,
+                reference_git_dir=reference_git_dir,
+                reference_revision=reference_revision,
+            )
             root = staged
             if parsed.subpath:
                 normalized_subpath = parsed.subpath.replace("\\", "/")
@@ -332,7 +348,7 @@ def materialize_source(
             root = _normalize_extracted_root(staged / "extract")
         elif parsed.kind == "npm":
             _pack_npm(parsed, staged, command_runner=command_runner, timeout_seconds=timeout_seconds)
-            root = _normalize_extracted_root(staged / "extract")
+            root = staged / "extract" / "package"
         else:  # pragma: no cover - parser exhaustiveness guard
             raise MaterializationError(f"unsupported source kind: {parsed.kind}")
         root = _assert_materialized_root(root)
@@ -373,13 +389,21 @@ def _activate(
         if backup.exists():
             shutil.rmtree(backup, ignore_errors=True)
         return result
-    except Exception as exc:
-        rollback_error: Exception | None = None
+    except BaseException as exc:
+        rollback_error: BaseException | None = None
         if activated and destination.exists():
             try:
                 shutil.rmtree(destination)
             except Exception as rollback_exc:  # pragma: no cover - platform/filesystem failure
                 rollback_error = rollback_exc
+                # If partial deletion left destination present, move it aside so
+                # backup can still be atomically restored into place.
+                if destination.exists() and backup.exists():
+                    failed_aside = destination.parent / f".{destination.name}.{uuid4().hex}.failed"
+                    try:
+                        destination.replace(failed_aside)
+                    except Exception:
+                        pass
         if staged_copy.exists():
             shutil.rmtree(staged_copy, ignore_errors=True)
         if backup.exists() and not destination.exists():
@@ -387,7 +411,7 @@ def _activate(
                 backup.replace(destination)
             except Exception as rollback_exc:  # pragma: no cover - platform/filesystem failure
                 rollback_error = rollback_error or rollback_exc
-        if rollback_error is not None:
+        if rollback_error is not None and not isinstance(exc, (KeyboardInterrupt, SystemExit)):
             raise MaterializationError(
                 f"{exc}; failed to restore previous materialization at {destination}: {rollback_error}"
             ) from exc
@@ -442,7 +466,91 @@ def _assert_materialized_root(root: Path) -> Path:
     return resolved
 
 
-def _clone_git(source: MarketplaceSource, destination: Path, *, command_runner: CommandRunner | None, timeout_seconds: float) -> None:
+def _parse_git_release(stdout: str) -> tuple[int, int, int] | None:
+    """Extract (major, minor, patch) from `git --version` (1:1 with marketplace_upgrade/git.rs:67-87)."""
+    text = str(stdout or "").strip()
+    if not text.startswith("git version "):
+        return None
+    token = text[len("git version "):].split()[0] if text[len("git version "):].split() else ""
+    parts = token.split(".", 2)
+    if len(parts) != 3:
+        return None
+    major_s, minor_s, patch_raw = parts
+    if ".windows." in patch_raw:
+        patch_s, build_s = patch_raw.split(".windows.", 1)
+        if not build_s.isdigit():
+            return None
+    else:
+        patch_s = patch_raw
+    if not (major_s.isdigit() and minor_s.isdigit() and patch_s.isdigit()):
+        return None
+    return (int(major_s), int(minor_s), int(patch_s))
+
+
+def git_supports_alternate_refs_command(
+    *,
+    command_runner: CommandRunner | None = None,
+    timeout_seconds: float = 30.0,
+) -> bool:
+    """Git < 2.20 silently ignores core.alternateRefsCommand."""
+    runner = command_runner or _default_command_runner
+    try:
+        proc = runner(_git_args("--version"), timeout=timeout_seconds)
+    except Exception:
+        return False
+    if getattr(proc, "returncode", 1) != 0:
+        return False
+    version = _parse_git_release(str(getattr(proc, "stdout", "") or ""))
+    return version is not None and version >= (2, 20, 0)
+
+
+def git_remote_revision(
+    source: MarketplaceSource,
+    *,
+    command_runner: CommandRunner | None = None,
+    timeout_seconds: float = 30.0,
+) -> str:
+    """Resolve the remote HEAD/ref SHA via `git ls-remote` (1:1 with marketplace_upgrade/git.rs:11-50)."""
+    _validate_untrusted_component(source.locator, "git locator")
+    if source.sha:
+        _validate_untrusted_component(source.sha, "git revision")
+        if _is_full_git_sha(source.sha):
+            return source.sha
+    if source.ref:
+        _validate_untrusted_component(source.ref, "git ref")
+        if _is_full_git_sha(source.ref):
+            return source.ref
+
+    proxy_runner = _git_proxy_runner(source.locator) if command_runner is None else None
+    _validate_git_locator(source.locator, resolve_host=command_runner is None, proxy_dns=proxy_runner is not None)
+    runner = command_runner or proxy_runner or _default_command_runner
+    ref_arg = source.ref or "HEAD"
+    result = _run_command(
+        runner,
+        _git_args("ls-remote", "--", source.locator, ref_arg),
+        timeout_seconds=timeout_seconds,
+    )
+    stdout = str(getattr(result, "stdout", "") or "")
+    first_line = next((line for line in stdout.splitlines() if line.strip()), "")
+    if not first_line:
+        raise MaterializationError("git ls-remote returned empty output for marketplace source")
+    if "\t" not in first_line:
+        raise MaterializationError(f"unexpected git ls-remote output for marketplace source: {first_line}")
+    revision = first_line.split("\t", 1)[0].strip()
+    if not revision:
+        raise MaterializationError("git ls-remote returned empty revision for marketplace source")
+    return revision
+
+
+def _clone_git(
+    source: MarketplaceSource,
+    destination: Path,
+    *,
+    command_runner: CommandRunner | None,
+    timeout_seconds: float,
+    reference_git_dir: Path | None = None,
+    reference_revision: str = "",
+) -> None:
     runner = command_runner or _default_command_runner
     _validate_untrusted_component(source.locator, "git locator")
     if source.ref:
@@ -457,19 +565,57 @@ def _clone_git(source: MarketplaceSource, destination: Path, *, command_runner: 
     pinned_sha = source.sha or (source.ref if ref_is_sha else "")
     branch_ref = "" if ref_is_sha else source.ref
     destination.parent.mkdir(parents=True, exist_ok=True)
-    clone_args = _git_args("clone", "--depth", "1", "--no-tags")
-    if source.sparse_paths:
-        clone_args.extend(["--filter=blob:none", "--no-checkout"])
-    if branch_ref:
-        # MiniCode asks clone to resolve the requested branch/tag directly,
-        # avoiding a default-branch clone followed by a second network fetch.
-        clone_args.extend(["--branch", branch_ref])
-    clone_args.extend(["--", source.locator, str(destination)])
-    _run_command(
-        runner,
-        clone_args,
-        timeout_seconds=timeout_seconds,
-    )
+
+    def _build_clone_args(*, use_reference: bool) -> list[str]:
+        if use_reference and reference_git_dir is not None:
+            args = _git_args(
+                "-c",
+                'core.alternateRefsCommand=echo "$CODEX_MARKETPLACE_HAVE" && :',
+                "clone",
+                "--no-recurse-submodules",
+                "--reference",
+                str(reference_git_dir),
+                "--dissociate",
+                "--no-tags",
+            )
+        else:
+            args = _git_args("clone", "--no-recurse-submodules", "--depth", "1", "--no-tags")
+        if source.sparse_paths:
+            args.extend(["--filter=blob:none", "--no-checkout"])
+        if branch_ref:
+            # MiniCode asks clone to resolve the requested branch/tag directly,
+            # avoiding a default-branch clone followed by a second network fetch.
+            args.extend(["--branch", branch_ref])
+        args.extend(["--", source.locator, str(destination)])
+        return args
+
+    cloned_with_reference = False
+    if (
+        reference_git_dir is not None
+        and reference_revision
+        and Path(reference_git_dir).is_dir()
+        and git_supports_alternate_refs_command(command_runner=runner, timeout_seconds=timeout_seconds)
+    ):
+        try:
+            _run_command(
+                runner,
+                _build_clone_args(use_reference=True),
+                timeout_seconds=timeout_seconds,
+                extra_env={"CODEX_MARKETPLACE_HAVE": reference_revision},
+            )
+            cloned_with_reference = True
+        except MaterializationError:
+            # Fallback to plain clone if the reference store changed or was incompatible
+            # (1:1 with marketplace_upgrade/git.rs:122-128).
+            if destination.exists():
+                shutil.rmtree(destination, ignore_errors=True)
+
+    if not cloned_with_reference:
+        _run_command(
+            runner,
+            _build_clone_args(use_reference=False),
+            timeout_seconds=timeout_seconds,
+        )
     if source.sparse_paths:
         _run_command(runner, _git_args("-C", str(destination), "sparse-checkout", "set", "--", *source.sparse_paths), timeout_seconds=timeout_seconds)
         _run_command(runner, _git_args("-C", str(destination), "checkout", branch_ref or "HEAD"), timeout_seconds=timeout_seconds)
@@ -502,68 +648,267 @@ def _clone_git(source: MarketplaceSource, destination: Path, *, command_runner: 
         raise MaterializationError(f"git revision mismatch: expected {pinned_sha}, got {actual or '<unknown>'}")
 
 
+def _validate_npm_package_metadata(plugin_root: Path, requested_package: str) -> None:
+    """Verify extracted npm `package/package.json` matches the requested package name."""
+    package_json_path = plugin_root / "package.json"
+    try:
+        raw = package_json_path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise MaterializationError(
+            f"failed to read npm plugin package metadata {package_json_path}: {exc}"
+        ) from exc
+    try:
+        metadata = json.loads(raw)
+    except (ValueError, json.JSONDecodeError) as exc:
+        raise MaterializationError(
+            f"failed to parse npm plugin package metadata {package_json_path}: {exc}"
+        ) from exc
+    found_name = metadata.get("name") if isinstance(metadata, Mapping) else None
+    if not isinstance(found_name, str) or not found_name.strip():
+        raise MaterializationError(
+            f"npm plugin package metadata {package_json_path} is missing a valid package name"
+        )
+    if found_name != requested_package:
+        raise MaterializationError(
+            f"npm plugin package name '{found_name}' does not match requested package '{requested_package}'"
+        )
+
+
 def _pack_npm(source: MarketplaceSource, staged: Path, *, command_runner: CommandRunner | None, timeout_seconds: float) -> None:
     runner = command_runner or _default_command_runner
     package_dir = staged / "npm"
     package_dir.mkdir(parents=True, exist_ok=True)
     spec = source.locator + (f"@{source.ref}" if source.ref else "")
+    cmd = [
+        "npm",
+        "pack",
+        "--ignore-scripts",
+        "--json",
+        "--pack-destination",
+        str(package_dir),
+    ]
+    if source.registry:
+        _validate_untrusted_component(source.registry, "npm registry")
+        if command_runner is None:
+            _validate_remote_url(source.registry, resolve_host=True)
+        cmd.extend(["--registry", source.registry])
+    cmd.extend(["--", spec])
     _run_command(
         runner,
-        [
-            "npm",
-            "pack",
-            "--ignore-scripts",
-            "--json",
-            "--pack-destination",
-            str(package_dir),
-            "--",
-            spec,
-        ],
+        cmd,
         timeout_seconds=timeout_seconds,
     )
-    archives = sorted(package_dir.glob("*.tgz"))
-    if not archives:
-        raise MaterializationError("npm pack produced no archive")
-    _assert_archive_file_size(archives[-1])
-    _extract_archive(archives[-1], staged / "extract")
+    archives = sorted(
+        entry
+        for entry in package_dir.iterdir()
+        if entry.is_file() and entry.suffix == ".tgz"
+    )
+    if len(archives) != 1:
+        raise MaterializationError(
+            f"npm pack completed with {len(archives)} package archives; expected exactly one"
+        )
+    _assert_archive_file_size(archives[0])
+    extract_root = staged / "extract"
+    _extract_archive(archives[0], extract_root)
+    package_root = extract_root / "package"
+    if not package_root.is_dir():
+        raise MaterializationError(
+            f"npm pack completed without creating plugin package directory {package_root}"
+        )
+    _validate_npm_package_metadata(package_root, source.locator)
+
+
+def _is_disallowed_remote_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return bool(
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_reserved
+        or ip.is_unspecified
+        or ip.is_multicast
+        or (isinstance(ip, ipaddress.IPv4Address) and ip in ipaddress.IPv4Network("100.64.0.0/10"))
+    )
+
+
+def _build_public_sync_http_transport(*, ssl_context: Any, proxy_url: str | None) -> Any:
+    import httpcore
+    import httpx
+
+    if proxy_url:
+        return httpx.HTTPTransport(verify=ssl_context, proxy=proxy_url)
+
+    class _SyncPublicNetworkBackend(httpcore.SyncBackend):
+        def connect_tcp(
+            self,
+            host: str,
+            port: int,
+            timeout: float | None = None,
+            local_address: str | None = None,
+            socket_options: Any = None,
+        ) -> Any:
+            clean_host = str(host or "").strip().casefold().rstrip(".")
+            if (
+                not clean_host
+                or clean_host in {"localhost", "localhost.localdomain"}
+                or clean_host.endswith(".localhost")
+                or clean_host.endswith(".local")
+            ):
+                raise MaterializationError("remote marketplace source resolves to a local host")
+            try:
+                infos = socket.getaddrinfo(clean_host, port, type=socket.SOCK_STREAM)
+            except OSError as exc:
+                raise MaterializationError(f"unable to resolve remote marketplace host: {clean_host}") from exc
+            verified_ips: list[str] = []
+            for info in infos:
+                if not info[4]:
+                    continue
+                addr = str(info[4][0])
+                ip = ipaddress.ip_address(addr)
+                if _is_disallowed_remote_ip(ip):
+                    raise MaterializationError("remote marketplace source resolves to a private address")
+                if addr not in verified_ips:
+                    verified_ips.append(addr)
+            if not verified_ips:
+                raise MaterializationError(f"unable to resolve remote marketplace host: {clean_host}")
+            # Connect directly to the validated IP (eliminates DNS rebinding TOCTOU).
+            last_exc: Exception | None = None
+            for ip_addr in verified_ips:
+                try:
+                    return super().connect_tcp(
+                        ip_addr,
+                        port,
+                        timeout=timeout,
+                        local_address=local_address,
+                        socket_options=socket_options,
+                    )
+                except Exception as exc:
+                    last_exc = exc
+            assert last_exc is not None
+            raise last_exc
+
+        def connect_unix_socket(self, path: str, timeout: float | None = None, socket_options: Any = None) -> Any:
+            raise MaterializationError("unix sockets are forbidden for remote marketplace downloads")
+
+    class _SyncPublicHTTPTransport(httpx.HTTPTransport):
+        def __init__(self) -> None:
+            super().__init__(verify=ssl_context)
+            self._pool = httpcore.ConnectionPool(
+                ssl_context=ssl_context,
+                network_backend=_SyncPublicNetworkBackend(),
+                http1=True,
+                http2=False,
+            )
+
+    return _SyncPublicHTTPTransport()
 
 
 def _download(url: str, destination: Path, *, urlopen: Callable[..., Any] | None, timeout_seconds: float) -> None:
-    if urlopen is None:
-        opener: Callable[..., Any] = urllib.request.build_opener(_MarketplaceRedirectHandler()).open
-    else:
-        opener = urlopen
+    if urlopen is not None:
+        try:
+            response = urlopen(url, timeout=timeout_seconds)
+            with response:
+                final_url_getter = getattr(response, "geturl", None)
+                if callable(final_url_getter):
+                    final_url = str(final_url_getter() or "").strip()
+                    if final_url:
+                        _validate_remote_url(final_url, resolve_host=False)
+                header_value = response.headers.get("Content-Length") if getattr(response, "headers", None) else None
+                if header_value:
+                    try:
+                        content_length = int(header_value)
+                    except ValueError:
+                        pass
+                    else:
+                        if content_length > MAX_MARKETPLACE_ARCHIVE_BYTES:
+                            raise MaterializationError(
+                                f"marketplace archive exceeds the {MAX_MARKETPLACE_ARCHIVE_BYTES} byte limit"
+                            )
+                with destination.open("wb") as output:
+                    total = 0
+                    while True:
+                        chunk = response.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        total += len(chunk)
+                        if total > MAX_MARKETPLACE_ARCHIVE_BYTES:
+                            raise MaterializationError(
+                                f"marketplace archive exceeds the {MAX_MARKETPLACE_ARCHIVE_BYTES} byte limit"
+                            )
+                        output.write(chunk)
+        except MaterializationError:
+            raise
+        except Exception as exc:
+            raise MaterializationError(f"failed to download marketplace source: {exc}") from exc
+        return
+
+    import httpx
+    from backend.application_network import ApplicationNetworkDenied, application_network_policy
+    from backend.llm.proxy_policy import provider_proxy_url_for_base_url
+    from backend.llm.tls_policy import application_http_ssl_context
+
+    policy = application_network_policy()
+    ssl_context = application_http_ssl_context()
+    current_url = url
+    max_redirects = 5
     try:
-        response = opener(url, timeout=timeout_seconds)
-        with response:
-            final_url_getter = getattr(response, "geturl", None)
-            if callable(final_url_getter):
-                final_url = str(final_url_getter() or "").strip()
-                if final_url:
-                    _validate_remote_url(final_url, resolve_host=urlopen is None)
-            header_value = response.headers.get("Content-Length") if getattr(response, "headers", None) else None
-            if header_value:
-                try:
-                    content_length = int(header_value)
-                except ValueError:
-                    pass
-                else:
-                    if content_length > MAX_MARKETPLACE_ARCHIVE_BYTES:
-                        raise MaterializationError(
-                            f"marketplace archive exceeds the {MAX_MARKETPLACE_ARCHIVE_BYTES} byte limit"
-                        )
-            with destination.open("wb") as output:
-                total = 0
-                while True:
-                    chunk = response.read(1024 * 1024)
-                    if not chunk:
-                        break
-                    total += len(chunk)
-                    if total > MAX_MARKETPLACE_ARCHIVE_BYTES:
-                        raise MaterializationError(
-                            f"marketplace archive exceeds the {MAX_MARKETPLACE_ARCHIVE_BYTES} byte limit"
-                        )
-                    output.write(chunk)
+        for _hop in range(max_redirects + 1):
+            _validate_remote_url(current_url, resolve_host=False)
+            permit = policy.acquire(current_url)
+            permit.check()
+            proxy_url = provider_proxy_url_for_base_url(current_url) or None
+            transport = _build_public_sync_http_transport(ssl_context=ssl_context, proxy_url=proxy_url)
+            with httpx.Client(
+                transport=transport,
+                follow_redirects=False,
+                trust_env=False,
+                timeout=timeout_seconds,
+            ) as client:
+                with client.stream("GET", current_url) as response:
+                    permit.check()
+                    if response.status_code in {301, 302, 303, 307, 308}:
+                        location = str(response.headers.get("location") or "").strip()
+                        if not location:
+                            raise MaterializationError("marketplace download redirect missing Location header")
+                        next_url = urllib.parse.urljoin(current_url, location)
+                        prev_scheme = urllib.parse.urlparse(current_url).scheme.casefold()
+                        next_scheme = urllib.parse.urlparse(next_url).scheme.casefold()
+                        if prev_scheme == "https" and next_scheme != "https":
+                            raise MaterializationError("marketplace download refused an HTTPS downgrade redirect")
+                        _validate_remote_url(next_url, resolve_host=False)
+                        current_url = next_url
+                        continue
+                    response.raise_for_status()
+                    header_value = response.headers.get("content-length")
+                    if header_value:
+                        try:
+                            content_length = int(header_value)
+                        except ValueError:
+                            pass
+                        else:
+                            if content_length > MAX_MARKETPLACE_ARCHIVE_BYTES:
+                                raise MaterializationError(
+                                    f"marketplace archive exceeds the {MAX_MARKETPLACE_ARCHIVE_BYTES} byte limit"
+                                )
+                    with destination.open("wb") as output:
+                        total = 0
+                        for chunk in response.iter_bytes(chunk_size=1024 * 1024):
+                            permit.check()
+                            if not chunk:
+                                continue
+                            total += len(chunk)
+                            if total > MAX_MARKETPLACE_ARCHIVE_BYTES:
+                                raise MaterializationError(
+                                    f"marketplace archive exceeds the {MAX_MARKETPLACE_ARCHIVE_BYTES} byte limit"
+                                )
+                            output.write(chunk)
+                    return
+        raise MaterializationError("marketplace download exceeded maximum redirects")
+    except MaterializationError:
+        raise
+    except ApplicationNetworkDenied as exc:
+        raise MaterializationError(f"failed to download marketplace source: {exc}") from exc
     except Exception as exc:
         raise MaterializationError(f"failed to download marketplace source: {exc}") from exc
 
@@ -718,8 +1063,14 @@ def _validate_remote_url(url: str, *, resolve_host: bool = True) -> None:
     if parsed.fragment:
         raise MaterializationError("remote marketplace source must not contain a URL fragment")
     host = parsed.hostname.casefold().rstrip(".")
-    if host in {"localhost", "localhost.localdomain"} or host.endswith(".local"):
+    if host in {"localhost", "localhost.localdomain"} or host.endswith(".localhost") or host.endswith(".local"):
         raise MaterializationError("remote marketplace source resolves to a local host")
+    try:
+        literal_ip = ipaddress.ip_address(host)
+    except ValueError:
+        literal_ip = None
+    if literal_ip is not None and _is_disallowed_remote_ip(literal_ip):
+        raise MaterializationError("remote marketplace source resolves to a private address")
     if not resolve_host:
         return
     try:
@@ -728,7 +1079,7 @@ def _validate_remote_url(url: str, *, resolve_host: bool = True) -> None:
         raise MaterializationError(f"unable to resolve remote marketplace host: {host}") from exc
     for address in addresses:
         ip = ipaddress.ip_address(address)
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_unspecified:
+        if _is_disallowed_remote_ip(ip):
             raise MaterializationError("remote marketplace source resolves to a private address")
 
 
@@ -739,13 +1090,25 @@ def _is_full_git_sha(value: str) -> bool:
 
 def _git_args(*args: str) -> list[str]:
     """Build the stable non-interactive Git command prefix used by MiniCode."""
-
+    hooks_path = "NUL" if os.name == "nt" else "/dev/null"
     return [
         "git",
         "-c",
         _GIT_SAFE_BARE_REPOSITORY_CONFIG,
         "-c",
         _GIT_SSH_COMMAND_CONFIG,
+        "-c",
+        "http.followRedirects=false",
+        "-c",
+        f"core.hooksPath={hooks_path}",
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "core.symlinks=false",
+        "-c",
+        "protocol.file.allow=never",
+        "-c",
+        "protocol.ext.allow=never",
         *args,
     ]
 
@@ -879,7 +1242,16 @@ def _git_proxy_runner(locator: str) -> CommandRunner | None:
             secrets.extend((secret, urllib.parse.unquote(secret)))
 
     def run(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
-        result = _default_command_runner([args[0], *proxy_options, *args[1:]], env=env, **kwargs)
+        extra_env = kwargs.pop("extra_env", None)
+        passed_env = kwargs.pop("env", None)
+        call_env = dict(env)
+        if passed_env is not None:
+            call_env.update({str(k): str(v) for k, v in passed_env.items()})
+        if extra_env:
+            call_env.update({str(k): str(v) for k, v in extra_env.items()})
+        call_env["MINICODE_MARKETPLACE_PROXY"] = proxy
+        call_env["NO_PROXY"] = call_env["no_proxy"] = ""
+        result = _default_command_runner([args[0], *proxy_options, *args[1:]], env=call_env, **kwargs)
         stderr = str(result.stderr or "")
         for secret in sorted(set(secrets), key=len, reverse=True):
             stderr = stderr.replace(secret, "[redacted]")
@@ -910,24 +1282,61 @@ def _command_environment() -> dict[str, str]:
     env["GIT_TERMINAL_PROMPT"] = "0"
     env["GIT_ASKPASS"] = ""
     env["GIT_OPTIONAL_LOCKS"] = "0"
+    env["GIT_LFS_SKIP_SMUDGE"] = "1"
     env["npm_config_ignore_scripts"] = "true"
     return env
 
 
 def _default_command_runner(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
     kwargs.setdefault("stdin", subprocess.DEVNULL)
-    env = kwargs.pop("env", None) or _command_environment()
+    extra_env = kwargs.pop("extra_env", None)
+    passed_env = kwargs.pop("env", None)
+    env = dict(passed_env) if passed_env is not None else _command_environment()
+    if extra_env:
+        env.update({str(k): str(v) for k, v in extra_env.items()})
     return subprocess.run(args, capture_output=True, text=True, check=False, env=env, **kwargs)
 
 
-def _run_command(runner: CommandRunner, args: list[str], *, timeout_seconds: float) -> None:
+def _runner_accepts_kwarg(runner: CommandRunner, kwarg_name: str) -> bool:
     try:
-        result = runner(args, timeout=timeout_seconds)
+        sig = inspect.signature(runner)
+    except (TypeError, ValueError):
+        return False
+    for param in sig.parameters.values():
+        if param.kind == inspect.Parameter.VAR_KEYWORD:
+            return True
+        if param.name == kwarg_name and param.kind in (
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            inspect.Parameter.KEYWORD_ONLY,
+        ):
+            return True
+    return False
+
+
+def _run_command(
+    runner: CommandRunner,
+    args: list[str],
+    *,
+    timeout_seconds: float,
+    extra_env: Mapping[str, str] | None = None,
+) -> Any:
+    call_kwargs: dict[str, Any] = {"timeout": timeout_seconds}
+    if extra_env:
+        clean_extra = {str(k): str(v) for k, v in extra_env.items()}
+        if _runner_accepts_kwarg(runner, "extra_env"):
+            call_kwargs["extra_env"] = clean_extra
+        elif _runner_accepts_kwarg(runner, "env"):
+            merged_env = _command_environment()
+            merged_env.update(clean_extra)
+            call_kwargs["env"] = merged_env
+    try:
+        result = runner(args, **call_kwargs)
     except Exception as exc:
         raise MaterializationError(f"failed to run {args[0]}: {exc}") from exc
     if result.returncode != 0:
         stderr = str(getattr(result, "stderr", "") or "").strip()
         raise MaterializationError(f"{args[0]} failed: {stderr or result.returncode}")
+    return result
 
 
 def _stage_dir(parent: Path) -> Path:

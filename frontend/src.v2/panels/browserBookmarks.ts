@@ -1,10 +1,171 @@
-export type BookmarksBarMode = "always" | "newtab" | "hide";
+import {
+  browserBookmarkAdd,
+  browserBookmarkUpdate,
+  browserBookmarksClear,
+  browserBookmarksImport,
+  browserBookmarksList,
+  browserBookmarksRemove,
+  desktop,
+  isDesktop,
+  onDesktopBrowserBookmarksChanged,
+  type BrowserBookmark as DesktopBrowserBookmark,
+} from "../desktop/runtime";
+
+export type BookmarksBarVisibility = "never" | "always" | "new-tab";
+export type BookmarksBarMode = BookmarksBarVisibility | "newtab" | "hide";
+
+export const BROWSER_BOOKMARKS_UPDATED_EVENT = "minicode:browser-bookmarks-updated";
+export const BROWSER_BOOKMARKS_BAR_MODE_UPDATED_EVENT = "minicode:browser-bookmarks-bar-mode-updated";
 
 export interface BrowserBookmark {
   id: string;
   url: string;
   title: string;
   createdAt: number;
+  folder?: string;
+}
+
+export function notifyBrowserBookmarksUpdated(): void {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent(BROWSER_BOOKMARKS_UPDATED_EVENT));
+  }
+}
+
+export function hasDesktopBookmarkStore(): boolean {
+  if (!isDesktop()) return false;
+  const api = desktop();
+  return typeof api?.browser?.bookmarks === "function"
+    || typeof api?.browserProfileImport?.listBookmarks === "function";
+}
+
+function normalizeDesktopBookmark(entry: DesktopBrowserBookmark): BrowserBookmark | null {
+  const url = normalizeBookmarkUrl(entry.url);
+  if (!url) return null;
+  const createdAt = Number(entry.addedAt ?? entry.createdAt);
+  return {
+    id: typeof entry.id === "string" && entry.id.trim() ? entry.id.trim() : `bm:${url}`,
+    url,
+    title: typeof entry.title === "string" && entry.title.trim() ? entry.title.trim() : url,
+    createdAt: Number.isFinite(createdAt) && createdAt > 0 ? createdAt : Date.now(),
+    ...(typeof entry.folder === "string" && entry.folder.trim() ? { folder: entry.folder.trim() } : {}),
+  };
+}
+
+function normalizeDesktopBookmarkList(rawDesktop: readonly DesktopBrowserBookmark[]): BrowserBookmark[] {
+  const merged: BrowserBookmark[] = [];
+  const seen = new Set<string>();
+  for (const raw of rawDesktop) {
+    const normalized = normalizeDesktopBookmark(raw);
+    if (!normalized) continue;
+    const key = `${(normalized.folder || "").trim().toLowerCase()}\0${normalizeBookmarkUrl(normalized.url)}`;
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    merged.push(normalized);
+  }
+  return merged;
+}
+
+export async function syncDesktopBrowserBookmarks(): Promise<BrowserBookmark[]> {
+  const local = loadBrowserBookmarks();
+  if (!hasDesktopBookmarkStore()) return local;
+  try {
+    const rawDesktop = await browserBookmarksList();
+    if (!Array.isArray(rawDesktop)) return local;
+    const merged = normalizeDesktopBookmarkList(rawDesktop);
+    saveBrowserBookmarks(merged);
+    return merged;
+  } catch {
+    return local;
+  }
+}
+
+export async function addDesktopBrowserBookmark(input: {
+  url: string;
+  title?: string;
+  folder?: string;
+}): Promise<BrowserBookmark | null> {
+  if (!hasDesktopBookmarkStore()) return null;
+  const url = normalizeBookmarkUrl(input.url);
+  if (!url) return null;
+  try {
+    const added = await browserBookmarkAdd({
+      url,
+      title: (input.title || "").trim() || url,
+      ...(input.folder ? { folder: input.folder } : {}),
+    });
+    return added ? normalizeDesktopBookmark(added) : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function updateDesktopBrowserBookmark(
+  id: string,
+  patch: { title?: string; url?: string; folder?: string },
+): Promise<BrowserBookmark | null> {
+  if (!hasDesktopBookmarkStore() || !id.trim()) return null;
+  const normalizedUrl = patch.url !== undefined ? normalizeBookmarkUrl(patch.url) : undefined;
+  if (patch.url !== undefined && !normalizedUrl) {
+    throw new Error("Bookmark requires a valid http:// or https:// URL.");
+  }
+  const updated = await browserBookmarkUpdate(id.trim(), {
+    ...(patch.title !== undefined ? { title: patch.title } : {}),
+    ...(normalizedUrl !== undefined ? { url: normalizedUrl } : {}),
+    ...(patch.folder !== undefined ? { folder: patch.folder } : {}),
+  });
+  return updated ? normalizeDesktopBookmark(updated) : null;
+}
+
+export async function importDesktopBrowserBookmarks(
+  items: Array<{ id?: string; title?: string; url: string; folder?: string; createdAt?: number; addedAt?: number; source?: string }>,
+  options?: { source?: string },
+): Promise<{ imported: number; skippedExisting: number; skippedInvalid: number; total: number; bookmarks: BrowserBookmark[] } | null> {
+  if (!hasDesktopBookmarkStore()) return null;
+  const result = await browserBookmarksImport(items, options);
+  if (!result) return null;
+  const normalizedBookmarks = Array.isArray(result.bookmarks)
+    ? normalizeDesktopBookmarkList(result.bookmarks)
+    : await syncDesktopBrowserBookmarks();
+  saveBrowserBookmarks(normalizedBookmarks);
+  return {
+    imported: Number(result.imported || 0),
+    skippedExisting: Number(result.skippedExisting || 0),
+    skippedInvalid: Number(result.skippedInvalid || 0),
+    total: Number(result.total ?? normalizedBookmarks.length),
+    bookmarks: normalizedBookmarks,
+  };
+}
+
+export async function clearDesktopBrowserBookmarks(): Promise<boolean> {
+  if (!hasDesktopBookmarkStore()) return false;
+  try {
+    const cleared = await browserBookmarksClear();
+    if (cleared) saveBrowserBookmarks([]);
+    return cleared;
+  } catch {
+    return false;
+  }
+}
+
+export function subscribeDesktopBrowserBookmarksChanged(
+  callback: (bookmarks: BrowserBookmark[]) => void,
+): () => void {
+  if (!hasDesktopBookmarkStore()) return () => {};
+  return onDesktopBrowserBookmarksChanged((rawItems) => {
+    if (!Array.isArray(rawItems)) return;
+    const normalized = normalizeDesktopBookmarkList(rawItems);
+    saveBrowserBookmarks(normalized);
+    callback(normalized);
+  });
+}
+
+export async function removeDesktopBrowserBookmarks(ids: string[]): Promise<boolean> {
+  if (!hasDesktopBookmarkStore() || ids.length === 0) return false;
+  try {
+    return await browserBookmarksRemove(ids);
+  } catch {
+    return false;
+  }
 }
 
 export interface BrowserAutocompleteSource {
@@ -71,10 +232,36 @@ export function loadBookmarksBarMode(): BookmarksBarMode {
   }
 }
 
-export function saveBookmarksBarMode(mode: BookmarksBarMode): void {
+export function normalizeBookmarksBarVisibility(raw: string | null | undefined): BookmarksBarVisibility {
+  if (raw === "never" || raw === "hide") return "never";
+  if (raw === "new-tab" || raw === "newtab") return "new-tab";
+  if (raw === "always") return "always";
+  return "new-tab";
+}
+
+export function loadBookmarksBarVisibility(): BookmarksBarVisibility {
   try {
-    localStorage.setItem(BOOKMARKS_BAR_MODE_KEY, mode);
+    const raw = localStorage.getItem(BOOKMARKS_BAR_MODE_KEY);
+    if (!raw) return "new-tab";
+    return normalizeBookmarksBarVisibility(raw);
+  } catch {
+    return "new-tab";
+  }
+}
+
+export function saveBookmarksBarVisibility(mode: BookmarksBarMode): BookmarksBarVisibility {
+  const normalized = normalizeBookmarksBarVisibility(mode);
+  try {
+    localStorage.setItem(BOOKMARKS_BAR_MODE_KEY, normalized);
   } catch {}
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent(BROWSER_BOOKMARKS_BAR_MODE_UPDATED_EVENT, { detail: { mode: normalized } }));
+  }
+  return normalized;
+}
+
+export function saveBookmarksBarMode(mode: BookmarksBarMode): void {
+  saveBookmarksBarVisibility(mode);
 }
 
 export function isUrlBookmarked(bookmarks: readonly BrowserBookmark[], url: string): boolean {

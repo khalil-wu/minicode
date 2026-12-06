@@ -18,6 +18,7 @@ import psutil
 import sys
 import threading
 import time
+import weakref
 from collections.abc import Iterable
 from contextlib import suppress
 from dataclasses import asdict, dataclass, field
@@ -253,11 +254,11 @@ def save_task(
     conversation_id: str = "",
     owner_task_id: str = "",
     parent_run_id: str = "",
-    process_start_time: float | None = None,
+    process_start_time: float | None | object = _UNSET,
     process_group_id: int | None | object = _UNSET,
     process_session_id: int | None | object = _UNSET,
-    owner_pid: int | None = None,
-    owner_start_time: float | None = None,
+    owner_pid: int | None | object = _UNSET,
+    owner_start_time: float | None | object = _UNSET,
     cleanup_pending: bool = False,
     cleanup_reason: str = "",
     cleanup_requested_at: float | None = None,
@@ -274,16 +275,24 @@ def save_task(
     """Save task state to disk."""
     clean_session_id = validate_storage_id(session_id, field_name="session_id")
     clean_task_id = validate_storage_id(task_id, field_name="task_id")
-    resolved_owner_pid = os.getpid() if owner_pid is None else owner_pid
-    resolved_process_start_time = (
-        process_start_time
-        if process_start_time is not None
-        else get_process_start_time(pid)
+    resolved_owner_pid: int | None = os.getpid() if owner_pid is _UNSET else owner_pid  # type: ignore[assignment]
+    resolved_owner_start_time: float | None = (
+        get_process_start_time(resolved_owner_pid)
+        if owner_start_time is _UNSET
+        else owner_start_time  # type: ignore[assignment]
+    )
+    resolved_process_start_time: float | None = (
+        get_process_start_time(pid)
+        if process_start_time is _UNSET
+        else process_start_time  # type: ignore[assignment]
     )
     if process_group_id is _UNSET:
         can_probe_group = pid is not None and (
-            process_start_time is None
-            or process_identity_matches(pid, resolved_process_start_time) is True
+            process_start_time is _UNSET
+            or (
+                resolved_process_start_time is not None
+                and process_identity_matches(pid, resolved_process_start_time) is True
+            )
         )
         resolved_process_group_id: int | None = (
             get_process_group_id(pid, owner_pid=resolved_owner_pid)
@@ -316,11 +325,7 @@ def save_task(
         process_group_id=resolved_process_group_id,
         process_session_id=resolved_process_session_id,
         owner_pid=resolved_owner_pid,
-        owner_start_time=(
-            owner_start_time
-            if owner_start_time is not None
-            else get_process_start_time(resolved_owner_pid)
-        ),
+        owner_start_time=resolved_owner_start_time,
         cleanup_pending=bool(cleanup_pending),
         cleanup_reason=str(cleanup_reason or ""),
         cleanup_requested_at=cleanup_requested_at,
@@ -838,17 +843,44 @@ def _terminate_owned_process(task: PersistedTaskState) -> bool:
         return final_survivors == []
 
 
+class _ReconcileLock:
+    """Weak-referenceable mutex wrapper so per-task locks self-GC when idle."""
+
+    __slots__ = ("_lock", "__weakref__")
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        return self._lock.acquire(blocking, timeout)
+
+    def release(self) -> None:
+        self._lock.release()
+
+    def locked(self) -> bool:
+        return self._lock.locked()
+
+    def __enter__(self) -> "_ReconcileLock":
+        self._lock.acquire()
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self._lock.release()
+
+
 _TASK_RECONCILE_LOCKS_GUARD = threading.Lock()
-_TASK_RECONCILE_LOCKS: dict[tuple[str, str], threading.Lock] = {}
+_TASK_RECONCILE_LOCKS: weakref.WeakValueDictionary[tuple[str, str], _ReconcileLock] = (
+    weakref.WeakValueDictionary()
+)
 
 
-def _task_reconcile_lock(tasks_dir: Path, task_id: str) -> threading.Lock:
+def _task_reconcile_lock(tasks_dir: Path, task_id: str) -> _ReconcileLock:
     clean_task_id = validate_storage_id(task_id, field_name="task_id")
     key = (str(tasks_dir), clean_task_id)
     with _TASK_RECONCILE_LOCKS_GUARD:
         lock = _TASK_RECONCILE_LOCKS.get(key)
         if lock is None:
-            lock = threading.Lock()
+            lock = _ReconcileLock()
             _TASK_RECONCILE_LOCKS[key] = lock
         return lock
 
@@ -887,12 +919,18 @@ def _reconcile_orphaned_task_locked(
             return None
 
     if task.executor_remote:
+        if (
+            task.status == "interrupted"
+            and task.cleanup_pending
+            and task.cleanup_reason == "executor_session_unavailable"
+        ):
+            return None
         payload = asdict(task)
         payload.update(
             status="interrupted",
             cleanup_pending=True,
             cleanup_reason="executor_session_unavailable",
-            cleanup_requested_at=time.time(),
+            cleanup_requested_at=task.cleanup_requested_at or time.time(),
             cleanup_completed_at=None,
         )
         save_task(session_id=session_id, base_dir=base_dir, **payload)
@@ -1151,112 +1189,118 @@ def reconcile_owned_tasks(
 
     for task_file in sorted(tasks_dir.glob("*.json")):
         try:
-            with file_mutation_locks([task_file]):
-                data = json.loads(task_file.read_text(encoding="utf-8"))
-            task = PersistedTaskState(**data)
-        except Exception as exc:
+            task_lock = _task_reconcile_lock(tasks_dir, task_file.stem)
+        except ValueError as exc:
             errors.append(f"{task_file.name}: {exc}")
             continue
+        with task_lock:
+            try:
+                with file_mutation_locks([task_file]):
+                    data = json.loads(task_file.read_text(encoding="utf-8"))
+                task = PersistedTaskState(**data)
+            except Exception as exc:
+                errors.append(f"{task_file.name}: {exc}")
+                continue
 
-        if task.owner_task_id not in clean_owner_ids and task.parent_run_id not in clean_parent_ids:
-            continue
-        matched.append(task.task_id)
-        if task.executor_remote:
-            # A host PID cannot prove the remote session or process is gone.
-            # Retain its exact original logical IDs without reconnecting a
-            # replacement environment or claiming an unobserved termination.
-            pending.append(task.task_id)
-            continue
-
-        legacy_owner = task.owner_pid is None or task.owner_start_time is None
-        owner_alive = process_identity_matches(task.owner_pid, task.owner_start_time)
-        child_alive = child_is_live(task)
-        if owner_alive is None or child_alive is None:
-            pending.append(task.task_id)
-            continue
-        if owner_alive and not owner_terminal:
-            pending.append(task.task_id)
-            continue
-        if legacy_owner and child_alive:
-            # A live legacy PID has no owner/process fencing strong enough to
-            # authorize termination.
-            pending.append(task.task_id)
-            continue
-        leader_matches = process_identity_matches(task.pid, task.process_start_time)
-        if leader_matches is None:
-            pending.append(task.task_id)
-            continue
-        legacy_unproven_group = False
-        if task.process_group_id is None and leader_matches is not True:
-            legacy_members, legacy_unproven_group = _fenced_group_members(
-                task,
-                allow_implicit_pid_group=True,
-            )
-            if legacy_members is None:
+            if task.owner_task_id not in clean_owner_ids and task.parent_run_id not in clean_parent_ids:
+                continue
+            matched.append(task.task_id)
+            if task.executor_remote:
+                # A host PID cannot prove the remote session or process is gone.
+                # Retain its exact original logical IDs without reconnecting a
+                # replacement environment or claiming an unobserved termination.
                 pending.append(task.task_id)
                 continue
-        if child_alive and (
-            task.process_start_time is None
-            or legacy_unproven_group
-            or (not leader_matches and task.process_group_id is None)
-        ):
-            # The PID/group still has live descendants without strong enough
-            # fencing to authorize termination. Report unfinished cleanup
-            # instead of claiming one.
-            pending.append(task.task_id)
-            continue
 
-        cleanup_completed = _terminate_owned_process(task) if child_alive else True
-        if task.container_ref:
-            from backend.sandbox.runner import cleanup_owned_container
+            legacy_owner = task.owner_pid is None or task.owner_start_time is None
+            owner_alive = process_identity_matches(task.owner_pid, task.owner_start_time)
+            child_alive = child_is_live(task)
+            if owner_alive is None or child_alive is None:
+                pending.append(task.task_id)
+                continue
+            if owner_alive and not owner_terminal:
+                pending.append(task.task_id)
+                continue
+            if legacy_owner and child_alive:
+                # A live legacy PID has no owner/process fencing strong enough to
+                # authorize termination.
+                pending.append(task.task_id)
+                continue
+            leader_matches = process_identity_matches(task.pid, task.process_start_time)
+            if leader_matches is None:
+                pending.append(task.task_id)
+                continue
+            legacy_unproven_group = False
+            if task.process_group_id is None and leader_matches is not True:
+                legacy_members, legacy_unproven_group = _fenced_group_members(
+                    task,
+                    allow_implicit_pid_group=True,
+                )
+                if legacy_members is None:
+                    pending.append(task.task_id)
+                    continue
+            if child_alive and (
+                task.process_start_time is None
+                or legacy_unproven_group
+                or (not leader_matches and task.process_group_id is None)
+            ):
+                # The PID/group still has live descendants without strong enough
+                # fencing to authorize termination. Report unfinished cleanup
+                # instead of claiming one.
+                pending.append(task.task_id)
+                continue
 
-            container_removed = cleanup_owned_container(task.container_engine, task.container_ref, task.container_cidfile)
-            cleanup_completed = cleanup_completed and container_removed
-        cleanup_reason = (
-            "agent_owner_exited"
-            if cleanup_completed
-            else "owned_process_survived_reaper"
-        )
-        try:
-            save_task(
-                session_id=session_id,
-                task_id=task.task_id,
-                command=task.command,
-                description=task.description,
-                cwd=task.cwd,
-                pid=task.pid,
-                started_at=task.started_at,
-                timeout_ms=task.timeout_ms,
-                status="interrupted" if task.status == "running" else task.status,
-                base_dir=base_dir,
-                conversation_id=task.conversation_id,
-                owner_task_id=task.owner_task_id,
-                parent_run_id=task.parent_run_id,
-                environment_id=task.environment_id,
-                executor_remote=task.executor_remote,
-                executor_process_id=task.executor_process_id,
-                executor_session_id=task.executor_session_id,
-                network_audit=task.network_audit,
-                process_start_time=task.process_start_time,
-                process_group_id=task.process_group_id,
-                process_session_id=task.process_session_id,
-                owner_pid=task.owner_pid,
-                owner_start_time=task.owner_start_time,
-                cleanup_pending=not cleanup_completed,
-                cleanup_reason=cleanup_reason,
-                cleanup_requested_at=task.cleanup_requested_at or time.time(),
-                cleanup_completed_at=time.time() if cleanup_completed else None,
-                container_engine=task.container_engine,
-                container_ref=task.container_ref,
-                container_cidfile=task.container_cidfile,
+            cleanup_completed = _terminate_owned_process(task) if child_alive else True
+            if task.container_ref:
+                from backend.sandbox.runner import cleanup_owned_container
+
+                container_removed = cleanup_owned_container(task.container_engine, task.container_ref, task.container_cidfile)
+                cleanup_completed = cleanup_completed and container_removed
+            cleanup_reason = (
+                "agent_owner_exited"
+                if cleanup_completed
+                else "owned_process_survived_reaper"
             )
-        except Exception as exc:
-            errors.append(f"{task.task_id}: {exc}")
-            continue
-        if cleanup_completed:
-            completed.append(task.task_id)
-        else:
-            pending.append(task.task_id)
+            try:
+                save_task(
+                    session_id=session_id,
+                    task_id=task.task_id,
+                    command=task.command,
+                    description=task.description,
+                    cwd=task.cwd,
+                    pid=task.pid,
+                    started_at=task.started_at,
+                    timeout_ms=task.timeout_ms,
+                    status="interrupted" if task.status == "running" else task.status,
+                    base_dir=base_dir,
+                    conversation_id=task.conversation_id,
+                    owner_task_id=task.owner_task_id,
+                    parent_run_id=task.parent_run_id,
+                    environment_id=task.environment_id,
+                    executor_remote=task.executor_remote,
+                    executor_process_id=task.executor_process_id,
+                    executor_session_id=task.executor_session_id,
+                    network_audit=task.network_audit,
+                    process_start_time=task.process_start_time,
+                    process_group_id=task.process_group_id,
+                    process_session_id=task.process_session_id,
+                    owner_pid=task.owner_pid,
+                    owner_start_time=task.owner_start_time,
+                    cleanup_pending=not cleanup_completed,
+                    cleanup_reason=cleanup_reason,
+                    cleanup_requested_at=task.cleanup_requested_at or time.time(),
+                    cleanup_completed_at=time.time() if cleanup_completed else None,
+                    container_engine=task.container_engine,
+                    container_ref=task.container_ref,
+                    container_cidfile=task.container_cidfile,
+                )
+            except Exception as exc:
+                errors.append(f"{task.task_id}: {exc}")
+                continue
+            if cleanup_completed:
+                completed.append(task.task_id)
+            else:
+                pending.append(task.task_id)
 
     return OwnedTaskCleanupReport(
         matched_task_ids=tuple(matched),

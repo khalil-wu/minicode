@@ -43,6 +43,8 @@ export interface DiffFileContextMenuProps {
   path: string;
   workspaceRoot: string;
   deleted?: boolean;
+  untracked?: boolean;
+  onDeleteFile?: () => void;
   firstChangedLine?: number;
   preferences: DesktopPreferences | null;
   githubUrl?: string;
@@ -52,10 +54,15 @@ export interface DiffFileContextMenuProps {
   children: ReactNode;
 }
 
-type MenuState = { position: { x: number; y: number }; location?: DiffLineLocation; selection: string };
+type MenuState = {
+  position: { x: number; y: number };
+  location?: DiffLineLocation;
+  selection: string;
+  hasRequestChanges: boolean;
+};
 
 /** Current file actions, real selection and the registered annotation utility. */
-export function DiffFileContextMenu({ path, workspaceRoot, deleted = false, firstChangedLine = 1, preferences, githubUrl,
+export function DiffFileContextMenu({ path, workspaceRoot, deleted = false, untracked = false, onDeleteFile, firstChangedLine = 1, preferences, githubUrl,
   canOpenFile = true, onOpenFile, canRequestChanges = true, children }: DiffFileContextMenuProps) {
   const { t, locale } = useI18n();
   const requestChanges = useRef<RequestChanges>();
@@ -66,11 +73,13 @@ export function DiffFileContextMenu({ path, workspaceRoot, deleted = false, firs
   const zh = locale === "zh-CN";
   const validPath = path.length > 0 && path !== "/dev/null";
   const canOpen = canOpenFile && validPath && workspaceRoot !== "";
+  const canOpenExisting = canOpen && !deleted;
   const paths = pathsForMenu(path, workspaceRoot);
   const targets = isDesktop() && !runtime()?.remoteHost ? openTargets?.fileOpenTargets ?? [] : [];
+  const externalTargets = targets.filter(target => target.id !== "minicode");
   const preferred = preferences ? preferredFileTargetForWorkspace(preferences, workspaceRoot) : undefined;
-  const primary = canOpen ? targets.find(target => target.id === preferred) : undefined;
-  const newTab = canOpen && !deleted;
+  const primary = canOpenExisting ? targets.find(target => target.id === preferred && target.id !== "minicode") : undefined;
+  const newTab = canOpenExisting;
   const nativeNewTab = targets.find(target => target.id === "minicode");
   const line = menu?.location?.line ?? firstChangedLine;
   const icon = (target: FileOpenTarget) => target.icon ? <FileOpenTargetIcon target={target} /> : undefined;
@@ -78,22 +87,30 @@ export function DiffFileContextMenu({ path, workspaceRoot, deleted = false, firs
     void openPreferredFile(path, workspaceRoot, line, undefined, { targetId: target.id,
       ...persist && target.kind === "editor" ? { persistPreferredTargetPath: workspaceRoot } : {} });
   };
+  const showRequestChanges = canRequestChanges && Boolean(menu?.hasRequestChanges);
+  const showOpenWith = canOpenExisting && externalTargets.length > 0;
   const items: ContextMenuItem[] = [
-    ...canRequestChanges ? [{ label: zh ? "请求更改" : "Request changes", onClick: () => requestChanges.current?.(menu?.location) }] : [],
+    ...showRequestChanges ? [{ label: zh ? "请求更改" : "Request changes", onClick: () => requestChanges.current?.(menu?.location) }] : [],
+    ...newTab ? [{ label: t("新标签页"), icon: nativeNewTab ? icon(nativeNewTab) : undefined,
+      onClick: () => onOpenFile ? onOpenFile(line) : openWorkspaceSourceFile(path, workspaceRoot, line) }] : [],
     ...primary ? [{ label: zh ? `在“${primary.label}”中打开` : `Open in ${primary.label}`, icon: icon(primary), onClick: () => openTarget(primary, false) }] : [],
-    ...primary || newTab ? [{ label: zh ? "打开方式" : "Open with", submenu: [
-      ...newTab ? [{ label: t("新标签页"), icon: nativeNewTab ? icon(nativeNewTab) : undefined,
-        onClick: () => onOpenFile ? onOpenFile(line) : openWorkspaceSourceFile(path, workspaceRoot, line) }] : [],
-      ...targets.map(target => ({ label: target.label, icon: icon(target), onClick: () => openTarget(target, true) })),
-    ] }] : [],
+    ...showOpenWith ? [{ label: zh ? "打开方式" : "Open with", submenu: externalTargets.map(target => ({
+      label: target.label, icon: icon(target), onClick: () => openTarget(target, true),
+    })) }] : [],
     ...githubUrl ? [{ label: zh ? "在 GitHub 中打开" : "Open in GitHub", onClick: () => { void openPreferredWebLink(githubUrl); } }] : [],
-    ...primary || newTab || githubUrl ? [{ label: "", separator: true }] : [],
+    ...newTab || primary || showOpenWith || githubUrl ? [{ label: "", separator: true }] : [],
     { label: zh ? "复制所选内容" : "Copy selection", disabled: !menu?.selection,
       onClick: () => { void copyText(menu!.selection, t("文本")); } },
     { label: t("复制路径"), disabled: !canOpen, onClick: () => { void copyText(paths.full!, t("路径")); } },
     ...validPath && paths.relative !== undefined ? [{ label: zh ? "复制相对路径" : "Copy relative path",
       onClick: () => { void copyText(paths.relative!, t("路径")); } }] : [],
     { label: zh ? "切换自动换行" : "Toggle line wrap", onClick: () => setWrap(!wrap) },
+    ...(untracked && onDeleteFile && validPath && !deleted
+      ? [
+          { label: "", separator: true },
+          { label: zh ? "删除文件" : "Delete file", danger: true, onClick: onDeleteFile },
+        ]
+      : []),
   ];
 
   return <RequestChangesContext.Provider value={requestChanges}>
@@ -103,7 +120,12 @@ export function DiffFileContextMenu({ path, workspaceRoot, deleted = false, firs
       const location = element && event.currentTarget.contains(element) ? {
         side: element.dataset.diffLineSide as DiffLineLocation["side"], line: Number(element.dataset.diffLineNumber),
       } : undefined;
-      setMenu({ position: { x: event.clientX, y: event.clientY }, location, selection: window.getSelection()?.toString()?.trim() ?? "" });
+      setMenu({
+        position: { x: event.clientX, y: event.clientY },
+        location,
+        selection: window.getSelection()?.toString()?.trim() ?? "",
+        hasRequestChanges: Boolean(requestChanges.current),
+      });
     }}>
       {children}
       {menu && <ContextMenu position={menu.position} items={items} onClose={() => setMenu(undefined)} />}

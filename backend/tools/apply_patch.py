@@ -361,19 +361,30 @@ class ApplyPatchTool(BaseTool):
 
         bypass_mode = _is_bypass_mode(context)
         plans: list[_ChangePlan] = []
-        claimed_paths: set[Path] = set()
+        virtual_files: dict[str, dict[str, Any]] = {}
         for change in changes:
-            plan_or_error = self._plan_change(change, context, bypass_mode)
+            plan_or_error = self._plan_change(change, context, bypass_mode, virtual_files)
             if isinstance(plan_or_error, str):
                 return plan_or_error
-            plan_paths = {plan_or_error.path.resolve()}
-            if plan_or_error.move_to_path is not None:
-                plan_paths.add(plan_or_error.move_to_path.resolve())
-            if claimed_paths & plan_paths:
-                return f"Patch targets the same path more than once: {change.path}"
-            claimed_paths.update(plan_paths)
             plans.append(plan_or_error)
         return plans
+
+    @staticmethod
+    def _load_virtual_file(path: Path, virtual_files: dict[str, dict[str, Any]]) -> dict[str, Any]:
+        key = _path_snapshot_key(path)
+        existing = virtual_files.get(key)
+        if existing is not None:
+            return existing
+        if not path.exists():
+            state = {"exists": False, "text": "", "is_binary": False}
+        else:
+            try:
+                text = path.read_bytes().decode("utf-8")
+                state = {"exists": True, "text": text, "is_binary": False}
+            except UnicodeDecodeError:
+                state = {"exists": True, "text": "", "is_binary": True}
+        virtual_files[key] = state
+        return state
 
     # --- planning -----------------------------------------------------------
 
@@ -382,7 +393,14 @@ class ApplyPatchTool(BaseTool):
         change: FileChange,
         context: ToolExecutionContext | None,
         bypass_mode: bool,
+        virtual_files: dict[str, dict[str, Any]],
     ) -> "_ChangePlan | str":
+        if change.environment_id is not None and context is not None and context.environment_id:
+            if change.environment_id != context.environment_id:
+                return (
+                    f"Patch targets environment '{change.environment_id}', "
+                    f"but active environment is '{context.environment_id}'."
+                )
         try:
             path = self._resolve_patch_path(change.path, context, bypass_mode)
         except PathTraversalError as exc:
@@ -392,26 +410,36 @@ class ApplyPatchTool(BaseTool):
         if guard:
             return guard
 
+        src_key = _path_snapshot_key(path)
+        src_state = self._load_virtual_file(path, virtual_files)
+
         if change.kind == ChangeKind.ADD:
-            if path.exists():
-                return f"Add File '{change.path}': file already exists. Use Update File instead."
             new_content = change.new_content or ""
+            overwritten_content = (
+                src_state["text"]
+                if src_state["exists"] and not src_state["is_binary"]
+                else ("" if src_state["exists"] else None)
+            )
+            old_content = src_state["text"] if src_state["exists"] and not src_state["is_binary"] else ""
+            exact = not (src_state["exists"] and src_state["is_binary"])
+            virtual_files[src_key] = {"exists": True, "text": new_content, "is_binary": False}
             return _ChangePlan(
                 kind=ChangeKind.ADD,
                 raw_path=change.path,
                 path=path,
-                old_content="",
+                old_content=old_content,
                 new_content=new_content,
                 display_path=_workspace_display_path(path, change.path, context),
+                overwritten_content=overwritten_content,
+                exact=exact,
             )
 
         if change.kind == ChangeKind.DELETE:
-            if not path.exists():
+            if not src_state["exists"]:
                 return f"Delete File '{change.path}': file does not exist."
-            try:
-                old_content = path.read_bytes().decode("utf-8")
-            except UnicodeDecodeError:
-                return f"Delete File '{change.path}': cannot read binary or non-UTF-8 file."
+            old_content = "" if src_state["is_binary"] else src_state["text"]
+            exact = not src_state["is_binary"]
+            virtual_files[src_key] = {"exists": False, "text": "", "is_binary": False}
             return _ChangePlan(
                 kind=ChangeKind.DELETE,
                 raw_path=change.path,
@@ -419,15 +447,15 @@ class ApplyPatchTool(BaseTool):
                 old_content=old_content,
                 new_content="",
                 display_path=_workspace_display_path(path, change.path, context),
+                exact=exact,
             )
 
         # Update (possibly with rename).
-        if not path.exists():
+        if not src_state["exists"]:
             return f"Update File '{change.path}': file does not exist."
-        try:
-            old_content = path.read_bytes().decode("utf-8")
-        except UnicodeDecodeError:
+        if src_state["is_binary"]:
             return f"Update File '{change.path}': cannot read binary or non-UTF-8 file."
+        old_content = src_state["text"]
 
         try:
             if change.hunks:
@@ -443,6 +471,7 @@ class ApplyPatchTool(BaseTool):
 
         dest_path = path
         dest_raw = change.path
+        overwritten_move_content: str | None = None
         if change.move_to:
             try:
                 dest_path = self._resolve_patch_path(change.move_to, context, bypass_mode)
@@ -451,9 +480,16 @@ class ApplyPatchTool(BaseTool):
             move_guard = self._guard_path(change.move_to, dest_path, context)
             if move_guard:
                 return move_guard
-            if dest_path != path and dest_path.exists():
-                return f"Move to '{change.move_to}': destination already exists."
+            if dest_path != path:
+                dest_state = self._load_virtual_file(dest_path, virtual_files)
+                if dest_state["exists"]:
+                    overwritten_move_content = "" if dest_state["is_binary"] else dest_state["text"]
             dest_raw = change.move_to
+
+        dest_key = _path_snapshot_key(dest_path)
+        if dest_key != src_key:
+            virtual_files[src_key] = {"exists": False, "text": "", "is_binary": False}
+        virtual_files[dest_key] = {"exists": True, "text": new_content, "is_binary": False}
 
         return _ChangePlan(
             kind=ChangeKind.UPDATE,
@@ -463,6 +499,7 @@ class ApplyPatchTool(BaseTool):
             new_content=new_content,
             display_path=_workspace_display_path(dest_path, dest_raw, context),
             move_to_path=dest_path if change.move_to else None,
+            overwritten_move_content=overwritten_move_content,
         )
 
     @staticmethod
@@ -483,19 +520,13 @@ class ApplyPatchTool(BaseTool):
     def _snapshot_expected_hashes(
         plans: list["_ChangePlan"],
     ) -> dict[str, str]:
-        """Bind approval to the same disk contents used to plan the patch.
-
-        Codex's patch verifier reads the current target itself. A previous
-        model read is not an admission requirement; an approved diff still
-        owns the exact contents reviewed before the execution boundary.
-        """
+        """Bind approval to the exact initial disk contents before applying any patch hunks."""
         expected: dict[str, str] = {}
         for plan in plans:
-            expected[_path_snapshot_key(plan.path)] = (
-                "missing" if plan.kind == ChangeKind.ADD else content_hash(plan.old_content)
-            )
-            if plan.move_to_path is not None and plan.move_to_path != plan.path:
-                expected[_path_snapshot_key(plan.move_to_path)] = "missing"
+            for path in filter(None, (plan.path, plan.move_to_path)):
+                key = _path_snapshot_key(path)
+                if key not in expected:
+                    expected[key] = _path_snapshot_hash(path)
         return expected
 
     def _guard_path(self, raw_path: str, path: Path, context: ToolExecutionContext | None) -> str:
@@ -511,7 +542,11 @@ class ApplyPatchTool(BaseTool):
     # --- commit + projection ------------------------------------------------
 
     async def _emit_plan_diff(self, plan: "_ChangePlan", context: ToolExecutionContext | None) -> None:
-        old_content = None if plan.kind == ChangeKind.ADD else plan.old_content
+        old_content = (
+            plan.overwritten_content
+            if plan.kind == ChangeKind.ADD
+            else plan.old_content
+        )
         new_content = None if plan.kind == ChangeKind.DELETE else plan.new_content
         await _emit_write_diff(
             context,
@@ -520,9 +555,6 @@ class ApplyPatchTool(BaseTool):
             new_content=new_content,
             display_path=plan.display_path,
             old_display_path=_workspace_display_path(plan.path, plan.raw_path, context),
-            # Always None: _plan_change rejects an Add whose target exists and a
-            # Move whose destination exists, so no commit here can clobber
-            # content the turn tracker would need to keep as a baseline.
             overwritten_new_content=plan.overwritten_move_content,
         )
 
@@ -592,7 +624,9 @@ class _ChangePlan:
         "new_content",
         "display_path",
         "move_to_path",
+        "overwritten_content",
         "overwritten_move_content",
+        "exact",
     )
 
     def __init__(
@@ -605,7 +639,9 @@ class _ChangePlan:
         new_content: str,
         display_path: str,
         move_to_path: Path | None = None,
+        overwritten_content: str | None = None,
         overwritten_move_content: str | None = None,
+        exact: bool = True,
     ) -> None:
         self.kind = kind
         self.raw_path = raw_path
@@ -614,7 +650,9 @@ class _ChangePlan:
         self.new_content = new_content
         self.display_path = display_path
         self.move_to_path = move_to_path
+        self.overwritten_content = overwritten_content
         self.overwritten_move_content = overwritten_move_content
+        self.exact = exact
 
     def summary(self, adds: int, dels: int) -> str:
         if self.kind == ChangeKind.ADD:
@@ -696,7 +734,13 @@ def _path_snapshot_hash(path: Path) -> str:
         # read_file. Hashing raw bytes here makes every CRLF file look stale on
         # Windows even when it has not changed since the explicit read.
         return content_hash(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError):
+    except UnicodeDecodeError:
+        import hashlib
+        try:
+            return "bytes:" + hashlib.sha256(path.read_bytes()).hexdigest()
+        except OSError:
+            return "unreadable"
+    except OSError:
         return "unreadable"
 
 

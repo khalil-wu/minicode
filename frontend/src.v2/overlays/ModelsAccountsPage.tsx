@@ -4,7 +4,7 @@ import { useAppStore } from "../stores";
 import { fetchLLMSettings } from "../protocol/api";
 import { sendClientCommand } from "../protocol/ws-outbox";
 import { visitNavigationRoot } from "../lib/page-navigation";
-import { ServerOff } from "../lib/icons";
+import { ArrowLeft, ServerOff } from "../lib/icons";
 import { useEscapeKey } from "../hooks/useFocusTrap";
 import { officialAgentUnavailableMessage, useOfficialAgentSelection } from "../hooks/useOfficialAgentSelection";
 import { type LLMSettingsPayload, type ProviderId, providerDisplayName, toUiProvider } from "./settingsShared";
@@ -17,7 +17,8 @@ const OfficialAgentsSettings = lazy(() => import("./OfficialAgentsSettings").the
 
 /** Retained separately from settings so closing either page preserves its edits. */
 export const ModelsAccountsPage = memo(function ModelsAccountsPage() {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const isEn = locale === "en-US";
   const active = useAppStore(state => state.modelsOpen);
   const searchTarget = useAppStore(state => state.modelsSearchTarget);
   const conversationId = useAppStore(state => state.conversationId);
@@ -95,7 +96,18 @@ export const ModelsAccountsPage = memo(function ModelsAccountsPage() {
 
   return <main ref={pageRef} className="settings-workspace settings-center models-accounts-workspace" hidden={!active} aria-label={t("模型与账号")} tabIndex={-1}>
     <section className="settings-center-main" data-settings-panel="" aria-labelledby="models-accounts-title">
-      <div className="settings-page-header"><header className="settings-page-heading"><div className="settings-page-heading-copy">
+      <div className="settings-page-header"><header className="settings-page-heading" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}><div className="settings-page-heading-copy" style={{ display: "flex", alignItems: "center", gap: 10 }}>
+        <button
+          type="button"
+          className="settings-action-button"
+          data-testid="models-accounts-back-btn"
+          aria-label={conversationId ? t("返回对话") : (isEn ? "Back" : "返回")}
+          onClick={exit}
+          style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
+        >
+          <ArrowLeft size={15} aria-hidden="true" />
+          <span>{conversationId ? t("返回对话") : (isEn ? "Back" : "返回")}</span>
+        </button>
         <h1 ref={headingRef} id="models-accounts-title" tabIndex={-1}>{t("模型与账号")}</h1>
       </div></header></div>
       <div className="settings-center-content"><div className="settings-page-body models-accounts-body">

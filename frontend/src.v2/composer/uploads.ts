@@ -1,9 +1,11 @@
 import { getWebSocket } from "../hooks/useWebSocket";
 import { pushToast } from "../overlays/ToastContainer";
-import { uploadAttachment, type UploadResponse } from "../protocol/api";
+import { translateApp } from "../i18n";
+import { deleteUploadedAttachment, uploadAttachment, type UploadResponse } from "../protocol/api";
 import { useAppStore } from "../stores";
 import { conversationWorkspacePath } from "../stores/shared-helpers";
-import type { ComposerAttachment, FileContextRef } from "../stores/types";
+import type { ComposerAttachment, FileContextRef, MessageAttachmentRef } from "../stores/types";
+import { normalizeSourceImageMetadata } from "../components/image-preview/image-preview-source-metadata";
 import { getPastedTextMetadata, PASTED_TEXT_INPUT_SOURCE } from "./pastedText";
 import { prepareNativeImageFile } from "./imagePreparation";
 import { desktop, type AppshotCaptureEvent, type AppshotContext, type AppshotTarget, type DesktopPickedAttachment } from "../desktop/runtime";
@@ -16,6 +18,81 @@ import { emptyConversationWorkbenchState } from "../stores/ui-slice";
 const activeUploads = new Map<string, AbortController>();
 const cancelledUploads = new Set<string>();
 const activeCaptures = new Map<string, () => void>();
+const deletedDraftArtifacts = new Set<string>();
+
+export const MAX_COMPOSER_UPLOAD_BYTES = 50 * 1024 * 1024;
+export const MAX_COMPOSER_AUDIO_BYTES = Math.floor(37.5 * 1024 * 1024);
+
+const isArtifactReferencedByTranscript = (
+  state: ReturnType<typeof useAppStore.getState>,
+  conversationId: string,
+  artifactId: string,
+): boolean => {
+  const lists = [
+    ...(state.conversationId === conversationId ? [state.messages] : []),
+    ...(state.conversationMessages[conversationId] ? [state.conversationMessages[conversationId]] : []),
+    ...(state.sideChats[conversationId]?.messages ? [state.sideChats[conversationId].messages] : []),
+  ];
+  for (const messages of lists) {
+    for (const message of messages) {
+      if (message.attachmentRefs?.some((ref) => ref.artifactId === artifactId)) return true;
+      if (message.artifacts?.some((art) => art.artifactId === artifactId)) return true;
+    }
+  }
+  return false;
+};
+
+const isArtifactReferencedByAnotherDraft = (
+  state: ReturnType<typeof useAppStore.getState>,
+  artifactId: string,
+  excludeAttachmentId?: string,
+): boolean => {
+  const matches = (items: readonly ComposerAttachment[] | undefined) =>
+    Boolean(items?.some((item) => item.artifactId === artifactId && item.id !== excludeAttachmentId));
+  if (matches(composerDraftAttachments(state))) return true;
+  for (const thread of Object.values(state.sideChats)) {
+    if (matches(thread.attachments)) return true;
+  }
+  for (const workbench of Object.values(state.conversationWorkbenchStates)) {
+    if (matches(composerDraftAttachments(workbench))) return true;
+  }
+  for (const draft of Object.values(state.workspaceComposerDrafts)) {
+    if (matches(composerDraftAttachments(draft))) return true;
+  }
+  return false;
+};
+
+/** Best-effort server cleanup (`DELETE /api/uploads/{artifact_id}`) for discarded/unsubmitted draft attachments. */
+export const deleteDraftUploadedAttachment = (
+  target: {
+    id?: string;
+    artifactId?: string;
+    conversationId?: string;
+    workspaceRoot?: string;
+  },
+): void => {
+  const artifactId = String(target.artifactId || "").trim();
+  if (!artifactId) return;
+  const sessionId = getWebSocket()?.sessionId?.trim() || "";
+  const state = useAppStore.getState();
+  const conversationId = String(target.conversationId || state.conversationId || "").trim();
+  if (!sessionId || !conversationId) return;
+  if (isArtifactReferencedByTranscript(state, conversationId, artifactId)) return;
+  if (isArtifactReferencedByAnotherDraft(state, artifactId, target.id)) return;
+  const dedupeKey = `${conversationId}:${artifactId}`;
+  if (deletedDraftArtifacts.has(dedupeKey)) return;
+  deletedDraftArtifacts.add(dedupeKey);
+  if (deletedDraftArtifacts.size > 512) {
+    const oldest = deletedDraftArtifacts.values().next().value;
+    if (oldest) deletedDraftArtifacts.delete(oldest);
+  }
+  const workspaceRoot = target.workspaceRoot
+    ?? conversationWorkspacePath(state.conversations.find((item) => item.id === conversationId))
+    ?? state.workingDirectory;
+  void deleteUploadedAttachment(sessionId, conversationId, artifactId, { workspaceRoot }).catch(() => {
+    deletedDraftArtifacts.delete(dedupeKey);
+  });
+};
 
 const attachmentId = (): string => {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -33,9 +110,10 @@ const uploadWarning = (
 
 const shortUploadError = (value: string): string => {
   const normalized = value.replace(/\s+/g, " ").trim();
-  if (!normalized) return "上传失败";
-  if (/session|socket|connect/i.test(normalized)) return "连接已断开";
-  if (/timed?\s*out|超时/i.test(normalized)) return "上传超时，请重试";
+  if (!normalized) return translateApp("上传失败");
+  if (/413|too\s*large|file\s*size|payload|超出.*限制|文件过大/i.test(normalized)) return translateApp("文件过大，超出上传大小限制");
+  if (/session|socket|connect/i.test(normalized)) return translateApp("连接已断开");
+  if (/timed?\s*out|超时/i.test(normalized)) return translateApp("上传超时，请重试");
   if (normalized.length > 90) return `${normalized.slice(0, 87)}…`;
   return normalized;
 };
@@ -157,23 +235,33 @@ const performUpload = async (
       },
       );
     }
-    if (activeUploads.get(attachment.id) !== controller) return null;
+    if (activeUploads.get(attachment.id) !== controller || cancelledUploads.has(attachment.id)) {
+      if (result.artifact_id) {
+        deleteDraftUploadedAttachment({
+          id: attachment.id,
+          artifactId: result.artifact_id,
+          conversationId: String(result.conversation_id || ownerConversationId || ""),
+          workspaceRoot,
+        });
+      }
+      return null;
+    }
     const actualOwner = String(result.conversation_id || "").trim();
     if (!actualOwner) {
-      throw new Error("附件上传没有返回所属会话，请重试。");
+      throw new Error(translateApp("附件上传没有返回所属会话，请重试。"));
     }
     if (ownerConversationId && actualOwner !== ownerConversationId) {
-      throw new Error("附件所属会话已变化，请重新上传。");
+      throw new Error(translateApp("附件所属会话已变化，请重新上传。"));
     }
     activeUploads.delete(attachment.id);
     return result;
   } catch (error: unknown) {
-    if (activeUploads.get(attachment.id) !== controller) return null;
+    if (activeUploads.get(attachment.id) !== controller || cancelledUploads.has(attachment.id)) return null;
     activeUploads.delete(attachment.id);
     if (controller.signal.aborted || cancelledUploads.has(attachment.id)) return null;
     const message = error && typeof error === "object" && "message" in error
       ? String((error as { message?: unknown }).message)
-      : "上传失败";
+      : translateApp("上传失败");
     patchAttachment(attachment.id, {
       status: "error",
       progress: undefined,
@@ -211,7 +299,7 @@ const uploadComposerInputs = (inputs: ComposerUploadInput[], sideConversationId?
   const sessionId = getWebSocket()?.sessionId?.trim() || "";
   let initialState = useAppStore.getState();
   if (!initialState.composerDraftsReady) {
-    pushToast("正在恢复输入草稿，请等待完成后添加附件。", "warning");
+    pushToast(translateApp("正在恢复输入草稿，请等待完成后添加附件。"), "warning");
     return () => {};
   }
   if (sideConversationId && !initialState.sideChats[sideConversationId]) {
@@ -260,31 +348,49 @@ const uploadComposerInputs = (inputs: ComposerUploadInput[], sideConversationId?
     return () => {};
   }
 
+  const oversized: ComposerAttachment[] = [];
   const created: ComposerAttachment[] = inputs.map((input) => {
     const file = "file" in input ? input.file : undefined;
     const folder = "folder" in input ? input.folder : undefined;
     const isImage = Boolean(file?.type.startsWith("image/"));
+    const isAudio = Boolean(file?.type.startsWith("audio/"));
+    const sizeLimit = isAudio ? MAX_COMPOSER_AUDIO_BYTES : MAX_COMPOSER_UPLOAD_BYTES;
+    const fileTooLarge = Boolean(file && file.size > sizeLimit);
     const pastedText = file ? getPastedTextMetadata(file) : undefined;
-    return {
+    const sizeError = fileTooLarge
+      ? (isAudio ? translateApp("音频文件过大，超过 37.5 MB 上限") : translateApp("文件过大，超过 50 MB 上传上限"))
+      : undefined;
+    const attachment: ComposerAttachment = {
       id: attachmentId(),
-      name: "file" in input ? input.file.name || (isImage ? "粘贴的图片.png" : "附件") : "folder" in input ? input.folder.name : input.name,
+      name: "file" in input ? input.file.name || (isImage ? translateApp("粘贴的图片.png") : translateApp("附件")) : "folder" in input ? input.folder.name : input.name,
       type: folder ? "inode/directory" : file?.type || "application/octet-stream",
       size: file?.size ?? 0,
-      status: folder ? "ready" : sessionId ? "uploading" : "error",
-      progress: !folder && sessionId ? 0 : undefined,
-      uploadPhase: !folder && sessionId ? "uploading" : undefined,
+      status: folder ? "ready" : fileTooLarge ? "error" : sessionId ? "uploading" : "error",
+      progress: !folder && !fileTooLarge && sessionId ? 0 : undefined,
+      uploadPhase: !folder && !fileTooLarge && sessionId ? "uploading" : undefined,
       conversationId: initialConversationId || undefined,
       draftId: initialDraftId || undefined,
       workspaceRoot: initialWorkspaceRoot,
-      dataUrl: isImage ? URL.createObjectURL(file!) : undefined,
+      dataUrl: isImage && !fileTooLarge ? URL.createObjectURL(file!) : undefined,
       inputSource: folder ? undefined : pastedText?.inputSource ?? "upload",
       sourceCharCount: pastedText?.charCount,
-      localFile: file,
+      localFile: fileTooLarge ? undefined : file,
       contextRef: folder,
       ...("remotePath" in input ? { remoteSourcePath: input.remotePath } : {}),
-      ...(!folder && !sessionId ? { error: "连接已断开，请在重连后上传。" } : {}),
+      ...(sizeError ? { error: sizeError } : !folder && !sessionId ? { error: translateApp("连接已断开，请在重连后上传。") } : {}),
     };
+    if (fileTooLarge) oversized.push(attachment);
+    return attachment;
   });
+  if (oversized.length > 0) {
+    pushToast(
+      oversized.length === 1
+        ? translateApp("“{name}”{error}", { name: oversized[0].name, error: oversized[0].error ?? "" })
+        : translateApp("{count} 个文件超过上传大小限制，已跳过上传。", { count: oversized.length }),
+      "warning",
+      4500,
+    );
+  }
 
   for (const attachment of created) {
     cancelledUploads.delete(attachment.id);
@@ -334,14 +440,17 @@ const uploadComposerInputs = (inputs: ComposerUploadInput[], sideConversationId?
     }
     if (attachment.inputSource === "pasted_text" && attachment.sourceCharCount) {
       pushToast(
-        `长文本（${attachment.sourceCharCount.toLocaleString()} 个字符）已作为 ${attachment.name} 附加，将作为消息内容处理。`,
+        translateApp("长文本（{count} 个字符）已作为 {name} 附加，将作为消息内容处理。", {
+          count: attachment.sourceCharCount.toLocaleString(),
+          name: attachment.name,
+        }),
         "info",
         4200,
       );
     }
   }
 
-  const uploads = created.filter(attachment => !attachment.contextRef);
+  const uploads = created.filter(attachment => !attachment.contextRef && attachment.status !== "error");
   if (sessionId && uploads.length > 0) {
     void (async () => {
       const ownerConversationId = initialConversationId || (owner?.resolveConversationId
@@ -349,7 +458,7 @@ const uploadComposerInputs = (inputs: ComposerUploadInput[], sideConversationId?
         ? await useAppStore.getState().materializeConversationDraft(initialDraftId) : null);
       if (!ownerConversationId) {
         for (const attachment of uploads) patchAttachment(attachment.id, { status: "error", progress: undefined,
-          uploadPhase: undefined, error: "会话尚未创建，附件已保留，可重试。" }, "", attachment);
+          uploadPhase: undefined, error: translateApp("会话尚未创建，附件已保留，可重试。") }, "", attachment);
         return;
       }
       const workspace = conversationWorkspacePath(useAppStore.getState().conversations.find(item => item.id === ownerConversationId)) || initialWorkspaceRoot;
@@ -373,6 +482,170 @@ const uploadComposerInputs = (inputs: ComposerUploadInput[], sideConversationId?
 export const uploadComposerFiles = (files: File[], sideConversationId?: string, owner?: CapturedComposerOwner) =>
   uploadComposerInputs(files.map(file => ({ file })), sideConversationId, owner);
 
+export interface IsolatedAttachmentUploadOptions {
+  conversationId: string;
+  workspaceRoot?: string;
+  onAdd: (attachments: ComposerAttachment[]) => void;
+  onPatch: (id: string, patch: Partial<ComposerAttachment>) => void;
+}
+
+export const cancelIsolatedUpload = (id: string): void => {
+  cancelledUploads.add(id);
+  activeUploads.get(id)?.abort();
+  activeUploads.delete(id);
+};
+
+export const composerAttachmentToTransportAndRef = (
+  attachment: ComposerAttachment,
+): { transport: Record<string, unknown>; ref: MessageAttachmentRef } | null => {
+  if (attachment.status !== "ready" || !attachment.attachment) return null;
+  const payload = attachment.attachment as Record<string, unknown>;
+  const kind = String(payload.kind || (attachment.type.startsWith("image/") ? "image" : "document"));
+  return {
+    transport: payload,
+    ref: {
+      id: String(payload.id || attachment.id),
+      name: String(payload.file_name || attachment.name),
+      kind: kind === "image" ? "image" : kind === "document" ? "document" : "file",
+      mediaType: String(payload.media_type || attachment.type),
+      sizeBytes: Number(payload.size_bytes || attachment.size || 0),
+      artifactId: String(payload.artifact_id || attachment.artifactId || ""),
+      docId: String(payload.doc_id || attachment.docId || ""),
+      dataUrl: attachment.type.startsWith("image/") ? attachment.dataUrl : undefined,
+      inputSource: payload.input_source === "pasted_text" || attachment.inputSource === "pasted_text"
+        ? "pasted_text"
+        : "upload",
+      sourceCharCount: Number(payload.source_char_count ?? attachment.sourceCharCount ?? 0) || undefined,
+      sourceImage: normalizeSourceImageMetadata(payload.sourceImage),
+    },
+  };
+};
+
+/**
+ * Upload files into a caller-owned draft (such as an inline user-message edit)
+ * without mutating the main Composer draft or any other store attachment list.
+ */
+export const uploadIsolatedFiles = (
+  files: File[],
+  options: IsolatedAttachmentUploadOptions,
+): (() => void) => {
+  const sessionId = getWebSocket()?.sessionId?.trim() || "";
+  const ownerConversationId = options.conversationId.trim();
+  const state = useAppStore.getState();
+  const workspace = conversationWorkspacePath(state.conversations.find((item) => item.id === ownerConversationId))
+    || options.workspaceRoot
+    || state.workingDirectory;
+
+  const created: ComposerAttachment[] = files.map((file) => {
+    const isImage = Boolean(file.type.startsWith("image/"));
+    const pastedText = getPastedTextMetadata(file);
+    const hasSession = Boolean(sessionId && ownerConversationId);
+    return {
+      id: attachmentId(),
+      name: file.name || (isImage ? translateApp("粘贴的图片.png") : translateApp("附件")),
+      type: file.type || "application/octet-stream",
+      size: file.size ?? 0,
+      status: hasSession ? "uploading" : "error",
+      progress: hasSession ? 0 : undefined,
+      uploadPhase: hasSession ? "uploading" : undefined,
+      conversationId: ownerConversationId || undefined,
+      workspaceRoot: workspace,
+      dataUrl: isImage && typeof URL !== "undefined" && typeof URL.createObjectURL === "function"
+        ? URL.createObjectURL(file)
+        : undefined,
+      inputSource: pastedText?.inputSource ?? "upload",
+      sourceCharCount: pastedText?.charCount,
+      localFile: file,
+      ...(!hasSession ? { error: sessionId ? translateApp("会话尚未创建，无法上传附件。") : translateApp("连接已断开，请在重连后上传。") } : {}),
+    };
+  });
+
+  for (const attachment of created) {
+    cancelledUploads.delete(attachment.id);
+  }
+  options.onAdd(created);
+
+  if (sessionId && ownerConversationId && created.length > 0) {
+    void Promise.all(created.map(async (attachment) => {
+      if (!attachment.localFile || cancelledUploads.has(attachment.id)) return;
+      const controller = new AbortController();
+      activeUploads.get(attachment.id)?.abort();
+      activeUploads.set(attachment.id, controller);
+      try {
+        const uploadFile = attachment.localFile.type.startsWith("image/")
+          ? await prepareNativeImageFile(attachment.localFile)
+          : attachment.localFile;
+        const result = await uploadAttachment(
+          sessionId,
+          ownerConversationId,
+          uploadFile,
+          {
+            signal: controller.signal,
+            workspaceRoot: workspace,
+            onProgress: (progress, uploadPhase) => {
+              if (activeUploads.get(attachment.id) !== controller || cancelledUploads.has(attachment.id)) {
+                return;
+              }
+              options.onPatch(attachment.id, { progress, uploadPhase });
+            },
+          },
+        );
+        if (activeUploads.get(attachment.id) !== controller || cancelledUploads.has(attachment.id)) {
+          if (result.artifact_id) {
+            deleteDraftUploadedAttachment({
+              id: attachment.id,
+              artifactId: result.artifact_id,
+              conversationId: String(result.conversation_id || ownerConversationId || ""),
+              workspaceRoot: options.workspaceRoot,
+            });
+          }
+          return;
+        }
+        activeUploads.delete(attachment.id);
+        const actualOwner = String(result.conversation_id || "").trim();
+        if (!actualOwner || actualOwner !== ownerConversationId) {
+          throw new Error(translateApp("附件所属会话已变化，请重新上传。"));
+        }
+        options.onPatch(attachment.id, {
+          status: "ready",
+          progress: 100,
+          uploadPhase: undefined,
+          conversationId: ownerConversationId,
+          artifactId: result.artifact_id,
+          docId: result.doc_id,
+          attachment: normalizedTransportAttachment(attachment.localFile, result),
+          ...(result.source ? {
+            remoteSourcePath: result.source.path,
+            name: result.source.name,
+            type: result.source.mediaType,
+            size: result.source.sizeBytes,
+          } : {}),
+          error: uploadWarning(result),
+        });
+      } catch (error: unknown) {
+        if (activeUploads.get(attachment.id) !== controller) return;
+        activeUploads.delete(attachment.id);
+        if (controller.signal.aborted || cancelledUploads.has(attachment.id)) return;
+        const message = error && typeof error === "object" && "message" in error
+          ? String((error as { message?: unknown }).message)
+          : translateApp("上传失败");
+        options.onPatch(attachment.id, {
+          status: "error",
+          progress: undefined,
+          uploadPhase: undefined,
+          error: shortUploadError(message),
+        });
+      } finally {
+        cancelledUploads.delete(attachment.id);
+      }
+    }));
+  }
+
+  return () => {
+    for (const attachment of created) cancelIsolatedUpload(attachment.id);
+  };
+};
+
 export const addPickedComposerAttachments = (picked: DesktopPickedAttachment[]) => {
   const state = useAppStore.getState();
   const inputs: ComposerUploadInput[] = [];
@@ -392,7 +665,7 @@ export const addPickedComposerAttachments = (picked: DesktopPickedAttachment[]) 
       inputs.push({ file: new File([new Uint8Array(item.bytes)], item.name, { type: mediaTypeForPath(item.path), lastModified: item.lastModified }) });
     }
   }
-  if (rejectedFolder) pushToast("文件夹只能添加到本地会话。", "error");
+  if (rejectedFolder) pushToast(translateApp("文件夹只能添加到本地会话。"), "error");
   if (inputs.length) return uploadComposerInputs(inputs);
 };
 
@@ -420,7 +693,7 @@ export const retryComposerAttachment = (id: string): boolean => {
       status: "error",
       progress: undefined,
       uploadPhase: undefined,
-      error: "连接已断开，请在重连后上传。",
+      error: translateApp("连接已断开，请在重连后上传。"),
     }, attachment.conversationId, attachment);
     return false;
   }
@@ -446,6 +719,7 @@ export const retryComposerAttachment = (id: string): boolean => {
 };
 
 export const cancelComposerUpload = (id: string): void => {
+  const existing = findComposerAttachment(id);
   activeCaptures.get(id)?.(); activeCaptures.delete(id);
   const state = useAppStore.getState();
   const pending = composerDraftAttachments(state).some((attachment) => attachment.id === id && attachment.status === "uploading")
@@ -456,6 +730,9 @@ export const cancelComposerUpload = (id: string): void => {
   if (pending || activeUploads.has(id)) cancelledUploads.add(id);
   activeUploads.get(id)?.abort();
   activeUploads.delete(id);
+  if (existing?.artifactId) {
+    deleteDraftUploadedAttachment(existing);
+  }
 };
 
 export interface CapturedComposerOwner {
@@ -507,7 +784,7 @@ export function applyComposerAppshotEvent(event: AppshotCaptureEvent) {
   } else if (event.phase === "screenshot") {
     patchAttachment(event.id, { dataUrl: event.context.imageDataUrl, name: event.context.appName!, capturePhase: "capturing" }, owner, attachment);
   } else if (event.phase === "failed") failComposerAppshot(event.id, event.error);
-  else if (event.phase === "abandoned") failComposerAppshot(event.id, "应用快照已取消。");
+  else if (event.phase === "abandoned") failComposerAppshot(event.id, translateApp("应用快照已取消。"));
 }
 
 export function failComposerAppshot(id: string, reason: string) {

@@ -53,9 +53,17 @@ def wav_duration_seconds(audio_url: str) -> float | None:
 
 def normalize_runtime_item(item: dict[str, Any]) -> dict[str, Any]:
     if item["kind"] == "audio":
-        duration = wav_duration_seconds(item["audio_url"])
+        from backend.llm.audio_preparation import prepare_audio_url
+
+        canonical_url, placeholder = prepare_audio_url(item.get("audio_url"))
+        if placeholder is not None:
+            return {"kind": "text", "text": placeholder}
+        assert canonical_url is not None
+        duration = wav_duration_seconds(canonical_url)
         if duration is not None and duration < 0.025:
             return {"kind": "text", "text": "Audio output omitted because the clip is shorter than 25 ms; use a longer clip."}
+        if canonical_url != item.get("audio_url"):
+            return {**item, "audio_url": canonical_url}
     return item
 
 

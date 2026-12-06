@@ -3,8 +3,12 @@ import { useI18n, type Locale, type Translate, type TranslationKey } from "../..
 // surfaces. The journal continues to use the same real transcript projection.
 import { PromptSourceIcon } from "../../lib/prompt-source-icons";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { isImeComposingEvent } from "../../hooks/useFocusTrap";
 import { projectMessagesToTurns } from "../../chat/chatSurfaceState";
 import { ChatTurn } from "../../chat/components/ChatTurn";
+import { ChatSearch, type ChatSearchHandle } from "../../chat/ChatSearch";
+import { TranscriptSearchContext } from "../../chat/TranscriptSearchContext";
+import { Search } from "../../lib/icons";
 import type { ChatTurnState } from "../../chat/cells/cellTypes";
 import { projectChatTurnToAgentLoop } from "../../agent-loop/projection/project-turn";
 import {
@@ -113,16 +117,22 @@ const reasoningText = (effort: string, t: Translate, locale: Locale): string => 
   const label = reasoningLabels[effort];
   return label && label !== "Ultra" && label !== "Max" ? t(label) : label ?? effort;
 };
-const agentElapsedText = (startedAt: number | undefined, now: number, t: Translate): string => {
+const subagentDurationUnits = (["day", "hour", "minute", "second"] as const)
+  .map((unit) => new Intl.NumberFormat("en", { style: "unit", unit, unitDisplay: "narrow" }));
+
+const agentElapsedText = (startedAt: number | undefined, now: number): string => {
   if (!startedAt) return "";
   const seconds = Math.max(0, Math.floor((now - startedAt) / 1000));
   if (seconds < 1) return "";
-  if (seconds < 60) return t("{seconds}秒", { seconds });
-  const minutes = Math.floor(seconds / 60);
-  const remainder = seconds % 60;
-  if (minutes < 60) return t("{minutes}分钟", { minutes }) + (remainder ? t("{seconds}秒", { seconds: remainder }) : "");
-  const hours = Math.floor(minutes / 60);
-  return t("{hours}小时", { hours }) + (minutes % 60 ? t("{minutes}分钟", { minutes: minutes % 60 }) : "") + (remainder ? t("{seconds}秒", { seconds: remainder }) : "");
+  const values = [
+    Math.floor(seconds / 86400),
+    Math.floor(seconds / 3600) % 24,
+    Math.floor((seconds % 3600) / 60),
+    seconds % 60,
+  ];
+  return values
+    .flatMap((value, index) => (value ? [subagentDurationUnits[index].format(value)] : []))
+    .join(" ");
 };
 const AgentGlyph = ({ seed, status, large = false }: { seed: string; status?: AgentView["status"]; large?: boolean }) => {
   return (
@@ -140,44 +150,82 @@ const AgentRow = ({
   view,
   source,
   onOpen,
+  stopping = false,
+  hasStopError = false,
+  onStop,
 }: {
   view: AgentView;
   source: SubagentState;
   onOpen: () => void;
+  stopping?: boolean;
+  hasStopError?: boolean;
+  onStop?: () => void;
 }) => {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const isEn = locale === "en-US";
   const active = view.canStop;
   const now = useSharedSecondTick(active ? Boolean(view.startedAt) : Boolean(source.lastAssistantMessageAt ?? source.recencyAt));
   const publishedPreview = useMemo(() => agentRowPreview(source), [source]);
   const relativeTimeLabel = active ? "" : agentRelativeTimeLabel(source, now);
   const preview = publishedPreview ?? (active ? t("正在执行") : undefined);
   const waiting = active && view.status !== "running";
-  const elapsed = active ? agentElapsedText(view.startedAt, now, t) : "";
+  const elapsed = active ? agentElapsedText(view.startedAt, now) : "";
   const messageAt = source.lastAssistantMessageAt ?? source.recencyAt;
+  const isRetryStop = Boolean(view.cleanupPending || hasStopError);
+  const stopLabel = stopping
+    ? (isEn ? "Stopping…" : "停止中…")
+    : isRetryStop
+      ? (isEn ? "Retry stop" : "重试停止")
+      : (isEn ? "Stop" : "停止");
+  const stopAriaLabel = stopping
+    ? (isEn ? `Stopping ${view.title}` : `正在停止子智能体：${view.title}`)
+    : isRetryStop
+      ? (isEn ? `Retry stopping ${view.title}` : `重试停止子智能体：${view.title}`)
+      : (isEn ? `Stop ${view.title}` : `停止子智能体：${view.title}`);
   return (
-  <button
-    type="button"
-    className="subagents-row"
-    data-status={view.status}
-    data-preview={preview ? "true" : "false"}
-    aria-label={t("打开子智能体任务：{name}", { name: view.title })}
-    onClick={onOpen}
-  >
-    <AgentGlyph seed={view.avatarSeed} status={view.status} />
-    <span className="subagents-row-copy">
-      <span className="subagents-row-heading">
-        <span className="subagents-row-title">{view.title}</span>
-        {active ? <span className="subagents-row-trailing">
-          {waiting && <span className="subagents-row-status">{statusText(view, t)}</span>}
-          {elapsed && <span className="subagents-row-time">{elapsed}</span>}
-        </span> : relativeTimeLabel && (
-          <time className="subagents-row-time" dateTime={new Date(messageAt!).toISOString()}>{relativeTimeText(relativeTimeLabel, t)}</time>
-        )}
-      </span>
-      {preview && <span className="subagents-row-preview">{preview}</span>}
-      {!waiting && <span className="sr-only">{statusText(view, t)}</span>}
-    </span>
-  </button>
+    <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+      <button
+        type="button"
+        className="subagents-row"
+        data-status={view.status}
+        data-preview={preview ? "true" : "false"}
+        aria-label={t("打开子智能体任务：{name}", { name: view.title })}
+        style={{ flex: 1, minWidth: 0 }}
+        onClick={onOpen}
+      >
+        <AgentGlyph seed={view.avatarSeed} status={view.status} />
+        <span className="subagents-row-copy">
+          <span className="subagents-row-heading">
+            <span className="subagents-row-title">{view.title}</span>
+            {active ? <span className="subagents-row-trailing">
+              {waiting && <span className="subagents-row-status">{statusText(view, t)}</span>}
+              {elapsed && <span className="subagents-row-time">{elapsed}</span>}
+            </span> : relativeTimeLabel && (
+              <time className="subagents-row-time" dateTime={new Date(messageAt!).toISOString()}>{relativeTimeText(relativeTimeLabel, t)}</time>
+            )}
+          </span>
+          {preview && <span className="subagents-row-preview">{preview}</span>}
+          {!waiting && <span className="sr-only">{statusText(view, t)}</span>}
+        </span>
+      </button>
+      {active && onStop && (
+        <button
+          type="button"
+          className="subagents-editor-button"
+          disabled={stopping}
+          aria-busy={stopping || undefined}
+          aria-label={stopAriaLabel}
+          title={stopLabel}
+          style={{ flex: "0 0 auto", minHeight: 24, padding: "2px 8px" }}
+          onClick={(event) => {
+            event.stopPropagation();
+            onStop();
+          }}
+        >
+          {stopLabel}
+        </button>
+      )}
+    </div>
   );
 };
 
@@ -272,6 +320,13 @@ const AgentDetail = ({
   executionMetadata,
   isLive,
   onBack,
+  stopping = false,
+  stopError = "",
+  onStop,
+  canInteract = false,
+  sendingFollowUp = false,
+  followUpError = "",
+  onSendFollowUp,
   transcriptMessages,
   turns,
   hasCompleteFinalAnswer,
@@ -288,6 +343,13 @@ const AgentDetail = ({
   executionMetadata: TranscriptExecutionMetadata;
   isLive: boolean;
   onBack: () => void;
+  stopping?: boolean;
+  stopError?: string;
+  onStop?: () => void;
+  canInteract?: boolean;
+  sendingFollowUp?: boolean;
+  followUpError?: string;
+  onSendFollowUp?: (message: string) => Promise<boolean>;
   transcriptMessages: ChatMessage[];
   turns: ChatTurnState[];
   hasCompleteFinalAnswer: boolean;
@@ -300,7 +362,15 @@ const AgentDetail = ({
   planRequest?: PendingAskUser;
 }) => {
   const { t, locale } = useI18n();
+  const isEn = locale === "en-US";
   const [mountNowMs] = useState(() => Date.now());
+  const [followUpDraft, setFollowUpDraft] = useState("");
+  const [searchOpen, setSearchOpen] = useState(false);
+  const searchRef = useRef<ChatSearchHandle>(null);
+  const detailBodyRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    setSearchOpen(false);
+  }, [agentId]);
   const timestampSeparators = useMemo(() => computeTurnTimestampSeparators(turns, mountNowMs), [turns, mountNowMs]);
   const metadata = source ?? executionMetadata;
   const executionWorkspaceRoot = metadata.workspaceRoot ?? "";
@@ -312,9 +382,56 @@ const AgentDetail = ({
   const hasCanonicalError = turns.some(turn => turn.committedCells.some(cell => cell.kind === "error"
     && (view?.resultError?.trim() === cell.message.trim()
       || view?.resultError?.trim() === `RuntimeError: ${cell.message.trim()}`)));
+  const canStopAgent = Boolean(view?.canStop && onStop);
+  const isRetryStop = Boolean(view?.cleanupPending || stopError);
+  const stopButtonLabel = stopping
+    ? (isEn ? "Stopping…" : "停止中…")
+    : isRetryStop
+      ? (isEn ? "Retry stop" : "重试停止")
+      : (isEn ? "Stop" : "停止");
+  const stopButtonAriaLabel = stopping
+    ? (isEn ? "Stopping subagent" : "正在停止子智能体")
+    : isRetryStop
+      ? (isEn ? "Retry stopping subagent" : "重试停止子智能体")
+      : (isEn ? "Stop subagent" : "停止子智能体");
+
+  const submitFollowUp = async () => {
+    const trimmed = followUpDraft.trim();
+    if (!trimmed || sendingFollowUp || !onSendFollowUp) return;
+    const ok = await onSendFollowUp(trimmed);
+    if (ok) setFollowUpDraft("");
+  };
 
   return (
-    <section className="subagents-detail" aria-label={t("子智能体任务详情：{name}", { name: title })}>
+    <section
+      className="subagents-detail"
+      aria-label={t("子智能体任务详情：{name}", { name: title })}
+      data-search-active={searchOpen || undefined}
+      onKeyDown={(event) => {
+        if (isImeComposingEvent(event)) return;
+        if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "f") {
+          event.preventDefault();
+          event.stopPropagation();
+          if (searchOpen) searchRef.current?.focusAndSelect();
+          else setSearchOpen(true);
+          return;
+        }
+        if (event.key === "Escape" && searchOpen) {
+          event.preventDefault();
+          event.stopPropagation();
+          setSearchOpen(false);
+        }
+      }}
+    >
+      {searchOpen && (
+        <ChatSearch
+          ref={searchRef}
+          containerRef={detailBodyRef}
+          conversationId={null}
+          enableTargetScopes={false}
+          onClose={() => setSearchOpen(false)}
+        />
+      )}
       <header className="subagents-detail-header">
         <button
           type="button"
@@ -331,9 +448,35 @@ const AgentDetail = ({
         {metadata.model && <span className="subagents-detail-model" title={[metadata.provider, metadata.model, metadata.reasoningEffort].filter(Boolean).join(" · ")}>
           {formatModelLabel(metadata.model, "--", { stripGptPrefix: false })}{metadata.reasoningEffort ? ` · ${reasoningText(metadata.reasoningEffort, t, locale)}` : ""}
         </span>}
+        <button
+          type="button"
+          className="subagents-editor-button"
+          aria-label={t("在对话中搜索")}
+          title={t("在对话中搜索")}
+          aria-pressed={searchOpen}
+          style={{ flex: "0 0 auto", minHeight: 24, padding: "2px 6px", display: "inline-flex", alignItems: "center" }}
+          onClick={() => setSearchOpen((value) => !value)}
+        >
+          <Search size={13} aria-hidden="true" />
+        </button>
+        {canStopAgent && (
+          <button
+            type="button"
+            className="subagents-editor-button"
+            disabled={stopping}
+            aria-busy={stopping || undefined}
+            aria-label={stopButtonAriaLabel}
+            title={stopButtonLabel}
+            style={{ flex: "0 0 auto", minHeight: 24, padding: "2px 10px" }}
+            onClick={onStop}
+          >
+            {stopButtonLabel}
+          </button>
+        )}
       </header>
 
-      <div className="subagents-detail-body">
+      <div ref={detailBodyRef} className="subagents-detail-body">
+        <TranscriptSearchContext.Provider value={searchOpen}>
         <div className="subagents-context" aria-label={t("任务关系")}>
           {view?.canStop && view.status !== "running" && <span role="status">{statusText(view, t)}</span>}
           {view?.effectiveStatus === "blocked" && view.blockedDependencies.length > 0 && <div className="subagents-relation">
@@ -347,7 +490,36 @@ const AgentDetail = ({
         )}
         {view?.cleanupPending && (
           <div className="subagents-transcript-error" role="status">
-            {view.cleanupReason ?? t("进程退出尚未确认，请重试停止")}
+            <span>{view.cleanupReason ?? t("进程退出尚未确认，请重试停止")}</span>
+            {onStop && (
+              <button
+                type="button"
+                className="subagents-editor-button"
+                disabled={stopping}
+                aria-busy={stopping || undefined}
+                style={{ flex: "0 0 auto", minHeight: 24, padding: "2px 10px" }}
+                onClick={onStop}
+              >
+                {stopping ? (isEn ? "Stopping…" : "停止中…") : (isEn ? "Retry stop" : "重试停止")}
+              </button>
+            )}
+          </div>
+        )}
+        {stopError && (
+          <div className="subagents-transcript-error" role="alert">
+            <span>{stopError}</span>
+            {canStopAgent && !view?.cleanupPending && (
+              <button
+                type="button"
+                className="subagents-editor-button"
+                disabled={stopping}
+                aria-busy={stopping || undefined}
+                style={{ flex: "0 0 auto", minHeight: 24, padding: "2px 10px" }}
+                onClick={onStop}
+              >
+                {stopping ? (isEn ? "Stopping…" : "停止中…") : (isEn ? "Retry stop" : "重试停止")}
+              </button>
+            )}
           </div>
         )}
         {view?.resultError && !hasCanonicalError && (
@@ -390,19 +562,92 @@ const AgentDetail = ({
         {view?.resultContent && !hasCanonicalResult && <div className="subagents-retained-result" aria-label={t("保留结果")}>
           <div className="subagents-retained-result-content md-prose"><MarkdownRenderer content={view.resultContent} conversationId={conversationId} workspaceRoot={executionWorkspaceRoot} /></div>
         </div>}
+        </TranscriptSearchContext.Provider>
       </div>
+      {canInteract && onSendFollowUp && (
+        <form
+          className="subagents-followup-composer"
+          data-subagent-interactive-composer="true"
+          style={{
+            display: "flex",
+            flexDirection: "column",
+            gap: 6,
+            padding: "8px 10px",
+            borderTop: "1px solid var(--border-subtle)",
+            background: "var(--surface-base)",
+          }}
+          onSubmit={(event) => {
+            event.preventDefault();
+            void submitFollowUp();
+          }}
+        >
+          {followUpError && (
+            <div className="subagents-transcript-error" role="alert">
+              <span>{followUpError}</span>
+            </div>
+          )}
+          <div style={{ display: "flex", alignItems: "flex-end", gap: 6 }}>
+            <textarea
+              rows={2}
+              value={followUpDraft}
+              disabled={sendingFollowUp}
+              aria-label={isEn ? `Send follow-up to ${title}` : `向后台代理 ${title} 发送追问`}
+              placeholder={isLive
+                ? (isEn ? "Send follow-up instruction to background agent…" : "向运行中的后台代理发送追加指令…")
+                : (isEn ? "Send follow-up to resume background agent…" : "发送追问以继续此后台代理…")}
+              style={{
+                flex: 1,
+                minHeight: 34,
+                maxHeight: 120,
+                resize: "vertical",
+                padding: "6px 8px",
+                borderRadius: 6,
+                border: "1px solid var(--border-subtle)",
+                background: "var(--surface-panel, var(--surface-base))",
+                color: "var(--text-primary)",
+                fontSize: 12,
+                fontFamily: "inherit",
+              }}
+              onChange={(event) => setFollowUpDraft(event.target.value)}
+              onKeyDown={(event) => {
+                if (isImeComposingEvent(event)) return;
+                if (event.key === "Enter" && !event.shiftKey) {
+                  event.preventDefault();
+                  void submitFollowUp();
+                }
+              }}
+            />
+            <button
+              type="submit"
+              className="subagents-editor-button"
+              disabled={sendingFollowUp || !followUpDraft.trim()}
+              aria-busy={sendingFollowUp || undefined}
+              style={{ flex: "0 0 auto", minHeight: 30, padding: "4px 10px" }}
+            >
+              {sendingFollowUp ? (isEn ? "Sending…" : "发送中…") : (isEn ? "Send" : "发送")}
+            </button>
+          </div>
+        </form>
+      )}
     </section>
   );
 };
 
 export const SubagentsTab = () => {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const subagents = useAppStore((state) => state.subagents);
   const [visibleGroupLimits, setVisibleGroupLimits] = useState<Map<string, number>>(() => new Map());
   const focusedAgentId = useAppStore((state) => state.focusedSubagentId);
   const requestedAgent = useAppStore((state) => state.focusedSubagentRequest);
   const setSelectedAgentId = useAppStore((state) => state.setFocusedSubagentId);
   const pendingActionRef = useRef<{ id: string; conversationId: string; workspaceRoot: string } | null>(null);
+  const [stoppingIds, setStoppingIds] = useState<Set<string>>(() => new Set());
+  const [stopErrors, setStopErrors] = useState<Record<string, string>>({});
+  const [sendingFollowUpIds, setSendingFollowUpIds] = useState<Set<string>>(() => new Set());
+  const [followUpErrors, setFollowUpErrors] = useState<Record<string, string>>({});
+  const stopInFlightRef = useRef<Set<string>>(new Set());
+  const followUpInFlightRef = useRef<Set<string>>(new Set());
+  const stopScopeSeqRef = useRef(0);
   const [transcriptPresentation, setTranscriptPresentation] = useState<TranscriptPresentation>(
     emptyTranscriptPresentation,
   );
@@ -615,6 +860,146 @@ export const SubagentsTab = () => {
     }
   }, [conversationId, workingDirectory]);
 
+  useEffect(() => {
+    stopScopeSeqRef.current += 1;
+    stopInFlightRef.current.clear();
+    followUpInFlightRef.current.clear();
+    setStoppingIds(new Set());
+    setStopErrors({});
+    setSendingFollowUpIds(new Set());
+    setFollowUpErrors({});
+  }, [conversationId, workingDirectory]);
+
+  useEffect(() => {
+    const stoppableIds = new Set(views.filter((view) => view.canStop).map((view) => view.id));
+    setStopErrors((current) => {
+      const keys = Object.keys(current);
+      if (keys.every((key) => stoppableIds.has(key))) return current;
+      const next: Record<string, string> = {};
+      for (const key of keys) {
+        if (stoppableIds.has(key)) next[key] = current[key];
+      }
+      return next;
+    });
+  }, [views]);
+
+  const cancelSubagent = useCallback(async (id: string) => {
+    if (!conversationId || stopInFlightRef.current.has(id)) return;
+    const scopeSeq = stopScopeSeqRef.current;
+    const ownerConversationId = conversationId;
+    const ownerWorkspaceRoot = workingDirectory;
+    const fallbackError = locale === "en-US" ? "Failed to stop subagent. Please try again." : "停止子智能体失败，请重试停止。";
+    const isScopeCurrent = () =>
+      scopeSeq === stopScopeSeqRef.current
+      && useAppStore.getState().conversationId === ownerConversationId
+      && useAppStore.getState().workingDirectory === ownerWorkspaceRoot;
+
+    stopInFlightRef.current.add(id);
+    setStoppingIds((current) => {
+      const next = new Set(current);
+      next.add(id);
+      return next;
+    });
+    setStopErrors((current) => {
+      if (!(id in current)) return current;
+      const next = { ...current };
+      delete next[id];
+      return next;
+    });
+    try {
+      const result = await sendClientCommandAwaitResult({
+        type: "subagent.cancel",
+        subagent_id: id,
+        conversation_id: ownerConversationId,
+        workspace_root: ownerWorkspaceRoot || undefined,
+      }, "subagent.cancel", { silent: true });
+      if (!isScopeCurrent()) return;
+      const resultLevel = String(result.level || "").toLowerCase();
+      if (!commandResultSucceeded(result)) {
+        const message = result.message || fallbackError;
+        setStopErrors((current) => ({ ...current, [id]: message }));
+        pushToast(message, "error", 4000);
+      } else if (resultLevel === "warning" && result.message) {
+        setStopErrors((current) => ({ ...current, [id]: result.message }));
+        pushToast(result.message, "warning", 3500);
+      }
+    } catch (error) {
+      if (!isScopeCurrent()) return;
+      const message = error instanceof Error && error.message ? error.message : fallbackError;
+      setStopErrors((current) => ({ ...current, [id]: message }));
+      pushToast(message, "error", 4000);
+    } finally {
+      if (scopeSeq === stopScopeSeqRef.current) {
+        stopInFlightRef.current.delete(id);
+        setStoppingIds((current) => {
+          if (!current.has(id)) return current;
+          const next = new Set(current);
+          next.delete(id);
+          return next;
+        });
+      }
+    }
+  }, [conversationId, workingDirectory, locale]);
+
+  const sendSubagentFollowUp = useCallback(async (id: string, message: string): Promise<boolean> => {
+    const trimmed = message.trim();
+    if (!conversationId || !trimmed || followUpInFlightRef.current.has(id)) return false;
+    const scopeSeq = stopScopeSeqRef.current;
+    const ownerConversationId = conversationId;
+    const ownerWorkspaceRoot = workingDirectory;
+    const fallbackError = locale === "en-US" ? "Failed to send follow-up to background agent." : "向后台代理发送指令失败，请重试。";
+    const isScopeCurrent = () =>
+      scopeSeq === stopScopeSeqRef.current
+      && useAppStore.getState().conversationId === ownerConversationId
+      && useAppStore.getState().workingDirectory === ownerWorkspaceRoot;
+
+    followUpInFlightRef.current.add(id);
+    setSendingFollowUpIds((current) => {
+      const next = new Set(current);
+      next.add(id);
+      return next;
+    });
+    setFollowUpErrors((current) => {
+      if (!(id in current)) return current;
+      const next = { ...current };
+      delete next[id];
+      return next;
+    });
+    try {
+      const result = await sendClientCommandAwaitResult({
+        type: "followup_task",
+        target: id,
+        message: trimmed,
+        conversation_id: ownerConversationId,
+        workspace_root: ownerWorkspaceRoot || "",
+      }, "followup_task", { silent: true });
+      if (!isScopeCurrent()) return false;
+      if (!commandResultSucceeded(result)) {
+        const errorText = result.message || fallbackError;
+        setFollowUpErrors((current) => ({ ...current, [id]: errorText }));
+        pushToast(errorText, "error", 4000);
+        return false;
+      }
+      return true;
+    } catch (error) {
+      if (!isScopeCurrent()) return false;
+      const errorText = error instanceof Error && error.message ? error.message : fallbackError;
+      setFollowUpErrors((current) => ({ ...current, [id]: errorText }));
+      pushToast(errorText, "error", 4000);
+      return false;
+    } finally {
+      if (scopeSeq === stopScopeSeqRef.current) {
+        followUpInFlightRef.current.delete(id);
+        setSendingFollowUpIds((current) => {
+          if (!current.has(id)) return current;
+          const next = new Set(current);
+          next.delete(id);
+          return next;
+        });
+      }
+    }
+  }, [conversationId, workingDirectory, locale]);
+
   const transcriptIsLive = selectedView ? selectedView.status === "running" || selectedView.status === "waiting"
     : ["pending", "running", "blocked"].includes(visibleTranscript.runtimeStatus ?? "");
   const transcriptWorkspaceRoot = (selectedAgent ?? visibleTranscript.executionMetadata).workspaceRoot ?? "";
@@ -634,6 +1019,12 @@ export const SubagentsTab = () => {
       && request?.conversationId === conversationId && request?.planReview?.subagentId === selectedAgentId
       && (!selectedAgent.activePlanRequestId || selectedAgent.activePlanRequestId === request.requestId),
     ) ?? undefined : undefined;
+    const canInteractBackground = Boolean(
+      conversationId
+      && selectedAgent
+      && !selectedAgent.readOnly
+      && (selectedAgent.background || selectedView?.executionMode === "background"),
+    );
     return (
       <AgentDetail
         key={`${conversationId}:${selectedAgentId}`}
@@ -645,6 +1036,13 @@ export const SubagentsTab = () => {
         source={selectedAgent}
         planRequest={planRequest}
         onBack={() => setSelectedAgentId(null)}
+        stopping={stoppingIds.has(selectedAgentId)}
+        stopError={stopErrors[selectedAgentId] ?? ""}
+        onStop={selectedView?.canStop ? () => { void cancelSubagent(selectedAgentId); } : undefined}
+        canInteract={canInteractBackground}
+        sendingFollowUp={sendingFollowUpIds.has(selectedAgentId)}
+        followUpError={followUpErrors[selectedAgentId] ?? ""}
+        onSendFollowUp={canInteractBackground ? (text) => sendSubagentFollowUp(selectedAgentId, text) : undefined}
         transcriptMessages={visibleTranscript.messages}
         turns={transcriptTurns}
         hasCompleteFinalAnswer={transcriptHasResult}
@@ -680,23 +1078,6 @@ export const SubagentsTab = () => {
 
   return (
     <div className="subagents-tab">
-      {agentEditorEnabled && (
-        <div className="subagents-toolbar">
-          <button
-            type="button"
-            className="subagents-editor-button"
-            aria-label={t("打开智能体编辑器")}
-            onClick={() => {
-              const state = useAppStore.getState();
-              if (capabilityFeatureEnabled(state.runtimeCapabilities, "agent_editor", true) && !state.agentEditorOpen) {
-                state.toggleAgentEditor();
-              }
-            }}
-          >
-            {t("自定义智能体")}
-          </button>
-        </div>
-      )}
       <div className="subagents-groups">
         {groups.map((group) => {
           const items = group.items;
@@ -720,15 +1101,41 @@ export const SubagentsTab = () => {
             >
               <h2 className="subagents-group-heading">
                 <span className="subagents-group-title">{group.key === "active" ? t("已开启") : t("完成")} · {items.length}</span>
-                {group.key === "active" && waitingCount > 0 && <span className="subagents-group-waiting">{t("{count} 个等待中", { count: waitingCount })}</span>}
+                {group.key === "active" && (waitingCount > 0 || agentEditorEnabled) && (
+                  <span className="subagents-group-heading-meta">
+                    {waitingCount > 0 && <span className="subagents-group-waiting">{t("{count} 个等待中", { count: waitingCount })}</span>}
+                    {agentEditorEnabled && (
+                      <button
+                        type="button"
+                        className="subagents-editor-button"
+                        aria-label={t("打开智能体编辑器")}
+                        onClick={() => {
+                          const state = useAppStore.getState();
+                          if (capabilityFeatureEnabled(state.runtimeCapabilities, "agent_editor", true) && !state.agentEditorOpen) {
+                            state.toggleAgentEditor();
+                          }
+                        }}
+                      >
+                        {t("自定义智能体")}
+                      </button>
+                    )}
+                  </span>
+                )}
               </h2>
               <div className="subagents-list">
-                {group.key === "active" && items.length === 0 && <div className="subagents-group-empty">{t("没有已开启的子代理")}</div>}
+                {group.key === "active" && items.length === 0 && (
+                  <div className="subagents-group-empty">
+                    {locale === "en-US" ? "No open subagents" : "没有已开启的子智能体"}
+                  </div>
+                )}
                 {visibleItems.map((view) => (
                   <AgentRow
                     key={view.id}
                     view={view}
                     source={subagentsById.get(view.id)!}
+                    stopping={stoppingIds.has(view.id)}
+                    hasStopError={Boolean(stopErrors[view.id])}
+                    onStop={view.canStop ? () => { void cancelSubagent(view.id); } : undefined}
                     onOpen={() => {
                       setSelectedAgentId(view.id, view.title);
                     }}

@@ -34,6 +34,10 @@ class PermissionLevel(Enum):
     ALWAYS_DENY = "deny"
 
 
+class FatalToolError(RuntimeError):
+    """Fatal tool execution error that aborts the turn (Codex FunctionCallError::Fatal)."""
+
+
 @dataclass(frozen=True)
 class ToolCallCompleted:
     success: bool
@@ -235,6 +239,8 @@ def execution_exception_result(
     exc: BaseException, *, label: str = "Tool execution"
 ) -> ToolResult:
     """Return the actual failure through the shared model/UI result contract."""
+    if isinstance(exc, FatalToolError):
+        raise exc
     message = str(exc).strip()
     detail = f"{type(exc).__name__}: {message}" if message else type(exc).__name__
     return ToolResult(
@@ -410,8 +416,24 @@ def truncate_text_head(
     )
 
 
+def _truncate_middle_chars(content: str, max_chars: int) -> str:
+    """Codex-aligned head/tail middle truncation preserving prefix and suffix."""
+    budget = max(1, int(max_chars))
+    if len(content) <= budget:
+        return content
+    omitted = len(content) - budget
+    marker = f"\n...[{omitted} chars omitted]...\n"
+    if budget <= 16:
+        return content[:budget]
+    head_chars = budget // 2
+    tail_chars = budget - head_chars
+    head = content[:head_chars]
+    tail = content[-tail_chars:] if tail_chars > 0 else ""
+    return f"{head}{marker}{tail}"
+
+
 def truncate_tool_result(content: str, max_chars: int = MAX_TOOL_RESULT_CHARS) -> str:
-    """Apply MiniCode's complete-line character and line limits."""
+    """Apply MiniCode's character and line limits with head/tail fallback for oversized single lines."""
 
     rendered, truncated_by, output_lines, total_lines, first_line_exceeds = (
         _truncate_text_head_by_chars(content, max_chars=max_chars)
@@ -419,7 +441,12 @@ def truncate_tool_result(content: str, max_chars: int = MAX_TOOL_RESULT_CHARS) -
     if truncated_by is None:
         return content
     if first_line_exceeds:
-        return f"[First line exceeds {max(1, int(max_chars))} character limit.]"
+        excerpt = _truncate_middle_chars(content, max_chars=max_chars)
+        notice = (
+            f"[Truncated: single-line content exceeded {max(1, int(max_chars))} character limit; "
+            f"showing head and tail of {len(content)} characters.]"
+        )
+        return f"{excerpt}\n\n{notice}"
     if truncated_by == "lines":
         notice = (
             f"[Truncated: showing {output_lines} of {total_lines} lines "
@@ -541,6 +568,16 @@ def truncate_text_tail(
     )
 
 
+def default_namespace_description(namespace_name: str) -> str:
+    """Return Codex's default Responses API namespace description.
+
+    Mirrors ``codex-rs/tools/src/responses_api.rs:65-71``.
+    """
+    if not namespace_name or namespace_name == "functions":
+        return ""
+    return f"Tools in the {namespace_name} namespace."
+
+
 @dataclass
 class ToolSchema:
     """JSON schema definition for an agent tool."""
@@ -650,6 +687,7 @@ class BaseTool(ABC):
     policy_deny_aliases: tuple[str, ...] = ()
     permission: PermissionLevel = PermissionLevel.AUTO
     read_only: bool = False
+    supports_parallel_tool_calls: bool = False
     orchestrates_tools: bool = False
     # Capability hints (CC parity). Tools override as needed; registry/MCP
     # adapter and ToolSchemaView derive exposure/permission from these instead
@@ -739,6 +777,11 @@ class BaseTool(ABC):
     def policy_identity(self) -> str:
         """Stable identity written into durable permission rules."""
         return self.name
+
+    @property
+    def approval_revision(self) -> str:
+        """Revision identity binding an approval to the exact registered tool definition."""
+        return ""
 
     def model_schema(self) -> ToolSchema:
         """Compact schema shown only to the model.
@@ -914,7 +957,9 @@ class BaseTool(ABC):
         return self.permission
 
     def is_concurrency_safe(self, args: dict[str, Any] | None = None) -> bool:
-        """Return whether this tool can safely run alongside other read-only work."""
+        """Return whether this tool can safely run alongside other parallel tool calls."""
+        if self.supports_parallel_tool_calls:
+            return True
         # ``get_side_effect_kind`` is the canonical per-invocation policy.
         # Its default derives from the class-level mutation flags, while
         # argument-sensitive tools (notably run_command) can
@@ -945,6 +990,8 @@ class BaseTool(ABC):
         if self.idempotent is not None:
             return bool(self.idempotent)
         if self.get_side_effect_kind(args) != TOOL_SIDE_EFFECT_NONE:
+            return False
+        if self.supports_parallel_tool_calls and not self.is_read_only(args):
             return False
         return self.is_read_only(args) or self.is_concurrency_safe(args)
 

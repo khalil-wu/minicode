@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Remove chroma-key matte contamination from transparent sprite edges."""
+"""[DEPRECATED / LEGACY] Remove chroma-key matte contamination from transparent sprite edges.
+
+MiniCode's hatch-pet workflow now uses native alpha transparency (`transparent_background: true`)
+and does not invoke chroma-key despill. Retained only for backwards compatibility with legacy tests.
+"""
 
 from __future__ import annotations
 

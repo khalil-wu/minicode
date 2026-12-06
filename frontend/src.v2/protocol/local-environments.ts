@@ -5,7 +5,8 @@ export type EnvironmentPlatform = "darwin" | "linux" | "win32";
 export type EnvironmentScript = { script: string; darwin?: { script: string }; linux?: { script: string }; win32?: { script: string } };
 export type LocalEnvironmentAction = { name: string; icon?: "tool" | "run" | "debug" | "test" | null; command: string; platform?: EnvironmentPlatform };
 export type LocalEnvironment = { version: number; name: string; setup: EnvironmentScript; cleanup: EnvironmentScript; actions: LocalEnvironmentAction[] };
-export type EnvironmentDocument = { config_path: string; revision: string; environment: LocalEnvironment | null };
+export type EnvironmentDocumentError = { code?: string; message?: string };
+export type EnvironmentDocument = { config_path: string; revision: string; environment: LocalEnvironment | null; error?: EnvironmentDocumentError | null };
 export type ProjectEnvironments = { workspace_root: string; selected_config_path: string; default_config_path: string; configs: EnvironmentDocument[]; worktree_path: string };
 export type ActiveLocalEnvironment = EnvironmentDocument & { actions: Array<LocalEnvironmentAction & { index: number }> };
 

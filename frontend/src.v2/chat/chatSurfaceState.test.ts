@@ -1340,3 +1340,105 @@ it("projects restored partial response failures instead of hiding them behind an
     expect.objectContaining({ kind: "error", title: "响应未完整结束", message: "Provider protocol rejected" }),
   ]));
 });
+
+it("extracts structured memory_citation entries without misclassifying web URLs whose title mentions memory", () => {
+  const turns = projectMessagesToTurns([
+    message("user-mem", "user", [], { content: "How did we configure auth?" }),
+    message("assistant-mem", "assistant", [
+      {
+        type: "text",
+        itemId: "final-mem",
+        content: "We used PKCE.",
+        source: "model_final",
+        status: "completed",
+        providerRaw: {
+          memory_citation: {
+            entries: [
+              { path: "memory/auth-notes.md", line_start: 12, line_end: 24, note: "PKCE callback configuration" },
+            ],
+            rollout_ids: ["rollout-42"],
+          },
+        },
+      },
+    ], {
+      citations: [
+        { url: "https://example.com/memory-leaks", title: "JavaScript Memory Leak Guide", source: "web" },
+        { url: "memory://pref-1", title: "Explicit memory ref", source: "memory" },
+      ],
+    }),
+  ], false);
+
+  const memoryCitations = turns[0]?.finalAnswerCell?.turnDiagnostics?.memoryCitations ?? [];
+  expect(memoryCitations.map((item) => item.title)).toEqual([
+    "memory/auth-notes.md:12-24",
+    "Explicit memory ref",
+  ]);
+  expect(memoryCitations.some((item) => item.title.includes("JavaScript Memory Leak Guide"))).toBe(false);
+});
+
+it("W9FDR-14: projects hydrated and live monitor(action=write_stdin) terminalInteractions into host ExecCell and standalone ExecCell", () => {
+  const hydrated = hydrateMessages([
+    message("assistant-stdin", "assistant", [
+      {
+        type: "tool_call",
+        record: {
+          id: "cmd-run-1",
+          name: "run_command",
+          args: { command: "python3 -i", run_in_background: true },
+          status: "success",
+          commandId: "cmd-99",
+          startedAt: 100,
+          finishedAt: 120,
+        },
+      },
+      {
+        type: "tool_call",
+        record: {
+          id: "mon-stdin-1",
+          name: "monitor",
+          args: { action: "write_stdin", command_id: "cmd-99", chars: "1+1\n" },
+          status: "success",
+          commandId: "cmd-99",
+          terminalInteractions: [{ stdin: "1+1\n", processId: "cmd-99", timestamp: 130 }],
+          startedAt: 125,
+          finishedAt: 135,
+        },
+      },
+    ]),
+  ]);
+
+  const [sameTurn] = projectMessagesToTurns(hydrated, false);
+  expect(sameTurn?.committedCells).toHaveLength(1);
+  expect(sameTurn?.committedCells[0]).toMatchObject({
+    kind: "exec",
+    id: "cmd-run-1",
+    commandId: "cmd-99",
+    terminalInteractions: [{ stdin: "1+1\n", processId: "cmd-99", timestamp: 130 }],
+  });
+
+  const [standaloneTurn] = projectMessagesToTurns([
+    message("assistant-stdin-only", "assistant", [
+      {
+        type: "tool_call",
+        record: {
+          id: "mon-stdin-2",
+          name: "monitor",
+          args: { action: "write_stdin", command_id: "cmd-77", close_stdin: true },
+          status: "success",
+          commandId: "cmd-77",
+          terminalInteractions: [{ stdin: "[EOF]", processId: "cmd-77", timestamp: 200 }],
+          startedAt: 190,
+          finishedAt: 210,
+        },
+      },
+    ]),
+  ], false);
+  expect(standaloneTurn?.committedCells).toEqual([
+    expect.objectContaining({
+      kind: "exec",
+      id: "mon-stdin-2",
+      commandId: "cmd-77",
+      terminalInteractions: [{ stdin: "[EOF]", processId: "cmd-77", timestamp: 200 }],
+    }),
+  ]);
+});

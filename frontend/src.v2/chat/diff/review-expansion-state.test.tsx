@@ -29,3 +29,38 @@ it("clears per-file overrides on the real expand-all action, and focus opens onl
   act(() => hook.result.current.setExpanded(true));
   expect(hook.result.current.state).toEqual({ expanded: true, overrides: new Map(), activePath: "b.ts" });
 });
+
+it("W7FE2-02: keeps pure read snapshots during render and evicts least-recently-used routes past 20 entries", () => {
+  const activeRoute = "lru-hot-route";
+  const hot = renderHook(() => useReviewExpansion(activeRoute));
+  act(() => hot.result.current.setFileOpen("hot.ts", false));
+
+  // Populate 19 other routes (total 20)
+  for (let i = 0; i < 19; i += 1) {
+    const h = renderHook(() => useReviewExpansion(`lru-other-${i}`));
+    act(() => h.result.current.setFileOpen(`f${i}.ts`, false));
+    h.unmount();
+  }
+
+  // Touch activeRoute so it moves to MRU before adding route #21
+  act(() => hot.result.current.setActivePath("hot.ts"));
+
+  const overflow = renderHook(() => useReviewExpansion("lru-overflow-21"));
+  act(() => overflow.result.current.setFileOpen("new.ts", false));
+  overflow.unmount();
+
+  // activeRoute must survive true LRU eviction, while oldest untouched route (lru-other-0) is evicted
+  expect(hot.result.current.state.overrides.get("hot.ts")).toBe(false);
+  expect(hot.result.current.state.activePath).toBe("hot.ts");
+  const evicted = renderHook(() => useReviewExpansion("lru-other-0"));
+  expect(evicted.result.current.state.overrides.size).toBe(0);
+
+  // Reading an unknown route does not evict existing active routes during render
+  const passive = renderHook(() => useReviewExpansion("lru-passive-read-only"));
+  expect(passive.result.current.state.expanded).toBe(true);
+  expect(hot.result.current.state.overrides.get("hot.ts")).toBe(false);
+
+  clearReviewExpansion(activeRoute);
+  clearReviewExpansion("lru-overflow-21");
+  for (let i = 0; i < 19; i += 1) clearReviewExpansion(`lru-other-${i}`);
+});

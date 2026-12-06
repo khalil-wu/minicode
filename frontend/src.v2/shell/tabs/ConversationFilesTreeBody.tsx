@@ -89,27 +89,55 @@ export function useConversationFilesTree({ owner, browserRoot, connected, versio
   const selected = view ? view.selected : localSelected;
   const setSelected = view?.setSelected ?? setLocalSelected;
   const controller = useRef<AbortController | null>(null);
+  const ownerScopeKey = JSON.stringify([
+    owner.scopeId,
+    owner.conversationId,
+    owner.executionCwd,
+    owner.browserRoot,
+    owner.environmentId,
+    basePath,
+  ]);
+  const prevOwnerScopeRef = useRef(ownerScopeKey);
 
-  const loadDirectory = async (path: string, signal: AbortSignal) => {
+  const ensureSignal = (): AbortSignal | null => {
+    if (!connected || !owner.browserRoot) return null;
+    if (!controller.current || controller.current.signal.aborted) {
+      controller.current = new AbortController();
+    }
+    return controller.current.signal;
+  };
+
+  const loadDirectory = async (path: string, signal?: AbortSignal | null) => {
+    const activeSignal = signal ?? ensureSignal();
+    if (!activeSignal) return;
     setLoading((current) => new Set(current).add(path));
     setError(null);
     try {
-      const page = await readFileWorkspaceTree(owner, path, signal);
-      if (!signal.aborted) setDirectories((current) => ({ ...current, [path]: page }));
+      const page = await readFileWorkspaceTree(owner, path, activeSignal);
+      if (!activeSignal.aborted) setDirectories((current) => ({ ...current, [path]: page }));
     } catch (reason) {
-      if (!signal.aborted) setError({ path, message: reason instanceof Error ? reason.message : String(reason) });
+      if (!activeSignal.aborted) setError({ path, message: reason instanceof Error ? reason.message : String(reason) });
     } finally {
-      if (!signal.aborted) setLoading((current) => { const next = new Set(current); next.delete(path); return next; });
+      if (!activeSignal.aborted) setLoading((current) => { const next = new Set(current); next.delete(path); return next; });
     }
   };
 
   useEffect(() => {
-    if (!connected || !owner.browserRoot) return;
+    if (prevOwnerScopeRef.current !== ownerScopeKey) {
+      prevOwnerScopeRef.current = ownerScopeKey;
+      setDirectories({});
+      setError(null);
+    }
+    if (!connected || !owner.browserRoot) {
+      controller.current?.abort();
+      controller.current = null;
+      return;
+    }
     const operation = new AbortController();
     controller.current = operation;
     void Promise.all([...new Set([basePath, ...expandedRef.current])].map((path) => loadDirectory(path, operation.signal)));
     return () => { operation.abort(); controller.current = null; setLoading(new Set()); };
-  }, [owner.conversationId, owner.executionCwd, owner.browserRoot, owner.environmentId, basePath, connected, version, fileRevision]);
+  }, [ownerScopeKey, connected, version, fileRevision]);
 
   useEffect(() => {
     if (!connected || !activePath) return;
@@ -117,7 +145,7 @@ export function useConversationFilesTree({ owner, browserRoot, connected, versio
     const opening = activeAncestors.filter((path) => !expandedRef.current.has(path));
     if (opening.length) {
       setExpanded((current) => new Set([...current, ...opening]));
-      const signal = controller.current?.signal;
+      const signal = ensureSignal();
       if (signal) for (const path of opening) if (!directories[path]) void loadDirectory(path, signal);
     }
   }, [activePath, activeAncestors, connected]);
@@ -125,7 +153,10 @@ export function useConversationFilesTree({ owner, browserRoot, connected, versio
   const toggle = (entry: ConversationBrowserEntry) => {
     const opening = !expanded.has(entry.path);
     setExpanded((current) => { const next = new Set(current); opening ? next.add(entry.path) : next.delete(entry.path); return next; });
-    if (opening && !directories[entry.path]) void loadDirectory(entry.path, controller.current!.signal);
+    if (opening && !directories[entry.path]) {
+      const signal = ensureSignal();
+      if (signal) void loadDirectory(entry.path, signal);
+    }
   };
 
   return { basePath, activePath, fileRevision, directories, expanded, loading, error, setError, selected, setSelected, controller, loadDirectory, toggle };
@@ -172,7 +203,9 @@ export function ConversationFilesTreeBody({ owner, connected, tree, entries = tr
   }, [tree.activePath, connected, tree.directories, entries, tree.selected, revealBlock]);
   useEffect(() => {
     if (!autoFocus || !connected || focused.current) return;
-    const row = treeRef.current!.querySelector<HTMLElement>('[aria-selected="true"]') ?? treeRef.current!.querySelector<HTMLElement>('[role="treeitem"]');
+    const rootEl = treeRef.current;
+    if (!rootEl) return;
+    const row = rootEl.querySelector<HTMLElement>('[aria-selected="true"]') ?? rootEl.querySelector<HTMLElement>('[role="treeitem"]');
     if (row) { row.focus({ preventScroll: true }); focused.current = true; }
   }, [autoFocus, connected, tree.directories, entries]);
 
@@ -197,12 +230,21 @@ export function ConversationFilesTreeBody({ owner, connected, tree, entries = tr
           }
           if (!["ArrowDown", "ArrowUp", "ArrowRight", "ArrowLeft", "Home", "End"].includes(event.key)) return;
           event.preventDefault(); event.stopPropagation();
-          const navigationRoot = asGroup ? treeRef.current!.closest('[role="tree"]')! : treeRef.current!;
+          const navigationRoot = asGroup ? treeRef.current?.closest('[role="tree"]') : treeRef.current;
+          if (!navigationRoot) return;
           const rows = Array.from(navigationRoot.querySelectorAll<HTMLElement>('[role="treeitem"]'));
           const index = rows.indexOf(event.currentTarget);
           if (event.key === "ArrowRight") {
-            if (entry.is_dir && !open) tree.toggle(entry);
-            else rows[index + 1]?.focus();
+            if (entry.is_dir) {
+              if (!open) {
+                tree.toggle(entry);
+              } else if ((tree.directories[entry.path]?.entries?.length ?? 0) > 0) {
+                const nextRow = rows[index + 1];
+                if (nextRow && nextRow.getAttribute("aria-level") === String(depth + 2)) {
+                  nextRow.focus();
+                }
+              }
+            }
           } else if (event.key === "ArrowLeft") {
             if (entry.is_dir && open) tree.toggle(entry);
             else rows.slice(0, index).reverse().find(row => row.getAttribute("aria-level") === String(depth))?.focus();

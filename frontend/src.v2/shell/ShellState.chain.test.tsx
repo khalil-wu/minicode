@@ -98,13 +98,13 @@ describe("shell resource ownership", () => {
 });
 
 describe("actual code-mode keyboard routes", () => {
-  it.each([{ key: "I", role: "group", name: "选择模型" }, { key: "M", role: "listbox", name: "更改权限" }])("opens $name from the hidden chat behind a maximized file", ({ key: shortcut, role, name }) => {
+  it.each([{ key: "I", role: "group", name: "选择模型" }, { key: "M", role: "listbox", name: "更改权限" }])("opens $name from the hidden chat behind a maximized file", async ({ key: shortcut, role, name }) => {
     useAppStore.setState({ panelSlots: [{ id: "chat", kind: "chat", focused: false }, { id: "editor", kind: "editor", focused: true, maximized: true }] });
     render(<Harness />);
     key(shortcut, true);
     flushFrames();
     expect(useAppStore.getState().panelSlots.find((slot) => slot.focused)?.kind).toBe("chat");
-    expect(screen.getByRole(role, { name })).toBeTruthy();
+    expect(await screen.findByRole(role, { name })).toBeTruthy();
   });
 
   it("clears and focuses the actual composer while retaining file layout", () => {
@@ -149,8 +149,12 @@ describe("actual code-mode keyboard routes", () => {
     const navigate = vi.fn();
     window.addEventListener("select-numbered-chat", navigate);
     fireEvent.keyDown(window, { key: "2", altKey: true });
-    expect(navigate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ detail: { index: 1, conversationId: "A" } }));
+    expect(navigate).not.toHaveBeenCalled();
     expect(useAppStore.getState()).toMatchObject({ appMode: "cowork", skillsMarketplaceOpen: true, skillsMarketplaceReturnTarget: "settings" });
+    act(() => useAppStore.setState({ skillsMarketplaceOpen: false }));
+    fireEvent.keyDown(window, { key: "2", altKey: true });
+    expect(navigate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ detail: { index: 1, conversationId: "A" } }));
+    expect(useAppStore.getState()).toMatchObject({ appMode: "cowork", skillsMarketplaceOpen: false, skillsMarketplaceReturnTarget: "settings" });
     window.removeEventListener("select-numbered-chat", navigate);
   });
 });

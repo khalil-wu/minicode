@@ -32,6 +32,7 @@ _VERSION_MARKER = re.compile(r"^(?P<base>[^@]+@[^@]+)(?:@(?P<constraint>.+))?$")
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _SCOPED_NAME_RE = re.compile(r"^@[A-Za-z0-9._-]+/[A-Za-z0-9][A-Za-z0-9._-]*$")
 _MARKETPLACE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+_WILDCARD_VERSION_RE = re.compile(r"^[vV]?\d+(?:\.(?:[xX*]|\d+\.[xX*]|[xX*]\.[xX*]))$")
 
 
 def parse_plugin_id(value: Any, marketplace: str = "local") -> PluginIdentifier:
@@ -82,13 +83,20 @@ def parse_plugin_id(value: Any, marketplace: str = "local") -> PluginIdentifier:
 
 def parse_plugin_id_strict(value: Any, marketplace: str = "local") -> PluginIdentifier:
     raw = str(value or "").strip()
-    if not raw or any(char.isspace() for char in raw) or "/" in raw or "\\" in raw:
+    if not raw or "\n" in raw or "\r" in raw:
+        raise ValueError("plugin id must not be empty or contain line breaks")
+    if raw.count("@") > 2 or raw.endswith("@") or "@@" in raw:
+        raise ValueError("plugin id has malformed marketplace/constraint separators")
+    parts = raw.split("@")
+    base_parts = parts[:2]
+    if any(
+        any(char.isspace() for char in part) or "/" in part or "\\" in part
+        for part in base_parts
+    ):
         raise ValueError("plugin id must not contain whitespace or path separators")
     parsed = parse_plugin_id(raw, marketplace)
     if not is_valid_identifier(parsed.name, parsed.marketplace):
         raise ValueError("plugin id contains unsupported characters")
-    if raw.count("@") > 2 or raw.endswith("@") or "@@" in raw:
-        raise ValueError("plugin id has malformed marketplace/constraint separators")
     if parsed.constraint and not version_constraint_is_valid(parsed.constraint):
         raise ValueError("plugin id has an invalid version constraint")
     return parsed
@@ -157,12 +165,15 @@ def version_satisfies(version: Any, constraints: Any) -> bool:
             continue
         # npm-compatible OR clauses are common in marketplace manifests.
         if "||" in text:
-            if not any(version_satisfies(raw_version, clause.strip()) for clause in text.split("||")):
+            clauses = [clause.strip() for clause in text.split("||")]
+            if any(not clause for clause in clauses):
+                return False
+            if not any(version_satisfies(raw_version, clause) for clause in clauses):
                 return False
             continue
         if text in {"*", "x", "X"}:
             continue
-        if re.fullmatch(r"[vV]?\d+(?:\.[xX*]){1,2}", text):
+        if _WILDCARD_VERSION_RE.fullmatch(text):
             pieces = _coerce_version(text).split(".")
             actual = _coerce_version(raw_version).split(".")
             for index, piece in enumerate(pieces):
@@ -200,7 +211,7 @@ def version_constraint_is_valid(value: Any) -> bool:
         return bool(clauses) and all(version_constraint_is_valid(part) for part in clauses)
     if text in {"*", "x", "X"}:
         return True
-    if re.fullmatch(r"[vV]?\d+(?:\.[xX*]){1,2}", text):
+    if _WILDCARD_VERSION_RE.fullmatch(text):
         return True
     try:
         SpecifierSet(_coerce_specifier(text))
@@ -225,7 +236,15 @@ def _coerce_specifier(value: str) -> str:
         token.startswith((">", "<", "=", "!"))
         for token in text.split()
     ):
-        text = ",".join(text.split())
+        normalized_tokens: list[str] = []
+        for token in text.split():
+            if token.startswith("=") and not token.startswith("=="):
+                normalized_tokens.append("==" + _coerce_version(token[1:]))
+            else:
+                normalized_tokens.append(token)
+        text = ",".join(normalized_tokens)
+    elif text.startswith("=") and not text.startswith("=="):
+        return f"=={_coerce_version(text[1:])}"
     if text.startswith("^"):
         base = _coerce_version(text[1:])
         parsed = Version(base)

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, renderHook, screen, within } from "@testing-library/react";
+import { act, cleanup, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { diffRenderContainer, queryAllDiffElements } from "../../test/diff-shadow-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ToolCallEvent, ToolResultEvent } from "../protocol/events";
@@ -184,4 +184,17 @@ it("does not commit a previous workspace's Git response before React effect clea
     await Promise.resolve();
   });
   expect(useAppStore.getState().workspaceGit?.branch).not.toBe("stale-branch");
+});
+
+it("W7FE5-06: refreshes workspace git on fileTreeVersion invalidation without flickering workspaceGit to null", async () => {
+  vi.mocked(fetchWorkspaceGitWorktree)
+    .mockResolvedValueOnce({ current_branch: "main", is_worktree: false, current_path: "C:/receipt-owner", worktrees: [], worktree_count: 1 })
+    .mockResolvedValueOnce({ current_branch: "feat/new", is_worktree: false, current_path: "C:/receipt-owner", worktrees: [], worktree_count: 1 });
+  renderHook(useWorkspaceGit);
+  await waitFor(() => expect(useAppStore.getState().workspaceGit?.branch).toBe("main"));
+
+  act(() => { useAppStore.setState((s) => ({ fileTreeVersion: s.fileTreeVersion + 1 })); });
+  // Must retain previous branch instead of clearing to null during same-workspace refresh.
+  expect(useAppStore.getState().workspaceGit?.branch).toBe("main");
+  await waitFor(() => expect(useAppStore.getState().workspaceGit?.branch).toBe("feat/new"));
 });

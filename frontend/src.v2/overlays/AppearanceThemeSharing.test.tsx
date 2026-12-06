@@ -210,9 +210,9 @@ it("FE-APPEARANCE-THEME-IMPORT-PENDING-FEEDBACK: keeps indicator and hidden clos
   const { readFileSync } = await import("node:fs");
   const { resolve } = await import("node:path");
   const css = readFileSync(resolve(process.cwd(), "src.v2/overlays/AppearanceThemeSharing.css"), "utf8");
-  expect(css).toMatch(/\.appearance-theme-import-spinner\b/);
-  expect(css).toMatch(/@media\s*\(\s*prefers-reduced-motion:\s*no-preference\s*\)[\s\S]*\.appearance-theme-import-spinner[\s\S]*animation:\s*spin/);
+  expect(css).toMatch(/\.appearance-theme-import-spinner\b[\s\S]*animation:\s*appearance-theme-import-spin/);
   expect(css).toMatch(/@media\s*\(\s*prefers-reduced-motion:\s*reduce\s*\)[\s\S]*\.appearance-theme-import-spinner[\s\S]*animation:\s*none/);
+  expect(css).toMatch(/html\[data-reduced-motion="true"\]\s*\.appearance-theme-import-spinner[\s\S]*animation:\s*none/);
 
   let rejectFirst!: (reason?: unknown) => void;
   const onImport = vi.fn()

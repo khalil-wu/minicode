@@ -38,7 +38,7 @@ const SortableSidebarRow = ({ identifier, index, count, dragging, disabled, scop
       const target = event.target as HTMLElement;
       if ((scope === "projects" || scope === "sections" || scope === "section" && identifier.startsWith("project:"))
         && target.closest(".mc-workspace-group-toggle, .mc-sidebar-section-toggle") !== event.currentTarget.querySelector("button")) return;
-      if (!target.closest(".session-row-actions, .session-row-pin, .mc-workspace-new-session, input")) listeners?.onPointerDown?.(event);
+      if (!target.closest(".session-row-actions, .session-row-pin, .session-row-archive, .session-row-reference, .mc-workspace-new-session, input")) listeners?.onPointerDown?.(event);
     }} onKeyDownCapture={event => {
       if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.target !== event.currentTarget.querySelector("button") || disabled) return;
       if (event.key === "ArrowUp" || event.key === "ArrowDown") {
@@ -85,13 +85,36 @@ export const SidebarSortableList = ({ identifiers: canonicalIds, scope, ariaLabe
   });
   useLayoutEffect(() => {
     if (!virtual) return;
-    const list = listRef.current!;
-    const scroll = getScrollElement()!;
-    // Match the virtualizer's integer row and viewport measurements. Combining
-    // fractional viewport coordinates with scrollTop can otherwise feed tiny
-    // rounding differences back into this layout effect on every render.
-    setScrollMargin(Math.round(list.getBoundingClientRect().top - scroll.getBoundingClientRect().top + scroll.scrollTop));
-  });
+    const measure = () => {
+      const list = listRef.current;
+      const scroll = getScrollElement();
+      if (!list || !scroll) return;
+      // Match the virtualizer's integer row and viewport measurements. Combining
+      // fractional viewport coordinates with scrollTop can otherwise feed tiny
+      // rounding differences back into this layout effect on every render.
+      const next = Math.round(list.getBoundingClientRect().top - scroll.getBoundingClientRect().top + scroll.scrollTop);
+      setScrollMargin((prev) => (prev === next ? prev : next));
+    };
+    measure();
+    const scroll = getScrollElement();
+    const list = listRef.current;
+    let observer: ResizeObserver | undefined;
+    if (typeof ResizeObserver === "function" && scroll) {
+      observer = new ResizeObserver(measure);
+      observer.observe(scroll);
+      if (list?.parentElement && list.parentElement !== scroll) observer.observe(list.parentElement);
+      for (const child of Array.from(scroll.children)) {
+        if (child !== list && (!list || !child.contains(list))) {
+          observer.observe(child);
+        }
+      }
+    }
+    window.addEventListener("resize", measure);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, [virtual, getScrollElement, identifiers.length]);
   const rows = virtual ? virtualizer.getVirtualItems().map(item => ({ identifier: identifiers[item.index], index: item.index, start: item.start - scrollMargin }))
     : identifiers.map((identifier, index) => ({ identifier, index, start: 0 }));
   const commitMove = async (movedId: string, before: string | null) => {

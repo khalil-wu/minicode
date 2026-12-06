@@ -89,4 +89,40 @@ describe("complete resource read projection", () => {
     expect(result.current.sources.map(item => item.url)).toEqual(["https://hidden.test/live"]);
     expect(mocks.fetch).not.toHaveBeenCalled();
   });
+
+  it("W7FE2-05: clears stale history immediately after /clear and avoids redundant full-history fetches on new live turns", async () => {
+    mocks.fetch.mockResolvedValueOnce(response({
+      transcript: [input("old-1", "https://clear.test/old")],
+      transcript_page: { has_more: false, before_message_id: "old-1" },
+    }));
+    useAppStore.setState({
+      conversations: [{ id: "clear-owner", title: "Clear", updatedAt: "", executionCwd: "/clear", messageCount: 2 }],
+      conversationMessages: { "clear-owner": [input("live-1", "https://clear.test/live")] },
+      conversationHistoryPages: { "clear-owner": { beforeMessageId: "live-1", hasMore: true, loading: false } },
+    });
+    const { result } = renderHook(() => useConversationResources("clear-owner", true));
+    await waitFor(() => expect(result.current.sources.map(item => item.url)).toEqual(["https://clear.test/live", "https://clear.test/old"]));
+    expect(mocks.fetch).toHaveBeenCalledTimes(1);
+
+    // Simulate a new live message arriving (messageCount grows with live): should NOT refetch history.
+    act(() => {
+      useAppStore.setState({
+        conversations: [{ id: "clear-owner", title: "Clear", updatedAt: "", executionCwd: "/clear", messageCount: 3 }],
+        conversationMessages: {
+          "clear-owner": [input("live-1", "https://clear.test/live"), input("live-2", "https://clear.test/live2")],
+        },
+      });
+    });
+    expect(mocks.fetch).toHaveBeenCalledTimes(1);
+
+    // Simulate /clear resetting history: ghost resources from prior history must vanish immediately.
+    act(() => {
+      useAppStore.setState({
+        conversations: [{ id: "clear-owner", title: "Clear", updatedAt: "", executionCwd: "/clear", messageCount: 0 }],
+        conversationMessages: { "clear-owner": [] },
+        conversationHistoryPages: { "clear-owner": { beforeMessageId: "", hasMore: false, loading: false } },
+      });
+    });
+    expect(result.current.sources).toEqual([]);
+  });
 });

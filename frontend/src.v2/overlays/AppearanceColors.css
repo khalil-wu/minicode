@@ -26,9 +26,10 @@
   flex: 0 0 auto;
   gap: 8px;
   box-sizing: border-box;
-  width: 96px;
+  min-width: calc(112px * var(--app-text-scale, 1));
+  width: auto;
   height: 28px;
-  padding: 0 8px;
+  padding: 0 10px 0 8px;
   border: 1px solid var(--border-subtle);
   border-radius: 999px;
   color: var(--text-primary);
@@ -45,15 +46,15 @@
   cursor: pointer;
 }
 .appearance-color-control > input {
-  min-width: 0;
-  width: 100%;
+  min-width: calc(64px * var(--app-text-scale, 1));
+  width: 7.5ch;
   border: 0;
   outline: 0;
   padding: 0;
   background: transparent;
   color: inherit;
   font: inherit;
-  font-size: 12px;
+  font-size: calc(12px * var(--app-text-scale, 1));
   line-height: 16px;
   font-variant-numeric: tabular-nums;
   text-transform: uppercase;
@@ -91,3 +92,15 @@
 .appearance-custom-font-menu button { border: 0; border-radius: 6px; padding: 6px 8px; background: transparent; color: inherit; text-align: left; cursor: pointer; font: inherit; }
 .appearance-custom-font-menu button:hover { background: var(--surface-hover); }
 .appearance-custom-font-menu input { min-width: 0; padding: 6px 8px; border: 1px solid var(--border-subtle); border-radius: 6px; background: var(--surface-base); color: inherit; font: inherit; }
+
+@media (prefers-reduced-motion: reduce) {
+  html:not([data-reduced-motion="false"]) .appearance-colors-advanced > summary > svg,
+  html:not([data-reduced-motion="false"]) .settings-appearance-advanced-trigger > span > svg {
+    transition: none;
+  }
+}
+
+html[data-reduced-motion="true"] .appearance-colors-advanced > summary > svg,
+html[data-reduced-motion="true"] .settings-appearance-advanced-trigger > span > svg {
+  transition: none;
+}

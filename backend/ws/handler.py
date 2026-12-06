@@ -12,6 +12,7 @@ from typing import Any
 
 from fastapi import WebSocket
 
+from backend.api.i18n import normalize_locale, resolve_websocket_locale
 from backend.agent.context import ContextBuilder
 from backend.agent.loop_session import mcp_registry_version
 from backend.agent.run_context import RunContext
@@ -24,6 +25,7 @@ from backend.async_cleanup import (
     CANCELLATION_DRAIN_TIMEOUT_SECONDS,
     cancel_and_drain_receipt,
     _consume_task_result,
+    to_thread_cancel_safe,
 )
 from backend.attachments.store import AttachmentStore
 from backend.artifact.store import ArtifactStore
@@ -125,6 +127,10 @@ CONVERSATION_SCOPED_EVENT_TYPES = {
     "tool_result",
     "guardian_assessment",
     "guardian_warning",
+    "network_approval_resolved",
+    "elicitation_abandoned",
+    "patch_apply_updated",
+    "private_session_event",
     "agent.progress",
     "runtime.span",
     "task.update",
@@ -306,6 +312,7 @@ class WebSocketSession(
         window_binding_token: str = "",
     ) -> None:
         self.session_id = session_id
+        self.ui_locale: str = resolve_websocket_locale(websocket)
         # Explicit settings-file opens belong to this window's workspace editor,
         # including its empty-chat state. Agent permission contexts do not use these.
         self.editor_config_files: dict[tuple[str, str], str] = {}
@@ -511,9 +518,19 @@ class WebSocketSession(
         self.command_dispatcher.thread_samples.disconnect(self.connection_generation)
         self.event_outbox.mark_disconnected()
 
+    def set_ui_locale(self, raw_locale: Any) -> str:
+        resolved = normalize_locale(raw_locale)
+        if resolved is not None:
+            self.ui_locale = resolved
+        return getattr(self, "ui_locale", "zh-CN")
+
     def attach_websocket(self, websocket: WebSocket, *, window_instance_id: str = "", window_owner_id: str = "", window_binding_token: str = "") -> tuple[WebSocket, int]:
         self.command_dispatcher.thread_samples.disconnect(self.connection_generation)
         previous, generation = self.event_outbox.attach_websocket(websocket)
+        self.ui_locale = resolve_websocket_locale(
+            websocket,
+            default=normalize_locale(getattr(self, "ui_locale", None), default="zh-CN") or "zh-CN",
+        )
         self.window_instance_id = window_instance_id
         self.window_owner_id = window_owner_id
         self._window_binding_token = window_binding_token
@@ -644,8 +661,11 @@ class WebSocketSession(
             getattr(active, "archived", False)
             or getattr(active, "conversation_type", "main") != "main"
         ):
+            previous_active_id = self.active_conversation_id
             active = None
             self.active_conversation_id = None
+            if self.ws_manager is not None and previous_active_id:
+                self.ws_manager.unobserve_conversation_stream(self, previous_active_id)
         workspace_root = self.session_lifecycle.current_workspace_root() if active is not None else None
         if (active is not None and active.execution_cwd.startswith("file:")
                 and not self.session_lifecycle.workspace_activation_failed(active.id)):
@@ -663,7 +683,7 @@ class WebSocketSession(
             permission_payload = {
                 **permission_payload,
                 "profile": "auto",
-                "sandbox_status": sandbox_status_for("auto"),
+                "sandbox_status": sandbox_status_for("auto", sandbox_mode=self.permission_context.sandbox_mode),
             }
         return {
             "session_id": self.session_id,
@@ -1234,7 +1254,7 @@ class WebSocketSession(
             query_guards = conversation_query_guards()
             owner_id = f"ws:{self.session_id}:{managed_run.id}"
             transition = run_metadata.pop("_conversation_transition", None)
-            claim = (query_guards.handoff(transition, owner_id=owner_id) if transition is not None
+            claim = (query_guards.handoff(transition, owner_id=owner_id, owner=run_context) if transition is not None
                 else query_guards.try_start(target_conversation_id, owner_id=owner_id, owner=run_context))
             if claim is None:
                 raise AgentRunAdmissionError(
@@ -1501,7 +1521,7 @@ class WebSocketSession(
                 # command must complete instead of replaying after reconnect.
                 await asyncio.shield(cleanup_task)
                 if not run_metadata.get("_turn_admitted"):
-                    if run_context.cancel_reason == "user_interrupted":
+                    if run_context.cancel_reason in {"user_interrupted", "user_regenerated"}:
                         if run_context.user_cancel_persistence is not None:
                             await await_task_despite_cancellation(run_context.user_cancel_persistence)
                         await self.command_dispatcher.emit_cancelled_user_message(submitted_command)
@@ -1563,7 +1583,7 @@ class WebSocketSession(
                         try:
                             # The same dispatch owner handles user and automatic input.
                             # Recheck new user arrivals before admitting automatic work.
-                            current = self.conversation_repo.get_conversation(conversation_id)
+                            current = await to_thread_cancel_safe(self.conversation_repo.get_conversation, conversation_id)
                             # Handle potential KeyError 'id' if goal is missing or incomplete
                             goal_id = goal.get("id")
                             current_goal = current.goal if current and current.goal else {}
@@ -1857,8 +1877,11 @@ class WebSocketSession(
                     active.get("archived", False)
                     or active.get("conversation_type", "main") != "main"
                 ):
+                    previous_active_id = owner
                     active = None
                     self.active_conversation_id = owner = None
+                    if self.ws_manager is not None and previous_active_id:
+                        self.ws_manager.unobserve_conversation_stream(self, previous_active_id)
                 if active is not None and not active.get("attached_to_thread_id") and not any(item["id"] == owner for item in directory["conversations"]):
                     from backend.conversations.models import ConversationSummary
 
@@ -2128,8 +2151,9 @@ class WebSocketSession(
                 },
             }
             for key in ("conversation_id", "turn_id", "message_id", "workspace_root", "permission_mode", "workspace_scope"):
-                if key in event.data:
-                    payload[key] = event.data[key]
+                value = event.data.get(key)
+                if value not in (None, ""):
+                    payload[key] = value
             return payload
 
         if event.type == "ask_user":

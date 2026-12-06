@@ -211,7 +211,7 @@ describe("SubagentsTab", () => {
     await waitFor(() => expect(sendClientCommandAwaitResultMock).toHaveBeenCalledWith(expect.objectContaining({ type: "subagent.transcript", subagent_id: "schema" }), "subagent.transcript", { silent: true }));
   });
 
-  it.each(["running", "done"] as const)("keeps %s child details free of a composer and manual toolbar", async (status) => {
+  it.each(["running", "done"] as const)("keeps %s child details free of a composer and manual toolbar while exposing stop only when active", async (status) => {
     useAppStore.setState({ focusedSubagentId: "readonly-worker", subagents: [
       { id: "readonly-worker", role: "explore", status, objective: "检查界面", readOnly: true, writeScope: ["src/ui"] },
     ] });
@@ -222,7 +222,11 @@ describe("SubagentsTab", () => {
     expect(screen.queryByRole("textbox")).toBeNull();
     expect(screen.queryByRole("button", { name: "补充指令" })).toBeNull();
     expect(screen.queryByRole("button", { name: "刷新子智能体工作详情" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "停止子智能体" })).toBeNull();
+    if (status === "running") {
+      expect(screen.getByRole("button", { name: "停止子智能体" })).toBeTruthy();
+    } else {
+      expect(screen.queryByRole("button", { name: "停止子智能体" })).toBeNull();
+    }
     expect(screen.queryByText("允许修改的范围")).toBeNull();
     expect(screen.queryByText("只读任务")).toBeNull();
     expect(container.querySelector(".subagents-scope")).toBeNull();
@@ -244,14 +248,86 @@ describe("SubagentsTab", () => {
     expect(sendClientCommandAwaitResultMock).toHaveBeenCalledWith(expect.objectContaining({ type: "subagent.plan_review", subagent_id: "planner", request_id: "plan-1", conversation_id: "conversation-1", approved: true }), "subagent.plan_review");
   });
 
-  it("keeps an actual cleanup error visible without inventing a stop toolbar", async () => {
+  it("keeps an actual cleanup error visible and dispatches subagent.cancel when retrying stop", async () => {
     useAppStore.setState({ subagents: [{ id: "pending-cleanup", role: "explore", status: "done", objective: "保留结果",
       cleanupPending: true, cleanupReason: "runner is still alive", resultContent: "retained" }], focusedSubagentId: "pending-cleanup" });
     render(<SubagentsTab />);
     expect(screen.getByText("清理未完成")).toBeTruthy();
     expect(screen.getByText("runner is still alive")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "停止子智能体" })).toBeNull();
     await waitFor(() => expect(sendClientCommandAwaitResultMock).toHaveBeenCalled());
+    const retryButton = screen.getByRole("button", { name: "重试停止" });
+    fireEvent.click(retryButton);
+    await waitFor(() => expect(sendClientCommandAwaitResultMock).toHaveBeenCalledWith({
+      type: "subagent.cancel",
+      subagent_id: "pending-cleanup",
+      conversation_id: "conversation-1",
+      workspace_root: "C:\\workspace",
+    }, "subagent.cancel", { silent: true }));
+  });
+
+  it("stops a running subagent from the list row without opening details and prevents re-entry while stopping", async () => {
+    let resolveCancel!: (value: unknown) => void;
+    sendClientCommandAwaitResultMock.mockImplementation((command: unknown) => {
+      sendClientCommandMock(command);
+      if ((command as { type?: string }).type === "subagent.cancel") {
+        return new Promise((resolve) => { resolveCancel = resolve; }) as never;
+      }
+      return Promise.resolve({ type: "command.result", command: (command as { type?: string }).type || "", level: "success", message: "", data: {} });
+    });
+
+    render(<SubagentsTab />);
+    const stopButton = screen.getByRole("button", { name: "停止子智能体：验证测试结果" }) as HTMLButtonElement;
+    expect(screen.queryByRole("button", { name: "停止子智能体：定位界面问题" })).toBeNull();
+
+    fireEvent.click(stopButton);
+    expect(useAppStore.getState().focusedSubagentId).toBeNull();
+    expect(stopButton.disabled).toBe(true);
+    expect(stopButton.getAttribute("aria-busy")).toBe("true");
+    fireEvent.click(stopButton);
+
+    const cancelCalls = sendClientCommandMock.mock.calls.filter(
+      ([command]) => (command as { type?: string }).type === "subagent.cancel",
+    );
+    expect(cancelCalls).toHaveLength(1);
+    expect(cancelCalls[0][0]).toEqual({
+      type: "subagent.cancel",
+      subagent_id: "subagent-1",
+      conversation_id: "conversation-1",
+      workspace_root: "C:\\workspace",
+    });
+
+    await act(async () => {
+      resolveCancel({ type: "command.result", command: "subagent.cancel", level: "success", message: "", data: { cancelled: true } });
+    });
+    expect(stopButton.disabled).toBe(false);
+  });
+
+  it("shows stop failure feedback and allows retrying subagent.cancel from detail view", async () => {
+    let attempts = 0;
+    sendClientCommandAwaitResultMock.mockImplementation(async (command: unknown) => {
+      sendClientCommandMock(command);
+      if ((command as { type?: string }).type === "subagent.cancel") {
+        attempts += 1;
+        if (attempts === 1) {
+          return { type: "command.result", command: "subagent.cancel", level: "error", message: "停止请求超时", data: {} };
+        }
+        return { type: "command.result", command: "subagent.cancel", level: "success", message: "", data: { cancelled: true } };
+      }
+      return { type: "command.result", command: (command as { type?: string }).type || "", level: "success", message: "", data: {} };
+    });
+
+    useAppStore.setState({ focusedSubagentId: "subagent-1" });
+    render(<SubagentsTab />);
+    await waitFor(() => expect(sendClientCommandAwaitResultMock).toHaveBeenCalledWith(expect.objectContaining({
+      type: "subagent.transcript",
+    }), "subagent.transcript", { silent: true }));
+
+    fireEvent.click(screen.getByRole("button", { name: "停止子智能体" }));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("停止请求超时"));
+    const retryButton = screen.getByRole("button", { name: "重试停止" });
+    fireEvent.click(retryButton);
+    await waitFor(() => expect(attempts).toBe(2));
+    await waitFor(() => expect(screen.queryByText("停止请求超时")).toBeNull());
   });
 
   it("shows a calm empty state when there is no delegated work", () => {
@@ -260,7 +336,7 @@ describe("SubagentsTab", () => {
     render(<SubagentsTab />);
 
     expect(screen.getByText("已开启 · 0")).toBeTruthy();
-    expect(screen.getByText("没有已开启的子代理")).toBeTruthy();
+    expect(screen.getByText("没有已开启的子智能体")).toBeTruthy();
     expect(screen.queryByText("完成 · 0")).toBeNull();
   });
 
@@ -615,7 +691,7 @@ describe("SubagentsTab", () => {
     const view = render(<SubagentsTab />);
     await waitFor(() => expect(view.container.querySelector(".subagents-transcript .error-cell-notice")).toBeTruthy());
     expect(screen.getAllByRole("alert")).toHaveLength(alerts);
-    expect(screen.getByText("模型请求被拒绝")).toBeTruthy();
+    expect(within(view.container.querySelector(".subagents-transcript .error-cell-notice") as HTMLElement).getByText("模型请求被拒绝")).toBeTruthy();
     if (alerts === 2) expect(screen.getByText(result)).toBeTruthy();
   });
 
@@ -704,7 +780,7 @@ describe("SubagentsTab", () => {
     const { container } = render(<SubagentsTab />);
     expect(await screen.findByText("正在读取真实文件")).toBeTruthy();
     expect(screen.getByText("正在核对后续读取结果")).toBeTruthy();
-    expect(screen.getByText("真实子任务读取错误")).toBeTruthy();
+    expect(within(screen.getByRole("alert")).getByText("真实子任务读取错误")).toBeTruthy();
     expect(container.querySelector(".user-cell-wrap,.agent-loop-user-cell")).toBeNull();
     expect(useAppStore.getState().subagents[0].transcriptMessages).toBe(messages);
 
@@ -715,7 +791,7 @@ describe("SubagentsTab", () => {
     act(() => useAppStore.setState({ subagents: [{ ...useAppStore.getState().subagents[0], status: "done",
       transcriptSeq: 2, transcriptMessages: completedMessages }] }));
     expect(await screen.findByText("真实子任务最终答案")).toBeTruthy();
-    expect(screen.getByText("真实子任务读取错误")).toBeTruthy();
+    expect(within(screen.getByRole("alert")).getByText("真实子任务读取错误")).toBeTruthy();
     expect(container.querySelector(".user-cell-wrap,.agent-loop-user-cell")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "展开处理步骤" }));
     expect(screen.getByText("正在读取真实文件")).toBeTruthy();
@@ -1249,14 +1325,14 @@ describe("SubagentsTab", () => {
       render(<SubagentsTab />);
       const running = screen.getByRole("button", { name: "打开子智能体任务：Layout audit" });
       expect(within(running).getByText("检查页面的布局与真实交互")).toBeTruthy();
-      expect(within(running).getByText("1秒")).toBeTruthy();
+      expect(within(running).getByText("1s")).toBeTruthy();
       expect(within(running).queryByText("刚刚")).toBeNull();
       expect(within(screen.getByRole("button", { name: "打开子智能体任务：Completed audit" })).getByText("刚刚")).toBeTruthy();
       expect(screen.getByRole("button", { name: "打开子智能体任务：Completed audit" }).querySelector("time")?.dateTime).toBe(new Date(99_000).toISOString());
       expect(screen.getByRole("region", { name: "进行中，2 项" })).toBeTruthy();
       expect(screen.queryByRole("region", { name: /需要处理/ })).toBeNull();
       act(() => vi.advanceTimersByTime(2_000));
-      expect(within(running).getByText("3秒")).toBeTruthy();
+      expect(within(running).getByText("3s")).toBeTruthy();
     } finally { cleanup(); vi.useRealTimers(); }
   });
 
@@ -1274,7 +1350,7 @@ describe("SubagentsTab", () => {
       expect(within(screen.getByRole("button", { name: "打开子智能体任务：Finished audit" })).getByText("刚刚")).toBeTruthy();
       projection.mockClear(); parse.mockClear();
       act(() => vi.advanceTimersByTime(2_000));
-      expect(within(screen.getByRole("button", { name: "打开子智能体任务：Running audit" })).getByText("3秒")).toBeTruthy();
+      expect(within(screen.getByRole("button", { name: "打开子智能体任务：Running audit" })).getByText("3s")).toBeTruthy();
       expect(within(screen.getByRole("button", { name: "打开子智能体任务：Finished audit" })).getByText("1分钟前")).toBeTruthy();
       expect(projection).not.toHaveBeenCalled();
       expect(parse).not.toHaveBeenCalled();
@@ -1308,7 +1384,7 @@ describe("SubagentsTab", () => {
     render(<SubagentsTab />);
 
     expect(screen.queryByText(/Message from run-1/)).toBeNull();
-    expect(screen.getByText("没有已开启的子代理")).toBeTruthy();
+    expect(screen.getByText("没有已开启的子智能体")).toBeTruthy();
   });
 
   it("exposes a capability-gated Custom Agents entry without mixing roles into the task list", () => {
@@ -1343,7 +1419,7 @@ describe("SubagentsTab", () => {
       document.documentElement.lang = "";
     });
 
-    it("shows the cleanup reason and retained result in both zh-CN and en-US without inventing a stop action", async () => {
+    it("shows the cleanup reason, retained result, and retry-stop action in both zh-CN and en-US", async () => {
       const retainedChild: SubagentState = {
         id: "owned-pending-cleanup",
         role: "explore",
@@ -1356,8 +1432,8 @@ describe("SubagentsTab", () => {
       };
 
       for (const expected of [
-        { locale: "zh-CN" as const, statusText: "清理未完成", stopLabel: "停止子智能体" },
-        { locale: "en-US" as const, statusText: "Cleanup incomplete", stopLabel: "Stop subagent" },
+        { locale: "zh-CN" as const, statusText: "清理未完成", retryLabel: "重试停止" },
+        { locale: "en-US" as const, statusText: "Cleanup incomplete", retryLabel: "Retry stop" },
       ]) {
         vi.clearAllMocks();
         useAppStore.setState({
@@ -1373,7 +1449,7 @@ describe("SubagentsTab", () => {
         expect(screen.getByText(expected.statusText)).toBeTruthy();
         expect(screen.getByText("Original runner is still alive")).toBeTruthy();
         expect(screen.getByText("Original retained result")).toBeTruthy();
-        expect(screen.queryByRole("button", { name: expected.stopLabel })).toBeNull();
+        expect(screen.getByRole("button", { name: expected.retryLabel })).toBeTruthy();
         expect(useAppStore.getState().draft).toBe("subagents-unsaved-main-draft");
         await waitFor(() => expect(sendClientCommandAwaitResultMock).toHaveBeenCalledTimes(1));
         expect(sendClientCommandMock).not.toHaveBeenCalledWith(expect.objectContaining({ type: "subagent.stop" }));
@@ -1511,6 +1587,98 @@ describe("SubagentsTab", () => {
       expect(useAppStore.getState().focusedSubagentId).toBeNull();
       expect(screen.getByRole("button", { name: "Open subagent task: Original retained task" })).toBeTruthy();
       expect(sendClientCommandMock).not.toHaveBeenCalledWith(expect.objectContaining({ type: "subagent.stop" }));
+    });
+
+    it("FE8-03: renders interactive follow-up composer for background subagents and dispatches real followup_task WS command while keeping read-only subagents immutable", async () => {
+      sendClientCommandAwaitResultMock.mockImplementation(async (command: unknown) => {
+        sendClientCommandMock(command);
+        const type = (command as { type?: string }).type;
+        if (type === "followup_task") {
+          return {
+            type: "command.result",
+            command: "followup_task",
+            level: "success",
+            message: "Sent",
+            data: { status: "running" },
+          };
+        }
+        return {
+          type: "command.result",
+          command: "subagent.transcript",
+          level: "success",
+          message: "",
+          data: { messages: [] },
+        };
+      });
+
+      useAppStore.setState({
+        conversationId: "conv-bg-interactive",
+        workingDirectory: "/workspace-bg",
+        focusedSubagentId: "bg-worker-1",
+        subagents: [{
+          id: "bg-worker-1",
+          role: "worker",
+          status: "running",
+          objective: "Background refactor",
+          background: true,
+        }],
+      });
+
+      const view = render(<SubagentsTab />);
+      const input = await screen.findByRole("textbox", { name: /向后台代理.*发送追问/ });
+      fireEvent.change(input, { target: { value: "请同时补齐单测断言" } });
+      fireEvent.submit(input.closest("form")!);
+
+      await waitFor(() => expect(sendClientCommandMock).toHaveBeenCalledWith({
+        type: "followup_task",
+        target: "bg-worker-1",
+        message: "请同时补齐单测断言",
+        conversation_id: "conv-bg-interactive",
+        workspace_root: "/workspace-bg",
+      }));
+      await waitFor(() => expect((input as HTMLTextAreaElement).value).toBe(""));
+
+      // Read-only background subagent must NOT expose interactive follow-up composer
+      act(() => {
+        useAppStore.setState({
+          subagents: [{
+            id: "bg-worker-1",
+            role: "worker",
+            status: "running",
+            objective: "Background refactor",
+            background: true,
+            readOnly: true,
+          }],
+        });
+      });
+      expect(view.container.querySelector('[data-subagent-interactive-composer="true"]')).toBeNull();
+    });
+
+    it("AUDIT261204-W8VIS-09: removes redundant top framed toolbar, unifies 子智能体 empty text, and formats elapsed duration compactly (19m 40s)", () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(2_000_000);
+      try {
+        useAppStore.setState({
+          runtimeCapabilities: { feature_flags: { agent_editor: { enabled: true, source: "default" } } },
+          subagents: [{
+            id: "subagent-19m40s",
+            role: "reviewer",
+            status: "running",
+            displayName: "Long reviewer",
+            objective: "Audit panel layout",
+            startedAt: 2_000_000 - (19 * 60 + 40) * 1000,
+          }],
+        });
+        const view = render(<SubagentsTab />);
+        expect(view.container.querySelector(".subagents-toolbar")).toBeNull();
+        const heading = view.container.querySelector(".subagents-group-heading");
+        expect(heading).toBeTruthy();
+        expect(within(heading as HTMLElement).getByRole("button", { name: "打开智能体编辑器" })).toBeTruthy();
+        const row = screen.getByRole("button", { name: "打开子智能体任务：Long reviewer" });
+        expect(within(row).getByText("19m 40s")).toBeTruthy();
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 

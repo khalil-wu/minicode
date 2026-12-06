@@ -129,29 +129,58 @@ def _build_turn_input(prompt: str, attachments: Any) -> list[dict[str, Any]]:
 
 
 def _format_approval_decision(response: dict[str, Any] | None) -> dict[str, Any]:
-    """Map MiniCode or Codex approval decisions to Codex v2 approval response fields."""
+    """Map MiniCode or Codex approval decisions to Codex v2 externally-tagged approval format."""
     if not isinstance(response, dict):
         return {"decision": "decline"}
     decision = response.get("decision")
     if isinstance(decision, dict):
         return {"decision": decision}
-    if isinstance(decision, str) and decision in {
-        "accept",
-        "acceptForSession",
-        "acceptWithExecpolicyAmendment",
-        "decline",
-        "cancel",
-    }:
-        payload: dict[str, Any] = {"decision": decision}
-        if decision == "acceptWithExecpolicyAmendment" and response.get("execpolicy_amendment") is not None:
-            payload["execpolicy_amendment"] = response["execpolicy_amendment"]
-        return payload
+    execpolicy_amendment = response.get("execpolicy_amendment")
+    if execpolicy_amendment is None:
+        execpolicy_amendment = response.get("execpolicyAmendment")
+    network_amendment = response.get("network_policy_amendment")
+    if network_amendment is None:
+        network_amendment = response.get("networkPolicyAmendment")
+    if isinstance(decision, str):
+        if decision == "acceptWithExecpolicyAmendment":
+            if execpolicy_amendment is not None:
+                return {
+                    "decision": {
+                        "acceptWithExecpolicyAmendment": {
+                            "execpolicy_amendment": execpolicy_amendment,
+                        }
+                    }
+                }
+            return {"decision": "accept"}
+        if decision == "applyNetworkPolicyAmendment":
+            if network_amendment is not None:
+                return {
+                    "decision": {
+                        "applyNetworkPolicyAmendment": {
+                            "network_policy_amendment": network_amendment,
+                        }
+                    }
+                }
+            return {"decision": "accept"}
+        if decision in {"accept", "acceptForSession", "decline", "cancel"}:
+            return {"decision": decision}
     action = str(response.get("action") or "").strip()
     if action == "approve":
-        if response.get("execpolicy_amendment") is not None:
+        if execpolicy_amendment is not None:
             return {
-                "decision": "acceptWithExecpolicyAmendment",
-                "execpolicy_amendment": response["execpolicy_amendment"],
+                "decision": {
+                    "acceptWithExecpolicyAmendment": {
+                        "execpolicy_amendment": execpolicy_amendment,
+                    }
+                }
+            }
+        if network_amendment is not None:
+            return {
+                "decision": {
+                    "applyNetworkPolicyAmendment": {
+                        "network_policy_amendment": network_amendment,
+                    }
+                }
             }
         if response.get("persist") or response.get("scope") == "session" or response.get("for_session"):
             return {"decision": "acceptForSession"}
@@ -191,6 +220,16 @@ def _format_permissions_approval(
     }
 
 
+async def _invalidate_lease(lease: Any, *, force: bool = False) -> None:
+    invalidate = getattr(lease, "invalidate", None)
+    if not callable(invalidate):
+        return
+    try:
+        await invalidate(force=force)
+    except TypeError:
+        await invalidate()
+
+
 async def run_codex(spec, *, prompt, model, session_id, emit, approve, save_session):
     full_access = spec.get("permission_mode") in {"bypass", "full_access", "bypassPermissions"}
     mode = {"approvalPolicy": "never" if full_access else "on-request",
@@ -209,6 +248,9 @@ async def run_codex(spec, *, prompt, model, session_id, emit, approve, save_sess
             "input": turn_input, **({"model": model} if model else {}),
             **({"effort": spec["reasoning_effort"]} if spec.get("reasoning_effort") is not None else {})})
         turn_id = result["turn"]["id"]
+        bind_turn = getattr(lease, "bind_turn", None)
+        if callable(bind_turn):
+            bind_turn(native_id, turn_id)
         active_text = {}
         finished_text = set()
         tools = set()
@@ -221,10 +263,27 @@ async def run_codex(spec, *, prompt, model, session_id, emit, approve, save_sess
                 message = await lease.notifications.get()
                 method, data = message.get("method", ""), message.get("params") or {}
                 if method == "_transport/closed":
-                    await lease.invalidate()
+                    await _invalidate_lease(lease, force=True)
                     raise AgentProtocolError("Codex exited before the turn completed")
-                if data.get("threadId", native_id) != native_id or data.get("turnId", turn_id) != turn_id:
-                    continue
+                msg_thread_id = data.get("threadId")
+                msg_turn_id = data.get("turnId")
+                if "id" in message:
+                    # Server requests on a shared pooled daemon must strictly match
+                    # this turn's threadId/turnId (or be sole active turn when omitted)
+                    # so concurrent turns never race to reply to the same JSON-RPC id.
+                    if msg_thread_id is not None and msg_thread_id != native_id:
+                        continue
+                    if msg_turn_id is not None and msg_turn_id != turn_id:
+                        continue
+                    active_turns_fn = getattr(lease, "active_turn_count", None)
+                    active_turns = active_turns_fn() if callable(active_turns_fn) else 1
+                    if lease.pooled and (msg_thread_id is None and msg_turn_id is None) and active_turns > 1:
+                        continue
+                else:
+                    if msg_thread_id is not None and msg_thread_id != native_id:
+                        continue
+                    if msg_turn_id is not None and msg_turn_id != turn_id:
+                        continue
                 if "id" in message:
                     if method in {"item/commandExecution/requestApproval", "item/fileChange/requestApproval"}:
                         tool = "shell" if "commandExecution" in method else "file_change"
@@ -239,6 +298,8 @@ async def run_codex(spec, *, prompt, model, session_id, emit, approve, save_sess
                                 "grantRoot",
                                 "changes",
                                 "proposedExecpolicyAmendment",
+                                "proposedNetworkPolicyAmendments",
+                                "networkApprovalContext",
                                 "availableDecisions",
                             }
                         }
@@ -405,11 +466,17 @@ async def run_codex(spec, *, prompt, model, session_id, emit, approve, save_sess
         except asyncio.CancelledError:
             interrupted = False
             try:
-                await client.request("turn/interrupt", {"threadId": native_id, "turnId": turn_id}, timeout=3)
+                await asyncio.shield(
+                    client.request(
+                        "turn/interrupt",
+                        {"threadId": native_id, "turnId": turn_id},
+                        timeout=3,
+                    )
+                )
                 interrupted = True
-            except Exception:
+            except (asyncio.CancelledError, Exception):
                 interrupted = False
             if not lease.pooled or not interrupted:
-                with suppress(Exception):
-                    await lease.invalidate()
+                with suppress(asyncio.CancelledError, Exception):
+                    await asyncio.shield(_invalidate_lease(lease, force=False))
             raise

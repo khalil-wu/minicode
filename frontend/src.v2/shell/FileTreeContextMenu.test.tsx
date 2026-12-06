@@ -512,4 +512,35 @@ describe("FileContextMenu desktop deletion", () => {
       useAppStore.setState({ openEditorFile: originalOpen });
     }
   });
+
+  it("TREE-12: marks all open child editor tabs externalChanged after deleting a directory", async () => {
+    mocks.showConfirm.mockResolvedValueOnce(true);
+    mocks.deletePath.mockResolvedValueOnce({ deleted: true, path: "C:/repo/src", is_dir: true });
+    useAppStore.setState({
+      editorTabs: [
+        { id: "t1", path: "src/main.ts", content: "dirty", original: "orig", loading: false, externalChanged: false },
+        { id: "t2", path: "src/nested/sub.ts", content: "sub", original: "sub", loading: false, externalChanged: false },
+        { id: "t3", path: "src-other/keep.ts", content: "keep", original: "keep", loading: false, externalChanged: false },
+      ],
+      activeTabPath: "src/main.ts",
+      activeEditorPath: "src/main.ts",
+    });
+
+    const onRefresh = vi.fn();
+    render(
+      <FileContextMenu
+        menu={{ path: "C:/repo/src", isDir: true, x: 0, y: 0 }}
+        workingDirectory="C:/repo"
+        onRefresh={onRefresh}
+        onClose={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole("menuitem", { name: "删除" }));
+
+    await waitFor(() => expect(onRefresh).toHaveBeenCalledTimes(1));
+    const tabs = useAppStore.getState().editorTabs;
+    expect(tabs.find((t) => t.path === "src/main.ts")?.externalChanged).toBe(true);
+    expect(tabs.find((t) => t.path === "src/nested/sub.ts")?.externalChanged).toBe(true);
+    expect(tabs.find((t) => t.path === "src-other/keep.ts")?.externalChanged).toBe(false);
+  });
 });

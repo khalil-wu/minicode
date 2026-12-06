@@ -208,3 +208,349 @@ test("helper error and later exit preserve one real failure for each pending cap
   assert.equal(f.service.get().isActive, false);
   assert.equal(f.sent.filter(event => event.channel === "minicode:appshots:captureEvent" && event.payload.phase === "failed").length, 1);
 });
+
+test("NAT-10: helper crash self-heals with backoff and cancelCapture after crash never throws null stdin TypeError", async t => {
+  const f = await fixture(t, { restartDelayMs: 25 });
+  assert.equal(f.children.length, 1);
+  f.control.holdCapture = true;
+  const capture = f.service.capture(f.window, { id: "crash-cap", target: context, workspaceRoot: "/owned" });
+  const rejected = assert.rejects(capture, /crashed/);
+  await tick();
+  const crashedChild = f.children[0];
+  crashedChild.emit("error", new Error("Helper process crashed"));
+  crashedChild.emit("exit", 139, null);
+  await rejected;
+  // Cancelling right after worker crashed to null must never throw TypeError on null stdin
+  await assert.doesNotReject(() => f.service.cancelCapture(f.window.webContents.id, "crash-cap"));
+
+  // Wait for automatic backoff restart
+  await new Promise(resolve => setTimeout(resolve, 80));
+  assert.equal(f.children.length, 2, "appshots helper must auto-restart after crash");
+  assert.equal(f.service.get().supported, true);
+  assert.equal(f.service.get().isActive, true);
+
+  // Subsequent capture succeeds on the recovered helper
+  f.control.holdCapture = false;
+  const result = await f.service.capture(f.window, { id: "after-heal", target: context, workspaceRoot: "/owned" });
+  assert.deepEqual(result, context);
+});
+
+test("W11DESK-15: region screenshot controller avoids macOS Cmd+Shift+4, cold-starts hidden main window, and delivers selectionShortcut", async t => {
+  const {
+    createRegionScreenshotController,
+    DEFAULT_REGION_SCREENSHOT_HOTKEYS,
+    validateRegionScreenshotHotkey,
+  } = require("./appshots");
+
+  assert.equal(DEFAULT_REGION_SCREENSHOT_HOTKEYS.screenshotToCurrentChat, "Control+Shift+4");
+  assert.equal(DEFAULT_REGION_SCREENSHOT_HOTKEYS.screenshotToNewChat, "Control+Alt+Shift+4");
+  assert.throws(() => validateRegionScreenshotHotkey("Command+Shift+4", "darwin"), /macOS system screenshot/i);
+  assert.throws(() => validateRegionScreenshotHotkey("Shift+Cmd+4", "darwin"), /macOS system screenshot/i);
+  assert.throws(() => validateRegionScreenshotHotkey("CmdOrCtrl+Shift+3", "darwin"), /macOS system screenshot/i);
+  assert.equal(validateRegionScreenshotHotkey("Control+Shift+4", "darwin"), "Control+Shift+4");
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-region-shot-"));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const prefsPath = path.join(tmpDir, "region-screenshot-hotkeys.json");
+
+  const registered = new Map();
+  const unregistered = [];
+  const globalShortcut = {
+    register(acc, cb) { registered.set(acc, cb); return true; },
+    unregister(acc) { unregistered.push(acc); registered.delete(acc); },
+  };
+  let windows = [];
+  const focusedCalls = [];
+  const sent = [];
+  const createdOptions = [];
+  let captureBehavior = "ok";
+
+  const controller = createRegionScreenshotController({
+    globalShortcut,
+    preferencesPath: prefsPath,
+    platform: "darwin",
+    getMainWindows: () => windows,
+    getFocusedMainWindow: () => windows[0] ?? null,
+    createPrimaryWindow: async (opts) => {
+      createdOptions.push(opts);
+      const win = {
+        isDestroyed: () => false,
+        webContents: { send: (ch, payload) => sent.push({ ch, payload }) },
+      };
+      windows.push(win);
+      return win;
+    },
+    focusMainWindow: (win) => focusedCalls.push(win),
+    captureRegionImage: async () => {
+      if (captureBehavior === "cancel") return { cancelled: true, captureMode: "native-region" };
+      return {
+        cancelled: false,
+        captureMode: "native-region",
+        mimeType: "image/png",
+        dataUrl: "data:image/png;base64,iVBORw0KGgo=",
+        width: 320,
+        height: 180,
+      };
+    },
+  });
+  t.after(() => controller.dispose());
+
+  const initState = controller.initialize();
+  assert.equal(initState.status.screenshotToCurrentChat.registered, true);
+  assert.equal(initState.status.screenshotToNewChat.registered, true);
+  assert.equal(registered.has("Control+Shift+4"), true);
+  assert.equal(registered.has("Control+Alt+Shift+4"), true);
+
+  // Reject macOS built-in shortcut & duplicate shortcut between current/new
+  assert.throws(() => controller.setHotkeys({ screenshotToCurrentChat: "Command+Shift+4" }), /macOS system screenshot/i);
+  assert.throws(() => controller.setHotkeys({ screenshotToNewChat: "Control+Shift+4" }), /same shortcut/i);
+
+  // No open main window -> silently creates hidden primary window, captures PNG, dispatches selectionShortcut & focuses window
+  const res = await controller.triggerSelection("new");
+  assert.equal(res.ok, true);
+  assert.equal(res.cancelled, false);
+  assert.equal(res.createdHiddenWindow, true);
+  assert.equal(res.hasImage, true);
+  assert.deepEqual(createdOptions, [{ deferShow: true, show: false }]);
+  assert.equal(focusedCalls.length, 1);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].ch, "minicode:screenshot:selectionShortcut");
+  assert.equal(sent[0].payload.destination, "new");
+  assert.equal(sent[0].payload.imageDataUrl, "data:image/png;base64,iVBORw0KGgo=");
+
+  // Cancelled capture does not deliver or steal focus
+  captureBehavior = "cancel";
+  const cancelled = await controller.triggerSelection("current");
+  assert.equal(cancelled.ok, true);
+  assert.equal(cancelled.cancelled, true);
+  assert.equal(focusedCalls.length, 1);
+  assert.equal(sent.length, 1);
+
+  // Updating hotkeys persists atomically and re-registers
+  const updated = controller.setHotkeys({ screenshotToCurrentChat: "Control+Shift+5" });
+  assert.equal(updated.hotkeys.screenshotToCurrentChat, "Control+Shift+5");
+  assert.equal(registered.has("Control+Shift+5"), true);
+  assert.equal(JSON.parse(fs.readFileSync(prefsPath, "utf8")).screenshotToCurrentChat, "Control+Shift+5");
+
+  controller.dispose();
+  assert.equal(registered.size, 0);
+  assert.ok(unregistered.includes("Control+Shift+5"));
+});
+
+test("W10DW4-01: cancelled region capture creates zero hidden windows, cold start waits for did-finish-load, and macOS screencapture uses temp PNG without touching clipboard", async t => {
+  const { createRegionScreenshotController } = require("./appshots");
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-w10dw4-01-"));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+
+  const spawnedArgs = [];
+  let spawnMode = "cancel";
+  // Valid 1x1 PNG bytes (width=1, height=1)
+  const samplePng = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=", "base64");
+  let createdWindowCount = 0;
+  let windows = [];
+  const sent = [];
+  const focused = [];
+
+  const controller = createRegionScreenshotController({
+    preferencesPath: path.join(tmpDir, "hotkeys.json"),
+    tempDir: tmpDir,
+    platform: "darwin",
+    getMainWindows: () => windows,
+    getFocusedMainWindow: () => windows[0] ?? null,
+    spawnCapture: (cmd, args) => {
+      spawnedArgs.push({ cmd, args });
+      const child = new EventEmitter();
+      child.kill = () => {};
+      setImmediate(() => {
+        if (spawnMode === "cancel") {
+          child.emit("exit", 1);
+          return;
+        }
+        if (spawnMode === "empty") {
+          child.emit("exit", 0);
+          return;
+        }
+        // Write real PNG to the temp file passed to screencapture -i -x <file>
+        fs.writeFileSync(args[2], samplePng);
+        child.emit("exit", 0);
+      });
+      return child;
+    },
+    createPrimaryWindow: async () => {
+      createdWindowCount += 1;
+      let loading = true;
+      const wc = Object.assign(new EventEmitter(), {
+        id: 500 + createdWindowCount,
+        isDestroyed: () => false,
+        isLoading: () => loading,
+        isLoadingMainFrame: () => loading,
+        send: (ch, payload) => sent.push({ ch, payload, loadingAtSend: loading }),
+      });
+      const win = Object.assign(new EventEmitter(), {
+        isDestroyed: () => false,
+        webContents: wc,
+      });
+      windows.push(win);
+      // Simulate async renderer load finishing 25ms later
+      setTimeout(() => {
+        loading = false;
+        wc.emit("did-finish-load");
+      }, 25);
+      return win;
+    },
+    focusMainWindow: (win) => focused.push(win),
+  });
+  t.after(() => controller.dispose());
+
+  // 1) User cancels capture (exit 1) when no main window exists -> ZERO windows created/leaked!
+  const cancelled = await controller.triggerSelection("new");
+  assert.equal(cancelled.ok, true);
+  assert.equal(cancelled.cancelled, true);
+  assert.equal(cancelled.createdHiddenWindow, false);
+  assert.equal(createdWindowCount, 0, "cancelled capture must NOT spawn or leak a hidden window");
+  assert.equal(spawnedArgs[0].cmd, "screencapture");
+  assert.equal(spawnedArgs[0].args[0], "-i");
+  assert.equal(spawnedArgs[0].args[1], "-x");
+  assert.equal(fs.existsSync(spawnedArgs[0].args[2]), false, "temp path must not remain on disk");
+
+  // 2) Exit 0 with missing/0-byte file also detected as cancelled without spawning window
+  spawnMode = "empty";
+  const emptyCancel = await controller.triggerSelection("current");
+  assert.equal(emptyCancel.cancelled, true);
+  assert.equal(createdWindowCount, 0);
+
+  // 3) Successful capture spawns hidden primary window, WAITS for did-finish-load, sends PNG + dimensions, and unlinks temp file
+  spawnMode = "ok";
+  const ok = await controller.triggerSelection("new");
+  assert.equal(ok.ok, true);
+  assert.equal(ok.cancelled, false);
+  assert.equal(ok.createdHiddenWindow, true);
+  assert.equal(createdWindowCount, 1);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].loadingAtSend, false, "must wait for did-finish-load before sending selectionShortcut");
+  assert.equal(sent[0].payload.width, 1);
+  assert.equal(sent[0].payload.height, 1);
+  assert.ok(sent[0].payload.imageDataUrl.startsWith("data:image/png;base64,"));
+  assert.equal(fs.existsSync(spawnedArgs[2].args[2]), false, "temp screenshot PNG must be unlinked in finally");
+  assert.equal(focused.length, 1);
+});
+
+test("NAT-10: createWindowsAppshotBridge captures Windows window metadata + PNG with screen_recording_granted state", async () => {
+  const { createWindowsAppshotBridge } = require("./appshots");
+  const samplePng = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+    "base64",
+  );
+  const bridge = createWindowsAppshotBridge({
+    desktopCapturer: {
+      async getSources() {
+        return [
+          { id: "window:1:0", name: "MiniCode", thumbnail: { toPNG: () => samplePng }, appIcon: { toPNG: () => samplePng } },
+          { id: "window:42:0", name: "Visual Studio Code", thumbnail: { toPNG: () => samplePng }, appIcon: { toPNG: () => samplePng } },
+        ];
+      },
+    },
+  });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-win-appshots-"));
+  const sent = [];
+  const win = { webContents: { id: 19, send: (ch, payload) => sent.push({ ch, payload }) }, isDestroyed: () => false };
+  const service = createAppshots({
+    app: { getPath: () => dir, isPackaged: false },
+    getMainWindows: () => [win],
+    getFocusedMainWindow: () => win,
+    focusMainWindow: () => {},
+    readRequirements: async () => ({ allow_appshots: true }),
+    getPreferences: () => ({ appshotDestination: "automatic", appshotSoundEnabled: false }),
+    onError: err => { throw err; },
+    logger: () => {},
+    platform: "win32",
+    windowsCaptureBridge: bridge,
+  });
+  const initState = await service.initialize();
+  assert.equal(initState.supported, true);
+  assert.equal(initState.isActive, false, "W10DW6-06: Windows Appshots must not hardcode isActive=true without a configured hotkey");
+  const activated = await service.setHotkey("DoubleShift");
+  assert.equal(activated.isActive, true);
+  const deactivated = await service.setHotkey(null);
+  assert.equal(deactivated.isActive, false);
+  const front = await service.frontmostWindow();
+  assert.equal(front.appName, "Visual Studio Code");
+  assert.equal(front.windowNumber, 42);
+  const captured = await service.capture(win, { id: "win-cap-1", target: front, workspaceRoot: dir });
+  assert.equal(captured.permissionGrantState, "screen_recording_granted");
+  assert.equal(captured.axTree, null);
+  assert.ok(captured.imageDataUrl.startsWith("data:image/png;base64,"));
+  assert.ok(captured.appIconDataUrl.startsWith("data:image/png;base64,"));
+  const phases = sent.filter(e => e.ch === "minicode:appshots:captureEvent").map(e => e.payload.phase);
+  assert.deepEqual(phases, ["metadata", "accessibility", "screenshot"]);
+  await service.dispose();
+});
+
+test("SETTINGS-12: Appshots exposes platform-specific hotkey catalogs and supports Windows DoubleAlt/DoubleShift while rejecting macOS-only DoubleCommand", async (t) => {
+  const {
+    createWindowsAppshotBridge,
+    getSupportedAppshotHotkeys,
+    getRecommendedAppshotHotkeyCatalog,
+  } = require("./appshots");
+
+  // Platform catalog assertions
+  assert.deepEqual(getSupportedAppshotHotkeys("darwin"), ["DoubleCommand", "DoubleOption", "DoubleShift"]);
+  assert.deepEqual(getSupportedAppshotHotkeys("win32"), ["DoubleAlt", "DoubleShift"]);
+  const winCatalog = getRecommendedAppshotHotkeyCatalog("win32");
+  assert.deepEqual(winCatalog.map((item) => item.id), ["DoubleAlt", "DoubleShift"]);
+  assert.equal(winCatalog[0].label, "Alt + Alt");
+  assert.equal(winCatalog[0].descriptionKey, "settings.appshotHotkey.option.windowsAlt");
+  assert.equal(winCatalog[0].recommended, true);
+  assert.equal(winCatalog[1].label, "Shift + Shift");
+  assert.equal(winCatalog[1].descriptionKey, "settings.appshotHotkey.option.windowsShift");
+
+  const macCatalog = getRecommendedAppshotHotkeyCatalog("darwin");
+  assert.equal(macCatalog[0].id, "DoubleCommand");
+  assert.equal(macCatalog[0].label, "⌘ + ⌘");
+
+  // Windows createAppshots runtime configuration & persistence
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-win-appshots-s12-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  // Legacy macOS hotkey stored on disk should be safely normalized to null on Windows
+  fs.writeFileSync(path.join(dir, "appshots-state.json"), JSON.stringify({ configuredHotkey: "DoubleCommand", hasAcceptedIntro: true }));
+
+  const configuredCalls = [];
+  const bridge = createWindowsAppshotBridge({ desktopCapturer: { getSources: async () => [] } });
+  const wrappedBridge = {
+    ...bridge,
+    async configure(req) {
+      configuredCalls.push(req.hotkey);
+      return bridge.configure(req);
+    },
+  };
+  const win = { webContents: { id: 44, send() {} }, isDestroyed: () => false };
+  const service = createAppshots({
+    app: { getPath: () => dir, isPackaged: false },
+    getMainWindows: () => [win],
+    getFocusedMainWindow: () => win,
+    focusMainWindow: () => {},
+    readRequirements: async () => ({ allow_appshots: true }),
+    getPreferences: () => ({ appshotDestination: "automatic", appshotSoundEnabled: false }),
+    onError: (err) => { throw err; },
+    logger: () => {},
+    platform: "win32",
+    windowsCaptureBridge: wrappedBridge,
+  });
+  t.after(async () => { await service.dispose(); });
+
+  const init = await service.initialize();
+  assert.equal(init.platform, "win32");
+  assert.equal(init.configuredHotkey, null, "macOS DoubleCommand must be normalized to null on Windows");
+  assert.equal(init.recommendedHotkey, "DoubleAlt");
+  assert.deepEqual(init.supportedHotkeys, ["DoubleAlt", "DoubleShift"]);
+
+  await assert.rejects(() => service.setHotkey("DoubleCommand"), /Unsupported Appshot shortcut/);
+  await assert.rejects(() => service.setHotkey("DoubleOption"), /Unsupported Appshot shortcut/);
+
+  const altRes = await service.setHotkey("DoubleAlt");
+  assert.equal(altRes.success, true);
+  assert.equal(altRes.isActive, true);
+  assert.equal(altRes.state.configuredHotkey, "DoubleAlt");
+  assert.deepEqual(configuredCalls, ["DoubleAlt"]);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, "appshots-state.json"), "utf8")).configuredHotkey, "DoubleAlt");
+});

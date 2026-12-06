@@ -1,0 +1,106 @@
+{
+  "hashes": {
+    "frontend/src.v2/composer/ComposerHooksReviewBanner.tsx": "58497f485bf94d970d6f4155a87f428841ec764b5155565121603f58f9c054bf",
+    "webview/assets/async/383534.56494635fc.js": "a018d5bc8857f28e9969136aace56da81adb8b756158aa494af8cf62aeb867e9"
+  },
+  "extracted": {
+    "referenceOwnerModule": {
+      "startCharacter": 73,
+      "endCharacterExclusive": 2707
+    }
+  },
+  "staleDuringFetch": {
+    "afterSwitch": [
+      "Project hooks need approval",
+      "1 pending",
+      "Review",
+      "Project Hooks Review",
+      "Hooks run outside the sandbox. Review commands before allowing them in this project.",
+      "",
+      "",
+      "PreToolUse",
+      "New",
+      "echo A",
+      "/A/.minicode/hooks.json",
+      "Allow",
+      "Manage in Settings",
+      "Dismiss",
+      "Allow all"
+    ],
+    "payload": {
+      "workspace_root": "/B",
+      "updates": [
+        {
+          "key": "/A/.minicode/hooks.json:pre_tool_use:0:0",
+          "enabled": true,
+          "trusted_hash": "hash-A"
+        }
+      ]
+    },
+    "backend": {
+      "accepted": false,
+      "message": "Hook configuration changed; reload hooks before updating it.",
+      "writes": [],
+      "sha256": "b87e8de50e05cd99482d6b8efe08b926cdf8096bc65c9232e9cf09cccf508758",
+      "read_range": [
+        159,
+        217
+      ]
+    },
+    "afterRejected": [
+      "Project hooks need approval",
+      "1 pending",
+      "Review",
+      "Project Hooks Review",
+      "Hooks run outside the sandbox. Review commands before allowing them in this project.",
+      "",
+      "Hook configuration changed; reload hooks before updating it.",
+      "PreToolUse",
+      "New",
+      "echo A",
+      "/A/.minicode/hooks.json",
+      "Allow",
+      "Manage in Settings",
+      "Dismiss",
+      "Allow all"
+    ],
+    "afterFetch": [
+      "Project hooks need approval",
+      "1 pending",
+      "Review",
+      "Project Hooks Review",
+      "Hooks run outside the sandbox. Review commands before allowing them in this project.",
+      "",
+      "",
+      "PreToolUse",
+      "New",
+      "echo B",
+      "/B/.minicode/hooks.json",
+      "Allow",
+      "Manage in Settings",
+      "Dismiss",
+      "Allow all"
+    ]
+  },
+  "oldApprovalResponse": {
+    "afterOldResponse": [],
+    "pendingBRefreshes": 2
+  },
+  "referenceOwnerKeys": [
+    {
+      "key": "[\"local\",\"/A\"]",
+      "props": {
+        "cwd": "/A",
+        "hostId": "local"
+      }
+    },
+    {
+      "key": "[\"local\",\"/B\"]",
+      "props": {
+        "cwd": "/B",
+        "hostId": "local"
+      }
+    }
+  ],
+  "limitations": "Full production banner executes in a deterministic React-hook/memo/JSX/fetch fixture, with root changes retained in one component instance. Parent mount identity separately read in ChatPane/Composer. Original full W3Gk module executes only exported ComposerHookReview parent, producing actual different owner keys; no original React mount/effects/mutations. Actual backend update coroutine runs via AST with registry/config-write fixtures, rejecting A key at B before writes. No React DOM, network, live store, user settings, hook execution or screenshots. B fetch eventually corrects stale UI; no cross-workspace trust bypass or permanent hiding claim."
+}

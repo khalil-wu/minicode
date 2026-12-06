@@ -12,7 +12,7 @@ export interface FolderFileCountSnapshot {
 }
 
 function shouldRetry(failureCount: number, error: unknown): boolean {
-  if (failureCount >= 3) return false;
+  if (failureCount >= 3 || error instanceof TypeError) return false;
   const status = error !== null && typeof error === "object" && "status" in error && typeof error.status === "number"
     ? error.status : null;
   return !status || status === 408 || status === 425 || status === 429 || (status >= 500 && status <= 599);
@@ -53,6 +53,10 @@ class FolderFileCountQuery {
 
   fetch(): Promise<number | null> {
     this.retryCancelled = false;
+    const countFolderFiles = desktop()?.attachments?.countFolderFiles;
+    if (typeof countFolderFiles !== "function") {
+      return Promise.resolve(null);
+    }
     if (this.inFlight) return this.inFlight;
     if (this.snapshot.data !== undefined && Date.now() - this.dataUpdatedAt < STALE_TIME) {
       return Promise.resolve(this.snapshot.data);
@@ -62,7 +66,9 @@ class FolderFileCountQuery {
     const request = async (): Promise<number | null> => {
       for (let failureCount = 0; ; failureCount++) {
         try {
-          return await desktop()!.attachments.countFolderFiles(this.folderPath);
+          const bridge = desktop()?.attachments?.countFolderFiles;
+          if (typeof bridge !== "function") return null;
+          return await bridge(this.folderPath);
         } catch (error) {
           if (this.retryCancelled || !shouldRetry(failureCount, error)) throw error;
           this.publish({ ...this.snapshot, failureCount: failureCount + 1, failureReason: error });
@@ -88,8 +94,18 @@ class FolderFileCountQuery {
 
 const queries = new Map<string, FolderFileCountQuery>();
 
+const currentAttachmentHostId = (): string => {
+  const liveHostId = desktop()?.getRuntimeConfig?.()?.remoteHost?.id?.trim();
+  if (liveHostId) return liveHostId;
+  if (typeof window !== "undefined") {
+    const staticHostId = window.__MINICODE_RUNTIME__?.remoteHost?.id?.trim();
+    if (staticHostId) return staticHostId;
+  }
+  return "local";
+};
+
 export function folderFileCountQuery(folderPath: string): FolderFileCountQuery {
-  const key = JSON.stringify(["folder-file-count", "local", folderPath]);
+  const key = JSON.stringify(["folder-file-count", currentAttachmentHostId(), folderPath]);
   let query = queries.get(key);
   if (!query) {
     query = new FolderFileCountQuery(folderPath, () => { if (queries.get(key) === query) queries.delete(key); });

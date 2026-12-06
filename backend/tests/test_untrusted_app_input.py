@@ -151,15 +151,25 @@ async def test_reviewed_input_and_native_placeholder_survive_model_history_and_s
 
 @pytest.mark.asyncio
 async def test_app_image_tool_pair_round_trips_in_the_existing_responses_channel():
+    valid_png_image = (
+        "data:image/png;base64,"
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
+    )
     projected = app_input({"untrusted_app_message": {"source": "visualization", "sourceId": "/actual/chart.html",
-        "text": "Inspect image", "imageUrls": [IMAGE]}})
+        "text": "Inspect image", "imageUrls": [valid_png_image]}})
+    expected_items = deepcopy(projected["responseItems"])
+    for item in expected_items:
+        if item.get("type") == "function_call_output" and isinstance(item.get("output"), list):
+            for part in item["output"]:
+                if isinstance(part, dict) and part.get("type") == "input_image":
+                    part.setdefault("detail", "high")
     builder = ContextBuilder(llm=Replies())
     await builder.inject_passive_context({"items": projected["responseItems"]}, AgentState(user_message=""))
     restored = ContextBuilder(llm=Replies())
     restored.load_snapshot(builder.export_snapshot())
     adapter = adapter_with_gate(True)
     try:
-        assert adapter._build_responses_input(restored._history) == projected["responseItems"]
+        assert adapter._build_responses_input(restored._history) == expected_items
         assert all(message.private_model_only and not message.is_user_input for message in restored._history)
     finally:
         await adapter.aclose()
@@ -307,12 +317,24 @@ async def test_retry_replaces_complete_submitted_prompt_after_real_production_an
         if index == len(prompts) - 1:
             break
         edited = restore_retry_app_turn_input(conversation, message_id, submitted_content=prompts[index + 1])
-        expected_text = prompts[index + 1] if message_source is not None else app_input(data, prompt=prompts[index + 1])["input"]["text"]
-        assert edited["input"] == {"type": "text", "text": expected_text, "text_elements": []}
+        if message_source is not None:
+            # Codex Desktop IhIa.aU: editing an App-initiated message rejects restoration.
+            assert edited is None
+            break
+        expected_text = app_input(data, prompt=prompts[index + 1])["input"]["text"]
+        assert edited is not None
+        assert edited["input"]["type"] == "text"
+        assert edited["input"]["text"] == expected_text
+        assert len(edited["input"]["text_elements"]) == 1
+        assert edited["input"]["text_elements"][0]["placeholder"] == unchanged["input"]["text_elements"][0]["placeholder"]
+        assert edited["input"]["text_elements"][0]["byteRange"] == {
+            "start": 0,
+            "end": len(expected_text.encode("utf-8", errors="surrogatepass")),
+        }
         assert edited["inputItems"][0] == edited["input"]
         assert edited["inputItems"][1:] == first_items[1:]
         assert edited["images"] == unchanged["images"] and edited["responseItems"] == []
-        assert replay_untrusted_app_turn_input(edited["input"]) is None
+        assert replay_untrusted_app_turn_input(edited["input"]) is not None
         projected = deepcopy(edited)
         edited["input"]["text"] = "Returned input only"
         assert edited["inputItems"][0]["text"] == expected_text

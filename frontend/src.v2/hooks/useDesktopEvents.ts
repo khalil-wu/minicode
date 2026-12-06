@@ -1,25 +1,37 @@
 import { useEffect, useRef } from "react";
 import { useAppStore } from "../stores";
-import { desktopNotificationConversationVisible, isDesktop, onEmbeddedBrowserEvent, openManagedSettingsTarget, runtime } from "../desktop/runtime";
+import { desktop, desktopNotificationConversationVisible, isDesktop, onEmbeddedBrowserEvent, openManagedSettingsTarget, runtime, type BrowserAttachImagePayload, type DesktopHelpTraceState, type ManagedSettingsTarget, type RegionScreenshotSelectionPayload } from "../desktop/runtime";
+import { uploadComposerFiles } from "../composer/uploads";
 import { discardClosedBrowserPresentation, discardInactiveBrowserPresentation, focusBrowserAddressBar, openNewBrowserTab, openWebInBrowser, presentExistingBrowserPage, projectBrowserRequestEvent } from "../chat/openWebInBrowser";
 import { openWorkspaceFolder } from "../workspace/openWorkspaceFolder";
-import { openSettings } from "../lib/settings-navigation";
+import { openSettings, publishConnectorOAuthCallback, publishMcpAppDeepLink, publishPluginDeepLink, publishSettingsDeepLink, publishThreadAccessDeepLink } from "../lib/settings-navigation";
+import { openFeedbackDiagnosticsModal, type FeedbackCategory } from "../lib/feedback-diagnostics-navigation";
+import { openMcpAppPanel, useMcpAppSurfaces } from "../chat/mcp-apps/app-surfaces";
+import { getAppLocale } from "../i18n";
+import { closeAutomations, openAutomationById, openAutomations } from "../lib/automations-navigation";
 import { useDesktopTerminalMirror } from "./useDesktopTerminalMirror";
+import { useDesktopPreferences } from "./useDesktopPreferences";
 import { sendClientCommand, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
 import { nativeMenuAccelerators, nativeMenuBindings } from "../lib/keyboard-shortcuts";
 import { shortcutKeymapActions } from "../lib/shortcut-keymap";
-import { toggleChangesPanel } from "../lib/changes-panel";
+import { publishReviewDeepLink, requestPullRequestSelection, toggleChangesPanel, type ReviewDeepLinkIntent } from "../lib/changes-panel";
+import { parsePullRequestUrl } from "../lib/code-review-navigation";
+import { buildPullRequestIdentityKey, fetchWorkspacePullRequestDetail } from "../protocol/workspace-prs";
+import type { DiffReviewFile, GitDiffSource } from "../stores/types";
 import { consumeDictationProviderSettings } from "../lib/dictation-preferences";
 import { pushToast } from "../overlays/ToastContainer";
 import { routeQueuedMessageHistory } from "../composer/queued-message-undo";
-import { installDesktopVoiceControl } from "../desktop/voice-control";
-import { captureThreadActionOwner, executeThreadAction, THREAD_ACTION_EVENTS, THREAD_ACTION_IDS } from "../lib/thread-actions";
-import { bindingMatchesTerminalClear, isEditorTextFocused, isModalTarget, isTopLevelModalOpen, isVisibleTerminalFocused } from "../lib/shortcut-context";
+import { getDesktopVoiceControlState, installDesktopVoiceControl, subscribeDesktopVoiceControlState } from "../desktop/voice-control";
+import { captureThreadActionOwner, COPY_SESSION_ID_EVENT, copyConversationSessionId, executeThreadAction, THREAD_ACTION_EVENTS, THREAD_ACTION_IDS } from "../lib/thread-actions";
+import { applyDesktopDotNotificationEvent, clearDotUnreadForConversation, setDotNotificationsEnabled, type DesktopDotNotificationEvent } from "../chat/completionNotifications";
+import { latestConversationAttentionTarget } from "../chat/controlEvents";
+import { bindingMatchesTerminalClear, isEditableElementFocused, isEditorTextFocused, isModalTarget, isTextInputFocused, isTopLevelModalOpen, isVisibleTerminalFocused } from "../lib/shortcut-context";
 import { browserOwnerId, readBrowserWorkbench, saveBrowserWorkbenchLayout } from "../stores/browser-workbench";
 import { automaticReadHolds, setThreadReadState } from "../chat/threadReadState";
 import { commandResultSucceeded } from "../protocol/ws-outbox";
 import { dispatchImagePreviewZoomCommand, imagePreviewIsOpen, subscribeImagePreviewContext, type ImagePreviewZoomCommand } from "../lib/image-preview-zoom";
 import { currentNewConversationOptions } from "../lib/new-conversation";
+import { parseThreadReviewDeepLink, useStandaloneRouteStore } from "../lib/standalone-routes";
 
 const markViewedConversationRead = (isWindowFocused: () => boolean, pendingReads: Set<string>) => {
   const state = useAppStore.getState();
@@ -67,7 +79,20 @@ export const useDesktopEvents = () => {
   const pendingReads = useRef(new Set<string>());
   const nativeFocused = useRef(false);
   const initialSettingsTargetOpened = useRef(false);
+  const { preferences: sharedDesktopPreferences } = useDesktopPreferences();
   useDesktopTerminalMirror();
+  useEffect(() => {
+    if (!sharedDesktopPreferences) return;
+    const prefs = sharedDesktopPreferences as { dotNotifications?: boolean; showBottomPanel?: boolean };
+    if (typeof prefs.dotNotifications === "boolean") {
+      setDotNotificationsEnabled(prefs.dotNotifications);
+    }
+    if (typeof prefs.showBottomPanel === "boolean") {
+      if (useAppStore.getState().showBottomPanel !== prefs.showBottomPanel) {
+        useAppStore.getState().setShowBottomPanel(prefs.showBottomPanel);
+      }
+    }
+  }, [sharedDesktopPreferences]);
   useEffect(() => {
     const resumeReading = (event: Event) => {
       const id = useAppStore.getState().conversationId;
@@ -114,7 +139,7 @@ export const useDesktopEvents = () => {
   }, []);
   useEffect(() => {
     const navigation = window.__MINICODE_RUNTIME__?.initialNavigation;
-    if (!navigation?.popout || !navigation.workspaceRoot) return;
+    if (!navigation?.workspaceRoot) return;
     const current = useAppStore.getState();
     if (current.isConnected && !current.conversationId) current.setWorkingDirectory(navigation.workspaceRoot);
     return useAppStore.subscribe((state, previous) => {
@@ -126,10 +151,23 @@ export const useDesktopEvents = () => {
     if (!target) return;
     const openTarget = () => {
       const state = useAppStore.getState();
-      if (!state.isConnected || !state.workingDirectory || initialSettingsTargetOpened.current) return;
+      if (!state.isConnected || (!state.workingDirectory && !target.workspaceRoot) || initialSettingsTargetOpened.current) return;
       initialSettingsTargetOpened.current = true;
-      void openManagedSettingsTarget({ kind: "config", hostId: runtime()?.remoteHost?.id ?? "local", workspaceRoot: null,
-        scopeId: target.scopeId })?.catch(error => pushToast(error instanceof Error ? error.message : String(error), "error"));
+      const hostId = target.hostId ?? runtime()?.remoteHost?.id ?? "local";
+      const request: ManagedSettingsTarget = target.kind === "hook"
+        ? {
+            kind: "hook",
+            hookKey: target.hookKey,
+            hostId,
+            ...(target.workspaceRoot ? { workspaceRoot: target.workspaceRoot } : {}),
+          }
+        : {
+            kind: "config",
+            hostId,
+            workspaceRoot: target.workspaceRoot ?? null,
+            scopeId: target.scopeId,
+          };
+      void openManagedSettingsTarget(request)?.catch(error => pushToast(error instanceof Error ? error.message : String(error), "error"));
     };
     openTarget();
     return useAppStore.subscribe(openTarget);
@@ -165,7 +203,12 @@ export const useDesktopEvents = () => {
       const store = useAppStore.getState();
       store.setContextCardPinned(store.contextCardCollapsed || !store.contextCardPinned);
     };
+    const hasBlockingModalOpen = () => {
+      const store = useAppStore.getState();
+      return isTopLevelModalOpen(store) || isModalTarget(document.activeElement);
+    };
     const navigateThread = (direction: -1 | 1) => {
+      if (hasBlockingModalOpen()) return;
       const store = useAppStore.getState();
       const chats = store.conversations.filter(chat => !chat.archived);
       const current = chats.findIndex(chat => chat.id === store.conversationId);
@@ -191,7 +234,7 @@ export const useDesktopEvents = () => {
         if (action === "find") window.dispatchEvent(new Event("settings:request-search"));
         return;
       }
-      if (store.modelsOpen) return;
+      if (isTopLevelModalOpen(store) || isModalTarget(document.activeElement)) return;
       const editor = store.appMode === "code" && store.panelSlots.find(slot => slot.focused)?.kind === "editor"
         && !document.activeElement?.closest(".mc-sidebar-right");
       window.dispatchEvent(new Event(editor ? `editor:${action}` : action === "find" ? "chat:request-search" : `chat:${action}`));
@@ -202,6 +245,10 @@ export const useDesktopEvents = () => {
         const owner = captureThreadActionOwner();
         if (owner) void executeThreadAction(action, owner);
       }])),
+      [COPY_SESSION_ID_EVENT]: () => {
+        const ownerId = captureThreadActionOwner()?.id || useAppStore.getState().conversationId || "";
+        if (ownerId) void copyConversationSessionId(ownerId);
+      },
       "undo-app-action": () => {
         if (routeQueuedMessageHistory("undo") === "native") void window.__MINICODE_RUNTIME__!.desktop!.menu.execute("nativeTextUndo");
       },
@@ -209,10 +256,12 @@ export const useDesktopEvents = () => {
         if (routeQueuedMessageHistory("redo") === "native") void window.__MINICODE_RUNTIME__!.desktop!.menu.execute("nativeTextRedo");
       },
       "new-conversation": () => {
+        if (hasBlockingModalOpen()) return;
         const store = useAppStore.getState();
         store.startConversationDraft(currentNewConversationOptions(store));
       },
       "quick-chat": () => {
+        if (hasBlockingModalOpen()) return;
         useAppStore.getState().startConversationDraft({ appMode: "cowork", bindWorkspace: false });
       },
       "open-settings": (event: Event) => {
@@ -225,34 +274,57 @@ export const useDesktopEvents = () => {
         if (store.settingsOpen) store.toggleSettings();
         useAppStore.setState({ modelsOpen: false, skillsMarketplaceOpen: false, projectEditTarget: "create" });
       },
-      "open-browser-tab": openNewBrowserTab,
-      "focus-browser-address-bar": focusBrowserAddressBar,
+      "open-browser-tab": () => {
+        if (hasBlockingModalOpen()) return;
+        openNewBrowserTab();
+      },
+      "focus-browser-address-bar": () => {
+        if (isTopLevelModalOpen(useAppStore.getState()) || isModalTarget(document.activeElement)) return;
+        focusBrowserAddressBar();
+      },
       "toggle-terminal": () => {
-        useAppStore.getState().toggleTerminal();
+        const store = useAppStore.getState();
+        if (isTopLevelModalOpen(store) || isModalTarget(document.activeElement)) return;
+        store.toggleTerminal();
       },
       "toggle-bottom-panel": () => {
         const store = useAppStore.getState();
+        if (isTopLevelModalOpen(store) || isModalTarget(document.activeElement)) return;
+        if (!showBottomPanelEnabled || !store.showBottomPanel) {
+          if (!store.dockCollapsed) store.closeBottomDock();
+          return;
+        }
         if (!store.dockCollapsed) store.closeBottomDock();
         else store.openBottomTab(store.appMode === "code" ? store.activeBottomTab : "terminal");
       },
       "toggle-file-tree": () => {
         const store = useAppStore.getState();
+        if (isTopLevelModalOpen(store) || isModalTarget(document.activeElement)) return;
         if (store.appMode === "code") store.setEditorExplorerOpen(!store.editorExplorerOpen);
         else if (store.rightPanelOpen && store.rightStackTab === "files") store.toggleRightPanel();
         else store.setRightStackTab("files");
       },
-      "toggle-pinned-summary": toggleSummary,
-      "toggle-side-panel": toggleChangesPanel,
+      "toggle-pinned-summary": () => {
+        if (isTopLevelModalOpen(useAppStore.getState()) || isModalTarget(document.activeElement)) return;
+        toggleSummary();
+      },
+      "toggle-side-panel": () => {
+        if (isTopLevelModalOpen(useAppStore.getState()) || isModalTarget(document.activeElement)) return;
+        toggleChangesPanel();
+      },
       "toggle-sidebar": () => {
         const store = useAppStore.getState();
+        if (isTopLevelModalOpen(store) || isModalTarget(document.activeElement)) return;
         store.toggleLeftSidebar();
       },
       "toggle-context": () => {
         const store = useAppStore.getState();
+        if (isTopLevelModalOpen(store) || isModalTarget(document.activeElement)) return;
         if (store.rightPanelOpen && store.rightStackTab === "tasks") store.toggleRightPanel();
         else store.setRightStackTab("tasks");
       },
       "open-import-modal": () => {
+        if (hasBlockingModalOpen()) return;
         void openWorkspaceFolder();
       },
       "open-command-menu": openCommandMenu,
@@ -276,6 +348,19 @@ export const useDesktopEvents = () => {
         if (!store.skillsMarketplaceOpen) store.toggleSkillsMarketplace();
         useAppStore.setState({ skillsMarketplaceTab: "plugins" });
       },
+      "send-feedback": (event: Event) => {
+        const detail = (event as CustomEvent<{ params?: Record<string, string>; category?: string; summary?: string } | undefined>).detail;
+        const rawCategory = (detail?.params?.category || detail?.category || "").trim().toLowerCase();
+        const category: FeedbackCategory = rawCategory === "performance" || rawCategory === "perf"
+          ? "performance"
+          : rawCategory === "ui" || rawCategory === "layout"
+            ? "ui"
+            : rawCategory === "other" || rawCategory === "suggestion"
+              ? "other"
+              : "bug";
+        const summary = (detail?.params?.summary || detail?.summary || "").trim() || undefined;
+        openFeedbackDiagnosticsModal({ category, summary });
+      },
     };
 
     const listener = (e: Event) => {
@@ -288,27 +373,32 @@ export const useDesktopEvents = () => {
     }
     consumeProviderSettings();
     const desktopRuntime = window.__MINICODE_RUNTIME__?.desktop;
+    let showBottomPanelEnabled = true;
     let lastMenuState = "";
     const updateMenuState = () => {
       if (!desktopRuntime) return;
       const state = useAppStore.getState();
-      const workspaceVisible = !state.settingsOpen && !state.modelsOpen && !state.skillsMarketplaceOpen && !state.projectsOpen;
+      const workspaceVisible = !isTopLevelModalOpen(state);
       const menuState = {
         terminalEnabled: workspaceVisible && state.isConnected && Boolean(state.conversationId) && !state.pendingConversationSwitchId,
-        bottomPanelToggleEnabled: workspaceVisible,
+        bottomPanelToggleEnabled: workspaceVisible && showBottomPanelEnabled && state.showBottomPanel,
         newProjectEnabled: !state.pendingConversationSwitchId,
         editorFocused: isEditorTextFocused(),
+        terminalFocused: isVisibleTerminalFocused(),
+        textInputFocused: isTextInputFocused(),
+        editableFocused: isEditableElementFocused(),
         imagePreviewOpen: imagePreviewIsOpen(),
         accelerators: nativeMenuAccelerators(state.shortcutBindings),
         acceleratorBindings: nativeMenuBindings(state.shortcutBindings),
         shortcutOverrides: shortcutKeymapActions(state.shortcutKeymap),
         shortcutRecording: Boolean(document.querySelector('[data-shortcut-recording="true"]')),
         workspaceRoot: state.workingDirectory,
+        activeConversationId: state.conversationId || null,
       };
       const serialized = JSON.stringify(menuState);
       if (serialized === lastMenuState) return;
       lastMenuState = serialized;
-      void desktopRuntime.menu.setState(menuState);
+      void desktopRuntime.menu.setState(menuState as Parameters<typeof desktopRuntime.menu.setState>[0]);
     };
     updateMenuState();
     const removeImagePreviewContext = subscribeImagePreviewContext(updateMenuState);
@@ -320,7 +410,13 @@ export const useDesktopEvents = () => {
         || state.conversationId !== previous.conversationId || state.pendingConversationSwitchId !== previous.pendingConversationSwitchId
         || state.workingDirectory !== previous.workingDirectory
         || state.settingsOpen !== previous.settingsOpen || state.modelsOpen !== previous.modelsOpen || state.skillsMarketplaceOpen !== previous.skillsMarketplaceOpen
-        || state.projectsOpen !== previous.projectsOpen || state.shortcutBindings !== previous.shortcutBindings
+        || state.projectsOpen !== previous.projectsOpen || state.commandPaletteOpen !== previous.commandPaletteOpen
+        || state.quickOpenVisible !== previous.quickOpenVisible || state.shortcutsHelpOpen !== previous.shortcutsHelpOpen
+        || state.liveArtifactsOpen !== previous.liveArtifactsOpen || state.taskRunnerOpen !== previous.taskRunnerOpen
+        || state.testExplorerOpen !== previous.testExplorerOpen || state.pullRequestsOpen !== previous.pullRequestsOpen
+        || state.projectEditTarget !== previous.projectEditTarget || state.agentEditorOpen !== previous.agentEditorOpen
+        || state.showBottomPanel !== previous.showBottomPanel
+        || state.shortcutBindings !== previous.shortcutBindings
         || state.shortcutKeymap !== previous.shortcutKeymap) updateMenuState();
     });
     const observeShortcutRecording = new MutationObserver(updateMenuState);
@@ -331,6 +427,7 @@ export const useDesktopEvents = () => {
       const conversationId = state.conversationId;
       if (conversationId && desktopNotificationConversationVisible(conversationId, conversationId, state.settingsOpen || state.modelsOpen, state.pendingConversationSwitchId)) {
         void desktopRuntime?.hideNotifications({ conversationId, onlyIfFocused: true });
+        if (isNativeWindowFocused) clearDotUnreadForConversation(conversationId);
         markViewedConversationRead(() => isNativeWindowFocused, pendingReads.current);
       }
     };
@@ -352,6 +449,45 @@ export const useDesktopEvents = () => {
     };
     const removeWindowFocus = desktopRuntime?.windowControls.onStateChanged(updateNativeFocus);
     void desktopRuntime?.windowControls.getState().then(updateNativeFocus);
+    const desktopPrefsExt = desktopRuntime?.preferences as (NonNullable<typeof desktopRuntime>["preferences"] & {
+      get?: () => Promise<{ dotNotifications?: boolean; showBottomPanel?: boolean }>;
+      onChanged?: (listener: (prefs: { dotNotifications?: boolean; showBottomPanel?: boolean }) => void) => () => void;
+    }) | undefined;
+    let dotPrefsAlive = true;
+    const applyDotPref = (prefs: { dotNotifications?: boolean; showBottomPanel?: boolean } | null | undefined) => {
+      if (!dotPrefsAlive || !prefs) return;
+      if (typeof prefs.dotNotifications === "boolean") {
+        setDotNotificationsEnabled(prefs.dotNotifications);
+      }
+      if (typeof prefs.showBottomPanel === "boolean") {
+        showBottomPanelEnabled = prefs.showBottomPanel;
+        if (useAppStore.getState().showBottomPanel !== prefs.showBottomPanel) {
+          useAppStore.getState().setShowBottomPanel(prefs.showBottomPanel);
+        }
+        updateMenuState();
+      }
+    };
+    // When desktop().preferences exposes both get() and onChanged(),
+    // useDesktopPreferences() owns the deduplicated IPC read/subscription so
+    // multiple hooks never double-fetch.
+    const sharedDesktopPrefs = desktop()?.preferences;
+    const managedBySharedPreferences = Boolean(
+      sharedDesktopPrefs
+      && sharedDesktopPrefs === desktopPrefsExt
+      && typeof sharedDesktopPrefs.get === "function"
+      && typeof sharedDesktopPrefs.onChanged === "function",
+    );
+    const removeDotPrefsListener = managedBySharedPreferences ? undefined : desktopPrefsExt?.onChanged?.(applyDotPref);
+    if (!managedBySharedPreferences) {
+      void desktopPrefsExt?.get?.().then(applyDotPref).catch(() => {});
+    }
+    const desktopDotExt = desktopRuntime as (NonNullable<typeof desktopRuntime> & {
+      onDotNotification?: (listener: (payload: DesktopDotNotificationEvent) => void) => () => void;
+    }) | undefined;
+    const removeDotNotificationListener = desktopDotExt?.onDotNotification?.((payload) => {
+      applyDesktopDotNotificationEvent(payload, { isWindowFocused: isNativeWindowFocused });
+      window.dispatchEvent(new CustomEvent("desktop:dot-notification", { detail: payload }));
+    });
     document.addEventListener("visibilitychange", hideViewedNotifications);
     const removeBrowserListener = onEmbeddedBrowserEvent((event) => {
       projectBrowserRequestEvent(event);
@@ -359,16 +495,748 @@ export const useDesktopEvents = () => {
       if (event.type === "closed") discardClosedBrowserPresentation(event);
     });
     const removeBrowserPresentationState = useAppStore.subscribe(discardInactiveBrowserPresentation);
+    const SETTINGS_SECTION_MAP: Record<string, import("../stores/types").SettingsTab> = {
+      general: "general",
+      import: "import",
+      notifications: "notifications",
+      storage: "storage",
+      data: "storage",
+      config: "config",
+      configuration: "config",
+      hooks: "hooks",
+      codereview: "codeReview",
+      "code-review": "codeReview",
+      worktrees: "worktrees",
+      environments: "advanced",
+      "local-environments": "advanced",
+      localenvironments: "advanced",
+      "personal-vault": "advanced",
+      personalvault: "advanced",
+      feedback: "general",
+      voice: "voice",
+      appearance: "appearance",
+      personalization: "personalization",
+      pets: "pets",
+      shortcuts: "shortcuts",
+      provider: "provider",
+      models: "provider",
+      account: "provider",
+      plugins: "plugins",
+      filetypehandlers: "fileTypeHandlers",
+      "file-type-handlers": "fileTypeHandlers",
+      marketplace: "marketplace",
+      skills: "skills",
+      connectors: "connectors",
+      mcp: "connectors",
+      computeruse: "computerUse",
+      "computer-use": "computerUse",
+      appshots: "appshots",
+      connections: "connections",
+      browser: "browser",
+      scheduler: "scheduler",
+      workspacegit: "workspaceGit",
+      git: "workspaceGit",
+      features: "features",
+      advanced: "advanced",
+      archived: "archived",
+    };
+    let cancelPendingDeepLinkSwitch: (() => void) | null = null;
+    const whenConversationSwitchSettled = (targetConversationId: string, onSettled: () => void, timeoutMs = 10_000) => {
+      cancelPendingDeepLinkSwitch?.();
+      cancelPendingReviewDeepLink();
+      cancelPendingDeepLinkSwitch = null;
+      const isReady = (state: ReturnType<typeof useAppStore.getState>) =>
+        state.conversationId === targetConversationId && !state.pendingConversationSwitchId;
+      const initial = useAppStore.getState();
+      if (isReady(initial)) {
+        onSettled();
+        return;
+      }
+      initial.requestConversationSwitch(targetConversationId);
+      const afterRequest = useAppStore.getState();
+      if (isReady(afterRequest)) {
+        onSettled();
+        return;
+      }
+      let settled = false;
+      let timerId: number | undefined;
+      const cleanup = () => {
+        if (settled) return;
+        settled = true;
+        unsubscribe();
+        if (timerId !== undefined) window.clearTimeout(timerId);
+        if (cancelPendingDeepLinkSwitch === cleanup) cancelPendingDeepLinkSwitch = null;
+      };
+      const unsubscribe = useAppStore.subscribe((next) => {
+        if (settled) return;
+        if (isReady(next)) {
+          cleanup();
+          onSettled();
+        } else if (next.pendingConversationSwitchId && next.pendingConversationSwitchId !== targetConversationId) {
+          cleanup();
+        }
+      });
+      timerId = window.setTimeout(cleanup, timeoutMs);
+      cancelPendingDeepLinkSwitch = cleanup;
+    };
+    const removeTraceListener = desktopRuntime?.help?.onTraceStateChanged?.((trace: DesktopHelpTraceState) => {
+      window.dispatchEvent(new CustomEvent("desktop:trace-state", { detail: trace }));
+      if (trace.state === "recording") {
+        pushToast(
+          getAppLocale() === "en-US"
+            ? (trace.startup ? "Recording startup performance trace…" : "Recording performance trace…")
+            : (trace.startup ? "正在录制启动性能 Trace…" : "正在录制性能 Trace…"),
+          "info",
+          5000,
+        );
+      } else if (trace.state === "awaitingDetails") {
+        pushToast(
+          getAppLocale() === "en-US"
+            ? "Performance trace saved. Open Help or Settings to reveal."
+            : "性能 Trace 已保存，可在帮助或设置中导出查看。",
+          "success",
+          5000,
+        );
+      } else if (trace.lastError) {
+        pushToast(trace.lastError, "error", 6000);
+      }
+    });
+    const decodeDataUrlImageFile = (dataUrl: string, mimeHint: string | undefined, defaultBaseName: string): File | null => {
+      const match = /^data:([^;,]+)?;base64,(.+)$/i.exec(dataUrl);
+      if (!match) return null;
+      const mimeType = mimeHint || match[1] || "image/png";
+      const ext = mimeType.split("/")[1]?.replace(/[^a-z0-9]/gi, "") || "png";
+      const rawName = defaultBaseName.replace(/[\\/:*?"<>|]/g, "_").trim() || "image";
+      const fileName = /\.[a-z0-9]{2,5}$/i.test(rawName) ? rawName : `${rawName}.${ext}`;
+      const binary = atob(match[2]);
+      const bytes = new Uint8Array(binary.length);
+      for (let idx = 0; idx < binary.length; idx += 1) bytes[idx] = binary.charCodeAt(idx);
+      return new File([bytes], fileName, { type: mimeType });
+    };
+    const removeAttachImageListener = desktopRuntime?.embeddedBrowser?.onAttachImage?.((payload: BrowserAttachImagePayload) => {
+      if (!payload?.dataUrl || typeof payload.dataUrl !== "string") return;
+      try {
+        const file = decodeDataUrlImageFile(payload.dataUrl, payload.mimeType, payload.fileName || payload.alt || "browser-image");
+        if (!file) return;
+        const store = useAppStore.getState();
+        const targetCid = typeof payload.conversationId === "string" ? payload.conversationId.trim() : "";
+        if (targetCid) {
+          if (store.sideChats[targetCid]) {
+            uploadComposerFiles([file], targetCid);
+          } else {
+            const targetWorkspaceRoot = store.conversations.find((item) => item.id === targetCid)?.workspaceRoot
+              ?? (store.conversationId === targetCid ? store.workingDirectory : "");
+            uploadComposerFiles([file], undefined, {
+              conversationId: targetCid,
+              draftId: null,
+              workspaceRoot: targetWorkspaceRoot || "",
+            });
+          }
+          if (store.conversationId === targetCid) {
+            window.dispatchEvent(new Event("composer:focus"));
+          }
+        } else {
+          uploadComposerFiles([file]);
+          window.dispatchEvent(new Event("composer:focus"));
+        }
+      } catch (reason) {
+        pushToast(reason instanceof Error ? reason.message : String(reason), "error");
+      }
+    });
+    const handledSelectionIds = new Set<string>();
+    const rememberSelectionId = (key: string) => {
+      if (handledSelectionIds.has(key)) return false;
+      handledSelectionIds.add(key);
+      if (handledSelectionIds.size > 64) {
+        const oldest = handledSelectionIds.values().next().value;
+        if (oldest !== undefined) handledSelectionIds.delete(oldest);
+      }
+      return true;
+    };
+    const handleRegionScreenshot = (payload: RegionScreenshotSelectionPayload | null | undefined) => {
+      if (!payload) return;
+      const dedupeKey = payload.id
+        || (payload.capturedAt !== undefined
+          ? `${payload.capturedAt}:${payload.destination}:${(payload.imageDataUrl ?? "").slice(-24)}`
+          : "");
+      if (dedupeKey && !rememberSelectionId(dedupeKey)) return;
+      const store = useAppStore.getState();
+      if (store.settingsOpen) store.toggleSettings();
+      if (payload.destination === "new") {
+        store.startConversationDraft(currentNewConversationOptions(store));
+      }
+      if (payload.imageDataUrl && typeof payload.imageDataUrl === "string") {
+        try {
+          const file = decodeDataUrlImageFile(
+            payload.imageDataUrl,
+            payload.mimeType,
+            `region-screenshot-${Date.now()}`,
+          );
+          if (file) {
+            uploadComposerFiles([file]);
+          }
+        } catch (reason) {
+          pushToast(reason instanceof Error ? reason.message : String(reason), "error");
+        }
+      }
+      window.dispatchEvent(new Event("composer:focus"));
+    };
+    const removeRegionScreenshotListener = desktopRuntime?.regionScreenshot?.onSelectionShortcut?.(handleRegionScreenshot);
+    let regionScreenshotAlive = true;
+    void desktopRuntime?.regionScreenshot?.consumePendingSelection?.()
+      .then((pending) => {
+        if (!regionScreenshotAlive || !pending) return;
+        const items = Array.isArray(pending) ? pending : [pending];
+        for (const item of items) handleRegionScreenshot(item);
+      })
+      .catch(() => {});
+
+    // W8DT1-10: Keep display awake while streaming or an active realtime voice call runs.
+    let lastDisplaySleepBlocked = false;
+    const syncDisplaySleepBlock = () => {
+      const powerApi = desktopRuntime?.power;
+      if (!powerApi?.setDisplaySleepBlock) return;
+      const state = useAppStore.getState();
+      const voiceActive = Boolean(getDesktopVoiceControlState()?.active);
+      const shouldBlock = Boolean(state.isStreaming || voiceActive);
+      if (shouldBlock === lastDisplaySleepBlocked) return;
+      lastDisplaySleepBlocked = shouldBlock;
+      void powerApi.setDisplaySleepBlock(shouldBlock)?.catch?.(() => {});
+    };
+    syncDisplaySleepBlock();
+    const removeDisplaySleepStoreSub = useAppStore.subscribe((state, previous) => {
+      if (state.isStreaming !== previous.isStreaming) syncDisplaySleepBlock();
+    });
+    const removeDisplaySleepVoiceSub = subscribeDesktopVoiceControlState(syncDisplaySleepBlock);
+    let reviewDeepLinkSeq = 0;
+    let reviewDeepLinkAbort: AbortController | null = null;
+    const cancelPendingReviewDeepLink = () => {
+      reviewDeepLinkSeq += 1;
+      reviewDeepLinkAbort?.abort();
+      reviewDeepLinkAbort = null;
+    };
+    const VALID_GIT_DIFF_SOURCES = new Set<GitDiffSource>(["branch", "uncommitted", "unstaged", "staged", "commit"]);
+    const normalizeReviewRelPath = (value: string) => value.trim().replaceAll("\\", "/").replace(/^\.\//, "");
     const removeDeepLinkListener = desktopRuntime?.onDeepLink(async (payload) => {
       if (!payload?.id || !payload.target) return;
-      if (payload.target.kind === "conversation" && payload.target.conversationId) {
-        await useAppStore.getState().requestConversationSwitch(payload.target.conversationId);
-      } else if (payload.target.kind === "file" && payload.target.path) {
-        await useAppStore.getState().openEditorFile(payload.target.path, undefined, { exact: true, preview: false });
-      } else if (payload.target.kind === "browser" && /^https?:\/\//i.test(payload.target.url)) {
-        openWebInBrowser(payload.target.url);
-      } else if (payload.target.kind === "url" && /^https?:\/\//i.test(payload.target.url)) {
-        await desktopRuntime.openExternal(payload.target.url);
+      const target = payload.target;
+      if (target.kind === "conversation" && target.conversationId) {
+        const extTarget = target as typeof target & {
+          requestId?: string;
+          approvalId?: string;
+          turnId?: string;
+          focusPrompt?: boolean;
+        };
+        const dismissObscuringModals = () => {
+          const store = useAppStore.getState();
+          if (store.settingsOpen) store.toggleSettings();
+          if (
+            store.modelsOpen
+            || store.projectsOpen
+            || store.skillsMarketplaceOpen
+            || store.commandPaletteOpen
+            || store.quickOpenVisible
+            || store.shortcutsHelpOpen
+            || store.pullRequestsOpen
+            || store.taskRunnerOpen
+            || store.testExplorerOpen
+            || store.liveArtifactsOpen
+          ) {
+            useAppStore.setState({
+              modelsOpen: false,
+              projectsOpen: false,
+              skillsMarketplaceOpen: false,
+              commandPaletteOpen: false,
+              quickOpenVisible: false,
+              shortcutsHelpOpen: false,
+              pullRequestsOpen: false,
+              taskRunnerOpen: false,
+              testExplorerOpen: false,
+              liveArtifactsOpen: false,
+            });
+          }
+          closeAutomations();
+        };
+        dismissObscuringModals();
+        const applyConversationDeepLinkActions = () => {
+          clearDotUnreadForConversation(target.conversationId);
+          if (target.browserUrl && /^https?:\/\//i.test(target.browserUrl)) {
+            openWebInBrowser(target.browserUrl, {
+              conversationId: target.conversationId,
+              ...(target.browserTabId ? { targetId: target.browserTabId } : {}),
+              ...(target.browserActive === false ? { disposition: "new-background-tab" } : {}),
+            });
+          }
+          if (target.threadAccess) {
+            publishThreadAccessDeepLink({
+              conversationId: target.conversationId,
+              threadAccess: target.threadAccess,
+            });
+          }
+          const rawDeepLinkUrl = typeof (payload as { rawUrl?: string; url?: string }).rawUrl === "string"
+            ? (payload as { rawUrl?: string }).rawUrl
+            : typeof (payload as { url?: string }).url === "string"
+              ? (payload as { url?: string }).url
+              : "";
+          const reviewTarget = target as typeof target & { view?: string; diffFilter?: string; path?: string; line?: number };
+          const parsedThreadReview = rawDeepLinkUrl ? parseThreadReviewDeepLink(rawDeepLinkUrl) : null;
+          const reviewView = reviewTarget.view || parsedThreadReview?.view;
+          const reviewDiffFilter = reviewTarget.diffFilter || parsedThreadReview?.diffFilter;
+          const reviewPath = reviewTarget.path || parsedThreadReview?.path;
+          const reviewLine = typeof reviewTarget.line === "number" ? reviewTarget.line : parsedThreadReview?.line;
+          if (reviewView === "plan") {
+            useStandaloneRouteStore.getState().openStandalonePlanSummary(target.conversationId);
+          } else if (reviewView === "review" || reviewView === "diff" || reviewDiffFilter || reviewPath) {
+            const reviewSide = (reviewTarget as { side?: "left" | "right" }).side;
+            const requestToken = `thread-review-dl:${++reviewDeepLinkSeq}:${payload.id}`;
+            publishReviewDeepLink({
+              ...(reviewPath ? { path: reviewPath } : {}),
+              ...(reviewDiffFilter ? { diffFilter: reviewDiffFilter } : {}),
+              ...(reviewLine ? { line: reviewLine } : {}),
+              ...(reviewSide === "left" || reviewSide === "right" ? { side: reviewSide } : {}),
+              requestToken,
+            } as ReviewDeepLinkIntent);
+            const latest = useAppStore.getState();
+            if (reviewPath) {
+              const explicitSource = reviewDiffFilter && VALID_GIT_DIFF_SOURCES.has(reviewDiffFilter as GitDiffSource)
+                ? (reviewDiffFilter as GitDiffSource)
+                : undefined;
+              latest.openGitReview({
+                path: reviewPath,
+                section: explicitSource === "staged" ? "staged" : "working",
+                ...(explicitSource ? { source: explicitSource } : {}),
+                workspaceRoot: latest.workingDirectory,
+                conversationId: target.conversationId,
+              });
+            }
+            latest.setRightStackTab("diff");
+            if (!useAppStore.getState().rightPanelOpen) useAppStore.getState().toggleRightPanel();
+          }
+          if (target.prompt) useAppStore.setState({ draft: target.prompt });
+          const current = useAppStore.getState();
+          const hasPendingPromptInConversation = [
+            current.pendingApproval,
+            ...current.approvalQueue,
+            current.pendingDiffReview,
+            ...current.diffReviewQueue,
+            current.pendingAskUser,
+            ...current.askUserQueue,
+          ].some((item) => item && item.conversationId === target.conversationId);
+          const remembered = latestConversationAttentionTarget(target.conversationId);
+          const focusRequestId = extTarget.requestId || extTarget.approvalId || remembered?.requestId;
+          const focusTurnId = extTarget.turnId || remembered?.turnId;
+          if (extTarget.focusPrompt || focusRequestId || focusTurnId || hasPendingPromptInConversation) {
+            window.dispatchEvent(new CustomEvent("inline-prompt:focus", {
+              detail: {
+                conversationId: target.conversationId,
+                ...(focusRequestId ? { requestId: focusRequestId } : {}),
+                ...(focusTurnId ? { turnId: focusTurnId } : {}),
+              },
+            }));
+          }
+        };
+        whenConversationSwitchSettled(target.conversationId, applyConversationDeepLinkActions);
+      } else if (target.kind === "wake_thread" && target.conversationId) {
+        whenConversationSwitchSettled(target.conversationId, () => {
+          sendClientCommand({ type: "session.sync" }, { silent: true });
+          sendClientCommand({ type: "session.status.inspect" }, { silent: true });
+          window.dispatchEvent(new Event("composer:focus"));
+        });
+      } else if (target.kind === "apply_config") {
+        sendClientCommand({ type: "session.sync" }, { silent: true });
+        sendClientCommand({ type: "runtime.capabilities.inspect" }, { silent: true });
+        sendClientCommand({ type: "mcp.list" }, { silent: true });
+        sendClientCommand({ type: "skills.list" }, { silent: true });
+        sendClientCommand({ type: "commands.list" }, { silent: true });
+        sendClientCommand({ type: "env.list" }, { silent: true });
+        window.dispatchEvent(new CustomEvent("settings:apply-config"));
+        pushToast(getAppLocale() === "en-US" ? "Configuration reloaded" : "已重新加载配置", "info");
+      } else if (target.kind === "connector_oauth_callback") {
+        publishConnectorOAuthCallback({
+          fullRedirectUrl: target.fullRedirectUrl,
+          returnTo: target.returnTo,
+          code: target.code,
+          state: target.state,
+          error: target.error,
+          errorDescription: target.errorDescription,
+          connectorId: target.connectorId,
+          provider: target.provider,
+          scope: target.scope,
+        });
+        sendClientCommand({ type: "mcp.list" }, { silent: true });
+        if (target.error) {
+          pushToast(target.errorDescription || target.error, "error", 6000);
+        } else {
+          pushToast(getAppLocale() === "en-US" ? "Connector authorization completed" : "已完成连接器授权回调", "success");
+        }
+        const searchHint = target.connectorId || target.provider || "";
+        openSettings("connectors", searchHint ? { integrationSearch: searchHint } : undefined);
+      } else if (target.kind === "mcp_app" && target.server) {
+        const routeMcpApp = () => {
+          publishMcpAppDeepLink({
+            server: target.server,
+            toolName: target.toolName,
+            pluginId: target.pluginId,
+            hostId: target.hostId,
+            conversationId: target.conversationId,
+            view: target.view,
+            tab: target.tab,
+            params: target.params,
+          });
+          const entries = useMcpAppSurfaces.getState().entries;
+          const matched = entries.find((entry) =>
+            entry.app.server.toLowerCase() === target.server.toLowerCase()
+            && (!target.toolName || entry.app.tool.toLowerCase() === target.toolName.toLowerCase()),
+          ) ?? entries.find((entry) => entry.app.server.toLowerCase() === target.server.toLowerCase());
+          if (matched) {
+            openMcpAppPanel(matched.app.id);
+          } else {
+            useStandaloneRouteStore.getState().openMcpApp({
+              server: target.server,
+              toolName: target.toolName || target.server,
+              pluginId: target.pluginId,
+            });
+          }
+        };
+        if (target.conversationId) {
+          whenConversationSwitchSettled(target.conversationId, routeMcpApp);
+        } else {
+          routeMcpApp();
+        }
+      } else if (target.kind === "new_thread") {
+        const store = useAppStore.getState();
+        const mode = target.mode === "code" || target.mode === "cowork" || target.mode === "chat" ? target.mode : undefined;
+        store.startConversationDraft({
+          ...currentNewConversationOptions(store),
+          ...(mode ? { appMode: mode } : {}),
+          ...(target.path ? { workspaceRoot: target.path, bindWorkspace: true } : {}),
+        });
+        if (target.prompt) useAppStore.setState({ draft: target.prompt });
+        if (target.browserUrl && /^https?:\/\//i.test(target.browserUrl)) {
+          openWebInBrowser(target.browserUrl, {
+            ...(target.browserTabId ? { targetId: target.browserTabId } : {}),
+            ...(target.browserActive === false ? { disposition: "new-background-tab" } : {}),
+          });
+        }
+      } else if (target.kind === "settings") {
+        const rawSection = String(target.section || "general").trim().toLowerCase();
+        if (rawSection === "feedback") {
+          window.dispatchEvent(new CustomEvent("send-feedback", { detail: { params: target.params } }));
+        } else if (rawSection === "debug" || rawSection === "extension" || rawSection === "chronicle") {
+          publishSettingsDeepLink({
+            section: rawSection === "extension" ? "browser" : "general",
+            subpath: rawSection,
+            sectionPath: rawSection,
+            params: target.params,
+            hash: target.hash,
+          });
+          openSettings(rawSection === "extension" ? "browser" : "general");
+        } else {
+          const rawSubpath = String(target.subpath || "").trim().replace(/^\/+|\/+$/g, "");
+          const subpathFirst = rawSubpath.split("/")[0]?.toLowerCase() || "";
+          const mappedTab = rawSection === "browser-use"
+            ? "browser"
+            : rawSection === "computer-use"
+              ? "computerUse"
+              : (SETTINGS_SECTION_MAP[rawSection]
+                || (subpathFirst ? SETTINGS_SECTION_MAP[subpathFirst] : undefined)
+                || "general");
+          if (mappedTab === "browser" && subpathFirst) {
+            const validBrowserSections = new Set(["general", "history", "downloads", "passwords", "contacts", "sites", "extensions"]);
+            if (validBrowserSections.has(subpathFirst)) {
+              useAppStore.getState().setBrowserSettingsSection(
+                subpathFirst as "general" | "history" | "downloads" | "passwords" | "contacts" | "sites" | "extensions",
+              );
+            }
+          }
+          const searchQuery = target.params?.search || target.params?.q || target.params?.query || "";
+          openSettings(mappedTab, searchQuery ? { integrationSearch: searchQuery } : undefined);
+          if (rawSubpath || target.sectionPath || target.app || target.params || target.hash) {
+            publishSettingsDeepLink({
+              section: mappedTab,
+              subpath: rawSubpath || undefined,
+              sectionPath: target.sectionPath || undefined,
+              app: target.app || undefined,
+              params: target.params,
+              hash: target.hash,
+            });
+          }
+        }
+      } else if (target.kind === "plugins") {
+        const store = useAppStore.getState();
+        if (!store.skillsMarketplaceOpen) store.toggleSkillsMarketplace("app", "plugins");
+        const marketplaceCategory = target.marketplace?.trim() || "";
+        useAppStore.setState({
+          skillsMarketplaceTab: "plugins",
+          ...(target.pluginId ? { skillsMarketplaceSelectedPluginId: target.pluginId } : {}),
+          ...(marketplaceCategory ? { skillsMarketplaceSelectedCategoryId: marketplaceCategory } : {}),
+        });
+        if (target.action === "install" || target.marketplace || target.marketplacePath || target.hostId || target.mode) {
+          publishPluginDeepLink({
+            action: target.action ?? "open",
+            pluginId: target.pluginId,
+            hostId: target.hostId,
+            marketplace: target.marketplace,
+            marketplacePath: target.marketplacePath,
+            mode: target.mode,
+          });
+        }
+      } else if (target.kind === "skills") {
+        const store = useAppStore.getState();
+        if (!store.skillsMarketplaceOpen) store.toggleSkillsMarketplace("app", "skills");
+        useAppStore.setState({
+          skillsMarketplaceTab: "skills",
+          ...(target.category ? { skillsMarketplaceSelectedCategoryId: target.category } : {}),
+        });
+      } else if (target.kind === "automations") {
+        if (target.automationId) {
+          openAutomationById(target.automationId, {
+            edit: target.edit,
+            source: target.automationSource,
+          });
+        } else {
+          openAutomations();
+        }
+      } else if (target.kind === "review") {
+        cancelPendingReviewDeepLink();
+        const store = useAppStore.getState();
+        const reviewTarget = target as typeof target & {
+          hostId?: string;
+          account?: string;
+          baseRevision?: string;
+          headRevision?: string;
+          diffFilter?: string;
+        };
+        if (reviewTarget.pullRequest && reviewTarget.path) {
+          const prRef = parsePullRequestUrl(reviewTarget.pullRequest);
+          if (!prRef) {
+            pushToast(
+              getAppLocale() === "en-US" ? "Invalid pull request review link" : "无效的 PR 审查链接",
+              "error",
+              5000,
+            );
+          } else {
+            const requestSeq = ++reviewDeepLinkSeq;
+            const controller = new AbortController();
+            reviewDeepLinkAbort = controller;
+            const resolvedSide: "left" | "right" = reviewTarget.side === "left" ? "left" : "right";
+            const hostId = reviewTarget.hostId?.trim() || runtime()?.remoteHost?.id || "local";
+            const account = reviewTarget.account?.trim() || undefined;
+            const prTargetIdentity = {
+              provider: prRef.provider,
+              host: prRef.host,
+              owner: prRef.owner,
+              repo: prRef.repo,
+              url: prRef.url,
+            };
+            const prKey = buildPullRequestIdentityKey(prTargetIdentity, prRef.number, store.workingDirectory);
+            try {
+              const detail = await fetchWorkspacePullRequestDetail(
+                store.workingDirectory,
+                prRef.number,
+                controller.signal,
+                prTargetIdentity,
+              );
+              if (controller.signal.aborted || requestSeq !== reviewDeepLinkSeq) {
+                await desktopRuntime.ackDeepLink(payload.id);
+                return;
+              }
+              const baseRevision = reviewTarget.baseRevision
+                || detail.diffRefs?.baseSha
+                || detail.diffRefs?.startSha
+                || detail.baseRefName
+                || "";
+              const headRevision = reviewTarget.headRevision
+                || detail.diffRefs?.headSha
+                || detail.headRefOid
+                || detail.headRefName
+                || "";
+              const comparisonId = `pr-review:${JSON.stringify([
+                hostId,
+                account ?? "",
+                prKey,
+                baseRevision,
+                headRevision,
+              ])}`;
+              const detailFiles = Array.isArray(detail.files) ? detail.files : [];
+              const normalizedTargetPath = normalizeReviewRelPath(reviewTarget.path);
+              const matchedFile = detailFiles.find((file) => {
+                const currentPath = normalizeReviewRelPath(file.path);
+                const previousPath = file.previousPath ? normalizeReviewRelPath(file.previousPath) : "";
+                return currentPath === normalizedTargetPath
+                  || (resolvedSide === "left" && previousPath === normalizedTargetPath);
+              });
+              const resolvedPath = matchedFile?.path ?? reviewTarget.path;
+              const reviewFiles: Array<DiffReviewFile & { oldPath?: string }> = detailFiles.map((file) => ({
+                path: file.path,
+                ...(file.previousPath ? { oldPath: file.previousPath } : {}),
+                patch: file.patch ?? "",
+                additions: file.additions,
+                deletions: file.deletions,
+              }));
+              const combinedDiff = reviewFiles.map((file) => file.patch ?? "").filter(Boolean).join("\n");
+              const latest = useAppStore.getState();
+              if (latest.appMode === "chat") latest.setAppMode("code");
+              if (latest.settingsOpen) latest.toggleSettings();
+              useAppStore.setState({
+                pullRequestsOpen: false,
+                modelsOpen: false,
+                skillsMarketplaceOpen: false,
+              });
+              latest.setDiffReviewState({
+                requestId: comparisonId,
+                conversationId: latest.conversationId ?? undefined,
+                workspaceRoot: latest.workingDirectory,
+                toolName: `${prRef.provider === "gitlab" ? "MR" : "PR"} #${prRef.number} · ${prRef.owner}/${prRef.repo}`,
+                diff: combinedDiff,
+                files: reviewFiles,
+                selectedPath: resolvedPath,
+                status: "viewing",
+                mode: "view",
+                fileDecisions: {},
+              });
+              latest.setRightStackTab("diff");
+              if (!useAppStore.getState().rightPanelOpen) useAppStore.getState().toggleRightPanel();
+              const intent: ReviewDeepLinkIntent & {
+                requestToken?: string;
+                hostId?: string;
+                account?: string;
+                baseRevision?: string;
+                headRevision?: string;
+                comparisonId?: string;
+                provider?: "github" | "gitlab";
+                owner?: string;
+                repo?: string;
+                pullRequestNumber?: number;
+                targetPath?: string;
+              } = {
+                pullRequest: reviewTarget.pullRequest,
+                path: resolvedPath,
+                targetPath: reviewTarget.path,
+                ...(reviewTarget.line ? { line: reviewTarget.line } : {}),
+                side: resolvedSide,
+                requestToken: `review-dl:${requestSeq}:${payload.id}`,
+                hostId,
+                ...(account ? { account } : {}),
+                ...(baseRevision ? { baseRevision } : {}),
+                ...(headRevision ? { headRevision } : {}),
+                comparisonId,
+                provider: prRef.provider,
+                owner: prRef.owner,
+                repo: prRef.repo,
+                pullRequestNumber: prRef.number,
+              };
+              publishReviewDeepLink(intent);
+            } catch (error) {
+              if (!controller.signal.aborted && requestSeq === reviewDeepLinkSeq) {
+                const detailMessage = error instanceof Error && error.message ? `: ${error.message}` : "";
+                pushToast(
+                  getAppLocale() === "en-US"
+                    ? `Could not open this code review${detailMessage}`
+                    : `无法打开该代码审查${detailMessage}`,
+                  "error",
+                  5000,
+                );
+              }
+            } finally {
+              if (reviewDeepLinkAbort === controller) {
+                reviewDeepLinkAbort = null;
+              }
+            }
+          }
+        } else if (reviewTarget.pullRequest) {
+          requestPullRequestSelection(reviewTarget.pullRequest);
+          store.setPullRequestsOpen(true);
+        } else if (reviewTarget.path) {
+          const explicitSource = reviewTarget.diffFilter && VALID_GIT_DIFF_SOURCES.has(reviewTarget.diffFilter as GitDiffSource)
+            ? (reviewTarget.diffFilter as GitDiffSource)
+            : undefined;
+          if (reviewTarget.side || explicitSource || reviewTarget.diffFilter) {
+            const requestToken = `review-dl:${++reviewDeepLinkSeq}:${payload.id}`;
+            publishReviewDeepLink({
+              path: reviewTarget.path,
+              ...(reviewTarget.line ? { line: reviewTarget.line } : {}),
+              ...(reviewTarget.side ? { side: reviewTarget.side } : {}),
+              ...(reviewTarget.diffFilter ? { diffFilter: reviewTarget.diffFilter } : {}),
+              requestToken,
+            } as ReviewDeepLinkIntent);
+            // `side` ("left" | "right") selects the old/new diff column, never Git staging section.
+            store.openGitReview({
+              path: reviewTarget.path,
+              section: explicitSource === "staged" ? "staged" : "working",
+              ...(explicitSource ? { source: explicitSource } : {}),
+              workspaceRoot: store.workingDirectory,
+              conversationId: store.conversationId,
+            });
+          } else {
+            store.openEditorFile(reviewTarget.path, undefined, { line: reviewTarget.line, exact: true, preview: false });
+          }
+        } else {
+          toggleChangesPanel();
+        }
+      } else if (target.kind === "pets") {
+        openSettings("pets");
+      } else if (target.kind === "file" && target.path) {
+        await useAppStore.getState().openEditorFile(target.path, undefined, { exact: true, preview: false });
+      } else if (target.kind === "browser" && /^https?:\/\//i.test(target.url)) {
+        const browserTarget = target as {
+          kind: "browser";
+          url: string;
+          viewId?: string;
+          transferToken?: string;
+          conversationId?: string;
+        };
+        const transferredViewId = typeof browserTarget.viewId === "string" && browserTarget.viewId.trim()
+          ? browserTarget.viewId.trim()
+          : undefined;
+        const store = useAppStore.getState();
+        if (store.settingsOpen) store.toggleSettings();
+        if (store.modelsOpen || store.projectsOpen || store.skillsMarketplaceOpen) {
+          useAppStore.setState({ modelsOpen: false, projectsOpen: false, skillsMarketplaceOpen: false });
+        }
+        const openBrowserTarget = async () => {
+          const currentState = useAppStore.getState();
+          if (!browserOwnerId(currentState)) {
+            currentState.startConversationDraft({
+              ...currentNewConversationOptions(currentState),
+              ...(currentState.workingDirectory ? { workspaceRoot: currentState.workingDirectory, bindWorkspace: true } : {}),
+            });
+          }
+          const resolvedOwner = browserOwnerId(useAppStore.getState());
+          const ebApi = desktopRuntime?.embeddedBrowser as (typeof desktopRuntime.embeddedBrowser & {
+            claimTransferredView?: (payload: {
+              id?: string;
+              url: string;
+              conversationId?: string;
+              transferToken?: string;
+            }) => Promise<unknown>;
+          }) | undefined;
+          if (transferredViewId && typeof ebApi?.claimTransferredView === "function") {
+            try {
+              await ebApi.claimTransferredView({
+                id: transferredViewId,
+                url: browserTarget.url,
+                ...(resolvedOwner ? { conversationId: resolvedOwner } : {}),
+                ...(browserTarget.transferToken ? { transferToken: browserTarget.transferToken } : {}),
+              });
+            } catch {
+              // Fall back to opening via BrowserPanel navigate/create which also claims awaiting handoff views.
+            }
+          }
+          openWebInBrowser(browserTarget.url, {
+            ...(resolvedOwner ? { conversationId: resolvedOwner } : {}),
+            ...(transferredViewId ? { targetId: transferredViewId } : {}),
+          });
+        };
+        if (browserTarget.conversationId && browserTarget.conversationId !== store.conversationId) {
+          whenConversationSwitchSettled(browserTarget.conversationId, () => {
+            void openBrowserTarget();
+          });
+        } else {
+          await openBrowserTarget();
+        }
+      } else if (target.kind === "url" && /^https?:\/\//i.test(target.url)) {
+        await desktopRuntime.openExternal(target.url);
       }
       await desktopRuntime.ackDeepLink(payload.id);
     });
@@ -377,15 +1245,30 @@ export const useDesktopEvents = () => {
       for (const event of Object.keys(handlers)) {
         window.removeEventListener(event, listener);
       }
+      regionScreenshotAlive = false;
       removeDeepLinkListener?.();
+      removeTraceListener?.();
+      removeAttachImageListener?.();
+      removeRegionScreenshotListener?.();
+      removeDisplaySleepStoreSub();
+      removeDisplaySleepVoiceSub();
+      if (lastDisplaySleepBlocked) {
+        lastDisplaySleepBlocked = false;
+        void desktopRuntime?.power?.setDisplaySleepBlock?.(false)?.catch?.(() => {});
+      }
+      cancelPendingDeepLinkSwitch?.();
+      cancelPendingReviewDeepLink();
       removeMenuState();
       removeImagePreviewContext();
       observeShortcutRecording.disconnect();
       if (desktopRuntime) {
         const state = useAppStore.getState();
-        void desktopRuntime.menu.setState({ terminalEnabled: false, bottomPanelToggleEnabled: false, newProjectEnabled: false, editorFocused: false, imagePreviewOpen: false,
-          accelerators: nativeMenuAccelerators(state.shortcutBindings), acceleratorBindings: nativeMenuBindings(state.shortcutBindings), shortcutOverrides: shortcutKeymapActions(state.shortcutKeymap), shortcutRecording: false, workspaceRoot: state.workingDirectory });
+        void desktopRuntime.menu.setState({ terminalEnabled: false, bottomPanelToggleEnabled: false, newProjectEnabled: false, editorFocused: false, terminalFocused: false, textInputFocused: false, editableFocused: false, imagePreviewOpen: false,
+          accelerators: nativeMenuAccelerators(state.shortcutBindings), acceleratorBindings: nativeMenuBindings(state.shortcutBindings), shortcutOverrides: shortcutKeymapActions(state.shortcutKeymap), shortcutRecording: false, workspaceRoot: state.workingDirectory, activeConversationId: null } as Parameters<typeof desktopRuntime.menu.setState>[0]);
       }
+      dotPrefsAlive = false;
+      removeDotPrefsListener?.();
+      removeDotNotificationListener?.();
       document.removeEventListener("focusin", updateMenuState);
       document.removeEventListener("focusout", updateMenuAfterBlur);
       removeWindowFocus?.();

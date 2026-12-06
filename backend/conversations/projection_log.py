@@ -33,12 +33,18 @@ def value_change(before: Any, after: Any) -> dict[str, Any] | None:
     return {"value": after}
 
 
-def apply_value_change(before: Any, change: dict[str, Any] | None, *, in_place: bool = False) -> Any:
+def apply_value_change(
+    before: Any,
+    change: dict[str, Any] | None,
+    *,
+    in_place: bool = False,
+    copy_values: bool = False,
+) -> Any:
     """Decode a persisted change, rejecting offsets that address another base."""
     if change is None:
         return before
     if "value" in change:
-        return deepcopy(change["value"]) if in_place else change["value"]
+        return deepcopy(change["value"]) if (in_place or copy_values) else change["value"]
     if "append" in change:
         if not isinstance(before, str) or len(before) != change["at"]:
             raise ValueError("Projection text offset does not address its base")
@@ -49,7 +55,12 @@ def apply_value_change(before: Any, change: dict[str, Any] | None, *, in_place: 
         for key in change["remove"]:
             result.pop(key, None)
         for key, patch in change["fields"].items():
-            result[key] = apply_value_change(old_values[key], patch, in_place=in_place)
+            result[key] = apply_value_change(
+                old_values[key],
+                patch,
+                in_place=in_place,
+                copy_values=copy_values,
+            )
         return result
     if "items" in change:
         length = change["length"]
@@ -68,7 +79,12 @@ def apply_value_change(before: Any, change: dict[str, Any] | None, *, in_place: 
             index = int(key)
             if not 0 <= index < length:
                 raise ValueError("Projection list index does not address its base")
-            result[index] = apply_value_change(result[index] if index < original_length else None, patch, in_place=in_place)
+            result[index] = apply_value_change(
+                result[index] if index < original_length else None,
+                patch,
+                in_place=in_place,
+                copy_values=copy_values,
+            )
         return result
     raise ValueError("Unknown projection change")
 
@@ -76,6 +92,7 @@ def apply_value_change(before: Any, change: dict[str, Any] | None, *, in_place: 
 def append_projection(
     path: Path, *, committed_bytes: int, revision: int,
     previous: dict[str, Any], current: dict[str, Any], seed_revision: int | None = None,
+    sync: bool = True,
 ) -> tuple[int, dict[str, Any]]:
     """Sync the delta and return its byte position and owned materialized state.
 
@@ -85,18 +102,20 @@ def append_projection(
     entries = []
     if seed_revision is not None:
         entries.append({"revision": seed_revision, "change": {"value": previous}})
-    entries.append({"revision": revision, "change": value_change(previous, current)})
+    delta = value_change(previous, current)
+    entries.append({"revision": revision, "change": delta})
     encoded = "".join(json.dumps(entry, ensure_ascii=False, separators=(",", ":")) + "\n" for entry in entries).encode("utf-8")
-    # Reuse the serialization ownership boundary. Only changed values cross
-    # JSON; unchanged branches stay with the prior repository-owned cache.
-    owned = apply_value_change(previous, json.loads(encoded.splitlines()[-1])["change"])
+    # Own only changed leaf values directly without re-parsing the serialized
+    # JSON buffer; unchanged branches stay shared with the prior repository cache.
+    owned = previous if delta is None else apply_value_change(previous, delta, copy_values=True)
     path = materialize_history_for_append(path)
     with path.open("r+b" if path.exists() else "w+b") as handle:
         handle.seek(committed_bytes)
         handle.truncate()
         handle.write(encoded)
         handle.flush()
-        os.fsync(handle.fileno())
+        if sync:
+            os.fsync(handle.fileno())
         return handle.tell(), owned
 
 

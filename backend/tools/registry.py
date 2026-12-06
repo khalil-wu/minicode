@@ -25,7 +25,7 @@ from backend.async_cleanup import (
     cancel_and_drain_receipt,
 )
 from backend.tools.base import (
-    BaseTool, PermissionLevel, ToolCallAborted, ToolCallBlocked,
+    BaseTool, FatalToolError, PermissionLevel, ToolCallAborted, ToolCallBlocked,
     ToolCallCompleted, ToolCallFailed, ToolCallOutcome, ToolResult,
     execution_exception_result, validate_tool_input,
 )
@@ -587,6 +587,8 @@ class CapabilityRegistry:
                     getattr(spec, "toolset", ""),
                     getattr(spec, "exposure", ""),
                     bool(getattr(spec, "always_load", False)),
+                    bool(getattr(spec, "third_party", False)),
+                    getattr(spec, "namespace", ""),
                     self._model_description_for_tool(tool, active_policy, tool_specs=tool_specs)
                     if isinstance(tool, ToolSearchTool) else "",
                 )
@@ -744,7 +746,12 @@ class CapabilityRegistry:
             for v in direct_views
         ]
         if active_policy.code_mode_only and not active_policy.nested_surface and "tool_exec" in visible_names:
-            from backend.tools.schema import code_mode_parameters
+            from backend.tools.schema import (
+                CODE_MODE_MCP_TYPESCRIPT_PREAMBLE,
+                code_mode_mcp_structured_content_schema,
+                code_mode_parameters,
+                code_mode_tool_name,
+            )
 
             nested_schemas = self._schemas_from_specs(
                 tool_specs,
@@ -755,19 +762,47 @@ class CapabilityRegistry:
                 eager_only=active_policy.strict_third_party,
             )
             catalog = []
+            seen_public_names: set[str] = set()
+            has_mcp_tools = False
             for nested in nested_schemas:
                 function = nested.get("function") or {}
-                name = function.get("name")
-                if not name or name in {"tool_exec", "tool_wait"} or name == "tool_search" and name in visible_names:
+                raw_name = function.get("name")
+                if not raw_name or raw_name in {"tool_exec", "tool_wait"} or (raw_name == "tool_search" and raw_name in visible_names):
                     continue
-                parameters = function.get("parameters") or {}
-                args = code_mode_parameters(parameters)
+                public_name = code_mode_tool_name(nested)
+                if public_name in seen_public_names:
+                    continue
+                seen_public_names.add(public_name)
+                if nested.get("_minicode_freeform"):
+                    args = "input: string"
+                else:
+                    parameters = function.get("parameters") or {}
+                    args = code_mode_parameters(parameters)
                 result_schema = nested.get("_minicode_output_schema")
-                result_type = f" -> Promise<{code_mode_parameters(result_schema)}>" if result_schema is not None else ""
+                structured_mcp = code_mode_mcp_structured_content_schema(result_schema)
+                is_mcp = raw_name.startswith("mcp__") or structured_mcp is not None
+                if is_mcp:
+                    has_mcp_tools = True
+                if structured_mcp is not None:
+                    structured_type = code_mode_parameters(structured_mcp)
+                    result_type = (
+                        " -> Promise<CallToolResult>"
+                        if structured_type == "unknown"
+                        else f" -> Promise<CallToolResult<{structured_type}>>"
+                    )
+                elif result_schema is not None:
+                    result_type = f" -> Promise<{code_mode_parameters(result_schema)}>"
+                elif is_mcp:
+                    result_type = " -> Promise<CallToolResult>"
+                else:
+                    result_type = ""
                 description = str(function.get("description") or "")
-                accessor = f"tools.{name}" if name.isidentifier() else f"tools[{json.dumps(name)}]"
+                accessor = f"tools.{public_name}" if public_name.isidentifier() else f"tools[{json.dumps(public_name)}]"
                 catalog.append(f"- {accessor}({args}){result_type}: {description}")
-            directory = "\n\nNested tools available through tools.name(args):\n" + "\n".join(catalog)
+            directory = ""
+            if has_mcp_tools:
+                directory += f"\n\nShared MCP Types:\n```ts\n{CODE_MODE_MCP_TYPESCRIPT_PREAMBLE}\n```"
+            directory += "\n\nNested tools available through tools.name(args):\n" + "\n".join(catalog)
             directory += "\nUse ALL_TOOLS to inspect complete schemas before calling unfamiliar tools."
             for schema in schemas:
                 if schema["function"]["name"] == "tool_exec":
@@ -791,6 +826,7 @@ class CapabilityRegistry:
         *,
         context: ToolExecutionContext | None = None,
         expected_policy_identity: str = "",
+        expected_tool_revision: str = "",
         prepared_tool: BaseTool | None = None,
     ) -> ToolResult:
         tool = prepared_tool if prepared_tool is not None else self._tools.get(name)
@@ -808,6 +844,9 @@ class CapabilityRegistry:
                 status="blocked", error_kind="approval_stale"), ToolCallBlocked())
         if expected_policy_identity and tool.policy_identity != expected_policy_identity:
             return finish(ToolResult(content="The tool identity changed while this request was pending; submit the action again.",
+                is_error=True, status="blocked", error_kind="approval_stale"), ToolCallBlocked())
+        if expected_tool_revision and str(getattr(tool, "approval_revision", "") or "").strip() != expected_tool_revision:
+            return finish(ToolResult(content="The tool definition changed while this request was pending; submit the action again.",
                 is_error=True, status="blocked", error_kind="approval_stale"), ToolCallBlocked())
 
         validation_error = validate_tool_input(tool, args)
@@ -895,6 +934,9 @@ class CapabilityRegistry:
             _publish_registry_cleanup_receipt(context, name, receipt, reason=cancel_reason)
             _record_goal_tool_outcome(context, tool, ToolCallAborted())
             raise
+        except FatalToolError:
+            _record_goal_tool_outcome(context, tool, ToolCallFailed(handler_executed=True))
+            raise
         except Exception as exc:
             result = execution_exception_result(exc, label=f"Tool '{name}' execution")
             if context is not None:
@@ -910,7 +952,12 @@ class CapabilityRegistry:
                     timeout=CANCELLATION_DRAIN_TIMEOUT_SECONDS,
                     label=f"registry cancellation waiter {name}",
                 )
-        return finish(result, ToolCallCompleted(success=not result.is_error))
+        outcome = (
+            result.tool_call_outcome
+            if result.tool_call_outcome is not None
+            else ToolCallCompleted(success=not result.is_error)
+        )
+        return finish(result, outcome)
 
 
     def list_tools(self) -> list[str]:
@@ -991,6 +1038,18 @@ class CapabilityRegistry:
             "deferred_bridge": deferred_bridge,
             "skill_catalog": bool(self._skills),
         }
+
+    async def aclose(self) -> None:
+        """Close any registered tools that hold async network/client resources."""
+        for tool in list(self._tools.values()):
+            closer = getattr(tool, "aclose", None)
+            if callable(closer):
+                try:
+                    maybe = closer()
+                    if asyncio.iscoroutine(maybe) or hasattr(maybe, "__await__"):
+                        await maybe
+                except Exception:
+                    logger.debug("Tool %s aclose() failed", getattr(tool, "name", tool), exc_info=True)
 
     def _touch(self) -> None:
         self._version += 1

@@ -160,7 +160,7 @@
   border-radius: 5px;
   cursor: pointer;
 }
-.live-markdown-editor .live-md-icon-button:hover { background: var(--vscode-toolbar-hoverBackground, var(--hover-bg)); }
+.live-markdown-editor .live-md-icon-button:hover { background: var(--vscode-toolbar-hoverBackground, var(--surface-hover)); }
 .live-markdown-editor .cm-panel.cm-search.live-md-find-widget .live-md-toggle-replace {
   position: absolute;
   inset: 0 auto 0 0;

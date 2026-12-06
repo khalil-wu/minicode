@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useAppStore } from "../stores";
 import { getWebSocket } from "./useWebSocket";
 import { apiBase, authHeaders, errorMessageFromResponseText, fetchWithTimeout } from "../protocol/api";
@@ -14,6 +14,36 @@ export type OfficialAgentSelection = {
 };
 type Snapshot = { owner: string; selection?: OfficialAgentSelection; error?: string };
 const changedEvent = "official-agents:connections-changed";
+
+const cachedSelections = new Map<string, OfficialAgentSelection>();
+const cacheListeners = new Set<() => void>();
+const notifySelectionCache = () => { for (const listener of cacheListeners) listener(); };
+const writeSelectionCache = (conversationId: string | null | undefined, selection: OfficialAgentSelection | undefined) => {
+  const key = String(conversationId || "").trim();
+  if (!key) return;
+  if (selection) cachedSelections.set(key, selection);
+  else cachedSelections.delete(key);
+  notifySelectionCache();
+};
+const subscribeSelectionCache = (listener: () => void) => {
+  cacheListeners.add(listener);
+  return () => { cacheListeners.delete(listener); };
+};
+
+/** Reactive read of the last fetched official-account binding for a conversation (shared by FooterRow, Composer, ChatPane). */
+export function useCachedOfficialAgentSelection(conversationId: string | null | undefined): OfficialAgentSelection | undefined {
+  const key = String(conversationId || "").trim();
+  return useSyncExternalStore(
+    subscribeSelectionCache,
+    () => (key ? cachedSelections.get(key) : undefined),
+    () => undefined,
+  );
+}
+
+export const resetOfficialSelectionCacheForTests = () => {
+  cachedSelections.clear();
+  notifySelectionCache();
+};
 
 export const notifyOfficialAgentsChanged = () => { window.dispatchEvent(new Event(changedEvent)); };
 export const officialAgentUnavailableMessage = (reason?: string | null): TranslationKey | "" => {
@@ -56,7 +86,10 @@ export function useOfficialAgentSelection(visible: boolean) {
       if (!response.ok) throw new Error(errorMessageFromResponseText(await response.text(), response.statusText));
       return await response.json() as OfficialAgentSelection;
     }).then(selection => {
-      if (!controller.signal.aborted && currentOwner.current === owner && epoch.current === revision) setSnapshot({ owner, selection });
+      if (!controller.signal.aborted && currentOwner.current === owner && epoch.current === revision) {
+        setSnapshot({ owner, selection });
+        writeSelectionCache(conversationId, selection);
+      }
     }).catch((error: unknown) => {
       if (!controller.signal.aborted && currentOwner.current === owner && epoch.current === revision) setSnapshot(previous => ({
         ...(previous.owner === owner ? previous : {}), owner, error: error instanceof Error ? error.message : String(error),
@@ -92,20 +125,28 @@ export function useOfficialAgentSelection(visible: boolean) {
       const selection = await response.json() as OfficialAgentSelection;
       if (owned()) {
         setSnapshot({ owner, selection });
+        writeSelectionCache(conversationId, selection);
         onSuccess?.();
+        return true;
       }
-      return true;
+      return false;
     } catch (error) {
       if (owned()) pushToast(error instanceof Error ? error.message : String(error), "error");
       return false;
     } finally { if (owned()) { mutation.current = undefined; setBusy(false); } }
-  }, [active, blocked, owner, route]);
+  }, [active, blocked, conversationId, owner, route]);
 
-  const select = async (model: string, reasoning_effort?: string | null) => {
-    if (!active || blocked || mutation.current || !current?.selection?.binding || current.selection.unavailable_reason
-      || (model === current.selection.binding.model && (reasoning_effort ?? undefined) === current.selection.binding.reasoning_effort)) return;
-    await mutate("PATCH", { model, ...(reasoning_effort !== undefined ? { reasoning_effort } : {}) });
-  };
+  const select = useCallback(async (model: string, reasoning_effort?: string | null): Promise<boolean> => {
+    if (!active || blocked || mutation.current || !current?.selection?.binding || current.selection.unavailable_reason) {
+      return false;
+    }
+    const currentEffort = current.selection.binding.reasoning_effort ?? undefined;
+    const requestedEffort = reasoning_effort === undefined ? currentEffort : (reasoning_effort ?? undefined);
+    if (model === current.selection.binding.model && requestedEffort === currentEffort) {
+      return true;
+    }
+    return mutate("PATCH", { model, ...(reasoning_effort !== undefined ? { reasoning_effort } : {}) }, notifyOfficialAgentsChanged);
+  }, [active, blocked, current?.selection?.binding, current?.selection?.unavailable_reason, mutate]);
 
   const rebind = useCallback(async (connectionId: string, model: string, reasoning_effort?: string | null) => {
     return mutate("PUT", {

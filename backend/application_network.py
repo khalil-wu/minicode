@@ -247,6 +247,12 @@ def application_network_policy():
 
 
 def reload_application_config(loader, *, invalidate=False, revoke_destinations=()):
+    try:
+        from backend.llm.model_runtime_definitions import clear_api_key_cache
+
+        clear_api_key_cache()
+    except Exception:
+        pass
     return _owner.load_config(loader, invalidate=invalidate, revoke_destinations=revoke_destinations) if _owner is not None else loader()
 
 
@@ -316,13 +322,14 @@ class ApplicationResponse(httpx.Response):
 
 class ApplicationHttpClient(httpx.AsyncClient):
     """Check each URL before lazily resolving its proxy/transport route."""
-    def __init__(self, policy, factory, *, owns_clients=True, **kwargs):
+    def __init__(self, policy, factory, *, owns_clients=True, route_key_fn=None, **kwargs):
         # send() delegates to admitted route clients. A second TLS transport
         # here is unused and reloads the complete CA bundle on Windows.
         kwargs["transport"] = httpx.AsyncBaseTransport()
         super().__init__(trust_env=False, **kwargs)
         self.policy, self.factory = policy, factory
         self.owns_clients = owns_clients
+        self._route_key_fn = route_key_fn
         self.routes = {}
         self._route_build_lock = asyncio.Lock()
 
@@ -334,7 +341,10 @@ class ApplicationHttpClient(httpx.AsyncClient):
         while True:
             destination = str(request.url)
             permit = self.policy.acquire(destination)
-            route = (request.url.scheme, request.url.netloc)
+            if self._route_key_fn is not None:
+                route = await to_thread_cancel_safe(self._route_key_fn, destination)
+            else:
+                route = (request.url.scheme, request.url.netloc)
             # factory owns proxy resolution, so it must remain inside admission.
             if route not in self.routes:
                 async with self._route_build_lock:
@@ -396,8 +406,14 @@ def application_http_ssl_context() -> ssl.SSLContext:
 
 
 def application_http_client(url, *, policy=None, proxy_mode="inherit", **kwargs):
-    from backend.llm.proxy_policy import provider_httpx_proxy_kwargs
+    from backend.llm.proxy_policy import (
+        has_active_pac_proxy,
+        provider_httpx_proxy_kwargs,
+        provider_proxy_url_for_base_url,
+    )
     policy = policy if policy is not None else application_network_policy()
+    has_custom_transport = kwargs.get("transport") is not None
+
     def create(destination):
         options = dict(kwargs)
         # Explicit TLS contexts/roots and client certificates keep their own
@@ -405,7 +421,19 @@ def application_http_client(url, *, policy=None, proxy_mode="inherit", **kwargs)
         if options.get("transport") is None and options.get("verify", True) is True and not options.get("cert"):
             options["verify"] = application_http_ssl_context()
         return httpx.AsyncClient(**options, **provider_httpx_proxy_kwargs(destination, proxy_mode=proxy_mode))
-    return ApplicationHttpClient(policy, create, **kwargs) if policy.managed else create(url)
+
+    def route_key(destination):
+        parsed = urlsplit(destination)
+        if not has_custom_transport and has_active_pac_proxy(proxy_mode=proxy_mode):
+            resolved_proxy = provider_proxy_url_for_base_url(destination, proxy_mode=proxy_mode)
+            return (parsed.scheme, parsed.netloc, resolved_proxy)
+        return (parsed.scheme, parsed.netloc)
+
+    if policy.managed:
+        return ApplicationHttpClient(policy, create, route_key_fn=route_key, **kwargs)
+    if not has_custom_transport and has_active_pac_proxy(proxy_mode=proxy_mode):
+        return ApplicationHttpClient(policy, create, route_key_fn=route_key, **kwargs)
+    return create(url)
 
 
 class ApplicationWebSocket:

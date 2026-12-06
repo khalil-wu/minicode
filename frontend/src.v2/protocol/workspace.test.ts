@@ -64,6 +64,35 @@ describe("listWorkspaceTree", () => {
 
     await expect(listWorkspaceTree("C:\\Desktop\\MiniCode", ".")).rejects.toThrow(/Could not load file tree.*API request failed/i);
   });
+
+  it("AUDIT261205-FE-013: forwards AbortSignal and preserves AbortError on directory cancellation", async () => {
+    const controller = new AbortController();
+    let capturedSignal: AbortSignal | null | undefined;
+    const fetchMock = vi.fn((_url: string, init?: RequestInit) => {
+      capturedSignal = init?.signal;
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => {
+          const err = new Error("Aborted");
+          err.name = "AbortError";
+          reject(err);
+        });
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { listWorkspaceTree } = await loadWorkspace();
+    const pending = listWorkspaceTree("/repo", "src/lib", undefined, controller.signal);
+    expect(capturedSignal).toBeInstanceOf(AbortSignal);
+    expect(capturedSignal?.aborted).toBe(false);
+    controller.abort();
+
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    expect(capturedSignal?.aborted).toBe(true);
+    expect(fetchMock).toHaveBeenCalledWith(
+      "http://127.0.0.1:5173/api/workspace/tree?workspace_root=%2Frepo&path=src%2Flib",
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
+  });
 });
 
 describe("workspace request errors", () => {
@@ -132,5 +161,59 @@ describe("workspace request errors", () => {
     const url = new URL(fetchMock.mock.calls[0][0]);
     expect(url.searchParams.get("workspace_root")).toBe("C:\\项目 A");
     expect(url.searchParams.get("file")).toBe("报告[1].txt");
+  });
+
+  it("W10SELF-02: sends worktree_path and repo_root as query parameters on worktree restore", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      restored: true,
+      snapshot_id: "snap-1",
+      path: "/home/dev/.minicode/worktrees/ab12/repo",
+      branch: "minicode/c1",
+    })));
+    vi.stubGlobal("fetch", fetchMock);
+    const { restoreWorkspaceGitWorktree } = await loadWorkspace();
+
+    await restoreWorkspaceGitWorktree("/repo", "snap-1", "/home/dev/.minicode/worktrees/ab12/repo", {
+      worktreePath: "/home/dev/.minicode/worktrees/ab12/repo",
+      repoRoot: "/repo",
+    });
+
+    const url = new URL(fetchMock.mock.calls[0][0]);
+    expect(url.pathname).toBe("/api/workspace/git/worktree/restore");
+    expect(url.searchParams.get("workspace_root")).toBe("/repo");
+    expect(url.searchParams.get("worktree_path")).toBe("/home/dev/.minicode/worktrees/ab12/repo");
+    expect(url.searchParams.get("repo_root")).toBe("/repo");
+    const parsedBody = JSON.parse(String(fetchMock.mock.calls[0][1]?.body ?? "{}"));
+    expect(parsedBody).toEqual({
+      snapshot_id: "snap-1",
+      dest: "/home/dev/.minicode/worktrees/ab12/repo",
+    });
+  });
+
+  it("W5FE1-04: preserves path_uri/has_children and safely round-trips remote file:// URIs with %, #, ?", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      workspace_root: "file://remote-host/repo",
+      requested_path: ".",
+      entries: [{
+        name: "100% #draft?v=1.md",
+        path: "notes/100% #draft?v=1.md",
+        path_uri: "file://remote-host/repo/notes/100%25%20%23draft%3Fv%3D1.md",
+        is_dir: false,
+        has_children: false,
+      }],
+    }), { status: 200, headers: { "content-type": "application/json" } }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { listWorkspaceTree } = await loadWorkspace();
+    const { workspaceRequestPath } = await import("./workspace-request-path");
+    const tree = await listWorkspaceTree("file://remote-host/repo", ".");
+    expect(tree?.children?.[0]).toMatchObject({
+      name: "100% #draft?v=1.md",
+      path: "notes/100% #draft?v=1.md",
+      path_uri: "file://remote-host/repo/notes/100%25%20%23draft%3Fv%3D1.md",
+      has_children: false,
+    });
+    expect(workspaceRequestPath(tree!.children![0].path_uri!, "file://remote-host/repo")).toBe("notes/100% #draft?v=1.md");
+    expect(workspaceRequestPath("file://remote-host/repo/notes/100%.md", "file://remote-host/repo")).toBe("notes/100%.md");
   });
 });

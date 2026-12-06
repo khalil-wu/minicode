@@ -53,6 +53,14 @@ from backend.tools.base import (
 
 logger = logging.getLogger(__name__)
 
+# Hardcode the system Seatbelt binary path (matching Codex `MACOS_PATH_TO_SEATBELT_EXECUTABLE`)
+# so PATH hijacking cannot substitute a fake `sandbox-exec`.
+MACOS_SEATBELT_EXECUTABLE = "/usr/bin/sandbox-exec"
+
+
+def _macos_seatbelt_available() -> bool:
+    return os.path.isfile(MACOS_SEATBELT_EXECUTABLE) and os.access(MACOS_SEATBELT_EXECUTABLE, os.X_OK)
+
 # Compatibility alias for callers that imported the former runner-local cap.
 # The actual contract is Pi's shared 2000-line/50-KiB tool-output boundary.
 MAX_OUTPUT_LENGTH = MAX_TOOL_RESULT_BYTES
@@ -523,7 +531,7 @@ class SandboxRunner:
                     deny_read_isolated=True, protected_paths_isolated=_protected_paths_fully_isolated(resolved),
                     reason=reason)
             if sys.platform == "darwin":
-                if not shutil.which("sandbox-exec") or not _seatbelt_policy_supported(resolved):
+                if not _macos_seatbelt_available() or not _seatbelt_policy_supported(resolved):
                     return SandboxCapability(False, "seatbelt", False, False,
                         reason="macOS Seatbelt sandbox is unavailable for this managed network profile")
                 return SandboxCapability(True, "seatbelt",
@@ -597,7 +605,7 @@ class SandboxRunner:
                 protected_paths_isolated=_protected_paths_fully_isolated(resolved), windows_runtime=runtime)
         if (
             sys.platform == "darwin"
-            and shutil.which("sandbox-exec")
+            and _macos_seatbelt_available()
             and _seatbelt_policy_supported(resolved)
         ):
             return SandboxCapability(
@@ -1433,7 +1441,12 @@ class SandboxRunner:
         env.setdefault("PYTHONUTF8", "1")
         env.setdefault("PYTHONIOENCODING", "utf-8")
         env.setdefault("PYTHONUNBUFFERED", "1")
-        env = {key: value for key, value in env.items() if key.upper() != "MINICODE_WINDOWS_SANDBOX_POLICY_SCOPE"}
+        env = {
+            key: value
+            for key, value in env.items()
+            if key.upper() != "MINICODE_WINDOWS_SANDBOX_POLICY_SCOPE"
+            and not key.upper().startswith("CODEX_SANDBOX_LAUNCH_")
+        }
         if self._env_filter is not None:
             env = self._env_filter(env)
         env.update(self._windows_launcher_env)
@@ -1476,32 +1489,138 @@ class SandboxRunner:
             )
 
         if capability.backend == "windows-restricted-token":
-            from backend.sandbox.windows_native import _permission_profile
-            import json
+            from backend.sandbox.windows_native import (
+                LAUNCH_PAYLOAD_ENV_ARG,
+                POLICY_SCOPE_ENV,
+                _json,
+                _permission_profile,
+                encode_launch_environment,
+                needs_launch_environment,
+                scrub_launch_transport_env,
+                scrub_offline_proxy_env,
+            )
 
+            self._windows_launcher_env = {}
             runtime = capability.windows_runtime
             effective_cwd = Path(cwd or self._policy.policy_cwd or Path.cwd()).resolve()
-            request = {"codexHome": str(runtime.home), "commandCwd": str(effective_cwd),
-                "workspaceRoots": [str(root) for root in self._policy.workspace_roots],
+            events = _resolved_path_events(resolved)
+            deny_read = list(
+                dict.fromkeys(
+                    str(path.resolve())
+                    for path, access in events
+                    if access is FileSystemAccessMode.DENY
+                )
+            )
+            deny_write = list(
+                dict.fromkeys(
+                    str(path.resolve())
+                    for path, access in events
+                    if access is not FileSystemAccessMode.WRITE
+                    and any(
+                        writable.is_path_writable(candidate)
+                        for writable in resolved.writable_roots
+                        if writable.root != Path(tempfile.gettempdir()).resolve()
+                        for candidate in (path, *path.parents)
+                    )
+                )
+            )
+            write_roots_override: list[str] | None = None
+            if not resolved.full_disk_write:
+                write_roots_override = [
+                    str(root.root.resolve())
+                    for root in resolved.writable_roots
+                    if root.root.resolve() != Path(tempfile.gettempdir()).resolve()
+                ]
+            child_env = {
+                key: value
+                for key, value in scrub_launch_transport_env(self._build_env()).items()
+                if key.upper() != POLICY_SCOPE_ENV
+            }
+            if not resolved.allow_network and not resolved.enforce_managed_network:
+                child_env = scrub_offline_proxy_env(child_env)
+            request: dict[str, Any] = {
+                "codexHome": str(runtime.home),
+                "commandCwd": str(effective_cwd),
+                "workspaceRoots": [str(root) for root in (self._policy.workspace_roots or (effective_cwd,))],
                 "permissionProfile": _permission_profile(resolved, effective_cwd),
-                "env": self._build_env(), "tty": tty,
-                "argv": list(argv) if argv is not None else ["cmd.exe", "/c", host_command or command]}
-            return [str(runtime.executable), "--launch-restricted-windows-sandbox",
-                json.dumps(request, ensure_ascii=False)]
+                "env": child_env,
+                "tty": tty,
+                "argv": list(argv) if argv is not None else ["cmd.exe", "/c", host_command or command],
+                "proxyEnforced": bool(resolved.enforce_managed_network),
+                "readRootsIncludePlatformDefaults": bool(resolved.include_platform_defaults),
+                "denyReadPathsOverride": deny_read,
+                "denyWritePathsOverride": deny_write,
+                "allowNetwork": bool(resolved.allow_network),
+                "isolateTemp": True,
+            }
+            if resolved.network_proxy_restricting_sid:
+                request["networkProxyRestrictingSid"] = resolved.network_proxy_restricting_sid
+            if write_roots_override is not None:
+                request["writeRootsOverride"] = write_roots_override
+            payload = _json(request)
+            if needs_launch_environment(payload):
+                self._windows_launcher_env = encode_launch_environment(payload)
+                return [
+                    str(runtime.executable),
+                    "--launch-restricted-windows-sandbox",
+                    LAUNCH_PAYLOAD_ENV_ARG,
+                ]
+            return [
+                str(runtime.executable),
+                "--launch-restricted-windows-sandbox",
+                payload,
+            ]
 
         if capability.backend == "bubblewrap":
             ready_path = self._prepare_bubblewrap_mount_targets(resolved)
+            seccomp_fd: int | None = None
+            if sys.platform.startswith("linux") and self._bubblewrap_mount_targets is not None:
+                from backend.sandbox.seccomp_bpf import build_linux_seccomp_bpf, seccomp_mode_for_policy
+
+                seccomp_mode, allow_all_unix = seccomp_mode_for_policy(resolved)
+                if seccomp_mode is not None:
+                    bpf_bytes = build_linux_seccomp_bpf(
+                        seccomp_mode,
+                        allow_all_unix_sockets=allow_all_unix,
+                    )
+                    if bpf_bytes:
+                        seccomp_fd = self._bubblewrap_mount_targets.seccomp_descriptor(bpf_bytes)
             return _bubblewrap_command(
                 shell_command,
                 resolved,
                 ready_path=ready_path,
                 mount_path_overrides=self._synthetic_mount_overrides,
                 private_mount_targets=self._bubblewrap_mount_targets,
+                seccomp_fd=seccomp_fd,
             )
 
         if capability.backend == "seatbelt":
+            raw_seatbelt_paths: list[Path] = [
+                *(Path(p) for p in (self._policy.writable_roots or ())),
+                *(Path(p) for p in (self._policy.workspace_roots or ())),
+            ]
+            if self._policy.workspace_root is not None:
+                raw_seatbelt_paths.append(Path(self._policy.workspace_root))
+            if cwd is not None and str(cwd).strip():
+                raw_seatbelt_paths.append(Path(cwd))
+            perm_profile = getattr(self._policy, "permission_profile", None)
+            fs_profile = getattr(perm_profile, "file_system", None)
+            for entry in getattr(fs_profile, "entries", ()) or ():
+                if getattr(entry, "access", None) is FileSystemAccessMode.WRITE:
+                    fs_path = getattr(entry, "path", None)
+                    if (
+                        getattr(fs_path, "kind", None) == "path"
+                        and getattr(fs_path, "value", None) is not None
+                    ):
+                        raw_seatbelt_paths.append(Path(fs_path.value))
+            for raw_root in raw_seatbelt_paths:
+                symlink_component = _seatbelt_nested_symlink_component(raw_root)
+                if symlink_component is not None:
+                    raise SandboxUnavailableError(
+                        f"Cannot enforce macOS Seatbelt sandbox for {raw_root} because it crosses nested symlink {symlink_component}"
+                    )
             profile = _seatbelt_profile(resolved)
-            return ["sandbox-exec", "-p", profile, "--", "sh", "-c", shell_command]
+            return [MACOS_SEATBELT_EXECUTABLE, "-p", profile, "--", "sh", "-c", shell_command]
 
         if capability.backend in {"docker", "podman"}:
             self._prepare_synthetic_mount_targets(resolved)
@@ -1515,8 +1634,13 @@ class SandboxRunner:
             )
 
         if capability.backend == "windows-elevated-wfp":
-            from backend.sandbox.windows_native import command_launcher_env, prepare_command
+            from backend.sandbox.windows_native import (
+                command_launcher_env,
+                pack_wrapper_args_for_launch,
+                prepare_command,
+            )
 
+            self._windows_launcher_env = {}
             effective_cwd = (
                 Path(cwd).expanduser().resolve()
                 if cwd
@@ -1554,7 +1678,10 @@ class SandboxRunner:
             self._windows_private_desktop = desktop
             self._windows_native_temp_dir = private_temp
             self._windows_native_cwd = effective_cwd
-            self._windows_launcher_env = command_launcher_env(wrapped, private_temp)
+            launcher_env = dict(command_launcher_env(wrapped, private_temp))
+            wrapped, transport_env = pack_wrapper_args_for_launch(wrapped)
+            launcher_env.update(transport_env)
+            self._windows_launcher_env = launcher_env
             return wrapped
 
         raise SandboxUnavailableError(
@@ -2246,10 +2373,45 @@ def _bubblewrap_command(
     ready_path: Path | None = None,
     mount_path_overrides: dict[str, Path] | None = None,
     private_mount_targets: BubblewrapMountTargets | None = None,
+    mask_wsl_interop: bool | None = None,
+    mask_wslg_distro: bool | None = None,
+    seccomp_fd: int | None = None,
+    daemon_socket_dirs: tuple[Path, ...] | list[Path] | None = None,
 ) -> str:
     """Build Codex-style layered mounts for a canonical filesystem policy."""
+    from backend.sandbox.daemon_mounts import (
+        append_daemon_socket_masks,
+        daemon_socket_mask_paths,
+        shared_daemon_socket_directories,
+    )
 
     resolved = _resolved_policy(policy)
+    should_mask_wslg = Path("/mnt/wslg/distro").exists() if mask_wslg_distro is None else bool(mask_wslg_distro)
+    masked_wslg_root = Path("/mnt/wslg/distro") if should_mask_wslg else None
+
+    resolved_daemon_dirs: list[Path] = []
+    seen_daemon_dirs: set[str] = set()
+    raw_daemon_dirs = (
+        tuple(daemon_socket_dirs)
+        if daemon_socket_dirs is not None
+        else tuple(d for d in shared_daemon_socket_directories() if d.exists())
+    )
+    for raw_daemon_dir in raw_daemon_dirs:
+        if sys.platform == "linux" and raw_daemon_dir.exists() and Path("/proc/self/mountinfo").exists():
+            try:
+                expanded_dirs = daemon_socket_mask_paths(raw_daemon_dir, masked_root=masked_wslg_root)
+            except PermissionError as exc:
+                raise SandboxUnavailableError(str(exc)) from exc
+            except OSError as exc:
+                raise SandboxUnavailableError(str(exc)) from exc
+        else:
+            expanded_dirs = [raw_daemon_dir]
+        for candidate_dir in expanded_dirs:
+            key = str(candidate_dir)
+            if key not in seen_daemon_dirs:
+                seen_daemon_dirs.add(key)
+                resolved_daemon_dirs.append(candidate_dir)
+
     args = [
         "bwrap",
         "--die-with-parent",
@@ -2258,12 +2420,20 @@ def _bubblewrap_command(
         "--unshare-user",
         "--unshare-uts",
         "--unshare-ipc",
+        "--cap-drop",
+        "ALL",
     ]
+    if seccomp_fd is not None:
+        args.extend(("--seccomp", str(seccomp_fd)))
     if not resolved.allow_network:
         args.append("--unshare-net")
 
     if resolved.root_read_baseline:
         args.extend(("--ro-bind", "/", "/"))
+        try:
+            append_daemon_socket_masks(args, Path("/"), resolved_daemon_dirs)
+        except PermissionError as exc:
+            raise SandboxUnavailableError(str(exc)) from exc
     else:
         args.extend(("--tmpfs", "/"))
         if resolved.include_platform_defaults:
@@ -2279,10 +2449,14 @@ def _bubblewrap_command(
             ):
                 if Path(raw_path).exists():
                     args.extend(("--ro-bind", raw_path, raw_path))
+                    try:
+                        append_daemon_socket_masks(args, Path(raw_path), resolved_daemon_dirs)
+                    except PermissionError as exc:
+                        raise SandboxUnavailableError(str(exc)) from exc
 
     # Recreate a minimal runtime after the root baseline. Later, increasingly
     # specific path mounts implement Codex's "most specific entry wins" rule.
-    args.extend(("--proc", "/proc", "--dev", "/dev"))
+    args.extend(("--proc", "/proc", "--dev", "/dev", "--bind-try", "/dev/shm", "/dev/shm"))
     denied_roots = [
         path.expanduser().absolute()
         for path, access in _resolved_path_events(resolved)
@@ -2307,6 +2481,11 @@ def _bubblewrap_command(
             access,
             denied_roots=denied_roots,
         )
+        if access in {FileSystemAccessMode.READ, FileSystemAccessMode.WRITE} and target.exists():
+            try:
+                append_daemon_socket_masks(args, target, resolved_daemon_dirs)
+            except PermissionError as exc:
+                raise SandboxUnavailableError(str(exc)) from exc
         if private_mount_targets is not None and access is FileSystemAccessMode.WRITE and target.exists():
             registry = private_mount_targets.registry_root
             registry_mount = registry if registry.is_relative_to(target) else target if target.is_relative_to(registry) else None
@@ -2315,6 +2494,18 @@ def _bubblewrap_command(
                 # bind exposes it, before a later deny can hide its parent.
                 registry.mkdir(parents=True, exist_ok=True)
                 args.extend(("--ro-bind", str(registry_mount), str(registry_mount)))
+                try:
+                    append_daemon_socket_masks(args, registry_mount, resolved_daemon_dirs)
+                except PermissionError as exc:
+                    raise SandboxUnavailableError(str(exc)) from exc
+
+    # Mask WSL interop sockets (/run/WSL) and WSLg duplicate distro root (/mnt/wslg/distro)
+    # after all filesystem binds so processes inside bwrap cannot bypass filesystem isolation.
+    should_mask_wsl = Path("/run/WSL").exists() if mask_wsl_interop is None else bool(mask_wsl_interop)
+    if should_mask_wsl:
+        args.extend(("--tmpfs", "/run/WSL"))
+    if should_mask_wslg:
+        args.extend(("--perms", "000", "--tmpfs", "/mnt/wslg/distro", "--remount-ro", "/mnt/wslg/distro"))
 
     if ready_path is not None:
         args.extend(("--bind", str(ready_path), "/dev/minicode-control-ready"))
@@ -2324,10 +2515,52 @@ def _bubblewrap_command(
     return " ".join(_shell_quote(part) for part in args)
 
 
+_MACOS_TOP_LEVEL_SYSTEM_ALIASES = frozenset({"tmp", "var", "etc"})
+
+
+def _seatbelt_nested_symlink_component(path: Path) -> Path | None:
+    """Return the first user-controllable symlink component, matching Codex `nested_symlink_component`.
+
+    Exempts macOS top-level system aliases (`/tmp`, `/var`, `/etc`).
+    """
+    raw = path.expanduser().absolute()
+    if len(raw.parts) <= 1:
+        return None
+    current = Path(raw.parts[0])
+    for index, part in enumerate(raw.parts[1:], start=1):
+        current = current / part
+        if index == 1 and current.parent == Path("/") and part in _MACOS_TOP_LEVEL_SYSTEM_ALIASES:
+            continue
+        try:
+            if current.is_symlink():
+                return current
+        except OSError:
+            continue
+    return None
+
+
 def _seatbelt_profile(
     policy: ResolvedSandboxPolicy | SandboxPolicy,
+    *,
+    daemon_socket_dirs: tuple[Path, ...] | list[Path] | None = None,
 ) -> str:
     resolved = _resolved_policy(policy)
+
+    # Reject user-controllable nested symlinks on writable roots and protected subpaths
+    # (matching codex-rs/sandboxing/src/seatbelt.rs:400-442).
+    for root in resolved.writable_roots:
+        for candidate in (root.root, *root.read_only_subpaths):
+            symlink_component = _seatbelt_nested_symlink_component(candidate)
+            if symlink_component is not None:
+                raise SandboxUnavailableError(
+                    f"Cannot enforce macOS Seatbelt sandbox for {candidate} because it crosses nested symlink {symlink_component}"
+                )
+    for unreadable in resolved.unreadable_roots:
+        symlink_component = _seatbelt_nested_symlink_component(unreadable)
+        if symlink_component is not None:
+            raise SandboxUnavailableError(
+                f"Cannot enforce macOS Seatbelt sandbox for {unreadable} because it crosses nested symlink {symlink_component}"
+            )
 
     def literal(path: Path) -> str:
         return str(path).replace("\\", "\\\\").replace('"', '\\"')
@@ -2341,9 +2574,32 @@ def _seatbelt_profile(
         # carveout, matching Codex's macOS profile generation.
         return f'(literal "{escaped}") (subpath "{escaped}")'
 
+    def _path_variants(path: Path) -> tuple[Path, ...]:
+        variants: list[Path] = [path]
+        try:
+            canon = path.resolve(strict=False)
+            if canon != path:
+                variants.append(canon)
+        except OSError:
+            pass
+        return tuple(variants)
+
+    def _collect_protected_ancestors(root_path: Path, protected_path: Path, out: set[Path]) -> None:
+        root_variants = _path_variants(root_path)
+        for candidate in _path_variants(protected_path):
+            for ancestor in candidate.parents:
+                if any(ancestor == rv or ancestor.is_relative_to(rv) for rv in root_variants):
+                    out.add(ancestor)
+                else:
+                    break
+
     rules = ["(version 1)", "(deny default)"]
     rules.append("(allow process-exec)")
     rules.append("(allow process-fork)")
+    rules.append("(allow signal (target same-sandbox))")
+    rules.append("(allow process-info* (target same-sandbox))")
+    rules.append("(allow ipc-posix-sem)")
+    rules.append("(allow pseudo-tty)")
     rules.append('(allow file-write-data (require-all (path "/dev/null") (vnode-type CHARACTER-DEVICE)))')
     rules.append("(allow sysctl-read)")
     rules.append(MACOS_MACH_LOOKUP_DEFAULTS)
@@ -2353,30 +2609,64 @@ def _seatbelt_profile(
         rules.append(MACOS_READ_ONLY_PLATFORM_DEFAULTS)
     if resolved.root_write_baseline:
         rules.append("(allow file-write*)")
+
+    # Phase 1: Emit ALL allow rules BEFORE any deny rules so overlapping writable
+    # roots can never override prior carveouts under Seatbelt's last-match-wins semantics.
     for root in resolved.readable_roots:
         rules.append(f"(allow file-read* {filters_for(root)})")
     for root in resolved.writable_roots:
         rules.append(f"(allow file-read* file-write* {filters_for(root.root)})")
+
+    # Phase 2: Emit ALL read-only carveouts, protected metadata denies, and unreadable roots.
+    protected_ancestors: set[Path] = set()
+    for root in resolved.writable_roots:
+        for rv in _path_variants(root.root):
+            protected_ancestors.add(rv)
         for readonly in root.read_only_subpaths:
             rules.append(f"(deny file-write* {filters_for(readonly)})")
+            _collect_protected_ancestors(root.root, readonly, protected_ancestors)
         for name in root.protected_metadata_names:
             protected = root.root / name
             if protected not in root.read_only_subpaths:
                 rules.append(
                     f"(deny file-write* {filters_for(protected, directory=_protected_metadata_target_is_directory(name))})"
                 )
-    for root in resolved.unreadable_roots:
+            _collect_protected_ancestors(root.root, protected, protected_ancestors)
+    for unreadable in resolved.unreadable_roots:
         rules.append(
-            f"(deny file-read* file-read-metadata file-write* {filters_for(root)})"
+            f"(deny file-read* file-read-metadata file-write* {filters_for(unreadable)})"
         )
+        for root in resolved.writable_roots:
+            _collect_protected_ancestors(root.root, unreadable, protected_ancestors)
+
+    glob_ancestor_deny_rules: list[str] = []
     for pattern in resolved.unreadable_globs:
         patterns = {pattern}
         canonical = _canonicalized_glob_static_prefix(pattern)
         if canonical:
             patterns.add(canonical)
         for candidate in sorted(patterns):
-            regex = _seatbelt_regex_for_unreadable_glob(candidate).replace('"', '\\"')
-            rules.append(f'(deny file-read* file-read-metadata file-write* (regex #"{regex}"))')
+            global_literal_basename = (
+                candidate.startswith("/**/")
+                and candidate[4:] not in {"", ".", ".."}
+                and not any(ch in candidate[4:] for ch in "/*?[]{}\\")
+            )
+            regex = _seatbelt_regex_for_unreadable_glob(candidate)
+            if global_literal_basename and regex.endswith("$"):
+                regex = regex[:-1] + "(/.*)?$"
+            escaped_regex = regex.replace('"', '\\"')
+            rules.append(f'(deny file-read* file-read-metadata file-write* (regex #"{escaped_regex}"))')
+            if global_literal_basename:
+                continue
+            for ancestor in Path(candidate).parents:
+                ancestor_str = str(ancestor)
+                if not ancestor_str or ancestor_str == ".":
+                    continue
+                ancestor_regex = _seatbelt_regex_for_unreadable_glob(ancestor_str, exact=True).replace('"', '\\"')
+                glob_ancestor_deny_rules.append(
+                    f'(deny file-write-unlink (require-all (vnode-type DIRECTORY) (regex #"{ancestor_regex}")))'
+                )
+
     if resolved.enforce_managed_network:
         from collections.abc import Mapping
 
@@ -2413,16 +2703,43 @@ def _seatbelt_profile(
                 rules.append(f'(allow network-bind (local unix-socket (path-literal "{escaped_socket}")))')
     elif resolved.allow_network:
         rules.append("(allow network*)")
+
+    # Phase 3 (LAST): Keep daemon socket denies (higher priority than global
+    # unix-socket allowlists), ancestor directory file-write-unlink denies, and
+    # destructive fcntl denies at the very end so no broader allowance can reopen them.
+    if not resolved.root_write_baseline:
+        from backend.sandbox.daemon_mounts import (
+            seatbelt_daemon_protection_policy,
+            shared_daemon_socket_directories,
+        )
+
+        protected_daemon_dirs = (
+            tuple(daemon_socket_dirs)
+            if daemon_socket_dirs is not None
+            else shared_daemon_socket_directories()
+        )
+        for daemon_dir in protected_daemon_dirs:
+            rules.append(seatbelt_daemon_protection_policy(daemon_dir))
+    for ancestor in sorted(protected_ancestors, key=str):
+        escaped_ancestor = literal(ancestor)
+        rules.append(
+            f'(deny file-write-unlink (require-all (vnode-type DIRECTORY) (literal "{escaped_ancestor}")))'
+        )
+    rules.extend(dict.fromkeys(glob_ancestor_deny_rules))
+    if not resolved.root_write_baseline:
+        # F_MAKECOMPRESSED = 80, F_TRANSFEREXTENTS = 110 (codex seatbelt.rs:1027-1029)
+        rules.append("(deny system-fcntl (fcntl-command 80 110))")
     return "\n".join(rules)
 
 
 def _canonicalized_glob_static_prefix(pattern: str) -> str | None:
     wildcard_at = min(
-        (pattern.find(token) for token in ("*", "?", "[", "]") if token in pattern),
+        (pattern.find(token) for token in ("*", "?", "[", "]", "{", "\\") if token in pattern),
         default=-1,
     )
     if wildcard_at < 0:
-        return None
+        resolved_literal = str(Path(pattern).resolve(strict=False))
+        return resolved_literal if resolved_literal != pattern else None
     static_prefix = pattern[:wildcard_at]
     prefix_end = len(static_prefix) - 1 if static_prefix.endswith("/") else static_prefix.rfind("/")
     if prefix_end <= 0:
@@ -2432,9 +2749,10 @@ def _canonicalized_glob_static_prefix(pattern: str) -> str | None:
     return normalized if normalized != pattern else None
 
 
-def _seatbelt_regex_for_unreadable_glob(pattern: str) -> str:
+def _seatbelt_regex_for_unreadable_glob(pattern: str, *, exact: bool = False) -> str:
     regex = "^"
     saw_glob = False
+    alternate_depth = 0
     index = 0
     while index < len(pattern):
         char = pattern[index]
@@ -2452,6 +2770,21 @@ def _seatbelt_regex_for_unreadable_glob(pattern: str) -> str:
         elif char == "?":
             saw_glob = True
             regex += "[^/]"
+        elif char == "\\":
+            if index + 1 < len(pattern):
+                index += 1
+                regex += re.escape(pattern[index])
+            else:
+                regex += r"\\"
+        elif char == "{":
+            saw_glob = True
+            alternate_depth += 1
+            regex += "("
+        elif char == "}" and alternate_depth > 0:
+            alternate_depth -= 1
+            regex += ")"
+        elif char == "," and alternate_depth > 0:
+            regex += "|"
         elif char == "[":
             saw_glob = True
             class_end = pattern.find("]", index + 1)
@@ -2474,7 +2807,9 @@ def _seatbelt_regex_for_unreadable_glob(pattern: str) -> str:
         else:
             regex += re.escape(char)
         index += 1
-    if not saw_glob:
+    if alternate_depth > 0:
+        regex += ")" * alternate_depth
+    if not exact and not saw_glob:
         regex += "(/.*)?"
     return regex + "$"
 
@@ -2585,7 +2920,7 @@ def _protected_paths_fully_isolated(resolved: ResolvedSandboxPolicy) -> bool:
 
 
 def _protected_metadata_target_is_directory(name: str) -> bool:
-    return name.casefold() in {".git", ".minicode"}
+    return name.casefold() in {".git", ".minicode", ".codex", ".agents", ".aws"}
 
 
 def _sandbox_policy_preflight_error(resolved: ResolvedSandboxPolicy) -> str:
@@ -2841,8 +3176,23 @@ def _append_bwrap_path_event(
         args.extend(("--perms", "000", "--tmpfs", str(candidate), "--remount-ro", str(candidate)))
 
 
+def _nested_symlink_component(path: Path) -> Path | None:
+    """Return any user-controlled symlink ancestor, keeping macOS top-level aliases (/tmp, /var, /etc) compatible."""
+    current = path.expanduser().absolute()
+    while True:
+        try:
+            if current.is_symlink() and current.parent != Path("/"):
+                return current
+        except OSError:
+            pass
+        if current == current.parent:
+            break
+        current = current.parent
+    return None
+
+
 def _seatbelt_policy_supported(resolved: ResolvedSandboxPolicy) -> bool:
-    """Seatbelt deny rules cannot reopen a more-specific nested allow."""
+    """Seatbelt deny rules cannot reopen a more-specific nested allow or accept nested symlink writable roots."""
 
     for denied in resolved.unreadable_roots:
         if any(
@@ -2854,6 +3204,8 @@ def _seatbelt_policy_supported(resolved: ResolvedSandboxPolicy) -> bool:
         ):
             return False
     for writable in resolved.writable_roots:
+        if _nested_symlink_component(writable.root) is not None:
+            return False
         if any(
             other.root != writable.root and other.root.is_relative_to(readonly)
             for readonly in writable.read_only_subpaths

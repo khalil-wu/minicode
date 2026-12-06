@@ -8,9 +8,11 @@ PowerShell intentionally recognizes only the source's simple file-read form.
 from __future__ import annotations
 
 import ntpath
+import os
 import posixpath
 import re
 import shlex
+import threading
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
@@ -19,9 +21,32 @@ import tree_sitter_bash
 
 from backend.secret_redaction import redact_secrets
 
+_BASH_LANGUAGE = tree_sitter.Language(tree_sitter_bash.language())
+_BASH_PARSER_LOCAL = threading.local()
+_MAX_SHELL_UNWRAP_DEPTH = 4
+_WRAPPED_SHELLS = frozenset({"bash", "zsh", "sh"})
+_HEAD_TAIL_VALUE_FLAGS = ("-n", "-c", "--lines", "--bytes")
+
+
+def _bash_parser() -> tree_sitter.Parser:
+    parser = getattr(_BASH_PARSER_LOCAL, "parser", None)
+    if parser is None:
+        parser = tree_sitter.Parser(_BASH_LANGUAGE)
+        _BASH_PARSER_LOCAL.parser = parser
+    return parser
+
+
+_GENERIC_DISPLAY_PATH_SEGMENTS = frozenset({"build", "dist", "node_modules", "src"})
+
 
 def _short_path(path: str) -> str:
-    return path.rstrip("/\\").replace("\\", "/").rsplit("/", 1)[-1] or path
+    """Shorten a display path to its last meaningful segment, matching Codex ``short_display_path``."""
+    normalized = path.replace("\\", "/")
+    trimmed = normalized.rstrip("/")
+    for part in reversed(trimmed.split("/")):
+        if part and part not in _GENERIC_DISPLAY_PATH_SEGMENTS:
+            return part
+    return trimmed
 
 
 def _operands(args: list[str], value_flags: tuple[str, ...] = ()) -> list[str]:
@@ -56,11 +81,34 @@ def _unknown(command: str) -> list[dict[str, str]]:
     return [{"type": "unknown", "command": redact_secrets(command)}]
 
 
-def _plain_commands(script: str) -> list[list[str]] | None:
+def _extract_shell_wrapper_script(tokens: list[str]) -> str | None:
+    if not tokens:
+        return None
+    offset = 0
+    if posixpath.basename(tokens[0].replace("\\", "/")).lower() == "env":
+        offset = 1
+        while offset < len(tokens) and (
+            "=" in tokens[offset] and not tokens[offset].startswith("-")
+        ):
+            offset += 1
+    remaining = tokens[offset:]
+    if len(remaining) < 3:
+        return None
+    shell_name = posixpath.basename(remaining[0].replace("\\", "/")).lower()
+    if shell_name not in _WRAPPED_SHELLS:
+        return None
+    if len(remaining) == 3 and remaining[1] in {"-c", "-lc", "-cl"}:
+        return remaining[2]
+    if len(remaining) == 4 and remaining[1] in {"-l", "--login"} and remaining[2] == "-c":
+        return remaining[3]
+    return None
+
+
+def _plain_commands(script: str, *, _depth: int = 0) -> list[list[str]] | None:
     # The same word-only AST boundary as Codex bash.rs. In particular, nested
     # control flow, redirection, substitutions and glob expansions are Unknown.
     source = script.encode("utf-8")
-    tree = tree_sitter.Parser(tree_sitter.Language(tree_sitter_bash.language())).parse(source)
+    tree = _bash_parser().parse(source)
     if tree.root_node.has_error:
         return None
     allowed = {"program", "list", "pipeline", "command", "command_name", "word",
@@ -95,12 +143,28 @@ def _plain_commands(script: str) -> list[list[str]] | None:
             # quoted escape removal: it must not turn source text into argv.
             if word.type == "string" and re.search(r'\\[$`"\\\n]', raw[1:-1]):
                 return None
-            if word.type == "command_name" and word.named_children[0].type != "word":
+            if word.type == "command_name" and (
+                not word.named_children or word.named_children[0].type != "word"
+            ):
                 return None
-            pieces = shlex.split(raw)
+            try:
+                pieces = shlex.split(raw)
+            except ValueError:
+                return None
             if len(pieces) != 1:
                 return None
             words.append(pieces[0])
+        if not words:
+            return None
+        wrapped = _extract_shell_wrapper_script(words)
+        if wrapped is not None:
+            if _depth >= _MAX_SHELL_UNWRAP_DEPTH:
+                return None
+            inner = _plain_commands(wrapped, _depth=_depth + 1)
+            if not inner:
+                return None
+            result.extend(inner)
+            continue
         result.append(words)
     return result
 
@@ -157,7 +221,7 @@ def _formatting(tokens: list[str]) -> bool:
     if head == "sed":
         return _sed_path(args) is None and not _sed_in_place(args)
     if head in {"head", "tail"}:
-        return not args or (len(args) == 1 and args[0].startswith("-")) or (len(args) == 2 and args[0] in {"-n", "-c"} and args[1].lstrip("+").isdigit())
+        return not _operands(args, _HEAD_TAIL_VALUE_FLAGS)
     if head == "xargs":
         index = 0
         while index < len(args):
@@ -221,12 +285,32 @@ def _summarize(tokens: list[str], cwd: str) -> dict[str, str]:
         if len(operands) == 1:
             return _read(command, operands[0], cwd)
     elif head in {"head", "tail"}:
-        if args and args[0] == "-n" and len(args) > 2 and (args[1].lstrip("+") if head == "tail" else args[1]).isdigit():
-            return _read(command, args[2], cwd)
-        if args and re.fullmatch(r"-n\+?[0-9]+" if head == "tail" else r"-n[0-9]+", args[0]) and len(args) > 1:
-            return _read(command, args[1], cwd)
-        if len(args) == 1 and not args[0].startswith("-"):
+        allow_plus = head == "tail"
+        def _is_count(value: str) -> bool:
+            stripped = value[1:] if allow_plus and value.startswith("+") else value
+            return bool(stripped) and stripped.isdigit()
+
+        has_valid_count = False
+        if args:
+            first = args[0]
+            if first in _HEAD_TAIL_VALUE_FLAGS and len(args) > 1 and _is_count(args[1]):
+                has_valid_count = True
+            elif first.startswith(("-n", "-c")) and len(first) > 2 and _is_count(first[2:]):
+                has_valid_count = True
+            elif first.startswith(("--lines=", "--bytes=")) and _is_count(first.split("=", 1)[1]):
+                has_valid_count = True
+            elif re.fullmatch(r"-[0-9]+", first):
+                has_valid_count = True
+        if has_valid_count:
+            operands = _operands(args, _HEAD_TAIL_VALUE_FLAGS)
+            if operands:
+                return _read(command, operands[0], cwd)
+        elif len(args) == 1 and not args[0].startswith("-"):
             return _read(command, args[0], cwd)
+        elif args and all(arg.startswith("-") for arg in args[:-1]) and not args[-1].startswith("-"):
+            # Simple flag-only forms like `head -q README.md`
+            if not any(arg in _HEAD_TAIL_VALUE_FLAGS for arg in args[:-1]):
+                return _read(command, args[-1], cwd)
     elif head in {"nl", "awk", "sed"}:
         path = _sed_path(args) if head == "sed" else _awk_path(args) if head == "awk" else next(iter(_operands(args, ("-s", "-w", "-v", "-i", "-b"))), None)
         if path is not None:
@@ -297,17 +381,20 @@ def parse_command_actions(command: str, cwd: str, *, powershell: bool) -> list[d
     while len(actions) > 1 and actions[0]["type"] == "unknown" and actions[0]["command"].startswith("echo "):
         actions.pop(0)
     if len(actions) > 1:
+        def _is_flag_only_nl(cmd_text: str) -> bool:
+            if not cmd_text.startswith("nl "):
+                return False
+            try:
+                split_tokens = shlex.split(cmd_text)
+            except ValueError:
+                return False
+            return all(token.startswith("-") for token in split_tokens[1:])
+
         actions = [
             action for action in actions
             if not (
                 action["type"] == "unknown"
-                and (
-                    action["command"] == "true"
-                    or (
-                        action["command"].startswith("nl ")
-                        and all(token.startswith("-") for token in shlex.split(action["command"])[1:])
-                    )
-                )
+                and (action["command"] == "true" or _is_flag_only_nl(action["command"]))
             )
         ]
     if not actions or any(action["type"] == "unknown" for action in actions):
@@ -322,18 +409,44 @@ def parse_command_actions(command: str, cwd: str, *, powershell: bool) -> list[d
     return deduped
 
 
+def _looks_like_windows_path(value: str) -> bool:
+    return bool(PureWindowsPath(value).drive) or value.startswith("\\\\")
+
+
+def _resolve_display_cwd(workspace_root: Any, requested_cwd: Any) -> str:
+    raw_workspace = str(workspace_root).strip() if workspace_root is not None and str(workspace_root).strip() else ""
+    raw_requested = str(requested_cwd).strip() if requested_cwd is not None and str(requested_cwd).strip() else ""
+    is_cross_os = (
+        (os.name != "nt" and (_looks_like_windows_path(raw_workspace) or _looks_like_windows_path(raw_requested)))
+        or (os.name == "nt" and (raw_workspace.startswith("/") or raw_requested.startswith("/")))
+    )
+    if is_cross_os:
+        base = raw_workspace or raw_requested or "/"
+        return _join_path(base, raw_requested) if raw_requested else _join_path(base, ".")
+    workspace_text = raw_workspace or str(Path.cwd())
+    workspace_path = Path(workspace_text).expanduser()
+    if not raw_requested:
+        if workspace_path.exists():
+            return str(workspace_path.resolve())
+        return _join_path(str(workspace_path), ".")
+    requested_path = Path(raw_requested).expanduser()
+    combined = requested_path if requested_path.is_absolute() else (workspace_path / requested_path)
+    if combined.exists():
+        return str(combined.resolve())
+    return _join_path(str(workspace_path), str(requested_path))
+
+
 def command_actions_for_tool(tool_name: str, args: dict[str, Any], workspace_root: Any = None) -> list[dict[str, str]]:
-    if tool_name != "run_command" or not isinstance(args.get("command"), str):
+    raw_cmd = args.get("command") if "command" in args else args.get("cmd")
+    if tool_name not in {"run_command", "exec_command"} or not isinstance(raw_cmd, str):
         return []
-    workspace = Path(workspace_root or Path.cwd()).expanduser().resolve()
-    requested = Path(str(args["cwd"]).strip()).expanduser() if args.get("cwd") else workspace
-    cwd = requested.resolve() if requested.is_absolute() else (workspace / requested).resolve()
+    cwd = _resolve_display_cwd(workspace_root, args.get("cwd") if "cwd" in args else args.get("workdir"))
     from backend.tools.command_support import command_shell_argv
 
     shell_argv = command_shell_argv("", shell=args.get("shell"), login=False)
     shell_name = Path(shell_argv[0]).stem.lower()
     if shell_name in {"powershell", "pwsh"}:
-        return parse_command_actions(args["command"], str(cwd), powershell=True)
+        return parse_command_actions(raw_cmd, cwd, powershell=True)
     if shell_name in {"bash", "zsh", "sh"}:
-        return parse_command_actions(args["command"], str(cwd), powershell=False)
-    return _unknown(args["command"])
+        return parse_command_actions(raw_cmd, cwd, powershell=False)
+    return _unknown(raw_cmd)

@@ -526,3 +526,225 @@ test("trusted rollback helper runs the current backend module with explicit stat
     return child;
   }), /disk full/);
 });
+
+test("macOS .app rollback backup copies the entire app bundle including Frameworks, Resources, and Info.plist", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-macos-rollback-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const appBundle = path.join(root, "Applications", "MiniCode.app");
+  const macOsDir = path.join(appBundle, "Contents", "MacOS");
+  const frameworksDir = path.join(appBundle, "Contents", "Frameworks", "Electron Framework.framework");
+  const resourcesDir = path.join(appBundle, "Contents", "Resources");
+  const userData = path.join(root, "user-data");
+  fs.mkdirSync(macOsDir, { recursive: true });
+  fs.mkdirSync(frameworksDir, { recursive: true });
+  fs.mkdirSync(resourcesDir, { recursive: true });
+  fs.mkdirSync(userData, { recursive: true });
+  const exePath = path.join(macOsDir, "MiniCode");
+  fs.writeFileSync(exePath, "binary", "utf8");
+  fs.writeFileSync(path.join(appBundle, "Contents", "Info.plist"), "<plist/>", "utf8");
+  fs.writeFileSync(path.join(frameworksDir, "Electron Framework"), "framework", "utf8");
+  fs.writeFileSync(path.join(resourcesDir, "app.asar"), "asar-payload", "utf8");
+
+  const app = {
+    getPath: (name) => (name === "exe" ? exePath : userData),
+    getVersion: () => "0.2.4",
+  };
+  beginBootHealthCheck(app);
+  const backup = await createRollbackBackup(app);
+  assert.equal(backup.executableRelativePath, path.join("Contents", "MacOS", "MiniCode"));
+  assert.equal(fs.existsSync(path.join(backup.backupDirectory, "Contents", "Info.plist")), true);
+  assert.equal(fs.existsSync(path.join(backup.backupDirectory, "Contents", "Frameworks", "Electron Framework.framework", "Electron Framework")), true);
+  assert.equal(fs.existsSync(path.join(backup.backupDirectory, "Contents", "Resources", "app.asar")), true);
+  const resolvedExe = resolveRollbackExecutable(app, {
+    previous_version: "0.2.4",
+    rollback_backup_dir: backup.backupDirectory,
+    rollback_executable_relative: backup.executableRelativePath,
+  });
+  assert.equal(resolvedExe, path.join(backup.backupDirectory, "Contents", "MacOS", "MiniCode"));
+});
+
+test("updater accepts IPv6 [::1] loopback feed, blocks preflight during active voice calls, and deduplicates concurrent checks", async (t) => {
+  const prevInsecure = process.env.MINICODE_ALLOW_INSECURE_UPDATE_FEED;
+  process.env.MINICODE_ALLOW_INSECURE_UPDATE_FEED = "1";
+  t.after(() => {
+    if (prevInsecure === undefined) delete process.env.MINICODE_ALLOW_INSECURE_UPDATE_FEED;
+    else process.env.MINICODE_ALLOW_INSECURE_UPDATE_FEED = prevInsecure;
+  });
+  assert.equal(validatedFeedUrl("http://[::1]:8080/feed/"), "http://[::1]:8080/feed");
+
+  const voiceBlocked = buildUpdatePreflight({
+    activity: emptyActivity(9),
+    activePtys: [],
+    voiceBlockers: ["voice.session"],
+    updateReady: true,
+    readyVersion: "2.0.1",
+  });
+  assert.equal(voiceBlocked.allowed, false);
+  assert.equal(voiceBlocked.checks.some((c) => c.code === "voice.active" && c.severity === "blocking"), true);
+
+  // Concurrent check() calls deduplicate into a single autoUpdater.checkForUpdates() call
+  const { updater, app, calls, fakeUpdater } = updaterConfigurationFixture(t, { bundledFeed: true });
+  let releaseCheck;
+  fakeUpdater.checkForUpdates = () => {
+    calls.checks += 1;
+    return new Promise((resolve) => { releaseCheck = resolve; });
+  };
+  await updater.init({ app });
+  const first = updater.check();
+  const second = updater.check();
+  assert.equal(calls.checks, 1);
+  releaseCheck();
+  assert.deepEqual(await Promise.all([first, second]), [true, true]);
+  updater.dispose();
+});
+
+test("W10APP-11: IdleUpdateInstaller honors preference, powerMonitor events, idle threshold, blockers, attempt caps, and disposes cleanly", async (t) => {
+  const { EventEmitter } = require("node:events");
+  const { IdleUpdateInstaller } = require("./updater");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-idle-upd-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const stateFile = path.join(dir, "idle-update-attempt.json");
+
+  let enabled = false;
+  let idleTime = 0;
+  let ready = true;
+  let version = "0.2.5";
+  let preflightResult = { allowed: true, fingerprint: "fp-1", blockers: [] };
+  let installResult = { installed: true };
+  const installedFingerprints = [];
+  const pm = Object.assign(new EventEmitter(), {
+    getSystemIdleTime: () => idleTime,
+  });
+
+  const installer = new IdleUpdateInstaller({
+    powerMonitor: pm,
+    getPreferences: () => ({ autoInstallUpdatesWhenIdle: enabled }),
+    isUpdateReady: () => ready,
+    getReadyVersion: () => version,
+    preflight: async () => preflightResult,
+    install: async ({ fingerprint }) => {
+      installedFingerprints.push(fingerprint);
+      return installResult;
+    },
+    stateFile,
+    pollIntervalMs: 0,
+    idleThresholdSeconds: 600,
+    maxAttemptsPerVersion: 2,
+  });
+  t.after(() => installer.dispose());
+  installer.start();
+
+  // 1) Disabled preference skips install
+  idleTime = 1200;
+  assert.equal((await installer.checkForIdleUpdate()).status, "disabled");
+
+  // 2) Enabled but below idle threshold skips
+  enabled = true;
+  idleTime = 120;
+  assert.equal((await installer.checkForIdleUpdate()).status, "not_idle");
+
+  // 3) Suspended pauses checks until resumed
+  idleTime = 900;
+  pm.emit("suspend");
+  assert.equal((await installer.checkForIdleUpdate()).status, "suspended");
+  pm.emit("resume");
+
+  // 4) Active preflight blocker prevents restart without burning attempt count
+  preflightResult = { allowed: false, fingerprint: "fp-blocked", blockers: ["voice.active"] };
+  const blocked = await installer.checkForIdleUpdate();
+  assert.equal(blocked.status, "blocked");
+  assert.equal(installedFingerprints.length, 0);
+
+  // 5) Failed installs increment persisted attempt counter and halt at maxAttemptsPerVersion
+  preflightResult = { allowed: true, fingerprint: "fp-retry", blockers: [] };
+  installResult = { installed: false, reason: "install_failed", message: "disk full" };
+  assert.equal((await installer.checkForIdleUpdate()).status, "install_failed");
+  assert.equal((await installer.checkForIdleUpdate()).status, "install_failed");
+  assert.equal((await installer.checkForIdleUpdate()).status, "max_attempts_reached");
+  const persisted = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+  assert.equal(persisted.version, "0.2.5");
+  assert.equal(persisted.attempts, 2);
+
+  // 6) Newer downloaded version resets attempt counter and installs cleanly
+  version = "0.2.6";
+  installResult = { installed: true };
+  preflightResult = { allowed: true, fingerprint: "fp-2", blockers: [] };
+  const ok = await installer.checkForIdleUpdate();
+  assert.equal(ok.status, "installed");
+  assert.equal(installedFingerprints.at(-1), "fp-2");
+
+  // 7) dispose removes powerMonitor listeners
+  installer.dispose();
+  assert.equal(pm.listenerCount("suspend"), 0);
+  assert.equal(pm.listenerCount("resume"), 0);
+  assert.equal(pm.listenerCount("lock-screen"), 0);
+  assert.equal(pm.listenerCount("unlock-screen"), 0);
+});
+
+test("DESK-010: createRollbackBackup completes Windows EFS streaming fallback without ReferenceError in logger callback", async () => {
+  const vm = require("node:vm");
+  const crypto = require("node:crypto");
+  const counters = { mkdir: 0, readdir: 0, pipeline: 0, nativeCopy: 0, logs: [] };
+  const efsError = () => Object.assign(new Error("EFS failure"), { errno: 6000, code: "ERROR_ENCRYPTION_FAILED" });
+  const writtenFiles = new Set();
+  const fakeFs = {
+    existsSync: (p) => writtenFiles.has(String(p)),
+    createReadStream: (file) => ({ file }),
+    createWriteStream: (file) => {
+      writtenFiles.add(String(file));
+      return { file };
+    },
+    promises: {
+      mkdir: async () => { counters.mkdir += 1; },
+      rm: async () => {},
+      rename: async () => {},
+      cp: async () => { counters.nativeCopy += 1; throw efsError(); },
+      readdir: async () => {
+        counters.readdir += 1;
+        return [{ name: "MiniCode.exe", isSymbolicLink: () => false, isDirectory: () => false, isFile: () => true }];
+      },
+    },
+  };
+  const streams = { pipeline: async () => { counters.pipeline += 1; } };
+  const processFixture = { platform: "win32", pid: 42, env: {} };
+  const globals = { Error, process: processFixture, AbortController, setTimeout, clearTimeout, URL, Response, Buffer };
+  const loadInVm = (file, deps) => {
+    const src = fs.readFileSync(path.join(__dirname, file), "utf8");
+    const mod = { exports: {} };
+    vm.runInNewContext(`(function(require,module,exports){${src}\n})`, globals)(
+      (name) => deps[name],
+      mod,
+      mod.exports,
+    );
+    return mod.exports;
+  };
+  const platformMod = loadInVm("platform-resilience.js", {
+    "node:child_process": {},
+    "node:fs": fakeFs,
+    "node:path": path.win32,
+    "node:stream": {},
+    "node:stream/promises": streams,
+    "node:url": require("node:url"),
+  });
+  const updaterMod = loadInVm("updater.js", {
+    "node:fs": fakeFs,
+    "node:path": path.win32,
+    "node:crypto": crypto,
+    "node:child_process": {},
+    "./utils": { atomicWriteTextSync() {} },
+    "./platform-resilience": platformMod,
+  });
+  updaterMod.init({
+    app: { getPath: (name) => (name === "exe" ? "C:\\Apps\\MiniCode\\MiniCode.exe" : "C:\\FixtureUserData"), getVersion: () => "0.2.4", isPackaged: false },
+    logger: (msg) => counters.logs.push(String(msg)),
+  });
+  const result = await updaterMod.createRollbackBackup({
+    getPath: (name) => (name === "exe" ? "C:\\Apps\\MiniCode\\MiniCode.exe" : "C:\\FixtureUserData"),
+  });
+  assert.equal(result.executableRelativePath, "MiniCode.exe");
+  assert.equal(counters.nativeCopy, 1);
+  assert.equal(counters.readdir, 1);
+  assert.equal(counters.pipeline, 1);
+  assert.ok(counters.logs.some((line) => line.includes("EFS copy fallback started")));
+  assert.ok(counters.logs.some((line) => line.includes("EFS copy fallback succeeded")));
+});

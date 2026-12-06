@@ -56,6 +56,12 @@ def compact_diagnostic_payload(
             "citations", "search_sources", "container", "refusal",
         }
     }
+    if "memory_citation" in payload:
+        from backend.agent.provider_protocol import provider_raw_for_projection
+
+        projected_mem = provider_raw_for_projection({"memory_citation": payload.get("memory_citation")})
+        if "memory_citation" in projected_mem:
+            compact["memory_citation"] = projected_mem["memory_citation"]
     request_summary = payload.get("request_summary")
     if isinstance(request_summary, dict):
         compact["request_summary"] = {

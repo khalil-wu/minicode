@@ -1,0 +1,252 @@
+{
+  "boundary": "Production tool_call_start_event and command parser; no shell, provider, Agent, transport, or actual user data was executed.",
+  "cases": [
+    {
+      "case": "src",
+      "command": "rg --files webview/src",
+      "reference_target": "webview",
+      "actual_target": "src",
+      "wire": {
+        "type": "tool_call",
+        "id": "path-src",
+        "name": "exec_command",
+        "args": {
+          "cmd": "rg --files webview/src",
+          "shell": "/bin/zsh",
+          "login": false
+        },
+        "status": "running",
+        "started_at": 1000,
+        "display_hint": "exec_command",
+        "result_kind": "generic",
+        "activity_kind": "genericTool",
+        "command_actions": [
+          {
+            "type": "listFiles",
+            "command": "rg --files webview/src",
+            "path": "src"
+          }
+        ],
+        "visibility": "timeline",
+        "group_id": "path-audit",
+        "step_id": "path-src",
+        "iteration_id": "path-audit",
+        "phase": "tool",
+        "request_digest": "5665657751c6151a38f07ce4ad194989d5d42a3e362642af3fdf31cc00dcb998",
+        "streaming_announcement": false
+      }
+    },
+    {
+      "case": "dist",
+      "command": "ls ./dist",
+      "reference_target": ".",
+      "actual_target": "dist",
+      "wire": {
+        "type": "tool_call",
+        "id": "path-dist",
+        "name": "exec_command",
+        "args": {
+          "cmd": "ls ./dist",
+          "shell": "/bin/zsh",
+          "login": false
+        },
+        "status": "running",
+        "started_at": 1000,
+        "display_hint": "exec_command",
+        "result_kind": "generic",
+        "activity_kind": "genericTool",
+        "command_actions": [
+          {
+            "type": "listFiles",
+            "command": "ls ./dist",
+            "path": "dist"
+          }
+        ],
+        "visibility": "timeline",
+        "group_id": "path-audit",
+        "step_id": "path-dist",
+        "iteration_id": "path-audit",
+        "phase": "tool",
+        "request_digest": "36ec1c8fd9ce5f6d8ede8976f5c2f169e2392428d299c8bdaeb217ce610a4147",
+        "streaming_announcement": false
+      }
+    },
+    {
+      "case": "modules",
+      "command": "rg TODO packages/app/node_modules/",
+      "reference_target": "TODO · app",
+      "actual_target": "TODO · node_modules",
+      "wire": {
+        "type": "tool_call",
+        "id": "path-modules",
+        "name": "exec_command",
+        "args": {
+          "cmd": "rg TODO packages/app/node_modules/",
+          "shell": "/bin/zsh",
+          "login": false
+        },
+        "status": "running",
+        "started_at": 1000,
+        "display_hint": "exec_command",
+        "result_kind": "generic",
+        "activity_kind": "genericTool",
+        "command_actions": [
+          {
+            "type": "search",
+            "command": "rg TODO packages/app/node_modules/",
+            "query": "TODO",
+            "path": "node_modules"
+          }
+        ],
+        "visibility": "timeline",
+        "group_id": "path-audit",
+        "step_id": "path-modules",
+        "iteration_id": "path-audit",
+        "phase": "tool",
+        "request_digest": "14b8adbe145ce852a808308401d3ea9bccb2900496ef72a96d3d1fa861db31f3",
+        "streaming_announcement": false
+      }
+    },
+    {
+      "case": "build",
+      "command": "find app/build -type f",
+      "reference_target": "app",
+      "actual_target": "build",
+      "wire": {
+        "type": "tool_call",
+        "id": "path-build",
+        "name": "exec_command",
+        "args": {
+          "cmd": "find app/build -type f",
+          "shell": "/bin/zsh",
+          "login": false
+        },
+        "status": "running",
+        "started_at": 1000,
+        "display_hint": "exec_command",
+        "result_kind": "generic",
+        "activity_kind": "genericTool",
+        "command_actions": [
+          {
+            "type": "listFiles",
+            "command": "find app/build -type f",
+            "path": "build"
+          }
+        ],
+        "visibility": "timeline",
+        "group_id": "path-audit",
+        "step_id": "path-build",
+        "iteration_id": "path-audit",
+        "phase": "tool",
+        "request_digest": "5f9f9e3ef7aec726af3a4e9c5218a65dd5894ccec4b03b9d8334d4969d69b610",
+        "streaming_announcement": false
+      }
+    },
+    {
+      "case": "ordinary",
+      "command": "ls packages/app",
+      "reference_target": "app",
+      "actual_target": "app",
+      "wire": {
+        "type": "tool_call",
+        "id": "path-ordinary",
+        "name": "exec_command",
+        "args": {
+          "cmd": "ls packages/app",
+          "shell": "/bin/zsh",
+          "login": false
+        },
+        "status": "running",
+        "started_at": 1000,
+        "display_hint": "exec_command",
+        "result_kind": "generic",
+        "activity_kind": "genericTool",
+        "command_actions": [
+          {
+            "type": "listFiles",
+            "command": "ls packages/app",
+            "path": "app"
+          }
+        ],
+        "visibility": "timeline",
+        "group_id": "path-audit",
+        "step_id": "path-ordinary",
+        "iteration_id": "path-audit",
+        "phase": "tool",
+        "request_digest": "d024cd8990c56b0bf88c5988724600f8731dad4af35aea05a9753ad2ecc34241",
+        "streaming_announcement": false
+      }
+    },
+    {
+      "case": "sole_src",
+      "command": "rg --files src/",
+      "reference_target": "src",
+      "actual_target": "src",
+      "wire": {
+        "type": "tool_call",
+        "id": "path-sole_src",
+        "name": "exec_command",
+        "args": {
+          "cmd": "rg --files src/",
+          "shell": "/bin/zsh",
+          "login": false
+        },
+        "status": "running",
+        "started_at": 1000,
+        "display_hint": "exec_command",
+        "result_kind": "generic",
+        "activity_kind": "genericTool",
+        "command_actions": [
+          {
+            "type": "listFiles",
+            "command": "rg --files src/",
+            "path": "src"
+          }
+        ],
+        "visibility": "timeline",
+        "group_id": "path-audit",
+        "step_id": "path-sole_src",
+        "iteration_id": "path-audit",
+        "phase": "tool",
+        "request_digest": "2f1e7e7f17ed704f435a0ad895fe704a3e38d5b24fe9980a122e81ee56c99f9a",
+        "streaming_announcement": false
+      }
+    },
+    {
+      "case": "read",
+      "command": "cat webview/src/main.ts",
+      "reference_target": "main.ts",
+      "actual_target": "main.ts",
+      "wire": {
+        "type": "tool_call",
+        "id": "path-read",
+        "name": "exec_command",
+        "args": {
+          "cmd": "cat webview/src/main.ts",
+          "shell": "/bin/zsh",
+          "login": false
+        },
+        "status": "running",
+        "started_at": 1000,
+        "display_hint": "exec_command",
+        "result_kind": "generic",
+        "activity_kind": "genericTool",
+        "command_actions": [
+          {
+            "type": "read",
+            "command": "cat webview/src/main.ts",
+            "name": "main.ts",
+            "path": "/audit/project/webview/src/main.ts"
+          }
+        ],
+        "visibility": "timeline",
+        "group_id": "path-audit",
+        "step_id": "path-read",
+        "iteration_id": "path-audit",
+        "phase": "tool",
+        "request_digest": "d659009d5f253265e2087290ac550ef31ffcfb4b10492d46d95108b8466de50e",
+        "streaming_announcement": false
+      }
+    }
+  ]
+}

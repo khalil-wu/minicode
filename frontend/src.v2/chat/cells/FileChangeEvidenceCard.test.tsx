@@ -148,12 +148,20 @@ describe("FileChangeEvidenceCard", () => {
     expect(openWorkspaceLink.mock.calls[0]?.[0]).not.toHaveProperty("column");
   });
 
-  it("keeps the filename inert when the real patch has neither file metadata nor a change location", () => {
-    const { container } = render(<FileChangeEvidenceCard {...props} patch="Diff contents unavailable" />);
-    expect(screen.queryByRole("button", { name: "打开 src/feature.ts" })).toBeNull();
-    expect(container.querySelector(".activity-cell-change-card-path")?.textContent).toBe("feature.ts");
+  it("W6FE1-14: keeps valid path clickable without line coordinates when patch has no hunk, and keeps blank path inert", () => {
+    const openEditorFile = vi.fn();
+    useAppStore.setState({ openEditorFile });
+    const view = render(<FileChangeEvidenceCard {...props} patch="Diff contents unavailable" />);
+    fireEvent.click(screen.getByRole("button", { name: "打开 src/feature.ts" }));
+    expect(openWorkspaceLink).toHaveBeenCalledExactlyOnceWith(
+      { path: "src/feature.ts", name: "feature.ts", workspaceRoot: "/project", conversationId: "file-owner" },
+      undefined, expect.any(Function), { browserEnabled: false, openInSidePanel: false },
+    );
+    expect(openEditorFile).toHaveBeenCalledWith("src/feature.ts", "feature.ts", undefined);
     expect(screen.getByRole("button", { name: "复制" })).toBeTruthy();
-    expect(openWorkspaceLink).not.toHaveBeenCalled();
+
+    view.rerender(<FileChangeEvidenceCard {...props} path="" patch="Diff contents unavailable" />);
+    expect(screen.queryByRole("button", { name: /打开/ })).toBeNull();
   });
 
   it("copies the complete original patch and clears the copied indication when the patch changes", async () => {

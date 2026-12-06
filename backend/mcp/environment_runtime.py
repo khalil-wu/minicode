@@ -5,9 +5,10 @@ import asyncio
 import os
 from copy import deepcopy
 from pathlib import PurePosixPath, PureWindowsPath
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
+from backend.environments import ExecutorError
 from backend.mcp.policy import mcp_policy_from_requirements
 from backend.workspace.executor_paths import ExecutorPath
 
@@ -31,41 +32,60 @@ class MCPExecutionBinding:
     bearer_token_env_var: str | None
 
 
+MCP_STARTUP_POLICY_EAGER = "Eager"
+MCP_STARTUP_POLICY_DEFER_CACHED_STDIO = "DeferCachedStdio"
+MCP_STARTUP_POLICY_DEFER_CACHED_SERVERS = "DeferCachedServers"
+
+
 def _resolve_mcp_startup_policy(
     *,
     is_subagent: bool,
     feature_flags: Any,
     config_stack: Any,
 ) -> str:
-    """Resolve LazyWhenCached vs Eager MCP startup policy."""
+    """Resolve `McpStartupPolicy` (`codex-rs/core/src/session/mcp_runtime.rs:381-391`).
+
+    - Subagents always use ``DeferCachedServers``.
+    - ``Feature::McpLazyStdioStartup`` selects ``DeferCachedStdio`` (defer only
+      cached local stdio servers until first tool call).
+    - Explicit ``MINICODE_MCP_LAZY_STARTUP`` / legacy ``mcp_lazy_startup`` still
+      map cleanly for backward compatibility.
+    """
     if is_subagent:
-        return "LazyWhenCached"
+        return MCP_STARTUP_POLICY_DEFER_CACHED_SERVERS
     raw_env = os.environ.get("MINICODE_MCP_LAZY_STARTUP")
     if raw_env is not None:
         normalized = raw_env.strip().lower()
         if normalized in {"1", "true", "yes", "on"}:
-            return "LazyWhenCached"
+            return MCP_STARTUP_POLICY_DEFER_CACHED_SERVERS
+        if normalized in {"stdio", "defer_cached_stdio"}:
+            return MCP_STARTUP_POLICY_DEFER_CACHED_STDIO
         if normalized in {"0", "false", "no", "off"}:
-            return "Eager"
-    if feature_flags is not None and (
-        feature_flags.enabled("mcp_lazy_startup")
-        or feature_flags.enabled("mcp_connection_sharing")
-    ):
-        return "LazyWhenCached"
+            return MCP_STARTUP_POLICY_EAGER
+    if feature_flags is not None:
+        if feature_flags.enabled("mcp_lazy_stdio_startup", False):
+            return MCP_STARTUP_POLICY_DEFER_CACHED_STDIO
+        if feature_flags.enabled("mcp_lazy_startup", False):
+            return MCP_STARTUP_POLICY_DEFER_CACHED_SERVERS
     if config_stack is not None:
         try:
             effective = config_stack.effective_config()
             if isinstance(effective, dict) and effective.get("mcp_lazy_startup") is True:
-                return "LazyWhenCached"
+                return MCP_STARTUP_POLICY_DEFER_CACHED_SERVERS
         except Exception:
             pass
-    return "Eager"
+    return MCP_STARTUP_POLICY_EAGER
 
 
-def remote_mcp_environment_policy(names: tuple[str, ...]) -> dict:
-    core = _MCP_WINDOWS_CORE if os.name == "nt" else _MCP_UNIX_CORE
+def remote_mcp_environment_policy(names: tuple[str, ...], *, platform_os: str | None = None) -> dict:
+    is_windows = (
+        str(platform_os).strip().lower().startswith("win")
+        if platform_os is not None and str(platform_os).strip()
+        else os.name == "nt"
+    )
+    core = _MCP_WINDOWS_CORE if is_windows else _MCP_UNIX_CORE
     return {"inherit": "all" if names else "core", "ignoreDefaultExcludes": True,
-        "exclude": [], "set": {}, "includeOnly": [*core, "SYSTEMROOT", "TEMP", "TMP", *names] if names else []}
+        "exclude": [], "set": {}, "includeOnly": [*core, *names] if names else []}
 
 
 @dataclass
@@ -142,7 +162,10 @@ class MCPEnvironmentRuntime:
                     has_plugin_servers = bool(plugin_rules)
                     rules = plugin_rules.get(declaration.plugin_id) if plugin_rules is not None else None
                     requirement = rules.get(declaration.plugin_server_name) if rules is not None else None
-                    allowed = parsed.requirements != {} and (not has_plugin_servers or requirement is not None and requirement.matches(declaration))
+                    if has_plugin_servers:
+                        allowed = requirement is not None and requirement.matches(declaration)
+                    else:
+                        allowed = parsed.requirements != {}
         return config if allowed else replace(config, enabled=False,
             disabled_reason=f"MCP server is unavailable under environment `{config.environment_id}` authority")
 
@@ -182,36 +205,55 @@ class MCPEnvironmentRuntime:
             raise ValueError("executor MCP servers require stdio or Streamable HTTP transport")
         if config.environment_id != "local" and config.transport == "stdio" and not config.cwd:
             raise ValueError("executor stdio server requires an explicit cwd")
+        platform: str | None = None
+        info: dict[str, Any] | None = None
         if config.environment_id != "local" and config.transport == "stdio":
             info = await lease.environment.info()
-            platform = info.get("platformOs")
+            platform = info.get("platformOs") if isinstance(info, dict) else None
             native = PureWindowsPath(config.cwd) if platform == "windows" else PurePosixPath(config.cwd)
             if not config.cwd.startswith("file:") and not native.is_absolute():
                 raise ValueError("executor stdio server requires an absolute cwd")
             cwd = ExecutorPath.resolve(config.cwd, cwd_uri=cwd, platform_os=platform).uri
         bearer = None
         if config.environment_id != "local" and config.bearer_token_env_var is not None:
-            info = await lease.environment.info()
-            if info["capabilities"].get("httpHeaderEnvVars", False):
+            if info is None:
+                info = await lease.environment.info()
+                platform = info.get("platformOs") if isinstance(info, dict) else None
+            capabilities = info.get("capabilities") if isinstance(info, dict) else None
+            if isinstance(capabilities, dict) and capabilities.get("httpHeaderEnvVars", False):
                 bearer = config.bearer_token_env_var
             elif config.credential_policy == "ExecutorOnly":
                 raise ValueError(f"MCP server '{config.name}' requires executor-side environment credential resolution; "
                     "update the executor to a version that supports it (host fallback is disabled)")
         remote_names = tuple(name for name, source in config.env_vars if source == "remote")
         return MCPExecutionBinding(config.environment_id, lease, cwd, tuple(roots),
-            remote_mcp_environment_policy(remote_names), bearer)
+            remote_mcp_environment_policy(remote_names, platform_os=platform), bearer)
 
     async def aclose(self) -> None:
         self._app_close_requested = True
         if self._app_borrowers:
             return
         async with self._close_lock:
-            for lease in self.borrowed.values():
-                await lease.aclose()
-            self.borrowed.clear()
-            if self.snapshot is not None:
-                await self.snapshot.aclose()
+            errors: list[BaseException] = []
+            try:
+                for lease in list(self.borrowed.values()):
+                    try:
+                        await lease.aclose()
+                    except Exception as exc:
+                        errors.append(exc)
+            finally:
+                self.borrowed.clear()
+                snapshot = self.snapshot
                 self.snapshot = None
+                if snapshot is not None:
+                    try:
+                        await snapshot.aclose()
+                    except Exception as exc:
+                        errors.append(exc)
+            if len(errors) == 1:
+                raise errors[0]
+            if errors:
+                raise BaseExceptionGroup("Failed to close MCP environment runtime leases", errors)
 
 
 @dataclass
@@ -224,6 +266,8 @@ class PreparedEnvironmentCapabilities:
     owns_mcp_manager: bool
     thread_id: str
     turn_id: str
+    discovered_plugin_apps: dict[str, tuple[dict[str, str | None], ...]] = field(default_factory=dict)
+    executor_hook_sources: tuple[Any, ...] = ()
 
     def validate_required_skills(self) -> None:
         if self.runtime is not None and self.runtime.snapshot is not None:
@@ -306,7 +350,13 @@ async def prepare_environment_capabilities(*, turn_environments, host_skill_mana
     from backend.mcp.node_repl import SOURCE_PREFIX as NODE_COMPANION_SOURCE
     from backend.mcp.cua_repl import SOURCE_PREFIX as CUA_COMPANION_SOURCE, is_configured_cua
     from backend.mcp.cua_selection import select_cua_config
-    from backend.skills.environment_catalog import ExecutorCapabilityRoot, ExecutorSkillCatalog, discover_executor_roots
+    from backend.skills.environment_catalog import (
+        ExecutorCapabilityRoot,
+        ExecutorSkillCatalog,
+        discover_capabilities_v2,
+        discover_executor_roots,
+        discoveries_from_v2_response,
+    )
     from backend.skills.manager import SkillManager
 
     del session_source  # The owner supplies explicit isolation/subagent/product facts.
@@ -359,7 +409,34 @@ async def prepare_environment_capabilities(*, turn_environments, host_skill_mana
             or cache[root.id].retryable or not high_level)
         discovered = await discover_executor_roots(missing)
         cache.update((entry.root.id, entry) for entry in discovered)
-        discoveries = tuple(cache[root.id] for root in selected)
+        v2_discoveries = []
+        for environment in ready:
+            if not environment.is_remote:
+                continue
+            peer_caps = (environment.peer_info.get("capabilities") or {}) if isinstance(environment.peer_info, dict) else {}
+            if not peer_caps.get("capabilityDiscoveryV2", False):
+                continue
+            try:
+                v2_response = await discover_capabilities_v2(
+                    environment.environment,
+                    cwd=environment.selection.cwd,
+                    sandbox=environment.permission_scope.sandbox_context() if restricted else None,
+                )
+                for entry in discoveries_from_v2_response(
+                    v2_response,
+                    environment=environment.environment,
+                    environment_id=environment.selection.environment_id,
+                    cwd=environment.selection.cwd,
+                    sandbox=environment.permission_scope.sandbox_context() if restricted else None,
+                    platform_os=environment.peer_info.get("platformOs"),
+                ):
+                    if entry.root.id not in roots:
+                        v2_discoveries.append(entry)
+            except (ExecutorError, OSError, TimeoutError) as error:
+                resolution_warnings.append(
+                    f"failed V2 capability discovery in {environment.selection.environment_id}: {error}"
+                )
+        discoveries = (*tuple(cache[root.id] for root in selected), *tuple(v2_discoveries))
         catalog = ExecutorSkillCatalog(discoveries, disabled_paths=disabled_skill_paths, restriction_product=restriction_product)
         skills.attach_executor_catalog(catalog)
         prepared.discoveries = discoveries
@@ -398,14 +475,79 @@ async def prepare_environment_capabilities(*, turn_environments, host_skill_mana
         configs = {config.name: deepcopy(config) for config in source.load_config(config_stack=source_stack)
             if not config.source.startswith((NODE_COMPANION_SOURCE, CUA_COMPANION_SOURCE))} if source is not None else {}
         warnings = [*resolution_warnings, *catalog.warnings]
-        plugins, disabled_roots = selected_plugin_configs(manager, discoveries,
-            enabled=feature_flags.enabled("plugins", True), disabled_plugin_ids=disabled_plugin_ids, warnings=warnings)
+        plugin_apps: dict[str, list[dict[str, str | None]]] = {}
+        plugins, disabled_roots = selected_plugin_configs(
+            manager,
+            discoveries,
+            enabled=feature_flags.enabled("plugins", True),
+            disabled_plugin_ids=disabled_plugin_ids,
+            warnings=warnings,
+            discovered_apps=plugin_apps,
+        )
+        prepared.discovered_plugin_apps = {
+            pid: tuple(decls) for pid, decls in plugin_apps.items() if decls
+        }
         if disabled_roots:
             catalog.entries = [entry for entry in catalog.entries if entry.authority_id not in disabled_roots]
-        if getattr(skills, "cloud_skill_state", None) is not None:
+        if getattr(skills, "cloud_skill_state", None) is not None or catalog.entries:
+            from backend.skills.cloud_catalog import (
+                SelectedPluginInfo,
+                SelectedPluginSnapshot,
+                SkillCatalogAliases,
+            )
+
+            selected_plugin_infos: list[SelectedPluginInfo] = []
+            seen_plugin_keys: set[tuple[str, str | None]] = set()
+            for discovery in discoveries:
+                root = discovery.root
+                if root.id in disabled_roots or root.id in disabled_plugin_ids:
+                    continue
+                if discovery.bundle.get("error") is not None or discovery.bundle.get("plugin") is None:
+                    continue
+                exec_root_id = f"{root.environment_id}:{root.id}"
+                key = (root.id, exec_root_id)
+                if key not in seen_plugin_keys:
+                    seen_plugin_keys.add(key)
+                    selected_plugin_infos.append(
+                        SelectedPluginInfo(plugin_id=root.id, selected_root_id=exec_root_id)
+                    )
+            for entry in catalog.entries:
+                pid = getattr(entry, "plugin_id", None)
+                if pid and entry.environment_id and pid not in disabled_plugin_ids and entry.authority_id not in disabled_roots:
+                    exec_root_id = f"{entry.environment_id}:{pid}"
+                    key = (pid, exec_root_id)
+                    if key not in seen_plugin_keys:
+                        seen_plugin_keys.add(key)
+                        selected_plugin_infos.append(
+                            SelectedPluginInfo(plugin_id=pid, selected_root_id=exec_root_id)
+                        )
+                rpid = getattr(entry, "remote_plugin_id", None)
+                if rpid and rpid not in disabled_plugin_ids:
+                    key = (rpid, None)
+                    if key not in seen_plugin_keys:
+                        seen_plugin_keys.add(key)
+                        selected_plugin_infos.append(
+                            SelectedPluginInfo(plugin_id=rpid, selected_root_id=None)
+                        )
+            selected_snapshot = SelectedPluginSnapshot(
+                plugins=tuple(selected_plugin_infos),
+                disabled_plugin_ids=frozenset(disabled_plugin_ids),
+            )
+            prior_aliases = (
+                previous.skill_manager.unified_skill_catalog.aliases
+                if (
+                    previous is not None
+                    and previous.thread_id == thread_id
+                    and getattr(previous, "skill_manager", None) is not None
+                    and getattr(previous.skill_manager, "unified_skill_catalog", None) is not None
+                )
+                else SkillCatalogAliases()
+            )
             await skills.prepare_step_skill_catalog(
                 turn_id=turn_id,
                 discovery_v2=bool(feature_flags.enabled("skill_discovery_v2", False)),
+                selected_plugins=selected_snapshot,
+                aliases=prior_aliases,
             )
         for config in reversed(plugins):
             current = configs.get(config.name)
@@ -442,6 +584,27 @@ async def prepare_environment_capabilities(*, turn_environments, host_skill_mana
             runtime.cua_repl_config = cua_configs[0]
             manager._runtime_configs = tuple(config for config in configs.values() if config is not cua_configs[0])
         await manager.start_all()
+        from backend.plugins.executor_hooks import executor_plugin_hook_sources
+
+        all_tools_by_server = manager.get_all_tools()
+
+        def _lookup_enabled_tool(server_name: str, tool_name: str) -> Any:
+            srv_cfg = manager.get_server_config(server_name)
+            if srv_cfg is None or not srv_cfg.enabled:
+                return None
+            for tool_def in all_tools_by_server.get(server_name, ()):
+                if getattr(tool_def, "name", None) == tool_name:
+                    return tool_def
+            return None
+
+        prepared.executor_hook_sources = tuple(
+            executor_plugin_hook_sources(
+                discoveries,
+                plugins_enabled=feature_flags.enabled("plugins", True),
+                disabled_plugin_ids=disabled_plugin_ids,
+                lookup_enabled_tool=_lookup_enabled_tool,
+            )
+        )
         prepared.warnings = tuple(warnings)
         return prepared
     except BaseException:

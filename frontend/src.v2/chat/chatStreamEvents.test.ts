@@ -4,7 +4,7 @@ import type { StreamBuffer } from "../lib/stream-buffer";
 import type { ServerEvent } from "../protocol/events";
 import { useAppStore } from "../stores";
 import { getToolCallsFromMessage } from "../lib/content-blocks";
-import { handleChatStreamEvent } from "./chatStreamEvents";
+import { handleChatStreamEvent, resetStreamResumePages } from "./chatStreamEvents";
 import { projectMessagesToTurns } from "./chatSurfaceState";
 import { pushToast } from "../overlays/ToastContainer";
 import { rejectClientCommandResult, sendClientCommand } from "../protocol/ws-outbox";
@@ -1906,6 +1906,178 @@ describe("handleChatStreamEvent typed lifecycle", () => {
     expect(nextDone).not.toBeNull();
     expect(handle(nextDone!)).toBe(true);
     expect(useAppStore.getState().usageTotals).toMatchObject({ input: 84, output: 6, turns: 2 });
+  });
+
+  it("WSSTREAM-01: clears turn-owned prompts even when done arrives as a replayed terminal event", () => {
+    const owner = { conversationId: "conv-stream", turnId: "turn-replayed-done", messageId: "assistant-stream" };
+    useAppStore.setState({
+      pendingApproval: { requestId: "approval-replayed", ...owner, toolName: "run_command", args: {} },
+      pendingDiffReview: { requestId: "diff-replayed", ...owner, diff: "patch" },
+      pendingAskUser: { requestId: "ask-replayed", ...owner, question: "Continue?" },
+      askUserQueue: [
+        { requestId: "ask-plan-review", ...owner, question: "Approve plan?", planReview: { subagentId: "s1" } as never },
+      ],
+    });
+
+    expect(handle({
+      type: "done",
+      conversation_id: owner.conversationId,
+      turn_id: owner.turnId,
+      message_id: owner.messageId,
+      replayed: true,
+    } as ServerEvent)).toBe(true);
+
+    const state = useAppStore.getState();
+    expect(state.pendingApproval).toBeNull();
+    expect(state.pendingDiffReview).toBeNull();
+    expect(state.pendingAskUser?.requestId).toBe("ask-plan-review");
+    expect(sendClientCommand).not.toHaveBeenCalledWith(expect.objectContaining({ type: "session.usage.inspect" }));
+  });
+
+  it("WSSTREAM-02: clears resume seq cache on resetStreamResumePages and deduplicates single-page stream_resume source_event_seq", () => {
+    resetStreamResumePages();
+    const makeResume = (eventSeq: number, content: string) => ({
+      type: "stream_resume",
+      conversation_id: "conv-stream",
+      message_id: "assistant-stream",
+      turn_id: "turn-single-page",
+      event_seq: eventSeq,
+      stream_status: "running",
+      content_blocks: [{
+        type: "text",
+        itemId: "agent-message",
+        content,
+        status: "in_progress",
+        isStreaming: true,
+      }],
+      tool_calls_pending: [],
+    } as unknown as ServerEvent);
+
+    expect(handle(makeResume(12, "Snapshot up to 12"))).toBe(true);
+
+    // Duplicate delta with source_event_seq <= 12 must be dropped after single-page stream_resume.
+    expect(handle({
+      type: "agent_message.delta",
+      conversation_id: "conv-stream",
+      message_id: "assistant-stream",
+      turn_id: "turn-single-page",
+      item_id: "agent-message",
+      delta: " DUPLICATE",
+      source_event_seq: 12,
+    } as unknown as ServerEvent)).toBe(true);
+    expect(useAppStore.getState().messages[0]?.blocks?.[0]).toMatchObject({ content: "Snapshot up to 12" });
+
+    // Newer delta with source_event_seq > 12 appends cleanly.
+    expect(handle({
+      type: "agent_message.delta",
+      conversation_id: "conv-stream",
+      message_id: "assistant-stream",
+      turn_id: "turn-single-page",
+      item_id: "agent-message",
+      delta: " +13",
+      source_event_seq: 13,
+    } as unknown as ServerEvent)).toBe(true);
+    expect(useAppStore.getState().messages[0]?.blocks?.[0]).toMatchObject({ content: "Snapshot up to 12 +13" });
+
+    // Stale stream_resume behind already-applied live seq 13 is rejected.
+    expect(handle(makeResume(12, "Stale rollback"))).toBe(true);
+    expect(useAppStore.getState().messages[0]?.blocks?.[0]).toMatchObject({ content: "Snapshot up to 12 +13" });
+
+    // After reconnect reset, the same event_seq can be accepted cleanly.
+    resetStreamResumePages();
+    expect(handle(makeResume(13, "Reconnected snapshot 13"))).toBe(true);
+    expect(useAppStore.getState().messages[0]?.blocks?.[0]).toMatchObject({ content: "Reconnected snapshot 13" });
+  });
+
+  it("W10SELF-08: forwards live memory_citation from done/provider_raw onto the finalized assistant message", () => {
+    const citation = {
+      entries: [{ path: "memories/release.md", line_start: 3, line_end: 9 }],
+      rollout_ids: ["rollout-live-1"],
+    };
+    expect(handle({
+      type: "item.completed",
+      conversation_id: "conv-stream",
+      message_id: "assistant-stream",
+      item: {
+        type: "agent_message",
+        id: "agent-message",
+        text: "Deployed successfully.",
+        source: "model_final",
+        status: "completed",
+      },
+    } as unknown as ServerEvent)).toBe(true);
+    const normalized = normalizeInboundServerEvent({
+      type: "done",
+      conversation_id: "conv-stream",
+      message_id: "assistant-stream",
+      status: "completed",
+      usage: {},
+      provider_raw: { memory_citation: citation },
+    });
+    expect(normalized).not.toBeNull();
+    expect(handle(normalized!)).toBe(true);
+
+    const finalized = useAppStore.getState().messages[0];
+    expect((finalized as unknown as { memory_citation?: unknown }).memory_citation).toEqual(citation);
+    const projected = projectMessagesToTurns([finalized]);
+    expect(projected[0]?.finalAnswerCell?.turnDiagnostics?.memoryCitations.map((entry) => entry.title))
+      .toContain("memories/release.md:3-9");
+  });
+
+  it("PERF-02: batches same-frame tool output chunks without flushing text/thinking buffers and flushes before tool_result", async () => {
+    const { createToolOutputStreamBuffer } = await import("./chatStreamEvents");
+    const flushText = vi.fn();
+    const flushThinking = vi.fn();
+    const toolOutputBuffer = createToolOutputStreamBuffer();
+    const batchedHandlers = {
+      textStreamBuffer: { push: vi.fn(), flush: flushText, destroy: vi.fn() },
+      thinkingStreamBuffer: { push: vi.fn(), flush: flushThinking, destroy: vi.fn() },
+      toolOutputBuffer,
+    };
+    const updateSpy = vi.spyOn(useAppStore.getState(), "updateToolCall");
+    try {
+      handleChatStreamEvent({
+        type: "tool_call",
+        id: "cmd-raf",
+        name: "run_command",
+        args: { command: "seq 1 10" },
+        status: "running",
+        message_id: "assistant-stream",
+      } as ServerEvent, "conv-stream", batchedHandlers);
+      flushText.mockClear();
+      flushThinking.mockClear();
+      updateSpy.mockClear();
+
+      for (let i = 1; i <= 5; i += 1) {
+        handleChatStreamEvent({
+          type: "tool_output_delta",
+          id: "cmd-raf",
+          output: `line-${i}\n`,
+          stream: "stdout",
+          seq: i,
+          message_id: "assistant-stream",
+        } as ServerEvent, "conv-stream", batchedHandlers);
+      }
+      expect(flushText).not.toHaveBeenCalled();
+      expect(flushThinking).not.toHaveBeenCalled();
+      expect(updateSpy).toHaveBeenCalledTimes(1);
+
+      handleChatStreamEvent({
+        type: "tool_result",
+        id: "cmd-raf",
+        status: "success",
+        summary: "Exit code: 0",
+        seq: 6,
+        message_id: "assistant-stream",
+      } as ServerEvent, "conv-stream", batchedHandlers);
+      const tool = getToolCallsFromMessage(useAppStore.getState().messages[0]).find((item) => item.id === "cmd-raf");
+      expect(tool?.stdoutPreview).toBe("line-1\nline-2\nline-3\nline-4\nline-5\n");
+      expect(tool?.status).toBe("success");
+      expect(updateSpy).toHaveBeenCalledTimes(3);
+    } finally {
+      toolOutputBuffer.destroy();
+      updateSpy.mockRestore();
+    }
   });
 
 });

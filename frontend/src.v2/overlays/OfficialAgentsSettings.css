@@ -60,7 +60,12 @@
   .official-agent-selected-model { flex: 1; max-width: none; }
   .official-agent-details { padding-left: 0; }
 }
-@media (prefers-reduced-motion: reduce) { .official-agent-chevron { transition: none; } .official-agent-spin { animation: none; } }
+@media (prefers-reduced-motion: reduce) {
+  html:not([data-reduced-motion="false"]) .official-agent-chevron { transition: none; }
+  html:not([data-reduced-motion="false"]) .official-agent-spin { animation: none; }
+}
+html[data-reduced-motion="true"] .official-agent-chevron { transition: none; }
+html[data-reduced-motion="true"] .official-agent-spin { animation: none; }
 .official-agents-settings .official-agent-action-danger { color: var(--state-danger); }
 .official-agent-env-form { display: flex; flex-direction: column; gap: 8px; width: 100%; max-width: 460px; }
 .official-agent-env-field { display: flex; flex-direction: column; gap: 4px; width: 100%; }

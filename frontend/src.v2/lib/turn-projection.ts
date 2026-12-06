@@ -1,7 +1,8 @@
 import type { ContentBlock } from "../stores/types";
-import { projectSourceAssistantText } from "./source-assistant-text";
+import { projectSourceAssistantOutput, type HeartbeatStructuredOutput } from "./source-assistant-text";
 import {
   isCompletedAgentMessageBlock,
+  isCompletedFinalAnswerItemBlock,
   isExplicitFinalAnswerSource,
   isFinalAnswerBlock,
   isLegacyTextBlock,
@@ -97,6 +98,9 @@ export interface TurnProjection {
   hasFailure: boolean;
   hasPendingUserAction: boolean;
   hasPostFinalActivity?: boolean;
+  hasCompletedFinalItem?: boolean;
+  structuredOutput?: HeartbeatStructuredOutput | null;
+  isSkippedCompletion?: boolean;
 }
 
 export interface ProjectTurnOptions {
@@ -104,6 +108,8 @@ export interface ProjectTurnOptions {
   isThinkingStreaming?: boolean;
   terminalStatus?: "completed" | "partial" | "failed" | "interrupted";
   includeHiddenActivity?: boolean;
+  isHeartbeatAutomationTurn?: boolean;
+  isHeartbeatAutomationRequest?: boolean;
 }
 
 const ACTIVITY_KINDS = new Set<TurnActivityKind>([
@@ -172,8 +178,16 @@ export const activityKindFromToolRecord = (record: ToolCallRecord): TurnActivity
   // The operation name is the canonical discriminator for this one built-in,
   // so it must win before the broad declaration is accepted.
   if (name === "list_files" || name === "ls") return "workspaceList";
-  // Monitoring an existing process is not executing a new shell command.
-  if (name === "monitor") return "genericTool";
+  // Monitoring an existing process is not executing a new shell command,
+  // except interactive stdin injection (`monitor(action="write_stdin")`) which
+  // projects onto the command execution lane with terminal interactions.
+  if (name === "monitor") {
+    const action = String(record.args?.action || "").trim().toLowerCase();
+    if (action === "write_stdin" || Boolean(record.terminalInteractions?.length)) {
+      return "commandExecution";
+    }
+    return "genericTool";
+  }
   if (declared && declared !== "genericTool" && ACTIVITY_KINDS.has(declared as TurnActivityKind)) {
     return declared as TurnActivityKind;
   }
@@ -198,9 +212,9 @@ export const activityKindFromToolRecord = (record: ToolCallRecord): TurnActivity
   // same built-in lifecycle and must not degrade into a generic row.
   if (["read_file", "read_artifact", "read"].includes(name)) return "fileRead";
   if (["grep_files", "glob_files", "search_files", "grep", "glob"].includes(name)) return "workspaceSearch";
-  if (["web_fetch", "webfetch", "web_search", "websearch"].includes(name)) return "webSearch";
+  if (["web_fetch", "webfetch", "web_search", "websearch", "open_page", "find_in_page"].includes(name)) return "webSearch";
   if (["browser_control", "browser", "computer"].includes(name)) return "browser";
-  if (["run_command", "shell_command", "bash", "commandexecution"].includes(name)) return "commandExecution";
+  if (["run_command", "exec_command", "shell_command", "bash", "write_stdin", "commandexecution"].includes(name)) return "commandExecution";
   if (["write_file", "edit_file", "apply_patch", "filechange", "edit", "write", "multiedit", "notebookedit"].includes(name)) return "fileChange";
   if (name === "mcptoolcall") return "mcpToolCall";
   return "genericTool";
@@ -405,7 +419,17 @@ export function projectTurn(
   // CC keeps each max-output continuation as another assistant segment. Join
   // all completed/partial agent-message items so a recovered answer does not
   // visually lose the portion emitted before the output boundary.
-  const finalAnswer = finalBlocks.map((block) => projectSourceAssistantText(block.content, block.source === "model_final" || block.source === "reply")).join("");
+  const projectedFinalOutputs = finalBlocks.map((block) => projectSourceAssistantOutput({
+    content: block.content,
+    isFinalPhase: block.source === "model_final" || block.source === "reply",
+    isStreaming: false,
+    isHeartbeatAutomationTurn: options.isHeartbeatAutomationTurn,
+    isHeartbeatAutomationRequest: options.isHeartbeatAutomationRequest,
+  }));
+  const finalAnswer = projectedFinalOutputs.map((output) => output.displayContent).join("");
+  const structuredOutput = [...projectedFinalOutputs].reverse().find((output) => output.structuredOutput)?.structuredOutput ?? null;
+  const isSkippedCompletion = projectedFinalOutputs.length > 0
+    && projectedFinalOutputs.every((output) => output.isSkippedCompletion);
   const finalAnswerSource = selectedFinal?.source;
   let activeThinkingIndex = -1;
   if (options.isThinkingStreaming) {
@@ -444,8 +468,11 @@ export function projectTurn(
   let imageGroup: TurnActivityItem | null = null;
   let sawFinalCandidate = false;
   let activeFinalAfterward = false;
+  let sawCompletedFinalItem = false;
+  let completedFinalItemAfterward = false;
   const markPostFinalActivity = () => {
     if (sawFinalCandidate) activeFinalAfterward = false;
+    if (sawCompletedFinalItem) completedFinalItemAfterward = false;
   };
   blocks.forEach((block, index) => {
     // A typed lifecycle owns its persisted progress mirror.
@@ -699,11 +726,15 @@ export function projectTurn(
       segment += 1;
       return;
     }
-    if (block.type === "text" && isProjectedFinalAnswer(block)) {
+    if (block.type === "text" && (isProjectedFinalAnswer(block) || isCompletedFinalAnswerItemBlock(block))) {
       segment += 1;
       if (block.content.trim() || !block.isStreaming) {
         sawFinalCandidate = true;
         activeFinalAfterward = true;
+      }
+      if (isCompletedFinalAnswerItemBlock(block)) {
+        sawCompletedFinalItem = true;
+        completedFinalItemAfterward = true;
       }
     }
   });
@@ -739,11 +770,12 @@ export function projectTurn(
         ? "interrupted"
         : terminalPartial
           ? "partial"
-          : finalAnswer.trim() || activityItems.length
+          : finalAnswer.trim() || activityItems.length || structuredOutput || sawCompletedFinalItem
             ? "completed"
             : "empty";
 
   const hasPostFinalActivity = Boolean(options.isStreaming && sawFinalCandidate && !activeFinalAfterward);
+  const hasCompletedFinalItem = Boolean(sawCompletedFinalItem && completedFinalItemAfterward);
 
   return {
     activityItems,
@@ -755,5 +787,8 @@ export function projectTurn(
     hasFailure: terminalFailed || hasActivityFailure,
     hasPendingUserAction: activityItems.some((item) => item.hasPendingUserAction),
     ...(hasPostFinalActivity ? { hasPostFinalActivity: true } : {}),
+    ...(hasCompletedFinalItem ? { hasCompletedFinalItem: true } : {}),
+    ...(structuredOutput ? { structuredOutput } : {}),
+    ...(isSkippedCompletion ? { isSkippedCompletion: true } : {}),
   };
 }

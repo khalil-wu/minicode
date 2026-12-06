@@ -35,7 +35,9 @@ async def test_http_cleans_only_internal_item_fields_and_keeps_encrypted_context
         return httpx.Response(200, json=terminal("response")["response"])
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
         adapter = OpenAIAdapter(LLMSettings(provider=provider, api_key="fixture", model="fixture-model",
-            wire_api="responses", base_url="https://example.test/v1"), http_client=client)
+            wire_api="responses",
+            base_url="https://api.openai.com/v1" if provider == "openai" else "https://example.test/v1"),
+            http_client=client)
         try:
             await adapter._create_responses_request({"model": "fixture-model", "input": items})
         finally:

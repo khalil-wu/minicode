@@ -484,7 +484,11 @@ def _swarm_message_from_dict(data: dict[str, Any]) -> SwarmMessageRecord:
         } if isinstance(data.get("recipient_mailbox_epochs"), dict) else {},
         created_at=int(data.get("created_at") or epoch_ms()),
         seq=int(data.get("seq") or 0),
-        delivery_mode=data.get("delivery_mode", "trigger_turn"),
+        delivery_mode=(
+            str(data.get("delivery_mode"))
+            if data.get("delivery_mode") in {"queue_only", "trigger_turn"}
+            else "trigger_turn"
+        ),
         content_kind=str(data.get("content_kind") or ""),
     )
 
@@ -542,8 +546,21 @@ def _swarm_task_from_dict(data: dict[str, Any]) -> SwarmTaskRecord:
     )
 
 
+_VALID_SUBAGENT_STATUSES = frozenset(
+    {"pending", "running", "completed", "partial", "failed", "cancelled", "interrupted"}
+)
+
+
 def _subagent_from_dict(data: dict[str, Any]) -> SubagentRunRecord:
     resume_config = dict(data.get("resume_config") or {}) if isinstance(data.get("resume_config"), dict) else {}
+    raw_status = data.get("status")
+    status = str(raw_status or "running")
+    if raw_status is not None and status not in _VALID_SUBAGENT_STATUSES:
+        status = "interrupted"
+    raw_started_at = data.get("started_at")
+    started_at = int(raw_started_at) if raw_started_at is not None else 0
+    raw_accepted_at = data.get("accepted_at")
+    accepted_at = int(raw_accepted_at) if raw_accepted_at is not None else started_at
     return SubagentRunRecord(
         subagent_id=str(data.get("subagent_id") or ""),
         parent_run_id=str(data.get("parent_run_id") or ""),
@@ -576,7 +593,7 @@ def _subagent_from_dict(data: dict[str, Any]) -> SubagentRunRecord:
         # Durable round-trips must retain teammate and permission lifecycle fields.
         teammate_name=str(data.get("teammate_name") or ""),
         team_name=str(data.get("team_name") or ""),
-        permission_mode=str(data.get("permission_mode") or ""),
+        permission_mode=str(data.get("permission_mode") or "confirm"),
         plan_mode_required=bool(data.get("plan_mode_required", False)),
         awaiting_plan_approval=bool(data.get("awaiting_plan_approval", False)),
         active_plan_request_id=str(data.get("active_plan_request_id") or ""),
@@ -588,12 +605,12 @@ def _subagent_from_dict(data: dict[str, Any]) -> SubagentRunRecord:
         last_progress_at=int(data.get("last_progress_at") or 0),
         last_assistant_message_at=data.get("last_assistant_message_at"),
         recency_at=data.get("recency_at"),
-        status=str(data.get("status") or "running"),  # type: ignore[arg-type]
+        status=status,  # type: ignore[arg-type]
         tool_count=int(data.get("tool_count") or 0),
         result_summary=str(data.get("result_summary") or ""),
         checkpoint_id=str(data.get("checkpoint_id") or ""),
-        accepted_at=int(data.get("accepted_at", data.get("started_at", 0))),
-        started_at=int(data.get("started_at", 0)),
+        accepted_at=accepted_at,
+        started_at=started_at,
         completed_at=data.get("completed_at") if isinstance(data.get("completed_at"), int) else None,
         cleanup_pending=bool(data.get("cleanup_pending", False)),
         cleanup_reason=str(data.get("cleanup_reason") or ""),
@@ -641,7 +658,7 @@ def _agent_run_from_dict(data: dict[str, Any]) -> AgentRunRecord:
         status = "interrupted"
         phase = "final"
     completed_at = data.get("completed_at") if isinstance(data.get("completed_at"), int) else None
-    if invalid_status and completed_at is None:
+    if (invalid_status or invalid_phase) and completed_at is None:
         completed_at = epoch_ms()
     terminal_reason = str(data.get("terminal_reason") or "")
     error = str(data.get("error") or "")

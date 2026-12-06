@@ -201,3 +201,81 @@ test("code-navigation host routing hits the selected host backend with its token
   assert.equal(stateByHost.remote.enabled, false);
   await assert.rejects(remote.settingsRequest("offline-b", "read-code-navigation", { workspace_root: "" }, localRuntime), /disconnected/);
 });
+
+test("W10FW12B-01: settingsRequest proxies worktrees, storage, and code-navigation remove actions to the selected host with isolated tokens", async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-w10chk03-proxy-"));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const receipts = [];
+  async function startHost(owner) {
+    const token = `${owner}-proxy-secret-token`;
+    const server = http.createServer((request, response) => {
+      const url = new URL(request.url, "http://proxy-fixture");
+      let body = "";
+      request.on("data", chunk => { body += chunk; });
+      request.on("end", () => {
+        const payload = body ? JSON.parse(body) : undefined;
+        receipts.push({ owner, method: request.method, pathname: url.pathname, search: Object.fromEntries(url.searchParams), token: request.headers["x-minicode-token"], payload });
+        response.setHeader("Content-Type", "application/json");
+        if (request.headers["x-minicode-token"] !== token) {
+          response.writeHead(401).end(JSON.stringify({ detail: "Wrong host token" }));
+          return;
+        }
+        if (url.pathname === "/api/settings/worktrees") {
+          response.end(JSON.stringify({ default_creation_preference: payload?.default_creation_preference ?? "ask", confirm_before_delete: true, worktree_root: `/${owner}/wt`, default_worktree_root: `/${owner}/wt`, auto_cleanup_enabled: true, keep_count: 10, upstream_refresh_mode: "never" }));
+        } else if (url.pathname === "/api/settings/worktrees/managed") {
+          response.end(JSON.stringify({ worktrees: [{ path: `/${owner}/wt/t1`, repo_root: `/${owner}/repo`, branch: "main", pinned: false, conversation_ids: [], can_remove: true, protection_reason: "" }] }));
+        } else if (url.pathname === "/api/settings/worktrees/repositories") {
+          response.end(JSON.stringify({ repositories: [{ repository: { host_id: owner, common_dir: `/${owner}/repo/.git`, root: `/${owner}/repo` }, preference: payload?.preference ?? "always", cwd: `/${owner}/repo` }] }));
+        } else if (url.pathname === "/api/settings/worktrees/remove") {
+          response.end(JSON.stringify({ removed: true, path: payload?.path }));
+        } else if (url.pathname === "/api/settings/storage") {
+          response.end(JSON.stringify({ path: `/${owner}/data`, root_bytes: owner === "remote" ? 99_000 : 11_000, total_bytes: owner === "remote" ? 99_000 : 11_000, categories: [{ name: "chats", bytes: 5000 }] }));
+        } else if (url.pathname === "/api/settings/code-navigation/servers/remove") {
+          assert.equal(payload.host_id, "local");
+          response.end(JSON.stringify({ host_id: "local", enabled: true, projects: [], languages: [], servers: [] }));
+        } else {
+          response.writeHead(404).end(JSON.stringify({ detail: "Not found" }));
+        }
+      });
+    });
+    await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+    t.after(() => new Promise(resolve => server.close(resolve)));
+    return { apiBaseUrl: `http://127.0.0.1:${server.address().port}`, runtimeToken: token };
+  }
+
+  const localRuntime = await startHost("local");
+  const remoteRuntime = await startHost("remote");
+  const remote = new RemoteDesktop({ userData: directory, windowManager: { getMainWindows: () => [] } });
+  remote.hosts.hosts.set("ssh-lab", { closed: false, status: "connected", connection: { id: "ssh-lab", displayName: "SSH Lab", kind: "ssh" }, runtime: () => remoteRuntime });
+  remote.hosts.hosts.set("offline-node", { closed: false, status: "disconnected", connection: { id: "offline-node", displayName: "Offline", kind: "ssh" } });
+
+  const wt = await remote.settingsRequest("ssh-lab", "read-worktrees", undefined, localRuntime);
+  assert.equal(wt.worktree_root, "/remote/wt");
+  const managed = await remote.settingsRequest("ssh-lab", "read-worktrees-managed", undefined, localRuntime);
+  assert.equal(managed.worktrees[0].path, "/remote/wt/t1");
+  const repos = await remote.settingsRequest("ssh-lab", "read-worktrees-repositories", undefined, localRuntime);
+  assert.equal(repos.repositories[0].repository.root, "/remote/repo");
+  const updatedWt = await remote.settingsRequest("ssh-lab", "update-worktrees", { default_creation_preference: "dirty" }, localRuntime);
+  assert.equal(updatedWt.default_creation_preference, "dirty");
+  const updatedRepo = await remote.settingsRequest("ssh-lab", "update-worktrees-repositories", { repository: repos.repositories[0].repository, cwd: "/remote/repo", preference: "never" }, localRuntime);
+  assert.equal(updatedRepo.repositories[0].preference, "never");
+  const removedWt = await remote.settingsRequest("ssh-lab", "remove-worktree", { path: "/remote/wt/t1", force: true }, localRuntime);
+  assert.equal(removedWt.removed, true);
+  const storage = await remote.settingsRequest("ssh-lab", "read-storage", { workspace_root: "/remote/ws" }, localRuntime);
+  assert.equal(storage.total_bytes, 99_000);
+  const removedServer = await remote.settingsRequest("ssh-lab", "remove-code-navigation-server", { server_id: "pyright", host_id: "ssh-lab", workspace_root: "/remote/ws" }, localRuntime);
+  assert.equal(removedServer.enabled, true);
+
+  assert.deepEqual(receipts.map(r => [r.owner, r.method, r.pathname]), [
+    ["remote", "GET", "/api/settings/worktrees"],
+    ["remote", "GET", "/api/settings/worktrees/managed"],
+    ["remote", "GET", "/api/settings/worktrees/repositories"],
+    ["remote", "PUT", "/api/settings/worktrees"],
+    ["remote", "PUT", "/api/settings/worktrees/repositories"],
+    ["remote", "POST", "/api/settings/worktrees/remove"],
+    ["remote", "GET", "/api/settings/storage"],
+    ["remote", "POST", "/api/settings/code-navigation/servers/remove"],
+  ]);
+  assert.equal(receipts[6].search.workspace_root, "/remote/ws");
+  await assert.rejects(remote.settingsRequest("offline-node", "read-storage", undefined, localRuntime), /disconnected/);
+});

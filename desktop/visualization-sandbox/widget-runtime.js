@@ -1,14 +1,129 @@
 "use strict";
 
 (() => {
-  const resourceDomains = ["blob:", "data:", "https://persistent.oaistatic.com/plugins/visualize/",
-    "https://cdnjs.cloudflare.com", "https://cdn.jsdelivr.net", "https://esm.sh", "https://fonts.bunny.net",
-    "https://fonts.googleapis.com", "https://fonts.gstatic.com", "https://unpkg.com"];
-  const documentCsp = ["default-src 'none'", "base-uri 'none'", "object-src 'none'", "form-action 'none'",
-    "frame-src 'none'", `script-src 'unsafe-inline' 'unsafe-eval' ${resourceDomains.join(" ")}`,
-    `style-src 'unsafe-inline' ${resourceDomains.join(" ")}`, `img-src ${resourceDomains.join(" ")}`,
-    `font-src ${resourceDomains.join(" ")}`, `media-src ${resourceDomains.join(" ")}`,
-    "connect-src blob: data:", "worker-src blob:"].join("; ");
+  const defaultResourceDomains = ["blob:", "data:", "https://persistent.oaistatic.com/plugins/visualize/",
+    "https://cdnjs.cloudflare.com", "https://cdn.jsdelivr.net", "https://cdn.tailwindcss.com",
+    "https://esm.sh", "https://fonts.bunny.net", "https://fonts.googleapis.com",
+    "https://fonts.gstatic.com", "https://unpkg.com"];
+
+  function isBlockedIpv4Octets(a, b) {
+    return a === 127
+      || a === 0
+      || a === 10
+      || (a === 100 && b >= 64 && b <= 127)
+      || (a === 169 && b === 254)
+      || (a === 172 && b >= 16 && b <= 31)
+      || (a === 192 && (b === 0 || b === 168))
+      || a >= 224;
+  }
+
+  function extractIpv4FromMappedIpv6(host) {
+    const match = /^(?:::ffff:|0:0:0:0:0:ffff:)(.+)$/i.exec(host);
+    if (!match) return null;
+    const tail = match[1];
+    if (tail.includes(".")) {
+      const parts = tail.split(".").map(Number);
+      if (parts.length === 4 && parts.every(n => Number.isInteger(n) && n >= 0 && n <= 255)) {
+        return parts;
+      }
+      return "invalid";
+    }
+    const hexParts = tail.split(":");
+    if (hexParts.length === 2 && hexParts.every(seg => /^[0-9a-f]{1,4}$/i.test(seg))) {
+      const hi = parseInt(hexParts[0], 16);
+      const lo = parseInt(hexParts[1], 16);
+      return [(hi >> 8) & 0xff, hi & 0xff, (lo >> 8) & 0xff, lo & 0xff];
+    }
+    return "invalid";
+  }
+
+  function isBlockedLocalCspHost(source) {
+    try {
+      const parsed = new URL(source);
+      const host = String(parsed.hostname || "").replace(/^\[|\]$/g, "").replace(/\.+$/, "").toLowerCase();
+      if (!host) return true;
+      if (host === "localhost" || host === "localhost.localdomain" || host.endsWith(".localhost") || host === "0.0.0.0") return true;
+      if (host === "::1" || host === "::" || host.startsWith("fc") || host.startsWith("fd") || /^fe[89ab]/.test(host)) return true;
+      const mappedV4 = extractIpv4FromMappedIpv6(host);
+      if (mappedV4 === "invalid") return true;
+      if (Array.isArray(mappedV4)) {
+        return isBlockedIpv4Octets(mappedV4[0], mappedV4[1]);
+      }
+      if (host.endsWith(".local") || host.endsWith(".internal") || host.endsWith(".lan") || host.endsWith(".home.arpa")) return true;
+      const parts = host.split(".").map(Number);
+      if (parts.length === 4 && parts.every(n => Number.isInteger(n) && n >= 0 && n <= 255)) {
+        return isBlockedIpv4Octets(parts[0], parts[1]);
+      }
+      return false;
+    } catch {
+      return true;
+    }
+  }
+
+  function sanitizeCspSources(sources, { allowNetwork = true } = {}) {
+    const out = [];
+    const seen = new Set();
+    for (const raw of Array.isArray(sources) ? sources : []) {
+      if (typeof raw !== "string") continue;
+      const trimmed = raw.trim();
+      if (!trimmed || /[\s;,'\r\n\0]/.test(trimmed)) continue;
+      if (trimmed === "blob:" || trimmed === "data:") {
+        if (!seen.has(trimmed)) { seen.add(trimmed); out.push(trimmed); }
+        continue;
+      }
+      if (!allowNetwork) continue;
+      if (/^(?:https?|wss?):\/\/[^\s;,'"]+$/i.test(trimmed) && !isBlockedLocalCspHost(trimmed)) {
+        if (!seen.has(trimmed)) { seen.add(trimmed); out.push(trimmed); }
+      }
+    }
+    return out;
+  }
+
+  function buildDocumentCsp(csp, { disableNetworkRequests = false, disableNetwork = false } = {}) {
+    const blockNetwork = disableNetworkRequests === true
+      || disableNetwork === true
+      || csp?.disableNetworkRequests === true
+      || csp?.disableNetwork === true;
+    const allowNetwork = !blockNetwork;
+    const hasCustomCsp = csp && typeof csp === "object";
+    const includeDefaults = !hasCustomCsp || csp.includeDefaultDomains !== false;
+    const baseResourceSources = hasCustomCsp && Array.isArray(csp.resourceDomains)
+      ? (includeDefaults ? [...defaultResourceDomains, ...csp.resourceDomains] : csp.resourceDomains)
+      : defaultResourceDomains;
+    const resourceSources = sanitizeCspSources(["blob:", "data:", ...baseResourceSources], { allowNetwork });
+    const connectSources = sanitizeCspSources(
+      hasCustomCsp && Array.isArray(csp.connectDomains) ? ["blob:", "data:", ...csp.connectDomains] : ["blob:", "data:"],
+      { allowNetwork },
+    );
+    const frameSources = sanitizeCspSources(
+      hasCustomCsp && Array.isArray(csp.frameDomains) ? csp.frameDomains : [],
+      { allowNetwork },
+    );
+    const baseUriSources = sanitizeCspSources(
+      hasCustomCsp && Array.isArray(csp.baseUriDomains) ? csp.baseUriDomains : [],
+      { allowNetwork },
+    );
+    const resourceToken = resourceSources.length > 0 ? resourceSources.join(" ") : "'none'";
+    const connectToken = connectSources.length > 0 ? connectSources.join(" ") : "'none'";
+    const frameToken = frameSources.length > 0 ? frameSources.join(" ") : "'none'";
+    const baseUriToken = baseUriSources.length > 0 ? baseUriSources.join(" ") : "'none'";
+    return [
+      "default-src 'none'",
+      `base-uri ${baseUriToken}`,
+      "object-src 'none'",
+      "form-action 'none'",
+      `frame-src ${frameToken}`,
+      `script-src 'unsafe-inline' 'unsafe-eval' ${resourceToken}`,
+      `style-src 'unsafe-inline' ${resourceToken}`,
+      `img-src ${resourceToken}`,
+      `font-src ${resourceToken}`,
+      `media-src ${resourceToken}`,
+      `connect-src ${connectToken}`,
+      "worker-src blob:",
+    ].join("; ");
+  }
+
+  const documentCsp = buildDocumentCsp();
 
   class EventIterator {
     pending = [];
@@ -42,7 +157,7 @@
   }
 
   /** This SDK executes inside the authored document. Electron stays in preload. */
-  function installWidgetSdk({ runId, widgetId, initialGlobals }) {
+  function installWidgetSdk({ runId, channelToken, widgetId, initialGlobals, disableExternalNavigation = false }) {
     const { port1: port, port2: remote } = new MessageChannel();
     const calls = new Map();
     let disposed = false;
@@ -87,7 +202,9 @@
     const api = {
       callTool: (name, args) => call("callTool", name, args),
       sendFollowUpMessage: payload => call("sendFollowUpMessage", payload),
-      openExternal: payload => call("openExternal", payload),
+      openExternal: payload => disableExternalNavigation
+        ? Promise.reject(Object.assign(Error("External navigation is disabled for this visualization."), { name: "SecurityError" }))
+        : call("openExternal", payload),
       requestDisplayMode: async payload => {
         const result = await call("requestDisplayMode", payload);
         apply({ displayMode: result.mode });
@@ -109,25 +226,40 @@
       ownKeys(target) { return [...new Set([...Reflect.ownKeys(target), ...Reflect.ownKeys(globals)])]; },
       getOwnPropertyDescriptor() { return { configurable: true, enumerable: true }; },
     });
-    const dispose = () => {
-      disposed = true;
-      globalThis.removeEventListener("pagehide", dispose);
-      for (const abort of calls.values()) abort();
-      port.onmessage = null;
-      port.close();
-    };
-    globalThis.addEventListener("pagehide", dispose, { once: true });
-    try {
-      globalThis.parent.postMessage({ type: "minicode-visualization-runtime-connect", runId, port: remote }, "*", [remote]);
-    } catch (error) { remote.close(); dispose(); throw error; }
     let fatalError = false;
-    globalThis.addEventListener("error", event => {
+    const onError = event => {
+      if (disposed) return;
       if (event.target === globalThis) {
         fatalError = true;
         port.postMessage(["EVENT", { type: "error", errorSource: "runtime",
           error: { name: event.error?.name, message: event.message || "Inline visualization failed" } }]);
       }
-    });
+    };
+    const onUnhandledRejection = event => {
+      if (disposed) return;
+      fatalError = true;
+      const reason = event?.reason;
+      const name = reason instanceof Error ? reason.name : (typeof reason?.name === "string" ? reason.name : "UnhandledRejection");
+      const message = reason instanceof Error
+        ? reason.message
+        : (typeof reason?.message === "string" ? reason.message : String(reason || "Unhandled promise rejection"));
+      port.postMessage(["EVENT", { type: "error", errorSource: "runtime", error: { name, message } }]);
+    };
+    const dispose = () => {
+      disposed = true;
+      globalThis.removeEventListener("pagehide", dispose);
+      globalThis.removeEventListener("error", onError);
+      globalThis.removeEventListener("unhandledrejection", onUnhandledRejection);
+      for (const abort of calls.values()) abort();
+      port.onmessage = null;
+      port.close();
+    };
+    globalThis.addEventListener("pagehide", dispose, { once: true });
+    globalThis.addEventListener("error", onError);
+    globalThis.addEventListener("unhandledrejection", onUnhandledRejection);
+    try {
+      globalThis.parent.postMessage({ type: "minicode-visualization-runtime-connect", runId, channelToken, port: remote }, "*", [remote]);
+    } catch (error) { remote.close(); dispose(); throw error; }
     const rendered = () => {
       // Execution reaches this callback after the authored DOM and scripts have
       // loaded. Host init and webview load do not emit this generator status.
@@ -166,8 +298,12 @@
     const run = payload => {
       disposeDocument();
       const runId = target.crypto.randomUUID();
+      const channelToken = target.crypto.randomUUID();
       const frame = target.document.createElement("iframe");
-      frame.setAttribute("sandbox", "allow-scripts allow-same-origin");
+      // Never combine allow-scripts + allow-same-origin on a srcdoc iframe:
+      // omitting allow-same-origin keeps the authored document in an opaque origin,
+      // preventing DOM/runtime escape into bootstrap.html.
+      frame.setAttribute("sandbox", "allow-scripts");
       frame.setAttribute("referrerpolicy", "no-referrer");
       frame.setAttribute("allow", "camera 'none'; microphone 'none'; geolocation 'none'; clipboard-write 'none'");
       frame.title = "Interactive visualization";
@@ -179,13 +315,21 @@
         toolResponseMetadata: payload.toolResponseMetadata, userAgent: payload.userAgent };
       runState.receive = event => {
         const message = event.data;
-        if (current !== runState || event.source !== frame.contentWindow
+        const origin = typeof event.origin === "string" ? event.origin : "";
+        const originAllowed = !origin || origin === "null" || (target.location?.origin && origin === target.location.origin);
+        const transferredPort = (Array.isArray(event.ports) && event.ports[0]) || message?.port;
+        if (current !== runState || !originAllowed || event.source !== frame.contentWindow
           || message?.type !== "minicode-visualization-runtime-connect" || message.runId !== runId
-          || runState.channel !== null) return;
-        runState.channel = message.port;
-        message.port.onmessage = async request => {
+          || message.channelToken !== channelToken
+          || !transferredPort || runState.channel !== null) return;
+        runState.channel = transferredPort;
+        transferredPort.onmessage = async request => {
           const [type, name, ...args] = request.data;
           if (type === "EVENT") {
+            if (iterator.ended && name?.type === "error") {
+              void Promise.resolve().then(() => hostCall("notifyEnvironmentError", [name.error], new AbortController().signal)).catch(() => {});
+              return;
+            }
             iterator.push(name);
             if (name.type === "run_complete") iterator.finish();
             return;
@@ -212,16 +356,25 @@
             if (runState.requests.delete(response)) { response.onmessage = null; response.close(); }
           }
         };
-        message.port.start();
+        transferredPort.start();
       };
       current = runState;
       target.addEventListener("message", runState.receive);
       const document = new target.DOMParser().parseFromString(payload.html, "text/html");
       const meta = document.createElement("meta");
-      meta.httpEquiv = "Content-Security-Policy"; meta.content = documentCsp;
+      meta.httpEquiv = "Content-Security-Policy";
+      meta.content = buildDocumentCsp(payload.csp, {
+        disableNetworkRequests: payload.disableNetworkRequests === true,
+        disableNetwork: payload.disableNetwork === true,
+      });
       const script = document.createElement("script");
-      script.textContent = `(${installWidgetSdk.toString()})(${JSON.stringify({ runId, widgetId: payload.widgetId,
-        initialGlobals }).replaceAll("<", "\\u003c")});`;
+      script.textContent = `(${installWidgetSdk.toString()})(${JSON.stringify({
+        runId,
+        channelToken,
+        widgetId: payload.widgetId,
+        initialGlobals,
+        disableExternalNavigation: payload.disableExternalNavigation === true,
+      }).replaceAll("<", "\\u003c")});`;
       document.head.prepend(meta, script);
       frame.srcdoc = "<!doctype html>" + document.documentElement.outerHTML;
       target.document.body.append(frame);
@@ -230,7 +383,7 @@
     return { run, setGlobals, setTheme, dispose: disposeDocument };
   }
 
-  const api = { create, EventIterator, documentCsp, installWidgetSdk };
+  const api = { create, EventIterator, documentCsp, buildDocumentCsp, installWidgetSdk };
   if (typeof module === "object" && module.exports) module.exports = api;
   else globalThis.MiniCodeVisualizationRuntime = api;
 })();

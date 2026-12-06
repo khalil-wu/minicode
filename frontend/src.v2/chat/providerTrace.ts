@@ -909,19 +909,59 @@ export const providerSafeRequestJson = (raw: ProviderRawMetadata): string =>
 
 export const providerCurlSkeleton = (raw: ProviderRawMetadata): string => {
   const request = providerSafeRequestPackage(raw);
-  const body = {
-    model: request.model || "<model>",
-    ...request.request_params,
-    instructions: `<redacted len=${request.prompt.instructions_len ?? 0} hash=${request.prompt.instructions_hash || "none"}>`,
-    tools: `<redacted count=${request.tools.tools_len ?? 0} hash=${request.tools.tools_hash || "none"}>`,
-    input: `<redacted items=${request.transport?.mode === "websocket" ? request.input.input_items_logical_len ?? request.input.input_items_len ?? 0 : request.input.input_items_len ?? 0}>`,
-    metadata: { keys: request.metadata.keys ?? [] },
-  };
+  const itemCount = request.transport?.mode === "websocket"
+    ? request.input.input_items_logical_len ?? request.input.input_items_len ?? 0
+    : request.input.input_items_len ?? 0;
+  const instructionsPlaceholder = `<redacted len=${request.prompt.instructions_len ?? 0} hash=${request.prompt.instructions_hash || "none"}>`;
+  const toolsPlaceholder = `<redacted count=${request.tools.tools_len ?? 0} hash=${request.tools.tools_hash || "none"}>`;
+  const isAnthropic = request.endpoint === "/v1/messages";
+  const isChatCompletions = request.endpoint === "/v1/chat/completions";
+
+  const body: Record<string, unknown> = isAnthropic
+    ? {
+        model: request.model || "<model>",
+        max_tokens: 4096,
+        ...request.request_params,
+        system: instructionsPlaceholder,
+        tools: toolsPlaceholder,
+        messages: `<redacted items=${itemCount}>`,
+        metadata: { keys: request.metadata.keys ?? [] },
+      }
+    : isChatCompletions
+      ? {
+          model: request.model || "<model>",
+          ...request.request_params,
+          tools: toolsPlaceholder,
+          messages: [
+            { role: "system", content: instructionsPlaceholder },
+            { role: "user", content: `<redacted items=${itemCount}>` },
+          ],
+          metadata: { keys: request.metadata.keys ?? [] },
+        }
+      : {
+          model: request.model || "<model>",
+          ...request.request_params,
+          instructions: instructionsPlaceholder,
+          tools: toolsPlaceholder,
+          input: `<redacted items=${itemCount}>`,
+          metadata: { keys: request.metadata.keys ?? [] },
+        };
+
+  const headers = isAnthropic
+    ? [
+        '  -H "x-api-key: $ANTHROPIC_API_KEY" \\',
+        '  -H "anthropic-version: 2023-06-01" \\',
+        '  -H "Content-Type: application/json" \\',
+      ]
+    : [
+        '  -H "Authorization: Bearer $PROVIDER_API_KEY" \\',
+        '  -H "Content-Type: application/json" \\',
+      ];
+
   return [
     ...(request.transport?.mode === "websocket" ? ["# Original used WebSocket; this HTTP diagnostic skeleton requires the full input."] : []),
     `curl https://api.example.com${request.endpoint} \\`,
-    `  -H "Authorization: Bearer $PROVIDER_API_KEY" \\`,
-    `  -H "Content-Type: application/json" \\`,
+    ...headers,
     `  -d '${JSON.stringify(body, null, 2).replace(/'/g, "'\\''")}'`,
     "",
     `# ${request.note}`,

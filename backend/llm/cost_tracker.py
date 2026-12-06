@@ -1,8 +1,9 @@
-import math
-import time
-from collections import defaultdict
+from collections import OrderedDict
 from collections.abc import Mapping
 from dataclasses import dataclass
+import math
+import threading
+import time
 from typing import Any
 
 
@@ -14,7 +15,8 @@ _COST_TIER_5_25 = {"input": 5.0, "output": 25.0, "cache_write": 6.25, "cache_rea
 _COST_HAIKU_35 = {"input": 0.8, "output": 4.0, "cache_write": 1.0, "cache_read": 0.08}
 _COST_HAIKU_45 = {"input": 1.0, "output": 5.0, "cache_write": 1.25, "cache_read": 0.1}
 
-# Substring matching mirrors cc's canonical-name table for relayed model ids.
+# Substring matching mirrors cc's canonical-name table for relayed model ids,
+# extended with OpenAI / Codex catalog fallback pricing ($/Mtok).
 _COST_MODEL_RULES: tuple[tuple[str, dict[str, float]], ...] = (
     ("haiku-4-5", _COST_HAIKU_45),
     ("haiku-3-5", _COST_HAIKU_35),
@@ -25,6 +27,24 @@ _COST_MODEL_RULES: tuple[tuple[str, dict[str, float]], ...] = (
     ("sonnet-4", _COST_TIER_3_15),
     ("sonnet-3-7", _COST_TIER_3_15),
     ("sonnet-3-5", _COST_TIER_3_15),
+    ("gpt-5.3-codex", {"input": 1.75, "output": 14.0, "cache_write": 1.75, "cache_read": 0.175}),
+    ("gpt-5.2-codex", {"input": 1.75, "output": 14.0, "cache_write": 1.75, "cache_read": 0.175}),
+    ("gpt-5.2", {"input": 1.75, "output": 14.0, "cache_write": 1.75, "cache_read": 0.175}),
+    ("gpt-5.1-codex-mini", {"input": 0.25, "output": 2.0, "cache_write": 0.25, "cache_read": 0.025}),
+    ("gpt-5.1-codex", {"input": 1.25, "output": 10.0, "cache_write": 1.25, "cache_read": 0.125}),
+    ("gpt-5.1", {"input": 1.25, "output": 10.0, "cache_write": 1.25, "cache_read": 0.125}),
+    ("gpt-5-codex", {"input": 1.25, "output": 10.0, "cache_write": 1.25, "cache_read": 0.125}),
+    ("gpt-5-mini", {"input": 0.25, "output": 2.0, "cache_write": 0.25, "cache_read": 0.025}),
+    ("gpt-5-nano", {"input": 0.05, "output": 0.4, "cache_write": 0.05, "cache_read": 0.005}),
+    ("gpt-4.1-mini", {"input": 0.4, "output": 1.6, "cache_write": 0.4, "cache_read": 0.1}),
+    ("gpt-4.1-nano", {"input": 0.1, "output": 0.4, "cache_write": 0.1, "cache_read": 0.025}),
+    ("gpt-4.1", {"input": 2.0, "output": 8.0, "cache_write": 2.0, "cache_read": 0.5}),
+    ("gpt-4o-mini", {"input": 0.15, "output": 0.6, "cache_write": 0.15, "cache_read": 0.075}),
+    ("gpt-4o", {"input": 2.5, "output": 10.0, "cache_write": 2.5, "cache_read": 1.25}),
+    ("o4-mini", {"input": 1.1, "output": 4.4, "cache_write": 1.1, "cache_read": 0.275}),
+    ("o3-mini", {"input": 1.1, "output": 4.4, "cache_write": 1.1, "cache_read": 0.55}),
+    ("o3", {"input": 2.0, "output": 8.0, "cache_write": 2.0, "cache_read": 0.5}),
+    ("o1", {"input": 15.0, "output": 60.0, "cache_write": 15.0, "cache_read": 7.5}),
 )
 
 
@@ -130,17 +150,40 @@ class CostTracker:
     Records accumulated API costs and duration across the entire runtime.
     """
     _instance: "CostTracker | None" = None
+    _instance_lock = threading.RLock()
+    DEFAULT_MAX_SESSIONS = 2048
 
-    def __init__(self):
+    def __init__(self, *, max_sessions: int = DEFAULT_MAX_SESSIONS):
+        self._lock = threading.RLock()
+        self._max_sessions = max(1, int(max_sessions))
         self.state = CostTrackerState()
-        self._session_states: dict[str, CostTrackerState] = defaultdict(CostTrackerState)
+        self._session_states: OrderedDict[str, CostTrackerState] = OrderedDict()
         self._start_time = time.monotonic()
 
     @classmethod
     def get_instance(cls) -> "CostTracker":
-        if cls._instance is None:
-            cls._instance = CostTracker()
-        return cls._instance
+        with cls._instance_lock:
+            if cls._instance is None:
+                cls._instance = CostTracker()
+            return cls._instance
+
+    def remove_session(self, session_id: str) -> bool:
+        clean_session_id = str(session_id or "").strip()
+        if not clean_session_id:
+            return False
+        with self._lock:
+            return self._session_states.pop(clean_session_id, None) is not None
+
+    def _get_or_create_session_state_locked(self, session_id: str) -> CostTrackerState:
+        state = self._session_states.get(session_id)
+        if state is not None:
+            self._session_states.move_to_end(session_id)
+            return state
+        state = CostTrackerState()
+        self._session_states[session_id] = state
+        while len(self._session_states) > self._max_sessions:
+            self._session_states.popitem(last=False)
+        return state
 
     def record_usage(
         self,
@@ -160,22 +203,18 @@ class CostTracker:
         prompt_cache_total_tokens: int | None = None,
         model_cost: Mapping[str, Any] | None = None,
         usage_reported: bool = True,
+        completed: bool = True,
     ) -> float | None:
         """
         Record token usage and elapsed time.
 
         Token counters are always retained. Monetary cost prefers the explicit
         provider value and falls back to cc's local model price table
-        (modelCost.ts) when the provider reports none.
-
-        Returns the request cost in USD, or ``None`` when the request is
-        *unpriced*: the provider reported no cost and the local table does not
-        cover the model. Callers must not treat ``None`` as ``$0``.
+        (modelCost.ts) when the provider reports none. Failed or cancelled
+        attempts with no reported provider usage (`usage_reported=False`,
+        `completed=False`, and zero tokens) do not poison `cost_complete=False`.
         """
         del provider
-        # Provider payloads are untrusted transport data. Normalize counters
-        # once at the accounting boundary so a malformed negative delta cannot
-        # reduce session totals or make cache math appear billable.
         input_tokens = _nonnegative_int(input_tokens)
         output_tokens = _nonnegative_int(output_tokens)
         cache_creation_input_tokens = _nonnegative_int(cache_creation_input_tokens)
@@ -194,11 +233,6 @@ class CostTracker:
                 ),
             )
         else:
-            # Turn aggregation may combine providers with incompatible input
-            # semantics. In that case the adapter/UsageInfo layer has already
-            # normalized each request before summing; preserve that
-            # authoritative ordinary-input total instead of trying to derive it
-            # again from one lossy aggregate boolean.
             base_input = _nonnegative_int(ordinary_input_tokens)
         derived_prompt_cache_total = (
             base_input + cache_read_input_tokens + cache_creation_input_tokens
@@ -212,8 +246,6 @@ class CostTracker:
 
         cost = _normalize_usage_cost(cost_usd)
         if cost is None and usage_reported:
-            # cc computes cost locally from the model price table when the
-            # provider does not report one. An unpriced model yields None.
             cost = _estimate_cost_usd(
                 model_id,
                 input_tokens=base_input,
@@ -223,22 +255,16 @@ class CostTracker:
                 model_cost=model_cost,
             )
 
-        self._add_usage(
-            self.state,
-            input_tokens=prompt_cache_total,
-            ordinary_input_tokens=base_input,
-            output_tokens=output_tokens,
-            cache_creation_input_tokens=cache_creation_input_tokens,
-            cache_read_input_tokens=cache_read_input_tokens,
-            prompt_cache_total=prompt_cache_total,
-            reasoning_output_tokens=reasoning_output_tokens,
-            cost=cost,
-            elapsed_sec=elapsed_sec,
+        count_unpriced = bool(
+            usage_reported
+            or completed
+            or prompt_cache_total > 0
+            or output_tokens > 0
         )
-        scoped_session_id = str(session_id or "").strip()
-        if scoped_session_id:
+
+        with self._lock:
             self._add_usage(
-                self._session_states[scoped_session_id],
+                self.state,
                 input_tokens=prompt_cache_total,
                 ordinary_input_tokens=base_input,
                 output_tokens=output_tokens,
@@ -248,7 +274,24 @@ class CostTracker:
                 reasoning_output_tokens=reasoning_output_tokens,
                 cost=cost,
                 elapsed_sec=elapsed_sec,
+                count_unpriced=count_unpriced,
             )
+            scoped_session_id = str(session_id or "").strip()
+            if scoped_session_id:
+                session_state = self._get_or_create_session_state_locked(scoped_session_id)
+                self._add_usage(
+                    session_state,
+                    input_tokens=prompt_cache_total,
+                    ordinary_input_tokens=base_input,
+                    output_tokens=output_tokens,
+                    cache_creation_input_tokens=cache_creation_input_tokens,
+                    cache_read_input_tokens=cache_read_input_tokens,
+                    prompt_cache_total=prompt_cache_total,
+                    reasoning_output_tokens=reasoning_output_tokens,
+                    cost=cost,
+                    elapsed_sec=elapsed_sec,
+                    count_unpriced=count_unpriced,
+                )
 
         return cost
 
@@ -262,6 +305,7 @@ class CostTracker:
         elapsed_sec: float = 0.0,
         model_cost: Mapping[str, Any] | None = None,
         usage_reported: bool = True,
+        completed: bool = True,
     ) -> str:
         """Price one normalized request and return its trace provenance."""
         from backend.llm.base import _normalize_usage_cost
@@ -282,6 +326,7 @@ class CostTracker:
             elapsed_sec=elapsed_sec,
             model_cost=model_cost,
             usage_reported=usage_reported,
+            completed=completed,
         )
         if reported_cost is not None:
             return "provider"
@@ -304,7 +349,8 @@ class CostTracker:
         state.reasoning_output_tokens += int(values["reasoning_output_tokens"])
         cost = values["cost"]
         if cost is None:
-            state.unpriced_requests += 1
+            if values.get("count_unpriced", True):
+                state.unpriced_requests += 1
         else:
             state.priced_requests += 1
             state.total_cost_usd += float(cost)
@@ -312,29 +358,34 @@ class CostTracker:
 
     def get_summary(self, session_id: str = "") -> dict[str, Any]:
         clean_session_id = str(session_id or "").strip()
-        state = self._session_states.get(clean_session_id, CostTrackerState()) if clean_session_id else self.state
-        return {
-            "scope": "session" if clean_session_id else "runtime",
-            "session_id": clean_session_id or None,
-            "input_tokens": state.input_tokens,
-            "ordinary_input_tokens": state.ordinary_input_tokens,
-            "output_tokens": state.output_tokens,
-            "cache_creation_tokens": state.cache_creation_input_tokens,
-            "cache_read_tokens": state.cache_read_input_tokens,
-            "prompt_cache_total_tokens": state.prompt_cache_total_tokens,
-            "reasoning_output_tokens": state.reasoning_output_tokens,
-            "total_cost_usd": round(state.total_cost_usd, 4),
-            # ``total_cost_usd`` only covers priced requests. With
-            # ``cost_complete`` False it is a subtotal and must be shown as
-            # partial/unpriced rather than as the session total.
-            "priced_requests": state.priced_requests,
-            "unpriced_requests": state.unpriced_requests,
-            "cost_complete": state.unpriced_requests == 0,
-            "total_duration_sec": round(state.total_duration_sec, 2),
-            "uptime_sec": round(time.monotonic() - self._start_time, 2)
-        }
+        with self._lock:
+            if clean_session_id:
+                existing = self._session_states.get(clean_session_id)
+                if existing is not None:
+                    self._session_states.move_to_end(clean_session_id)
+                state = existing or CostTrackerState()
+            else:
+                state = self.state
+            return {
+                "scope": "session" if clean_session_id else "runtime",
+                "session_id": clean_session_id or None,
+                "input_tokens": state.input_tokens,
+                "ordinary_input_tokens": state.ordinary_input_tokens,
+                "output_tokens": state.output_tokens,
+                "cache_creation_tokens": state.cache_creation_input_tokens,
+                "cache_read_tokens": state.cache_read_input_tokens,
+                "prompt_cache_total_tokens": state.prompt_cache_total_tokens,
+                "reasoning_output_tokens": state.reasoning_output_tokens,
+                "total_cost_usd": round(state.total_cost_usd, 4),
+                "priced_requests": state.priced_requests,
+                "unpriced_requests": state.unpriced_requests,
+                "cost_complete": state.unpriced_requests == 0,
+                "total_duration_sec": round(state.total_duration_sec, 2),
+                "uptime_sec": round(time.monotonic() - self._start_time, 2)
+            }
 
     def reset(self) -> None:
-        self.state = CostTrackerState()
-        self._session_states.clear()
-        self._start_time = time.monotonic()
+        with self._lock:
+            self.state = CostTrackerState()
+            self._session_states.clear()
+            self._start_time = time.monotonic()

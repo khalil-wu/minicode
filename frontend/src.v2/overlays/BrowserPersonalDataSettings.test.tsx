@@ -4,6 +4,8 @@ import { useRef } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BrowserPersonalDataSettings } from "./BrowserPersonalDataSettings";
+import { BrowserBookmarksSettings } from "./BrowserBookmarksSettings";
+import { syncDesktopBrowserBookmarks } from "../panels/browserBookmarks";
 import { useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
 import { LanguageProvider } from "../i18n";
 import { clearBrowserData } from "../lib/browser-data";
@@ -11,8 +13,62 @@ import * as toast from "./ToastContainer";
 import { recordQueuedMessageUndo, resetQueuedMessageHistoryForTests, routeQueuedMessageHistory } from "../composer/queued-message-undo";
 import type { BrowserContact, BrowserDataSummary, BrowserDataTimeRange, BrowserSavedPassword } from "../desktop/runtime";
 
-const { records, api, clearBrowsingDataMock, getBrowsingDataSummaryMock } = vi.hoisted(() => {
+const { records, api, clearBrowsingDataMock, getBrowsingDataSummaryMock, bookmarksStore, bookmarksApi } = vi.hoisted(() => {
   let undoSeq = 0;
+  const bookmarksStore = {
+    items: [] as Array<{ id: string; title: string; url: string; folder: string; createdAt: number }>,
+    listeners: new Set<(items: any[]) => void>(),
+  };
+  const emitBookmarks = () => {
+    const snap = bookmarksStore.items.map(item => ({ ...item }));
+    for (const cb of bookmarksStore.listeners) cb(snap);
+  };
+  const bookmarksApi = {
+    bookmarks: vi.fn(async () => bookmarksStore.items.map(item => ({ ...item }))),
+    addBookmark: vi.fn(async (entry: { title?: string; url: string; folder?: string }) => {
+      const next = { id: `bm-${bookmarksStore.items.length + 1}`, title: entry.title || entry.url, url: entry.url, folder: entry.folder || "", createdAt: Date.now() };
+      bookmarksStore.items = [next, ...bookmarksStore.items.filter(i => !(i.url === next.url && i.folder === next.folder))];
+      emitBookmarks();
+      return { bookmark: next, bookmarks: bookmarksStore.items.map(i => ({ ...i })) };
+    }),
+    updateBookmark: vi.fn(async (id: string, patch: { title?: string; url?: string; folder?: string }) => {
+      bookmarksStore.items = bookmarksStore.items.map(item => item.id === id
+        ? { ...item, title: patch.title ?? item.title, url: patch.url ?? item.url, folder: patch.folder ?? item.folder }
+        : item);
+      const updated = bookmarksStore.items.find(i => i.id === id) ?? null;
+      emitBookmarks();
+      return updated;
+    }),
+    removeBookmarks: vi.fn(async ({ ids }: { ids: string[] }) => {
+      const removeSet = new Set(ids);
+      bookmarksStore.items = bookmarksStore.items.filter(i => !removeSet.has(i.id));
+      emitBookmarks();
+      return ids.length;
+    }),
+    importBookmarks: vi.fn(async (items: Array<{ title?: string; url: string; folder?: string }>) => {
+      let imported = 0;
+      let skippedExisting = 0;
+      for (const item of items) {
+        const folder = item.folder || "";
+        if (!bookmarksStore.items.some(existing => existing.url === item.url && existing.folder === folder)) {
+          bookmarksStore.items.push({ id: `imp-${++imported}`, title: item.title || item.url, url: item.url, folder, createdAt: Date.now() });
+        } else {
+          skippedExisting += 1;
+        }
+      }
+      emitBookmarks();
+      return { imported, skippedExisting, skippedInvalid: 0, total: bookmarksStore.items.length, bookmarks: bookmarksStore.items.map(i => ({ ...i })) };
+    }),
+    clearBookmarks: vi.fn(async () => {
+      bookmarksStore.items = [];
+      emitBookmarks();
+      return true;
+    }),
+    onBookmarksChanged: (cb: (items: any[]) => void) => {
+      bookmarksStore.listeners.add(cb);
+      return () => { bookmarksStore.listeners.delete(cb); };
+    },
+  };
   const records = {
     passwords: [] as BrowserSavedPassword[],
     removedPasswords: [] as Array<{ token: string; record: BrowserSavedPassword }>,
@@ -67,11 +123,19 @@ const { records, api, clearBrowsingDataMock, getBrowsingDataSummaryMock } = vi.h
     downloads: { count: timeRange === "lastHour" ? 1 : 4 },
     capabilities: { history: true, siteData: true, cache: true, downloads: true, formData: true, siteSettings: true },
   }));
-  return { records, api, clearBrowsingDataMock, getBrowsingDataSummaryMock };
+  return { records, api, clearBrowsingDataMock, getBrowsingDataSummaryMock, bookmarksStore, bookmarksApi };
 });
 vi.mock("../desktop/runtime", async (load) => ({
   ...await load<typeof import("../desktop/runtime")>(),
-  desktop: () => ({ preferences: sidebarWidthHost, browserPersonalData: api, embeddedBrowser: { clearBrowsingData: clearBrowsingDataMock, getBrowsingDataSummary: getBrowsingDataSummaryMock } }),
+  isDesktop: () => true,
+  desktop: () => ({ preferences: sidebarWidthHost, browserPersonalData: api, browser: bookmarksApi, embeddedBrowser: { clearBrowsingData: clearBrowsingDataMock, getBrowsingDataSummary: getBrowsingDataSummaryMock } }),
+  browserBookmarksList: () => bookmarksApi.bookmarks(),
+  browserBookmarkAdd: (entry: { title?: string; url: string; folder?: string }) => bookmarksApi.addBookmark(entry),
+  browserBookmarkUpdate: (id: string, patch: { title?: string; url?: string; folder?: string }) => bookmarksApi.updateBookmark(id, patch),
+  browserBookmarksRemove: (ids: string[]) => bookmarksApi.removeBookmarks({ ids }),
+  browserBookmarksImport: (items: Array<{ title?: string; url: string; folder?: string }>) => bookmarksApi.importBookmarks(items),
+  browserBookmarksClear: () => bookmarksApi.clearBookmarks(),
+  onDesktopBrowserBookmarksChanged: (cb: (items: any[]) => void) => bookmarksApi.onBookmarksChanged(cb),
   embeddedBrowserClearBrowsingData: (...args: Parameters<typeof clearBrowsingDataMock>) => clearBrowsingDataMock(...args),
   embeddedBrowserGetBrowsingDataSummary: (...args: Parameters<typeof getBrowsingDataSummaryMock>) => getBrowsingDataSummaryMock(...args),
 }));
@@ -448,26 +512,41 @@ describe("clearBrowserData dialog and localization", () => {
     toastSpy.mockRestore();
   });
 
-  it("FE-BROWSER-CLEAR-DATA-SUMMARY-FAILURE-SILENT: blocks dialog open on initial summary failure, localizes error, and supports retry on range switch", async () => {
+  it("W5FE2-01: keeps dialog usable on summary failure without false clear error, preserves checks on range switch, and supports retry", async () => {
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     const toastSpy = vi.spyOn(toast, "pushToast");
     const langView = render(<LanguageProvider locale="zh-CN"><div /></LanguageProvider>);
     try {
-      // 1. Initial summary failure in zh-CN: no dialog mounts, localized error toast fires, zero clears
+      // 1. Initial summary failure in zh-CN: dialog still opens with non-blocking warning, never says "无法清除浏览数据", and Delete remains usable
       getBrowsingDataSummaryMock.mockRejectedValueOnce(new Error("EIO: summary store unreadable"));
-      expect(await clearBrowserData()).toBe(false);
-      expect(screen.queryByRole("dialog")).toBeNull();
-      expect(clearBrowsingDataMock).not.toHaveBeenCalled();
-      expect(toastSpy).toHaveBeenLastCalledWith("无法清除浏览数据", "error");
+      const degradedPromise = clearBrowserData();
+      const degradedDialog = await screen.findByRole("dialog", { name: "清除浏览数据" });
+      const warning = await within(degradedDialog).findByRole("status");
+      expect(warning.textContent).toContain("无法加载浏览数据摘要");
+      expect(warning.textContent).not.toContain("无法清除浏览数据");
+      expect((within(degradedDialog).getByLabelText(/浏览历史/) as HTMLInputElement).disabled).toBe(false);
+      expect((within(degradedDialog).getByRole("button", { name: "删除数据" }) as HTMLButtonElement).disabled).toBe(false);
+      fireEvent.click(within(degradedDialog).getByRole("button", { name: "删除数据" }));
+      expect(await degradedPromise).toBe(true);
+      expect(clearBrowsingDataMock).toHaveBeenLastCalledWith({
+        dataTypes: ["history", "cookies", "siteData", "cache", "downloads"],
+        timeRange: "lastHour",
+      });
 
-      // 2. Initial summary failure in en-US: exact Codex localized error string, still no dialog
+      // 2. Initial summary failure in en-US: localized non-blocking summary warning + Retry recovers counts cleanly
       langView.rerender(<LanguageProvider locale="en-US"><div /></LanguageProvider>);
       getBrowsingDataSummaryMock.mockRejectedValueOnce(new Error("EIO: summary store unreadable"));
-      expect(await clearBrowserData()).toBe(false);
-      expect(screen.queryByRole("dialog")).toBeNull();
-      expect(toastSpy).toHaveBeenLastCalledWith("Unable to clear browsing data", "error");
+      const enPromise = clearBrowserData();
+      const enDialog = await screen.findByRole("dialog", { name: "Clear browsing data" });
+      const enWarning = await within(enDialog).findByRole("status");
+      expect(enWarning.textContent).toContain("Could not load browsing data summary");
+      expect(enWarning.textContent).not.toContain("Unable to clear browsing data");
+      fireEvent.click(within(enDialog).getByRole("button", { name: "Retry" }));
+      await within(enDialog).findByText("From hour.example");
+      fireEvent.click(within(enDialog).getByRole("button", { name: "Cancel" }));
+      expect(await enPromise).toBe(false);
 
-      // 3. Recovery opens dialog with real counts; switching range into a failure disables submit and offers Retry
+      // 3. Switching range into a summary failure keeps Delete button & checkboxes usable and offers Retry
       langView.rerender(<LanguageProvider locale="zh-CN"><div /></LanguageProvider>);
       const openPromise = clearBrowserData();
       const dialog = await screen.findByRole("dialog", { name: "清除浏览数据" });
@@ -475,18 +554,18 @@ describe("clearBrowserData dialog and localization", () => {
 
       getBrowsingDataSummaryMock.mockRejectedValueOnce(new Error("EIO: allTime summary failed"));
       fireEvent.click(within(dialog).getByRole("button", { name: "所有时间" }));
-      const rangeAlert = await within(dialog).findByRole("alert");
-      expect(rangeAlert.textContent).toBe("无法清除浏览数据");
-      expect((within(dialog).getByRole("button", { name: "删除数据" }) as HTMLButtonElement).disabled).toBe(true);
-      expect((within(dialog).getByLabelText(/浏览历史/) as HTMLInputElement).disabled).toBe(true);
+      const rangeStatus = await within(dialog).findByRole("status");
+      expect(rangeStatus.textContent).toContain("无法加载浏览数据摘要");
+      expect((within(dialog).getByRole("button", { name: "删除数据" }) as HTMLButtonElement).disabled).toBe(false);
+      expect((within(dialog).getByLabelText(/浏览历史/) as HTMLInputElement).disabled).toBe(false);
 
-      // 4. Retry reloads summary, re-enables submit, and Cancel still performs zero clears
+      // 4. Retry reloads summary cleanly, and Cancel performs zero extra clears
+      const clearCallsBeforeCancel = clearBrowsingDataMock.mock.calls.length;
       fireEvent.click(within(dialog).getByRole("button", { name: "重试" }));
       await within(dialog).findByText("来自 hour.example + 另外 2 个网站");
-      await waitFor(() => expect((within(dialog).getByRole("button", { name: "删除数据" }) as HTMLButtonElement).disabled).toBe(false));
       fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
       expect(await openPromise).toBe(false);
-      expect(clearBrowsingDataMock).not.toHaveBeenCalled();
+      expect(clearBrowsingDataMock).toHaveBeenCalledTimes(clearCallsBeforeCancel);
     } finally {
       langView.rerender(<LanguageProvider locale="zh-CN"><div /></LanguageProvider>);
       toastSpy.mockRestore();
@@ -1033,22 +1112,22 @@ it("moves focus to the first password result on Enter when matched and provides 
   expect(screen.queryByRole("button", { name: "Clear search" })).toBeNull();
 });
 
-it("enforces missing-TLD blur and submit gating on Add password with localized suggestions in both locales", async () => {
+it("enforces missing-TLD blur and submit gating on Add password while allowing localhost and IPv6 origins", async () => {
   const view = render(
     <LanguageProvider locale="zh-CN">
       <BrowserPersonalDataSettings section="passwords" active breadcrumb={breadcrumb} />
     </LanguageProvider>,
   );
 
-  // 1. Chinese locale: http://localhost blur shows missing-TLD suggestion, sets aria-invalid & aria-describedby, disables Save.
+  // 1. Chinese locale: dotless non-local host blur shows missing-TLD suggestion, sets aria-invalid & aria-describedby, disables Save.
   fireEvent.click(await screen.findByRole("button", { name: "添加", exact: true }));
   const zhSite = screen.getByLabelText("网站") as HTMLInputElement;
   const zhPassword = screen.getByLabelText("密码") as HTMLInputElement;
-  fireEvent.change(zhSite, { target: { value: "http://localhost" } });
+  fireEvent.change(zhSite, { target: { value: "http://intranet" } });
   fireEvent.blur(zhSite);
 
   const zhAlert = await screen.findByRole("alert");
-  expect(zhAlert.textContent).toBe("添加顶级域名，例如 http://localhost.com");
+  expect(zhAlert.textContent).toBe("添加顶级域名，例如 http://intranet.com");
   expect(zhSite.getAttribute("aria-invalid")).toBe("true");
   expect(zhSite.getAttribute("aria-describedby")).toBe(zhAlert.id);
 
@@ -1057,14 +1136,14 @@ it("enforces missing-TLD blur and submit gating on Add password with localized s
   expect(zhSaveBtn.disabled).toBe(true);
   expect(api.savePassword).not.toHaveBeenCalled();
 
-  // Submitting without blur via form still blocks dotless origin cleanly.
-  fireEvent.change(zhSite, { target: { value: "http://intranet" } });
+  // Submitting without blur via form still blocks dotless non-local origin cleanly.
+  fireEvent.change(zhSite, { target: { value: "http://corpbox" } });
   fireEvent.submit(zhSite.closest("form")!);
-  expect((await screen.findByRole("alert")).textContent).toBe("添加顶级域名，例如 http://intranet.com");
+  expect((await screen.findByRole("alert")).textContent).toBe("添加顶级域名，例如 http://corpbox.com");
   expect(api.savePassword).not.toHaveBeenCalled();
 
-  // Correcting website to dotted URL clears error and restores Save.
-  fireEvent.change(zhSite, { target: { value: "https://example.com" } });
+  // Localhost with port is allowed without a dot and preserves host:port label in the list.
+  fireEvent.change(zhSite, { target: { value: "http://localhost:3000" } });
   fireEvent.blur(zhSite);
   expect(screen.queryByRole("alert")).toBeNull();
   expect(zhSite.getAttribute("aria-invalid")).toBeNull();
@@ -1072,8 +1151,9 @@ it("enforces missing-TLD blur and submit gating on Add password with localized s
   fireEvent.click(zhSaveBtn);
   await waitFor(() => expect(api.savePassword).toHaveBeenCalledTimes(1));
   await waitFor(() => expect(screen.queryByRole("dialog", { name: "添加密码" })).toBeNull());
+  expect(await screen.findByText("localhost:3000")).toBeTruthy();
 
-  // 2. English locale: http://[::1] blur shows English missing-TLD suggestion and blocks save.
+  // 2. English locale: dotless non-local host shows English suggestion, while http://[::1]:8080 is accepted.
   view.rerender(
     <LanguageProvider locale="en-US">
       <BrowserPersonalDataSettings section="passwords" active breadcrumb={breadcrumb} />
@@ -1082,17 +1162,22 @@ it("enforces missing-TLD blur and submit gating on Add password with localized s
   fireEvent.click(await screen.findByRole("button", { name: "Add", exact: true }));
   const enSite = screen.getByLabelText("Website") as HTMLInputElement;
   const enPassword = screen.getByLabelText("Password") as HTMLInputElement;
-  fireEvent.change(enSite, { target: { value: "http://[::1]" } });
+  fireEvent.change(enSite, { target: { value: "http://internal" } });
   fireEvent.blur(enSite);
 
   const enAlert = await screen.findByRole("alert");
-  expect(enAlert.textContent).toBe("Add a top-level domain, like http://[::1].com");
+  expect(enAlert.textContent).toBe("Add a top-level domain, like http://internal.com");
   expect(enSite.getAttribute("aria-invalid")).toBe("true");
   expect(enSite.getAttribute("aria-describedby")).toBe(enAlert.id);
 
   fireEvent.change(enPassword, { target: { value: "secret-123" } });
   expect((screen.getByRole("button", { name: "Save", exact: true }) as HTMLButtonElement).disabled).toBe(true);
   expect(api.savePassword).toHaveBeenCalledTimes(1);
+
+  fireEvent.change(enSite, { target: { value: "http://[::1]:8080" } });
+  fireEvent.blur(enSite);
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect((screen.getByRole("button", { name: "Save", exact: true }) as HTMLButtonElement).disabled).toBe(false);
 });
 
 it("exposes accessible list and listitem semantics with localized list labels across filtered and empty states", async () => {
@@ -1615,4 +1700,82 @@ it("FE-BROWSER-CONTACT-PHONE-MAXLENGTH: enforces maxLength=1000 on phone inputs 
 
   expect(api.saveContact).not.toHaveBeenCalled();
   expect(records.contacts[0].phone).toBe("123-456-7890");
+});
+
+it("W4FE2-03: renders malformed saved password origins without crashing and guards missing contact on context-menu edit", async () => {
+  records.passwords = [
+    { id: "bad-origin", origin: "not-a-valid-url", username: "u1", password: "p1" },
+    { id: "local-port", origin: "http://localhost:5173", username: "u2", password: "p2" },
+  ];
+  const view = render(<BrowserPersonalDataSettings section="passwords" active breadcrumb={breadcrumb} />);
+  expect(await screen.findByText("not-a-valid-url")).toBeTruthy();
+  expect(screen.getByText("localhost:5173")).toBeTruthy();
+
+  records.contacts = [{
+    id: "vanishing-contact",
+    fullName: "Ephemeral Contact",
+    organization: "",
+    addressLine1: "1 Main St",
+    addressLine2: "",
+    city: "Metro",
+    region: "",
+    postalCode: "10001",
+    country: "US",
+    email: "ephemeral@example.test",
+    phone: "555-0100",
+  }];
+  view.rerender(<BrowserPersonalDataSettings section="contacts" active breadcrumb={breadcrumb} />);
+  const actionsBtn = await screen.findByRole("button", { name: "联系信息操作：Ephemeral Contact" });
+  fireEvent.click(actionsBtn);
+  const editMenuItem = await screen.findByRole("menuitem", { name: "编辑" });
+  // Simulate external deletion before clicking Edit in the open context menu.
+  records.contacts = [];
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  expect(() => fireEvent.click(editMenuItem)).not.toThrow();
+});
+
+it("DESK-018: BrowserBookmarksSettings persists bookmark edits, JSON imports, and clear-all through desktop IPC across sync", async () => {
+  localStorage.clear();
+  bookmarksStore.items = [
+    { id: "bm-1", title: "Original Docs", url: "https://docs.example.com/", folder: "Work", createdAt: 1000 },
+  ];
+  render(<LanguageProvider><BrowserBookmarksSettings active /></LanguageProvider>);
+
+  // Initial desktop sync loads persisted bookmark
+  expect(await screen.findByText(/Original Docs/)).toBeTruthy();
+
+  // 1) Edit bookmark -> persists via browserBookmarkUpdate and survives subsequent desktop sync
+  fireEvent.click(screen.getByRole("button", { name: "编辑" }));
+  const titleInput = screen.getByDisplayValue("Original Docs");
+  fireEvent.change(titleInput, { target: { value: "Edited Docs Title" } });
+  fireEvent.click(screen.getByRole("button", { name: "保存" }));
+  await waitFor(() => expect(bookmarksApi.updateBookmark).toHaveBeenCalledWith("bm-1", expect.objectContaining({
+    title: "Edited Docs Title",
+    url: "https://docs.example.com/",
+    folder: "Work",
+  })));
+  await syncDesktopBrowserBookmarks();
+  expect(await screen.findByText(/Edited Docs Title/)).toBeTruthy();
+
+  // 2) JSON import -> persists via browserBookmarksImport and survives subsequent desktop sync
+  const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+  const jsonFile = new File(
+    [JSON.stringify([{ title: "Imported Guide", url: "https://guide.example.com/", folder: "Ref" }])],
+    "bookmarks.json",
+    { type: "application/json" },
+  );
+  Object.defineProperty(jsonFile, "text", {
+    value: async () => JSON.stringify([{ title: "Imported Guide", url: "https://guide.example.com/", folder: "Ref" }]),
+  });
+  fireEvent.change(fileInput, { target: { files: [jsonFile] } });
+  await waitFor(() => expect(bookmarksApi.importBookmarks).toHaveBeenCalledWith([
+    expect.objectContaining({ title: "Imported Guide", url: "https://guide.example.com/", folder: "Ref" }),
+  ]));
+  await syncDesktopBrowserBookmarks();
+  expect(await screen.findByText(/Imported Guide/)).toBeTruthy();
+
+  // 3) Clear all -> persists via browserBookmarksClear
+  fireEvent.click(screen.getByRole("button", { name: "清空全部" }));
+  await waitFor(() => expect(bookmarksApi.clearBookmarks).toHaveBeenCalledTimes(1));
+  expect(bookmarksStore.items).toEqual([]);
 });

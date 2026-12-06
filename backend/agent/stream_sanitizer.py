@@ -15,7 +15,8 @@ _REASONING_CLOSE_RE = re.compile(
     r"<\s*/\s*(?:thinking|reasoning|internal|think)(?=[\s>])[^>]*>",
     re.IGNORECASE,
 )
-_SPECIAL_TOKEN_AT_START_RE = re.compile(r"^<\|[^|>]*\|>")
+_SPECIAL_TOKEN_MAX_LEN = 64
+_SPECIAL_TOKEN_AT_START_RE = re.compile(r"^<\|[^|>\s]{0,64}\|>")
 _REASONING_CONTROL_PREFIXES = (
     "<think",
     "</think",
@@ -47,9 +48,11 @@ class ThinkingStreamSanitizer:
         # The Chat adapter must leave citations for the agent's usage recorder.
         self._hide_memory_citations = hide_memory_citations
         self._fence = ""
+        self._fence_info_pending = False
         self._fence_closing = False
         self._inline_ticks = 0
         self._line_indent: int | None = 0
+        self._line_has_non_ws = False
         self._escaped = False
 
     def _looks_like_control_prefix(self, value: str) -> bool:
@@ -59,8 +62,12 @@ class ThinkingStreamSanitizer:
         ):
             return True
         lowered = value.lower()
-        if re.fullmatch(r"<\|[^|>]*\|?", value):
-            return True
+        if value.startswith("<|"):
+            if len(value) <= _SPECIAL_TOKEN_MAX_LEN + 4 and re.fullmatch(
+                r"<\|[^|>\s]{0,64}\|?", value
+            ):
+                return True
+            return False
         lowered = re.sub(r"^<\s*(/?)\s*", r"<\1", lowered)
         for prefix in _REASONING_CONTROL_PREFIXES:
             if prefix == "<|":
@@ -105,10 +112,18 @@ class ThinkingStreamSanitizer:
             if self._fence_closing:
                 self._fence = ""
             self._fence_closing = False
+            self._fence_info_pending = False
+            if not self._line_has_non_ws:
+                # CommonMark inline code spans cannot cross blank lines;
+                # resetting here stops an unmatched single backtick from
+                # disabling sanitization across subsequent paragraphs.
+                self._inline_ticks = 0
             self._line_indent = 0
+            self._line_has_non_ws = False
         else:
             if text.strip(" \t\r"):
                 self._fence_closing = False
+                self._line_has_non_ws = True
             if self._line_indent is not None:
                 self._line_indent = (
                     self._line_indent + len(text) if not text.strip(" ") else None
@@ -120,14 +135,12 @@ class ThinkingStreamSanitizer:
 
         while self._pending:
             if self._active_memory_citation_tag is not None:
-                open_tag, close_tag = self._active_memory_citation_tag
+                _, close_tag = self._active_memory_citation_tag
                 closing_index = self._pending.find(close_tag)
                 if closing_index >= 0:
                     self._memory_citation_body += self._pending[:closing_index]
                     if parse_memory_citation([self._memory_citation_body]) is not None:
                         self.citations.append(self._memory_citation_body)
-                    else:
-                        visible.append(open_tag + self._memory_citation_body + close_tag)
                     self._memory_citation_body = ""
                     self._pending = self._pending[closing_index + len(close_tag):]
                     self._active_memory_citation_tag = None
@@ -174,6 +187,17 @@ class ThinkingStreamSanitizer:
                     break
                 at_line_start = self._line_indent is not None and self._line_indent <= 3
                 delimiter = self._pending[:length]
+                if self._fence and self._fence_info_pending and marker == "`":
+                    # CommonMark §4.5: backtick code-fence info strings cannot
+                    # contain backticks. A second backtick run on the opening
+                    # line means the leading run started an inline code span.
+                    open_ticks = len(self._fence)
+                    self._fence = ""
+                    self._fence_info_pending = False
+                    self._inline_ticks = 0 if length == open_ticks else open_ticks
+                    self._emit_visible(visible, delimiter)
+                    self._pending = self._pending[length:]
+                    continue
                 closes_fence = bool(
                     self._fence and at_line_start and marker == self._fence[0]
                     and length >= len(self._fence)
@@ -184,6 +208,7 @@ class ThinkingStreamSanitizer:
                             self._inline_ticks = 0
                     elif at_line_start and length >= 3:
                         self._fence = delimiter
+                        self._fence_info_pending = marker == "`"
                     elif marker == "`":
                         self._inline_ticks = length
                 self._emit_visible(visible, delimiter)
@@ -200,7 +225,10 @@ class ThinkingStreamSanitizer:
 
             tag = _REASONING_TAG_AT_START_RE.match(self._pending)
             if tag is not None:
-                self._inside_reasoning = not bool(tag.group(1))
+                is_closing = bool(tag.group(1))
+                is_self_closing = tag.group(0)[:-1].rstrip().endswith("/")
+                if not is_self_closing:
+                    self._inside_reasoning = not is_closing
                 self._pending = self._pending[tag.end():]
                 continue
 
@@ -235,7 +263,13 @@ class ThinkingStreamSanitizer:
         """Release text held while waiting for a tag that never completed."""
         visible = self._drain(final=True)
         if self._active_memory_citation_tag is not None:
-            tail = self._active_memory_citation_tag[0] + self._memory_citation_body + self._pending
+            body = self._memory_citation_body + self._pending
+            if parse_memory_citation([body]) is not None:
+                # Match Codex citation.rs / inline_hidden_tag.rs EOF auto-close:
+                # once a full citation opener is seen, hide the control markup
+                # unconditionally regardless of whether body parses cleanly.
+                self.citations.append(body)
+            tail = ""
         else:
             tail = "" if self._inside_reasoning else self._pending
         self._pending = ""
@@ -243,9 +277,11 @@ class ThinkingStreamSanitizer:
         self._active_memory_citation_tag = None
         self._memory_citation_body = ""
         self._fence = ""
+        self._fence_info_pending = False
         self._fence_closing = False
         self._inline_ticks = 0
         self._line_indent = 0
+        self._line_has_non_ws = False
         self._escaped = False
         return visible + tail
 

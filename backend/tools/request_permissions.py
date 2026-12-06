@@ -62,19 +62,24 @@ class RequestPermissionsTool(BaseTool):
         if environment_id != context.environment_id:
             return ToolResult(f"Unknown environment id: {environment_id}", is_error=True)
         scope = context.permission.environment_scope
+        user_home_uri = None
         if scope is not None:
             from backend.workspace.executor_paths import ExecutorPath
 
             cwd = scope.resolve_path(scope.cwd_uri)
             roots = tuple(ExecutorPath.parse(path, platform_os=scope.platform_os) for path in scope.workspace_root_uris)
-            temporary_directories = tuple(ExecutorPath.parse(path, platform_os=scope.platform_os)
-                for path in scope.temporary_directory_uris or ())
+            temporary_directories = (
+                None
+                if scope.temporary_directory_uris is None
+                else tuple(ExecutorPath.parse(path, platform_os=scope.platform_os) for path in scope.temporary_directory_uris)
+            )
+            user_home_uri = scope.user_home_uri
         else:
             cwd = Path(context.metadata.get("cwd") or context.workspace_root)
             roots = (Path(context.workspace_root),)
             temporary_directories = local_permission_temporary_directories()
         try:
-            requested = normalize_permission_profile(args["permissions"], cwd=cwd, workspace_roots=roots)
+            requested = normalize_permission_profile(args["permissions"], cwd=cwd, workspace_roots=roots, user_home_uri=user_home_uri)
         except ValueError as exc:
             return ToolResult(str(exc), is_error=True)
         if requested.is_empty:
@@ -129,7 +134,14 @@ class RequestPermissionsTool(BaseTool):
             normalized = PermissionGrantResponse()
         else:
             try:
-                normalized = normalize_permission_response(requested, response, cwd=cwd, workspace_roots=roots, temporary_directories=temporary_directories)
+                normalized = normalize_permission_response(
+                    requested,
+                    response,
+                    cwd=cwd,
+                    workspace_roots=roots,
+                    temporary_directories=temporary_directories,
+                    user_home_uri=user_home_uri,
+                )
             except ValueError as exc:
                 return ToolResult(str(exc), is_error=True)
         context.permission_grants.record(normalized, environment_id, context.turn_id)

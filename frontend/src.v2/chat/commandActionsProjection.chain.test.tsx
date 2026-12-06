@@ -138,7 +138,7 @@ describe("backend parsed command actions across live, history, resume and child 
       if (cell.kind !== "exec") throw new Error("Shell evidence changed cell identity");
       const view = render(<ExecCell cell={cell} />);
       expect(screen.getByText("app.ts", { selector: ".process-line-summary > .exec-cell-command-preview" })).toBeTruthy();
-      expect(view.container.querySelector(".lucide-book-open-text")).toBeTruthy();
+      expect(view.container.querySelector('[data-source-icon="book-open-light-16"]')).toBeTruthy();
       expect(screen.queryByText(command)).toBeNull();
       fireEvent.click(screen.getByRole("button", { name: /展开命令详情/ }));
       expect(screen.getByText(`$ ${command}`)).toBeTruthy();

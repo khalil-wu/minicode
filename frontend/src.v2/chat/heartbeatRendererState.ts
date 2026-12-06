@@ -94,8 +94,9 @@ export const heartbeatRendererFactsForConversation = (
     hasConversation: true,
     resumeState: resuming ? "resuming" : resumed ? "resumed" : "unobserved",
     latestTurnId: latest?.turnId,
-    latestTurnStatus: live ? "inProgress" : latest?.terminalStatus
-      ?? (latest?.isStreaming ? "inProgress" : undefined),
+    latestTurnStatus: live
+      ? "inProgress"
+      : latest?.terminalStatus ?? (latest?.isStreaming ? "inProgress" : latest?.completedAt != null ? "completed" : undefined),
     pendingRequestType,
   };
 };
@@ -120,10 +121,14 @@ export const createHeartbeatRendererObserver = (
     if (!started) return;
     const state = store.getState();
     if (state.conversationId) targets.add(state.conversationId);
-    for (const conversationId of targets) {
+    for (const conversationId of Array.from(targets)) {
       const facts = heartbeatRendererFactsForConversation(state, conversationId, isRestoring(), observed.has(conversationId));
       if (!facts) {
         sent.delete(conversationId);
+        if (conversationId !== forceTarget && conversationId !== state.conversationId) {
+          targets.delete(conversationId);
+          observed.delete(conversationId);
+        }
         continue;
       }
       const eligibility = projectHeartbeatRendererEligibility(facts);

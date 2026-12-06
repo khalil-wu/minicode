@@ -1,4 +1,4 @@
-.async-user-message { color: var(--text-primary); font-size: var(--prose-font-size); line-height: 1.6; margin: 16px 0; white-space: pre-wrap; }
+.async-user-message { color: var(--text-primary); font-size: var(--mc-font-reading, var(--text-base)); line-height: 1.6; margin: 16px 0; white-space: pre-wrap; }
 .agent-loop-persistent-apps:empty { display: none; }
 .async-user-message fieldset { border: 0; padding: 0; margin: 0 0 16px; min-width: 0; }
 .async-user-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
@@ -15,3 +15,14 @@
 .async-user-message textarea { display: block; width: 100%; resize: vertical; margin-top: 8px; padding: 10px; color: inherit; font: inherit; background: var(--surface-soft); border: 1px solid var(--border-subtle); border-radius: 10px; }
 .async-user-submit { padding: 6px 14px; border-radius: 16px; border: 1px solid var(--border-subtle); color: var(--text-primary); background: var(--surface-soft); cursor: pointer; }
 .async-user-message button:disabled { opacity: .5; cursor: default; }
+.async-user-freeform-wrap { position: relative; margin-top: 8px; }
+.async-user-freeform-row { display: flex; align-items: flex-end; gap: 6px; }
+.async-user-freeform-row textarea { margin-top: 0; flex: 1; min-width: 0; }
+.async-user-dictation-btn { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; flex-shrink: 0; border-radius: 999px; border: 1px solid var(--border-subtle); background: var(--surface-soft); color: var(--text-secondary); cursor: pointer; }
+.async-user-dictation-btn:hover:not(:disabled) { background: var(--surface-hover); color: var(--text-primary); }
+.async-user-dictation-btn[data-recording="true"] { border-color: var(--state-danger); color: var(--state-danger); }
+.async-user-mention-menu { display: flex; flex-direction: column; gap: 2px; margin-top: 4px; padding: 4px; border: 1px solid var(--border-subtle); border-radius: 10px; background: var(--surface-raised, var(--surface-base)); box-shadow: var(--shadow-md, 0 4px 12px rgba(0, 0, 0, 0.12)); max-height: 180px; overflow-y: auto; }
+.async-user-mention-option { display: flex; align-items: center; gap: 6px; width: 100%; padding: 5px 8px; border: 0; border-radius: 6px; background: transparent; color: var(--text-primary); font-size: var(--text-xs); text-align: left; cursor: pointer; }
+.async-user-mention-option:hover,
+.async-user-mention-option[aria-selected="true"] { background: var(--surface-hover); }
+.async-user-mention-option > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

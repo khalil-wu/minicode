@@ -661,7 +661,15 @@ class SessionLifecycle:
             return
         cancel_and_retire(task, owner=self._retired_workspace_tasks)
 
-    async def create_isolated_conversation_worktree(self, conversation: Any) -> Any | None:
+    async def create_isolated_conversation_worktree(
+        self,
+        conversation: Any,
+        *,
+        base_branch: str | None = None,
+        include_uncommitted: bool = False,
+        environment_name: str | None = None,
+    ) -> Any | None:
+        import inspect
         from backend.services.conversation_payload_service import create_isolated_worktree_binding
         from backend.workspace.worktree import WorktreeManager
         from backend.workspace.local_environment_lifecycle import context_environment_runner
@@ -675,12 +683,23 @@ class SessionLifecycle:
         environment_runner = context_environment_runner(context, asyncio.get_running_loop())
 
         def create_and_bind() -> tuple[Any, Any]:
-            result = create_isolated_worktree_binding(
-                conversation,
-                current_workspace_root=source_workspace_root,
-                main_worktree_root=self._session.main_worktree_root,
-                worktree_manager_factory=lambda root: WorktreeManager(root, environment_runner=environment_runner),
-            )
+            binding_kwargs: dict[str, Any] = {
+                "current_workspace_root": source_workspace_root,
+                "main_worktree_root": self._session.main_worktree_root,
+                "worktree_manager_factory": lambda root: WorktreeManager(root, environment_runner=environment_runner),
+                "base_branch": base_branch,
+            }
+            if include_uncommitted or environment_name:
+                try:
+                    sig = inspect.signature(create_isolated_worktree_binding)
+                    has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+                    if include_uncommitted and (has_var_kw or "include_uncommitted" in sig.parameters):
+                        binding_kwargs["include_uncommitted"] = True
+                    if environment_name and (has_var_kw or "environment_name" in sig.parameters):
+                        binding_kwargs["environment_name"] = environment_name
+                except (TypeError, ValueError):
+                    pass
+            result = create_isolated_worktree_binding(conversation, **binding_kwargs)
             updated = conversation
             if result.created:
                 updated = self._session.conversation_repo.update_workspace_binding(
@@ -696,6 +715,29 @@ class SessionLifecycle:
         # conversation owner, or release the lifecycle lock while it is written.
         result, updated = await to_thread_cancel_safe(create_and_bind)
         if result.error_event is not None:
+            retained_path = str(getattr(result, "worktree_path", "") or "").strip()
+            if not result.created and retained_path and source_workspace_root is not None:
+                try:
+                    from backend.services.conversation_worktree_handoff_service import delete_local_branch
+
+                    cleanup_base = self._session.main_worktree_root(source_workspace_root)
+                    cleanup_manager = await to_thread_cancel_safe(WorktreeManager, cleanup_base)
+                    removed = bool(
+                        await to_thread_cancel_safe(
+                            cleanup_manager.remove_worktree,
+                            Path(retained_path).resolve(),
+                            force=True,
+                            run_environment=False,
+                        )
+                    )
+                    if removed and getattr(result, "git_branch", ""):
+                        await to_thread_cancel_safe(delete_local_branch, cleanup_base, result.git_branch)
+                except Exception:
+                    logger.error(
+                        "Failed to clean up retained isolated worktree %s after setup failure",
+                        retained_path,
+                        exc_info=True,
+                    )
             from backend.ws.command_results import emit_command_error
             await emit_command_error(self._session, "conversation.create", result.error_event)
             # The record was persisted with git_isolated=True before the
@@ -704,7 +746,7 @@ class SessionLifecycle:
             # ``create_conversation`` allocates a fresh id, so this cannot
             # delete an older user conversation.
             try:
-                self._session.conversation_repo.delete_conversation(conversation.id)
+                await to_thread_cancel_safe(self._session.conversation_repo.delete_conversation, conversation.id)
             except Exception:
                 logger.error(
                     "Failed to remove provisional isolated conversation %s after worktree failure",
@@ -1845,6 +1887,17 @@ class SessionLifecycle:
             )
         except Exception:
             logger.debug("Failed to finalize session hooks during shutdown", exc_info=True)
+        try:
+            registry = getattr(self._session, "tool_registry", None)
+            if registry is not None and callable(getattr(registry, "aclose", None)):
+                await registry.aclose()
+            cached_registries = getattr(self._session, "_conversation_tool_registries", None)
+            if isinstance(cached_registries, dict):
+                for conv_reg in list(cached_registries.values()):
+                    if conv_reg is not None and conv_reg is not registry and callable(getattr(conv_reg, "aclose", None)):
+                        await conv_reg.aclose()
+        except Exception:
+            logger.debug("Failed to close session tool registries during shutdown", exc_info=True)
         current = asyncio.current_task()
         command_dispatcher = self._session.command_dispatcher
         command_tasks = [

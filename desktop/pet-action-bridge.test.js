@@ -43,3 +43,12 @@ test("a native send failure rejects its receipt and does not strand a later requ
   await followup;
   bridge.release("owner");
 });
+
+test("DTX-09: unanswered pet action times out cleanly instead of wedging pendingTasks forever", async () => {
+  const window = { isDestroyed: () => false, webContents: { send() {} } };
+  const bridge = createPetActionBridge(() => window, { timeoutMs: 25 });
+  await assert.rejects(
+    bridge.request("owner", "conv-1", "allow"),
+    /did not respond to the Mini action in time/,
+  );
+});

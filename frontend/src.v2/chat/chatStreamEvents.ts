@@ -24,11 +24,13 @@ import {
   type ToolCallRecord,
 } from "../lib/tool-call-reducer";
 import { pushToast } from "../overlays/ToastContainer";
+import { translateApp } from "../i18n";
 import type { ChatMessage, ChatSlice, PendingToolCallResume } from "../stores/types";
 import { normalizeAgentErrorMessage } from "./errorMessages";
 import { addInspectorPayload } from "./inspectorEntries";
 import { providerTracePayloadFromDone, type ProviderUsageSummary } from "./providerTrace";
 import { hydrateMessages, normalizeContentBlocks, type BackendTranscriptMessage } from "./transcriptHydration";
+import { markLiveTurnFailure, normalizeStructuredTurnError, recordTurnError } from "./turnErrorRegistry";
 import type { UserMessageItem } from "../protocol/streaming-types";
 import { projectArtifactPreviewEvent } from "./artifactEvents";
 import { isHiddenProviderReasoning } from "../lib/provider-reasoning";
@@ -38,15 +40,230 @@ import { notifyCompletedTurn } from "./completionNotifications";
 import { pendingPromptMatchesOwner } from "../lib/pending-prompts";
 import { isUserTurnBoundary } from "../lib/user-turn-boundary";
 
+export interface ToolOutputStreamChunk {
+  kind: "tool_output_delta" | "command_output_chunk";
+  conversationId?: string;
+  messageId?: string;
+  toolCallId: string;
+  explicitId: boolean;
+  output: string;
+  stream?: string;
+  scope?: { turnId?: string; iterationId?: string; stepId?: string };
+  seq?: number;
+  rawEvent: ToolOutputDeltaEvent | CommandOutputChunkEvent;
+}
+
+export interface ToolOutputStreamBuffer {
+  push: (chunk: ToolOutputStreamChunk) => void;
+  flush: () => void;
+  destroy: () => void;
+}
+
 interface ChatStreamHandlers {
   textStreamBuffer: StreamBuffer;
   thinkingStreamBuffer?: StreamBuffer;
+  toolOutputBuffer?: ToolOutputStreamBuffer;
 }
 
-const flushLiveBuffers = ({ textStreamBuffer, thinkingStreamBuffer }: ChatStreamHandlers) => {
+const flushLiveBuffers = ({ textStreamBuffer, thinkingStreamBuffer, toolOutputBuffer }: ChatStreamHandlers) => {
+  toolOutputBuffer?.flush();
   thinkingStreamBuffer?.flush();
   textStreamBuffer.flush();
 };
+
+const applyBatchedToolOutputChunk = (batch: ToolOutputStreamChunk) => {
+  const s = useAppStore.getState();
+  const { conversationId, messageId, scope, seq } = batch;
+  if (batch.kind === "tool_output_delta") {
+    const delta = batch.rawEvent as ToolOutputDeltaEvent;
+    const resolution = resolveToolCall(
+      batch.toolCallId,
+      conversationId,
+      scope,
+      messageId,
+      seq,
+    );
+    const existing = resolution.record;
+    if (existing) {
+      const patch: Partial<ToolCallRecord> = {
+        ...outputPreviewUpdates(existing, batch.output, batch.stream),
+        ...(resolution.migrated
+          ? {
+              ...(delta.turn_id ? { turnId: delta.turn_id } : {}),
+              ...(delta.iteration_id ? { iterationId: delta.iteration_id } : {}),
+              ...(delta.step_id ? { stepId: delta.step_id } : {}),
+              scopeMigrationCount: (existing.scopeMigrationCount ?? 0) + 1,
+            }
+          : {}),
+        ...(seq !== undefined ? { seq } : {}),
+      };
+      s.updateToolCall(batch.toolCallId, patch, conversationId, resolution.matchScope, messageId);
+    } else {
+      recordToolProjectionRejection(batch.toolCallId, delta, resolution);
+    }
+    addInspectorPayload("tool_call", batch.toolCallId, {
+      event: "tool_output_delta",
+      stream: batch.stream ?? "stdout",
+      output: batch.output,
+      turn_id: delta.turn_id,
+      iteration_id: delta.iteration_id,
+      step_id: delta.step_id,
+      seq,
+      projected: Boolean(existing),
+      ...(resolution.reason ? { projection_reason: resolution.reason } : {}),
+    });
+    return;
+  }
+
+  const ev = batch.rawEvent as CommandOutputChunkEvent;
+  const toolCallId = batch.explicitId ? batch.toolCallId : "";
+  const commandResolution = toolCallId
+    ? resolveToolCall(toolCallId, conversationId, scope, messageId, seq)
+    : undefined;
+  const commandTool = toolCallId
+    ? commandResolution?.record
+    : latestRunningCommandTool(conversationId, messageId);
+  if (commandTool && batch.output) {
+    s.updateToolCall(
+      commandTool.id,
+      {
+        ...outputPreviewUpdates(commandTool, batch.output, batch.stream),
+        ...(seq !== undefined ? { seq } : {}),
+        ...(commandResolution?.migrated ? {
+          ...scope,
+          scopeMigrationCount: (commandTool.scopeMigrationCount ?? 0) + 1,
+        } : {}),
+      },
+      conversationId,
+      toolCallId ? commandResolution?.matchScope : undefined,
+      messageId,
+    );
+  }
+  if (toolCallId && commandResolution && !commandResolution.record) {
+    recordToolProjectionRejection(toolCallId, ev, commandResolution);
+  }
+  addInspectorPayload(
+    toolCallId || commandTool ? "tool_call" : "message",
+    toolCallId || commandTool?.id || messageId || "command-output",
+    {
+      event: ev.type,
+      conversation_id: conversationId,
+      message_id: ev.message_id,
+      turn_id: ev.turn_id,
+      id: ev.id,
+      tool_call_id: ev.tool_call_id,
+      stream: batch.stream,
+      output: batch.output,
+      projected: Boolean(commandTool),
+      ...(commandResolution?.reason ? { projection_reason: commandResolution.reason } : {}),
+    },
+  );
+};
+
+export function createToolOutputStreamBuffer(
+  onFlush: (batch: ToolOutputStreamChunk) => void = applyBatchedToolOutputChunk,
+): ToolOutputStreamBuffer {
+  let pending: ToolOutputStreamChunk | null = null;
+  let pendingKey = "";
+  let activeStreamKey = "";
+  let projectedFirstChunk = false;
+  let rafId: number | null = null;
+  let timeoutId: ReturnType<typeof setTimeout> | null = null;
+  let generation = 0;
+
+  const chunkKey = (chunk: ToolOutputStreamChunk): string => JSON.stringify([
+    chunk.kind,
+    chunk.conversationId ?? "",
+    chunk.messageId ?? "",
+    chunk.toolCallId,
+    chunk.explicitId,
+    chunk.stream ?? "",
+    chunk.scope?.turnId ?? "",
+    chunk.scope?.iterationId ?? "",
+    chunk.scope?.stepId ?? "",
+  ]);
+
+  const flushNow = () => {
+    if (!pending) return;
+    const batch = pending;
+    pending = null;
+    pendingKey = "";
+    onFlush(batch);
+  };
+
+  const flush = () => {
+    generation += 1;
+    if (rafId !== null) {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+    if (timeoutId !== null) {
+      clearTimeout(timeoutId);
+      timeoutId = null;
+    }
+    flushNow();
+  };
+
+  const scheduleFlush = () => {
+    if (rafId !== null) return;
+    const scheduledGeneration = generation;
+    rafId = requestAnimationFrame(() => {
+      if (scheduledGeneration !== generation) return;
+      rafId = null;
+      if (timeoutId !== null) {
+        clearTimeout(timeoutId);
+        timeoutId = null;
+      }
+      flushNow();
+    });
+    timeoutId = setTimeout(() => {
+      if (scheduledGeneration !== generation) return;
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      timeoutId = null;
+      flushNow();
+    }, 50);
+  };
+
+  return {
+    push(chunk) {
+      const nextKey = chunkKey(chunk);
+      if (pending && pendingKey !== nextKey) {
+        flush();
+      }
+      if (pending && pendingKey === nextKey) {
+        if (chunk.seq !== undefined && pending.seq !== undefined && chunk.seq <= pending.seq) {
+          return;
+        }
+        pending.output = appendBoundedOutput(pending.output, chunk.output);
+        if (chunk.seq !== undefined) pending.seq = chunk.seq;
+        pending.rawEvent = chunk.rawEvent;
+        scheduleFlush();
+        return;
+      }
+      if (activeStreamKey !== nextKey) {
+        activeStreamKey = nextKey;
+        projectedFirstChunk = false;
+      }
+      if (!projectedFirstChunk) {
+        projectedFirstChunk = true;
+        onFlush(chunk);
+        return;
+      }
+      pending = { ...chunk };
+      pendingKey = nextKey;
+      scheduleFlush();
+    },
+    flush,
+    destroy() {
+      flush();
+      activeStreamKey = "";
+      projectedFirstChunk = false;
+    },
+  };
+}
 
 const clearMissingWorkspaceBinding = (conversationId?: string) => {
   const owner = conversationId?.trim();
@@ -421,19 +638,102 @@ const appendBoundedOutput = (current: string | undefined, chunk: string): string
 const staleTurnEventKeys = new Set<string>();
 const MAX_STALE_TURN_EVENT_KEYS = 256;
 const latestResumeEventSeqs = new Map<string, number>();
+const latestResumeEventSeqByMessage = new Map<string, number>();
+const latestLiveStreamEventSeqs = new Map<string, number>();
 const MAX_RESUME_EVENT_SEQ_KEYS = 256;
 
 const turnEventKey = (conversationId?: string, messageId?: string) =>
   `${conversationId?.trim() || "__unowned__"}:${messageId?.trim() || ""}`;
 
-const rememberResumeEventSeq = (key: string, eventSeq: number) => {
-  if (latestResumeEventSeqs.has(key)) latestResumeEventSeqs.delete(key);
-  latestResumeEventSeqs.set(key, eventSeq);
-  while (latestResumeEventSeqs.size > MAX_RESUME_EVENT_SEQ_KEYS) {
-    const oldest = latestResumeEventSeqs.keys().next().value;
+const rememberBoundedSeq = (target: Map<string, number>, key: string, eventSeq: number) => {
+  const existing = target.get(key);
+  const next = existing !== undefined ? Math.max(existing, eventSeq) : eventSeq;
+  if (target.has(key)) target.delete(key);
+  target.set(key, next);
+  while (target.size > MAX_RESUME_EVENT_SEQ_KEYS) {
+    const oldest = target.keys().next().value;
     if (typeof oldest !== "string") break;
-    latestResumeEventSeqs.delete(oldest);
+    target.delete(oldest);
   }
+};
+
+const rememberResumeEventSeq = (key: string, eventSeq: number, messageKey?: string) => {
+  rememberBoundedSeq(latestResumeEventSeqs, key, eventSeq);
+  if (messageKey) rememberBoundedSeq(latestResumeEventSeqByMessage, messageKey, eventSeq);
+};
+
+const rememberLiveStreamEventSeq = (key: string, eventSeq: number, messageKey?: string) => {
+  rememberBoundedSeq(latestLiveStreamEventSeqs, key, eventSeq);
+  if (messageKey) rememberBoundedSeq(latestLiveStreamEventSeqs, messageKey, eventSeq);
+};
+
+const extractSourceEventSeq = (event: ServerEvent): number | undefined => {
+  const raw = (event as { source_event_seq?: unknown }).source_event_seq;
+  return typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 0 ? raw : undefined;
+};
+
+const extractStructuredMemoryCitation = (candidate: unknown): Record<string, unknown> | null => {
+  if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) return null;
+  const record = candidate as Record<string, unknown>;
+  const hasEntries = Array.isArray(record.entries) && record.entries.length > 0;
+  const hasRollouts = (Array.isArray(record.rollout_ids) && record.rollout_ids.length > 0)
+    || (Array.isArray(record.rolloutIds) && record.rolloutIds.length > 0);
+  return hasEntries || hasRollouts ? record : null;
+};
+
+const attachMemoryCitationToMessage = (
+  conversationId: string | undefined,
+  messageId: string | undefined,
+  rawMemoryCitation: unknown,
+): void => {
+  const memoryCitation = extractStructuredMemoryCitation(rawMemoryCitation);
+  if (!memoryCitation) return;
+  const owner = conversationId?.trim();
+  const targetId = messageId?.trim();
+  const patchList = (list: ChatMessage[]): ChatMessage[] => {
+    let idx = -1;
+    if (targetId) {
+      for (let i = list.length - 1; i >= 0; i -= 1) {
+        if (list[i].id === targetId) { idx = i; break; }
+      }
+    }
+    if (idx < 0) {
+      for (let i = list.length - 1; i >= 0; i -= 1) {
+        if (list[i].role === "assistant") { idx = i; break; }
+      }
+    }
+    if (idx < 0) return list;
+    const next = [...list];
+    next[idx] = {
+      ...next[idx],
+      ...({ memory_citation: memoryCitation } as Record<string, unknown>),
+    } as ChatMessage;
+    return next;
+  };
+  useAppStore.setState((state) => {
+    if (owner && state.sideChats[owner]) {
+      const side = state.sideChats[owner];
+      const patched = patchList(side.messages);
+      if (patched === side.messages) return {};
+      return {
+        sideChats: {
+          ...state.sideChats,
+          [owner]: { ...side, messages: patched },
+        },
+      };
+    }
+    const patchActive = !owner || state.conversationId === owner;
+    const nextMessages = patchActive ? patchList(state.messages) : state.messages;
+    const existingScoped = owner ? state.conversationMessages[owner] : undefined;
+    const nextScoped = existingScoped ? patchList(existingScoped) : undefined;
+    if (nextMessages === state.messages && nextScoped === existingScoped) return {};
+    return {
+      ...(nextMessages !== state.messages ? { messages: nextMessages } : {}),
+      ...(owner && nextScoped && nextScoped !== existingScoped
+        ? { conversationMessages: { ...state.conversationMessages, [owner]: nextScoped } }
+        : {}),
+    };
+  });
 };
 
 const streamResumeRejectionReason = (
@@ -497,9 +797,12 @@ const streamResumeRejectionReason = (
 
   const eventSeq = Number(event.event_seq);
   if (Number.isSafeInteger(eventSeq) && eventSeq >= 0) {
-    const key = `${turnEventKey(owner, targetMessageId)}:${incomingTurnId}`;
+    const messageKey = turnEventKey(owner, targetMessageId);
+    const key = `${messageKey}:${incomingTurnId}`;
     const previous = latestResumeEventSeqs.get(key);
-    if (previous !== undefined && eventSeq <= previous) return "stale_event_seq";
+    if (previous !== undefined && eventSeq < previous) return "stale_event_seq";
+    const previousLive = latestLiveStreamEventSeqs.get(key) ?? latestLiveStreamEventSeqs.get(messageKey);
+    if (previousLive !== undefined && eventSeq < previousLive) return "stale_event_seq";
   }
   return undefined;
 };
@@ -722,7 +1025,7 @@ const applyChatStreamEvent = (
       const messageId = eventMessageId(e);
       if (markStaleTurnEventIfMissing(conversationId, messageId)) return true;
       if (ev.lifecycle === "start") {
-        flushLiveBuffers({ textStreamBuffer, thinkingStreamBuffer });
+        flushLiveBuffers(handlers);
         s.settleThinking(conversationId, messageId);
       }
       if (!isHiddenReasoningEvent(e) && ev.content) {
@@ -750,7 +1053,7 @@ const applyChatStreamEvent = (
         }
       }
       if (ev.lifecycle === "end") {
-        flushLiveBuffers({ textStreamBuffer, thinkingStreamBuffer });
+        flushLiveBuffers(handlers);
         useAppStore.getState().settleThinking(conversationId, messageId);
       }
       return true;
@@ -767,7 +1070,7 @@ const applyChatStreamEvent = (
       }
       if (markStaleTurnEventIfMissing(conversationId, messageId)) return true;
       if (ev.item?.type === "user_message") {
-        flushLiveBuffers({ textStreamBuffer, thinkingStreamBuffer });
+        flushLiveBuffers(handlers);
         const item = ev.item as unknown as UserMessageItem;
         s.recordTurnUserInput(hydrateMessages([item.message as BackendTranscriptMessage])[0], conversationId!, messageId!);
         captureCommittedUserMessage(conversationId!, item.id);
@@ -775,7 +1078,7 @@ const applyChatStreamEvent = (
         // An item start is an ordered content boundary. Settle reasoning first
         // so a pending final reasoning delta cannot land behind the empty text
         // block created below and split one reasoning item into two cells.
-        flushLiveBuffers({ textStreamBuffer, thinkingStreamBuffer });
+        flushLiveBuffers(handlers);
         s.startAgentMessage(
           ev.item.id || "agent-message",
           conversationId,
@@ -783,7 +1086,7 @@ const applyChatStreamEvent = (
           ev.item.source,
         );
       } else if (ev.item?.type === "context_compaction") {
-        flushLiveBuffers({ textStreamBuffer, thinkingStreamBuffer });
+        flushLiveBuffers(handlers);
         s.appendProcessItem({ id: ev.item.id!, itemKind: "context_compaction", content: "", source: ev.item.source,
           status: "running", startedAt: ev.item.started_at, timestamp: ev.item.started_at }, conversationId, messageId);
       }
@@ -819,7 +1122,7 @@ const applyChatStreamEvent = (
         return true;
       }
       if (markStaleTurnEventIfMissing(conversationId, messageId)) return true;
-      flushLiveBuffers({ textStreamBuffer, thinkingStreamBuffer });
+      flushLiveBuffers(handlers);
       if (ev.item?.type === "user_message") {
         const item = ev.item as unknown as UserMessageItem;
         s.recordTurnUserInput(hydrateMessages([item.message as BackendTranscriptMessage])[0], conversationId!, messageId!);
@@ -850,6 +1153,12 @@ const applyChatStreamEvent = (
             messageId,
           );
         }
+        const itemMemoryCitation = (ev as unknown as { memory_citation?: unknown }).memory_citation
+          ?? (ev.item as unknown as { memory_citation?: unknown })?.memory_citation
+          ?? (ev.provider_raw as Record<string, unknown> | undefined)?.memory_citation;
+        if (itemMemoryCitation !== undefined) {
+          attachMemoryCitationToMessage(conversationId, messageId, itemMemoryCitation);
+        }
       } else if (ev.item?.type === "context_compaction") {
         s.appendProcessItem({ id: ev.item.id!, itemKind: "context_compaction", content: "", source: ev.item.source,
           status: ev.item.status === "interrupted" ? "interrupted" : "completed", startedAt: ev.item.started_at,
@@ -876,7 +1185,7 @@ const applyChatStreamEvent = (
       }
       if (markStaleTurnEventIfMissing(conversationId, messageId)) return true;
       if (!("image_data" in ev) || typeof ev.image_data !== "string") return true;
-      flushLiveBuffers({ textStreamBuffer, thinkingStreamBuffer });
+      flushLiveBuffers(handlers);
       s.settleThinking(conversationId, messageId);
       const imageData = ev.image_data;
       const imageFormat = ev.media_type.replace(/^image\//, "").toUpperCase();
@@ -910,7 +1219,7 @@ const applyChatStreamEvent = (
     case "tool_call": {
       const messageId = eventMessageId(e);
       if (markStaleTurnEventIfMissing(conversationId, messageId, e)) return true;
-      flushLiveBuffers({ textStreamBuffer, thinkingStreamBuffer });
+      flushLiveBuffers(handlers);
       const scope = toolCallScopeFromEvent(e);
       const resolution = resolveToolCall(
         e.id,
@@ -961,45 +1270,26 @@ const applyChatStreamEvent = (
       const delta = e as ToolOutputDeltaEvent;
       const messageId = eventMessageId(e);
       if (markStaleTurnEventIfMissing(conversationId, messageId, delta)) return true;
-      flushLiveBuffers({ textStreamBuffer, thinkingStreamBuffer });
+      // Do not flush text/thinking stream buffers here: tool output streams on an
+      // independent channel and flushing on every chunk shatters text rAF coalescing.
       if (delta.id && delta.output) {
-        const scope = toolCallScopeFromEvent(delta);
-        const resolution = resolveToolCall(
-          delta.id,
+        const batch: ToolOutputStreamChunk = {
+          kind: "tool_output_delta",
           conversationId,
-          scope,
           messageId,
-          finiteEventSeq(delta),
-        );
-        const existing = resolution.record;
-        if (existing) {
-          const patch: Partial<ToolCallRecord> = {
-            ...outputPreviewUpdates(existing, delta.output, delta.stream),
-            ...(resolution.migrated
-              ? {
-                  ...(delta.turn_id ? { turnId: delta.turn_id } : {}),
-                  ...(delta.iteration_id ? { iterationId: delta.iteration_id } : {}),
-                  ...(delta.step_id ? { stepId: delta.step_id } : {}),
-                  scopeMigrationCount: (existing.scopeMigrationCount ?? 0) + 1,
-                }
-              : {}),
-            ...(finiteEventSeq(delta) !== undefined ? { seq: finiteEventSeq(delta) } : {}),
-          };
-          s.updateToolCall(delta.id, patch, conversationId, resolution.matchScope, messageId);
-        } else {
-          recordToolProjectionRejection(delta.id, delta, resolution);
-        }
-        addInspectorPayload("tool_call", delta.id, {
-          event: "tool_output_delta",
-          stream: delta.stream ?? "stdout",
+          toolCallId: delta.id,
+          explicitId: true,
           output: delta.output,
-          turn_id: delta.turn_id,
-          iteration_id: delta.iteration_id,
-          step_id: delta.step_id,
+          stream: delta.stream,
+          scope: toolCallScopeFromEvent(delta),
           seq: finiteEventSeq(delta),
-          projected: Boolean(existing),
-          ...(resolution.reason ? { projection_reason: resolution.reason } : {}),
-        });
+          rawEvent: delta,
+        };
+        if (handlers.toolOutputBuffer) {
+          handlers.toolOutputBuffer.push(batch);
+        } else {
+          applyBatchedToolOutputChunk(batch);
+        }
       }
       return true;
     }
@@ -1007,62 +1297,32 @@ const applyChatStreamEvent = (
       const ev = e as CommandOutputChunkEvent;
       const messageId = eventMessageId(e);
       if (markStaleTurnEventIfMissing(conversationId, messageId, ev)) return true;
-      flushLiveBuffers({ textStreamBuffer, thinkingStreamBuffer });
+      // Coalesce high-frequency command chunks per animation frame without
+      // breaking text/thinking rAF batching.
       const toolCallId = String(ev.tool_call_id || ev.id || "").trim();
-      const scope = toolCallScopeFromEvent(ev);
-      const commandResolution = toolCallId
-        ? resolveToolCall(toolCallId, conversationId, scope, messageId, finiteEventSeq(ev))
-        : undefined;
-      const commandTool = toolCallId
-        ? commandResolution?.record
-        : latestRunningCommandTool(conversationId, messageId);
-      if (commandTool && ev.content) {
-        const seq = finiteEventSeq(ev);
-        s.updateToolCall(
-          commandTool.id,
-          {
-            ...outputPreviewUpdates(commandTool, ev.content, ev.stream),
-            ...(seq !== undefined ? { seq } : {}),
-            ...(commandResolution?.migrated ? {
-              ...scope,
-              scopeMigrationCount: (commandTool.scopeMigrationCount ?? 0) + 1,
-            } : {}),
-          },
-          conversationId,
-          // With no tool_call_id the selected latest running command is the
-          // compatibility identity.  Its persisted record may predate the
-          // turn/iteration scope fields, so applying the event's scope here
-          // would reject an otherwise unambiguous legacy output chunk.  An
-          // explicit id still uses the resolved scope and remains strict.
-          toolCallId ? commandResolution?.matchScope : undefined,
-          messageId,
-        );
+      const batch: ToolOutputStreamChunk = {
+        kind: "command_output_chunk",
+        conversationId,
+        messageId,
+        toolCallId,
+        explicitId: Boolean(toolCallId),
+        output: ev.content || "",
+        stream: ev.stream,
+        scope: toolCallScopeFromEvent(ev),
+        seq: finiteEventSeq(ev),
+        rawEvent: ev,
+      };
+      if (handlers.toolOutputBuffer && batch.output) {
+        handlers.toolOutputBuffer.push(batch);
+      } else {
+        applyBatchedToolOutputChunk(batch);
       }
-      if (toolCallId && commandResolution && !commandResolution.record) {
-        recordToolProjectionRejection(toolCallId, ev, commandResolution);
-      }
-      addInspectorPayload(
-        toolCallId || commandTool ? "tool_call" : "message",
-        toolCallId || commandTool?.id || messageId || "command-output",
-        {
-          event: ev.type,
-          conversation_id: conversationId,
-          message_id: ev.message_id,
-          turn_id: ev.turn_id,
-          id: ev.id,
-          tool_call_id: ev.tool_call_id,
-          stream: ev.stream,
-          output: ev.content,
-          projected: Boolean(commandTool),
-          ...(commandResolution?.reason ? { projection_reason: commandResolution.reason } : {}),
-        },
-      );
       return true;
     }
     case "tool_result": {
       const messageId = eventMessageId(e);
       if (markStaleTurnEventIfMissing(conversationId, messageId, e)) return true;
-      flushLiveBuffers({ textStreamBuffer, thinkingStreamBuffer });
+      flushLiveBuffers(handlers);
       const scope = toolCallScopeFromEvent(e);
       const resolution = resolveToolCall(
         e.id,
@@ -1159,15 +1419,15 @@ const applyChatStreamEvent = (
       };
       const messageId = eventMessageId(e);
       if (markStaleTurnEventIfMissing(conversationId, messageId)) return true;
-      flushLiveBuffers({ textStreamBuffer, thinkingStreamBuffer });
+      flushLiveBuffers(handlers);
       const decision = ev.decision || "ask";
-      const toolName = ev.tool_name || "工具";
-      const ruleLabel = ev.matched_rule?.rule || ev.source || "策略";
+      const toolName = ev.tool_name || translateApp("toolCard.tool");
+      const ruleLabel = ev.matched_rule?.rule || ev.source || translateApp("策略");
       const summary = ev.message || (decision === "allow"
-        ? "已自动允许"
+        ? translateApp("已自动允许")
         : decision === "ask"
-          ? `${ruleLabel}要求审批`
-          : `已被${ruleLabel}阻止`);
+          ? translateApp("{rule}要求审批", { rule: ruleLabel })
+          : translateApp("已被{rule}阻止", { rule: ruleLabel }));
       if (ev.tool_call_id) {
         const resolution = resolveToolCall(ev.tool_call_id, conversationId, undefined, messageId);
         const existing = resolution.record;
@@ -1259,7 +1519,7 @@ const applyChatStreamEvent = (
         itemId
         && (ev.status === "retracted" || ev.visibility === "debug")
       ) {
-        flushLiveBuffers({ textStreamBuffer, thinkingStreamBuffer });
+        flushLiveBuffers(handlers);
         addInspectorPayload("message", itemId, {
           event: "agent.item",
           conversation_id: conversationId,
@@ -1281,7 +1541,7 @@ const applyChatStreamEvent = (
         return true;
       }
       if (itemId && content.trim() && ev.visibility !== "debug") {
-        flushLiveBuffers({ textStreamBuffer, thinkingStreamBuffer });
+        flushLiveBuffers(handlers);
         s.appendProcessItem({
           id: itemId,
           itemKind: ev.kind || "process_text",
@@ -1325,7 +1585,7 @@ const applyChatStreamEvent = (
       const terminalMessageId = terminalMessageIdForEvent(conversationId, target.messageId);
       const previousMessage = messagesForConversation(conversationId, terminalMessageId).find((item) => item.role === "assistant");
       const metadataOnly = Boolean(previousMessage?.terminalStatus && !isInFlightProjection(previousMessage));
-      flushLiveBuffers({ textStreamBuffer, thinkingStreamBuffer });
+      flushLiveBuffers(handlers);
       const usage = usageFromDoneEvent(e);
       const replayed = isReplayedChatEvent(e);
       const cleanup = e as DoneEvent;
@@ -1340,7 +1600,7 @@ const applyChatStreamEvent = (
         });
         if (cleanupPending > 0 && !replayed && !metadataOnly) {
           pushToast(
-            `回合已结束，但结束时仍有 ${cleanupPending} 个资源尚未回收。排队任务会在资源释放后继续；详情可在检查器查看。`,
+            translateApp("回合已结束，但结束时仍有 {count} 个资源尚未回收。排队任务会在资源释放后继续；详情可在检查器查看。", { count: cleanupPending }),
             "warning",
             6000,
           );
@@ -1409,9 +1669,22 @@ const applyChatStreamEvent = (
         Number.isFinite(durationMs) ? durationMs : undefined,
         String((e as unknown as { reason?: unknown }).reason || "").trim() || undefined,
       );
+      const doneTurnError = normalizeStructuredTurnError(
+        (e as unknown as { turn_error?: unknown; turnError?: unknown }).turn_error
+          ?? (e as unknown as { turn_error?: unknown; turnError?: unknown }).turnError,
+      );
+      if (doneTurnError && (terminalMessageId || messageId)) {
+        recordTurnError(terminalMessageId || messageId!, doneTurnError, { live: true });
+      }
+      const doneMemoryCitation = (e as unknown as { memory_citation?: unknown }).memory_citation
+        ?? (providerRaw as Record<string, unknown> | undefined)?.memory_citation;
+      if (doneMemoryCitation !== undefined) {
+        attachMemoryCitationToMessage(conversationId, terminalMessageId || messageId, doneMemoryCitation);
+      }
       if (metadataOnly) return true;
-      // DONE settles the original turn's prompts, including after reconnect.
-      if (!replayed) {
+      // DONE settles the original turn's prompts, including replayed terminal
+      // receipts after reconnect so resolved/cancelled prompts cannot stay stuck.
+      {
         const latest = useAppStore.getState();
         const owner = { conversationId, ...(turnId ? { turnId } : {}), ...(messageId ? { messageId } : {}),
           ...((e as { task_id?: string }).task_id ? { taskId: (e as { task_id?: string }).task_id } : {}) };
@@ -1471,7 +1744,7 @@ const applyChatStreamEvent = (
         ...(replayed && !messageId && !turnId ? { projected: false } : {}),
       });
       if (!replayed && !messageId && !turnId && e.client_command_type?.startsWith("conversation.")
-        && e.client_command_id && rejectClientCommandResult(e.client_command_id, (e as { message?: string }).message || "会话操作失败。")) return true;
+        && e.client_command_id && rejectClientCommandResult(e.client_command_id, (e as { message?: string }).message || translateApp("会话操作失败。"))) return true;
       if (conversationId && isComposerConversationDeleted(conversationId)) return true;
       const switchErrorCode = (e as { error_code?: string }).error_code;
       if (
@@ -1480,7 +1753,7 @@ const applyChatStreamEvent = (
         && ["conversation.not_found", "workspace_missing", "workspace_untrusted"].includes(switchErrorCode || "")
       ) {
         useAppStore.setState({ pendingConversationSwitchId: null });
-        pushToast(normalizeAgentErrorMessage((e as { message?: string }).message || "无法打开会话。"), "error", 6000);
+        pushToast(normalizeAgentErrorMessage((e as { message?: string }).message || translateApp("无法打开会话。")), "error", 6000);
         return true;
       }
       if (!conversationId) {
@@ -1499,9 +1772,9 @@ const applyChatStreamEvent = (
       }
       const commandError = e as unknown as { error_code?: string; error_type?: string; message?: string };
       if (commandError.error_code === "context.compact_failed") {
-        const failure = normalizeAgentErrorMessage(commandError.message || "压缩失败");
+        const failure = normalizeAgentErrorMessage(commandError.message || translateApp("压缩失败"));
         s.upsertSystemMessage("system-compact-status", failure, {
-          conversationId, title: "压缩失败", processing: false, failureMessage: failure,
+          conversationId, title: translateApp("压缩失败"), processing: false, failureMessage: failure,
         });
         return true;
       }
@@ -1509,7 +1782,7 @@ const applyChatStreamEvent = (
         commandError.error_code === "context.nothing_to_compact"
         || (commandError.error_type === "conversation_busy" && !messageId && !turnId)
       ) {
-        if (!replayed) pushToast(normalizeAgentErrorMessage(commandError.message || "压缩失败"), "error", 6000);
+        if (!replayed) pushToast(normalizeAgentErrorMessage(commandError.message || translateApp("压缩失败")), "error", 6000);
         return true;
       }
       if (
@@ -1527,9 +1800,37 @@ const applyChatStreamEvent = (
       const target = resolveTerminalEventTarget(conversationId, messageId, turnId);
       if (target.stale) return true;
       const terminalMessageId = terminalMessageIdForEvent(conversationId, target.messageId);
-      flushLiveBuffers({ textStreamBuffer, thinkingStreamBuffer });
-      const err = e as unknown as { conversation_id?: string; message_id?: string; message?: string; tool_call_id?: string; request_id?: string; error_type?: string; error_code?: string; provider_error_type?: string; recoverable?: boolean };
-      const rawMessage = err.message ?? "发生了错误。";
+      flushLiveBuffers(handlers);
+      const err = e as unknown as {
+        conversation_id?: string;
+        message_id?: string;
+        message?: string;
+        tool_call_id?: string;
+        request_id?: string;
+        error_type?: string;
+        error_code?: string;
+        provider_error_type?: string;
+        recoverable?: boolean;
+        turn_error?: unknown;
+        turnError?: unknown;
+        additional_details?: string | null;
+        additionalDetails?: string | null;
+      };
+      const rawMessage = err.message ?? translateApp("发生了错误。");
+      const structuredTurnError = normalizeStructuredTurnError(err.turn_error ?? err.turnError)
+        ?? (rawMessage
+          ? normalizeStructuredTurnError({
+              message: rawMessage,
+              codexErrorInfo: err.provider_error_type || err.error_type || err.error_code || undefined,
+              additionalDetails: err.additional_details ?? err.additionalDetails ?? undefined,
+            })
+          : null);
+      if (terminalMessageId || messageId) {
+        markLiveTurnFailure(terminalMessageId || messageId!);
+      }
+      if (structuredTurnError && (terminalMessageId || messageId)) {
+        recordTurnError(terminalMessageId || messageId!, structuredTurnError, { live: true });
+      }
       if (isStaleApprovalResponseError(rawMessage)) {
         return true;
       }
@@ -1634,9 +1935,11 @@ const applyChatStreamEvent = (
       s.resumeStreaming(resumeConversationId, toolStates, messageId, ev.turn_id, snapshotBlocks, ev.started_at);
       const eventSeq = Number(ev.event_seq);
       if (Number.isSafeInteger(eventSeq) && eventSeq >= 0) {
+        const messageKey = turnEventKey(resumeConversationId, messageId);
         rememberResumeEventSeq(
-          `${turnEventKey(resumeConversationId, messageId)}:${String(ev.turn_id || "").trim()}`,
+          `${messageKey}:${String(ev.turn_id || "").trim()}`,
           eventSeq,
+          messageKey,
         );
       }
       return true;
@@ -1650,7 +1953,7 @@ const applyChatStreamEvent = (
       if (conversationId) {
         useAppStore.getState().finishStreaming(conversationId, undefined, "failed", eventMessageId(e));
       }
-      pushToast("处理流式响应时出错，请重试。", "error", 4000);
+      pushToast(translateApp("处理流式响应时出错，请重试。"), "error", 4000);
     }
     return false;
   }
@@ -1664,7 +1967,12 @@ type ResumePages = {
 };
 const pendingResumePages = new Map<string, ResumePages>();
 
-export const resetStreamResumePages = () => pendingResumePages.clear();
+export const resetStreamResumePages = () => {
+  pendingResumePages.clear();
+  latestResumeEventSeqs.clear();
+  latestResumeEventSeqByMessage.clear();
+  latestLiveStreamEventSeqs.clear();
+};
 
 export const handleChatStreamEvent = (
   event: ServerEvent,
@@ -1686,7 +1994,22 @@ export const handleChatStreamEvent = (
       pending.liveEvents.push(event);
       return true;
     }
-    return applyChatStreamEvent(event, conversationId, handlers);
+    const sourceSeq = extractSourceEventSeq(event);
+    const turnId = eventTurnId(event);
+    if (sourceSeq !== undefined && CHAT_SCOPED_EVENT_TYPES.has(event.type)) {
+      const turnScopedKey = `${key}:${turnId}`;
+      const resumeSeq = turnId
+        ? latestResumeEventSeqs.get(turnScopedKey)
+        : (latestResumeEventSeqs.get(turnScopedKey) ?? latestResumeEventSeqByMessage.get(key));
+      if (resumeSeq !== undefined && sourceSeq <= resumeSeq) {
+        return true;
+      }
+    }
+    const applied = applyChatStreamEvent(event, conversationId, handlers);
+    if (applied && sourceSeq !== undefined && CHAT_SCOPED_EVENT_TYPES.has(event.type)) {
+      rememberLiveStreamEventSeq(`${key}:${turnId}`, sourceSeq, key);
+    }
+    return applied;
   }
   if (!event.snapshot_id) return applyChatStreamEvent(event, conversationId, handlers);
   if (event.snapshot_part === 0) {
@@ -1712,9 +2035,12 @@ export const handleChatStreamEvent = (
   pendingResumePages.delete(key);
   if (!applyChatStreamEvent(pending.snapshot as ServerEvent, owner, handlers)) return false;
   for (const liveEvent of pending.liveEvents) {
-    const sourceSeq = (liveEvent as { source_event_seq?: number }).source_event_seq;
+    const sourceSeq = extractSourceEventSeq(liveEvent);
     if (sourceSeq !== undefined && sourceSeq <= (pending.snapshot.event_seq ?? -1)) continue;
     if (!applyChatStreamEvent(liveEvent, owner, handlers)) return false;
+    if (sourceSeq !== undefined && CHAT_SCOPED_EVENT_TYPES.has(liveEvent.type)) {
+      rememberLiveStreamEventSeq(`${key}:${eventTurnId(liveEvent)}`, sourceSeq, key);
+    }
   }
   return true;
 };

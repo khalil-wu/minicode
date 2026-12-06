@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 
 import React from "react";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ImageViewDialog, type ImageViewDialogProps } from "./ImageViewDialog";
 import { downloadImageView } from "./image-view-dialog-download";
@@ -1065,13 +1065,12 @@ describe("image preview batch 83 reliability fixes", () => {
     expect(screen.getByRole("dialog", { name: "Image preview" })).toBeTruthy();
     fireEvent.compositionEnd(textarea);
 
-    // 2. Ordinary non-composing Escape commits text onto canvas and focuses canvas without exporting/closing.
+    // 2. Ordinary non-composing Escape discards text draft and focuses canvas without exporting/closing (W4FE1-06).
     fireEvent.change(textarea, { target: { value: "Ordinary Escape text" } });
     dispatchKey(textarea, "Escape");
     expect(screen.queryByPlaceholderText("Enter text...")).toBeNull();
-    expect(document.querySelectorAll(".mc-image-markup-text-node")).toHaveLength(1);
-    expect(document.querySelector(".mc-image-markup-text-node")?.textContent).toBe("Ordinary Escape text");
-    expect((screen.getByRole("button", { name: "Undo" }) as HTMLButtonElement).disabled).toBe(false);
+    expect(document.querySelectorAll(".mc-image-markup-text-node")).toHaveLength(0);
+    expect((screen.getByRole("button", { name: "Undo" }) as HTMLButtonElement).disabled).toBe(true);
     expect(document.activeElement).toBe(svg);
     expect(uploadAttachmentMock).not.toHaveBeenCalled();
     expect(screen.getByRole("dialog", { name: "Image preview" })).toBeTruthy();
@@ -1090,8 +1089,8 @@ describe("image preview batch 83 reliability fixes", () => {
     dispatchKey(multiTextarea, "Enter", { ctrlKey: true });
     expect(screen.queryByPlaceholderText("Enter text...")).toBeNull();
     const nodes = document.querySelectorAll(".mc-image-markup-text-node");
-    expect(nodes).toHaveLength(2);
-    expect(nodes[1].textContent).toBe("LineA\nLineB");
+    expect(nodes).toHaveLength(1);
+    expect(nodes[0].textContent).toBe("LineA\nLineB");
 
     // 4. Directly create another multiline text and click Done without blur first -> verifies rasterization & line spacing.
     fireEvent.click(screen.getByRole("button", { name: "Text" }));
@@ -1643,7 +1642,7 @@ describe("image preview batch 83 reliability fixes", () => {
       expect(saveMock).toHaveBeenLastCalledWith(origBlob, expectedName);
     }
 
-    // 3. Unowned 3rd-party HTTP 401 never triggers owner refresh and emits clear read error.
+    // 3. Unowned 3rd-party HTTP 401 never triggers owner refresh, preserves synchronous clipboard gesture call, and emits clear read error.
     pushToastMock.mockClear();
     fetchAttachmentOriginalMock.mockClear();
     clipboardWriteMock.mockClear();
@@ -1657,7 +1656,7 @@ describe("image preview batch 83 reliability fixes", () => {
     fireEvent.click(await screen.findByRole("menuitem", { name: "Copy image" }));
     await waitFor(() => expect(pushToastMock).toHaveBeenCalledWith("Unable to read image data", "error", 3200));
     expect(fetchAttachmentOriginalMock).not.toHaveBeenCalled();
-    expect(clipboardWriteMock).not.toHaveBeenCalled();
+    expect(clipboardWriteMock).toHaveBeenCalledTimes(1);
 
     // 4. Null canvas context / clipboard rejection keep preview open without success toast, and retry works.
     pushToastMock.mockClear();
@@ -1708,7 +1707,7 @@ describe("image preview batch 83 reliability fixes", () => {
       resolveLate(pngBlob);
       await Promise.resolve();
     });
-    expect(clipboardWriteMock).not.toHaveBeenCalled();
+    expect(clipboardWriteMock).toHaveBeenCalledTimes(1);
     expect(pushToastMock).not.toHaveBeenCalled();
     expect(writtenItems).toHaveLength(4);
   });
@@ -1849,6 +1848,7 @@ describe("image preview batch 83 reliability fixes", () => {
     expectZoomState("100%", "1000px", "600px", "erase");
 
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Discard changes" }));
     expect(workspace().getAttribute("data-editing-mode")).toBe("view");
     act(() => { dispatchImagePreviewZoomCommand({ type: "step-zoom", delta: -1 }); });
     expectZoomState("90%", "900px", "540px");
@@ -1878,6 +1878,7 @@ describe("image preview batch 83 reliability fixes", () => {
     expectZoomState("100%", "1000px", "600px", "comment");
 
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Discard comments" }));
     expect(workspace().getAttribute("data-editing-mode")).toBe("view");
     act(() => { dispatchImagePreviewZoomCommand({ type: "step-zoom", delta: -1 }); });
     act(() => { dispatchImagePreviewZoomCommand({ type: "reset-zoom" }); });
@@ -2622,5 +2623,168 @@ describe("image preview batch 83 reliability fixes", () => {
       offsetWidthSpy.mockRestore();
       offsetHeightSpy.mockRestore();
     }
+  });
+
+  it("W11UI-04: upgrades ImagePreviewWorkspace with Focused/Canvas dual view, multi-select batch annotation, spatial layer commands, and Original/GIF/Spritesheet switcher", async () => {
+    const items = [
+      {
+        id: "gen-1",
+        src: "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7",
+        alt: "Hero sprite",
+        title: "hero.gif",
+        mediaType: "image/gif",
+        animation: {
+          gifUrl: "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7",
+          spritesheetUrl: "data:image/png;base64,iVBORw0KGgo=",
+          frames: [
+            "data:image/png;base64,frame1",
+            "data:image/png;base64,frame2",
+            "data:image/png;base64,frame3",
+          ],
+          columns: 3,
+          rows: 1,
+          frameCount: 3,
+          fps: 6,
+        },
+      },
+      {
+        id: "gen-2",
+        src: "data:image/png;base64,iVBORw0KGgo=",
+        alt: "Background concept",
+        title: "bg.png",
+        mediaType: "image/png",
+      },
+    ];
+    useAppStore.setState({ draft: "" });
+    render(
+      <ImagePreviewWorkspace
+        item={items[0]}
+        items={items}
+        presentation="panel"
+      />,
+    );
+
+    // 1. Animation variant switcher (Original / GIF / Spritesheet) + frame stepper
+    const strip = screen.getByTestId("image-playground-strip");
+    expect(within(strip).getByRole("tab", { name: /Original|原图/ })).toBeTruthy();
+    expect(within(strip).getByRole("tab", { name: "GIF" })).toBeTruthy();
+    fireEvent.click(within(strip).getByRole("tab", { name: /Spritesheet|精灵图/ }));
+    const spritePreview = await screen.findByTestId("image-spritesheet-preview");
+    expect(within(spritePreview).getByText(/Frame 1 \/ 3/)).toBeTruthy();
+    fireEvent.click(within(spritePreview).getByRole("button", { name: /Next frame|下一帧/ }));
+    expect(within(spritePreview).getByText(/Frame 2 \/ 3/)).toBeTruthy();
+
+    // 2. Spatial layer commands (Move / Scale / Rotate / Delete) with normalized x/y axis ranges
+    fireEvent.click(within(strip).getByRole("button", { name: /Spatial layers|空间图层/ }));
+    const layerPanel = await screen.findByTestId("image-spatial-layer-panel");
+    fireEvent.click(within(layerPanel).getByRole("radio", { name: /Rotate|旋转/ }));
+    fireEvent.change(within(layerPanel).getByRole("textbox", { name: /Layer instruction note|图层操作备注/ }), { target: { value: "Tilt logo" } });
+    fireEvent.click(within(layerPanel).getByRole("button", { name: /Add|添加指令/ }));
+    fireEvent.click(within(layerPanel).getByRole("button", { name: /Apply layer commands to composer|将图层指令填入对话框/ }));
+    expect(useAppStore.getState().draft).toContain("Rotate layer [x: 20.0%–65.0%, y: 20.0%–65.0%]");
+    expect(useAppStore.getState().draft).toContain("Tilt logo");
+
+    // 3. Canvas view + multi-select batch annotation assembled into structured Composer prompt + image attachments
+    const uploadsMod = await import("../../composer/uploads");
+    const uploadFilesSpy = vi.spyOn(uploadsMod, "uploadComposerFiles").mockImplementation(() => {});
+    try {
+      useAppStore.setState({ draft: "" });
+      fireEvent.click(within(strip).getByRole("tab", { name: /Canvas|画布视图/ }));
+      const canvas = await screen.findByTestId("image-playground-canvas");
+      fireEvent.click(within(strip).getByRole("button", { name: /Multi-select annotate|多选批注/ }));
+      fireEvent.click(within(canvas).getByRole("checkbox", { name: /Select bg\.png|选择图像 bg\.png/ }));
+      fireEvent.change(within(canvas).getByRole("textbox", { name: /Batch annotation for hero\.gif|hero\.gif 的批量批注/ }), { target: { value: "Make glow brighter" } });
+      fireEvent.change(within(canvas).getByRole("textbox", { name: /Batch annotation for bg\.png|bg\.png 的批量批注/ }), { target: { value: "Warm sunset palette" } });
+      fireEvent.click(within(canvas).getByRole("button", { name: /Send batch prompt to composer|合并批注回填对话框/ }));
+      expect(useAppStore.getState().draft).toContain("Make glow brighter");
+      expect(useAppStore.getState().draft).toContain("Warm sunset palette");
+      await waitFor(() => {
+        expect(uploadFilesSpy).toHaveBeenCalled();
+      });
+    } finally {
+      uploadFilesSpy.mockRestore();
+    }
+  });
+
+  it("W10FW7-09: computes exact spritesheet grid crop rects, prunes stale selectedItemIds when items change, and renders grid crop offset", async () => {
+    const { computeSpritesheetFrameRect } = await import("./image-playground-model");
+    expect(computeSpritesheetFrameRect({
+      naturalWidth: 400,
+      naturalHeight: 200,
+      columns: 4,
+      rows: 2,
+      frameIndex: 5,
+      separateFrameUrls: false,
+    })).toEqual({
+      sx: 100,
+      sy: 100,
+      sw: 100,
+      sh: 100,
+      col: 1,
+      row: 1,
+      isGridCrop: true,
+    });
+
+    const sheetItem = {
+      id: "sheet-1",
+      src: "data:image/png;base64,iVBORw0KGgo=",
+      alt: "Sprite Sheet",
+      title: "sheet.png",
+      mediaType: "image/png",
+      animation: {
+        spritesheetUrl: "data:image/png;base64,iVBORw0KGgo=",
+        columns: 4,
+        rows: 1,
+        frameCount: 4,
+        fps: 8,
+      },
+    };
+    const otherItem = {
+      id: "other-2",
+      src: "data:image/png;base64,iVBORw0KGgo=",
+      alt: "Other",
+      title: "other.png",
+      mediaType: "image/png",
+    };
+
+    const view = render(
+      <ImagePreviewWorkspace
+        item={sheetItem}
+        items={[sheetItem, otherItem]}
+        presentation="panel"
+      />,
+    );
+    const strip = screen.getByTestId("image-playground-strip");
+    fireEvent.click(within(strip).getByRole("tab", { name: /Spritesheet|精灵图/ }));
+    const spritePreview = await screen.findByTestId("image-spritesheet-preview");
+    const frameCanvas = within(spritePreview).getByTestId("spritesheet-frame-canvas");
+    expect(frameCanvas.getAttribute("data-crop-col")).toBe("0");
+    fireEvent.click(within(spritePreview).getByRole("button", { name: /Next frame|下一帧/ }));
+    expect(frameCanvas.getAttribute("data-crop-col")).toBe("1");
+
+    // Multi-select both items, then swap items list -> stale ID ("other-2") must be pruned cleanly
+    fireEvent.click(within(strip).getByRole("tab", { name: /Canvas|画布视图/ }));
+    const canvasView = await screen.findByTestId("image-playground-canvas");
+    fireEvent.click(within(strip).getByRole("button", { name: /Multi-select annotate|多选批注/ }));
+    fireEvent.click(within(canvasView).getByRole("checkbox", { name: /Select other\.png|选择图像 other\.png/ }));
+    expect(within(canvasView).getByText(/2 image\(s\) selected|已选 2 张图像/)).toBeTruthy();
+
+    const replacement = {
+      id: "fresh-3",
+      src: "data:image/png;base64,iVBORw0KGgo=",
+      alt: "Fresh",
+      title: "fresh.png",
+      mediaType: "image/png",
+    };
+    view.rerender(
+      <ImagePreviewWorkspace
+        item={replacement}
+        items={[replacement]}
+        presentation="panel"
+      />,
+    );
+    await waitFor(() => {
+      expect(within(screen.getByTestId("image-playground-canvas")).getByText(/1 image\(s\) selected|已选 1 张图像/)).toBeTruthy();
+    });
   });
 });

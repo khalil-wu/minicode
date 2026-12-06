@@ -8,6 +8,7 @@ export type BrowserOpenDisposition = "new-tab" | "new-background-tab";
 export interface BrowserOpenOptions {
   conversationId?: string;
   disposition?: BrowserOpenDisposition;
+  targetId?: string;
 }
 
 interface BrowserRequestBase {
@@ -60,7 +61,7 @@ export function openWebInBrowser(url: string, options?: BrowserOpenOptions): boo
   const conversationId = options?.conversationId ?? browserOwnerId(state);
   if (options?.conversationId !== undefined && conversationId !== browserOwnerId(state)) return false;
   if ((options?.conversationId !== undefined || options?.disposition) && state.pendingConversationSwitchId) return false;
-  return openBrowserUrl(parsedUrl, conversationId, options?.disposition);
+  return openBrowserUrl(parsedUrl, conversationId, options?.disposition, options?.targetId);
 }
 
 export function openLocalFileInBrowser(url: string, conversationId: string): boolean {
@@ -68,13 +69,27 @@ export function openLocalFileInBrowser(url: string, conversationId: string): boo
   return parsedUrl ? openBrowserUrl(parsedUrl, conversationId) : false;
 }
 
-function openBrowserUrl(parsedUrl: URL, conversationId: string, disposition?: BrowserOpenDisposition): boolean {
+function openBrowserUrl(
+  parsedUrl: URL,
+  conversationId: string,
+  disposition?: BrowserOpenDisposition,
+  explicitTargetId?: string,
+): boolean {
   if (!conversationId) return false;
-  if (disposition === "new-background-tab") return openBackgroundBrowserUrl(parsedUrl.toString(), conversationId);
+  if (disposition === "new-background-tab") {
+    return openBackgroundBrowserUrl(parsedUrl.toString(), conversationId, explicitTargetId);
+  }
   const state = useAppStore.getState();
   if (conversationId === browserOwnerId(state)) state.setRightStackTab("browser");
-  const request: BrowserRequest = { kind: "open", id: ++requestSequence, url: parsedUrl.toString(), conversationId,
-    ...(disposition === "new-tab" ? { targetId: createManualBrowserTabId() } : {}) };
+  const resolvedTargetId = explicitTargetId?.trim()
+    || (disposition === "new-tab" ? createManualBrowserTabId() : undefined);
+  const request: BrowserRequest = {
+    kind: "open",
+    id: ++requestSequence,
+    url: parsedUrl.toString(),
+    conversationId,
+    ...(resolvedTargetId ? { targetId: resolvedTargetId } : {}),
+  };
   pendingRequests.set(request.id, request);
   listeners.forEach((listener) => listener(request));
   return true;
@@ -100,9 +115,9 @@ export function projectBrowserRequestEvent(event: EmbeddedBrowserState): void {
   if (event.type === "closed") discardClosedBrowserPresentation(event);
 }
 
-function openBackgroundBrowserUrl(url: string, conversationId: string): boolean {
+function openBackgroundBrowserUrl(url: string, conversationId: string, explicitTargetId?: string): boolean {
   if (!isDesktop()) return false;
-  const targetId = createManualBrowserTabId();
+  const targetId = explicitTargetId?.trim() || createManualBrowserTabId();
   const request: Extract<BrowserRequest, { kind: "background" }> = {
     kind: "background", id: ++requestSequence, url, conversationId, phase: "pending",
     target: { id: targetId, conversationId, type: "page", url, title: "新标签页", active: false,
@@ -191,6 +206,25 @@ export function returnToBrowserPage(target: { conversationId: string; targetId: 
   const request: BrowserRequest = { ...target, kind: "resume", id: ++requestSequence };
   pendingRequests.set(request.id, request);
   listeners.forEach((listener) => listener(request));
+}
+
+export function resumeBrowserTab(targetId: string, url = "", conversationId?: string): boolean {
+  const cleanTargetId = targetId.trim();
+  if (!cleanTargetId) return false;
+  const state = useAppStore.getState();
+  const owner = conversationId ?? browserOwnerId(state);
+  if (!owner || owner !== browserOwnerId(state)) return false;
+  state.setRightStackTab("browser");
+  const request: BrowserRequest = {
+    kind: "resume",
+    id: ++requestSequence,
+    conversationId: owner,
+    targetId: cleanTargetId,
+    url,
+  };
+  pendingRequests.set(request.id, request);
+  listeners.forEach((listener) => listener(request));
+  return true;
 }
 
 /** Present the exact native target that an authorized browser tool navigated. */

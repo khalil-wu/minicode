@@ -703,6 +703,8 @@ export interface TerminalSessionInfo {
   cleanupReason?: string;
   exitedAt?: number;
   terminalMode?: "pty" | "pipe";
+  sessionKind?: "user" | "task";
+  taskLabel?: string;
 }
 
 export interface TerminalRemovalFeedback {
@@ -940,6 +942,7 @@ export interface WorkspaceSlice {
   gitReviewRequest: GitReviewRequest | null;
   dockHeight: number;
   dockCollapsed: boolean;
+  showBottomPanel: boolean;
   activeBottomTab: "terminal" | "git" | "tasks" | "timeline" | "debug" | "output" | "budget" | "problems";
   panelSlots: PanelSlot[];
   sideChatOpen: boolean;
@@ -964,6 +967,7 @@ export interface WorkspaceSlice {
   openGitReview: (request: Omit<GitReviewRequest, "id">) => void;
   setDockHeight: (h: number) => void;
   toggleDock: () => void;
+  setShowBottomPanel: (show: boolean) => void;
   openBottomTab: (t: WorkspaceSlice["activeBottomTab"]) => void;
   openTerminal: () => void;
   toggleTerminal: () => void;
@@ -1003,6 +1007,11 @@ export interface WorkspaceSlice {
   setScheduledTasks: (tasks: ScheduledTaskEntry[]) => void;
   scheduledTaskRuns: ScheduledTaskRunEntry[];
   setScheduledTaskRuns: (runs: ScheduledTaskRunEntry[]) => void;
+  pruneInactiveConversationState: (options?: {
+    maxInactive?: number;
+    preserveDrafts?: boolean;
+    evictedIds?: readonly string[];
+  }) => string[];
 }
 
 // ── Chat Slice ────────────────────────────────────────────────────

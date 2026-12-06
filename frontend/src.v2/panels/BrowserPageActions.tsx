@@ -10,6 +10,12 @@ import { pushToast } from "../overlays/ToastContainer";
 import { clearBrowserData } from "../lib/browser-data";
 import { SelectMenu } from "../components/SelectMenu";
 import { BrowserDeviceRotateIcon } from "./browser-device-icons";
+import {
+  BROWSER_BOOKMARKS_BAR_MODE_UPDATED_EVENT,
+  loadBookmarksBarVisibility,
+  saveBookmarksBarVisibility,
+  type BookmarksBarVisibility,
+} from "./browserBookmarks";
 
 export type BrowserDeviceViewport = { width: number; height: number; mobile: boolean; presetId?: string };
 export const DEFAULT_DEVICE_VIEWPORT: BrowserDeviceViewport = { width: 390, height: 844, mobile: false, presetId: "responsive" };
@@ -112,11 +118,23 @@ export function BrowserDeviceToolbar({ conversationId, tabId, viewport, onChange
   const commitWidth = (width: number) => onChange({ ...viewport, presetId: "responsive", width: Math.min(4096, Math.max(240, Math.round(width))) });
   const commitHeight = (height: number) => onChange({ ...viewport, presetId: "responsive", height: Math.min(4096, Math.max(160, Math.round(height))) });
   const [zoom, setZoom] = useState(100);
-  useEffect(() => { void desktop()!.embeddedBrowser.pageCommand({ id: tabId, conversationId, action: "zoom" }).then(result => setZoom(Math.round(result.zoomFactor! * 100))).catch(error => pushToast(String(error), "error")); }, [conversationId, tabId]);
+  useEffect(() => {
+    const api = desktop()?.embeddedBrowser;
+    if (!api?.pageCommand) return;
+    void Promise.resolve(api.pageCommand({ id: tabId, conversationId, action: "zoom" }))
+      .then(result => { if (typeof result?.zoomFactor === "number") setZoom(Math.round(result.zoomFactor * 100)); })
+      .catch(error => pushToast(String(error), "error"));
+  }, [conversationId, tabId]);
   useEffect(() => onEmbeddedBrowserEvent(event => {
     if (event.id === tabId && event.conversationId === conversationId && event.zoomFactor !== undefined) setZoom(Math.round(event.zoomFactor * 100));
   }), [conversationId, tabId]);
-  const applyZoom = (percent: number) => { void desktop()!.embeddedBrowser.pageCommand({ id: tabId, conversationId, action: "zoom", zoomFactor: percent / 100 }).then(result => setZoom(Math.round(result.zoomFactor! * 100))).catch(error => pushToast(String(error), "error")); };
+  const applyZoom = (percent: number) => {
+    const api = desktop()?.embeddedBrowser;
+    if (!api?.pageCommand) return;
+    void Promise.resolve(api.pageCommand({ id: tabId, conversationId, action: "zoom", zoomFactor: percent / 100 }))
+      .then(result => { if (typeof result?.zoomFactor === "number") setZoom(Math.round(result.zoomFactor * 100)); })
+      .catch(error => pushToast(String(error), "error"));
+  };
   const zoomLevels = [50, 75, 100, 125, 150, 200];
   if (!zoomLevels.includes(zoom)) zoomLevels.push(zoom);
   return <div className="mc-browser-viewport-controls" role="group" aria-label={t("设备工具栏")}>
@@ -151,7 +169,8 @@ export function BrowserDeviceToolbar({ conversationId, tabId, viewport, onChange
 }
 
 export function BrowserSiteInfo({ conversationId, tabId, url, anchor, onClose }: { conversationId: string; tabId: string; url: string; anchor?: HTMLElement; onClose: () => void }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const isEn = locale === "en-US";
   const root = useRef<HTMLElement>(null);
   const [page, setPage] = useState<"home" | "connection" | "cookies" | "permissions">("home");
   const [site, setSite] = useState<{ origin?: string; hostname?: string; secure?: boolean; cookieCount?: number }>();
@@ -179,14 +198,19 @@ export function BrowserSiteInfo({ conversationId, tabId, url, anchor, onClose }:
   useEffect(() => {
     let active = true;
     const revision = settingsRevision.current;
-    void Promise.all([desktop()!.embeddedBrowser.pageCommand({ id: tabId, conversationId, action: "site-info" }), desktop()!.embeddedBrowser.getSitePolicy()]).then(([info, permissions]) => {
-      if (active) { setSite(info); if (settingsRevision.current === revision) setPolicy(permissions); }
-    }).catch(reason => { if (active) setError(String(reason)); });
+    const api = desktop()?.embeddedBrowser;
+    if (api?.pageCommand && api?.getSitePolicy) {
+      void Promise.all([api.pageCommand({ id: tabId, conversationId, action: "site-info" }), api.getSitePolicy()]).then(([info, permissions]) => {
+        if (active) { setSite(info); if (settingsRevision.current === revision) setPolicy(permissions); }
+      }).catch(reason => { if (active) setError(String(reason)); });
+    }
     const unsubscribe = onEmbeddedBrowserSettingsChanged(() => {
       const current = ++settingsRevision.current;
-      void desktop()!.embeddedBrowser.getSitePolicy().then(next => { if (active && settingsRevision.current === current) setPolicy(next); }).catch(reason => { if (active) setError(String(reason)); });
+      const liveApi = desktop()?.embeddedBrowser;
+      if (!liveApi?.getSitePolicy) return;
+      void Promise.resolve(liveApi.getSitePolicy()).then(next => { if (active && settingsRevision.current === current) setPolicy(next); }).catch(reason => { if (active) setError(String(reason)); });
     });
-    const outside = (event: PointerEvent) => { if (!root.current!.contains(event.target as Node) && !anchor?.contains(event.target as Node) && !(event.target as Element).closest('[role="listbox"]')) onClose(); };
+    const outside = (event: PointerEvent) => { if (!root.current?.contains(event.target as Node) && !anchor?.contains(event.target as Node) && !(event.target as Element).closest('[role="listbox"]')) onClose(); };
     const escape = (event: KeyboardEvent) => { if (event.key === "Escape") onClose(); };
     document.addEventListener("pointerdown", outside); document.addEventListener("keydown", escape);
     return () => { active = false; unsubscribe?.(); document.removeEventListener("pointerdown", outside); document.removeEventListener("keydown", escape); };
@@ -194,13 +218,25 @@ export function BrowserSiteInfo({ conversationId, tabId, url, anchor, onClose }:
   const updatePermission = async (category: BrowserSiteCategory, setting: BrowserSiteDecision | "default") => {
     setSaving(true); setError("");
     const revision = settingsRevision.current;
-    try { const saved = await desktop()!.embeddedBrowser.setSitePolicy({ origin: site!.origin, category, setting }); if (settingsRevision.current === revision) setPolicy(saved); }
+    try {
+      const api = desktop()?.embeddedBrowser;
+      if (!api?.setSitePolicy || !site?.origin) {
+        throw new Error(isEn ? "Site policy updates are unavailable in this runtime." : "当前环境不支持修改站点权限");
+      }
+      const saved = await api.setSitePolicy({ origin: site.origin, category, setting });
+      if (settingsRevision.current === revision) setPolicy(saved);
+    }
     catch (reason) { setError(String(reason)); }
     finally { setSaving(false); }
   };
   const clearSite = async () => {
     setSaving(true); setError("");
-    try { await embeddedBrowserClearSiteData(conversationId, tabId); setPolicy(await desktop()!.embeddedBrowser.getSitePolicy()); setSite(current => ({ ...current, cookieCount: 0 })); }
+    try {
+      await embeddedBrowserClearSiteData(conversationId, tabId);
+      const nextPolicy = await desktop()?.embeddedBrowser?.getSitePolicy?.();
+      if (nextPolicy) setPolicy(nextPolicy);
+      setSite(current => ({ ...current, cookieCount: 0 }));
+    }
     catch (reason) { setError(String(reason)); }
     finally { setSaving(false); }
   };
@@ -216,33 +252,89 @@ export function BrowserSiteInfo({ conversationId, tabId, url, anchor, onClose }:
     {site && page === "connection" && <div className="mc-browser-site-detail"><LockKeyhole size={20} /><strong>{t(site.secure ? "连接安全" : "连接不安全")}</strong><p>{t(site.secure ? "发送到此网站的信息通过 HTTPS 加密。" : "此网站未使用 HTTPS 加密连接。")}</p><span>{site.origin}</span></div>}
     {site && page === "cookies" && <div className="mc-browser-site-detail"><span>{site.origin}</span><p>{t("使用中的 Cookie：{count}", { count: site.cookieCount || 0 })}</p><button type="button" disabled={saving} onClick={() => void clearSite()}>{t("删除网站数据")}</button></div>}
     {page === "permissions" && policy && <div className="mc-browser-site-permissions">{policy.categories.filter(item => item.supportsSiteExceptions !== false && item.id !== "pdfDocuments").map(({ id, allowedSettings, defaultSettings }) => {
-      const labels = {
+      const i18nLabels = {
         camera: "摄像头", microphone: "麦克风", geolocation: "位置", notifications: "通知",
         "clipboard-read": "读取剪贴板", automaticDownloads: "自动下载", usb: "USB 设备",
         javascript: "JavaScript", images: "图片", popups: "弹出式窗口和重定向", sound: "声音",
         pdfDocuments: "PDF 文档", insecureContent: "不安全内容", mediaKeySystem: "受保护内容 ID",
-      } as const satisfies Record<BrowserSiteCategory, string>;
+      } as const;
+      const extendedLabels: Partial<Record<BrowserSiteCategory, { zh: string; en: string }>> = {
+        localNetwork: { zh: "本地网络", en: "Local network" },
+        loopbackNetwork: { zh: "设备上的应用", en: "Apps on this device" },
+        cookies: { zh: "第三方 Cookie", en: "Third-party cookies" },
+        ads: { zh: "侵入性广告", en: "Intrusive ads" },
+        backgroundSync: { zh: "后台同步", en: "Background sync" },
+        embeddedContent: { zh: "嵌入内容", en: "Embedded content" },
+        federatedIdentityApi: { zh: "嵌入内容", en: "Embedded content" },
+        handlers: { zh: "协议处理程序", en: "Protocol handlers" },
+      };
       const decisions = {
         ask: "询问", allow: "允许", block: "阻止", "open-in-browser": "在浏览器中打开 PDF", download: "下载 PDF",
       } as const satisfies Record<BrowserSiteDecision, string>;
       const value = policy.sites.find(item => item.origin === site?.origin)?.settings[id] ?? "default";
       const fallbackDefault = policy.defaults[id] ?? defaultSettings[0] ?? allowedSettings[0] ?? "block";
-      return <label key={id}><span>{t(labels[id])}</span><SelectMenu ariaLabel={t(labels[id])} value={value} disabled={saving} onValueChange={setting => void updatePermission(id, setting as BrowserSiteDecision | "default")}><option value="default">{t("默认设置：{setting}", { setting: t(decisions[fallbackDefault]) })}</option>{allowedSettings.map(setting => <option key={setting} value={setting}>{t(decisions[setting])}</option>)}</SelectMenu></label>;
+      const labelText = id in i18nLabels
+        ? t(i18nLabels[id as keyof typeof i18nLabels])
+        : (extendedLabels[id] ? (isEn ? extendedLabels[id]!.en : extendedLabels[id]!.zh) : id);
+      return <label key={id}><span>{labelText}</span><SelectMenu ariaLabel={labelText} value={value} disabled={saving} onValueChange={setting => void updatePermission(id, setting as BrowserSiteDecision | "default")}><option value="default">{t("默认设置：{setting}", { setting: t(decisions[fallbackDefault]) })}</option>{allowedSettings.map(setting => <option key={setting} value={setting}>{t(decisions[setting])}</option>)}</SelectMenu></label>;
     })}</div>}
   </section>;
 }
 
-export function BrowserPageActions({ conversationId, tabId, url, position, anchor, onClose, viewportEnabled, onViewportChange }: {
-  conversationId: string; tabId: string; url: string; position: { x: number; y: number }; anchor?: HTMLElement;
-  onClose: () => void; viewportEnabled: boolean; onViewportChange: (enabled: boolean) => void;
+export function BrowserPageActions({
+  conversationId,
+  tabId,
+  url,
+  position,
+  anchor,
+  onClose,
+  viewportEnabled,
+  onViewportChange,
+  inspectorOpen = false,
+  onInspectorToggle,
+  bookmarksBarMode: bookmarksBarModeProp,
+  onBookmarksBarModeChange,
+}: {
+  conversationId: string;
+  tabId: string;
+  url: string;
+  position: { x: number; y: number };
+  anchor?: HTMLElement;
+  onClose: () => void;
+  viewportEnabled: boolean;
+  onViewportChange: (enabled: boolean) => void;
+  inspectorOpen?: boolean;
+  onInspectorToggle?: () => void;
+  bookmarksBarMode?: BookmarksBarVisibility;
+  onBookmarksBarModeChange?: (mode: BookmarksBarVisibility) => void;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const isEn = locale === "en-US";
   const [zoom, setZoom] = useState(1);
   const zoomRevision = useRef(0);
   const [alwaysShowDeviceToolbar, setAlwaysShowDeviceToolbar] = useState(false);
+  const [localBookmarksBarMode, setLocalBookmarksBarMode] = useState<BookmarksBarVisibility>(() => bookmarksBarModeProp ?? loadBookmarksBarVisibility());
+  const activeBookmarksBarMode = bookmarksBarModeProp ?? localBookmarksBarMode;
   useEffect(() => {
-    void embeddedBrowserGetSettings("")!.then(settings => setAlwaysShowDeviceToolbar(settings!.deviceToolbarAlwaysOnNewTabs!));
-    return onEmbeddedBrowserSettingsChanged(settings => setAlwaysShowDeviceToolbar(settings.deviceToolbarAlwaysOnNewTabs));
+    const syncBar = () => setLocalBookmarksBarMode(loadBookmarksBarVisibility());
+    window.addEventListener(BROWSER_BOOKMARKS_BAR_MODE_UPDATED_EVENT, syncBar);
+    return () => window.removeEventListener(BROWSER_BOOKMARKS_BAR_MODE_UPDATED_EVENT, syncBar);
+  }, []);
+  const setBookmarksVisibility = (mode: BookmarksBarVisibility) => {
+    saveBookmarksBarVisibility(mode);
+    setLocalBookmarksBarMode(mode);
+    onBookmarksBarModeChange?.(mode);
+  };
+  useEffect(() => {
+    let active = true;
+    const pending = embeddedBrowserGetSettings("");
+    if (pending) {
+      void Promise.resolve(pending)
+        .then(settings => { if (active && settings) setAlwaysShowDeviceToolbar(Boolean(settings.deviceToolbarAlwaysOnNewTabs)); })
+        .catch(error => { if (active) pushToast(String(error), "error"); });
+    }
+    const stop = onEmbeddedBrowserSettingsChanged(settings => setAlwaysShowDeviceToolbar(Boolean(settings.deviceToolbarAlwaysOnNewTabs)));
+    return () => { active = false; stop?.(); };
   }, []);
   useEffect(() => {
     let active = true;
@@ -252,20 +344,48 @@ export function BrowserPageActions({ conversationId, tabId, url, position, ancho
       ++zoomRevision.current;
       setZoom(event.zoomFactor);
     });
-    if (url) void desktop()!.embeddedBrowser.pageCommand({ id: tabId, conversationId, action: "zoom" })
-      .then(result => { if (active && zoomRevision.current === revision) setZoom(result.zoomFactor!); }).catch(error => pushToast(String(error), "error"));
+    const api = desktop()?.embeddedBrowser;
+    if (url && api?.pageCommand) {
+      void Promise.resolve(api.pageCommand({ id: tabId, conversationId, action: "zoom" }))
+        .then(result => { if (active && zoomRevision.current === revision && typeof result?.zoomFactor === "number") setZoom(result.zoomFactor); })
+        .catch(error => pushToast(String(error), "error"));
+    }
     return () => { active = false; unsubscribe?.(); };
   }, [conversationId, tabId, url]);
-  const command = (action: "print" | "screenshot") => {
-    void desktop()!.embeddedBrowser.pageCommand({ id: tabId, conversationId, action }).catch(error => pushToast(String(error), "error"));
+  const command = (action: "print" | "screenshot" | "copy-screenshot") => {
+    const api = desktop()?.embeddedBrowser;
+    if (!api?.pageCommand) {
+      pushToast(isEn ? "Browser page action is unavailable in this runtime." : "当前运行环境不支持该浏览器页面操作。", "error");
+      return;
+    }
+    void Promise.resolve(api.pageCommand({ id: tabId, conversationId, action }))
+      .then((res) => {
+        if (action === "copy-screenshot") {
+          if (res?.copied === false) {
+            pushToast(res.error || (locale === "en-US" ? "Failed to copy page screenshot" : "复制页面截图失败"), "error");
+          } else {
+            pushToast(t("已复制到剪贴板"), "success");
+          }
+        }
+      })
+      .catch(error => pushToast(String(error), "error"));
   };
   const toggleDevTools = () => {
-    void desktop()!.embeddedBrowser.pageCommand({ id: tabId, conversationId, action: "devtools", toggle: true }).catch(error => pushToast(String(error), "error"));
+    const api = desktop()?.embeddedBrowser;
+    if (!api?.pageCommand) {
+      pushToast(isEn ? "Developer tools are unavailable in this runtime." : "当前运行环境不支持打开开发者工具。", "error");
+      return;
+    }
+    void Promise.resolve(api.pageCommand({ id: tabId, conversationId, action: "devtools", toggle: true }))
+      .catch(error => pushToast(String(error), "error"));
   };
   const applyZoom = (value: number) => {
+    const api = desktop()?.embeddedBrowser;
+    if (!api?.pageCommand) return;
     const revision = zoomRevision.current;
-    void desktop()!.embeddedBrowser.pageCommand({ id: tabId, conversationId, action: "zoom", zoomFactor: value })
-      .then(result => { if (zoomRevision.current === revision) setZoom(result.zoomFactor!); }).catch(error => pushToast(String(error), "error"));
+    void Promise.resolve(api.pageCommand({ id: tabId, conversationId, action: "zoom", zoomFactor: value }))
+      .then(result => { if (zoomRevision.current === revision && typeof result?.zoomFactor === "number") setZoom(result.zoomFactor); })
+      .catch(error => pushToast(String(error), "error"));
   };
   const stepZoom = (direction: number) => {
     const levels = [25, 33, 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400, 500];
@@ -290,10 +410,18 @@ export function BrowserPageActions({ conversationId, tabId, url, position, ancho
     { label: t("设备工具栏"), submenu: [
       { label: t(viewportEnabled ? "隐藏设备工具栏" : "显示设备工具栏"), disabled: !url, onClick: () => onViewportChange(!viewportEnabled) },
       { label: t("始终在新标签页中显示"), checked: alwaysShowDeviceToolbar, checkType: "checkbox", onClick: () => {
-        void embeddedBrowserSetSettings({ deviceToolbarAlwaysOnNewTabs: !alwaysShowDeviceToolbar })!.catch(error => pushToast(String(error), "error"));
+        const pending = embeddedBrowserSetSettings({ deviceToolbarAlwaysOnNewTabs: !alwaysShowDeviceToolbar });
+        if (pending) void Promise.resolve(pending).catch(error => pushToast(String(error), "error"));
       } },
     ] },
+    { label: t("书签栏"), submenu: [
+      { label: t("始终显示"), checked: activeBookmarksBarMode === "always", checkType: "radio", onClick: () => setBookmarksVisibility("always") },
+      { label: t("仅新标签页"), checked: activeBookmarksBarMode === "new-tab", checkType: "radio", onClick: () => setBookmarksVisibility("new-tab") },
+      { label: isEn ? "Hide bookmarks bar" : "隐藏书签栏", checked: activeBookmarksBarMode === "never", checkType: "radio", onClick: () => setBookmarksVisibility("never") },
+    ] },
     { label: t("截取屏幕截图"), disabled: !url, onClick: () => command("screenshot") },
+    { label: t("复制") + " " + t("截取屏幕截图"), disabled: !url, onClick: () => command("copy-screenshot") },
+    ...(onInspectorToggle ? [{ label: t("页面诊断"), checked: inspectorOpen, checkType: "checkbox" as const, disabled: !url, onClick: onInspectorToggle }] : []),
     { label: t("开发者工具"), disabled: !url, onClick: toggleDevTools },
     { label: "", separator: true },
     { label: t("密码和自动填充"), submenu: [
@@ -312,6 +440,25 @@ const isImeKeyboardEvent = (event: ReactKeyboardEvent<HTMLElement>) => (
   event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || event.keyCode === 229
 );
 
+export type BrowserFindEventDetail =
+  | string
+  | {
+      tabId?: string;
+      conversationId?: string;
+      query?: string;
+      focus?: boolean;
+      direction?: "next" | "prev";
+      close?: boolean;
+      externalHost?: boolean;
+    };
+
+export interface BrowserFindStateEventDetail {
+  tabId: string;
+  conversationId: string;
+  matches: number;
+  activeMatchOrdinal: number;
+}
+
 export function BrowserFindBar({
   conversationId,
   tabId,
@@ -325,21 +472,85 @@ export function BrowserFindBar({
   const [open, setOpen] = useState(false);
   const [text, setText] = useState("");
   const [result, setResult] = useState({ matches: 0, activeMatchOrdinal: 0 });
+  const textRef = useRef(text);
+  textRef.current = text;
   const request = useRef<number>();
   const lastResult = useRef<{ requestId: number; matches: number; activeMatchOrdinal: number }>();
   const input = useRef<HTMLInputElement>(null);
   const findNext = useRef<(forward: boolean) => void>();
+  const findRef = useRef<(value: string, next?: boolean, forward?: boolean) => void>();
   const fallbackFocusFrame = useRef<number | null>(null);
   const focusAndSelect = () => {
     input.current?.focus();
     input.current?.select();
   };
+  const publishFindState = (nextResult: { matches: number; activeMatchOrdinal: number }) => {
+    setResult(nextResult);
+    window.dispatchEvent(new CustomEvent<BrowserFindStateEventDetail>("browser:find-state", {
+      detail: {
+        tabId,
+        conversationId,
+        matches: nextResult.matches,
+        activeMatchOrdinal: nextResult.activeMatchOrdinal,
+      },
+    }));
+  };
+  const find = (value: string, next = false, forward = true) => {
+    if (!value) {
+      request.current = undefined;
+      publishFindState({ matches: 0, activeMatchOrdinal: 0 });
+    }
+    const embeddedBrowser = desktop()?.embeddedBrowser;
+    if (!embeddedBrowser || typeof embeddedBrowser.pageCommand !== "function") return;
+    // Electron starts a finding session with true; follow-up navigation uses false.
+    void embeddedBrowser.pageCommand({ id: tabId, conversationId, action: "find", text: value, findNext: !next, forward })
+      .then(reply => {
+        if (!value) return;
+        request.current = reply.requestId;
+        if (lastResult.current?.requestId === request.current) publishFindState(lastResult.current!);
+      }).catch(error => pushToast(String(error), "error"));
+  };
+  findRef.current = find;
   useEffect(() => {
     const openFind = (event: Event) => {
-      if ((event as CustomEvent).detail === tabId) {
-        setOpen(true);
-        focusAndSelect();
+      const detail = (event as CustomEvent<BrowserFindEventDetail>).detail;
+      if (typeof detail === "string") {
+        if (detail === tabId) {
+          setOpen(true);
+          focusAndSelect();
+        }
+        return;
       }
+      if (!detail || typeof detail !== "object") return;
+      if (detail.tabId && detail.tabId !== tabId) return;
+      if (detail.conversationId && detail.conversationId !== conversationId) return;
+      if (detail.close) {
+        setOpen(false);
+        setText("");
+        findRef.current?.("");
+        return;
+      }
+      if (detail.externalHost) {
+        setOpen(false);
+        if (detail.direction) {
+          const activeQuery = typeof detail.query === "string" ? detail.query : textRef.current;
+          if (typeof detail.query === "string" && detail.query !== textRef.current) setText(detail.query);
+          if (activeQuery) findRef.current?.(activeQuery, true, detail.direction === "next");
+          else publishFindState({ matches: 0, activeMatchOrdinal: 0 });
+          return;
+        }
+        if (typeof detail.query === "string") {
+          setText(detail.query);
+          findRef.current?.(detail.query, false, true);
+        }
+        return;
+      }
+      if (typeof detail.query === "string") {
+        setText(detail.query);
+        findRef.current?.(detail.query, false, true);
+      }
+      setOpen(true);
+      if (detail.focus !== false) focusAndSelect();
     };
     window.addEventListener("browser:find", openFind);
     const unsubscribe = onEmbeddedBrowserEvent(event => {
@@ -351,10 +562,15 @@ export function BrowserFindBar({
           focusAndSelect();
         }
       }
-      if (event.type === "print-request") void desktop()!.embeddedBrowser.pageCommand({ id: tabId, conversationId, action: "print" }).catch(error => pushToast(String(error), "error"));
+      if (event.type === "print-request") {
+        const api = desktop()?.embeddedBrowser;
+        if (api?.pageCommand) {
+          void Promise.resolve(api.pageCommand({ id: tabId, conversationId, action: "print" })).catch(error => pushToast(String(error), "error"));
+        }
+      }
       if (event.type === "find-result" && event.findResult) {
         lastResult.current = event.findResult;
-        if (event.findResult.requestId === request.current) setResult(event.findResult);
+        if (event.findResult.requestId === request.current) publishFindState(event.findResult);
       }
     });
     return () => {
@@ -366,16 +582,6 @@ export function BrowserFindBar({
       }
     };
   }, [conversationId, tabId]);
-  const find = (value: string, next = false, forward = true) => {
-    if (!value) { request.current = undefined; setResult({ matches: 0, activeMatchOrdinal: 0 }); }
-    // Electron starts a finding session with true; follow-up navigation uses false.
-    void desktop()!.embeddedBrowser.pageCommand({ id: tabId, conversationId, action: "find", text: value, findNext: !next, forward })
-      .then(reply => {
-        if (!value) return;
-        request.current = reply.requestId;
-        if (lastResult.current?.requestId === request.current) setResult(lastResult.current!);
-      }).catch(error => pushToast(String(error), "error"));
-  };
   findNext.current = forward => {
     if (text) find(text, true, forward);
     else {

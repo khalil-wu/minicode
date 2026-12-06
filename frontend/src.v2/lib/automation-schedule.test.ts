@@ -20,7 +20,8 @@ describe("automation schedules", () => {
     expect(readAutomationSchedule("10 9 * * 0")).toMatchObject({ mode: "weekly", weekdays: ["SU"] });
     const annual = readAutomationSchedule("10 9 1 2 *");
     expect(readCustomSchedule(annual.customRrule)).toMatchObject({ frequency: "yearly", month: 2, monthDays: [1], time: "09:10" });
-    expect(readAutomationSchedule("*/7 4-9 * 2,8 1,3")).toMatchObject({ mode: "custom", customRrule: "" });
+    expect(readAutomationSchedule("*/7 4-9 * 2,8 1,3")).toMatchObject({ mode: "custom", customRrule: "*/7 4-9 * 2,8 1,3" });
+    expect(buildAutomationSchedule(readAutomationSchedule("*/7 4-9 * 2,8 1,3"))).toBe("*/7 4-9 * 2,8 1,3");
   });
 
   it("validates and preserves complete RFC rules with dates, zones and exclusions", () => {
@@ -74,5 +75,39 @@ describe("automation schedules", () => {
     const validMonthly = "RRULE:FREQ=MONTHLY;BYMONTHDAY=15;BYHOUR=18;BYMINUTE=30";
     expect(parseAutomationRRule(validMonthly)).not.toBeNull();
     expect(buildAutomationSchedule({ mode: "custom", intervalMinutes: "30", time: "09:00", weekdays: [], customRrule: validMonthly })).toBe(validMonthly);
+  });
+
+  it("W4FE2-09: round-trips multi-weekday weekly schedules, supports FREQ=HOURLY without BYMINUTE, and validates month/day bounds", () => {
+    const multiWeekly = buildAutomationSchedule({
+      mode: "weekly",
+      intervalMinutes: "30",
+      time: "10:15",
+      weekdays: ["MO", "WE", "FR"],
+      customRrule: "",
+    })!;
+    expect(readAutomationSchedule(multiWeekly)).toMatchObject({
+      mode: "weekly",
+      time: "10:15",
+      weekdays: ["MO", "WE", "FR"],
+    });
+
+    expect(readAutomationSchedule("RRULE:FREQ=HOURLY;INTERVAL=2")).toMatchObject({
+      mode: "hourly",
+      intervalMinutes: "120",
+    });
+    expect(readCustomSchedule("RRULE:FREQ=HOURLY;INTERVAL=2")).toMatchObject({
+      frequency: "hourly",
+      interval: "2",
+      minute: "0",
+    });
+
+    // Reject impossible calendar bounds in buildCustomSchedule and invalid 5-field cron.
+    expect(buildCustomSchedule({ frequency: "yearly", interval: "1", time: "09:00", minute: "0", weekdays: [], month: 13, monthDays: [1] })).toBeNull();
+    expect(buildCustomSchedule({ frequency: "yearly", interval: "1", time: "09:00", minute: "0", weekdays: [], month: 0, monthDays: [1] })).toBeNull();
+    expect(buildCustomSchedule({ frequency: "yearly", interval: "1", time: "09:00", minute: "0", weekdays: [], month: 2, monthDays: [31] })).toBeNull();
+    expect(buildCustomSchedule({ frequency: "monthly", interval: "1", time: "09:00", minute: "0", weekdays: [], month: 1, monthDays: [0] })).toBeNull();
+    expect(buildCustomSchedule({ frequency: "monthly", interval: "1", time: "09:00", minute: "0", weekdays: [], month: 1, monthDays: [32] })).toBeNull();
+    expect(buildAutomationSchedule({ mode: "custom", intervalMinutes: "30", time: "09:00", weekdays: [], customRrule: "99 * * * *" })).toBeNull();
+    expect(readAutomationSchedule("99 * * * *")).toMatchObject({ mode: "custom", customRrule: "" });
   });
 });

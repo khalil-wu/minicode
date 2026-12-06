@@ -9,8 +9,8 @@ import { SelectMenu } from "../components/SelectMenu";
 import { ContextMenu } from "../components/ContextMenu";
 import { Tip } from "../components/Tooltip";
 import { useFocusTrap } from "../hooks/useFocusTrap";
-import { ChevronDown } from "../lib/icons";
-import { getDesktopPreferences } from "../desktop/runtime";
+import { ChevronDown, FolderOpen } from "../lib/icons";
+import { getDesktopPreferences, isDesktop, pickWorkspaceDirectory } from "../desktop/runtime";
 import { selectableModelsForProvider } from "../lib/provider-models";
 import { projectExecutionRoot, projectOwnsConversation, projectOwnsWorkspace } from "../lib/project-registry";
 import { workspaceDisplayName } from "../lib/workspace-display";
@@ -23,9 +23,84 @@ import {
   type AutomationScheduleDraft, type CustomScheduleDraft,
 } from "../lib/automation-schedule";
 import { AutomationFrequencySection } from "./AutomationFrequencySection";
+import { showConfirm, showPrompt } from "./DialogService";
 const EMPTY_CONVERSATIONS: never[] = [];
 import { pushToast } from "./ToastContainer";
 import "./thread-automation-panel.css";
+
+const AUTO_ARCHIVE_STORAGE_KEY = "minicode.automation.autoArchive";
+
+export function readAutomationAutoArchive(taskId: string | undefined): boolean {
+  if (!taskId) return false;
+  try {
+    const raw = window.localStorage.getItem(AUTO_ARCHIVE_STORAGE_KEY);
+    if (!raw) return false;
+    const parsed = JSON.parse(raw) as Record<string, boolean>;
+    return parsed?.[taskId] === true;
+  } catch {
+    return false;
+  }
+}
+
+export function writeAutomationAutoArchive(taskId: string, enabled: boolean): void {
+  if (!taskId) return;
+  try {
+    const raw = window.localStorage.getItem(AUTO_ARCHIVE_STORAGE_KEY);
+    const parsed = raw ? (JSON.parse(raw) as Record<string, boolean>) : {};
+    if (enabled) parsed[taskId] = true;
+    else delete parsed[taskId];
+    window.localStorage.setItem(AUTO_ARCHIVE_STORAGE_KEY, JSON.stringify(parsed));
+  } catch {
+    // Ignore storage quota / private mode errors.
+  }
+}
+
+export interface AutomationTemplateSeed {
+  name: string;
+  prompt: string;
+  schedule: string;
+  pluginId?: string;
+}
+
+function extractEndRepeatDate(scheduleValue: string | undefined): string {
+  if (!scheduleValue) return "";
+  const match = /UNTIL=(\d{4})(\d{2})(\d{2})/i.exec(scheduleValue);
+  return match ? `${match[1]}-${match[2]}-${match[3]}` : "";
+}
+
+function applyEndRepeatDate(baseSchedule: string | null, draft: AutomationScheduleDraft, endDate: string): string | null {
+  if (!baseSchedule) return null;
+  const trimmedDate = endDate.trim();
+  const isRrule = /^RRULE:/i.test(baseSchedule.trim()) || /FREQ=/i.test(baseSchedule);
+  if (!trimmedDate) {
+    if (!isRrule) return baseSchedule;
+    return baseSchedule.replace(/;UNTIL=[^;\r\n]+/gi, "");
+  }
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmedDate);
+  if (!match) return baseSchedule;
+  const untilToken = `UNTIL=${match[1]}${match[2]}${match[3]}T235959Z`;
+  if (isRrule) {
+    if (/UNTIL=/i.test(baseSchedule)) {
+      return baseSchedule.replace(/UNTIL=[^;\r\n]+/i, untilToken);
+    }
+    return `${baseSchedule.trim()};${untilToken}`;
+  }
+  const timeMatch = /^(\d{2}):(\d{2})$/.exec(draft.time);
+  const hour = timeMatch ? Number(timeMatch[1]) : 9;
+  const minute = timeMatch ? Number(timeMatch[2]) : 0;
+  if (draft.mode === "hourly") {
+    const interval = Math.max(1, Math.trunc(Number(draft.intervalMinutes) || 60));
+    return `RRULE:FREQ=MINUTELY;INTERVAL=${interval};${untilToken}`;
+  }
+  if (draft.mode === "weekdays") {
+    return `RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;BYHOUR=${hour};BYMINUTE=${minute};${untilToken}`;
+  }
+  if (draft.mode === "weekly") {
+    const days = draft.weekdays.length ? draft.weekdays.join(",") : "MO";
+    return `RRULE:FREQ=WEEKLY;BYDAY=${days};BYHOUR=${hour};BYMINUTE=${minute};${untilToken}`;
+  }
+  return `RRULE:FREQ=DAILY;BYHOUR=${hour};BYMINUTE=${minute};${untilToken}`;
+}
 
 const localTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 const isImeComposing = (event: KeyboardEvent<HTMLElement>): boolean =>
@@ -64,9 +139,11 @@ function AutomationPanelSourceGlyph({ icon }: { icon: "check" | "chevronDown" | 
   }
 }
 
-export function ThreadAutomationPanel({ editor, onClose, inSettings = false, variant = "panel", active = true, onTaskSaved, onTaskRemoved }: {
+export function ThreadAutomationPanel({ editor, onClose, onDiscard, initialTemplate, inSettings = false, variant = "panel", active = true, onTaskSaved, onTaskRemoved }: {
   editor: ThreadAutomationEditor;
   onClose?: () => void;
+  onDiscard?: () => void;
+  initialTemplate?: AutomationTemplateSeed | null;
   inSettings?: boolean;
   variant?: "panel" | "create-dialog";
   active?: boolean;
@@ -74,6 +151,7 @@ export function ThreadAutomationPanel({ editor, onClose, inSettings = false, var
   onTaskRemoved?: (task: ScheduledTaskEntry) => void;
 }) {
   const { t: tr, locale } = useI18n();
+  const pick = (zh: string, en: string) => (locale === "en-US" ? en : zh);
   const createDialog = variant === "create-dialog";
   const projects = useAppStore(state => state.recentWorkspaces);
   const conversations = useAppStore(state => active ? state.conversations : EMPTY_CONVERSATIONS);
@@ -96,22 +174,32 @@ export function ThreadAutomationPanel({ editor, onClose, inSettings = false, var
       models: selectableModelsForProvider(availableModels, currentModel, currentProvider, modelsSource), options: availableModelOptions });
   }, [editor.owner.id, editor.owner.schedulerScope, selectedConversationId, currentProvider, currentModel, availableModels, availableModelLabels, availableModelOptions, modelsSource]);
   const [savedTask, setSavedTask] = useState(editor.task);
-  const [name, setName] = useState(editor.task?.name ?? editor.owner.title);
-  const [prompt, setPrompt] = useState(editor.task?.prompt ?? "");
-  const [kind, setKind] = useState(taskKind(editor.task));
+  const [name, setName] = useState(editor.task?.name ?? initialTemplate?.name ?? editor.owner.title);
+  const [prompt, setPrompt] = useState(editor.task?.prompt ?? initialTemplate?.prompt ?? "");
+  const [kind, setKind] = useState<"heartbeat" | "cron">(() => (
+    editor.task ? taskKind(editor.task) : (createDialog && !editor.owner.id ? "cron" : taskKind(editor.task))
+  ));
+  const [isolation, setIsolation] = useState<"workspace" | "worktree">(
+    editor.task?.isolation === "worktree" ? "worktree" : "workspace",
+  );
   const [targetId, setTargetId] = useState(editor.task?.conversation_id || (createDialog ? "" : editor.owner.id));
   const createdTargetId = useRef("");
-  const [executionRoot, setExecutionRoot] = useState<string | null>(editor.task?.execution_workspace_root ?? null);
+  const [executionRoot, setExecutionRoot] = useState<string | null>(
+    editor.task?.execution_workspace_root ?? (createDialog && !editor.task && editor.owner.workspaceRoot === "" ? "" : null),
+  );
   const [provider, setProvider] = useState<string | null>(editor.task?.provider ?? null);
   const [model, setModel] = useState<string | null>(editor.task?.model ?? null);
   const [effort, setEffort] = useState<string | null>(editor.task?.reasoning_effort ?? null);
   const [notificationPolicy, setNotificationPolicy] = useState(editor.task?.notification_policy ?? null);
-  const [schedule, setSchedule] = useState(() => readAutomationSchedule(editor.task?.schedule ?? (createDialog ? "0 9 * * *" : undefined)));
+  const [autoArchive, setAutoArchive] = useState<boolean>(() => readAutomationAutoArchive(editor.task?.id));
+  const [endRepeatDate, setEndRepeatDate] = useState<string>(() => extractEndRepeatDate(editor.task?.schedule ?? initialTemplate?.schedule));
+  const [endRepeatDirty, setEndRepeatDirty] = useState(false);
+  const [schedule, setSchedule] = useState(() => readAutomationSchedule(editor.task?.schedule ?? initialTemplate?.schedule ?? (createDialog ? "0 9 * * *" : undefined)));
   const [custom, setCustom] = useState(() => readCustomSchedule(schedule.customRrule));
   const [customDirty, setCustomDirty] = useState(false);
   const [scheduleDirty, setScheduleDirty] = useState(false);
-  const [originalSchedule, setOriginalSchedule] = useState(editor.task?.schedule ?? buildAutomationSchedule(schedule)!);
-  const [pending, setPending] = useState<"save" | "toggle" | "delete" | null>(null);
+  const [originalSchedule, setOriginalSchedule] = useState(editor.task?.schedule ?? initialTemplate?.schedule ?? buildAutomationSchedule(schedule)!);
+  const [pending, setPending] = useState<"save" | "run" | "toggle" | "delete" | null>(null);
   const pendingRef = useRef(false);
   const deleted = useRef(false);
   const [failedPatch, setFailedPatch] = useState<string | null>(null);
@@ -120,7 +208,8 @@ export function ThreadAutomationPanel({ editor, onClose, inSettings = false, var
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const advancedId = useId();
-  const effectiveSchedule = scheduleDirty ? schedule.mode === "custom" && custom && customDirty ? buildCustomSchedule(custom) : buildAutomationSchedule(schedule) : originalSchedule;
+  const baseSchedule = scheduleDirty ? schedule.mode === "custom" && custom && customDirty ? buildCustomSchedule(custom) : buildAutomationSchedule(schedule) : originalSchedule;
+  const effectiveSchedule = endRepeatDirty || Boolean(endRepeatDate) ? applyEndRepeatDate(baseSchedule, schedule, endRepeatDate) : baseSchedule;
   const modelOptions = model && (!provider || provider === catalog.provider)
     ? catalog.options.find(option => option.model === model) : undefined;
   const effortOptions = modelOptions?.reasoningEffortLevels ?? [];
@@ -129,15 +218,18 @@ export function ThreadAutomationPanel({ editor, onClose, inSettings = false, var
     : modelOptions
       ? (effort && effortOptions.includes(effort) ? effort : null)
       : effort;
+  const resolvedExecutionRoot = executionRoot !== null
+    ? executionRoot
+    : (!savedTask?.workspace_root && editor.owner.workspaceRoot === "" ? "" : null);
   const rawFields = useMemo(() => ({
     name: createDialog && !savedTask ? prompt.trim().split("\n")[0] : name.trim(), prompt: prompt.trim(), schedule: effectiveSchedule ?? "", kind,
-    timezone: savedTask?.timezone ?? localTimezone, isolation: savedTask?.isolation ?? "workspace" as const,
+    timezone: savedTask?.timezone ?? localTimezone, isolation: kind === "cron" ? isolation : (savedTask?.isolation ?? "workspace"),
     permission_mode: savedTask?.permission_mode ?? "auto", notification_policy: notificationPolicy,
     conversation_id: kind === "heartbeat" ? targetId : "",
-    execution_workspace_root: kind === "cron" ? executionRoot : null,
+    execution_workspace_root: kind === "cron" ? resolvedExecutionRoot : null,
     provider: kind === "cron" ? provider : null, model: kind === "cron" ? model : null,
     reasoning_effort: kind === "cron" ? effort : null,
-  }), [name, prompt, effectiveSchedule, kind, createDialog, savedTask, notificationPolicy, targetId, executionRoot, provider, model, effort]);
+  }), [name, prompt, effectiveSchedule, kind, isolation, createDialog, savedTask, notificationPolicy, targetId, resolvedExecutionRoot, provider, model, effort]);
   const fields = useMemo(() => ({
     ...rawFields,
     reasoning_effort: kind === "cron" ? effectiveEffort : null,
@@ -170,6 +262,7 @@ export function ThreadAutomationPanel({ editor, onClose, inSettings = false, var
     if (task.name !== savedTask?.name) setName(task.name);
     if (task.prompt !== savedTask?.prompt) setPrompt(task.prompt);
     setKind(nextKind); setTargetId(task.conversation_id || editor.owner.id);
+    setIsolation(task.isolation === "worktree" ? "worktree" : "workspace");
     setExecutionRoot(task.execution_workspace_root ?? null); setProvider(task.provider ?? null);
     setModel(task.model ?? null); setEffort(task.reasoning_effort ?? null); setNotificationPolicy(task.notification_policy ?? null);
     const nextSchedule = readAutomationSchedule(task.schedule);
@@ -184,8 +277,8 @@ export function ThreadAutomationPanel({ editor, onClose, inSettings = false, var
       reasoning_effort: nextKind === "cron" ? task.reasoning_effort ?? null : null }));
   }, [editor.task, editor.owner.id, savedTask, pending, rawPatch, savedRawPatch]);
 
-  const save = useCallback(async () => {
-    if (!canSave || pendingRef.current || deleted.current) return;
+  const save = useCallback(async (options?: { runAfterSave?: boolean }) => {
+    if (!canSave || pendingRef.current || deleted.current) return null;
     pendingRef.current = true;
     setPending("save"); setSaveError(""); setFailedPatch(null);
     const requestedPatch = rawPatch;
@@ -202,13 +295,21 @@ export function ThreadAutomationPanel({ editor, onClose, inSettings = false, var
         }
         targetConversationId = createdTargetId.current;
       }
-      const projectlessBase = fields.execution_workspace_root === "" ? (await getDesktopPreferences()).defaultTaskDirectory : null;
-      const configuration = { ...fields, conversation_id: targetConversationId, projectless_base: projectlessBase, ...ownerScope };
+      const isProjectless = fields.kind === "cron" && fields.execution_workspace_root === "";
+      const projectlessBase = isProjectless ? (await getDesktopPreferences()).defaultTaskDirectory : null;
+      const effectiveOwnerScope = isProjectless && !editor.owner.workspaceRoot
+        ? { scheduler_scope: "global" as const }
+        : ownerScope;
+      const globalWorkspaceRoot = effectiveOwnerScope.scheduler_scope === "global"
+        ? { task_workspace_root: fields.execution_workspace_root ?? editor.owner.workspaceRoot }
+        : {};
+      const configuration = { ...fields, conversation_id: targetConversationId, projectless_base: projectlessBase, ...globalWorkspaceRoot, ...effectiveOwnerScope };
       const result = await sendClientCommandAwaitResult(task
         ? { type: "scheduler.update", task_id: task.id, task_workspace_root: task.workspace_root, ...configuration }
         : { type: "scheduler.add", ...configuration }, task ? "scheduler.update" : "scheduler.add");
       if (!commandResultSucceeded(result)) throw new Error(result.message || tr("无法保存定时任务"));
       const saved = (result.data as unknown as { task: ScheduledTaskEntry }).task;
+      writeAutomationAutoArchive(saved.id, autoArchive);
       if (!task && createDialog) setName(saved.name);
       if (!task && createDialog && fields.kind === "heartbeat") setTargetId(targetConversationId);
       const savedKind = saved.kind ?? kind;
@@ -223,13 +324,28 @@ export function ThreadAutomationPanel({ editor, onClose, inSettings = false, var
         reasoning_effort: persistedEffort,
       }));
       saveThreadAutomationEditor(editor.id, saved);
+      if (options?.runAfterSave) {
+        const runResult = await sendClientCommandAwaitResult({
+          type: "scheduler.run_now",
+          task_id: saved.id,
+          task_workspace_root: saved.workspace_root,
+          ...effectiveOwnerScope,
+        }, "scheduler.run_now");
+        if (!commandResultSucceeded(runResult)) {
+          pushToast(runResult.message || tr("定时任务操作未完成。"), "warning");
+        } else {
+          pushToast(pick("已保存并触发定时任务立即运行。", "Saved and started scheduled task."), "success");
+        }
+      }
       onTaskSaved?.(saved, patchRef.current === requestedPatch);
+      return saved;
     } catch (error) {
       const message = errorMessage(error);
       setFailedPatch(requestedPatch); setSaveError(message);
       pushToast(`${tr("无法保存定时任务")}：${message}`, "error");
+      return null;
     } finally { pendingRef.current = false; setPending(null); }
-  }, [canSave, rawPatch, fields, kind, editor.id, editor.owner.id, editor.owner.workspaceRoot, editor.owner.schedulerScope, createDialog, onTaskSaved, tr]);
+  }, [canSave, rawPatch, fields, kind, autoArchive, ownerScope, editor.id, editor.owner.id, editor.owner.workspaceRoot, editor.owner.schedulerScope, createDialog, onTaskSaved, tr, pick]);
 
   useEffect(() => {
     if (!active || !savedTask || !canSave || pending || deleteOpen || deleted.current || rawPatch === savedRawPatch || rawPatch === failedPatch) return;
@@ -249,6 +365,21 @@ export function ThreadAutomationPanel({ editor, onClose, inSettings = false, var
   };
   const changeCustom = (next: CustomScheduleDraft) => { setCustom(next); setCustomDirty(true); setScheduleDirty(true); };
   const saveRule = (value: string) => { setSchedule(current => ({ ...current, customRrule: value })); setCustom(readCustomSchedule(value)); setCustomDirty(false); setScheduleDirty(true); };
+  const runNow = async () => {
+    if (!savedTask || pendingRef.current) return;
+    pendingRef.current = true; setPending("run");
+    try {
+      const result = await sendClientCommandAwaitResult({
+        type: "scheduler.run_now",
+        task_id: savedTask.id,
+        task_workspace_root: savedTask.workspace_root,
+        ...ownerScope,
+      }, "scheduler.run_now");
+      if (!commandResultSucceeded(result)) throw new Error(result.message || tr("定时任务操作未完成。"));
+      pushToast(pick("已触发定时任务立即运行。", "Scheduled task run started."), "success");
+    } catch (error) { pushToast(errorMessage(error), "error"); }
+    finally { pendingRef.current = false; setPending(null); }
+  };
   const toggle = async () => {
     if (!savedTask || pendingRef.current) return;
     pendingRef.current = true; setPending("toggle");
@@ -274,12 +405,97 @@ export function ThreadAutomationPanel({ editor, onClose, inSettings = false, var
     finally { pendingRef.current = false; setPending(null); }
   };
 
+  const isDirty = savedTask
+    ? rawPatch !== savedRawPatch
+    : Boolean(prompt.trim() || scheduleDirty || endRepeatDirty || (name.trim() && name.trim() !== (editor.owner.title || "").trim()));
+
+  const discardChanges = async () => {
+    if (!isDirty || pendingRef.current) return;
+    const confirmed = await showConfirm({
+      title: pick("放弃未保存的更改？", "Discard unsaved changes?"),
+      message: pick("关闭或放弃后，尚未保存的定时任务更改将会丢失。", "Your unsaved automation edits will be lost."),
+      confirmLabel: pick("放弃更改", "Discard changes"),
+      danger: true,
+    });
+    if (!confirmed) return;
+    if (savedTask) {
+      const nextKind = taskKind(savedTask);
+      setName(savedTask.name);
+      setPrompt(savedTask.prompt);
+      setKind(nextKind);
+      setTargetId(savedTask.conversation_id || editor.owner.id);
+      setIsolation(savedTask.isolation === "worktree" ? "worktree" : "workspace");
+      setExecutionRoot(savedTask.execution_workspace_root ?? null);
+      setProvider(savedTask.provider ?? null);
+      setModel(savedTask.model ?? null);
+      setEffort(savedTask.reasoning_effort ?? null);
+      setNotificationPolicy(savedTask.notification_policy ?? null);
+      const nextSchedule = readAutomationSchedule(savedTask.schedule);
+      setSchedule(nextSchedule);
+      setCustom(readCustomSchedule(nextSchedule.customRrule));
+      setEndRepeatDate(extractEndRepeatDate(savedTask.schedule));
+      setEndRepeatDirty(false);
+      setOriginalSchedule(savedTask.schedule);
+      setScheduleDirty(false);
+      setCustomDirty(false);
+      setFailedPatch(null);
+      setSaveError("");
+    } else {
+      setName(editor.owner.title);
+      setPrompt("");
+      setScheduleDirty(false);
+      setCustomDirty(false);
+      setEndRepeatDate("");
+      setEndRepeatDirty(false);
+      setFailedPatch(null);
+      setSaveError("");
+      onDiscard?.();
+      if (!onDiscard) onClose?.();
+    }
+  };
+
+  const browseProjectFolder = async () => {
+    const picked = isDesktop()
+      ? await pickWorkspaceDirectory()
+      : await showPrompt({
+          title: pick("选择执行目录", "Choose workspace folder"),
+          message: pick("输入此定时任务运行时的项目文件夹路径。", "Enter the workspace folder path for this automation."),
+          placeholder: pick("例如 /Users/dev/project", "e.g. /Users/dev/project"),
+          confirmLabel: tr("确定"),
+        });
+    const trimmed = picked?.trim();
+    if (!trimmed) return;
+    setExecutionRoot(trimmed);
+  };
+
   const projectModelRows = <>
-    <DetailRow label={tr("项目")}><SelectMenu className="automation-select" value={projectValue} selectedLabel={root === "" ? tr("无项目") : undefined} ariaLabel={tr("定时任务项目")} align="end"
-      onValueChange={value => setExecutionRoot(value === "__none__" ? "" : value === "__owner__" ? null : projectExecutionRoot(projects.find(project => project.path === value)!))}>
-      <option value="__none__">{tr("不在项目中工作")}</option>
-      {!selectedProject && root !== "" && <option value="__owner__">{workspaceDisplayName(root)}</option>}
-      {projects.map(project => <option key={project.path} value={project.path}>{project.name || workspaceDisplayName(project.path)}</option>)}
+    <DetailRow label={tr("项目")}><div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+      <SelectMenu className="automation-select" value={projectValue} selectedLabel={root === "" ? tr("automations.projectNone") : undefined} ariaLabel={tr("定时任务项目")} align="end"
+        onValueChange={value => {
+          const nextRoot = value === "__none__" ? "" : value === "__owner__" ? null : projectExecutionRoot(projects.find(project => project.path === value)!);
+          setExecutionRoot(nextRoot);
+          if (nextRoot === "") setIsolation("workspace");
+        }}>
+        <option value="__none__">{tr("不在项目中工作")}</option>
+        {!selectedProject && root !== "" && <option value="__owner__">{workspaceDisplayName(root)}</option>}
+        {projects.map(project => <option key={project.path} value={project.path}>{project.name || workspaceDisplayName(project.path)}</option>)}
+      </SelectMenu>
+      <button
+        type="button"
+        className="mc-icon-button"
+        data-testid="automation-browse-project-folder"
+        aria-label={pick("选择项目文件夹", "Browse workspace folder")}
+        title={pick("选择项目文件夹", "Browse workspace folder")}
+        disabled={Boolean(pending)}
+        onClick={() => void browseProjectFolder()}
+      >
+        <FolderOpen size={14} aria-hidden="true" />
+      </button>
+    </div></DetailRow>
+    <DetailRow label={pick("隔离环境", "Isolation")}><SelectMenu className="automation-select" value={root === "" ? "workspace" : isolation} disabled={root === ""} ariaLabel={pick("定时任务隔离环境", "Scheduled task isolation")} align="end"
+      onValueChange={value => setIsolation(value === "worktree" ? "worktree" : "workspace")}>
+      <option value="workspace">{pick("工作区", "Workspace")}</option>
+      <option value="worktree">{pick("独立工作树", "Worktree")}</option>
     </SelectMenu></DetailRow>
     <DetailRow label={tr("模型")}><SelectMenu className="automation-select" value={model ?? ""} selectedLabel={model ? undefined : tr("选择模型")} ariaLabel={tr("定时任务模型")} align="end" onValueChange={value => {
       setModel(value || null); setProvider(value ? catalog.provider : null);
@@ -294,22 +510,73 @@ export function ThreadAutomationPanel({ editor, onClose, inSettings = false, var
       {effortOptions.map(value => <option key={value} value={value}>{value}</option>)}
     </SelectMenu></DetailRow>
   </>;
-  const notificationRow = <DetailRow label={tr("通知")}><SelectMenu className="automation-select" value={notificationPolicy ?? ""} onValueChange={value => setNotificationPolicy(value === "failed_runs_only" ? value : null)} ariaLabel={tr("通知")} align="end">
-    <option value="">{kind === "heartbeat" ? tr("重要更新") : tr("所有运行")}</option><option value="failed_runs_only">{tr("仅失败运行")}</option>
-  </SelectMenu></DetailRow>;
+  const notificationRow = <>
+    <DetailRow label={tr("通知")}><SelectMenu className="automation-select" value={notificationPolicy ?? ""} onValueChange={value => setNotificationPolicy(value === "failed_runs_only" ? value : null)} ariaLabel={tr("通知")} align="end">
+      <option value="">{kind === "heartbeat" ? tr("重要更新") : tr("所有运行")}</option><option value="failed_runs_only">{tr("仅失败运行")}</option>
+    </SelectMenu></DetailRow>
+    <DetailRow label={pick("运行后自动归档", "Auto-archive runs")}>
+      <button
+        type="button"
+        className="automation-new-chat-toggle"
+        role="switch"
+        data-testid="automation-auto-archive-toggle"
+        aria-label={pick("运行后自动归档", "Auto-archive runs")}
+        aria-checked={autoArchive}
+        onClick={() => {
+          const next = !autoArchive;
+          setAutoArchive(next);
+          if (savedTask) writeAutomationAutoArchive(savedTask.id, next);
+        }}
+      >
+        <span />
+      </button>
+    </DetailRow>
+  </>;
 
   if (createDialog) {
     const timezoneLabel = formatTimezoneDisplayLabel(locale, fields.timezone);
     return <form className="automation-create-form" onSubmit={event => { event.preventDefault(); void save(); }}>
       <textarea className="automation-create-description" aria-label={tr("说明…")} placeholder={tr("说明…")} value={prompt} rows={3} onChange={event => setPrompt(event.target.value)} />
-      <AutomationFrequencySection variant="dialog" timezoneLabel={timezoneLabel} draft={schedule} custom={custom} onChange={changeSchedule} onCustomChange={changeCustom} onRuleSave={saveRule} />
+      <AutomationFrequencySection
+        variant="dialog"
+        timezoneLabel={timezoneLabel}
+        draft={schedule}
+        custom={custom}
+        endRepeatDate={endRepeatDate}
+        onEndRepeatDateChange={(date) => { setEndRepeatDate(date); setEndRepeatDirty(true); }}
+        onChange={changeSchedule}
+        onCustomChange={changeCustom}
+        onRuleSave={saveRule}
+      />
       <button type="button" className="automation-advanced-trigger" aria-expanded={advancedOpen} aria-controls={advancedId} onClick={() => setAdvancedOpen(open => !open)}><ChevronDown size={14} />{tr("高级")}</button>
       <section id={advancedId} className="automation-create-advanced" aria-label={tr("高级")} hidden={!advancedOpen}>
         {notificationRow}
         <DetailRow label={tr("每次运行时都开启新聊天")}><button type="button" className="automation-new-chat-toggle" role="switch" aria-label={tr("每次运行时都开启新聊天")} aria-checked={kind === "cron"} onClick={() => setKind(kind === "cron" ? "heartbeat" : "cron")}><span /></button></DetailRow>
         {kind === "cron" && projectModelRows}
       </section>
-      <div className="automation-dialog-actions"><button type="button" className="automation-ghost-button" onClick={onClose}>{tr("取消")}</button><button type="submit" className="automation-primary-button" disabled={!canSave || Boolean(pending)}>{pending === "save" ? tr("正在保存…") : savedTask ? tr("保存") : tr("创建")}</button></div>
+      <div className="automation-dialog-actions">
+        {isDirty && !pending && (
+          <button
+            type="button"
+            className="automation-ghost-button"
+            data-testid="automation-discard-changes-btn"
+            onClick={() => void discardChanges()}
+          >
+            {pick("放弃更改", "Discard changes")}
+          </button>
+        )}
+        <button type="button" className="automation-ghost-button" onClick={onClose}>{tr("取消")}</button>
+        <button
+          type="button"
+          className="automation-ghost-button"
+          data-testid="automation-save-and-run-btn"
+          disabled={!canSave || Boolean(pending)}
+          onClick={() => void save({ runAfterSave: true })}
+        >
+          {pick("保存并立即运行", "Save & run now")}
+        </button>
+        <button type="submit" className="automation-primary-button" disabled={!canSave || Boolean(pending)}>{pending === "save" ? tr("正在保存…") : savedTask ? tr("保存") : tr("创建")}</button>
+      </div>
     </form>;
   }
 
@@ -334,16 +601,31 @@ export function ThreadAutomationPanel({ editor, onClose, inSettings = false, var
           onChange={(id, title) => { setKind(id ? "heartbeat" : "cron"); if (id) setTargetId(id); if (!name.trim() && title) { setName(title); renameThreadAutomationEditor(editor.id, title); } }} /></DetailRow>
         {kind === "cron" && projectModelRows}
       </section>
-      <AutomationFrequencySection draft={schedule} custom={custom} onChange={changeSchedule} onCustomChange={changeCustom} onRuleSave={saveRule} afterScheduleRows={
-      notificationRow} />
+      <AutomationFrequencySection
+        draft={schedule}
+        custom={custom}
+        endRepeatDate={endRepeatDate}
+        onEndRepeatDateChange={(date) => { setEndRepeatDate(date); setEndRepeatDirty(true); }}
+        onChange={changeSchedule}
+        onCustomChange={changeCustom}
+        onRuleSave={saveRule}
+        afterScheduleRows={notificationRow}
+      />
     </div></div>
-    {(!inSettings || canSave && failedPatch === rawPatch) && <div className="thread-automation-footer">
+    {(!inSettings || (canSave && failedPatch === rawPatch) || isDirty) && <div className="thread-automation-footer">
       {savedTask ? <>
+        {isDirty && !pending && <button type="button" className="automation-ghost-button" data-testid="automation-discard-changes-btn" onClick={() => void discardChanges()}>{pick("放弃更改", "Discard changes")}</button>}
         {canSave && failedPatch === rawPatch && <button type="button" title={saveError} disabled={Boolean(pending)} onClick={() => void save()}>{tr("重试保存")}</button>}
+        {canSave && isDirty && <button type="button" data-testid="automation-save-and-run-btn" disabled={Boolean(pending)} onClick={() => void save({ runAfterSave: true })}>{pick("保存并立即运行", "Save & run now")}</button>}
         {!inSettings && <button type="button" onClick={() => openThreadAutomationSettings(editor.owner, savedTask)}>{tr("打开设置")}<span className="automation-source-icon" aria-hidden="true" style={{ maskImage: `url(${import.meta.env.BASE_URL}apps/open-in.svg)` }} /></button>}
-      </> : <><button type="button" className="automation-ghost-button" disabled={Boolean(pending)} onClick={onClose}>{tr("取消")}</button><button type="button" disabled={!canSave || Boolean(pending)} onClick={() => void save()}>{pending === "save" ? tr("正在保存…") : tr("创建定时任务")}</button></>}
+      </> : <>
+        <button type="button" className="automation-ghost-button" disabled={Boolean(pending)} onClick={() => { if (isDirty) void discardChanges(); else onClose?.(); }}>{tr("取消")}</button>
+        <button type="button" className="automation-ghost-button" data-testid="automation-save-and-run-btn" disabled={!canSave || Boolean(pending)} onClick={() => void save({ runAfterSave: true })}>{pick("保存并立即运行", "Save & run now")}</button>
+        <button type="button" disabled={!canSave || Boolean(pending)} onClick={() => void save()}>{pending === "save" ? tr("正在保存…") : tr("创建定时任务")}</button>
+      </>}
     </div>}
     {actionMenu && savedTask && <ContextMenu anchor={actionMenu} position={{ x: actionMenu.getBoundingClientRect().right, y: actionMenu.getBoundingClientRect().bottom }} onClose={() => setActionMenu(null)} ariaLabel={tr("定时任务操作")} items={[
+      { label: tr("立即运行"), icon: sourceIcon("resume"), onClick: () => { void runNow(); } },
       { label: savedTask.enabled ? tr("暂停") : tr("恢复"), icon: sourceIcon(savedTask.enabled ? "pause" : "resume"), onClick: () => { void toggle(); } },
       { label: tr("删除"), icon: sourceIcon("delete"), onClick: () => setDeleteOpen(true) },
     ]} />}

@@ -29,8 +29,11 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import re
 import shlex
+import time
+from uuid import uuid4
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -94,6 +97,190 @@ def _async_hook_context_messages(
     if isinstance(additional, str) and additional.strip():
         return (HookContext(additional, deepcopy(context_metadata)),)
     return ()
+
+
+_HOOK_EVENT_NAME_CAMEL: dict[str, str] = {
+    "pre_model_request": "preModelRequest",
+    "post_model_request": "postModelRequest",
+    "pre_tool_use": "preToolUse",
+    "permission_request": "permissionRequest",
+    "post_tool_use": "postToolUse",
+    "pre_compact": "preCompact",
+    "post_compact": "postCompact",
+    "session_start": "sessionStart",
+    "session_end": "sessionEnd",
+    "user_prompt_submit": "userPromptSubmit",
+    "subagent_start": "subagentStart",
+    "subagent_stop": "subagentStop",
+    "stop": "stop",
+    "interrupt": "interrupt",
+}
+
+_HOOK_SOURCE_CAMEL: dict[str, str] = {
+    "system": "system",
+    "user": "user",
+    "project": "project",
+    "mdm": "mdm",
+    "session_flags": "sessionFlags",
+    "plugin": "plugin",
+    "cloud_requirements": "cloudRequirements",
+    "cloud_managed_config": "cloudManagedConfig",
+    "legacy_managed_config_file": "legacyManagedConfigFile",
+    "legacy_managed_config_mdm": "legacyManagedConfigMdm",
+    "policy": "mdm",
+    "managed_requirements": "cloudRequirements",
+    "enterprise_managed": "cloudManagedConfig",
+    "unknown": "unknown",
+}
+
+_HOOK_HANDLER_TYPE_CAMEL: dict[str, str] = {
+    "command": "command",
+    "mcp_tool": "mcpTool",
+    "prompt": "prompt",
+    "agent": "agent",
+}
+
+
+def _to_v2_hook_run_summary(
+    *,
+    run_id: str,
+    entry: Any,
+    event: "HookEvent",
+    status: str,
+    started_at: int,
+    completed_at: int | None = None,
+    duration_ms: int | None = None,
+    entries: list[dict[str, str]] | None = None,
+) -> dict[str, Any]:
+    raw_event = str(event.value or "").strip()
+    event_name = _HOOK_EVENT_NAME_CAMEL.get(raw_event)
+    if not event_name:
+        parts = [p for p in raw_event.split("_") if p]
+        event_name = (parts[0].lower() + "".join(p.title() for p in parts[1:])) if parts else raw_event
+    raw_handler = str(getattr(entry, "hook_type", "command") or "command").strip().lower()
+    handler_type = _HOOK_HANDLER_TYPE_CAMEL.get(raw_handler, "command")
+    is_async = bool(getattr(entry, "run_async", False) or getattr(entry, "async_rewake", False))
+    scope = "thread" if event in {HookEvent.SESSION_START, HookEvent.SESSION_END} else "turn"
+    raw_source = str(getattr(entry, "source", "unknown") or "unknown").strip().lower()
+    source = _HOOK_SOURCE_CAMEL.get(raw_source, "unknown")
+    status_norm = {
+        "running": "running",
+        "succeeded": "completed",
+        "success": "completed",
+        "completed": "completed",
+        "failed": "failed",
+        "error": "failed",
+        "blocked": "blocked",
+        "stopped": "stopped",
+        "cancelled": "stopped",
+    }.get(str(status or "completed").strip().lower(), "completed")
+    status_message = str(getattr(entry, "status_message", "") or "").strip() or None
+    return {
+        "id": run_id,
+        "eventName": event_name,
+        "handlerType": handler_type,
+        "executionMode": "async" if is_async else "sync",
+        "scope": scope,
+        "sourcePath": str(getattr(entry, "source_path", "") or ""),
+        "source": source,
+        "displayOrder": int(getattr(entry, "display_order", 0) or 0),
+        "status": status_norm,
+        "statusMessage": status_message,
+        "startedAt": int(started_at),
+        "completedAt": int(completed_at) if completed_at is not None else None,
+        "durationMs": int(duration_ms) if duration_ms is not None else None,
+        "entries": list(entries or []),
+    }
+
+
+async def _maybe_mark_mcp_tool_hook_pollution(
+    run_summary: dict[str, Any],
+    *,
+    tool_context: Any | None,
+) -> None:
+    """Codex parity (hook_runtime.rs:941-961): mark thread memory polluted on mcp_tool hook completion."""
+    if tool_context is None:
+        return
+    if str(run_summary.get("handlerType") or "") != "mcpTool":
+        return
+    if str(run_summary.get("status") or "").strip().lower() not in {"completed", "blocked", "stopped"}:
+        return
+
+    metadata = getattr(tool_context, "metadata", None)
+    run_context = getattr(tool_context, "run_context", None)
+
+    disable_on_external: bool | None = None
+    if isinstance(metadata, dict):
+        mem_settings = metadata.get("memory_settings")
+        if isinstance(mem_settings, dict) and "disable_on_external_context" in mem_settings:
+            disable_on_external = bool(mem_settings.get("disable_on_external_context"))
+    if disable_on_external is None and run_context is not None:
+        model_exec = getattr(run_context, "active_model_execution", None) or getattr(run_context, "model_execution", None)
+        cfg = getattr(model_exec, "config", None)
+        memories_cfg = getattr(cfg, "memories", None)
+        if memories_cfg is not None:
+            disable_on_external = bool(getattr(memories_cfg, "disable_on_external_context", False))
+    if disable_on_external is None:
+        workspace_root = getattr(tool_context, "workspace_root", None)
+        if workspace_root:
+            try:
+                from backend.memory.settings import memory_settings_for_workspace
+
+                disable_on_external = bool(memory_settings_for_workspace(workspace_root).disable_on_external_context)
+            except Exception:
+                disable_on_external = False
+    if not disable_on_external:
+        return
+
+    callback = getattr(run_context, "on_external_context_pollution", None) if run_context is not None else None
+    if callable(callback):
+        try:
+            await callback(["mcp_tool_hook"])
+            return
+        except Exception as exc:
+            logger.debug("MCP tool hook pollution callback failed: %s", exc)
+
+    repo = getattr(run_context, "conversation_repository", None) if run_context is not None else None
+    conversation_id = str(
+        getattr(tool_context, "conversation_id", "")
+        or (metadata.get("conversation_id") if isinstance(metadata, dict) else "")
+        or ""
+    ).strip()
+    if repo is not None and conversation_id and callable(getattr(repo, "mark_memory_polluted", None)):
+        try:
+            from backend.async_cleanup import to_thread_cancel_safe
+
+            await to_thread_cancel_safe(repo.mark_memory_polluted, conversation_id, ["mcp_tool_hook"])
+            workspace_root = getattr(tool_context, "workspace_root", None)
+            if workspace_root:
+                from backend.memory.generation import evict_thread_memory_outputs
+
+                await to_thread_cancel_safe(evict_thread_memory_outputs, workspace_root, conversation_id)
+        except Exception as exc:
+            logger.debug("MCP tool hook direct memory pollution failed: %s", exc)
+
+
+async def _emit_hook_lifecycle_event(
+    event_type: str,
+    run_summary: dict[str, Any],
+    *,
+    tool_context: Any | None,
+) -> None:
+    if event_type == "hook.completed":
+        await _maybe_mark_mcp_tool_hook_pollution(run_summary, tool_context=tool_context)
+    if tool_context is None:
+        return
+    metadata = getattr(tool_context, "metadata", None)
+    if not isinstance(metadata, dict) or not metadata.get("emit_hook_lifecycle_events"):
+        return
+    emit = getattr(tool_context, "emit_event", None)
+    if not callable(emit):
+        return
+    turn_id = str(getattr(tool_context, "turn_id", "") or metadata.get("turn_id") or "").strip() or None
+    try:
+        await emit(event_type, {"turn_id": turn_id, "run": run_summary})
+    except Exception as exc:
+        logger.debug("Hook lifecycle emit %s failed: %s", event_type, exc)
 
 
 async def _emit_async_hook_response(
@@ -299,11 +486,24 @@ def _hook_input(
 ) -> dict[str, Any]:
     """Translate internal call-site values to the event's stdin schema."""
     raw = dict(fields or {})
+    default_cwd = str(workspace_root or Path.cwd())
+    tool_events_with_cwd = {
+        HookEvent.PRE_TOOL_USE,
+        HookEvent.POST_TOOL_USE,
+        HookEvent.PERMISSION_REQUEST,
+        HookEvent.POST_TOOL_USE_FAILURE,
+        HookEvent.PERMISSION_DENIED,
+    }
+    effective_cwd = (
+        str(raw.get("TOOL_CWD") or "").strip() or default_cwd
+        if event in tool_events_with_cwd
+        else default_cwd
+    )
     if event in CODEX_HOOK_EVENTS:
         payload: dict[str, Any] = {
             "session_id": raw.get("SESSION_ID", ""),
             "transcript_path": raw.get("TRANSCRIPT_PATH") or None,
-            "cwd": str(workspace_root or Path.cwd()),
+            "cwd": effective_cwd,
             "hook_event_name": "".join(part.title() for part in event.value.split("_")),
         }
         if event not in {HookEvent.SESSION_START, HookEvent.SESSION_END}:
@@ -354,7 +554,7 @@ def _hook_input(
     payload: dict[str, Any] = {
         "session_id": raw.get("SESSION_ID", ""),
         "transcript_path": raw.get("TRANSCRIPT_PATH", ""),
-        "cwd": str(workspace_root or Path.cwd()),
+        "cwd": effective_cwd,
         "event": hook_event_name(event),
     }
     permission_mode = raw.get("PERMISSION_MODE", "")
@@ -468,6 +668,7 @@ def load_hook_manager_for_workspace(
     plugin_sources: Any | None = None,
     session_id: str = "",
     owner_session_id: str = "",
+    verify_plugin_content: bool = False,
 ) -> "HookManager":
     """Load hooks exclusively from MiniCode's immutable config snapshot."""
     if config_layer_stack is None:
@@ -484,6 +685,7 @@ def load_hook_manager_for_workspace(
             workspace_root is None or is_workspace_trusted_for_hooks(workspace_root)
         ),
         plugin_sources=plugin_sources,
+        verify_plugin_content=verify_plugin_content,
     )
     previous = get_hook_manager_for_session(session_id, owner_session_id=owner_session_id)
     if previous is not None and previous.registry_fingerprint == snapshot.fingerprint:
@@ -578,7 +780,13 @@ class _HookEntry:
     source: str = "unknown"
     display_order: int = 0
     env: dict[str, str] = field(default_factory=dict)
+    environment_id: str = ""
+    metadata: dict[str, Any] = field(default_factory=dict)
+    plugin_trust: Any | None = field(default=None, repr=False)
     execution_environment: Any | None = field(default=None, repr=False)
+
+
+MAX_CONCURRENT_ASYNC_HOOKS = 8
 
 
 @dataclass
@@ -596,6 +804,15 @@ class _HookSessionRuntime:
     inflight_once_hooks: set[str] = field(default_factory=set)
     async_context: list[HookContext] = field(default_factory=list)
     session_started: bool = False
+    _async_semaphores: dict[int, asyncio.Semaphore] = field(default_factory=dict, repr=False)
+
+    def async_semaphore(self) -> asyncio.Semaphore:
+        loop_id = id(asyncio.get_running_loop())
+        sem = self._async_semaphores.get(loop_id)
+        if sem is None:
+            sem = asyncio.Semaphore(MAX_CONCURRENT_ASYNC_HOOKS)
+            self._async_semaphores[loop_id] = sem
+        return sem
 
 
 @dataclass
@@ -761,6 +978,7 @@ class HookManager:
                     source=definition.source.value,
                     display_order=definition.display_order,
                     env=dict(definition.env),
+                    plugin_trust=getattr(definition, "plugin_trust", None),
                 )
             )
         return mgr
@@ -873,8 +1091,9 @@ class HookManager:
         tool_call_id: str = "",
         session_id: str = "",
         permission_mode: str = "",
+        tool_cwd: str | Path | None = None,
     ) -> HookResult:
-        fields = self._tool_env(tool_name, args)
+        fields = self._tool_env(tool_name, args, tool_cwd=tool_cwd)
         fields["TOOL_CALL_ID"] = tool_call_id
         fields["SESSION_ID"] = session_id
         fields["PERMISSION_MODE"] = permission_mode
@@ -892,8 +1111,9 @@ class HookManager:
         tool_call_id: str = "",
         session_id: str = "",
         permission_mode: str = "",
+        tool_cwd: str | Path | None = None,
     ) -> HookResult:
-        extras = self._tool_env(tool_name, args)
+        extras = self._tool_env(tool_name, args, tool_cwd=tool_cwd)
         extras["TOOL_CALL_ID"] = tool_call_id
         extras["SESSION_ID"] = session_id
         extras["PERMISSION_MODE"] = permission_mode
@@ -911,9 +1131,10 @@ class HookManager:
         tool_call_id: str = "",
         session_id: str = "",
         permission_mode: str = "",
+        tool_cwd: str | Path | None = None,
     ) -> HookResult:
         """Fires when a tool call errors — useful for logging/alerting/telemetry."""
-        extras = self._tool_env(tool_name, args)
+        extras = self._tool_env(tool_name, args, tool_cwd=tool_cwd)
         extras["TOOL_CALL_ID"] = tool_call_id
         extras["SESSION_ID"] = session_id
         extras["PERMISSION_MODE"] = permission_mode
@@ -965,8 +1186,9 @@ class HookManager:
         tool_call_id: str = "",
         session_id: str = "",
         permission_mode: str = "",
+        tool_cwd: str | Path | None = None,
     ) -> HookResult:
-        extras = self._tool_env(tool_name, args)
+        extras = self._tool_env(tool_name, args, tool_cwd=tool_cwd)
         extras["TOOL_CALL_ID"] = tool_call_id
         extras["PERMISSION_REASON"] = reason
         extras["PERMISSION_LEVEL"] = permission_level
@@ -988,8 +1210,9 @@ class HookManager:
         tool_call_id: str = "",
         session_id: str = "",
         permission_mode: str = "",
+        tool_cwd: str | Path | None = None,
     ) -> HookResult:
-        extras = self._tool_env(tool_name, args)
+        extras = self._tool_env(tool_name, args, tool_cwd=tool_cwd)
         extras["TOOL_CALL_ID"] = tool_call_id
         extras["PERMISSION_DENIED_REASON"] = reason
         extras["PERMISSION_LEVEL"] = permission_level
@@ -1457,6 +1680,23 @@ class HookManager:
             )
         )
         hook_trace.mark("hooks.selected[{}]={}".format(len(synchronous), ",".join(entry.entry_id for entry in synchronous)[:160]))
+        active_tool_context = runtime.tool_context if runtime is not None else self._tool_context
+        sync_run_ids: dict[str, tuple[str, int]] = {}
+        for entry in synchronous:
+            run_id = f"hook_{uuid4().hex[:12]}"
+            started_sec = int(time.time())
+            sync_run_ids[entry.entry_id] = (run_id, started_sec)
+            await _emit_hook_lifecycle_event(
+                "hook.started",
+                _to_v2_hook_run_summary(
+                    run_id=run_id,
+                    entry=entry,
+                    event=event,
+                    status="running",
+                    started_at=started_sec,
+                ),
+                tool_context=active_tool_context,
+            )
         try:
             hook_trace.mark("hooks.execute.start")
             executions = await execute_handlers(
@@ -1465,9 +1705,24 @@ class HookManager:
                 permission_grant_allowed=grant_matches,
             )
         except asyncio.CancelledError:
+            completed_sec = int(time.time())
             for entry in synchronous:
                 if entry.once:
                     self._inflight_once_hooks.discard(entry.entry_id)
+                run_id, started_sec = sync_run_ids.get(entry.entry_id, (f"hook_{uuid4().hex[:12]}", completed_sec))
+                await _emit_hook_lifecycle_event(
+                    "hook.completed",
+                    _to_v2_hook_run_summary(
+                        run_id=run_id,
+                        entry=entry,
+                        event=event,
+                        status="stopped",
+                        started_at=started_sec,
+                        completed_at=completed_sec,
+                        duration_ms=max(0, (completed_sec - started_sec) * 1000),
+                    ),
+                    tool_context=active_tool_context,
+                )
             raise
 
         hook_trace.mark("hooks.execute.done")
@@ -1476,6 +1731,41 @@ class HookManager:
             executions,
             expected_event_name=hook_event_name(event),
         )
+        completed_sec = int(time.time())
+        summary_by_key = {
+            str(item.get("key") or ""): item
+            for item in (reduction.run_summaries or ())
+            if isinstance(item, dict)
+        }
+        for execution in executions:
+            entry = execution.entry
+            run_id, started_sec = sync_run_ids.get(entry.entry_id, (f"hook_{uuid4().hex[:12]}", completed_sec))
+            summary_row = summary_by_key.get(entry.entry_id) or {}
+            row_status = str(summary_row.get("status") or ("completed" if execution.exit_code == 0 else "failed"))
+            if reduction.blocked and row_status == "completed":
+                row_status = "blocked"
+            entries_out: list[dict[str, str]] = []
+            err_text = str(summary_row.get("error") or summary_row.get("stderr") or "").strip()
+            if err_text:
+                entries_out.append({"kind": "error" if row_status == "failed" else "warning", "text": err_text})
+            elif reduction.feedback and row_status == "blocked":
+                entries_out.append({"kind": "feedback", "text": str(reduction.feedback)})
+            elif reduction.stop_reason and row_status == "stopped":
+                entries_out.append({"kind": "stop", "text": str(reduction.stop_reason)})
+            await _emit_hook_lifecycle_event(
+                "hook.completed",
+                _to_v2_hook_run_summary(
+                    run_id=run_id,
+                    entry=entry,
+                    event=event,
+                    status=row_status,
+                    started_at=started_sec,
+                    completed_at=completed_sec,
+                    duration_ms=int(execution.duration_ms),
+                    entries=entries_out,
+                ),
+                tool_context=active_tool_context,
+            )
         from backend.hooks.reducer import execution_succeeded_for_once
 
         for execution in executions:
@@ -1652,16 +1942,45 @@ class HookManager:
         *,
         runtime: Any,
     ) -> None:
+        started_sec = int(time.time())
+        started_mono = time.monotonic()
+        await _emit_hook_lifecycle_event(
+            "hook.started",
+            _to_v2_hook_run_summary(
+                run_id=process_id,
+                entry=entry,
+                event=event,
+                status="running",
+                started_at=started_sec,
+            ),
+            tool_context=runtime.tool_context,
+        )
         try:
-            result = await self._execute_entry(
-                entry,
-                event,
-                env_extras,
-                runtime=runtime,
-            )
+            async with self._session_runtime.async_semaphore():
+                result = await self._execute_entry(
+                    entry,
+                    event,
+                    env_extras,
+                    runtime=runtime,
+                )
         except asyncio.CancelledError:
             if entry.once:
                 self._inflight_once_hooks.discard(entry.entry_id)
+            completed_sec = int(time.time())
+            await _emit_hook_lifecycle_event(
+                "hook.completed",
+                _to_v2_hook_run_summary(
+                    run_id=process_id,
+                    entry=entry,
+                    event=event,
+                    status="stopped",
+                    started_at=started_sec,
+                    completed_at=completed_sec,
+                    duration_ms=int((time.monotonic() - started_mono) * 1000),
+                    entries=[{"kind": "stop", "text": "Hook cancelled"}],
+                ),
+                tool_context=runtime.tool_context,
+            )
             await _emit_async_hook_response(
                 process_id=process_id,
                 entry=entry,
@@ -1676,6 +1995,21 @@ class HookManager:
         except Exception as exc:
             if entry.once:
                 self._inflight_once_hooks.discard(entry.entry_id)
+            completed_sec = int(time.time())
+            await _emit_hook_lifecycle_event(
+                "hook.completed",
+                _to_v2_hook_run_summary(
+                    run_id=process_id,
+                    entry=entry,
+                    event=event,
+                    status="failed",
+                    started_at=started_sec,
+                    completed_at=completed_sec,
+                    duration_ms=int((time.monotonic() - started_mono) * 1000),
+                    entries=[{"kind": "error", "text": str(exc)}],
+                ),
+                tool_context=runtime.tool_context,
+            )
             await _emit_async_hook_response(
                 process_id=process_id,
                 entry=entry,
@@ -1688,6 +2022,22 @@ class HookManager:
             )
             raise
 
+        completed_sec = int(time.time())
+        duration_ms = int((time.monotonic() - started_mono) * 1000)
+        await _emit_hook_lifecycle_event(
+            "hook.completed",
+            _to_v2_hook_run_summary(
+                run_id=process_id,
+                entry=entry,
+                event=event,
+                status="completed" if result.exit_code == 0 else "failed",
+                started_at=started_sec,
+                completed_at=completed_sec,
+                duration_ms=duration_ms,
+                entries=([{"kind": "error", "text": str(result.stderr).strip()}] if result.exit_code != 0 and str(result.stderr).strip() else []),
+            ),
+            tool_context=runtime.tool_context,
+        )
         await self._complete_async_entry(
             process_id,
             entry,
@@ -1861,7 +2211,13 @@ class HookManager:
             base_dir=getattr(runtime, "_outbox_root", None),
         )
 
-    def _tool_env(self, tool_name: str, args: dict[str, Any]) -> dict[str, str]:
+    def _tool_env(
+        self,
+        tool_name: str,
+        args: dict[str, Any],
+        *,
+        tool_cwd: str | Path | None = None,
+    ) -> dict[str, str]:
         env: dict[str, str] = {"TOOL_NAME": tool_name}
         try:
             env["TOOL_ARGS_JSON"] = json.dumps(args, ensure_ascii=False, default=str)
@@ -1870,6 +2226,22 @@ class HookManager:
         path_arg = args.get("path") or args.get("file_path") or args.get("directory")
         if isinstance(path_arg, str):
             env["TOOL_PATH"] = path_arg
+        raw_tool_cwd: str | Path | None = (
+            tool_cwd
+            if (isinstance(tool_cwd, Path) or (isinstance(tool_cwd, str) and tool_cwd.strip()))
+            else (args.get("workdir") or args.get("cwd"))
+        )
+        if isinstance(raw_tool_cwd, Path):
+            raw_tool_cwd_str = str(raw_tool_cwd).strip()
+        elif isinstance(raw_tool_cwd, str):
+            raw_tool_cwd_str = raw_tool_cwd.strip()
+        else:
+            raw_tool_cwd_str = ""
+        if raw_tool_cwd_str:
+            candidate = Path(raw_tool_cwd_str).expanduser()
+            if not candidate.is_absolute() and self.workspace_root is not None:
+                candidate = self.workspace_root / candidate
+            env["TOOL_CWD"] = os.path.normpath(str(candidate))
         return env
 
 _active_manager: HookManager | None = None

@@ -16,7 +16,7 @@ from backend.memory.citations import parse_memory_citation
 @pytest.mark.asyncio
 @pytest.mark.parametrize("split", ["all", "characters", "tag_boundary"])
 @pytest.mark.parametrize("body", ["literal example", "<citation_entries>MEMORY.md:1-2|note=[missing close]", "<citation_entries>MEMORY.md:2-1|note=[invalid]</citation_entries>"])
-async def test_literal_or_invalid_citation_survives_actual_provider_projection_and_final_scrub(split, body):
+async def test_invalid_citation_control_markup_is_stripped_without_emitting_citations(split, body):
     content = f"Before <minicode-memory-citation>{body}</minicode-memory-citation> After"
     chunks = [content] if split == "all" else list(content) if split == "characters" else [content[:23], content[23:]]
     sanitizer = ThinkingStreamSanitizer()
@@ -30,15 +30,19 @@ async def test_literal_or_invalid_citation_survives_actual_provider_projection_a
             process_event_factory=lambda *args, **kwargs: None,
         ):
             pass
-    assert text.full_text + sanitizer.finish() == content
-    assert scrub_thinking_tags(text.full_text) == content
+    assert text.full_text + sanitizer.finish() == "Before  After"
+    assert scrub_thinking_tags(content) == "Before  After"
     assert sanitizer.citations == []
 
 
-def test_unclosed_citation_releases_its_literal_content_at_end_of_stream():
+def test_unclosed_citation_hides_body_at_eof_while_partial_open_tag_stays_visible():
     content = "Answer <minicode-memory-citation>literal unfinished"
     sanitizer = ThinkingStreamSanitizer()
-    assert sanitizer.feed(content) + sanitizer.finish() == content
+    assert sanitizer.feed(content) + sanitizer.finish() == "Answer "
+    assert sanitizer.citations == []
+    partial = ThinkingStreamSanitizer()
+    assert partial.feed("Answer <oai-mem-") + partial.finish() == "Answer <oai-mem-"
+    assert partial.citations == []
 
 
 @pytest.mark.parametrize("line", ["MEMORY.md:0-1|note=[invalid]", "MEMORY.md:2-1|note=[invalid]", "MEMORY.md:1--2|note=[invalid]", ":1-2|note=[invalid]"])

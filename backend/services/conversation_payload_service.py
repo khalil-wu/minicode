@@ -38,6 +38,11 @@ class ConversationCreateRequest:
     projectless_base: str = ""
     initial_prompt: str = ""
     sidebar_section_id: str | None = None
+    base_branch: str | None = None
+    include_uncommitted: bool = False
+    environment_name: str | None = None
+    ephemeral: bool = False
+    use_memories: bool | None = None
     workspace_required_error: AgentEvent | None = None
     error_event: AgentEvent | None = None
 
@@ -92,8 +97,22 @@ class IsolatedWorktreeCreationResult:
     workspace_root: str = ""
     git_branch: str = ""
     worktree_path: str = ""
+    setup_failed: bool = False
     error_event: AgentEvent | None = None
     notice_event: AgentEvent | None = None
+
+
+_WORKTREE_INCLUDE_PROTECTED_NAMES: frozenset[str] = frozenset({
+    ".git",
+    ".minicode",
+    ".codex",
+    ".agents",
+    ".aws",
+    ".ssh",
+    ".mcp.json",
+    ".gitconfig",
+    ".gitmodules",
+})
 
 
 def _worktree_include_is_link(path: Path) -> bool:
@@ -104,78 +123,248 @@ def _worktree_include_is_link(path: Path) -> bool:
     )
 
 
+def _worktree_include_is_protected(relative: Path) -> bool:
+    return any(part.lower() in _WORKTREE_INCLUDE_PROTECTED_NAMES for part in relative.parts)
+
+
+def _worktree_include_has_link_component(root: Path, relative: Path) -> bool:
+    """Return True if any existing component along ``root / relative`` is a symlink or junction."""
+    current = root
+    for part in relative.parts:
+        current = current / part
+        try:
+            if _worktree_include_is_link(current):
+                return True
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return True
+    return False
+
+
+def _git_run_include_query(source_root: Path, *args: str, stdin_bytes: bytes | None = None) -> tuple[int, bytes]:
+    import subprocess
+    from backend.runtime_env import sanitized_git_env, worktree_safe_git_prefix
+
+    env = sanitized_git_env(source_root)
+    env["LC_ALL"] = "C"
+    env["LC_MESSAGES"] = "C"
+    env["LANGUAGE"] = "C"
+    result = subprocess.run(
+        [*worktree_safe_git_prefix(), *args],
+        cwd=source_root,
+        env=env,
+        input=stdin_bytes,
+        stdin=subprocess.DEVNULL if stdin_bytes is None else None,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        timeout=15,
+        check=False,
+    )
+    return result.returncode, result.stdout or b""
+
+
+def _is_git_worktree_source(source_root: Path) -> bool:
+    try:
+        rc, out = _git_run_include_query(source_root, "rev-parse", "--is-inside-work-tree")
+        return rc == 0 and out.strip() == b"true"
+    except (OSError, Exception):
+        return False
+
+
+def _copy_single_include_entry(
+    source_root: Path,
+    worktree_root: Path,
+    relative: Path,
+    label: str,
+    copied: list[str],
+    skipped: list[str],
+) -> None:
+    if relative.is_absolute() or ".." in relative.parts or not relative.parts:
+        skipped.append(label)
+        return
+    if _worktree_include_is_protected(relative):
+        skipped.append(label)
+        return
+    if _worktree_include_has_link_component(source_root, relative) or _worktree_include_has_link_component(
+        worktree_root, relative
+    ):
+        skipped.append(label)
+        return
+    source = source_root / relative
+    destination = worktree_root / relative
+    if destination.exists() or destination.is_symlink():
+        skipped.append(label)
+        return
+    try:
+        if _worktree_include_is_link(source):
+            skipped.append(label)
+            return
+        resolved_source_root = source_root.resolve()
+        resolved_worktree_root = worktree_root.resolve()
+        resolved_source = source.resolve()
+        resolved_destination_parent = destination.parent.resolve(strict=False)
+        try:
+            resolved_source.relative_to(resolved_source_root)
+            resolved_destination_parent.relative_to(resolved_worktree_root)
+        except ValueError:
+            skipped.append(label)
+            return
+        if source.is_dir():
+            linked_or_protected = False
+
+            def omit_unsafe(directory: str, names: list[str]) -> list[str]:
+                nonlocal linked_or_protected
+                omitted = [
+                    name
+                    for name in names
+                    if name.lower() in _WORKTREE_INCLUDE_PROTECTED_NAMES
+                    or _worktree_include_is_link(Path(directory) / name)
+                ]
+                linked_or_protected = linked_or_protected or bool(omitted)
+                return omitted
+
+            # copytree invokes this before descending: a Windows junction or
+            # nested protected directory must never be followed. Preserve the
+            # whole-entry refusal when unsafe nested entries are encountered.
+            shutil.copytree(source, destination, symlinks=True, ignore=omit_unsafe)
+            if linked_or_protected:
+                shutil.rmtree(destination)
+                skipped.append(label)
+                return
+        elif source.is_file():
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            if _worktree_include_has_link_component(worktree_root, relative):
+                skipped.append(label)
+                return
+            shutil.copy2(source, destination, follow_symlinks=False)
+        else:
+            skipped.append(label)
+            return
+        copied.append(label)
+    except OSError:
+        skipped.append(label)
+
+
 def copy_worktree_includes(source_root: Path, worktree_root: Path) -> tuple[list[str], list[str]]:
     """Copy explicitly allowlisted ignored runtime files into a new worktree.
 
-    ``.worktreeinclude`` is intentionally opt-in.  Entries must remain under
-    the repository, symbolic links are never followed, and existing targets
-    are never overwritten.  This lets projects bring across local `.env`
-    templates or generated config without turning ignored files into an
-    implicit, unsafe bulk copy.
+    Follows Codex's ``.worktreeinclude`` semantics inside Git repositories:
+    matches ``.gitignore``-style patterns strictly restricted to Git-ignored
+    untracked files (via ``git ls-files --others --ignored --exclude-from``
+    piped into ``git check-ignore``), plus untracked ``AGENTS.override.md``
+    files. Protected metadata directories, ancestor/target symbolic links,
+    traversal segments, and existing targets are always refused.
     """
 
     include_file = source_root / ".worktreeinclude"
-    if not include_file.is_file() or include_file.is_symlink():
-        return [], []
+    has_include_file = include_file.is_file() and not include_file.is_symlink()
     copied: list[str] = []
     skipped: list[str] = []
+
+    if _is_git_worktree_source(source_root):
+        candidates: list[str] = []
+        seen: set[str] = set()
+        if has_include_file:
+            try:
+                rc_ls, ls_out = _git_run_include_query(
+                    source_root,
+                    "ls-files",
+                    "--others",
+                    "--ignored",
+                    "--exclude-from=.worktreeinclude",
+                    "-z",
+                )
+            except (OSError, Exception):
+                return [], [".worktreeinclude (unreadable)"]
+            if rc_ls == 0 and ls_out:
+                rc_ig, ig_out = _git_run_include_query(
+                    source_root,
+                    "check-ignore",
+                    "--stdin",
+                    "-z",
+                    stdin_bytes=ls_out,
+                )
+                if rc_ig in {0, 1} and ig_out:
+                    for raw_entry in ig_out.split(b"\x00"):
+                        if not raw_entry:
+                            continue
+                        rel_str = raw_entry.decode("utf-8", errors="surrogateescape").replace("\\", "/")
+                        if rel_str and rel_str not in seen:
+                            seen.add(rel_str)
+                            candidates.append(rel_str)
+            elif rc_ls != 0:
+                skipped.append(".worktreeinclude (unreadable)")
+
+        # Codex parity: also sync untracked AGENTS.override.md files into the new worktree.
+        try:
+            rc_ov, ov_out = _git_run_include_query(
+                source_root,
+                "ls-files",
+                "--others",
+                "-z",
+                "--",
+                "AGENTS.override.md",
+                "**/AGENTS.override.md",
+            )
+            if rc_ov == 0 and ov_out:
+                for raw_entry in ov_out.split(b"\x00"):
+                    if not raw_entry:
+                        continue
+                    rel_str = raw_entry.decode("utf-8", errors="surrogateescape").replace("\\", "/")
+                    if rel_str and rel_str not in seen:
+                        seen.add(rel_str)
+                        candidates.append(rel_str)
+        except (OSError, Exception):
+            pass
+
+        for rel_str in candidates:
+            _copy_single_include_entry(source_root, worktree_root, Path(rel_str), rel_str, copied, skipped)
+        return copied, skipped
+
+    if not has_include_file:
+        override = source_root / "AGENTS.override.md"
+        if override.is_file() and not override.is_symlink():
+            _copy_single_include_entry(
+                source_root, worktree_root, Path("AGENTS.override.md"), "AGENTS.override.md", copied, skipped
+            )
+        return copied, skipped
+
     try:
         entries = include_file.read_text(encoding="utf-8").splitlines()
     except OSError:
         return [], [".worktreeinclude (unreadable)"]
 
+    has_glob = lambda text: any(ch in text for ch in ("*", "?", "["))
     for line in entries:
         value = line.strip().replace("\\", "/")
-        if not value or value.startswith("#"):
+        if not value or value.startswith("#") or value.startswith("!"):
             continue
         relative = Path(value)
         if relative.is_absolute() or ".." in relative.parts:
             skipped.append(value)
             continue
-        source = source_root / relative
-        destination = (worktree_root / relative).resolve()
-        if destination.exists():
-            skipped.append(value)
-            continue
-        try:
-            if _worktree_include_is_link(source):
+        if has_glob(value):
+            matches = sorted(source_root.glob(value))
+            if not matches:
                 skipped.append(value)
                 continue
-            try:
-                source.resolve().relative_to(source_root.resolve())
-                destination.relative_to(worktree_root.resolve())
-            except ValueError:
-                skipped.append(value)
-                continue
-            if source.is_dir():
-                linked_entry = False
-
-                def omit_links(directory: str, names: list[str]) -> list[str]:
-                    nonlocal linked_entry
-                    links = [
-                        name for name in names
-                        if _worktree_include_is_link(Path(directory) / name)
-                    ]
-                    linked_entry = linked_entry or bool(links)
-                    return links
-
-                # copytree invokes this before descending: a Windows junction
-                # must never be followed and only noticed after its target has
-                # already been copied. Preserve the prior whole-entry refusal.
-                shutil.copytree(source, destination, symlinks=True, ignore=omit_links)
-                if linked_entry:
-                    shutil.rmtree(destination)
-                    skipped.append(value)
+            for match in matches:
+                try:
+                    rel_match = match.relative_to(source_root)
+                except ValueError:
                     continue
-            elif source.is_file():
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(source, destination, follow_symlinks=False)
-            else:
-                skipped.append(value)
-                continue
-            copied.append(value)
-        except OSError:
-            skipped.append(value)
+                _copy_single_include_entry(
+                    source_root, worktree_root, rel_match, rel_match.as_posix(), copied, skipped
+                )
+        else:
+            _copy_single_include_entry(source_root, worktree_root, relative, value, copied, skipped)
+
+    override = source_root / "AGENTS.override.md"
+    if override.is_file() and not override.is_symlink() and "AGENTS.override.md" not in copied:
+        _copy_single_include_entry(
+            source_root, worktree_root, Path("AGENTS.override.md"), "AGENTS.override.md", copied, skipped
+        )
     return copied, skipped
 
 
@@ -261,6 +450,7 @@ def build_worktree_cleanup_force_required_outcome(cleanup: dict[str, Any]) -> Co
 
 def parse_conversation_create_request(data: dict[str, Any]) -> ConversationCreateRequest:
     git_isolated = parse_request_flag(data, "git_isolated")
+    include_uncommitted = parse_request_flag(data, "include_uncommitted")
     raw_conversation_type = data.get("conversation_type")
     if raw_conversation_type is None and parse_request_flag(data, "side_chat"):
         raw_conversation_type = "side_chat"
@@ -298,6 +488,69 @@ def parse_conversation_create_request(data: dict[str, Any]) -> ConversationCreat
             error_type="workspace",
             error_code="workspace_required",
         )
+    raw_base_branch = data.get("base_branch")
+    base_branch: str | None = None
+    if raw_base_branch is not None:
+        if not isinstance(raw_base_branch, str):
+            permission_mode_error = permission_mode_error or AgentEvent.error(
+                "Invalid base_branch: must be a string.",
+                recoverable=True,
+                error_type="validation",
+                error_code="invalid_base_branch",
+            )
+        else:
+            cleaned_base = raw_base_branch.strip()
+            if cleaned_base:
+                base_branch_error = validate_git_branch_name(cleaned_base)
+                if base_branch_error:
+                    permission_mode_error = permission_mode_error or AgentEvent.error(
+                        f"Invalid Git base branch '{cleaned_base}': {base_branch_error}",
+                        recoverable=True,
+                        error_type="validation",
+                        error_code="invalid_base_branch",
+                    )
+                else:
+                    base_branch = cleaned_base
+    raw_ephemeral = data.get("ephemeral", False)
+    ephemeral = False
+    if not isinstance(raw_ephemeral, bool):
+        permission_mode_error = permission_mode_error or AgentEvent.error(
+            "Invalid ephemeral flag: must be a boolean.",
+            recoverable=True,
+            error_type="validation",
+            error_code="invalid_ephemeral",
+        )
+    else:
+        ephemeral = raw_ephemeral
+    raw_use_memories = data.get("use_memories")
+    use_memories: bool | None = None
+    if raw_use_memories is not None:
+        if not isinstance(raw_use_memories, bool):
+            permission_mode_error = permission_mode_error or AgentEvent.error(
+                "Invalid use_memories flag: must be a boolean.",
+                recoverable=True,
+                error_type="validation",
+                error_code="invalid_use_memories",
+            )
+        else:
+            use_memories = raw_use_memories
+    if ephemeral:
+        memory_mode = "disabled"
+        use_memories = False
+    raw_environment_name = data.get("environment_name")
+    environment_name: str | None = None
+    if raw_environment_name is not None:
+        if not isinstance(raw_environment_name, str):
+            permission_mode_error = permission_mode_error or AgentEvent.error(
+                "Invalid environment_name: must be a string.",
+                recoverable=True,
+                error_type="validation",
+                error_code="invalid_environment_name",
+            )
+        else:
+            cleaned_env_name = raw_environment_name.strip()
+            if cleaned_env_name:
+                environment_name = cleaned_env_name
     return ConversationCreateRequest(
         conversation_id=str(data.get("conversation_id") or "").strip() or None,
         title=str(data.get("title") or "New chat"),
@@ -311,6 +564,11 @@ def parse_conversation_create_request(data: dict[str, Any]) -> ConversationCreat
         projectless_base=str(data.get("projectless_base") or "").strip(),
         initial_prompt=str(data.get("initial_prompt") or ""),
         sidebar_section_id=data.get("sidebar_section_id"),
+        base_branch=base_branch,
+        include_uncommitted=include_uncommitted,
+        environment_name=environment_name,
+        ephemeral=ephemeral,
+        use_memories=use_memories,
         git_isolated=git_isolated,
         activate=activate,
         workspace_required_error=workspace_required_error,
@@ -473,6 +731,72 @@ def choose_conversation_activation_target(
     return available[0]
 
 
+def _carry_uncommitted_changes(source_root: Path, worktree_root: Path) -> tuple[bool, int, str]:
+    """Copy tracked uncommitted diffs and safe untracked files into a new worktree without mutating source_root."""
+    applied_diff = False
+    copied_untracked: list[str] = []
+    skipped_untracked: list[str] = []
+    warning = ""
+
+    if not _is_git_worktree_source(source_root):
+        return False, 0, ""
+
+    try:
+        rc_head, _ = _git_run_include_query(source_root, "rev-parse", "--verify", "HEAD")
+        if rc_head == 0:
+            rc_diff, diff_bytes = _git_run_include_query(source_root, "diff", "--binary", "HEAD")
+            if rc_diff == 0 and diff_bytes:
+                rc_apply, _ = _git_run_include_query(
+                    worktree_root,
+                    "apply",
+                    "--3way",
+                    "--whitespace=nowarn",
+                    "-",
+                    stdin_bytes=diff_bytes,
+                )
+                if rc_apply != 0:
+                    rc_apply, _ = _git_run_include_query(
+                        worktree_root,
+                        "apply",
+                        "--whitespace=nowarn",
+                        "-",
+                        stdin_bytes=diff_bytes,
+                    )
+                if rc_apply == 0:
+                    applied_diff = True
+                else:
+                    warning = " Some uncommitted tracked changes could not be applied cleanly onto the selected base branch."
+    except (OSError, Exception):
+        warning = " Could not carry over uncommitted tracked changes."
+
+    try:
+        rc_untracked, untracked_out = _git_run_include_query(
+            source_root,
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+            "-z",
+        )
+        if rc_untracked == 0 and untracked_out:
+            for raw_entry in untracked_out.split(b"\x00"):
+                if not raw_entry:
+                    continue
+                rel_str = raw_entry.decode("utf-8", errors="surrogateescape").replace("\\", "/")
+                if rel_str:
+                    _copy_single_include_entry(
+                        source_root,
+                        worktree_root,
+                        Path(rel_str),
+                        rel_str,
+                        copied_untracked,
+                        skipped_untracked,
+                    )
+    except (OSError, Exception):
+        pass
+
+    return applied_diff, len(copied_untracked), warning
+
+
 def create_isolated_worktree_binding(
     conversation: Any,
     *,
@@ -481,6 +805,9 @@ def create_isolated_worktree_binding(
     worktree_manager_factory: Any | None = None,
     branch: str | None = None,
     new_branch: bool = True,
+    base_branch: str | None = None,
+    include_uncommitted: bool = False,
+    environment_name: str | None = None,
 ) -> IsolatedWorktreeCreationResult:
     from backend.workspace.worktree import WorktreeManager, isolated_worktree_root
 
@@ -523,9 +850,33 @@ def create_isolated_worktree_binding(
             conversation_id=conversation_id,
             error_event=AgentEvent.error(f"Invalid Git branch name '{branch}': {branch_error}", recoverable=True),
         )
+    clean_base_branch = str(base_branch or "").strip() or None
+    if clean_base_branch is not None:
+        base_error = validate_git_branch_name(clean_base_branch)
+        if base_error:
+            return IsolatedWorktreeCreationResult(
+                created=False,
+                conversation_id=conversation_id,
+                error_event=AgentEvent.error(f"Invalid Git base branch '{clean_base_branch}': {base_error}", recoverable=True),
+            )
     try:
         worktree_root.mkdir(parents=True, exist_ok=True)
-        created = manager.create_worktree(worktree_path, branch=branch, new_branch=new_branch, run_environment=False)
+        create_kwargs: dict[str, Any] = {
+            "branch": branch,
+            "new_branch": new_branch,
+            "run_environment": False,
+        }
+        import inspect
+
+        try:
+            sig = inspect.signature(manager.create_worktree)
+            if "owner_thread_id" in sig.parameters and conversation_id:
+                create_kwargs["owner_thread_id"] = conversation_id
+            if "commit" in sig.parameters and clean_base_branch is not None:
+                create_kwargs["commit"] = clean_base_branch
+        except (TypeError, ValueError):
+            pass
+        created = manager.create_worktree(worktree_path, **create_kwargs)
     except Exception as exc:
         return IsolatedWorktreeCreationResult(
             created=False,
@@ -541,16 +892,45 @@ def create_isolated_worktree_binding(
         )
 
     copied, skipped = copy_worktree_includes(base_root, worktree_path)
+    carried_diff = False
+    carried_untracked = 0
+    carried_warning = ""
+    if include_uncommitted:
+        carried_diff, carried_untracked, carried_warning = _carry_uncommitted_changes(base_source, worktree_path)
     try:
-        environment_output = manager.run_environment(worktree_path, "setup", source_root=base_source)
+        env_kwargs: dict[str, Any] = {"source_root": base_source}
+        if environment_name:
+            try:
+                if "environment_name" in inspect.signature(manager.run_environment).parameters:
+                    env_kwargs["environment_name"] = environment_name
+            except (TypeError, ValueError):
+                pass
+        environment_output = manager.run_environment(worktree_path, "setup", **env_kwargs)
     except (RuntimeError, OSError, ValueError) as error:
-        return IsolatedWorktreeCreationResult(created=False, conversation_id=conversation_id,
-            error_event=AgentEvent.error(f"The worktree was retained at {worktree_path}. {error}", recoverable=True))
+        return IsolatedWorktreeCreationResult(
+            created=False,
+            conversation_id=conversation_id,
+            workspace_root=str(worktree_path),
+            git_branch=branch,
+            worktree_path=str(worktree_path),
+            setup_failed=True,
+            error_event=AgentEvent.error(f"The worktree was retained at {worktree_path}. {error}", recoverable=True),
+        )
     include_note = ""
     if copied:
         include_note = f" Copied {len(copied)} managed local file(s) from .worktreeinclude."
     if skipped:
         include_note += f" Skipped {len(skipped)} unsafe or existing include entry(s)."
+    if include_uncommitted:
+        if carried_diff or carried_untracked:
+            parts: list[str] = []
+            if carried_diff:
+                parts.append("tracked edits")
+            if carried_untracked:
+                parts.append(f"{carried_untracked} untracked file(s)")
+            include_note += f" Carried over uncommitted {' and '.join(parts)}."
+        if carried_warning:
+            include_note += carried_warning
     if environment_output:
         include_note += "\n" + environment_output
 
@@ -613,7 +993,10 @@ def cleanup_isolated_worktree(
         # The checkout is gone, so its repository comes from the managed
         # worktree registry that created it; only the legacy
         # <repo>/.minicode/worktrees/<id> layout encodes the owner in the path.
-        from backend.services.worktree_settings_service import managed_worktree_record
+        from backend.services.worktree_settings_service import (
+            managed_worktree_record,
+            unregister_managed_worktree,
+        )
 
         record = managed_worktree_record(worktree_path)
         if record is not None:
@@ -628,6 +1011,16 @@ def cleanup_isolated_worktree(
                 "path": str(worktree_path),
                 "error": "The missing worktree is not a registered MiniCode-managed worktree; its repository is unknown",
             }
+        if not check_only:
+            if base_root.exists():
+                try:
+                    _git_run_include_query(base_root, "worktree", "prune")
+                except (OSError, Exception):
+                    pass
+            try:
+                unregister_managed_worktree(worktree_path)
+            except Exception:
+                pass
         return {
             "removed": True,
             "conversation_id": conversation_id,
@@ -637,7 +1030,7 @@ def cleanup_isolated_worktree(
             "workspace_root": str(base_root),
             "message": "Isolated worktree already removed",
         }
-    if current_workspace_root is not None and worktree_path == current_workspace_root:
+    if current_workspace_root is not None and worktree_path == current_workspace_root.resolve():
         return {
             "removed": False,
             "conversation_id": conversation_id,

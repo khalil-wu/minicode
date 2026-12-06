@@ -135,7 +135,7 @@ describe("desktop chrome uses the existing workbench command and owner chain", (
     windowControls.getState.mockResolvedValue({ isMaximized: true, isFocused: true, isFullScreen: false, zoomFactor: 1 });
     const view = render(header());
     const restore = await screen.findByRole("button", { name: "还原窗口", exact: true });
-    expect(restore.querySelector(".lucide-copy")).toBeTruthy();
+    expect(restore.querySelector('[data-source-icon="square-on-square-light-16"]')).toBeTruthy();
     expect(screen.queryByRole("button", { name: "最大化", exact: true })).toBeNull();
     expect(windowControls.getState).toHaveBeenCalledOnce();
     expect(windowStateListeners.size).toBe(1);
@@ -385,5 +385,17 @@ describe("desktop chrome uses the existing workbench command and owner chain", (
     expect(useAppStore.getState().editorTabs[0].content).toBe("unsaved code");
     expect(send).not.toHaveBeenCalled();
     expect(awaitResult).not.toHaveBeenCalled();
+  });
+
+  it("hides header history back/forward navigation controls while Settings is open in native titlebar mode", () => {
+    useAppStore.setState({ settingsOpen: false });
+    render(header({ nativeTitlebar: true }));
+    expect(screen.getByRole("button", { name: "后退" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "前进" })).toBeTruthy();
+    act(() => useAppStore.setState({ settingsOpen: true }));
+    expect(screen.queryByRole("button", { name: "后退" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "前进" })).toBeNull();
+    act(() => useAppStore.setState({ settingsOpen: false }));
+    expect(screen.getByRole("button", { name: "后退" })).toBeTruthy();
   });
 });

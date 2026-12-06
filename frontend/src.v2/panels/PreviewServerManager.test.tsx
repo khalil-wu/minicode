@@ -408,4 +408,48 @@ describe("preview services menu", () => {
     expect(screen.queryByRole("dialog", { name: "预览服务管理" })).toBeNull();
     expect(document.activeElement).toBe(externalInput);
   });
+
+  it("W5FE2-13: hides HTTP-ready on exited processes, isolates verification per service, survives empty orphan command, and blocks non-http web URLs", async () => {
+    const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
+    running = [
+      { ...config, id: "svc-exited", name: "stopped-api", pid: 101, status: "exited", url: "http://127.0.0.1:4173", command: "" } as never,
+      { ...config, id: "svc-a", name: "web-a", pid: 102, status: "ready", url: "http://127.0.0.1:4174", command: "npm run a" } as never,
+      { ...config, id: "svc-b", name: "web-b", pid: 103, status: "ready", url: "javascript:alert(1)", command: "" } as never,
+    ];
+    useAppStore.setState({
+      previewLaunchConfigs: [],
+      previewLaunchProcesses: running,
+      previewVerification: { url: "http://127.0.0.1:4173", ok: true, status_code: 200, elapsed_ms: 5, checkedAt: Date.now() },
+    });
+
+    render(<PreviewServerManager />);
+    fireEvent.click(screen.getByRole("button", { name: "管理预览服务" }));
+    await screen.findByRole("dialog", { name: "预览服务管理" });
+
+    // Exited process must NEVER show "HTTP 已就绪" even when verification.url matches
+    expect(screen.queryByText(/HTTP 已就绪/)).toBeNull();
+    // Orphan process with empty command renders safe fallback without crashing
+    expect(screen.getAllByText("未知命令").length).toBeGreaterThanOrEqual(1);
+
+    // Web window.open rejects non-http(s) protocol URLs
+    fireEvent.click(screen.getByRole("button", { name: "javascript:alert(1)" }));
+    expect(openSpy).not.toHaveBeenCalled();
+
+    // Verifying service A keeps its verification badge even when global verification updates to another URL
+    act(() => {
+      useAppStore.getState().setPreviewVerification(
+        { url: "http://127.0.0.1:4174", ok: true, status_code: 200, elapsed_ms: 12, checkedAt: Date.now() },
+        scope.conversation_id,
+      );
+    });
+    expect(await screen.findByText(/HTTP 已就绪 · 200/)).toBeTruthy();
+    act(() => {
+      useAppStore.getState().setPreviewVerification(
+        { url: "http://127.0.0.1:9999", ok: false, status_code: 503, error: "Down", elapsed_ms: 8, checkedAt: Date.now() },
+        scope.conversation_id,
+      );
+    });
+    // Service A's isolated verification remains intact
+    expect(screen.getByText(/HTTP 已就绪 · 200/)).toBeTruthy();
+  });
 });

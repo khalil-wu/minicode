@@ -1,21 +1,51 @@
 /* @vitest-environment jsdom */
 import { sidebarWidthHost } from "../../test/sidebar-width-host";
 import { beforeEach, expect, it, vi } from "vitest";
-import { browserOwnerId, currentBrowserOwnerId, draftBrowserOwnerId, projectBrowserWorkbenchEvent, readBrowserWorkbench,
-  transferDraftBrowserWorkbench, writeBrowserWorkbench } from "./browser-workbench";
+import { browserOwnerId, currentBrowserOwnerId, draftBrowserOwnerId, getOwnedElsewhereBrowserTabIds, projectBrowserWorkbenchEvent, readBrowserWorkbench,
+  reconcilePersistedBrowserWorkbench, restoreBrowserWorkbenchTab, startBrowserTabLifecycleBridge, transferDraftBrowserWorkbench, writeBrowserWorkbench } from "./browser-workbench";
 import { useAppStore } from "./index";
 import { __resetOpenWebInBrowserForTests, acknowledgeBrowserRequest, openNewBrowserTab, subscribeBrowserRequests,
   transferDraftBrowserRequests } from "../chat/openWebInBrowser";
 import type { ConversationDraftContext } from "./types";
 
-const native = vi.hoisted(() => ({ transfer: vi.fn() }));
+const native = vi.hoisted(() => ({
+  transfer: vi.fn(),
+  getPageRestoreResults: vi.fn(),
+  acknowledgeTeardown: vi.fn(),
+  restoreTab: vi.fn(),
+  teardownListeners: new Set<(payload: any) => void>(),
+  eventListeners: new Set<(payload: any) => void>(),
+}));
 vi.mock("../desktop/runtime", async load => ({ ...await load<typeof import("../desktop/runtime")>(),
-  desktop: () => ({ embeddedBrowser: { transferOwner: native.transfer }, preferences: { ...sidebarWidthHost, get: async () => ({ defaultTaskDirectory: "", defaultPermissionMode: "confirm" }) } }) }));
+  desktop: () => ({
+    embeddedBrowser: {
+      transferOwner: native.transfer,
+      getPageRestoreResults: native.getPageRestoreResults,
+      acknowledgeTeardown: native.acknowledgeTeardown,
+      restoreTab: native.restoreTab,
+      onTeardownRequest: (cb: (payload: any) => void) => {
+        native.teardownListeners.add(cb);
+        return () => { native.teardownListeners.delete(cb); };
+      },
+      onEvent: (cb: (payload: any) => void) => {
+        native.eventListeners.add(cb);
+        return () => { native.eventListeners.delete(cb); };
+      },
+    },
+    preferences: { ...sidebarWidthHost, get: async () => ({ defaultTaskDirectory: "", defaultPermissionMode: "confirm" }) },
+  }),
+}));
 const context = { id: "local", workspaceRoot: "", adopted: false } as ConversationDraftContext;
 const state = { conversationId: null, activeConversationDraftId: "local", conversationDrafts: { local: context } };
 
 beforeEach(() => {
-  localStorage.clear(); __resetOpenWebInBrowserForTests(); native.transfer.mockReset().mockResolvedValue(1);
+  localStorage.clear(); __resetOpenWebInBrowserForTests();
+  native.transfer.mockReset().mockResolvedValue(1);
+  native.getPageRestoreResults.mockReset();
+  native.acknowledgeTeardown.mockReset();
+  native.restoreTab.mockReset();
+  native.teardownListeners.clear();
+  native.eventListeners.clear();
   window.__MINICODE_RUNTIME__ = { windowOwnerId: "browser-test-window" };
 });
 
@@ -118,4 +148,134 @@ it("keeps every new-tab click isolated by owner and migrates unconsumed draft re
   const stop = subscribeBrowserRequests(request => { seen.push(request); acknowledgeBrowserRequest(request.id); }); stop();
   expect(seen.map(request => request.conversationId)).toEqual(["real", "real", "different"]);
   expect(new Set(seen.map(request => request.id)).size).toBe(3);
+});
+
+it("DESK-001: bridges teardown acks, reconciles all 4 page-restore statuses, and restores suspended tab navigation history", async () => {
+  writeBrowserWorkbench("conv-lifecycle", {
+    tabs: [
+      { id: "tab-live", title: "Live", url: "https://live.example/", draftUrl: "https://live.example/", browserStorageId: "bs-live" },
+      { id: "tab-snap", title: "Snap", url: "https://old.example/", draftUrl: "https://old.example/", browserStorageId: "bs-snap" },
+      { id: "tab-miss", title: "Miss", url: "https://miss.example/", draftUrl: "https://miss.example/", browserStorageId: "bs-miss" },
+      { id: "tab-other", title: "Other", url: "https://other.example/", draftUrl: "https://other.example/", browserStorageId: "bs-other" },
+    ],
+    activeId: "tab-snap",
+  });
+
+  // 1) Bridge teardown request -> acknowledgeTeardown -> projects suspended snapshot
+  native.acknowledgeTeardown.mockResolvedValueOnce({
+    finalized: true,
+    suspended: true,
+    browserStorageId: "bs-live",
+    snapshot: {
+      url: "https://live.example/step-2",
+      title: "Live Step 2",
+      canGoBack: true,
+      canGoForward: false,
+      navigation: {
+        currentIndex: 1,
+        entries: [
+          { url: "https://live.example/step-1", title: "Step 1" },
+          { url: "https://live.example/step-2", title: "Live Step 2" },
+        ],
+      },
+    },
+  });
+  const stopBridge = startBrowserTabLifecycleBridge();
+  for (const listener of native.teardownListeners) {
+    listener({
+      id: "tab-live",
+      browserTabId: "tab-live",
+      conversationId: "conv-lifecycle",
+      browserStorageId: "bs-live",
+      teardownId: "td-1",
+      mountGeneration: 3,
+      reason: "idle-suspend",
+    });
+  }
+  await vi.waitFor(() => {
+    const saved = readBrowserWorkbench("conv-lifecycle");
+    expect(saved?.tabs.find(t => t.id === "tab-live")).toMatchObject({
+      isSuspended: true,
+      sessionState: "suspended",
+      canGoBack: true,
+      url: "https://live.example/step-2",
+    });
+  });
+  expect(native.acknowledgeTeardown).toHaveBeenCalledWith(expect.objectContaining({
+    browserTabId: "tab-live",
+    teardownId: "td-1",
+    mountGeneration: 3,
+  }));
+  stopBridge();
+
+  // 2) Reconcile all 4 restore statuses
+  native.getPageRestoreResults.mockResolvedValueOnce([
+    {
+      status: "already-live",
+      browserStorageId: "bs-live",
+      snapshot: { url: "https://live.example/step-2", title: "Live Step 2", canGoBack: true, canGoForward: false, sessionState: "live-detached" },
+    },
+    {
+      status: "snapshot-ready",
+      browserStorageId: "bs-snap",
+      snapshot: {
+        url: "https://snap.example/page2",
+        title: "Snap Page 2",
+        canGoBack: true,
+        canGoForward: true,
+        navigation: {
+          currentIndex: 1,
+          entries: [
+            { url: "https://snap.example/page1", title: "Page 1" },
+            { url: "https://snap.example/page2", title: "Snap Page 2" },
+            { url: "https://snap.example/page3", title: "Page 3" },
+          ],
+        },
+      },
+    },
+    { status: "missing", browserStorageId: "bs-miss" },
+    { status: "owned-by-another-window", browserStorageId: "bs-other", ownerWindowId: "win-2" },
+  ]);
+  const reconciled = await reconcilePersistedBrowserWorkbench("conv-lifecycle");
+  expect(reconciled.ownedElsewhereIds.has("tab-other")).toBe(true);
+  expect(getOwnedElsewhereBrowserTabIds("conv-lifecycle").has("tab-other")).toBe(true);
+  const afterReconcile = readBrowserWorkbench("conv-lifecycle")!;
+  expect(afterReconcile.tabs.find(t => t.id === "tab-live")?.isSuspended).toBe(false);
+  expect(afterReconcile.tabs.find(t => t.id === "tab-snap")).toMatchObject({
+    isSuspended: true,
+    sessionState: "suspended",
+    url: "https://snap.example/page2",
+    canGoBack: true,
+    canGoForward: true,
+  });
+  expect(afterReconcile.tabs.find(t => t.id === "tab-snap")?.navigation?.entries).toHaveLength(3);
+  expect(afterReconcile.tabs.find(t => t.id === "tab-miss")?.browserStorageId).toBeUndefined();
+
+  // 3) Restore suspended tab via restoreTab IPC
+  native.restoreTab.mockResolvedValueOnce({
+    restored: true,
+    browserStorageId: "bs-snap",
+    snapshot: {
+      url: "https://snap.example/page2",
+      title: "Snap Page 2",
+      canGoBack: true,
+      canGoForward: true,
+      navigation: {
+        currentIndex: 1,
+        entries: [
+          { url: "https://snap.example/page1", title: "Page 1" },
+          { url: "https://snap.example/page2", title: "Snap Page 2" },
+          { url: "https://snap.example/page3", title: "Page 3" },
+        ],
+      },
+    },
+  });
+  const restoreRes = await restoreBrowserWorkbenchTab("conv-lifecycle", "tab-snap");
+  expect(restoreRes?.restored).toBe(true);
+  expect(readBrowserWorkbench("conv-lifecycle")?.tabs.find(t => t.id === "tab-snap")).toMatchObject({
+    isSuspended: false,
+    sessionState: "live-detached",
+    canGoBack: true,
+    canGoForward: true,
+  });
 });

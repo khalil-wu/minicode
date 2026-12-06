@@ -63,6 +63,7 @@ from .editor_language import (
     editor_language_apply_edit_result,
     editor_language_lifecycle,
     editor_language_request,
+    editor_language_status,
 )
 from .editor_ai import (
     EditorCompletionRequest,
@@ -111,6 +112,71 @@ class WorkspaceLatexCompileRequest(BaseModel):
     path: str = Field(..., min_length=1)
 
 
+class WorkspacePullRequestCreateRequest(BaseModel):
+    title: str = Field(..., min_length=1)
+    body: str = ""
+    base: str | None = None
+    head: str | None = None
+    draft: bool = False
+    reviewers: list[str] = Field(default_factory=list)
+    labels: list[str] = Field(default_factory=list)
+
+
+class WorkspacePullRequestMergeRequest(BaseModel):
+    method: Literal["merge", "squash", "rebase"] = "merge"
+    head_sha: str | None = None
+    commit_title: str | None = None
+
+
+class WorkspacePullRequestAutoMergeRequest(BaseModel):
+    enabled: bool
+    method: Literal["merge", "squash", "rebase"] = "merge"
+
+
+class WorkspacePullRequestReviewRequest(BaseModel):
+    event: Literal["APPROVE", "REQUEST_CHANGES", "COMMENT"]
+    body: str = ""
+    head_sha: str | None = None
+    comments: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class WorkspacePullRequestStateRequest(BaseModel):
+    action: Literal["ready", "draft", "close", "reopen"]
+
+
+class WorkspacePullRequestDescriptionRequest(BaseModel):
+    body: str
+    title: str | None = None
+
+
+class WorkspacePullRequestLabelsRequest(BaseModel):
+    add: list[str] = Field(default_factory=list)
+    remove: list[str] = Field(default_factory=list)
+
+
+class WorkspacePullRequestReviewersRequest(BaseModel):
+    add: list[str] = Field(default_factory=list)
+    remove: list[str] = Field(default_factory=list)
+
+
+class WorkspacePullRequestCommentRequest(BaseModel):
+    body: str = Field(..., min_length=1)
+    path: str | None = None
+    line: int | None = None
+    inReplyTo: str | None = None
+    in_reply_to: str | None = None
+
+
+class WorkspacePullRequestResolveThreadRequest(BaseModel):
+    resolved: bool = True
+
+
+class WorkspaceGitLabMergeRequest(BaseModel):
+    method: Literal["merge", "squash", "rebase"] = "merge"
+    auto_merge: bool = False
+    commit_title: str | None = None
+
+
 def create_workspace_router() -> APIRouter:
     remote_ripgrep = RemoteRipgrep()
     @asynccontextmanager
@@ -119,6 +185,9 @@ def create_workspace_router() -> APIRouter:
             yield
         finally:
             await remote_ripgrep.aclose()
+            from .dap_debugger import get_dap_session_manager
+
+            await get_dap_session_manager().aclose_all()
     router = APIRouter(prefix="/api/workspace", tags=["workspace"], lifespan=lifespan)
 
     def _service(workspace_root: str) -> WorkspaceService:
@@ -285,7 +354,7 @@ def create_workspace_router() -> APIRouter:
     ) -> WorkspaceTreeResponse:
         # Directory walks stay off the event loop (cc refreshes file
         # suggestions in the background; to_thread is the minimal equivalent).
-        return await _call(service, "list_tree", path)
+        return await _call(service, "list_tree", path.strip() or ".")
 
     def _browser_service(session_id: str, conversation_id: str, execution_cwd: str, selected_root: str | None = None) -> WorkspaceService:
         from backend.api import _state
@@ -324,7 +393,7 @@ def create_workspace_router() -> APIRouter:
         path: str = Query(".", min_length=1),
         service=Depends(_request_service),
     ) -> WorkspaceTreeResponse:
-        return await _call(service, "list_tree", path)
+        return await _call(service, "list_tree", path.strip() or ".")
 
     @router.get("/browser-file", response_model=WorkspaceFileResponse)
     async def projectless_browser_file_api(
@@ -471,8 +540,10 @@ def create_workspace_router() -> APIRouter:
     @router.post("/tests/run")
     async def workspace_tests_run_api(
         request: WorkspaceTestRunRequest,
+        workspace_root: str = Query(..., min_length=1),
         service=Depends(_request_service),
     ) -> dict[str, Any]:
+        del workspace_root
         if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
             raise HTTPException(status_code=501, detail="Remote workspace test execution is unavailable.")
         from .test_discovery import run_workspace_test
@@ -510,8 +581,10 @@ def create_workspace_router() -> APIRouter:
     @router.post("/debug/launch")
     async def workspace_debug_launch_api(
         request: WorkspaceDebugLaunchRequest,
+        workspace_root: str = Query(..., min_length=1),
         service=Depends(_request_service),
     ) -> dict[str, Any]:
+        del workspace_root
         if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
             raise HTTPException(status_code=501, detail="Remote workspace DAP debugging is unavailable.")
         from .dap_debugger import get_dap_session_manager
@@ -530,21 +603,27 @@ def create_workspace_router() -> APIRouter:
         except RuntimeError as exc:
             raise HTTPException(status_code=500, detail=str(exc)) from exc
 
+    def _owned_dap_session(session_id: str, service: Any):
+        local_root = _local_service(service).workspace_root_path()
+        from .dap_debugger import get_dap_session_manager
+
+        try:
+            return get_dap_session_manager().get_for_workspace(session_id, local_root)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+
     @router.get("/debug/sessions/{session_id}")
     async def workspace_debug_session_api(
         session_id: str,
         workspace_root: str = Query(..., min_length=1),
         service=Depends(_request_service),
     ) -> dict[str, Any]:
+        del workspace_root
         if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
             raise HTTPException(status_code=501, detail="Remote workspace DAP debugging is unavailable.")
-        _local_service(service)
-        from .dap_debugger import get_dap_session_manager
-
-        try:
-            return get_dap_session_manager().get(session_id).snapshot()
-        except KeyError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return _owned_dap_session(session_id, service).snapshot()
 
     @router.post("/debug/sessions/{session_id}/breakpoints")
     async def workspace_debug_breakpoints_api(
@@ -553,21 +632,17 @@ def create_workspace_router() -> APIRouter:
         workspace_root: str = Query(..., min_length=1),
         service=Depends(_request_service),
     ) -> dict[str, Any]:
+        del workspace_root
         if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
             raise HTTPException(status_code=501, detail="Remote workspace DAP debugging is unavailable.")
-        _local_service(service)
-        from .dap_debugger import get_dap_session_manager
-
+        session = _owned_dap_session(session_id, service)
         try:
-            session = get_dap_session_manager().get(session_id)
             bps = await session.set_breakpoints(
                 request.path,
                 request.lines,
                 conditions=request.conditions,
             )
             return {"breakpoints": bps, "session": session.snapshot()}
-        except KeyError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -578,16 +653,12 @@ def create_workspace_router() -> APIRouter:
         workspace_root: str = Query(..., min_length=1),
         service=Depends(_request_service),
     ) -> dict[str, Any]:
+        del workspace_root
         if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
             raise HTTPException(status_code=501, detail="Remote workspace DAP debugging is unavailable.")
-        _local_service(service)
-        from .dap_debugger import get_dap_session_manager
-
+        session = _owned_dap_session(session_id, service)
         try:
-            session = get_dap_session_manager().get(session_id)
             return await session.control(request.action)
-        except KeyError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -598,16 +669,12 @@ def create_workspace_router() -> APIRouter:
         workspace_root: str = Query(..., min_length=1),
         service=Depends(_request_service),
     ) -> dict[str, Any]:
+        del workspace_root
         if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
             raise HTTPException(status_code=501, detail="Remote workspace DAP debugging is unavailable.")
-        _local_service(service)
-        from .dap_debugger import get_dap_session_manager
-
+        session = _owned_dap_session(session_id, service)
         try:
-            session = get_dap_session_manager().get(session_id)
             return await session.evaluate(request.expression, frame_id=request.frame_id)
-        except KeyError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
         except (ValueError, RuntimeError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -618,16 +685,12 @@ def create_workspace_router() -> APIRouter:
         workspace_root: str = Query(..., min_length=1),
         service=Depends(_request_service),
     ) -> dict[str, Any]:
+        del workspace_root
         if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
             raise HTTPException(status_code=501, detail="Remote workspace DAP debugging is unavailable.")
-        _local_service(service)
-        from .dap_debugger import get_dap_session_manager
-
+        session = _owned_dap_session(session_id, service)
         try:
-            session = get_dap_session_manager().get(session_id)
             return {"variables": await session.get_frame_variables(frame_id)}
-        except KeyError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
         except (ValueError, RuntimeError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -638,18 +701,23 @@ def create_workspace_router() -> APIRouter:
         workspace_root: str = Query(..., min_length=1),
         service=Depends(_request_service),
     ) -> dict[str, Any]:
+        del workspace_root
         if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
             raise HTTPException(status_code=501, detail="Remote workspace DAP debugging is unavailable.")
-        _local_service(service)
-        from .dap_debugger import get_dap_session_manager
-
+        session = _owned_dap_session(session_id, service)
         try:
-            session = get_dap_session_manager().get(session_id)
             return {"variables": await session.get_variables(variables_reference)}
-        except KeyError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
         except (ValueError, RuntimeError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.get("/language/status")
+    async def workspace_language_status_api(
+        workspace_root: str = Query(..., min_length=1),
+        language: str = Query(..., min_length=1),
+        service=Depends(_request_service),
+    ) -> dict[str, Any]:
+        target = service if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote else _local_service(service)
+        return await editor_language_status(target, language=language)
 
     @router.get("/language/servers")
     async def workspace_language_servers_api(
@@ -740,7 +808,7 @@ def create_workspace_router() -> APIRouter:
         if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
             from .executor_environment import executor_environment_setup
             return await executor_environment_setup(service, request)
-        return environment_setup_response(_local_service(service).workspace_root_path(), request)
+        return environment_setup_response(_local_service(service).workspace_root_path(), request, service=service)
 
     @router.post("/git/delivery")
     async def workspace_git_delivery_action(request: GitDeliveryRequest, http_request: Request, workspace_root: str = Query(..., min_length=1), service=Depends(_request_service)):
@@ -779,14 +847,56 @@ def create_workspace_router() -> APIRouter:
         workspace_root: str = Query(..., min_length=1),
         state: str = Query(default="open"),
         limit: int = Query(default=30, ge=1, le=100),
+        provider: Literal["github", "gitlab", "auto"] = Query(default="github"),
         service=Depends(_request_service),
     ) -> dict[str, Any]:
         if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
             raise HTTPException(status_code=501, detail="Remote Pull Requests lookup is unavailable.")
-        from backend.services.github_service import GitHubCommandError, list_pull_requests
+        from backend.services.github_service import (
+            GitHubCommandError,
+            github_repository_context,
+            gitlab_repository_context,
+            list_gitlab_merge_requests,
+            list_pull_requests,
+        )
+
+        root_path = _local_service(service).workspace_root_path()
+        try:
+            if provider == "gitlab":
+                return await list_gitlab_merge_requests(root_path, state=state, limit=limit)
+            if provider == "auto":
+                gh_ctx = await github_repository_context(root_path)
+                if not gh_ctx.get("eligible"):
+                    gl_ctx = await gitlab_repository_context(root_path)
+                    if gl_ctx.get("eligible"):
+                        return await list_gitlab_merge_requests(root_path, state=state, limit=limit)
+            return await list_pull_requests(root_path, state=state, limit=limit)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except GitHubCommandError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @router.post("/github/prs")
+    async def workspace_github_pr_create_api(
+        request: WorkspacePullRequestCreateRequest,
+        workspace_root: str = Query(..., min_length=1),
+        service=Depends(_request_service),
+    ) -> dict[str, Any]:
+        if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
+            raise HTTPException(status_code=501, detail="Remote Pull Request creation is unavailable.")
+        from backend.services.github_service import GitHubCommandError, create_pull_request
 
         try:
-            return await list_pull_requests(_local_service(service).workspace_root_path(), state=state, limit=limit)
+            return await create_pull_request(
+                _local_service(service).workspace_root_path(),
+                title=request.title,
+                body=request.body,
+                base=request.base,
+                head=request.head,
+                draft=request.draft,
+                reviewers=request.reviewers,
+                labels=request.labels,
+            )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except GitHubCommandError as exc:
@@ -796,14 +906,30 @@ def create_workspace_router() -> APIRouter:
     async def workspace_github_pr_detail_api(
         number: int,
         workspace_root: str = Query(..., min_length=1),
+        provider: Literal["github", "gitlab", "auto"] = Query(default="github"),
         service=Depends(_request_service),
     ) -> dict[str, Any]:
         if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
             raise HTTPException(status_code=501, detail="Remote Pull Requests lookup is unavailable.")
-        from backend.services.github_service import GitHubCommandError, get_pull_request_detail
+        from backend.services.github_service import (
+            GitHubCommandError,
+            get_gitlab_merge_request_detail,
+            get_pull_request_detail,
+            github_repository_context,
+            gitlab_repository_context,
+        )
 
+        root_path = _local_service(service).workspace_root_path()
         try:
-            return await get_pull_request_detail(_local_service(service).workspace_root_path(), number)
+            if provider == "gitlab":
+                return await get_gitlab_merge_request_detail(root_path, number)
+            if provider == "auto":
+                gh_ctx = await github_repository_context(root_path)
+                if not gh_ctx.get("eligible"):
+                    gl_ctx = await gitlab_repository_context(root_path)
+                    if gl_ctx.get("eligible"):
+                        return await get_gitlab_merge_request_detail(root_path, number)
+            return await get_pull_request_detail(root_path, number)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except GitHubCommandError as exc:
@@ -821,6 +947,338 @@ def create_workspace_router() -> APIRouter:
 
         try:
             return await checkout_pull_request(_local_service(service).workspace_root_path(), number)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except GitHubCommandError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @router.post("/github/prs/{number}/merge")
+    async def workspace_github_pr_merge_api(
+        number: int,
+        request: WorkspacePullRequestMergeRequest,
+        workspace_root: str = Query(..., min_length=1),
+        service=Depends(_request_service),
+    ) -> dict[str, Any]:
+        if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
+            raise HTTPException(status_code=501, detail="Remote Pull Request merge is unavailable.")
+        from backend.services.github_service import GitHubCommandError, merge_pull_request
+
+        try:
+            return await merge_pull_request(
+                _local_service(service).workspace_root_path(),
+                number,
+                method=request.method,
+                head_sha=request.head_sha,
+                commit_title=request.commit_title,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except GitHubCommandError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @router.post("/github/prs/{number}/auto-merge")
+    async def workspace_github_pr_auto_merge_api(
+        number: int,
+        request: WorkspacePullRequestAutoMergeRequest,
+        workspace_root: str = Query(..., min_length=1),
+        service=Depends(_request_service),
+    ) -> dict[str, Any]:
+        if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
+            raise HTTPException(status_code=501, detail="Remote Pull Request auto-merge is unavailable.")
+        from backend.services.github_service import GitHubCommandError, set_pull_request_auto_merge
+
+        try:
+            return await set_pull_request_auto_merge(
+                _local_service(service).workspace_root_path(),
+                number,
+                enabled=request.enabled,
+                method=request.method,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except GitHubCommandError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @router.post("/github/prs/{number}/review")
+    async def workspace_github_pr_review_api(
+        number: int,
+        request: WorkspacePullRequestReviewRequest,
+        workspace_root: str = Query(..., min_length=1),
+        service=Depends(_request_service),
+    ) -> dict[str, Any]:
+        if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
+            raise HTTPException(status_code=501, detail="Remote Pull Request review submission is unavailable.")
+        from backend.services.github_service import GitHubCommandError, submit_pull_request_review
+
+        try:
+            return await submit_pull_request_review(
+                _local_service(service).workspace_root_path(),
+                number,
+                event=request.event,
+                body=request.body,
+                head_sha=request.head_sha,
+                comments=request.comments,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except GitHubCommandError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @router.post("/github/prs/{number}/state")
+    async def workspace_github_pr_state_api(
+        number: int,
+        request: WorkspacePullRequestStateRequest,
+        workspace_root: str = Query(..., min_length=1),
+        service=Depends(_request_service),
+    ) -> dict[str, Any]:
+        if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
+            raise HTTPException(status_code=501, detail="Remote Pull Request state update is unavailable.")
+        from backend.services.github_service import GitHubCommandError, update_pull_request_state
+
+        try:
+            return await update_pull_request_state(
+                _local_service(service).workspace_root_path(),
+                number,
+                action=request.action,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except GitHubCommandError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @router.patch("/github/prs/{number}/description")
+    async def workspace_github_pr_description_api(
+        number: int,
+        request: WorkspacePullRequestDescriptionRequest,
+        workspace_root: str = Query(..., min_length=1),
+        service=Depends(_request_service),
+    ) -> dict[str, Any]:
+        if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
+            raise HTTPException(status_code=501, detail="Remote Pull Request description update is unavailable.")
+        from backend.services.github_service import GitHubCommandError, update_pull_request_description
+
+        try:
+            return await update_pull_request_description(
+                _local_service(service).workspace_root_path(),
+                number,
+                body=request.body,
+                title=request.title,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except GitHubCommandError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @router.post("/github/prs/{number}/labels")
+    async def workspace_github_pr_labels_api(
+        number: int,
+        request: WorkspacePullRequestLabelsRequest,
+        workspace_root: str = Query(..., min_length=1),
+        service=Depends(_request_service),
+    ) -> dict[str, Any]:
+        if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
+            raise HTTPException(status_code=501, detail="Remote Pull Request label update is unavailable.")
+        from backend.services.github_service import GitHubCommandError, update_pull_request_labels
+
+        try:
+            return await update_pull_request_labels(
+                _local_service(service).workspace_root_path(),
+                number,
+                add=request.add,
+                remove=request.remove,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except GitHubCommandError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @router.post("/github/prs/{number}/reviewers")
+    async def workspace_github_pr_reviewers_api(
+        number: int,
+        request: WorkspacePullRequestReviewersRequest,
+        workspace_root: str = Query(..., min_length=1),
+        service=Depends(_request_service),
+    ) -> dict[str, Any]:
+        if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
+            raise HTTPException(status_code=501, detail="Remote Pull Request reviewer update is unavailable.")
+        from backend.services.github_service import GitHubCommandError, update_pull_request_reviewers
+
+        try:
+            return await update_pull_request_reviewers(
+                _local_service(service).workspace_root_path(),
+                number,
+                add=request.add,
+                remove=request.remove,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except GitHubCommandError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @router.post("/github/prs/{number}/comments")
+    async def workspace_github_pr_comments_api(
+        number: int,
+        request: WorkspacePullRequestCommentRequest,
+        workspace_root: str = Query(..., min_length=1),
+        service=Depends(_request_service),
+    ) -> dict[str, Any]:
+        if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
+            raise HTTPException(status_code=501, detail="Remote Pull Request comments are unavailable.")
+        from backend.services.github_service import GitHubCommandError, post_pull_request_comment
+
+        try:
+            return await post_pull_request_comment(
+                _local_service(service).workspace_root_path(),
+                number,
+                body=request.body,
+                path=request.path,
+                line=request.line,
+                in_reply_to=request.inReplyTo or request.in_reply_to,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except GitHubCommandError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @router.post("/github/prs/{number}/comments/{comment_id}/resolve")
+    async def workspace_github_pr_resolve_thread_api(
+        number: int,
+        comment_id: str,
+        request: WorkspacePullRequestResolveThreadRequest,
+        workspace_root: str = Query(..., min_length=1),
+        service=Depends(_request_service),
+    ) -> dict[str, Any]:
+        if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
+            raise HTTPException(status_code=501, detail="Remote Pull Request thread resolution is unavailable.")
+        from backend.services.github_service import GitHubCommandError, resolve_pull_request_thread
+
+        try:
+            return await resolve_pull_request_thread(
+                _local_service(service).workspace_root_path(),
+                number,
+                comment_id,
+                resolved=request.resolved,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except GitHubCommandError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @router.get("/gitlab/mrs")
+    async def workspace_gitlab_mrs_api(
+        workspace_root: str = Query(..., min_length=1),
+        state: str = Query(default="open"),
+        limit: int = Query(default=30, ge=1, le=100),
+        service=Depends(_request_service),
+    ) -> dict[str, Any]:
+        if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
+            raise HTTPException(status_code=501, detail="Remote GitLab Merge Requests lookup is unavailable.")
+        from backend.services.github_service import GitHubCommandError, list_gitlab_merge_requests
+
+        try:
+            return await list_gitlab_merge_requests(_local_service(service).workspace_root_path(), state=state, limit=limit)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except GitHubCommandError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @router.get("/gitlab/mrs/{number}")
+    async def workspace_gitlab_mr_detail_api(
+        number: int,
+        workspace_root: str = Query(..., min_length=1),
+        service=Depends(_request_service),
+    ) -> dict[str, Any]:
+        if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
+            raise HTTPException(status_code=501, detail="Remote GitLab Merge Request lookup is unavailable.")
+        from backend.services.github_service import GitHubCommandError, get_gitlab_merge_request_detail
+
+        try:
+            return await get_gitlab_merge_request_detail(_local_service(service).workspace_root_path(), number)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except GitHubCommandError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @router.post("/gitlab/mrs/{number}/checkout")
+    async def workspace_gitlab_mr_checkout_api(
+        number: int,
+        workspace_root: str = Query(..., min_length=1),
+        service=Depends(_request_service),
+    ) -> dict[str, Any]:
+        if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
+            raise HTTPException(status_code=501, detail="Remote GitLab Merge Request checkout is unavailable.")
+        from backend.services.github_service import GitHubCommandError, checkout_gitlab_merge_request
+
+        try:
+            return await checkout_gitlab_merge_request(_local_service(service).workspace_root_path(), number)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except GitHubCommandError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @router.post("/gitlab/mrs/{number}/comments")
+    async def workspace_gitlab_mr_comments_api(
+        number: int,
+        request: WorkspacePullRequestCommentRequest,
+        workspace_root: str = Query(..., min_length=1),
+        service=Depends(_request_service),
+    ) -> dict[str, Any]:
+        if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
+            raise HTTPException(status_code=501, detail="Remote GitLab Merge Request comments are unavailable.")
+        from backend.services.github_service import GitHubCommandError, post_gitlab_merge_request_comment
+
+        try:
+            return await post_gitlab_merge_request_comment(
+                _local_service(service).workspace_root_path(),
+                number,
+                body=request.body,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except GitHubCommandError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @router.post("/gitlab/mrs/{number}/merge")
+    async def workspace_gitlab_mr_merge_api(
+        number: int,
+        request: WorkspaceGitLabMergeRequest,
+        workspace_root: str = Query(..., min_length=1),
+        service=Depends(_request_service),
+    ) -> dict[str, Any]:
+        if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
+            raise HTTPException(status_code=501, detail="Remote GitLab Merge Request merge is unavailable.")
+        from backend.services.github_service import GitHubCommandError, merge_gitlab_merge_request
+
+        try:
+            return await merge_gitlab_merge_request(
+                _local_service(service).workspace_root_path(),
+                number,
+                method=request.method,
+                auto_merge=request.auto_merge,
+                commit_title=request.commit_title,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except GitHubCommandError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @router.post("/gitlab/mrs/{number}/state")
+    async def workspace_gitlab_mr_state_api(
+        number: int,
+        request: WorkspacePullRequestStateRequest,
+        workspace_root: str = Query(..., min_length=1),
+        service=Depends(_request_service),
+    ) -> dict[str, Any]:
+        if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
+            raise HTTPException(status_code=501, detail="Remote GitLab Merge Request state update is unavailable.")
+        from backend.services.github_service import GitHubCommandError, update_gitlab_merge_request_state
+
+        try:
+            return await update_gitlab_merge_request_state(
+                _local_service(service).workspace_root_path(),
+                number,
+                action=request.action,
+            )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except GitHubCommandError as exc:
@@ -921,13 +1379,14 @@ def create_workspace_router() -> APIRouter:
         service=Depends(_request_service),
     ) -> dict[str, object]:
         """Return a bounded paginated binary slice encoded as base64 for Hex viewer."""
-        if isinstance(service, ExecutorEditorService):
+        if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
             raise HTTPException(status_code=501, detail="远端执行环境暂不支持分页十六进制读取。")
+        local = _local_service(service)
 
         def _read_page() -> dict[str, object]:
-            resolved = service.resolve_workspace_path(path, follow_final_symlink=False)
-            service.ensure_editor_file_allowed(
-                service.workspace_root_path() / service.normalize_workspace_relative(path),
+            resolved = local.resolve_workspace_path(path, follow_final_symlink=False)
+            local.ensure_editor_file_allowed(
+                local.workspace_root_path() / local.normalize_workspace_relative(path),
                 operation="read",
                 resolved_path=resolved,
             )
@@ -1149,7 +1608,7 @@ def create_workspace_router() -> APIRouter:
     ):
         from .delivery import workspace_git_blame
 
-        if isinstance(service, ExecutorEditorService):
+        if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
             return {"available": False, "lines": []}
         root, _ = await asyncio.to_thread(_resolve_git_root, path, workspace_root)
         local_service = _service(str(root))
@@ -1171,7 +1630,7 @@ def create_workspace_router() -> APIRouter:
     ):
         from .delivery import workspace_git_log
 
-        if isinstance(service, ExecutorEditorService):
+        if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
             return {"is_git_repo": False, "commits": [], "has_more": False, "tags": []}
         root, _ = await asyncio.to_thread(_resolve_git_root, path, workspace_root)
         return await workspace_git_log(root, limit=limit, skip=skip)
@@ -1184,7 +1643,7 @@ def create_workspace_router() -> APIRouter:
     ):
         from .timeline import list_file_snapshots
 
-        if isinstance(service, ExecutorEditorService):
+        if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
             return {"available": False, "snapshots": []}
         local = _local_service(service)
         target = local.resolve_workspace_path(path)
@@ -1209,7 +1668,7 @@ def create_workspace_router() -> APIRouter:
     ):
         from .timeline import read_file_snapshot
 
-        if isinstance(service, ExecutorEditorService):
+        if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
             raise HTTPException(status_code=501, detail="Remote executor does not support local file timeline.")
         local = _local_service(service)
         target = local.resolve_workspace_path(path)
@@ -1274,13 +1733,100 @@ def create_workspace_router() -> APIRouter:
             ))
         )
 
+    async def _request_worktree_snapshot_service(request: Request):
+        """Resolve worktree snapshot/restore target even when the managed worktree dir was deleted,
+        while strictly enforcing `is_workspace_trusted` via `_service(...)` on every local root/repo_root."""
+        from backend.api import _state
+        from backend.environments.errors import ExecutorError, ExecutorRpcError
+        from backend.sandbox.runner import SandboxUnavailableError
+        from backend.services.workspace_api_service import capture_workspace_execution
+        from backend.services.worktree_settings_service import resolve_managed_worktree_repo_root
+        from backend.workspace.executor_editor import ExecutorEditorService
+        from backend.workspace.executor_paths import ExecutorPath
+
+        params = request.query_params
+        session_id = params.get("session_id", "")
+        conversation_id = params.get("conversation_id", "")
+        root = str(params.get("workspace_root") or params.get("execution_cwd") or "").strip()
+        worktree_path = str(params.get("worktree_path") or "").strip()
+        explicit_repo_root = str(params.get("repo_root") or "").strip()
+        if not root:
+            raise HTTPException(status_code=422, detail="workspace_root is required")
+
+        conversation = None
+        env_param = str(params.get("environment_id") or "").strip()
+        is_remote_env_param = bool(env_param) and env_param != "local"
+        if session_id or conversation_id:
+            if not session_id or not conversation_id:
+                raise HTTPException(422, "session_id and conversation_id are required together.")
+            session = _state.ws_manager.get_session(session_id)
+            if session is None:
+                raise HTTPException(404, "Session is not connected.")
+            if conversation_id != session.active_conversation_id:
+                raise HTTPException(409, "Workspace conversation owner is stale.")
+            conversation = await asyncio.to_thread(session.conversation_repo.get_conversation_summary, conversation_id)
+            if conversation is None or conversation.archived:
+                raise HTTPException(404, "The target conversation is not available.")
+            conv_env = str(getattr(conversation, "environment_id", "") or "").strip()
+            needs_remote_capture = (
+                root.startswith("file:")
+                or is_remote_env_param
+                or (bool(conv_env) and conv_env != "local")
+            )
+            if needs_remote_capture:
+                try:
+                    async with capture_workspace_execution(session, conversation_id, environment_id=params.get("environment_id")) as context:
+                        if context is not None and context.turn_environment.is_remote:
+                            scope = context.permission.environment_scope
+                            if root.startswith("file:") and ExecutorPath.parse(root) != ExecutorPath.parse(scope.cwd_uri):
+                                raise HTTPException(409, "Workspace execution owner is stale.")
+                            async with ExecutorEditorService(context, application_config=session.config) as service:
+                                yield service
+                            return
+                except (ExecutorError, ExecutorRpcError, SandboxUnavailableError) as error:
+                    raise HTTPException(409, str(error)) from error
+        else:
+            configured = _state.bootstrap.environment_manager if _state.bootstrap is not None else None
+            if root.startswith("file:") or is_remote_env_param or configured is not None and configured.default_environment_id != "local":
+                raise HTTPException(409, "A connected session and conversation owner are required for executor workspace access.")
+
+        if root.startswith("file:") or is_remote_env_param:
+            raise HTTPException(409, "No usable execution environment is attached to this workspace URI.")
+
+        effective_root = ""
+        if explicit_repo_root:
+            effective_root = str(Path(explicit_repo_root).expanduser().resolve(strict=False))
+        else:
+            derived = resolve_managed_worktree_repo_root(worktree_path or root)
+            if not derived and worktree_path:
+                derived = resolve_managed_worktree_repo_root(root)
+            if derived:
+                effective_root = derived
+            elif not Path(root).expanduser().resolve(strict=False).is_dir() and conversation is not None:
+                fallback = (
+                    getattr(conversation, "worktree_repo_root", None)
+                    or resolve_managed_worktree_repo_root(
+                        str(getattr(conversation, "worktree_path", "") or getattr(conversation, "execution_cwd", "") or "")
+                    )
+                    or getattr(conversation, "workspace_root", None)
+                )
+                if fallback and not str(fallback).startswith("file:"):
+                    effective_root = str(fallback)
+            if not effective_root:
+                effective_root = root
+        # Always enforce existence + `is_workspace_trusted` on the final target root.
+        yield _service(effective_root)
+
     @router.get("/git/worktree/snapshots", response_model=WorkspaceGitWorktreeSnapshotsResponse)
     async def git_worktree_snapshots_api(
         conversation_id: str | None = Query(None),
         workspace_root: str = Query(..., min_length=1),
-        service=Depends(_request_service),
+        worktree_path: str | None = Query(None),
+        repo_root: str | None = Query(None),
+        service=Depends(_request_worktree_snapshot_service),
     ) -> WorkspaceGitWorktreeSnapshotsResponse:
         """List pre-deletion worktree snapshots, newest first."""
+        del workspace_root
         if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
             from .executor_worktree import executor_worktree_action
             return WorkspaceGitWorktreeSnapshotsResponse(**(await executor_worktree_action(service, "snapshots", conversation_id=conversation_id)))
@@ -1289,6 +1835,8 @@ def create_workspace_router() -> APIRouter:
             workspace_git_worktree_snapshots_payload,
             root,
             conversation_id,
+            worktree_path=worktree_path,
+            repo_root=str(root),
         )
         return WorkspaceGitWorktreeSnapshotsResponse(**payload)
 
@@ -1297,18 +1845,21 @@ def create_workspace_router() -> APIRouter:
         request: WorkspaceGitWorktreeRestoreRequest,
         http_request: Request,
         workspace_root: str = Query(..., min_length=1),
-        service=Depends(_request_service),
+        repo_root: str | None = Query(None),
+        service=Depends(_request_worktree_snapshot_service),
     ) -> WorkspaceGitWorktreeRestoreResponse:
         """Restore a worktree snapshot to a detached worktree."""
+        del workspace_root, repo_root
         if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
             from .executor_worktree import executor_worktree_action
             from .executor_commands import workbench_http_request
             return WorkspaceGitWorktreeRestoreResponse(**(await workbench_http_request(http_request,
                 executor_worktree_action(service, "restore", snapshot_id=request.snapshot_id, dest=request.dest))))
+        effective_root = await asyncio.to_thread(_local_service(service).workspace_root_path)
         return WorkspaceGitWorktreeRestoreResponse(
             **(await to_thread_cancel_safe(
                 restore_workspace_git_worktree_snapshot_payload,
-                root=_local_service(service).workspace_root_path(),
+                root=effective_root,
                 snapshot_id=request.snapshot_id,
                 dest=request.dest,
             ))

@@ -1,8 +1,11 @@
 """Source V1/V2/V3 WebSocket and WebRTC/existing-call sideband consumers."""
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass, field, replace
 import json
+import logging
+from typing import Any
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 
 import httpx
@@ -13,6 +16,9 @@ from backend.llm.proxy_policy import provider_httpx_proxy_kwargs, provider_proxy
 from backend.agent.guardian.truncation import truncate_guardian_text
 from backend.realtime.protocol import Start, V1_VOICES, V2_VOICES, context_chunks, input_text, text_message
 from backend.application_network import application_network_policy, application_http_client, application_websocket_connect
+
+logger = logging.getLogger(__name__)
+SIDEBAND_TRANSPORT_CLOSE_TIMEOUT_SECONDS = 5.0
 
 
 def websocket_url(base: str, version: str, model: str | None = None, call_id: str | None = None) -> str:
@@ -67,6 +73,9 @@ class RealtimeConfig:
     startup_context: str | None = None
     start_instructions: str | None = None
     network_policy: object = field(default_factory=application_network_policy, repr=False, compare=False)
+    audio_microphone: str | None = None
+    audio_speaker: str | None = None
+    audio_microphone_channel: int | tuple[int, ...] | None = None
 
     def __post_init__(self):
         if self.version not in {"v1", "v2", "v3"}:
@@ -81,12 +90,26 @@ class RealtimeConfig:
             if self.session_type == "conversational":
                 transports.append("webrtc")
             transports.append("existingCall")
-        return {"enabled": self.enabled, "configured": configured,
+        payload = {"enabled": self.enabled, "configured": configured,
             "transports": transports if configured and self.enabled else [],
             "version": self.version, "model": self.model or ("gpt-live-1-codex" if self.version == "v3" else "gpt-realtime-1.5"),
             "inputSampleRate": 24000, "inputChannels": 1,
             "transportVersions": {"websocket": ["v1", "v2", "v3"],
                 "webrtc": ["v1", "v3"] if self.session_type == "conversational" else [], "existingCall": ["v1", "v3"]}}
+        audio_info: dict[str, Any] = {}
+        if self.audio_microphone is not None:
+            audio_info["microphone"] = self.audio_microphone
+        if self.audio_speaker is not None:
+            audio_info["speaker"] = self.audio_speaker
+        if self.audio_microphone_channel is not None:
+            audio_info["microphoneChannel"] = (
+                list(self.audio_microphone_channel)
+                if isinstance(self.audio_microphone_channel, tuple)
+                else self.audio_microphone_channel
+            )
+        if audio_info:
+            payload["audio"] = audio_info
+        return payload
 
 
 BACKGROUND_DESCRIPTION = "Send a user request to the background agent. Use this as the default action. Do not rephrase the user's ask or rewrite it in your own words; pass along the user's own words. If the background agent is idle, this starts a new task and returns the final result to the user. If the background agent is already working on a task, this sends the request as guidance to steer that previous task. If the user asks to do something next, later, after this, or once current work finishes, call this tool so the work is actually queued instead of merely promising to do it later."
@@ -148,6 +171,7 @@ class RealtimeConnection:
         self.session = {} if start.transport.type == "existingCall" else session_config(start, session_voice, self.version, instructions)
         self.socket = None
         self.sdp = None
+        self.call_id: str | None = start.transport.call_id if start.transport.type == "existingCall" else None
         self.session_id = start.realtime_session_id or start.thread_id
         self.response_active = False
         self.response_pending = False
@@ -156,6 +180,10 @@ class RealtimeConnection:
         self.headers["originator"] = "minicode-desktop"
         if self.version in {"v1", "v3"}:
             self.headers["openai-alpha"] = "quicksilver=v2" if self.version == "v3" else "quicksilver=v1"
+
+    @property
+    def is_sideband(self) -> bool:
+        return self.start.transport.type in {"existingCall", "webrtc"}
 
     async def open(self):
         call_id = self.start.transport.call_id if self.start.transport.type == "existingCall" else None
@@ -175,6 +203,7 @@ class RealtimeConnection:
                 response.raise_for_status()
                 self.sdp = response.text
                 call_id = urlsplit(response.headers["location"]).path.rstrip("/").rsplit("/", 1)[-1]
+        self.call_id = call_id
         model = None if call_id is not None else self.start.model or self.config.model or ("gpt-live-1-codex" if self.version == "v3" else "gpt-realtime-1.5")
         url = websocket_url(self.config.base_url, self.version, model, call_id)
         self.socket = await application_websocket_connect(url, connect, policy=self.config.network_policy,
@@ -189,12 +218,29 @@ class RealtimeConnection:
                     raise ValueError("frameless realtime session received an event before session.started")
                 self.session_id = first["session"]["id"]
         except BaseException:
-            await self.socket.close()
+            await self.close_transport()
             raise
         return self
 
+    async def reconnect_sideband(self):
+        if not self.is_sideband or not self.call_id:
+            raise ValueError("realtime sideband reconnect requires an attached call_id")
+        await self.close_transport()
+        url = websocket_url(self.config.base_url, self.version, None, self.call_id)
+        self.socket = await application_websocket_connect(
+            url,
+            connect,
+            policy=self.config.network_policy,
+            additional_headers=self.headers,
+            proxy_resolver=lambda destination: provider_proxy_url_for_base_url(destination, proxy_mode=self.config.proxy_mode) or None,
+        )
+        return self
+
     async def send(self, message: dict):
-        await self.socket.send(json.dumps(message, ensure_ascii=False, separators=(",", ":")))
+        socket = self.socket
+        if socket is None:
+            raise ConnectionClosed(None, None)
+        await socket.send(json.dumps(message, ensure_ascii=False, separators=(",", ":")))
 
     async def audio(self, frame):
         await self.send({"type": "input_audio.append" if self.version == "v3" else "input_audio_buffer.append", "audio": frame.data})
@@ -282,11 +328,38 @@ class RealtimeConnection:
             await self.send(text_message(self.version, text, "user"))
             await self.request_response()
 
+    async def close_transport(self, *, timeout: float = SIDEBAND_TRANSPORT_CLOSE_TIMEOUT_SECONDS):
+        """Detach a sideband observer without sending SessionClose to the underlying call."""
+        socket = self.socket
+        self.socket = None
+        if socket is None:
+            return
+        try:
+            try:
+                close_coro = socket.close(code=1000, reason="")
+            except TypeError:
+                close_coro = socket.close()
+            await asyncio.wait_for(close_coro, timeout=timeout)
+        except asyncio.TimeoutError:
+            logger.warning("Timed out closing realtime sideband transport")
+        except (ConnectionClosed, OSError):
+            pass
+        except Exception:
+            logger.debug("Failed to close realtime sideband transport", exc_info=True)
+
     async def close(self):
-        if self.socket is not None:
+        if self.is_sideband:
+            await self.close_transport()
+            return
+        socket = self.socket
+        self.socket = None
+        if socket is not None:
             try:
                 if self.version == "v3":
-                    await self.send({"type": "session.close"})
-            except ConnectionClosed:
+                    await socket.send(json.dumps({"type": "session.close"}, ensure_ascii=False, separators=(",", ":")))
+            except (ConnectionClosed, OSError):
                 pass  # The original peer has already acknowledged transport closure.
-            await self.socket.close()
+            try:
+                await socket.close()
+            except (ConnectionClosed, OSError):
+                pass

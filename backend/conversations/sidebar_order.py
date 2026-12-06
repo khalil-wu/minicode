@@ -41,8 +41,9 @@ def replace_visible_slots(current: list[str], visible_ids: list[str], moved_id: 
 
 def thread_orders(conversations: list[Any], saved: dict[str, Any]) -> tuple[list[str], dict[str, list[str]]]:
     # Archived and pinned rows retain their occurrence slots while hidden.
+    sort_by_created = saved.get("sort_mode") == "created_at"
     threads = sorted((item for item in conversations if item.conversation_type == "main"),
-                     key=lambda item: (item.updated_at, item.id), reverse=True)
+                     key=lambda item: (item.created_at if sort_by_created else item.updated_at, item.id), reverse=True)
     projects: dict[str, list[str]] = {}
     project_keys: dict[str, str] = {}
     for item in threads:

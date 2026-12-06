@@ -40,5 +40,8 @@ export const hasBlockingComposerPrompt = (state: Pick<AppStore,
   | "pendingDiffReview" | "diffReviewQueue" | "pendingAskUser" | "askUserQueue"
 >): boolean => !state.pendingConversationSwitchId && hasLocalPendingPromptForConversation([
   state.pendingApproval, ...state.approvalQueue, state.pendingDiffReview, ...state.diffReviewQueue,
-  ...[state.pendingAskUser, ...state.askUserQueue].filter(request => request?.requestUserInput || request?.elicitation || request?.planReview),
+  ...[state.pendingAskUser, ...state.askUserQueue].filter(request =>
+    (request?.requestUserInput ? request.requestUserInput.isBlocking !== false : false)
+    || Boolean(request?.elicitation || request?.planReview),
+  ),
 ], state.conversationId);

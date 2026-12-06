@@ -115,6 +115,44 @@ from backend.tools.toolset_runtime import restore_toolset_policy
 logger = logging.getLogger(__name__)
 
 
+def _select_inherited_subagent_environments(
+    parent_run_context: Any,
+    *,
+    llm_resolution: Any | None = None,
+    child_thread_environments: Any | None = None,
+) -> Any | None:
+    """Resolve inherited TurnEnvironmentSnapshot for a newly spawned subagent.
+
+    When ``Feature::SubagentThreadEnvironments`` is enabled, captures the parent
+    thread's configured environments (``configured_snapshot_now()``) so mid-turn
+    ``thread/settings/update`` changes apply to newly spawned subagents while the
+    parent's active turn continues on its captured ``turn_environments``.
+    """
+    if child_thread_environments is not None:
+        return None
+    parent_feature_flags = (
+        getattr(getattr(parent_run_context.model_execution, "config", None), "feature_flags", None)
+        if getattr(parent_run_context, "model_execution", None) is not None
+        else None
+    )
+    child_feature_flags = (
+        getattr(getattr(llm_resolution, "config", None), "feature_flags", None)
+        if llm_resolution is not None
+        else None
+    )
+    use_configured = bool(
+        (child_feature_flags is not None and child_feature_flags.enabled("subagent_thread_environments", False))
+        or (parent_feature_flags is not None and parent_feature_flags.enabled("subagent_thread_environments", False))
+    )
+    thread_envs = getattr(parent_run_context, "thread_environments", None)
+    if use_configured and thread_envs is not None and not getattr(thread_envs, "closed", False):
+        return thread_envs.configured_snapshot_now()
+    turn_envs = getattr(parent_run_context, "turn_environments", None)
+    if turn_envs is not None:
+        return turn_envs.clone()
+    return None
+
+
 @dataclass(slots=True)
 class _SubagentExecutionRetirement:
     finished: asyncio.Future[None]
@@ -498,6 +536,12 @@ class TaskTool(BaseTool):
         args: dict[str, Any],
         context: ToolExecutionContext | None = None,
     ) -> ToolResult:
+        from backend.agent.side_conversation import is_side_chat_context
+
+        if is_side_chat_context(context):
+            return self._error_result(
+                "Sub-agents are not allowed in a side conversation. Ask the user to switch to the main thread."
+            )
         workspace_root = context.workspace_root if context is not None else None
         captured_config = context.model_execution.config if context is not None and context.model_execution is not None else self._schema_config
         coordination = source_agent_options(captured_config, model=context.model_execution.model,
@@ -1367,6 +1411,10 @@ class TaskTool(BaseTool):
                 token_budget=asdict(prepared_llm_resolution.config.token_budget),
                 source_role_overrides=prepared_llm_resolution.role_overrides,
                 source_role_name=prepared_llm_resolution.source_role_name,
+                wake_on_agent_messages=bool(
+                    getattr(prepared_llm_resolution.config, "feature_flags", None)
+                    and prepared_llm_resolution.config.feature_flags.enabled("wake_on_agent_messages", False)
+                ),
             )
 
         async def _run_background() -> ToolResult:
@@ -2354,6 +2402,11 @@ class TaskTool(BaseTool):
         runtime.register_subagent_execution(subagent_id, retirement.finished, retirement.started)
         self.bind_mailbox_resumer(subagent_id, context)
         mailbox_claims = (subagent_metadata or {}).get("_resume_mailbox_claims")
+        pending_resume_mailbox_claims: list[Any] = (
+            list(mailbox_claims)
+            if isinstance(mailbox_claims, list) and mailbox_claims
+            else []
+        )
         if mailbox_claims:
             sub_state.prompt_context["delivered_swarm_message_claims"] = mailbox_claims
         execution_metadata = {
@@ -2369,6 +2422,7 @@ class TaskTool(BaseTool):
         cached_transcript_seq = -1
         cached_transcript_messages: list[dict[str, Any]] = []
         emitted_transcript_seq = 0
+        transcript_projection_state: dict[str, dict[str, str]] = {}
 
         def _record_journal_events(*events: Any) -> None:
             for event in events:
@@ -2478,6 +2532,13 @@ class TaskTool(BaseTool):
                 if transcript_seq > emitted_transcript_seq or event_type == "subagent.done":
                     payload["transcript_snapshot"] = transcript_snapshot
                     emitted_transcript_seq = max(emitted_transcript_seq, transcript_seq)
+                    if journal is not None:
+                        from backend.services.subagent_service import seed_subagent_projection_state
+
+                        seed_subagent_projection_state(
+                            [event.to_dict() for event in journal.read_events()],
+                            transcript_projection_state,
+                        )
             elif include_transcript and journal is not None:
                 tail = journal.read_events_since(emitted_transcript_seq)
                 if tail:
@@ -2485,7 +2546,10 @@ class TaskTool(BaseTool):
                     transcript_seq = tail[-1].seq
                     payload["transcript_delta"] = {
                         "kind": "events", "base_seq": emitted_transcript_seq, "seq": transcript_seq,
-                        "events": project_subagent_transcript_events([event.to_dict() for event in tail]),
+                        "events": project_subagent_transcript_events(
+                            [event.to_dict() for event in tail],
+                            stream_state=transcript_projection_state,
+                        ),
                     }
                     emitted_transcript_seq = transcript_seq
             await emit_event(event_type, payload)
@@ -2809,8 +2873,22 @@ class TaskTool(BaseTool):
                 # First delegation per git root sweeps orphaned worktrees left by a
                 # killed process (clean ones removed, changed ones kept). Best-effort.
                 await to_thread_cancel_safe(cleanup_stale_worktrees, parent_workspace_root)
+
+                wt_kwargs: dict[str, Any] = {}
+                try:
+                    wt_params = inspect.signature(create_agent_worktree).parameters
+                    if "detached" in wt_params:
+                        wt_kwargs["detached"] = True
+                    if "codex_layout" in wt_params:
+                        wt_kwargs["codex_layout"] = True
+                    if "owner_thread_id" in wt_params:
+                        wt_kwargs["owner_thread_id"] = str(
+                            getattr(context, "conversation_id", "") or subagent_id
+                        )
+                except (TypeError, ValueError):
+                    wt_kwargs = {}
                 worktree_creation = asyncio.create_task(asyncio.to_thread(
-                    create_agent_worktree, subagent_id, parent_workspace_root
+                    create_agent_worktree, subagent_id, parent_workspace_root, **wt_kwargs
                 ))
                 try:
                     await asyncio.shield(worktree_creation)
@@ -2984,6 +3062,22 @@ class TaskTool(BaseTool):
                 or context.workspace_root
             )
             tool_registry = tool_registry.fork()
+            dynamic_tool_names = tuple(
+                name
+                for name in list(tool_registry.list_tools())
+                if tool_registry.get_tool_owner(name) == "app_server_dynamic"
+            )
+            inherit_dynamic_tools = bool(
+                subagent_config.get("source_spawn_version") == "v2"
+                and getattr(llm_resolution.config, "feature_flags", None) is not None
+                and llm_resolution.config.feature_flags.enabled("multi_agent_v2_dynamic_tools", False)
+            )
+            if not inherit_dynamic_tools:
+                for dyn_name in dynamic_tool_names:
+                    tool_registry.unregister(dyn_name)
+                inherited_dynamic_tools: tuple[str, ...] = ()
+            else:
+                inherited_dynamic_tools = dynamic_tool_names
             child_task_tool = tool_registry.get_tool("task")
             if isinstance(child_task_tool, TaskTool):
                 child_task_tool = copy(child_task_tool)
@@ -3017,6 +3111,7 @@ class TaskTool(BaseTool):
                 "_agent_execution_profile": execution_profile,
                 "task_name": child_task_name,
                 "fork_turns": fork_turns,
+                **({"_inherited_dynamic_tools": inherited_dynamic_tools} if inherited_dynamic_tools else {}),
                 **_narrowed_subagent_scope_metadata(
                     inherited_subagent_metadata,
                     _nonempty_subagent_metadata(subagent_config),
@@ -3211,6 +3306,12 @@ class TaskTool(BaseTool):
                     parent_prompt_cache_safe_params
                 )
 
+            parent_builder = getattr(parent_run_context, "context_builder", None)
+            inherited_user_instructions = (
+                parent_builder.export_inherited_user_instructions()
+                if parent_builder is not None and hasattr(parent_builder, "export_inherited_user_instructions")
+                else None
+            )
             sub_context_builder = self._build_subagent_context_builder(
                 context=context,
                 token_budget=sub_budget,
@@ -3224,6 +3325,7 @@ class TaskTool(BaseTool):
                 skill_config=effective_role_config.get("skills", {}),
                 role_features=llm_resolution.config.feature_flags.flags,
                 source_agent_role=source_agent_role,
+                inherited_user_instructions=inherited_user_instructions,
             )
             if resume_snapshot:
                 sub_context_builder.load_snapshot(resume_snapshot)
@@ -3611,8 +3713,11 @@ class TaskTool(BaseTool):
                     environment_host_mcp_manager=parent_run_context.environment_host_mcp_manager,
                     environment_host_skill_manager=parent_run_context.environment_host_skill_manager,
                     environment_host_captured=parent_run_context.environment_host_captured,
-                    inherited_turn_environments=(parent_run_context.turn_environments.clone()
-                        if child_agent_session.thread_environments is None and parent_run_context.turn_environments is not None else None),
+                    inherited_turn_environments=_select_inherited_subagent_environments(
+                        parent_run_context,
+                        llm_resolution=llm_resolution,
+                        child_thread_environments=child_agent_session.thread_environments,
+                    ),
                     user_shell=copy(parent_run_context.user_shell),
                     session_source="subagent",
                     is_subagent=True,
@@ -3666,6 +3771,9 @@ class TaskTool(BaseTool):
                     "assistant_message_id": f"subagent-turn-{turn_run_id}",
                     "parent_run_id": subagent_id if team_mode else parent_run_id,
                 }
+                if pending_resume_mailbox_claims:
+                    current_turn_metadata["_resume_mailbox_claims"] = list(pending_resume_mailbox_claims)
+                    pending_resume_mailbox_claims.clear()
                 turn_started_at = int(time.time() * 1000)
                 assistant_message_started_at: dict[str, int] = {}
                 last_projected_message_id = ""
@@ -4211,6 +4319,10 @@ class TaskTool(BaseTool):
                                 runtime, sender_id, conversation_id,
                             )
 
+                        wake_on_agent_messages = bool(
+                            getattr(llm_resolution.config, "feature_flags", None) is not None
+                            and llm_resolution.config.feature_flags.enabled("wake_on_agent_messages", False)
+                        )
                         while not subagent_cancel_event.is_set():
                             claims = runtime.claim_swarm_messages(
                                 participant_id=subagent_id,
@@ -4220,7 +4332,7 @@ class TaskTool(BaseTool):
                                 conversation_id=conversation_id,
                                 since_seq=0,
                                 limit=100,
-                                trigger_turn_only=True,
+                                trigger_turn_only=not wake_on_agent_messages,
                             )
                             if not claims:
                                 try:
@@ -4388,7 +4500,14 @@ class TaskTool(BaseTool):
                                     runtime.release_swarm_message_claims(remaining)
                                 shutdown_requested = True
                                 break
-                            work_items = [item for item in parsed if item[0].message.delivery_mode == "trigger_turn"]
+                            work_items = [
+                                item
+                                for item in parsed
+                                if (
+                                    item[0].message.delivery_mode == "trigger_turn"
+                                    or (wake_on_agent_messages and not is_structured_protocol_message(item[0].message))
+                                )
+                            ]
                             if not work_items:
                                 runtime.release_swarm_message_claims(claims)
                                 try:
@@ -5101,6 +5220,7 @@ class TaskTool(BaseTool):
         skill_config: dict[str, Any] | None = None,
         role_features: Any = None,
         source_agent_role: bool = False,
+        inherited_user_instructions: str | None = None,
     ) -> ContextBuilder:
         # A worker cannot see the parent conversation. Its delegated
         # prompt is self-contained, while ContextBuilder still loads workspace
@@ -5117,4 +5237,5 @@ class TaskTool(BaseTool):
             skill_config=skill_config,
             role_features=role_features,
             source_agent_role=source_agent_role,
+            inherited_user_instructions=inherited_user_instructions,
         )

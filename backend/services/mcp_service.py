@@ -464,11 +464,25 @@ async def restart_mcp_server(manager: Any | None, name: str) -> list[dict[str, A
     return get_mcp_status(manager)
 
 
-async def login_mcp_server(manager: Any | None, name: str) -> MCPOAuthLoginHandle:
+async def login_mcp_server(
+    manager: Any | None,
+    name: str,
+    *,
+    scopes: list[str] | tuple[str, ...] | None = None,
+    timeout_secs: float | None = None,
+    client_registration: Mapping[str, Any] | None = None,
+) -> MCPOAuthLoginHandle:
     manager = require_mcp_manager(manager)
     server_name = _required_name(name, "Server name is required")
     _require_connectable_server(manager, server_name)
-    return await manager.oauth_login(server_name)
+    kwargs: dict[str, Any] = {}
+    if scopes is not None:
+        kwargs["scopes"] = scopes
+    if timeout_secs is not None:
+        kwargs["timeout_secs"] = timeout_secs
+    if client_registration is not None:
+        kwargs["client_registration"] = client_registration
+    return await manager.oauth_login(server_name, **kwargs)
 
 
 async def logout_mcp_server(manager: Any | None, name: str) -> list[dict[str, Any]]:

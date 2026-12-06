@@ -1,9 +1,10 @@
 import type { Node } from "prosemirror-model";
 import type { EditorView } from "prosemirror-view";
 import { nativeRichPromptLink, nativeRichPromptNode, nativePromptThreadLink, normalizeNativeEditableLink,
-  normalizeNativePromptUrl } from "./visualization-prompt-references";
+  normalizeNativePromptUrl, parseNativePromptUrl } from "./visualization-prompt-references";
 import { nativeVisualizationChromeRoleNames } from "./visualization-theme";
 import { createSourceIconElementFactory } from "../../lib/source-icon";
+import { useAppStore } from "../../stores";
 import { apply as nativeApplyArtwork } from "./visualization-prompt-artwork.json";
 import "./visualization-prompt.css";
 
@@ -49,12 +50,70 @@ export function attachVisualizationPromptLinkActions(view: EditorView, options: 
   let anchor: HTMLElement | null = null, popup: HTMLDivElement | null = null;
   let displayText = "", href = "", mode: "actions" | "text" | "url" = "actions";
   let animation = 0;
+  let resizeObserver: ResizeObserver | null = null;
+  let repositioningAttached = false;
+
+  function openLinkTarget(targetUrl: string) {
+    const threadUrl = nativePromptThreadLink(targetUrl);
+    if (threadUrl !== null) {
+      const parsed = parseNativePromptUrl(threadUrl);
+      const threadId = parsed?.pathname.replace(/^\/+/, "") ?? "";
+      if (threadId) {
+        void useAppStore.getState().requestConversationSwitch(threadId);
+        return;
+      }
+    }
+    const parsed = parseNativePromptUrl(targetUrl);
+    if (parsed?.protocol === "mailto:") {
+      void options.openExternal(targetUrl).then(opened => {
+        if (!opened) win.open(targetUrl, "_self");
+      }).catch(() => {
+        win.open(targetUrl, "_self");
+      });
+      return;
+    }
+    void options.openExternal(targetUrl);
+  }
+
+  function schedulePosition() {
+    if (animation || !popup || !anchor) return;
+    animation = win.requestAnimationFrame(() => {
+      animation = 0;
+      position();
+    });
+  }
+
+  function detachPositioning() {
+    if (animation) {
+      win.cancelAnimationFrame(animation);
+      animation = 0;
+    }
+    resizeObserver?.disconnect();
+    resizeObserver = null;
+    if (repositioningAttached) {
+      win.removeEventListener("resize", schedulePosition);
+      doc.removeEventListener("scroll", schedulePosition, true);
+      repositioningAttached = false;
+    }
+  }
+
+  function attachPositioning() {
+    detachPositioning();
+    if (!popup || !anchor) return;
+    win.addEventListener("resize", schedulePosition, { passive: true });
+    doc.addEventListener("scroll", schedulePosition, { capture: true, passive: true });
+    repositioningAttached = true;
+    if (typeof win.ResizeObserver === "function") {
+      resizeObserver = new win.ResizeObserver(schedulePosition);
+      resizeObserver.observe(popup);
+      resizeObserver.observe(anchor);
+    }
+  }
 
   function close(restoreFocus = true) {
     const element = anchor;
+    detachPositioning();
     popup?.remove(); popup = null; anchor = null;
-    if (animation) win.cancelAnimationFrame(animation);
-    animation = 0;
     element?.setAttribute("aria-expanded", "false");
     if (restoreFocus) { if (element?.isConnected) element.focus(); else if (!view.isDestroyed) view.focus(); }
   }
@@ -72,7 +131,6 @@ export function attachVisualizationPromptLinkActions(view: EditorView, options: 
       const y = above >= padding ? above : Math.min(win.innerHeight - padding - height, target.bottom);
       popup.style.left = `${x / zoom}px`; popup.style.top = `${y / zoom}px`;
     }
-    animation = win.requestAnimationFrame(position);
   }
   function button(label: string, action: () => void): HTMLButtonElement {
     const control = doc.createElement("button");
@@ -84,10 +142,16 @@ export function attachVisualizationPromptLinkActions(view: EditorView, options: 
     if (!popup) return;
     popup.replaceChildren(); popup.dataset.mode = mode;
     if (mode === "actions") {
-      if (normalizeNativePromptUrl(href) !== null) popup.append(button(labels.open, () => { void options.openExternal(href); close(); }));
+      let firstButton: HTMLButtonElement | null = null;
+      if (normalizeNativeEditableLink(href) !== null) {
+        const openBtn = button(labels.open, () => { openLinkTarget(href); close(); });
+        popup.append(openBtn);
+        firstButton = openBtn;
+      }
       const editText = button(labels.text, () => { mode = "text"; render(); });
       popup.append(editText, button(labels.url, () => { mode = "url"; render(); }));
-      editText.focus();
+      (firstButton ?? editText).focus();
+      position();
       return;
     }
     const form = doc.createElement("form"), input = doc.createElement("input"), submit = doc.createElement("button");
@@ -119,6 +183,7 @@ export function attachVisualizationPromptLinkActions(view: EditorView, options: 
       updateVisualizationPromptLink(view, anchor!, mode === "text" ? value : displayText, nextHref); close();
     });
     form.append(input, submit, error); popup.append(form); updateDisabled(); input.focus();
+    position();
   }
   function activate(event: MouseEvent | KeyboardEvent): boolean {
     if (!(event.target instanceof win.Element)) return false;
@@ -128,7 +193,7 @@ export function attachVisualizationPromptLinkActions(view: EditorView, options: 
     const url = element.getAttribute("rich-link-href") ?? element.getAttribute("text-link-href") ?? normalizeNativePromptUrl(element.textContent ?? "");
     if (text === null || url === null) return false;
     if (element.hasAttribute("rich-link-href") && nativePromptThreadLink(url) !== null) {
-      void options.openExternal(url); return true;
+      openLinkTarget(url); return true;
     }
     close(false); anchor = element; displayText = text; href = url; mode = "actions";
     anchor.setAttribute("aria-expanded", "true");
@@ -143,7 +208,7 @@ export function attachVisualizationPromptLinkActions(view: EditorView, options: 
       event.preventDefault(); event.stopPropagation();
       if (mode === "actions") close(); else { mode = "actions"; render(); }
     });
-    doc.body.append(popup); render(); position(); return true;
+    doc.body.append(popup); render(); attachPositioning(); return true;
   }
   const click = (event: MouseEvent) => { if (activate(event)) { event.preventDefault(); event.stopPropagation(); } };
   const key = (event: KeyboardEvent) => {

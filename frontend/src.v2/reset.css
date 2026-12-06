@@ -20,8 +20,6 @@ body {
   background: var(--bg-app);
   color: var(--text-primary);
   line-height: var(--line-height-normal);
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
 }
 
 button {

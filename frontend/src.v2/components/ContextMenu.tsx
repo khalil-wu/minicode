@@ -5,6 +5,7 @@ import { MenuSourceIcon } from "../lib/menu-source-icons";
 import { SidebarSortSourceIcon } from "../lib/sidebar-sort-icons";
 import { Tip } from "./Tooltip";
 import { usePanelVisible } from "../shell/panelVisibility";
+import { isImeComposingEvent } from "../hooks/useFocusTrap";
 
 export interface ContextMenuItem {
   id?: string;
@@ -51,7 +52,7 @@ export const ContextMenu = ({ items, position, onClose, id, ariaLabel, className
   const surfaces = useRef(new Set<HTMLElement>());
   const surfaceRef = useRef<HTMLDivElement>(null);
   const closing = useRef(false);
-  const triggerRef = useRef(returnFocusTo ?? document.activeElement as HTMLElement);
+  const triggerRef = useRef(returnFocusTo ?? anchor ?? document.activeElement as HTMLElement);
   const focusListenerRef = useRef<(event: FocusEvent) => void>();
   const closeMenu = () => {
     if (closing.current) return false;
@@ -60,6 +61,7 @@ export const ContextMenu = ({ items, position, onClose, id, ariaLabel, className
     onClose();
     return true;
   };
+  const dismiss = () => { if (!closeMenu()) return false; triggerRef.current?.focus({ preventScroll: true }); return true; };
 
   // Dismiss on outside mousedown or Escape; arrow/Home/End roving focus
   useEffect(() => {
@@ -73,8 +75,25 @@ export const ContextMenu = ({ items, position, onClose, id, ariaLabel, className
     const handleMouseDown = (e: MouseEvent) => {
       if (!containsEvent(e)) closeMenu();
     };
+    const handleClick = (e: MouseEvent) => {
+      if (!containsEvent(e)) closeMenu();
+    };
     const handleFocus = (event: FocusEvent) => {
       if (!containsEvent(event)) closeMenu();
+    };
+    const handleDocumentEscape = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== "Escape" || isImeComposingEvent(event)) return;
+      // If a higher modal dialog opened above this menu holds focus (without containing this menu), let it handle Escape first.
+      const activeEl = document.activeElement;
+      const activeModal = activeEl instanceof Element ? activeEl.closest('[role="dialog"][aria-modal="true"]') : null;
+      const hostModal = (anchor ?? triggerRef.current)?.closest('[role="dialog"][aria-modal="true"]') ?? null;
+      if (activeModal && activeModal !== hostModal && ![...surfaces.current].some(surface => activeModal.contains(surface))) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation?.();
+      dismiss();
     };
     focusListenerRef.current = handleFocus;
     // Watch anchor connection and visibility ancestors so hiding/unmounting the owning panel dismisses without stealing focus.
@@ -88,7 +107,11 @@ export const ContextMenu = ({ items, position, onClose, id, ariaLabel, className
         current = current.parentElement;
       }
     }
-    // Use setTimeout so the current click event doesn't immediately fire
+    // Dismiss immediately on outside click (runs after the opening event has
+    // already finished bubbling); defer mousedown/focusin by one tick so the
+    // opening gesture cannot immediately dismiss the menu.
+    document.addEventListener("keydown", handleDocumentEscape, true);
+    window.addEventListener("click", handleClick);
     const timer = window.setTimeout(() => {
       window.addEventListener("mousedown", handleMouseDown);
       window.addEventListener("focusin", handleFocus);
@@ -96,13 +119,14 @@ export const ContextMenu = ({ items, position, onClose, id, ariaLabel, className
     return () => {
       window.clearTimeout(timer);
       mutationObserver?.disconnect();
+      document.removeEventListener("keydown", handleDocumentEscape, true);
+      window.removeEventListener("click", handleClick);
       window.removeEventListener("mousedown", handleMouseDown);
       window.removeEventListener("focusin", handleFocus);
     };
   }, [onClose, anchor, visible]);
   useEffect(() => { if (!visible) closeMenu(); }, [visible]);
 
-  const dismiss = () => { if (!closeMenu()) return false; triggerRef.current?.focus({ preventScroll: true }); return true; };
   const select = (item: ContextMenuItem) => { if (dismiss()) item.onClick?.(); };
   return visible ? createPortal(<MenuSurface items={items} position={position} surfaces={surfaces.current} onDismiss={dismiss} onSelect={select}
     id={id} ariaLabel={ariaLabel} className={className} style={style} itemFontSize={itemFontSize} trigger={anchor} side={side} align={align} alignOffset={alignOffset} focusFirst={focusFirst} loopTab={loopTab} surfaceRef={surfaceRef} />, document.body) : null;
@@ -341,7 +365,9 @@ function MenuSurface({ items, position, anchor, trigger, side, align = "end", al
       return;
     }
     if (event.key === "Escape") {
+      if (isImeComposingEvent(event)) return;
       event.stopPropagation();
+      event.nativeEvent.stopImmediatePropagation?.();
       event.preventDefault();
       onDismiss();
       return;

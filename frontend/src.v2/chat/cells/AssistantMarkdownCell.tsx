@@ -1,9 +1,11 @@
 import { useI18n } from "../../i18n";
-import { AlertTriangle, ChevronDown, ChevronUp, Copy, Download, Image as ImageIcon, LoaderCircle, Maximize2, Quote, RotateCw } from "../../lib/icons";
+import { AlertTriangle, ChevronDown, ChevronUp, Copy, Download, LoadingIndicator, Maximize2, MoreHorizontal, PhotoSparkle, Quote, RefreshCw, X } from "../../lib/icons";
 import { fileIcon } from "../../lib/file-icons";
 import { lazy, memo, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type React from "react";
-import type { AssistantMarkdownCellState, AssistantReplyAttachment } from "./cellTypes";
+import type { AssistantMarkdownCellState, AssistantReplyAttachment, HookOutputKind, HookRunOutcome, TurnHookDiagnosticEntry } from "./cellTypes";
+import { useFocusTrap } from "../../hooks/useFocusTrap";
 import type { ArtifactPreview, ProgressContentBlock } from "../../stores/types";
 import { MarkdownRenderer, projectStandaloneFileResources } from "../messages/MarkdownRenderer";
 import { citationUrl } from "../citationProjection";
@@ -25,6 +27,8 @@ import { openArtifactPreview, openWorkspaceFilePreview } from "../openAttachment
 import { sendChatMessage } from "../sendChatMessage";
 import { userMessageAttachmentsForTransport } from "../userMessageInput";
 import { workspaceFilePathComparisonKey, workspaceRootsEqual } from "../../lib/workspace-path";
+import { handoffConversationWorktree } from "../../lib/handoff-worktree";
+import { promptForkFromTurn } from "../ForkFromTurnDialog";
 import { mediaTypeForPath } from "../../lib/media-types";
 import { pushToast } from "../../overlays/ToastContainer";
 import { getWebSocket } from "../../hooks/useWebSocket";
@@ -48,6 +52,28 @@ import "./OutputFileCards.css";
 import { ProposedPlanAnswer } from "./ProposedPlanAnswer";
 import { useOrdinaryVisualizations } from "../visualizations/useOrdinaryVisualizations";
 
+const MIN_DISPLAYABLE_SENT_AT_MS = 946_684_800_000; // 2000-01-01T00:00:00Z
+
+function formatAssistantSentAt(sentAtMs: number | undefined, locale: string, nowMs = Date.now()): { label: string; title: string; iso: string } | null {
+  if (typeof sentAtMs !== "number" || !Number.isFinite(sentAtMs) || sentAtMs < MIN_DISPLAYABLE_SENT_AT_MS) return null;
+  const date = new Date(sentAtMs);
+  if (Number.isNaN(date.getTime())) return null;
+  const now = new Date(nowMs);
+  const startOfSent = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+  const startOfNow = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const dayDiff = Math.round((startOfSent - startOfNow) / 86_400_000);
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const timeOptions: Intl.DateTimeFormatOptions = { hour: "numeric", minute: "2-digit", timeZone };
+  const labelOptions: Intl.DateTimeFormatOptions = dayDiff === 0
+    ? timeOptions
+    : dayDiff < 0 && dayDiff > -7
+      ? { ...timeOptions, weekday: "long" }
+      : { ...timeOptions, month: "short", day: "numeric" };
+  const label = new Intl.DateTimeFormat(locale, labelOptions).format(date);
+  const title = new Intl.DateTimeFormat(locale, { dateStyle: "full", timeStyle: "long", timeZone }).format(date);
+  return { label, title, iso: date.toISOString() };
+}
+
 export const AssistantMarkdownCell = memo(function AssistantMarkdownCell({
   cell,
   isTranscriptMode = false,
@@ -69,11 +95,14 @@ export const AssistantMarkdownCell = memo(function AssistantMarkdownCell({
   knownFilePaths?: string[];
   afterContent?: React.ReactNode;
 }) {
-  const { t: tr } = useI18n();
+  const { t: tr, locale } = useI18n();
+  const pick = (zh: string, en: string) => (locale === "en-US" ? en : zh);
   const [copiedSource, setCopiedSource] = useState<{ text: string } | null>(null);
   const [sourcesExpanded, setSourcesExpanded] = useState(false);
   const [forking, setForking] = useState(false);
   const [copying, setCopying] = useState(false);
+  const [moreActionsAnchor, setMoreActionsAnchor] = useState<HTMLButtonElement | null>(null);
+  const [activeDiagnosticPanel, setActiveDiagnosticPanel] = useState<"autoReview" | "hooks" | "memory" | "skills" | null>(null);
   const copyingRef = useRef(false);
   const contentRef = useRef<HTMLDivElement>(null);
   const isChatMode = useAppStore((s) => s.appMode === "chat");
@@ -83,28 +112,37 @@ export const AssistantMarkdownCell = memo(function AssistantMarkdownCell({
   const canEditConversation = useAppStore((s) => Boolean(conversationId && s.conversationId === conversationId
     && workspaceRootsEqual(s.workingDirectory, workspaceRoot)));
   const rawMarkdown = cell.markdownSource;
-  const displayMarkdown = rawMarkdown;
+  const fallbackHeartbeatMarkdown = !rawMarkdown.trim() && cell.structuredOutput?.decision === "NOTIFY"
+    ? (cell.structuredOutput.notificationMessage ?? "")
+    : "";
+  const isQuietHeartbeat = Boolean(!rawMarkdown.trim() && !fallbackHeartbeatMarkdown.trim() && cell.structuredOutput?.decision === "DONT_NOTIFY");
+  const displayMarkdown = rawMarkdown.trim() ? rawMarkdown : fallbackHeartbeatMarkdown;
   const copied = copiedSource?.text === displayMarkdown;
   useEffect(() => {
     if (!copiedSource) return;
     const timer = window.setTimeout(() => setCopiedSource(null), isChatMode ? 1200 : 2000);
     return () => window.clearTimeout(timer);
   }, [copiedSource, isChatMode]);
-  const sources = useMemo(() => uniqueCitationSources(rawMarkdown, cell.citations), [rawMarkdown, cell.citations]);
+  const sources = useMemo(() => uniqueCitationSources(displayMarkdown, cell.citations), [displayMarkdown, cell.citations]);
   const visibleSources = sourcesExpanded ? sources : sources.slice(0, 3);
   const hiddenSourceCount = Math.max(0, sources.length - visibleSources.length);
   // Attribute the reply's origin without diverging visually in this phase.
   // "reply" marks an explicit BriefTool reply; "stream" (default) is
   // final-answer text streamed after the tool work.
   const replySource = cell.source === "reply" ? "reply" : "stream";
+  const sentAtInfo = useMemo(
+    () => formatAssistantSentAt(cell.completedAt ?? cell.createdAt, locale),
+    [cell.completedAt, cell.createdAt, locale],
+  );
   const renderInlineVisualizations = useOrdinaryVisualizations();
   const fileMarkdown = useMemo(() => {
     const paths = (cell.attachments ?? []).map(attachment => attachment.path);
+    const beforeSource = cell.markdownBeforeArtifacts?.trim() ? cell.markdownBeforeArtifacts : displayMarkdown;
     return {
-      before: projectStandaloneFileResources(cell.markdownBeforeArtifacts ?? rawMarkdown, paths, workspaceRoot),
+      before: projectStandaloneFileResources(beforeSource, paths, workspaceRoot),
       after: projectStandaloneFileResources(cell.markdownAfterArtifacts ?? "", paths, workspaceRoot),
     };
-  }, [cell.attachments, cell.markdownBeforeArtifacts, cell.markdownAfterArtifacts, rawMarkdown, workspaceRoot]);
+  }, [cell.attachments, cell.markdownBeforeArtifacts, cell.markdownAfterArtifacts, displayMarkdown, workspaceRoot]);
   const visibleGeneratedFiles = useMemo(() => {
     const seen = new Set<string>();
     return (cell.attachments ?? []).filter((attachment) => {
@@ -280,12 +318,32 @@ export const AssistantMarkdownCell = memo(function AssistantMarkdownCell({
     const state = useAppStore.getState();
     if (!conversationId || state.conversationId !== conversationId
       || !workspaceRootsEqual(state.workingDirectory, workspaceRoot)) return;
-    setForking(true);
     // The fork owner is the conversation's own execution root. A projectless or
     // root-workspace conversation has none, and the browsing directory is not a
     // substitute: the backend compares it against the source conversation.
     const conversation = state.conversations.find(item => item.id === conversationId);
     const forkWorkspaceRoot = conversation?.worktreePath || conversation?.workspaceRoot || "";
+    const isGitRepo = Boolean(
+      forkWorkspaceRoot && (
+        ((state.workspaceGit?.branch || state.workspaceGit?.isWorktree) && workspaceRootsEqual(state.workspaceGit?.currentPath, forkWorkspaceRoot))
+        || conversation?.gitBranch
+        || conversation?.worktreePath
+      ),
+    );
+    let forkTarget: "same" | "worktree" = "same";
+    if (isGitRepo) {
+      const choice = await promptForkFromTurn({
+        isWorktree: Boolean(conversation?.worktreePath || state.workspaceGit?.isWorktree),
+        isGitRepo,
+        currentBranch: state.workspaceGit?.branch || conversation?.gitBranch || undefined,
+      });
+      if (!choice) return;
+      forkTarget = choice;
+    }
+    const latest = useAppStore.getState();
+    if (latest.conversationId !== conversationId
+      || !workspaceRootsEqual(latest.workingDirectory, workspaceRoot)) return;
+    setForking(true);
     try {
       const result = await sendClientCommandAwaitResult({
         type: "context.fork",
@@ -295,17 +353,27 @@ export const AssistantMarkdownCell = memo(function AssistantMarkdownCell({
         create_branch: true,
         activate: true,
       }, "context.fork");
-      if (!commandResultSucceeded(result)) pushToast(result.message, "error");
+      if (!commandResultSucceeded(result)) {
+        pushToast(result.message, "error");
+        return;
+      }
+      if (forkTarget === "worktree" && result.data?.branch_created === true && !result.data?.superseded) {
+        const branchId = String(result.data?.branch_conversation_id || "").trim();
+        if (branchId && branchId !== conversationId) {
+          const branchTitle = `${conversation?.title || tr("新聊天")} · ${tr("分支")}`;
+          await handoffConversationWorktree(branchId, branchTitle, "worktree");
+        }
+      }
     } catch (error) {
       pushToast(error instanceof Error ? error.message : String(error), "error");
     } finally {
       setForking(false);
     }
-  }, [cell.messageId, conversationId, workspaceRoot, forking]);
+  }, [cell.messageId, conversationId, workspaceRoot, forking, tr]);
 
   if (!cell.isStreaming && !fileMarkdown.before.markdown.trim()
     && !fileMarkdown.after.markdown.trim() && imageRows.length === 0 && otherArtifacts.length === 0
-    && visibleGeneratedFiles.length === 0 && sources.length === 0 && !afterContent) return null;
+    && visibleGeneratedFiles.length === 0 && sources.length === 0 && !afterContent && !isQuietHeartbeat) return null;
 
   return (
     <div
@@ -318,6 +386,11 @@ export const AssistantMarkdownCell = memo(function AssistantMarkdownCell({
       <div className="assistant-cell-content md-prose" ref={contentRef} onCopy={(event) => {
         if (!isChatMode && !event.defaultPrevented && writeMarkdownSelection(event.currentTarget, event.clipboardData)) event.preventDefault();
       }}>
+        {isQuietHeartbeat && (
+          <p className="assistant-cell-heartbeat-quiet" role="status" data-heartbeat-decision="DONT_NOTIFY">
+            {pick("心跳已静默完成", "Heartbeat completed quietly")}
+          </p>
+        )}
         {fileMarkdown.before.markdown.trim() && (
           <ProposedPlanAnswer
           failed={cell.source === "partial" || Boolean(cell.failureMessage)}
@@ -462,29 +535,29 @@ export const AssistantMarkdownCell = memo(function AssistantMarkdownCell({
               aria-label={copied ? tr("已复制") : tr("复制回复")}
               className="cell-action-btn"
             >
-              <ReplyActionIcon name={copied ? "copied" : "copy"} />
+              <ReplyActionIcon name={copied ? "copied" : "copy"} size={16} />
             </button>
           )}
           {cell.messageId && canEditConversation && (
             <>
-            {isChatMode && <button
+            <button
               type="button"
               onClick={quoteReply}
               title={tr("引用回复")}
               aria-label={tr("引用回复")}
               className="cell-action-btn"
             >
-              <Quote size={14} />
-            </button>}
-            {isChatMode && <button
+              <Quote size={16} />
+            </button>
+            <button
               type="button"
               onClick={regenerate}
               title={tr("重新生成")}
               aria-label={tr("重新生成")}
               className="cell-action-btn"
             >
-              <RotateCw size={14} />
-            </button>}
+              <RefreshCw size={16} />
+            </button>
             <button
               type="button"
               onClick={forkConversation}
@@ -494,16 +567,456 @@ export const AssistantMarkdownCell = memo(function AssistantMarkdownCell({
               disabled={forking}
               className="cell-action-btn"
             >
-              {forking ? <LoaderCircle size={14} className="animate-spin" /> : <ReplyActionIcon name="fork" />}
+              {forking ? <LoadingIndicator size={16} className="animate-spin" /> : <ReplyActionIcon name="fork" size={16} />}
             </button>
             </>
+          )}
+          {cell.turnDiagnostics && (
+            cell.turnDiagnostics.autoReviews.length > 0
+            || cell.turnDiagnostics.hooks.length > 0
+            || cell.turnDiagnostics.memoryCitations.length > 0
+            || cell.turnDiagnostics.skills.length > 0
+          ) && (
+            <button
+              type="button"
+              className="cell-action-btn"
+              data-testid="assistant-more-actions-btn"
+              aria-label={pick("更多操作", "More actions")}
+              title={pick("更多操作", "More actions")}
+              aria-haspopup="menu"
+              aria-expanded={Boolean(moreActionsAnchor)}
+              onClick={(event) => {
+                event.stopPropagation();
+                setMoreActionsAnchor((current) => current ? null : event.currentTarget);
+              }}
+            >
+              <MoreHorizontal size={16} />
+            </button>
+          )}
+          {sentAtInfo && (
+            <time
+              className="assistant-cell-sent-at"
+              data-testid="assistant-sent-at"
+              dateTime={sentAtInfo.iso}
+              title={sentAtInfo.title}
+            >
+              {sentAtInfo.label}
+            </time>
           )}
         </div>}
       </div>
       )}
+      {moreActionsAnchor && cell.turnDiagnostics && (
+        <ContextMenu
+          anchor={moreActionsAnchor}
+          position={{
+            x: moreActionsAnchor.getBoundingClientRect().left,
+            y: moreActionsAnchor.getBoundingClientRect().bottom + 4,
+          }}
+          align="start"
+          ariaLabel={pick("更多操作", "More actions")}
+          onClose={() => setMoreActionsAnchor(null)}
+          items={[
+            ...(cell.turnDiagnostics.autoReviews.length > 0 ? [{
+              label: pick(
+                `自动审阅统计 (${cell.turnDiagnostics.autoReviews.length})`,
+                `Auto-review stats (${cell.turnDiagnostics.autoReviews.length})`,
+              ),
+              onClick: () => setActiveDiagnosticPanel((current) => current === "autoReview" ? null : "autoReview"),
+            }] : []),
+            ...(cell.turnDiagnostics.hooks.length > 0 ? [{
+              label: pick(
+                `Hook 统计 (${cell.turnDiagnostics.hooks.length})`,
+                `Hook stats (${cell.turnDiagnostics.hooks.length})`,
+              ),
+              onClick: () => setActiveDiagnosticPanel((current) => current === "hooks" ? null : "hooks"),
+            }] : []),
+            ...(cell.turnDiagnostics.memoryCitations.length > 0 ? [{
+              label: pick(
+                `${cell.turnDiagnostics.memoryCitations.length} 条记忆引用`,
+                `${cell.turnDiagnostics.memoryCitations.length} memory citations`,
+              ),
+              onClick: () => setActiveDiagnosticPanel((current) => current === "memory" ? null : "memory"),
+            }] : []),
+            ...(cell.turnDiagnostics.skills.length > 0 ? [{
+              label: pick(
+                `已用技能 (${cell.turnDiagnostics.skills.length})`,
+                `Skills (${cell.turnDiagnostics.skills.length})`,
+              ),
+              onClick: () => setActiveDiagnosticPanel((current) => current === "skills" ? null : "skills"),
+            }] : []),
+          ]}
+        />
+      )}
+      {activeDiagnosticPanel === "hooks" && cell.turnDiagnostics && (
+        <HookStatsDialogContent
+          hooks={cell.turnDiagnostics.hooks}
+          isEn={locale === "en-US"}
+          onClose={() => setActiveDiagnosticPanel(null)}
+        />
+      )}
+      {activeDiagnosticPanel && activeDiagnosticPanel !== "hooks" && cell.turnDiagnostics && (
+        <div
+          className="assistant-turn-diagnostics-panel"
+          data-testid={`turn-diagnostics-${activeDiagnosticPanel}`}
+          role="region"
+          aria-label={pick("轮次诊断详情", "Turn diagnostics")}
+          style={{
+            marginTop: 8,
+            padding: "8px 10px",
+            borderRadius: "var(--radius-sm, 6px)",
+            border: "1px solid var(--border-subtle)",
+            background: "var(--surface-soft)",
+            fontSize: "var(--text-xs)",
+            color: "var(--text-secondary)",
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 6 }}>
+            <strong style={{ color: "var(--text-primary)" }}>
+              {activeDiagnosticPanel === "autoReview"
+                ? pick("自动审阅统计", "Auto-review stats")
+                : activeDiagnosticPanel === "memory"
+                  ? pick("记忆引用", "Memory citations")
+                  : pick("已用技能", "Skills")}
+            </strong>
+            <button
+              type="button"
+              className="cell-action-btn"
+              aria-label={pick("关闭", "Close")}
+              onClick={() => setActiveDiagnosticPanel(null)}
+            >
+              <X size={12} />
+            </button>
+          </div>
+          {activeDiagnosticPanel === "autoReview" && (
+            <ul style={{ margin: 0, paddingLeft: 16, display: "grid", gap: 4 }}>
+              {cell.turnDiagnostics.autoReviews.map((review) => (
+                <li key={review.id}>
+                  <span>{review.status}</span>
+                  {review.riskLevel ? <span>{` · ${review.riskLevel}`}</span> : null}
+                  {review.rationale ? <span>{` — ${review.rationale}`}</span> : null}
+                </li>
+              ))}
+            </ul>
+          )}
+          {activeDiagnosticPanel === "memory" && (
+            <ul style={{ margin: 0, paddingLeft: 16, display: "grid", gap: 4 }}>
+              {cell.turnDiagnostics.memoryCitations.map((citation) => (
+                <li key={citation.id}>
+                  <span>{citation.title}</span>
+                  {citation.detail ? <span>{` — ${citation.detail}`}</span> : null}
+                </li>
+              ))}
+            </ul>
+          )}
+          {activeDiagnosticPanel === "skills" && (
+            <ul style={{ margin: 0, paddingLeft: 16, display: "grid", gap: 4 }}>
+              {cell.turnDiagnostics.skills.map((skill, idx) => (
+                <li key={`${skill.name}-${idx}`}>
+                  <span>{skill.name}</span>
+                  {skill.sourceLevel ? <span>{` · ${skill.sourceLevel}`}</span> : null}
+                  {skill.triggerMode ? <span>{` (${skill.triggerMode})`}</span> : null}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
     </div>
   );
 });
+
+function normalizeHookOutcome(hook: TurnHookDiagnosticEntry): HookRunOutcome {
+  if (hook.outcome) return hook.outcome;
+  const signal = `${hook.status} ${hook.summary || ""}`.toLowerCase();
+  if (/\b(block|blocked|deny|denied)\b/.test(signal)) return "blocked";
+  if (/\b(stop|stopped|cancel|cancelled|canceled)\b/.test(signal)) return "stopped";
+  if (hook.status === "failed" || /\b(fail|failed|error)\b/.test(signal)) return "failed";
+  return "completed";
+}
+
+function formatHookSourceLabel(source: string | undefined, isEn: boolean): string {
+  const norm = (source || "project").toLowerCase();
+  if (norm === "admin" || norm === "managed") return isEn ? "Admin" : "管理员";
+  if (norm === "user") return isEn ? "User" : "用户";
+  if (norm === "plugin") return isEn ? "Plugin" : "插件";
+  if (norm === "session" || norm === "session_flags") return isEn ? "Session" : "会话";
+  return isEn ? "Project" : "项目";
+}
+
+function formatHookOutcomeLabel(outcome: HookRunOutcome, isEn: boolean): string {
+  if (outcome === "blocked") return isEn ? "Blocked" : "已拦截";
+  if (outcome === "failed") return isEn ? "Failed" : "失败";
+  if (outcome === "stopped") return isEn ? "Stopped" : "已停止";
+  return isEn ? "Completed" : "已完成";
+}
+
+function formatHookOutputKindLabel(kind: HookOutputKind, isEn: boolean): string {
+  if (kind === "message") return isEn ? "Message" : "消息";
+  if (kind === "feedback") return isEn ? "Feedback" : "反馈";
+  if (kind === "error") return isEn ? "Error" : "错误";
+  if (kind === "stop_reason") return isEn ? "Stop reason" : "停止原因";
+  return isEn ? "Output" : "输出";
+}
+
+function HookStatsDialogContent({
+  hooks,
+  isEn,
+  onClose,
+}: {
+  hooks: readonly TurnHookDiagnosticEntry[];
+  isEn: boolean;
+  onClose: () => void;
+}) {
+  const titleId = useId();
+  const dialogRef = useFocusTrap(true);
+  const [expandedIndices, setExpandedIndices] = useState<Set<number>>(() => new Set(hooks.length > 0 ? [0] : []));
+
+  useEffect(() => {
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        onClose();
+      }
+    };
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => document.removeEventListener("keydown", onKeyDown, true);
+  }, [onClose]);
+
+  const normalized = hooks.map((hook) => {
+    const outcome = normalizeHookOutcome(hook);
+    const outputs = hook.outputs?.length
+      ? hook.outputs
+      : hook.summary
+        ? [{ kind: (outcome === "failed" ? "error" : outcome === "blocked" ? "feedback" : "message") as HookOutputKind, text: hook.summary }]
+        : [];
+    return { hook, outcome, outputs };
+  });
+  const totalRuns = normalized.length;
+  const blockedCount = normalized.filter((item) => item.outcome === "blocked").length;
+  const failedCount = normalized.filter((item) => item.outcome === "failed").length;
+
+  const toggleIndex = (idx: number) => {
+    setExpandedIndices((prev) => {
+      const next = new Set(prev);
+      if (next.has(idx)) next.delete(idx);
+      else next.add(idx);
+      return next;
+    });
+  };
+
+  return createPortal(
+    <div
+      className="mc-hook-stats-backdrop"
+      role="presentation"
+      onClick={onClose}
+      style={{
+        position: "fixed",
+        inset: 0,
+        zIndex: 1200,
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        background: "color-mix(in oklab, black 45%, transparent)",
+        padding: 16,
+      }}
+    >
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        data-testid="turn-diagnostics-hooks"
+        tabIndex={-1}
+        onClick={(event) => event.stopPropagation()}
+        style={{
+          width: "min(720px, 100%)",
+          maxHeight: "82vh",
+          overflow: "auto",
+          borderRadius: "var(--radius-lg, 12px)",
+          border: "1px solid var(--border-subtle)",
+          background: "var(--surface-panel, var(--surface-base))",
+          color: "var(--text-primary)",
+          padding: 20,
+          display: "grid",
+          gap: 14,
+        }}
+      >
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+          <h2 id={titleId} style={{ margin: 0, fontSize: "var(--text-md)", fontWeight: "var(--fw-semibold)" }}>
+            {isEn ? "Hook stats" : "Hook 运行统计"}
+          </h2>
+          <button
+            type="button"
+            className="btn-ghost mc-icon-button mc-icon-button-compact"
+            aria-label={isEn ? "Close" : "关闭"}
+            onClick={onClose}
+          >
+            <X size={15} aria-hidden="true" />
+          </button>
+        </div>
+
+        <div
+          data-testid="hook-stats-summary-cards"
+          style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 10 }}
+        >
+          <div style={{ padding: "10px 12px", borderRadius: "var(--radius-md, 8px)", border: "1px solid var(--border-subtle)", background: "var(--surface-soft)" }}>
+            <div style={{ fontSize: "var(--text-xs)", color: "var(--text-muted)" }}>{isEn ? "Runs" : "运行次数"}</div>
+            <div data-testid="hook-stats-runs-count" style={{ fontSize: "var(--text-lg)", fontWeight: "var(--fw-semibold)" }}>{totalRuns}</div>
+          </div>
+          <div style={{ padding: "10px 12px", borderRadius: "var(--radius-md, 8px)", border: "1px solid var(--border-subtle)", background: "var(--surface-soft)" }}>
+            <div style={{ fontSize: "var(--text-xs)", color: "var(--text-muted)" }}>{isEn ? "Blocked" : "已拦截"}</div>
+            <div
+              data-testid="hook-stats-blocked-count"
+              style={{
+                fontSize: "var(--text-lg)",
+                fontWeight: "var(--fw-semibold)",
+                color: blockedCount > 0 ? "var(--state-warning)" : "var(--text-primary)",
+              }}
+            >
+              {blockedCount}
+            </div>
+          </div>
+          <div style={{ padding: "10px 12px", borderRadius: "var(--radius-md, 8px)", border: "1px solid var(--border-subtle)", background: "var(--surface-soft)" }}>
+            <div style={{ fontSize: "var(--text-xs)", color: "var(--text-muted)" }}>{isEn ? "Failed" : "失败"}</div>
+            <div
+              data-testid="hook-stats-failed-count"
+              style={{
+                fontSize: "var(--text-lg)",
+                fontWeight: "var(--fw-semibold)",
+                color: failedCount > 0 ? "var(--state-warning)" : "var(--text-primary)",
+              }}
+            >
+              {failedCount}
+            </div>
+          </div>
+        </div>
+
+        <div style={{ display: "grid", gap: 8 }}>
+          <h3 style={{ margin: 0, fontSize: "var(--text-xs)", fontWeight: "var(--fw-semibold)", color: "var(--text-secondary)", textTransform: "uppercase" }}>
+            {isEn ? "Run history" : "运行历史"}
+          </h3>
+          {normalized.map(({ hook, outcome, outputs }, idx) => {
+            const expanded = expandedIndices.has(idx);
+            const highlighted = outcome === "blocked" || outcome === "failed";
+            return (
+              <div
+                key={`${hook.title}-${idx}`}
+                data-hook-outcome={outcome}
+                style={{
+                  borderRadius: "var(--radius-md, 8px)",
+                  border: highlighted
+                    ? "1px solid color-mix(in oklab, var(--state-warning) 55%, var(--border-subtle))"
+                    : "1px solid var(--border-subtle)",
+                  background: "var(--surface-soft)",
+                  overflow: "hidden",
+                }}
+              >
+                <button
+                  type="button"
+                  aria-expanded={expanded}
+                  onClick={() => toggleIndex(idx)}
+                  style={{
+                    width: "100%",
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 8,
+                    padding: "9px 12px",
+                    border: 0,
+                    background: "transparent",
+                    color: "var(--text-primary)",
+                    fontSize: "var(--text-xs)",
+                    cursor: "pointer",
+                    textAlign: "left",
+                  }}
+                >
+                  {expanded ? <ChevronUp size={13} aria-hidden="true" /> : <ChevronDown size={13} aria-hidden="true" />}
+                  <strong style={{ fontWeight: "var(--fw-semibold)" }}>{hook.eventName || hook.title}</strong>
+                  <span
+                    style={{
+                      padding: "1px 6px",
+                      borderRadius: 9999,
+                      border: "1px solid var(--border-subtle)",
+                      fontSize: 10.5,
+                      color: "var(--text-secondary)",
+                    }}
+                  >
+                    {formatHookSourceLabel(hook.source, isEn)}
+                  </span>
+                  <span
+                    data-testid={`hook-outcome-badge-${idx}`}
+                    style={{
+                      marginInlineStart: "auto",
+                      padding: "1px 7px",
+                      borderRadius: 9999,
+                      fontSize: 10.5,
+                      fontWeight: "var(--fw-medium)",
+                      background: highlighted
+                        ? "color-mix(in oklab, var(--state-warning) 18%, transparent)"
+                        : outcome === "stopped"
+                          ? "color-mix(in oklab, var(--text-muted) 15%, transparent)"
+                          : "color-mix(in oklab, var(--state-success) 16%, transparent)",
+                      color: highlighted
+                        ? "var(--state-warning)"
+                        : outcome === "stopped"
+                          ? "var(--text-secondary)"
+                          : "var(--state-success)",
+                    }}
+                  >
+                    {formatHookOutcomeLabel(outcome, isEn)}
+                  </span>
+                </button>
+                {expanded && (
+                  <div
+                    style={{
+                      borderTop: "1px solid var(--border-subtle)",
+                      padding: "8px 12px 10px",
+                      display: "grid",
+                      gap: 6,
+                      fontSize: "var(--text-xs)",
+                    }}
+                  >
+                    {outputs.length === 0 ? (
+                      <div style={{ color: "var(--text-muted)" }}>
+                        {isEn ? "No output produced" : "未产生输出"}
+                      </div>
+                    ) : (
+                      outputs.map((entry, outIdx) => (
+                        <div key={outIdx} data-hook-output-kind={entry.kind} style={{ display: "grid", gap: 2 }}>
+                          <span style={{ color: "var(--text-muted)", fontWeight: "var(--fw-medium)" }}>
+                            {formatHookOutputKindLabel(entry.kind, isEn)}
+                          </span>
+                          <pre
+                            style={{
+                              margin: 0,
+                              padding: "6px 8px",
+                              borderRadius: "var(--radius-sm, 6px)",
+                              background: "var(--surface-base)",
+                              border: "1px solid var(--border-subtle)",
+                              whiteSpace: "pre-wrap",
+                              wordBreak: "break-word",
+                              fontFamily: "var(--font-mono)",
+                              fontSize: 11.5,
+                              color: "var(--text-primary)",
+                            }}
+                          >
+                            {entry.text}
+                          </pre>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </div>,
+    document.body,
+  );
+}
 
 function safeInlineImageUrl(artifact: ArtifactPreview): string {
   return inlineImageResourceUrl(artifact.url);
@@ -544,7 +1057,7 @@ function ImageGenerationProgress({
       <span className="assistant-cell-image-placeholder-visual" aria-hidden="true">
         {failed
           ? <AlertTriangle size={22} />
-          : <ImageIcon size={24} />}
+          : <PhotoSparkle size={24} />}
       </span>
       <span className="assistant-cell-image-placeholder-copy">
         <strong>
@@ -770,7 +1283,7 @@ function GeneratedArtifactCard({
             />
             {!imageLoaded && (
               <span className="assistant-cell-image-load-mask" role="status" aria-label={tr("正在载入图片")}>
-                <span aria-hidden="true"><ImageIcon size={24} /></span>
+                <span aria-hidden="true"><PhotoSparkle size={24} /></span>
                 <strong>{tr("正在载入图片")}</strong>
               </span>
             )}
@@ -784,7 +1297,7 @@ function GeneratedArtifactCard({
             }}
             disabled={!isConnected || !conversationId}
           >
-            <ImageIcon size={24} aria-hidden="true" />
+            <PhotoSparkle size={24} aria-hidden="true" />
             <span>
               {!conversationId
                 ? tr("图片未关联到会话")

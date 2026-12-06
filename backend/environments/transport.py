@@ -14,10 +14,16 @@ import psutil
 from websockets.asyncio.client import connect
 from websockets.uri import parse_uri
 
+from backend.application_network import (
+    application_http_ssl_context,
+    application_network_policy,
+    application_websocket_connect,
+)
+from backend.llm.proxy_policy import provider_proxy_url_for_base_url
 from backend.runtime_env import shell_subprocess_env
 from backend.subprocesses import signal_process_group
 
-from .config import EnvironmentSpec
+from .config import EnvironmentSpec, validate_websocket_headers
 
 MAX_MESSAGE_BYTES = 64 * 1024 * 1024  # Source connection.rs stdio/WS ceiling.
 STDIO_TERMINATION_GRACE_SECONDS = 2
@@ -234,15 +240,64 @@ async def open_transport(spec: EnvironmentSpec) -> StdioTransport | WebSocketTra
             limit=MAX_MESSAGE_BYTES + 1, **options,
         )
         return StdioTransport(child)
-    host = parse_uri(spec.url).host
-    loopback = host.lower() == "localhost"
-    if not loopback:
+    parsed = parse_uri(spec.url)
+    headers = validate_websocket_headers(
+        spec.url,
+        spec.http_headers,
+        spec.auth_bearer_token,
+    )
+
+    def _is_loopback_destination(destination: object) -> bool:
+        dest_host = getattr(destination, "host", None)
+        if not dest_host:
+            try:
+                dest_host = parse_uri(str(destination)).host
+            except Exception:
+                dest_host = ""
+        cleaned = str(dest_host or "").strip().strip("[]").lower()
+        if cleaned == "localhost":
+            return True
         try:
-            loopback = ipaddress.ip_address(host).is_loopback
+            return ipaddress.ip_address(cleaned).is_loopback
         except ValueError:
-            loopback = False
-    headers = {"Authorization": f"Bearer {spec.auth_bearer_token}"} if spec.auth_bearer_token is not None else {}
-    websocket = await connect(spec.url, additional_headers=headers, open_timeout=spec.connect_timeout_sec,
-                              max_size=MAX_MESSAGE_BYTES, ping_interval=30,
-                              **({"proxy": None} if loopback else {}))
+            return False
+
+    def _destination_url(destination: object) -> str:
+        if isinstance(destination, str):
+            return destination
+        dest_host = getattr(destination, "host", None)
+        dest_port = getattr(destination, "port", None)
+        dest_secure = getattr(destination, "secure", None)
+        if isinstance(dest_host, str) and dest_host and isinstance(dest_secure, bool):
+            scheme = "wss" if dest_secure else "ws"
+            formatted_host = f"[{dest_host}]" if ":" in dest_host and not dest_host.startswith("[") else dest_host
+            resource_name = str(getattr(destination, "resource_name", "") or "")
+            if resource_name and not resource_name.startswith("/"):
+                resource_name = "/" + resource_name
+            default_port = 443 if dest_secure else 80
+            port_part = f":{dest_port}" if isinstance(dest_port, int) and dest_port != default_port else ""
+            return f"{scheme}://{formatted_host}{port_part}{resource_name}"
+        return str(destination)
+
+    def _resolve_proxy(destination: object) -> str | None:
+        if _is_loopback_destination(destination):
+            return None
+        return provider_proxy_url_for_base_url(_destination_url(destination)) or None
+
+    policy = application_network_policy()
+    ws_kwargs: dict[str, object] = {
+        "additional_headers": headers,
+        "open_timeout": spec.connect_timeout_sec,
+        "max_size": MAX_MESSAGE_BYTES,
+        "ping_interval": 30,
+    }
+    if parsed.secure:
+        ws_kwargs["ssl"] = application_http_ssl_context()
+    websocket = await application_websocket_connect(
+        spec.url,
+        connect,
+        policy=policy,
+        proxy_resolver=_resolve_proxy,
+        **ws_kwargs,
+    )
     return WebSocketTransport(websocket)

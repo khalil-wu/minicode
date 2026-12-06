@@ -788,4 +788,326 @@ describe("loaded transcript search", () => {
     }
   });
 
+  it("FE8-05 & W11UI-08: caps DOM matches at 250+, queries thread/searchOccurrences for unloaded history, and switches unified panel scopes", async () => {
+    const { MAX_DOM_SEARCH_MATCHES } = await import("./ChatSearch");
+    const containerRef = createRef<HTMLDivElement>();
+    const repeated = Array.from({ length: MAX_DOM_SEARCH_MATCHES + 30 }, () => "needle").join(" ");
+    const rpc = vi.fn(async () => ({
+      data: [{ turnId: "older-turn-1", itemId: "older-item-1", messageId: "older-msg-1", snippet: "earlier historic needle match" }],
+      nextCursor: null,
+    }));
+    act(() => {
+      useAppStore.setState({
+        rightStackTab: "diff",
+        conversationHistoryPages: { A: { beforeMessageId: "old-cursor", hasMore: true, loading: false } },
+      });
+    });
+
+    const view = render(
+      <>
+        <ChatSearch containerRef={containerRef} onClose={() => {}} searchOccurrencesRpc={rpc} />
+        <main ref={containerRef}><p>{repeated}</p></main>
+        <div className="mc-diff-panel"><p>diff-only-token</p></div>
+      </>,
+    );
+
+    // 1. Capped match count at 250+
+    fireEvent.change(view.getByLabelText("搜索对话内容"), { target: { value: "needle" } });
+    expect(searchMarks(containerRef.current!).length).toBe(MAX_DOM_SEARCH_MATCHES);
+    expect(document.querySelector(".chat-search-status-row")?.getAttribute("data-capped")).toBe("true");
+    expect(document.querySelector(".chat-search-status-row")?.textContent).toContain(`${MAX_DOM_SEARCH_MATCHES}+`);
+
+    // 2. Backend thread/searchOccurrences surfaces unloaded history hit and jumps via revealConversationMessage
+    await waitFor(() => expect(rpc).toHaveBeenCalledWith("thread/searchOccurrences", expect.objectContaining({
+      threadId: "A",
+      searchTerm: "needle",
+      limit: 200,
+    })));
+    const historyHit = await waitFor(() => view.getByText("earlier historic needle match"));
+    fireEvent.click(historyHit);
+    expect(useAppStore.getState().messageRevealTarget).toMatchObject({ conversationId: "A", messageId: "older-msg-1" });
+
+    // 3. Unified multi-target scope switcher switches to Diff panel and highlights inside .mc-diff-panel
+    const diffPill = document.querySelector<HTMLButtonElement>('[data-search-scope-pill="diff"]');
+    expect(diffPill).toBeTruthy();
+    fireEvent.click(diffPill!);
+    fireEvent.change(view.getByLabelText("搜索对话内容"), { target: { value: "diff-only-token" } });
+    expect(searchMarks(document.querySelector(".mc-diff-panel")!).length).toBe(1);
+  });
+
+  it("W14B-HOLD-01: queries real HTTP /search-occurrences endpoint, never auto-loads full history on 404/offline, and resolves turnId/itemId hits", async () => {
+    const wsModule = await import("../hooks/useWebSocket");
+    const historyModule = await import("./conversationHistory");
+    const completeSpy = vi.spyOn(historyModule, "loadCompleteConversationMessages");
+    const wsSpy = vi.spyOn(wsModule, "getWebSocket").mockReturnValue({ sessionId: "sess-occ-1" } as never);
+    const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/api/conversations/A/search-occurrences") {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            data: [{ turnId: "turn-old-9", itemId: "tool-call-9", snippet: "tool output match without messageId" }],
+            nextCursor: null,
+          }),
+          text: async () => "",
+        } as unknown as Response;
+      }
+      return { ok: false, status: 404, statusText: "Not Found", text: async () => "Not Found" } as unknown as Response;
+    });
+    vi.stubGlobal("fetch", fetchSpy);
+
+    act(() => {
+      useAppStore.setState({
+        conversationHistoryPages: { A: { beforeMessageId: "old-cursor", hasMore: true, loading: false } },
+      });
+    });
+
+    const containerRef = createRef<HTMLDivElement>();
+    const view = render(
+      <>
+        <ChatSearch containerRef={containerRef} onClose={() => {}} />
+        <main ref={containerRef}><p>loaded body</p></main>
+      </>,
+    );
+
+    fireEvent.change(view.getByLabelText("搜索对话内容"), { target: { value: "tool output" } });
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalled());
+    const requestedUrl = new URL(String(fetchSpy.mock.calls[0][0]));
+    expect(requestedUrl.pathname).toBe("/api/conversations/A/search-occurrences");
+    expect(requestedUrl.searchParams.get("session_id")).toBe("sess-occ-1");
+    expect(requestedUrl.searchParams.get("query")).toBe("tool output");
+    expect(requestedUrl.searchParams.get("limit")).toBe("200");
+    expect(Number(requestedUrl.searchParams.get("limit"))).toBeLessThanOrEqual(200);
+    expect(completeSpy).not.toHaveBeenCalled();
+
+    // Direct API helper also clamps explicit limit > 200 down to backend max 200.
+    const { searchConversationOccurrences } = await import("../protocol/api");
+    await searchConversationOccurrences("A", { sessionId: "sess-occ-1", query: "clamp", limit: 250 });
+    const clampedUrl = new URL(String(fetchSpy.mock.calls[1][0]));
+    expect(clampedUrl.searchParams.get("limit")).toBe("200");
+
+    // Clicking a hit with only { turnId, itemId } (no messageId) resolves against later-loaded assistant/tool message.
+    const hitBtn = await waitFor(() => view.getByText("tool output match without messageId"));
+    fireEvent.click(hitBtn);
+    const revealTarget = useAppStore.getState().messageRevealTarget;
+    expect(revealTarget?.conversationId).toBe("A");
+    const { resolveRevealedMessage } = await import("./revealConversationMessage");
+    const assistantWithTool: ChatMessage = {
+      id: "assistant-old-9",
+      role: "assistant",
+      turnId: "turn-old-9",
+      content: "done",
+      timestamp: 1,
+      artifacts: [],
+      blocks: [{
+        type: "tool_call",
+        record: { id: "tool-call-9", name: "bash", args: {}, status: "success", startedAt: 1 },
+      }],
+    };
+    expect(resolveRevealedMessage([assistantWithTool], revealTarget!)?.id).toBe("assistant-old-9");
+
+    // 404 fallback must NEVER auto-call loadCompleteConversationMessages and must stay silent.
+    fetchSpy.mockResolvedValueOnce({ ok: false, status: 404, statusText: "Not Found", text: async () => "" } as unknown as Response);
+    fireEvent.change(view.getByLabelText("搜索对话内容"), { target: { value: "fallback-404" } });
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(3));
+    expect(completeSpy).not.toHaveBeenCalled();
+    expect(view.queryByRole("alert")).toBeNull();
+
+    // Offline (no sessionId) also must never auto-call loadCompleteConversationMessages.
+    wsSpy.mockReturnValue(null);
+    fireEvent.change(view.getByLabelText("搜索对话内容"), { target: { value: "offline-term" } });
+    await new Promise((r) => setTimeout(r, 200));
+    expect(completeSpy).not.toHaveBeenCalled();
+  });
+
+  it("W14B-HOLD-02: detects .mc-browser-panel, drives external browser/file scopes without Light DOM scanning, and reflects real counts", () => {
+    const containerRef = createRef<HTMLDivElement>();
+    const onClose = vi.fn();
+    const browserEvents: Array<Record<string, unknown>> = [];
+    const fileEvents: Array<Record<string, unknown>> = [];
+    const onBrowser = (event: Event) => browserEvents.push((event as CustomEvent).detail as Record<string, unknown>);
+    const onFile = (event: Event) => fileEvents.push((event as CustomEvent).detail as Record<string, unknown>);
+    window.addEventListener("browser:find", onBrowser);
+    window.addEventListener("file-viewer:find", onFile);
+    try {
+      const view = render(
+        <>
+          <ChatSearch containerRef={containerRef} onClose={onClose} />
+          <main ref={containerRef}><p>chat text</p></main>
+          <div className="mc-file-viewer"><p>light-dom-should-not-be-marked</p></div>
+          <div className="mc-browser-panel"><p>browser host</p></div>
+        </>,
+      );
+
+      // Both file and .mc-browser-panel scopes are detected.
+      const filePill = document.querySelector<HTMLButtonElement>('[data-search-scope-pill="file"]');
+      const browserPill = document.querySelector<HTMLButtonElement>('[data-search-scope-pill="browser"]');
+      expect(filePill).toBeTruthy();
+      expect(browserPill).toBeTruthy();
+
+      // Switch to file scope: must NOT insert Light DOM <mark> inside .mc-file-viewer, and displays file-viewer:find-state counts.
+      fireEvent.click(filePill!);
+      fireEvent.change(view.getByLabelText("搜索对话内容"), { target: { value: "light-dom-should-not-be-marked" } });
+      expect(searchMarks(document.querySelector(".mc-file-viewer")!).length).toBe(0);
+      expect(fileEvents.at(-1)).toMatchObject({ query: "light-dom-should-not-be-marked", externalHost: true });
+      act(() => {
+        window.dispatchEvent(new CustomEvent("file-viewer:find-state", { detail: { tabId: "t1", current: 2, total: 5 } }));
+      });
+      expect(view.getByText("2 个结果，共 5 个结果")).toBeTruthy();
+      fireEvent.click(view.getByRole("button", { name: "下一个匹配项" }));
+      expect(fileEvents.at(-1)).toMatchObject({ query: "light-dom-should-not-be-marked", direction: "next", externalHost: true });
+
+      // Switch to browser scope: closes file external session, sends browser:find with externalHost, displays browser:find-state counts.
+      fireEvent.click(browserPill!);
+      expect(fileEvents.some((e) => e.close === true && e.externalHost === true)).toBe(true);
+      expect(browserEvents.at(-1)).toMatchObject({ query: "light-dom-should-not-be-marked", externalHost: true });
+      act(() => {
+        window.dispatchEvent(new CustomEvent("browser:find-state", { detail: { tabId: "b1", conversationId: "A", activeMatchOrdinal: 1, matches: 4 } }));
+      });
+      expect(view.getByText("1 个结果，共 4 个结果")).toBeTruthy();
+      fireEvent.keyDown(view.getByLabelText("搜索对话内容"), { key: "Enter", shiftKey: true });
+      expect(browserEvents.at(-1)).toMatchObject({ direction: "prev", externalHost: true });
+
+      // Closing ChatSearch sends close: true to active browser scope.
+      fireEvent.click(view.getByRole("button", { name: "关闭搜索" }));
+      expect(browserEvents.at(-1)).toMatchObject({ close: true, externalHost: true });
+      expect(onClose).toHaveBeenCalledOnce();
+    } finally {
+      window.removeEventListener("browser:find", onBrowser);
+      window.removeEventListener("file-viewer:find", onFile);
+    }
+  });
+
+  it("AUDIT261205-FE-015: includes all returned history hits (>8) in main count, Enter/Up/Down navigation, and anchors same-item matchIndex across hydration", async () => {
+    const { getRevealMessageLocator } = await import("./revealConversationMessage");
+    const containerRef = createRef<HTMLDivElement>();
+    const historyOccurrences = [
+      ...Array.from({ length: 8 }, (_, idx) => ({
+        turnId: `turn-h-${idx}`,
+        itemId: `item-h-${idx}`,
+        messageId: `msg-h-${idx}`,
+        snippet: `history match #${idx + 1} with needle`,
+      })),
+      // 9th and 10th occurrences live inside the SAME item/message
+      {
+        turnId: "turn-multi",
+        itemId: "item-multi",
+        messageId: "msg-multi",
+        snippet: "first needle in shared item",
+      },
+      {
+        turnId: "turn-multi",
+        itemId: "item-multi",
+        messageId: "msg-multi",
+        snippet: "second needle in shared item",
+      },
+      {
+        turnId: "turn-h-11",
+        itemId: "item-h-11",
+        messageId: "msg-h-11",
+        snippet: "eleventh history needle",
+      },
+      {
+        turnId: "turn-h-12",
+        itemId: "item-h-12",
+        messageId: "msg-h-12",
+        snippet: "twelfth history needle",
+      },
+    ];
+    const rpc = vi.fn(async () => ({ data: historyOccurrences, nextCursor: null }));
+    act(() => {
+      useAppStore.setState({
+        conversationId: "A",
+        messages: [],
+        conversationHistoryPages: { A: { beforeMessageId: "old-cursor", hasMore: true, loading: false } },
+      });
+    });
+
+    const view = render(
+      <>
+        <ChatSearch containerRef={containerRef} onClose={() => {}} searchOccurrencesRpc={rpc} />
+        <main ref={containerRef}>
+          <article data-message-id="loaded-1"><p>unrelated currently loaded message</p></article>
+        </main>
+      </>,
+    );
+
+    const input = view.getByLabelText("搜索对话内容");
+    fireEvent.change(input, { target: { value: "needle" } });
+
+    // All 12 returned history hits are rendered (no 8-item truncation) and counted in main status bar.
+    await waitFor(() => expect(view.getAllByRole("listitem")).toHaveLength(12));
+    expect(view.getByText("twelfth history needle")).toBeTruthy();
+    expect(document.querySelector(".chat-search-status-row")?.textContent).toBe("0 个结果，共 12 个结果");
+
+    const prevBtn = view.getByRole("button", { name: "上一个匹配项" }) as HTMLButtonElement;
+    const nextBtn = view.getByRole("button", { name: "下一个匹配项" }) as HTMLButtonElement;
+    expect(prevBtn.disabled).toBe(false);
+    expect(nextBtn.disabled).toBe(false);
+
+    // Enter navigates into the 1st history hit, Shift+Enter wraps to the 12th history hit.
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(document.querySelector(".chat-search-status-row")?.textContent).toBe("1 个结果，共 12 个结果");
+    expect(useAppStore.getState().messageRevealTarget).toMatchObject({ conversationId: "A", messageId: "msg-h-0" });
+
+    fireEvent.keyDown(input, { key: "Enter", shiftKey: true });
+    expect(document.querySelector(".chat-search-status-row")?.textContent).toBe("12 个结果，共 12 个结果");
+    expect(useAppStore.getState().messageRevealTarget).toMatchObject({ conversationId: "A", messageId: "msg-h-12" });
+
+    // Clicking the 10th hit (2nd occurrence inside msg-multi) passes matchIndex=1 through revealConversationMessage.
+    fireEvent.click(view.getByText("second needle in shared item"));
+    expect(document.querySelector(".chat-search-status-row")?.textContent).toBe("10 个结果，共 12 个结果");
+    const revealTarget = useAppStore.getState().messageRevealTarget!;
+    expect(revealTarget).toMatchObject({ conversationId: "A", messageId: "msg-multi" });
+    expect(getRevealMessageLocator(revealTarget.requestId)).toMatchObject({
+      messageId: "msg-multi",
+      itemId: "item-multi",
+      matchIndex: 1,
+      query: "needle",
+    });
+
+    // Simulate async hydration of msg-multi into DOM + store: the 2nd <mark> in msg-multi becomes active (not 1st).
+    const hydratedArticle = document.createElement("article");
+    hydratedArticle.dataset.messageId = "msg-multi";
+    hydratedArticle.dataset.turnId = "turn-multi";
+    hydratedArticle.innerHTML = `<div data-item-id="item-multi"><p>first needle in shared item and second needle in shared item</p></div>`;
+    containerRef.current!.prepend(hydratedArticle);
+    act(() => {
+      useAppStore.setState({
+        messages: [
+          {
+            id: "msg-multi",
+            role: "assistant",
+            turnId: "turn-multi",
+            content: "first needle in shared item and second needle in shared item",
+            timestamp: 1,
+            artifacts: [],
+          },
+        ],
+      });
+    });
+
+    await waitFor(() => {
+      const marks = searchMarks(hydratedArticle);
+      expect(marks).toHaveLength(2);
+      expect(marks[0].hasAttribute("data-active")).toBe(false);
+      expect(marks[1].hasAttribute("data-active")).toBe(true);
+    });
+
+    // A later DOM recomputation prepending an earlier message must keep msg-multi's 2nd match active (no snap to 1st).
+    const earlierArticle = document.createElement("article");
+    earlierArticle.dataset.messageId = "msg-earlier";
+    earlierArticle.innerHTML = `<p>another earlier needle hit</p>`;
+    containerRef.current!.prepend(earlierArticle);
+
+    await waitFor(() => {
+      const allMarks = searchMarks(containerRef.current!);
+      expect(allMarks).toHaveLength(3);
+      const multiMarks = searchMarks(hydratedArticle);
+      expect(multiMarks[0].hasAttribute("data-active")).toBe(false);
+      expect(multiMarks[1].hasAttribute("data-active")).toBe(true);
+    });
+  });
+
 });

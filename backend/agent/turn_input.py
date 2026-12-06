@@ -264,7 +264,9 @@ class TurnInputQueue:
         event = asyncio.Event()
         waiter = (loop, event)
         with self._lock:
-            if self._phase is MailboxDeliveryPhase.CURRENT_TURN and self._steering:
+            if self._phase is MailboxDeliveryPhase.CURRENT_TURN and any(
+                queued.input_origin != "heartbeat" for queued in self._steering
+            ):
                 event.set()
             self._steer_waiters.add(waiter)
         try:
@@ -422,9 +424,10 @@ class TurnInputQueue:
             self._phase = MailboxDeliveryPhase.CURRENT_TURN
             self._activity_seq += 1
             waiters = tuple(self._activity_waiters)
-            steer_waiters = tuple(self._steer_waiters)
+            steer_waiters = tuple(self._steer_waiters) if item.input_origin != "heartbeat" else ()
         self._notify_activity_waiters(waiters)
-        self._notify_activity_waiters(steer_waiters)
+        if steer_waiters:
+            self._notify_activity_waiters(steer_waiters)
         return item
 
     def pop_steer(self) -> TurnInput | None:
@@ -432,6 +435,31 @@ class TurnInputQueue:
             if self._phase is not MailboxDeliveryPhase.CURRENT_TURN or not self._steering:
                 return None
             return self._steering.popleft()
+
+    def try_begin_interrupt_if_no_pending(
+        self,
+        expected_turn_id: str,
+        *,
+        has_pending_mailbox: Callable[[], bool] | None = None,
+        has_other_pending: Callable[[], bool] | None = None,
+    ) -> bool:
+        """Atomically seal this turn queue and permit abort iff no input/mailbox is queued."""
+        normalized = str(expected_turn_id or "").strip()
+        if not normalized:
+            return False
+        with self._lock:
+            if self._phase is MailboxDeliveryPhase.SEALED:
+                return False
+            if self._turn_id and self._turn_id != normalized:
+                return False
+            if self._steering or self._message_board_notifications:
+                return False
+            if callable(has_other_pending) and has_other_pending():
+                return False
+            if callable(has_pending_mailbox) and has_pending_mailbox():
+                return False
+            self._phase = MailboxDeliveryPhase.SEALED
+            return True
 
     def pending_count(self) -> int:
         with self._lock:

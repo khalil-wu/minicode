@@ -31,14 +31,27 @@ async def run_executor_git_metadata(service, args, *, cwd=None, timeout=5):
     A real read restriction keeps the original enforcing scope. Model Git
     tools and Git mutations use run_executor_git instead of this capability.
     """
+    from backend.runtime_env import detect_fsmonitor_override_async
+
     policy, overrides = executor_git_environment(service)
     env_policy = {"inherit": policy.inherit, "ignoreDefaultExcludes": policy.ignore_default_excludes,
         "exclude": list(policy.exclude), "set": dict(policy.set_values), "includeOnly": list(policy.include_only)}
     metadata_scope = (replace(service.scope, permission_profile=PermissionProfile.disabled())
         if service.scope.has_full_disk_read_access() else service.scope)
     hooks_path = "NUL" if service.cwd.convention == "windows" else "/dev/null"
+    target_cwd = cwd if cwd is not None else service.cwd
+    local_cwd = (
+        None
+        if getattr(getattr(service.context, "turn_environment", None), "is_remote", False)
+        else (target_cwd.to_local_path() if hasattr(target_cwd, "to_local_path") else None)
+    )
+    fsmonitor_cfg = (
+        await detect_fsmonitor_override_async(local_cwd)
+        if local_cwd is not None
+        else "core.fsmonitor=false"
+    )
     argv = ["git", "--no-optional-locks", "-c", "safe.bareRepository=explicit",
-        "-c", f"core.hooksPath={hooks_path}", "-c", "core.fsmonitor=false", "--literal-pathspecs", *args]
+        "-c", f"core.hooksPath={hooks_path}", "-c", fsmonitor_cfg, "--literal-pathspecs", *args]
     return await service.run(argv, cwd=cwd, timeout=timeout, env_policy=env_policy,
         env=overrides, permission_scope=metadata_scope)
 
@@ -153,14 +166,21 @@ async def executor_git_write_scope(service, *, cwd=None, initialize=False, write
 
 
 async def run_executor_git(service, argv, *, cwd=None, write_metadata=False, timeout=30, index_file=None, write_paths=()):
+    from backend.tools.git_support import _git_hardened_argv
+
     policy, overrides = executor_git_environment(service, index_file=index_file)
+    if not write_metadata:
+        overrides = {**overrides, "GIT_OPTIONAL_LOCKS": "0"}
     env_policy = {"inherit": policy.inherit, "ignoreDefaultExcludes": policy.ignore_default_excludes,
         "exclude": list(policy.exclude), "set": dict(policy.set_values), "includeOnly": list(policy.include_only)}
     process_scope = executor_git_action_scope(service.scope)
     if write_metadata:
         process_scope = await executor_git_write_scope(service, cwd=cwd, write_paths=write_paths)
-    else:
-        argv = [argv[0], "--no-optional-locks", *argv[1:]]
+    argv = _git_hardened_argv(
+        list(argv),
+        write_git_metadata=write_metadata,
+        windows=(service.cwd.convention == "windows"),
+    )
     return await service.run(argv, cwd=cwd, timeout=timeout, env_policy=env_policy, env=overrides, permission_scope=process_scope)
 
 
@@ -215,9 +235,15 @@ async def executor_git_tool(tool, args, context):
                     *(f":(exclude,literal){name}" for name in denied)])
                 empty = "暂存区没有变更" if args.get("staged") else "工作区没有变更"
             elif tool.name == "git_log":
-                argv = ["git", "log", f"-{args.get('limit', 10)}", "--oneline" if args.get("oneline") else "--pretty=format:%h - %an, %ar : %s"]
+                try:
+                    limit = max(0, int(args.get("limit", 10)))
+                except (TypeError, ValueError):
+                    return tool._error_result("limit must be a non-negative integer")
+                argv = ["git", "log", f"-{limit}", "--oneline" if args.get("oneline") else "--pretty=format:%h - %an, %ar : %s"]
                 if args.get("file_path"):
                     path = service.resolve(args["file_path"])
+                    if not path.is_relative_to(service.cwd):
+                        return tool._error_result(f"Path escapes workspace boundary: {args['file_path']}")
                     if not service.scope.resolve_access(path.uri).can_read:
                         return tool._error_result(f"Read permission denied: {path.uri}")
                     argv.extend(["--", ":(literal)" + path.relative_to(service.cwd).as_posix()])

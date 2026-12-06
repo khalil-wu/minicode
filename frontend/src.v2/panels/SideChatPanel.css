@@ -132,6 +132,19 @@
 
 .side-chat-context-actions { margin-top: 7px; }
 .side-chat-composer-footer .side-chat-send-hint { flex: 1; }
+.side-chat-composer-footer .side-chat-controls {
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.side-chat-composer-footer .side-chat-select {
+  max-width: 150px;
+  min-width: 0;
+  font-size: var(--text-xs);
+}
 .side-chat-composer-region:has(.composer-menu-list) { overflow: visible; }
 
 .side-chat-send-hint {

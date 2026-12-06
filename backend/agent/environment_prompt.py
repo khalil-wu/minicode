@@ -82,50 +82,282 @@ def _filesystem(environment) -> str:
         + f'<permission_profile type={quoteattr(kind)}>{body}</permission_profile></filesystem>')
 
 
-def render_environment_context(snapshot, *, current_date: str, timezone: str, shell_version: str | None = None) -> str:
+def extract_network_domains(policy: dict | None) -> tuple[list[str], list[str]] | None:
+    """Extract sorted (allowed, denied) domains from effectivePolicy or config constraints."""
+    if not isinstance(policy, dict):
+        return None
+    if policy.get("enabled") is False:
+        return None
+    allowed: list[str] = []
+    denied: list[str] = []
+    raw_domains = policy.get("domains")
+    if isinstance(raw_domains, dict):
+        for domain, decision in sorted(raw_domains.items()):
+            clean = str(domain or "").strip()
+            if not clean:
+                continue
+            verdict = str(decision or "").strip().lower()
+            if verdict == "allow":
+                allowed.append(clean)
+            elif verdict == "deny":
+                denied.append(clean)
+    for key, target in (
+        ("allowed_domains", allowed),
+        ("allowedDomains", allowed),
+        ("denied_domains", denied),
+        ("deniedDomains", denied),
+    ):
+        values = policy.get(key)
+        if isinstance(values, (list, tuple)):
+            for item in values:
+                clean = str(item or "").strip()
+                if clean and clean not in target:
+                    target.append(clean)
+    if not allowed and not denied and not policy.get("enabled") and not policy.get("requiresProxy"):
+        return None
+    return allowed, denied
+
+
+def render_network_context(
+    allowed_domains: list[str] | tuple[str, ...] = (),
+    denied_domains: list[str] | tuple[str, ...] = (),
+) -> str:
+    """Render Codex NetworkContext XML (environment_context.rs:226-242)."""
+    parts = ['<network enabled="true">']
+    allowed = [str(item).strip() for item in allowed_domains if str(item).strip()]
+    denied = [str(item).strip() for item in denied_domains if str(item).strip()]
+    if allowed:
+        parts.append(f"<allowed>{escape(','.join(allowed))}</allowed>")
+    if denied:
+        parts.append(f"<denied>{escape(','.join(denied))}</denied>")
+    parts.append("</network>")
+    return "".join(parts)
+
+
+def format_environment_subagents(entries: list | tuple, *, v2: bool = False) -> str:
+    """Format active child subagents matching Codex world_state/environment.rs:573-590."""
+    max_agents = 8
+    max_bytes = 1024
+    lines: list[str] = []
+    rendered_bytes = len("  <subagents>\n  </subagents>\n".encode("utf-8"))
+    for entry in entries:
+        if len(lines) >= max_agents:
+            break
+        if isinstance(entry, str):
+            line = entry.strip()
+        elif isinstance(entry, dict):
+            path = str(entry.get("agent_path") or entry.get("path") or "").strip()
+            ref = str(entry.get("name") or entry.get("id") or path).strip()
+            nickname = str(entry.get("nickname") or "").strip()
+            if v2 and path:
+                line = f'<agent name={quoteattr(path)} />'
+            elif ref:
+                line = f"- {ref}: {nickname}" if nickname else f"- {ref}"
+            else:
+                line = ""
+        else:
+            line = str(entry or "").strip()
+        if not line:
+            continue
+        line_bytes = len(f"    {line}\n".encode("utf-8"))
+        if rendered_bytes + line_bytes <= max_bytes:
+            rendered_bytes += line_bytes
+            lines.append(line)
+    return "\n".join(lines)
+
+
+def _snapshot_environment_entry(item, *, is_primary: bool, error_budget_ref: list[int]) -> dict:
+    entry: dict = {
+        "cwd": ExecutorPath.parse(item.selection.cwd).native,
+        "status": "available",
+        "shell": None,
+        "platform": None,
+        "error": None,
+        "is_primary": is_primary,
+    }
+    if isinstance(item, StartingTurnEnvironment):
+        entry["status"] = "starting"
+    elif isinstance(item, FailedTurnEnvironment):
+        entry["status"] = "failed"
+        detail = item.error.encode("utf-8")[:min(256, error_budget_ref[0])].decode("utf-8", errors="ignore")
+        error_budget_ref[0] -= len(detail.encode("utf-8"))
+        entry["error"] = detail or None
+    elif isinstance(item, TurnEnvironment):
+        shell = item.shell
+        if shell is not None:
+            entry["shell"] = shell["name"]
+        if item.peer_info.get("platformOs"):
+            entry["platform"] = item.peer_info["platformOs"]
+    return entry
+
+
+def build_turn_environment_state(
+    snapshot,
+    *,
+    current_date: str | None = None,
+    timezone: str | None = None,
+    shell_version: str | None = None,
+    include_time: bool = True,
+    network: dict | None = None,
+    subagents: str | None = None,
+) -> dict:
+    """Build comparable EnvironmentsSnapshot matching Codex world_state/environment.rs:122-145."""
     primary = snapshot.primary()
     entries = sorted(snapshot.environments, key=lambda item: item.selection.environment_id)
-    lines = ["<environment_context>"]
-    legacy = len(entries) == 1 and isinstance(entries[0], TurnEnvironment)
-    if not legacy and entries:
-        lines.append("  <environments>")
-    error_budget = 512
+    error_budget_ref = [512]
+    env_map = {}
+    multi = len(entries) > 1
     for item in entries:
+        env_map[item.selection.environment_id] = _snapshot_environment_entry(
+            item,
+            is_primary=(multi and item is primary),
+            error_budget_ref=error_budget_ref,
+        )
+    domains = extract_network_domains(network)
+    network_rendered = render_network_context(domains[0], domains[1]) if domains is not None else None
+    filesystem_rendered = _filesystem(primary) if primary is not None else None
+    clean_subagents = str(subagents or "").strip() or None
+    return {
+        "mode": "turn_environments",
+        "environments": env_map,
+        "shell_version": shell_version,
+        "current_date": current_date if include_time else None,
+        "timezone": timezone if include_time else None,
+        "network": network_rendered,
+        "filesystem": filesystem_rendered,
+        "subagents": clean_subagents,
+    }
+
+
+def render_environment_context(
+    snapshot,
+    *,
+    current_date: str | None,
+    timezone: str | None,
+    shell_version: str | None = None,
+    include_time: bool = True,
+    network: dict | None = None,
+    subagents: str | None = None,
+    previous_state: dict | None = None,
+) -> str:
+    """Render full or incremental <environment_context> matching Codex world_state/environment.rs."""
+    current = build_turn_environment_state(
+        snapshot,
+        current_date=current_date,
+        timezone=timezone,
+        shell_version=shell_version,
+        include_time=include_time,
+        network=network,
+        subagents=subagents,
+    )
+    prev = previous_state if isinstance(previous_state, dict) and previous_state.get("mode") == "turn_environments" else None
+    prev_envs = (prev.get("environments") or {}) if prev is not None else {}
+    cur_envs = current["environments"]
+    shell_version_added = current["shell_version"] is not None and (prev is None or prev.get("shell_version") is None)
+    shell_version_removed = prev is not None and current["shell_version"] is None and prev.get("shell_version") is not None
+    current_date_removed = prev is not None and current["current_date"] is None and prev.get("current_date") is not None
+    turn_values_changed = prev is None or (
+        current["shell_version"] != prev.get("shell_version")
+        or current["current_date"] != prev.get("current_date")
+        or current["timezone"] != prev.get("timezone")
+        or current["network"] != prev.get("network")
+        or current["filesystem"] != prev.get("filesystem")
+        or current["subagents"] != prev.get("subagents")
+    )
+    multiple_envs = len(cur_envs) > 1
+    prev_multiple_envs = len(prev_envs) > 1
+    updates: dict[str, dict | None] = {}
+    for env_id, env_data in cur_envs.items():
+        if prev is None or env_id not in prev_envs:
+            updates[env_id] = env_data
+            continue
+        old_data = prev_envs[env_id]
+        same_shell = (
+            env_data.get("shell") is None
+            or old_data.get("shell") is None
+            or env_data.get("shell") == old_data.get("shell")
+        )
+        same_value = (
+            env_data.get("cwd") == old_data.get("cwd")
+            and env_data.get("status") == old_data.get("status")
+            and env_data.get("error") == old_data.get("error")
+            and env_data.get("is_primary") == old_data.get("is_primary")
+            and env_data.get("platform") == old_data.get("platform")
+            and same_shell
+        )
+        if (
+            multiple_envs != prev_multiple_envs
+            or (shell_version_added and old_data.get("shell") is None)
+            or not same_value
+        ):
+            updates[env_id] = env_data
+    for old_id in sorted(prev_envs):
+        if old_id not in cur_envs:
+            updates[old_id] = None
+    if prev is not None and not updates and not turn_values_changed:
+        return ""
+    legacy = (
+        len(cur_envs) == 1
+        and all(v.get("status") == "available" for v in cur_envs.values())
+        and all(v is not None for v in updates.values())
+    )
+    include_primary = multiple_envs or prev_multiple_envs
+    lines = ["<environment_context>"]
+    if not legacy and updates:
+        lines.append("  <environments>")
+    for env_id in sorted(updates):
+        env_data = updates[env_id]
+        if env_data is None:
+            lines.append(f'    <environment id={quoteattr(env_id)} status="unavailable" />')
+            continue
         indent = "  " if legacy else "      "
         if not legacy:
-            selected = f' primary="{str(item is primary).lower()}"' if len(entries) > 1 else ""
-            lines.append(f'    <environment id={quoteattr(item.selection.environment_id)}{selected}>')
-        lines.append(f"{indent}<cwd>{escape(ExecutorPath.parse(item.selection.cwd).native)}</cwd>")
-        if isinstance(item, StartingTurnEnvironment):
+            selected = f' primary="{str(bool(env_data.get("is_primary"))).lower()}"' if include_primary else ""
+            lines.append(f'    <environment id={quoteattr(env_id)}{selected}>')
+        lines.append(f"{indent}<cwd>{escape(str(env_data.get('cwd') or ''))}</cwd>")
+        status = env_data.get("status")
+        if status == "starting":
             lines.append(f"{indent}<status>starting</status>")
-        elif isinstance(item, FailedTurnEnvironment):
+        elif status == "failed":
             lines.append(f"{indent}<status>failed</status>")
-            detail = item.error.encode("utf-8")[:min(256, error_budget)].decode("utf-8", errors="ignore")
-            error_budget -= len(detail.encode("utf-8"))
-            lines.append(f"{indent}<error>{escape(detail)}</error>")
-        elif isinstance(item, TurnEnvironment):
-            shell = item.shell
-            if shell is not None:
-                lines.append(f"{indent}<shell>{escape(shell['name'])}</shell>")
-            if item.peer_info.get("platformOs"):
-                lines.append(f"{indent}<platform>{escape(item.peer_info['platformOs'])}</platform>")
+            if env_data.get("error"):
+                lines.append(f"{indent}<error>{escape(str(env_data['error']))}</error>")
+        else:
+            if env_data.get("shell"):
+                lines.append(f"{indent}<shell>{escape(str(env_data['shell']))}</shell>")
+            if env_data.get("platform"):
+                lines.append(f"{indent}<platform>{escape(str(env_data['platform']))}</platform>")
         if not legacy:
             lines.append("    </environment>")
-    if not legacy and entries:
+    if not legacy and updates:
         lines.append("  </environments>")
-    if shell_version is not None:
-        lines.append(f"  <shell_version>{escape(shell_version)}</shell_version>")
-    lines.extend((f"  <current_date>{escape(current_date)}</current_date>", f"  <timezone>{escape(timezone)}</timezone>"))
-    if primary is not None:
-        lines.append(_filesystem(primary))
+    if shell_version_removed:
+        lines.append('  <shell_version status="unavailable" />')
+    elif current["shell_version"] is not None:
+        lines.append(f"  <shell_version>{escape(str(current['shell_version']))}</shell_version>")
+    if current_date_removed:
+        lines.append('  <current_date status="unavailable" />')
+    elif current["current_date"] is not None:
+        lines.append(f"  <current_date>{escape(str(current['current_date']))}</current_date>")
+    if current["timezone"] is not None:
+        lines.append(f"  <timezone>{escape(str(current['timezone']))}</timezone>")
+    if current["network"] is not None:
+        lines.append(f"  {current['network']}")
+    if current["filesystem"] is not None:
+        lines.append(current["filesystem"])
+    if current["subagents"]:
+        lines.append("  <subagents>")
+        for sub_line in str(current["subagents"]).splitlines():
+            lines.append(f"    {sub_line}")
+        lines.append("  </subagents>")
     lines.append("</environment_context>")
     return "\n".join(lines)
 
 
 async def load_environment_project_instructions(snapshot, *, project_root_markers=None,
-        fallback_filenames=(), max_bytes=32 * 1024) -> EnvironmentProjectInstructions:
+        fallback_filenames=(), max_bytes=32 * 1024, project_trusted: bool = True) -> EnvironmentProjectInstructions:
     """agents_md.rs: ready environments, override-first discovery, shared budget."""
-    if max_bytes <= 0:
+    if not project_trusted or max_bytes <= 0:
         return EnvironmentProjectInstructions("")
     remaining = max_bytes
     documents = []

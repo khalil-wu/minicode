@@ -89,10 +89,14 @@ async def test_task_timeout_uses_existing_drain_and_keeps_a_resistant_source_own
     manager = task_module.TaskManager(max_tasks=1)
     managed = manager.create("timeout", source(), timeout=0.005)
     await entered.wait()
+    wait_task: asyncio.Task[Any] | None = None
     try:
         await cancelled.wait()
         with pytest.raises(TimeoutError, match="Task timed out"):
-            await asyncio.wait_for(manager.wait(managed.id), timeout=0.2)
+            await asyncio.wait_for(asyncio.shield(managed.task), timeout=0.2)
+        wait_task = asyncio.create_task(manager.wait(managed.id))
+        await asyncio.sleep(0.02)
+        assert not wait_task.done()
         assert managed.cleanup_pending and not managed.source_task.done()
         manager.prune()
         assert manager.get(managed.id) is managed
@@ -100,6 +104,9 @@ async def test_task_timeout_uses_existing_drain_and_keeps_a_resistant_source_own
         assert managed.source_task.cancelling() == 1
     finally:
         release.set()
+        if wait_task is not None:
+            with pytest.raises(TimeoutError, match="Task timed out"):
+                await asyncio.wait_for(wait_task, timeout=1.0)
         await asyncio.gather(managed.task, managed.source_task, return_exceptions=True)
         await asyncio.sleep(0)
         await manager.cancel_all_and_wait()

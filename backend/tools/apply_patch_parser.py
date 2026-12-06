@@ -28,13 +28,20 @@ model can correct the call without entering a second execution path.
 """
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping, Sequence
+from copy import deepcopy
 import difflib
 import re
+import time
 from dataclasses import dataclass, field
 from enum import Enum
+from typing import Any
+
+from pydantic_core import from_json
 
 BEGIN_PATCH = "*** Begin Patch"
 END_PATCH = "*** End Patch"
+ENVIRONMENT_ID = "*** Environment ID: "
 ADD_FILE = "*** Add File: "
 DELETE_FILE = "*** Delete File: "
 UPDATE_FILE = "*** Update File: "
@@ -78,6 +85,7 @@ class FileChange:
     # Add: new_content is the whole file. Update: hunks. Delete: neither.
     new_content: str | None = None
     hunks: list[PatchHunk] = field(default_factory=list)
+    environment_id: str | None = None
 
 
 @dataclass(slots=True)
@@ -109,7 +117,7 @@ def parse_patch_preview(text: str) -> list[PatchFilePreview]:
     current: PatchFilePreview | None = None
     for row in lines:
         stripped = row.strip()
-        if stripped in {BEGIN_PATCH, END_PATCH}:
+        if stripped in {BEGIN_PATCH, END_PATCH} or row.startswith(ENVIRONMENT_ID):
             continue
         if row.startswith(ADD_FILE):
             path = row[len(ADD_FILE):].strip()
@@ -171,11 +179,18 @@ def parse_patch(text: str) -> list[FileChange]:
 
     body = lines[1:-1]
     changes: list[FileChange] = []
+    current_environment_id: str | None = None
     i = 0
     n = len(body)
     while i < n:
         line = body[i]
-        if line.startswith(ADD_FILE):
+        if line.startswith(ENVIRONMENT_ID):
+            env_id = line[len(ENVIRONMENT_ID):].strip()
+            if not env_id:
+                raise ApplyPatchError("'Environment ID' is missing a value.")
+            current_environment_id = env_id
+            i += 1
+        elif line.startswith(ADD_FILE):
             path = line[len(ADD_FILE):].strip()
             if not path:
                 raise ApplyPatchError("'Add File' is missing a path.")
@@ -197,13 +212,20 @@ def parse_patch(text: str) -> list[FileChange]:
                     kind=ChangeKind.ADD,
                     path=path,
                     new_content=new_content,
+                    environment_id=current_environment_id,
                 )
             )
         elif line.startswith(DELETE_FILE):
             path = line[len(DELETE_FILE):].strip()
             if not path:
                 raise ApplyPatchError("'Delete File' is missing a path.")
-            changes.append(FileChange(kind=ChangeKind.DELETE, path=path))
+            changes.append(
+                FileChange(
+                    kind=ChangeKind.DELETE,
+                    path=path,
+                    environment_id=current_environment_id,
+                )
+            )
             i += 1
         elif line.startswith(UPDATE_FILE):
             path = line[len(UPDATE_FILE):].strip()
@@ -227,6 +249,7 @@ def parse_patch(text: str) -> list[FileChange]:
                     path=path,
                     move_to=move_to,
                     hunks=hunks,
+                    environment_id=current_environment_id,
                 )
             )
         elif line.strip() == "":
@@ -243,6 +266,52 @@ def parse_patch(text: str) -> list[FileChange]:
     return changes
 
 
+_HEREDOC_APPLY_PATCH_RE = re.compile(
+    r"^(?:cd\s+(?P<cd_dir>(?:'[^']+'|\"[^\"]+\"|\S+))\s*&&\s*)?"
+    r"(?P<bin>apply_patch|applypatch)\s+<<-?\s*(?P<quote>['\"]?)(?P<delim>[A-Za-z0-9_]+)(?P=quote)\s*\r?\n"
+    r"(?P<body>[\s\S]*?)\r?\n(?P=delim)\s*$"
+)
+
+
+def extract_intercepted_apply_patch(command: str) -> tuple[str, str | None] | None:
+    """Detect direct shell invocation of apply_patch/applypatch (Codex intercept_apply_patch parity).
+
+    Returns ``(patch_text, optional_cd_dir)`` when ``command`` invokes ``apply_patch``,
+    or ``None`` for ordinary shell commands. Raises ``ApplyPatchError`` if the command
+    invokes ``apply_patch`` with an invalid patch payload.
+    """
+    text = str(command or "").strip()
+    if not text:
+        return None
+    heredoc = _HEREDOC_APPLY_PATCH_RE.match(text)
+    if heredoc:
+        raw_cd = heredoc.group("cd_dir")
+        cd_dir = raw_cd.strip("'\"") if raw_cd else None
+        body = heredoc.group("body")
+        parse_patch(body)
+        return body, cd_dir
+
+    import shlex
+
+    cd_dir: str | None = None
+    remainder = text
+    cd_prefix = re.match(r"^cd\s+(?P<cd_dir>(?:'[^']+'|\"[^\"]+\"|\S+))\s*&&\s*(?P<rest>[\s\S]+)$", text)
+    if cd_prefix:
+        cd_dir = cd_prefix.group("cd_dir").strip("'\"")
+        remainder = cd_prefix.group("rest").strip()
+    if not (remainder.startswith("apply_patch ") or remainder.startswith("applypatch ")):
+        return None
+    try:
+        tokens = shlex.split(remainder)
+    except ValueError:
+        return None
+    if len(tokens) == 2 and tokens[0] in {"apply_patch", "applypatch"}:
+        body = tokens[1]
+        parse_patch(body)
+        return body, cd_dir
+    return None
+
+
 def patch_target_paths(text: str) -> list[str]:
     """Return every source and destination path referenced by a patch."""
     paths: list[str] = []
@@ -254,9 +323,63 @@ def patch_target_paths(text: str) -> list[str]:
     return paths
 
 
+def rebase_patch_paths(text: str, resolver: Callable[[str], str]) -> str:
+    """Rewrite only file-header paths in a validated patch envelope.
+
+    Preserves every hunk/body line verbatim while remapping relative paths
+    from a shell ``cwd``/``cd`` base into paths resolved against the owning
+    workspace/executor scope without ever modifying ``workspace_root``.
+    """
+    parse_patch(text)
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    lines = normalized.split("\n")
+    trailing_newline = bool(lines and lines[-1] == "")
+    if trailing_newline:
+        lines.pop()
+
+    out = [lines[0]]
+    body = lines[1:-1]
+    i = 0
+    n = len(body)
+    while i < n:
+        line = body[i]
+        if line.startswith(ENVIRONMENT_ID):
+            out.append(line)
+            i += 1
+        elif line.startswith(ADD_FILE):
+            raw_path = line[len(ADD_FILE):].strip()
+            out.append(f"{ADD_FILE}{resolver(raw_path)}")
+            i += 1
+            while i < n and not _is_section_header(body[i]):
+                out.append(body[i])
+                i += 1
+        elif line.startswith(DELETE_FILE):
+            raw_path = line[len(DELETE_FILE):].strip()
+            out.append(f"{DELETE_FILE}{resolver(raw_path)}")
+            i += 1
+        elif line.startswith(UPDATE_FILE):
+            raw_path = line[len(UPDATE_FILE):].strip()
+            out.append(f"{UPDATE_FILE}{resolver(raw_path)}")
+            i += 1
+            if i < n and body[i].startswith(MOVE_TO):
+                raw_dest = body[i][len(MOVE_TO):].strip()
+                out.append(f"{MOVE_TO}{resolver(raw_dest)}")
+                i += 1
+            while i < n and not _is_section_header(body[i]):
+                out.append(body[i])
+                i += 1
+        else:
+            out.append(line)
+            i += 1
+    out.append(lines[-1])
+    rebuilt = "\n".join(out)
+    return rebuilt + "\n" if trailing_newline else rebuilt
+
+
 def _is_section_header(line: str) -> bool:
     return (
-        line.startswith(ADD_FILE)
+        line.startswith(ENVIRONMENT_ID)
+        or line.startswith(ADD_FILE)
         or line.startswith(DELETE_FILE)
         or line.startswith(UPDATE_FILE)
     )
@@ -535,3 +658,369 @@ def _missing_context_message(
         f"{excerpt}\n"
         "Regenerate a minimal hunk from this exact content; do not repeat unchanged blocks."
     )
+
+
+APPLY_PATCH_ARGUMENT_DIFF_BUFFER_INTERVAL: float = 0.5
+
+
+class StreamingPatchParser:
+    """Incremental parser mirroring `codex-rs/apply-patch/src/streaming_parser.rs`."""
+
+    def __init__(self) -> None:
+        self._line_buffer: str = ""
+        self._mode: str = "not_started"
+        self._hunks: list[FileChange] = []
+        self._environment_id: str | None = None
+        self._update_hunk_line_number: int = 0
+        self._line_number: int = 0
+
+    @property
+    def environment_id(self) -> str | None:
+        return self._environment_id
+
+    def _snapshot_hunks(self) -> list[FileChange]:
+        return deepcopy(self._hunks)
+
+    def _ensure_update_hunk_is_not_empty(self, line: str) -> None:
+        if not self._hunks or self._hunks[-1].kind != ChangeKind.UPDATE:
+            return
+        last = self._hunks[-1]
+        if not last.hunks and self._mode == "update_file":
+            raise ApplyPatchError(
+                f"Update file hunk for path '{last.path}' is empty (line {self._update_hunk_line_number})"
+            )
+        if last.hunks and not last.hunks[-1].old_lines and not last.hunks[-1].new_lines:
+            if line == END_PATCH:
+                raise ApplyPatchError(
+                    f"Update hunk does not contain any lines (line {self._line_number})"
+                )
+            raise ApplyPatchError(
+                f"Unexpected line found in update hunk: '{line}'. "
+                "Every line should start with ' ' (context line), '+' (added line), or '-' (removed line)"
+            )
+
+    def _handle_hunk_headers_and_end_patch(self, trimmed: str) -> bool:
+        if self._mode == "started_patch" and trimmed.startswith(ENVIRONMENT_ID):
+            if self._environment_id is not None:
+                raise ApplyPatchError("apply_patch environment_id cannot be specified more than once")
+            env_id = trimmed[len(ENVIRONMENT_ID):].strip()
+            if not env_id:
+                raise ApplyPatchError("apply_patch environment_id cannot be empty")
+            self._environment_id = env_id
+            return True
+        if trimmed == END_PATCH:
+            self._ensure_update_hunk_is_not_empty(trimmed)
+            self._mode = "ended_patch"
+            return True
+        if trimmed.startswith(ADD_FILE):
+            self._ensure_update_hunk_is_not_empty(trimmed)
+            path = trimmed[len(ADD_FILE):]
+            self._hunks.append(FileChange(kind=ChangeKind.ADD, path=path, new_content=""))
+            self._mode = "add_file"
+            return True
+        if trimmed.startswith(DELETE_FILE):
+            self._ensure_update_hunk_is_not_empty(trimmed)
+            path = trimmed[len(DELETE_FILE):]
+            self._hunks.append(FileChange(kind=ChangeKind.DELETE, path=path))
+            self._mode = "delete_file"
+            return True
+        if trimmed.startswith(UPDATE_FILE):
+            self._ensure_update_hunk_is_not_empty(trimmed)
+            path = trimmed[len(UPDATE_FILE):]
+            self._hunks.append(FileChange(kind=ChangeKind.UPDATE, path=path, move_to=None, hunks=[]))
+            self._update_hunk_line_number = self._line_number
+            self._mode = "update_file"
+            return True
+        return False
+
+    def push_delta(self, delta: str) -> list[FileChange]:
+        if delta:
+            for ch in delta:
+                if ch == "\n":
+                    line = self._line_buffer
+                    self._line_buffer = ""
+                    if line.endswith("\r"):
+                        line = line[:-1]
+                    self._line_number += 1
+                    self._process_line(line)
+                else:
+                    self._line_buffer += ch
+        return self._snapshot_hunks()
+
+    def finish(self) -> list[FileChange]:
+        if self._line_buffer:
+            line = self._line_buffer
+            self._line_buffer = ""
+            if line.endswith("\r"):
+                line = line[:-1]
+            self._line_number += 1
+            if line.strip() == END_PATCH:
+                self._ensure_update_hunk_is_not_empty(line.strip())
+                self._mode = "ended_patch"
+            else:
+                self._process_line(line)
+        if self._mode != "ended_patch":
+            raise ApplyPatchError("The last line of the patch must be '*** End Patch'")
+        return self._snapshot_hunks()
+
+    def _process_line(self, line: str) -> None:
+        trimmed = line.strip()
+        if self._mode == "not_started":
+            if trimmed == BEGIN_PATCH:
+                self._mode = "started_patch"
+                return
+            raise ApplyPatchError("The first line of the patch must be '*** Begin Patch'")
+
+        if self._mode == "started_patch":
+            if self._handle_hunk_headers_and_end_patch(trimmed):
+                return
+            raise ApplyPatchError(
+                f"'{trimmed}' is not a valid hunk header. Valid hunk headers: "
+                "'*** Add File: {path}', '*** Delete File: {path}', '*** Update File: {path}'"
+            )
+
+        if self._mode == "add_file":
+            if self._handle_hunk_headers_and_end_patch(trimmed):
+                return
+            if line.startswith("+") and self._hunks and self._hunks[-1].kind == ChangeKind.ADD:
+                current = self._hunks[-1]
+                current.new_content = (current.new_content or "") + line[1:] + "\n"
+                return
+            raise ApplyPatchError(
+                f"'{trimmed}' is not a valid hunk header. Valid hunk headers: "
+                "'*** Add File: {path}', '*** Delete File: {path}', '*** Update File: {path}'"
+            )
+
+        if self._mode == "delete_file":
+            if self._handle_hunk_headers_and_end_patch(trimmed):
+                return
+            raise ApplyPatchError(
+                f"'{trimmed}' is not a valid hunk header. Valid hunk headers: "
+                "'*** Add File: {path}', '*** Delete File: {path}', '*** Update File: {path}'"
+            )
+
+        if self._mode == "update_file":
+            update_line = line.rstrip()
+            if self._handle_hunk_headers_and_end_patch(update_line):
+                return
+            if self._hunks and self._hunks[-1].kind == ChangeKind.UPDATE:
+                entry = self._hunks[-1]
+                chunks = entry.hunks
+                if chunks and chunks[-1].is_eof:
+                    if update_line == "":
+                        return
+                    if update_line != CHANGE_MARKER and not update_line.startswith("@@ "):
+                        raise ApplyPatchError(
+                            f"Expected update hunk to start with a @@ context marker, got: '{line}'"
+                        )
+                if not chunks and entry.move_to is None and update_line.startswith(MOVE_TO):
+                    entry.move_to = update_line[len(MOVE_TO):]
+                    return
+                if (
+                    (update_line == CHANGE_MARKER or update_line.startswith("@@ "))
+                    and chunks
+                    and not chunks[-1].old_lines
+                    and not chunks[-1].new_lines
+                ):
+                    raise ApplyPatchError(
+                        f"Unexpected line found in update hunk: '{line}'. "
+                        "Every line should start with ' ' (context line), '+' (added line), or '-' (removed line)"
+                    )
+                if update_line == CHANGE_MARKER:
+                    chunks.append(PatchHunk())
+                    return
+                if update_line.startswith("@@ "):
+                    chunks.append(PatchHunk(change_context=update_line[3:]))
+                    return
+                if update_line == END_OF_FILE:
+                    if chunks and not chunks[-1].old_lines and not chunks[-1].new_lines:
+                        raise ApplyPatchError("Update hunk does not contain any lines")
+                    if chunks:
+                        chunks[-1].is_eof = True
+                    return
+                if line == "":
+                    if not chunks:
+                        chunks.append(PatchHunk())
+                    chunks[-1].old_lines.append("")
+                    chunks[-1].new_lines.append("")
+                    return
+                if line.startswith(" "):
+                    if not chunks:
+                        chunks.append(PatchHunk())
+                    ctx_line = line[1:]
+                    chunks[-1].old_lines.append(ctx_line)
+                    chunks[-1].new_lines.append(ctx_line)
+                    return
+                if line.startswith("+"):
+                    if not chunks:
+                        chunks.append(PatchHunk())
+                    chunks[-1].new_lines.append(line[1:])
+                    return
+                if line.startswith("-"):
+                    if not chunks:
+                        chunks.append(PatchHunk())
+                    chunks[-1].old_lines.append(line[1:])
+                    return
+                if chunks and (chunks[-1].old_lines or chunks[-1].new_lines):
+                    raise ApplyPatchError(
+                        f"Expected update hunk to start with a @@ context marker, got: '{line}'"
+                    )
+            raise ApplyPatchError(
+                f"Unexpected line found in update hunk: '{line}'. "
+                "Every line should start with ' ' (context line), '+' (added line), or '-' (removed line)"
+            )
+
+        if self._mode == "ended_patch":
+            if trimmed == "":
+                return
+            raise ApplyPatchError("The last line of the patch must be '*** End Patch'")
+
+
+def format_update_chunks_for_progress(chunks: Sequence[PatchHunk]) -> str:
+    """Format parsed update hunks for streaming `PatchApplyUpdated` notifications."""
+    parts: list[str] = []
+    for chunk in chunks:
+        if chunk.change_context is not None:
+            parts.append(f"@@ {chunk.change_context}\n")
+        else:
+            parts.append("@@\n")
+        for line in chunk.old_lines:
+            parts.append(f"-{line}\n")
+        for line in chunk.new_lines:
+            parts.append(f"+{line}\n")
+        if chunk.is_eof:
+            parts.append("*** End of File\n")
+    return "".join(parts)
+
+
+def convert_streaming_hunks_to_v2_changes(hunks: Sequence[FileChange]) -> list[dict[str, Any]]:
+    """Convert streaming parser hunks into Codex v2 `FileUpdateChange` entries."""
+    changes: list[dict[str, Any]] = []
+    for entry in hunks:
+        if entry.kind == ChangeKind.ADD:
+            changes.append({
+                "path": entry.path,
+                "kind": {"type": "add"},
+                "diff": str(entry.new_content or ""),
+            })
+        elif entry.kind == ChangeKind.DELETE:
+            changes.append({
+                "path": entry.path,
+                "kind": {"type": "delete"},
+                "diff": "",
+            })
+        elif entry.kind == ChangeKind.UPDATE:
+            changes.append({
+                "path": entry.path,
+                "kind": {"type": "update", "move_path": entry.move_to},
+                "diff": format_update_chunks_for_progress(entry.hunks),
+            })
+    changes.sort(key=lambda item: str(item.get("path") or ""))
+    return changes
+
+
+def _extract_patch_text(raw_arguments: str | Mapping[str, Any] | None) -> str | None:
+    if isinstance(raw_arguments, Mapping):
+        patch = raw_arguments.get("patch")
+        return patch if isinstance(patch, str) else None
+    if not isinstance(raw_arguments, str) or not raw_arguments:
+        return None
+    stripped = raw_arguments.lstrip()
+    if stripped.startswith("{"):
+        try:
+            parsed = from_json(raw_arguments, allow_partial="trailing-strings")
+        except ValueError:
+            return None
+        if isinstance(parsed, dict):
+            patch = parsed.get("patch")
+            return patch if isinstance(patch, str) else None
+        return None
+    return raw_arguments
+
+
+class ApplyPatchArgumentDiffConsumer:
+    """500ms-throttled streaming diff consumer mirroring Codex `apply_patch.rs`."""
+
+    def __init__(
+        self,
+        *,
+        buffer_interval: float = APPLY_PATCH_ARGUMENT_DIFF_BUFFER_INTERVAL,
+        clock: Callable[[], float] | None = None,
+    ) -> None:
+        self._buffer_interval = max(0.0, float(buffer_interval))
+        self._clock = clock or time.monotonic
+        self.parser = StreamingPatchParser()
+        self._seen_patch: str = ""
+        self._last_sent_at: float | None = None
+        self._pending: dict[str, Any] | None = None
+        self._last_changes: list[dict[str, Any]] | None = None
+
+    def _feed_arguments(self, raw_arguments: str | Mapping[str, Any]) -> list[FileChange] | None:
+        patch_text = _extract_patch_text(raw_arguments)
+        if not patch_text:
+            return None
+        if patch_text == self._seen_patch:
+            return self.parser._snapshot_hunks()
+        if patch_text.startswith(self._seen_patch):
+            delta = patch_text[len(self._seen_patch):]
+            hunks = self.parser.push_delta(delta)
+            self._seen_patch = patch_text
+            return hunks
+        fresh = StreamingPatchParser()
+        hunks = fresh.push_delta(patch_text)
+        self.parser = fresh
+        self._seen_patch = patch_text
+        return hunks
+
+    def consume_diff(
+        self,
+        call_id: str,
+        partial_arguments: str | Mapping[str, Any],
+    ) -> dict[str, Any] | None:
+        try:
+            hunks = self._feed_arguments(partial_arguments)
+        except ApplyPatchError:
+            return None
+        if not hunks:
+            return None
+        changes = convert_streaming_hunks_to_v2_changes(hunks)
+        if not changes:
+            return None
+        event = {"call_id": call_id, "changes": changes}
+        now = self._clock()
+        if self._last_sent_at is not None and (now - self._last_sent_at) < self._buffer_interval:
+            self._pending = event
+            return None
+        if changes == self._last_changes:
+            self._pending = None
+            return None
+        self._pending = None
+        self._last_sent_at = now
+        self._last_changes = changes
+        return event
+
+    def finish(
+        self,
+        call_id: str,
+        final_arguments: str | Mapping[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        if final_arguments is not None:
+            patch_text = _extract_patch_text(final_arguments)
+            if patch_text is not None and patch_text != self._seen_patch:
+                if patch_text.startswith(self._seen_patch):
+                    self.parser.push_delta(patch_text[len(self._seen_patch):])
+                else:
+                    fresh = StreamingPatchParser()
+                    fresh.push_delta(patch_text)
+                    self.parser = fresh
+                self._seen_patch = patch_text
+        hunks = self.parser.finish()
+        changes = convert_streaming_hunks_to_v2_changes(hunks)
+        event = self._pending
+        self._pending = None
+        if changes and (event is not None or changes != self._last_changes):
+            event = {"call_id": call_id, "changes": changes}
+        if event is not None:
+            self._last_sent_at = self._clock()
+            self._last_changes = event["changes"]
+        return event

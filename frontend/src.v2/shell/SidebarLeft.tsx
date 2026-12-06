@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { BellBadge } from "../lib/codex-source-icons";
-import { Bell, Check, ChevronDown, Clock3, Plugin, Puzzle, Search, SquarePen, X } from "../lib/icons";
+import { Bell, CalendarCheck, Check, ChevronDown, Plugin, Search, SquarePen, X } from "../lib/icons";
 import { CustomizeSkillsIcon } from "../lib/customize-source-icons";
 import { useAppStore } from "../stores";
 import { readLS, writeLS } from "../stores/shared-helpers";
@@ -19,7 +19,8 @@ import { pluginAssetResourceUrlWithToken } from "../protocol/api";
 import { currentNewConversationOptions } from "../lib/new-conversation";
 import { visitNavigationRoot } from "../lib/page-navigation";
 import { SidebarSearchIcon } from "./SidebarSearchIcon";
-import { AccountRailAvatar, ProfileAccountMenu } from "./AccountMenu";
+import { AccountRailAvatar, openWhatsNewDialog, ProfileAccountMenu } from "./AccountMenu";
+import { SidebarOnboardingChecklist } from "./SidebarOnboardingChecklist";
 import "./ShellMenus.css";
 
 const ACTIVITY_VIEW_KEY = "minicode.sidebar.activityView";
@@ -51,7 +52,16 @@ export const SidebarLeft = ({
   const profileTrigger = useRef<HTMLButtonElement>(null);
   const [modeMenu, setModeMenu] = useState<{ x: number; y: number } | null>(null);
   const [activityView, setActivityView] = useState(() => readLS(ACTIVITY_VIEW_KEY) === "true");
-  const toggleActivityView = () => setActivityView(active => { writeLS(ACTIVITY_VIEW_KEY, String(!active)); return !active; });
+  const toggleActivityView = useCallback(() => setActivityView(active => { writeLS(ACTIVITY_VIEW_KEY, String(!active)); return !active; }), []);
+  useEffect(() => {
+    const onToggleActivity = (event: Event) => {
+      if (event.defaultPrevented) return;
+      event.preventDefault();
+      toggleActivityView();
+    };
+    window.addEventListener("sidebar:toggle-activity-view", onToggleActivity);
+    return () => window.removeEventListener("sidebar:toggle-activity-view", onToggleActivity);
+  }, [toggleActivityView]);
   const [needsAttention, setNeedsAttention] = useState(false);
   const activityLabel = activityView ? tr("关闭活动视图") : needsAttention ? tr("查看活动，有聊天需要关注") : tr("查看活动");
   const modeTrigger = useRef<HTMLButtonElement>(null);
@@ -103,13 +113,13 @@ export const SidebarLeft = ({
         boxSizing: "border-box",
         width: sidebarWidth,
         minWidth: 0,
-        background: "var(--surface-sidebar)",
+        background: "var(--native-sidebar-background, var(--desktop-shell-background))",
         opacity: isOpen ? 1 : 0,
       }}
     >
       <div className="mc-sidebar-left-inner" style={{ width: embedded ? "100%" : navigationWidth }}>
       <div className="mc-sidebar-heading">
-      <span className="mc-sidebar-brand">{skillsMarketplaceOpen ? tr("自定义") : <button ref={modeTrigger} type="button" className="mc-sidebar-mode-toggle" aria-label={tr("切换工作模式")} aria-haspopup="menu" aria-expanded={Boolean(modeMenu)} onClick={event => {
+      <span className="mc-sidebar-brand">{skillsMarketplaceOpen ? tr("sidebar.customize") : <button ref={modeTrigger} type="button" className="mc-sidebar-mode-toggle" aria-label={tr("切换工作模式")} aria-haspopup="menu" aria-expanded={Boolean(modeMenu)} onClick={event => {
         const bounds = event.currentTarget.getBoundingClientRect();
         setModeMenu(modeMenu ? null : { x: bounds.left, y: bounds.bottom + 5 });
       }}>MiniCode<ChevronDown size={13} /></button>}</span>
@@ -136,12 +146,12 @@ export const SidebarLeft = ({
         {catalogQuery.length > 0 && <button type="button" className="mc-sidebar-catalog-search-clear" aria-label={tr("清除搜索")} onClick={() => { catalogSearchInput.current?.focus(); setCatalogQuery(""); }}><X size={16} aria-hidden="true" /></button>}
       </label>}
 
-      <nav hidden={skillsMarketplaceOpen} className="mc-sidebar-nav" aria-label={tr("工作区导航")} style={{ display: skillsMarketplaceOpen ? "none" : "grid", gap: 2, padding: "8px 2px 12px" }}>
+      <nav hidden={skillsMarketplaceOpen} className="mc-sidebar-nav" aria-label={tr("工作区导航")} style={skillsMarketplaceOpen ? { display: "none" } : { display: "grid" }}>
         <div className="mc-sidebar-primary-actions">
           <SidebarAction icon={<SquarePen />} label={tr("新聊天")} onClick={startSession} />
         </div>
-        {!withGlobalRail && <SidebarAction icon={<Clock3 />} label={tr("已安排")} onClick={openAutomationsPanel} />}
-        {!withGlobalRail && <SidebarAction icon={<Puzzle />} label={tr("插件")} active={skillsMarketplaceOpen} onClick={() => navigate(() => visitNavigationRoot("plugins"))} />}
+        {!withGlobalRail && <SidebarAction icon={<CalendarCheck />} label={tr("已安排")} onClick={openAutomationsPanel} />}
+        {!withGlobalRail && <SidebarAction icon={<Plugin />} label={tr("插件")} active={skillsMarketplaceOpen} onClick={() => navigate(() => visitNavigationRoot("plugins"))} />}
       </nav>
 
       {skillsMarketplaceOpen && <CatalogSidebar key={workingDirectory} workspaceRoot={workingDirectory} searchQuery={catalogQuery ?? ""} onNavigate={onNavigate} />}
@@ -152,10 +162,14 @@ export const SidebarLeft = ({
             onSetConfirmDialog={setConfirmDialog}
             showRecent
             activityView={activityView}
+            onExitActivityView={() => { writeLS(ACTIVITY_VIEW_KEY, "false"); setActivityView(false); }}
             onAttentionChange={setNeedsAttention}
           />
       </div>
 
+      {!skillsMarketplaceOpen && isOpen && (
+        <SidebarOnboardingChecklist onOpenChangelog={() => { void openWhatsNewDialog(); }} />
+      )}
       {!withGlobalRail && <div className="mc-sidebar-footer">
         <button ref={profileTrigger} type="button" className="mc-sidebar-profile-button" aria-label={tr("打开个人资料菜单")} aria-haspopup="menu" aria-expanded={Boolean(profileMenu)} onClick={event => {
           const bounds = event.currentTarget.getBoundingClientRect();

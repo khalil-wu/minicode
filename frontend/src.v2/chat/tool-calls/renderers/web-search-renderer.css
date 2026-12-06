@@ -54,7 +54,7 @@
   padding: 0;
   border: 0;
   background: transparent;
-  color: var(--accent-primary);
+  color: var(--codex-link-primary-text);
   font-size: var(--text-sm);
   font-weight: var(--fw-semibold);
   line-height: var(--leading-tight);
@@ -64,6 +64,10 @@
   text-underline-offset: 2px;
   white-space: nowrap;
   cursor: pointer;
+}
+.web-search-result-link:hover {
+  color: var(--codex-link-primary-text-hover, var(--codex-link-primary-text));
+  text-decoration: underline;
 }
 
 .web-search-result-open {

@@ -167,14 +167,19 @@ def compress_history_file(path: Path, *, cutoff_ns: int, publication_lock: Conte
         return False
     temporary = None
     try:
-        with tempfile.NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.compress-", suffix=".tmp", delete=False) as output:
-            temporary = Path(output.name)
-            with path.open("rb") as source:
-                zstandard.ZstdCompressor(level=3, write_content_size=True, write_checksum=True).copy_stream(
-                    source, output, size=before.st_size)
-            output.flush()
-            _decode_frame(temporary, None)
-            os.fsync(output.fileno())
+        try:
+            with tempfile.NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.compress-", suffix=".tmp", delete=False) as output:
+                temporary = Path(output.name)
+                with path.open("rb") as source:
+                    zstandard.ZstdCompressor(level=3, write_content_size=True, write_checksum=True).copy_stream(
+                        source, output, size=before.st_size)
+                output.flush()
+                _decode_frame(temporary, None)
+                os.fsync(output.fileno())
+        except (FileNotFoundError, zstandard.ZstdError, HistoryCompressionError):
+            # File was concurrently removed or modified during lock-free encoding;
+            # skip this file safely without aborting the cold-history sweep.
+            return False
         with publication_lock as current_owner, file_mutation_locks([path]):
             if not current_owner:
                 return False

@@ -1002,11 +1002,21 @@ def _anthropic_usage_value_or_existing(
     return parsed
 
 
-def _anthropic_usage_metadata(usage_obj: Any) -> dict[str, Any]:
-    """Return strict, non-content Anthropic usage diagnostics."""
+def _anthropic_usage_metadata(
+    usage_obj: Any,
+    existing: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Return strict, non-content Anthropic usage diagnostics.
+
+    When ``existing`` is supplied, cumulative token counters follow the same
+    non-zero preservation discipline as ``_anthropic_usage_value_or_existing`` so
+    a mid-stream or terminal ``message_delta`` reporting ``0`` never overwrites
+    earlier non-zero input/cache counts.
+    """
 
     if usage_obj is None:
         return {}
+    prior = existing if isinstance(existing, Mapping) else {}
     metadata: dict[str, Any] = {}
     for field_name in (
         "input_tokens",
@@ -1016,7 +1026,17 @@ def _anthropic_usage_metadata(usage_obj: Any) -> dict[str, Any]:
         "cache_deleted_input_tokens",
     ):
         if _anthropic_field(usage_obj, field_name, None) is not None:
-            metadata[field_name] = _get_usage_field(usage_obj, field_name)
+            parsed = _get_usage_field(usage_obj, field_name)
+            prev_val = prior.get(field_name)
+            if (
+                parsed == 0
+                and isinstance(prev_val, int)
+                and not isinstance(prev_val, bool)
+                and prev_val != 0
+            ):
+                metadata[field_name] = prev_val
+            else:
+                metadata[field_name] = parsed
     for field_name in ("service_tier", "inference_geo"):
         value = str(_anthropic_field(usage_obj, field_name, "") or "").strip()
         if value:
@@ -1034,11 +1054,25 @@ def _anthropic_usage_metadata(usage_obj: Any) -> dict[str, Any]:
         container = _anthropic_field(usage_obj, container_name, None)
         if container is None:
             continue
-        counters = {
-            counter_name: _get_usage_field(container, counter_name)
-            for counter_name in counter_names
-            if _anthropic_field(container, counter_name, None) is not None
-        }
+        prior_container = (
+            prior.get(container_name)
+            if isinstance(prior.get(container_name), Mapping)
+            else {}
+        )
+        counters: dict[str, int] = {}
+        for counter_name in counter_names:
+            if _anthropic_field(container, counter_name, None) is not None:
+                parsed = _get_usage_field(container, counter_name)
+                prev_counter = prior_container.get(counter_name)
+                if (
+                    parsed == 0
+                    and isinstance(prev_counter, int)
+                    and not isinstance(prev_counter, bool)
+                    and prev_counter != 0
+                ):
+                    counters[counter_name] = prev_counter
+                else:
+                    counters[counter_name] = parsed
         if counters:
             metadata[container_name] = counters
     cost_usd = _get_usage_cost_usd(usage_obj)

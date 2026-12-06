@@ -1,0 +1,90 @@
+[
+  {
+    "tool": "exec_command",
+    "event": "pre_tool_use",
+    "execution_args": {
+      "cmd": "pwd",
+      "workdir": "/workspace/subdir"
+    },
+    "hook_tool_input": {
+      "command": "pwd"
+    },
+    "hook_cwd": "/workspace",
+    "expected_local_tool_cwd": "/workspace/subdir"
+  },
+  {
+    "tool": "exec_command",
+    "event": "permission_request",
+    "execution_args": {
+      "cmd": "pwd",
+      "workdir": "/workspace/subdir"
+    },
+    "hook_tool_input": {
+      "command": "pwd"
+    },
+    "hook_cwd": "/workspace",
+    "expected_local_tool_cwd": "/workspace/subdir"
+  },
+  {
+    "tool": "exec_command",
+    "event": "post_tool_use",
+    "execution_args": {
+      "cmd": "pwd",
+      "workdir": "/workspace/subdir"
+    },
+    "hook_tool_input": {
+      "command": "pwd"
+    },
+    "hook_cwd": "/workspace",
+    "expected_local_tool_cwd": "/workspace/subdir"
+  },
+  {
+    "control": "direct_manager_with_unnormalized_args",
+    "tool": "exec_command",
+    "hook_cwd": "/workspace/subdir"
+  },
+  {
+    "tool": "run_command",
+    "event": "pre_tool_use",
+    "execution_args": {
+      "command": "pwd",
+      "cwd": "/workspace/subdir"
+    },
+    "hook_tool_input": {
+      "command": "pwd"
+    },
+    "hook_cwd": "/workspace",
+    "expected_local_tool_cwd": "/workspace/subdir"
+  },
+  {
+    "tool": "run_command",
+    "event": "permission_request",
+    "execution_args": {
+      "command": "pwd",
+      "cwd": "/workspace/subdir"
+    },
+    "hook_tool_input": {
+      "command": "pwd"
+    },
+    "hook_cwd": "/workspace",
+    "expected_local_tool_cwd": "/workspace/subdir"
+  },
+  {
+    "tool": "run_command",
+    "event": "post_tool_use",
+    "execution_args": {
+      "command": "pwd",
+      "cwd": "/workspace/subdir"
+    },
+    "hook_tool_input": {
+      "command": "pwd"
+    },
+    "hook_cwd": "/workspace",
+    "expected_local_tool_cwd": "/workspace/subdir"
+  },
+  {
+    "control": "direct_manager_with_unnormalized_args",
+    "tool": "run_command",
+    "hook_cwd": "/workspace/subdir"
+  }
+]

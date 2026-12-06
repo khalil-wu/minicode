@@ -4,6 +4,7 @@ import asyncio
 import logging
 import os
 import time
+import weakref
 from collections.abc import Awaitable, Callable
 from inspect import Parameter, signature
 from pathlib import Path
@@ -98,7 +99,9 @@ class AppBootstrap:
         self.task_scheduler: Any | None = None
         self._pr_monitor_task: asyncio.Task[None] | None = None
         self._sandbox_probe_task: asyncio.Task[bool] | None = None
+        self._lifecycle_cleanup_waiters: set[asyncio.Task[Any]] = set()
         self.shutdown_errors: list[BaseException] = []
+        self._tool_registries: weakref.WeakSet[Any] = weakref.WeakSet()
         from backend.application_network import ApplicationNetworkController
         self.application_network = ApplicationNetworkController()
 
@@ -129,21 +132,24 @@ class AppBootstrap:
         try:
             from backend.ws.client_command_log import cleanup_stale_client_command_logs
             from backend.ws.event_log import cleanup_stale_replay_logs
+            from backend.ws.fork_registry import cleanup_empty_fork_registries
 
             cleanup_result = await _to_thread_with_timeout(
                 "Websocket session log cleanup",
                 lambda: (
                     cleanup_stale_replay_logs(DATA_ROOT / "ws-event-log"),
                     cleanup_stale_client_command_logs(DATA_ROOT / "client-command-log"),
+                    cleanup_empty_fork_registries(DATA_ROOT / "forks"),
                 ),
             )
             if cleanup_result is not _STARTUP_TIMED_OUT:
-                replay_logs, command_logs = cleanup_result
-                if replay_logs or command_logs:
+                replay_logs, command_logs, empty_forks = cleanup_result
+                if replay_logs or command_logs or empty_forks:
                     logger.info(
-                        "Cleaned stale websocket session logs: replay=%d command=%d",
+                        "Cleaned stale websocket session logs: replay=%d command=%d empty_forks=%d",
                         replay_logs,
                         command_logs,
+                        empty_forks,
                     )
         except Exception as exc:
             logger.warning("Websocket session log cleanup failed: %s", exc)
@@ -155,6 +161,21 @@ class AppBootstrap:
             logger.info("File memory is ready")
         except Exception as exc:
             logger.warning("File memory init failed: %s", exc)
+
+        try:
+            from backend.plugins.bundled_policy import sync_bundled_plugins_when_missing
+            from backend.workspace.state import get_explicit_active_workspace_root
+
+            bundled_sync = await _with_startup_timeout(
+                "Bundled plugin auto-install",
+                sync_bundled_plugins_when_missing(
+                    workspace_root=get_explicit_active_workspace_root(),
+                ),
+            )
+            if bundled_sync is not _STARTUP_TIMED_OUT and isinstance(bundled_sync, dict) and bundled_sync.get("installed"):
+                logger.info("Auto-installed bundled plugins: %s", ", ".join(bundled_sync["installed"]))
+        except Exception as exc:
+            logger.warning("Bundled plugin auto-install failed: %s", exc)
 
         try:
             from backend.skills.executor import SkillExecutor
@@ -448,6 +469,19 @@ class AppBootstrap:
                     await self.task_scheduler.stop()
                 except Exception as exc:
                     logger.debug("Task scheduler stop error (harmless): %s", exc)
+            try:
+                from backend.services.chat_api_service import _REST_LIFECYCLE_CLEANUP_WAITERS
+
+                rest_waiters = set(self._lifecycle_cleanup_waiters) | set(_REST_LIFECYCLE_CLEANUP_WAITERS)
+                if rest_waiters:
+                    await cancel_and_drain_receipt(
+                        rest_waiters,
+                        timeout=CANCELLATION_DRAIN_TIMEOUT_SECONDS,
+                        label="REST lifecycle cleanup waiters",
+                        owner=self._lifecycle_cleanup_waiters,
+                    )
+            except Exception as exc:
+                logger.debug("REST cleanup waiters shutdown error: %s", exc)
             pending_starts = list(self._mcp_start_tasks.values())
             for task in pending_starts:
                 if not task.done():
@@ -549,6 +583,16 @@ class AppBootstrap:
                 await shutdown_environment_setups()
             except Exception as exc:
                 logger.debug("Environment setup shutdown error (harmless): %s", exc)
+            try:
+                from backend.official_agents import codex_pool
+
+                if codex_pool._DEFAULT_POOL is not None:
+                    await codex_pool._DEFAULT_POOL.aclose()
+            except Exception as exc:
+                logger.debug("Codex daemon pool shutdown error (harmless): %s", exc)
+            registries = list(self._tool_registries)
+            if registries:
+                await asyncio.gather(*(reg.aclose() for reg in registries if callable(getattr(reg, "aclose", None))), return_exceptions=True)
             self.shutdown_errors = list(shutdown_errors)
             raise_collected_errors("Application shutdown encountered cleanup error(s)", shutdown_errors)
         finally:
@@ -583,7 +627,7 @@ class AppBootstrap:
         else:
             resolved_workspace_root = Path(workspace_root).expanduser().resolve()
         effective_config = config or load_config(cwd=resolved_workspace_root)
-        return self._build_tool_registry(
+        registry = self._build_tool_registry(
             artifact_store,
             workspace_root=resolved_workspace_root,
             config=effective_config,
@@ -593,6 +637,8 @@ class AppBootstrap:
                 if mcp_manager is MCP_MANAGER_UNSET else mcp_manager
             ),
         )
+        self._tool_registries.add(registry)
+        return registry
 
     @staticmethod
     def _mcp_workspace_key(workspace_root: str | Path | None) -> str:
@@ -1215,6 +1261,23 @@ class AppBootstrap:
                 notification_claims={request_id: notification_claim},
             )
 
+        async def emit_abandoned_notice(reason: str) -> None:
+            abandoned_payload: dict[str, Any] = {
+                "type": "elicitation_abandoned",
+                "server_name": server_name,
+                "id": params.get("_mcp_request_id") or request_id,
+                "request_id": request_id,
+                "conversation_id": cancel_owner,
+                "reason": reason,
+            }
+            for key in ("message_id", "turn_id", "task_id"):
+                if key in owner:
+                    abandoned_payload[key] = owner[key]
+            try:
+                await session.send_payload(abandoned_payload, log_context="mcp:elicitation_abandoned")
+            except BaseException:
+                pass
+
         try:
             # Send event to client. A disconnected owner must fail immediately
             # instead of leaving an unreachable prompt registered for five
@@ -1224,7 +1287,8 @@ class AppBootstrap:
                 wait_state.remove_waiter(request_id)
                 wait_state.pending_approval_payloads.pop(request_id, None)
                 await emit_cancel_notice("mcp_elicitation_delivery_failed")
-                response = {"action": "cancel", "error": "MCP elicitation could not be delivered"}
+                await emit_abandoned_notice("mcp_elicitation_delivery_failed")
+                response = {"action": "cancel", "abandoned": True, "error": "MCP elicitation could not be delivered"}
             else:
                 result = await self._await_mcp_owner_operation(
                     future,
@@ -1254,17 +1318,20 @@ class AppBootstrap:
                 str(cancel_reason_getter() or "") if callable(cancel_reason_getter) else ""
             ) or "mcp_elicitation_server_cancelled"
             await emit_cancel_notice(cancel_reason)
-            return {"action": "cancel", "error": "Interaction cancelled by MCP server"}
+            await emit_abandoned_notice(cancel_reason)
+            return {"action": "cancel", "abandoned": True, "reason": cancel_reason, "error": "Interaction cancelled by MCP server"}
         except TimeoutError:
             wait_state.remove_waiter(request_id)
             wait_state.pending_approval_payloads.pop(request_id, None)
             await emit_cancel_notice("mcp_elicitation_timeout")
-            response = {"action": "cancel", "error": "User response timed out"}
+            await emit_abandoned_notice("mcp_elicitation_timeout")
+            response = {"action": "cancel", "abandoned": True, "reason": "mcp_elicitation_timeout", "error": "User response timed out"}
         except PermissionError as exc:
             wait_state.remove_waiter(request_id)
             wait_state.pending_approval_payloads.pop(request_id, None)
             await emit_cancel_notice("mcp_elicitation_owner_cancelled")
-            response = {"action": "cancel", "error": str(exc)}
+            await emit_abandoned_notice("mcp_elicitation_owner_cancelled")
+            response = {"action": "cancel", "abandoned": True, "reason": "mcp_elicitation_owner_cancelled", "error": str(exc)}
         except asyncio.CancelledError:
             wait_state.remove_waiter(request_id)
             wait_state.pending_approval_payloads.pop(request_id, None)
@@ -1272,12 +1339,17 @@ class AppBootstrap:
                 await asyncio.shield(emit_cancel_notice("mcp_elicitation_cancelled"))
             except BaseException:
                 pass
+            try:
+                await asyncio.shield(emit_abandoned_notice("mcp_elicitation_cancelled"))
+            except BaseException:
+                pass
             raise
         except Exception as exc:
             wait_state.remove_waiter(request_id)
             wait_state.pending_approval_payloads.pop(request_id, None)
             await emit_cancel_notice("mcp_elicitation_failed")
-            response = {"action": "cancel", "error": str(exc) or "MCP elicitation failed"}
+            await emit_abandoned_notice("mcp_elicitation_failed")
+            response = {"action": "cancel", "abandoned": True, "reason": "mcp_elicitation_failed", "error": str(exc) or "MCP elicitation failed"}
         finally:
             wait_state.remove_waiter(request_id)
             wait_state.pending_approval_payloads.pop(request_id, None)

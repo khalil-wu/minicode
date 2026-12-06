@@ -1,9 +1,7 @@
 {
-  "未设置": "Not set",
   "新建窗口": "New Window",
   "退出": "Quit",
   "切换底部面板": "Toggle Bottom Panel",
-  "切换文件树": "Toggle File Tree",
   "切换右侧栏": "Toggle Changes Panel",
   "打开浏览器标签页": "Open Browser Tab",
   "聚焦浏览器地址栏": "Focus Browser Address Bar",
@@ -47,7 +45,6 @@
   "处理程序": "Handler",
   "打开配置文件": "Open config file",
   "信任": "Trust",
-  "删除工作树": "Delete worktree",
   "无法删除工作树。": "Could not delete worktree.",
   "工作树设置": "Worktrees settings",
   "工作树根目录": "Worktree root",
@@ -101,7 +98,6 @@
   "显示更多聊天": "Show more chats",
   "已选聊天：{count} · 子智能体：{subagents}": "Selected chats: {count} · Subagents: {subagents}",
   "正在删除聊天…": "Deleting chats…",
-  "删除所选": "Delete selected",
   "为新聊天配置权限、网络访问和智能体回复。": "Configure permissions, web access, and agent responses for new chats.",
   "审批策略": "Approval policy",
   "选择 MiniCode 何时请求批准。": "Choose when MiniCode asks for approval.",
@@ -113,7 +109,6 @@
   "选择 MiniCode 在回复中包含多少细节。": "Choose how much detail MiniCode includes in responses.",
   "选择 MiniCode 如何概述推理过程。": "Choose how MiniCode summarizes its reasoning.",
   "简洁": "Concise",
-  "无": "None",
   "存储": "Storage",
   "存储空间": "Storage",
   "配置": "Config",
@@ -151,7 +146,6 @@
   "活动视图选项": "Activity view options",
   "显示": "Show",
   "优先事项部分": "Priority section",
-  "已置顶": "Pinned",
   "恢复默认设置": "Restore defaults",
   "全部标为已读": "Mark all as read",
   "最近的聊天不会被归档": "Recent chats won't be archived",
@@ -192,8 +186,6 @@
   "已复制登录命令": "Copied sign-in command",
   "官方订阅": "Official subscriptions",
   "API 服务模型": "API provider models",
-  "正在等待官方账号登录…": "Waiting for official account sign-in…",
-  "正在验证连接…": "Checking connection…",
   "返回上一级": "Back",
   "返回订阅账号": "Back to subscription accounts",
   "{count} 已登录": "{count} signed in",
@@ -310,5 +302,6 @@
   "已随上级项目「{parent}」禁用": "Disabled by parent project \"{parent}\"",
   "代码导航已全局关闭。请在代码导航设置中重新启用。": "Code navigation is disabled globally. Enable it in Code navigation settings.",
   "当前项目的代码导航已关闭。请在代码导航设置中重新启用。": "Code navigation is disabled for this project. Enable it in Code navigation settings.",
-  "该语言服务已关闭。请在代码导航设置中重新启用。": "This language service is disabled. Enable it in Code navigation settings."
+  "该语言服务已关闭。请在代码导航设置中重新启用。": "This language service is disabled. Enable it in Code navigation settings.",
+  "sidebar.customize": "Customize"
 }

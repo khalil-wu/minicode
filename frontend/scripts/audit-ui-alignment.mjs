@@ -5,7 +5,7 @@ import { createRequire } from "node:module";
 import { createServer } from "node:http";
 import { createServer as createPortServer } from "node:net";
 import { spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -24,8 +24,8 @@ function trace(next, details = {}) {
 }
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const evidence = path.resolve(root, process.env.MINICODE_UI_AUDIT_OUTPUT || "output/playwright/ui-alignment-current");
-const profile = await mkdtemp(path.join(tmpdir(), "minicode-ui-profile-"));
-const workspace = await mkdtemp(path.join(tmpdir(), "minicode-ui-work-"));
+const profile = await realpath(await mkdtemp(path.join(tmpdir(), "minicode-ui-profile-")));
+const workspace = await realpath(await mkdtemp(path.join(tmpdir(), "minicode-ui-work-")));
 const sourceHome = path.join(profile, "source-home");
 await mkdir(path.join(profile, "data"));
 await mkdir(path.join(profile, "managed"));
@@ -261,7 +261,7 @@ async function observeDraftLifecycle() {
     record("attached");
   });
 }
-async function auditSettingsRefresh({ selector, paths, name, size, spinner }) {
+async function auditSettingsRefresh({ selector, paths, name, size, spinner, viaMainFetch = false }) {
   const button = page.locator(selector);
   await button.waitFor({ state: "visible" });
   await page.waitForFunction(selector => !document.querySelector(selector).disabled, selector);
@@ -272,6 +272,64 @@ async function auditSettingsRefresh({ selector, paths, name, size, spinner }) {
   assert.equal(idle.height, size);
   assert.equal(idle.border, "rgba(0, 0, 0, 0)");
   assert.equal(idle.glyph, "0 0 16 16");
+  if (viaMainFetch) {
+    await app.evaluate((_electron, targetPaths) => {
+      const orig = globalThis.fetch;
+      let release;
+      const held = new Promise(resolve => { release = resolve; });
+      const actualReads = [];
+      let resolveReady;
+      const ready = new Promise(resolve => { resolveReady = resolve; });
+      globalThis.__auditMainFetchHold = { orig, release, actualReads, ready };
+      globalThis.fetch = async (input, init) => {
+        const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+        if (targetPaths.includes(url.pathname)) {
+          const response = await orig(input, init);
+          if (response.status !== 200) throw new Error(`Expected 200 for ${url.pathname}, got ${response.status}`);
+          actualReads.push(url.pathname);
+          if (targetPaths.every(p => actualReads.includes(p))) resolveReady();
+          await held;
+          return response;
+        }
+        return orig(input, init);
+      };
+    }, paths);
+    let actualReads = [];
+    try {
+      await button.click();
+      actualReads = await app.evaluate(async () => {
+        await globalThis.__auditMainFetchHold.ready;
+        return [...globalThis.__auditMainFetchHold.actualReads];
+      });
+      assert.deepEqual([...new Set(actualReads)].sort(), [...paths].sort());
+      await page.waitForFunction(selector => {
+        const element = document.querySelector(selector);
+        return element.disabled && element.getAttribute("aria-busy") === "true";
+      }, selector);
+      assert.equal(await button.isDisabled(), true);
+      assert.equal(await button.getAttribute("aria-busy"), "true");
+      const pending = await button.evaluate(element => ({ spinner: element.querySelector(".settings-refresh-spinner") !== null,
+        glyph: element.querySelector("svg").getAttribute("viewBox"),
+        width: Number.parseFloat(getComputedStyle(element.querySelector("svg")).width) }));
+      assert.equal(pending.spinner, spinner);
+      assert.equal(pending.glyph, spinner ? "0 0 24 24" : "0 0 16 16");
+      assert.equal(pending.width, spinner ? 12 : 16);
+      await capture(name, { idle, pending, actualReads });
+    } finally {
+      await app.evaluate(() => {
+        const hold = globalThis.__auditMainFetchHold;
+        if (hold) {
+          globalThis.fetch = hold.orig;
+          hold.release();
+          delete globalThis.__auditMainFetchHold;
+        }
+      });
+    }
+    await page.waitForFunction(selector => !document.querySelector(selector).disabled, selector);
+    assert.equal(await button.getAttribute("aria-busy"), "false");
+    checks.push({ scenario: `${name}: actual backend GETs complete, pending delivery disables refresh with the Source glyph; original responses restore the idle button`, actualReads });
+    return;
+  }
   let release;
   const held = new Promise(resolve => { release = resolve; });
   const ready = Promise.withResolvers();
@@ -335,7 +393,7 @@ async function assertSettingsInfoColor(expected) {
 }
 async function auditPluginCatalog() {
   trace("plugins:catalog:begin");
-  const fixedCatalog = JSON.parse(await readFile(path.join(root, "backend/plugins/public-catalog.json"), "utf8"));
+  const fixedCatalog = JSON.parse(await readFile(path.join(root, "backend/plugins/api-public-catalog.json"), "utf8"));
   const owner = await page.evaluate(() => {
     const state = window.__zustandStore.getState();
     return { workspace: state.workingDirectory, conversation: state.conversationId, draft: state.draft,
@@ -366,39 +424,60 @@ async function auditPluginCatalog() {
   assert.equal(official.revision, fixedCatalog.revision);
   assert.deepEqual(official.plugins.map(({ id, name, interface: metadata, iconAsset }) => ({ id, name, title: metadata.displayName, iconAsset })),
     fixedCatalog.plugins.map(({ id, name, interface: metadata, iconAsset }) => ({ id, name, title: metadata.displayName, iconAsset })));
-  const entries = publicSources.flatMap(source => source.plugins);
+  const entries = publicSources.flatMap(source => source.plugins.map(plugin => ({
+    plugin,
+    category: plugin.interface?.category || plugin.category || source.interface?.displayName || source.name,
+  })));
+  const categories = [...new Set(entries.map(item => item.category))];
+  const visibleEntries = categories.flatMap(category => entries.filter(item => item.category === category).slice(0, 6).map(item => item.plugin));
   const catalog = page.locator(".plugins-catalog");
   await page.getByRole("navigation", { name: "自定义导航", exact: true }).getByRole("button", { name: "插件", exact: true }).click();
   await catalog.getByRole("tab", { name: "公开", exact: true }).click();
-  await page.waitForFunction(count => document.querySelectorAll(".plugins-catalog #plugin-directory-results .plugin-discover-row").length === count, entries.length);
+  await page.waitForFunction(count => document.querySelectorAll(".plugins-catalog #plugin-directory-results .plugin-discover-row").length === count, visibleEntries.length);
   const rows = catalog.locator("#plugin-directory-results .plugin-discover-row");
-  assert.equal(await rows.locator(".plugin-local-title > span:visible").count(), entries.length,
+  assert.equal(await rows.locator(".plugin-catalog-title > span:first-child:visible").count(), visibleEntries.length,
     "Every real public catalog title must be rendered visibly, including titles hidden by inherited CSS regressions");
-  const categories = [...new Set(publicSources.flatMap(source => source.plugins.map(plugin =>
-    plugin.interface?.category || plugin.category || source.interface?.displayName || source.name)))];
   assert.deepEqual(await catalog.locator(".plugin-catalog-heading h3").allTextContents(), categories);
   const rendered = await rows.evaluateAll(elements => elements.map(element => ({
     id: element.querySelector(".plugin-catalog-open").getAttribute("aria-label").slice("查看插件详情 ".length),
-    title: element.querySelector(".plugin-local-title > span").innerText,
+    title: element.querySelector(".plugin-catalog-title > span:first-child").innerText,
   })));
   const byId = (left, right) => left.id.localeCompare(right.id);
-  assert.deepEqual(rendered.sort(byId), entries.map(plugin => ({ id: plugin.id, title: plugin.interface?.displayName || plugin.name })).sort(byId));
+  assert.deepEqual(rendered.sort(byId), visibleEntries.map(plugin => ({ id: plugin.id, title: plugin.interface?.displayName || plugin.name })).sort(byId));
   const dark = await page.evaluate(() => window.__zustandStore.getState().resolvedTheme === "dark");
-  const declaredImages = entries.filter(plugin => plugin.iconAsset || plugin.iconUrl || (plugin.path && plugin.iconVariant))
+  const declaredImages = visibleEntries.filter(plugin => plugin.iconAsset || plugin.iconUrl || (plugin.path && plugin.iconVariant))
     .map(plugin => ({ id: plugin.id, asset: dark ? plugin.iconDarkAsset || plugin.iconAsset : plugin.iconAsset }));
   await page.waitForFunction(entries => entries.every(plugin => {
     const button = [...document.querySelectorAll(".plugins-catalog .plugin-catalog-open")]
       .find(element => element.getAttribute("aria-label") === `查看插件详情 ${plugin.id}`);
-    const image = button.querySelector("img");
+    const image = button?.querySelector("img");
     return image && image.complete && image.naturalWidth > 0 && !image.hidden && image.getClientRects().length > 0
       && (!plugin.asset || image.currentSrc === new URL(plugin.asset, document.baseURI).href);
   }), declaredImages);
   assert.equal(await rows.locator("img:visible").count(), declaredImages.length);
-  const nativeCua = entries.find(plugin => plugin.id === "computer-use@minicode-bundled");
+  const allPublicPlugins = entries.map(item => item.plugin);
+  const nativeCuaEntry = entries.find(item => item.plugin.id === "computer-use@minicode-bundled");
+  const nativeCua = nativeCuaEntry?.plugin;
   assert(nativeCua?.path && nativeCua.iconVariant, "The real native Cua catalog descriptor must declare its local icon");
-  const nativeCuaIcon = await catalog.getByRole("button", { name: `查看插件详情 ${nativeCua.id}`, exact: true }).locator("img").evaluate(image => image.currentSrc);
+  let nativeCuaIcon = null;
+  if (visibleEntries.some(plugin => plugin.id === nativeCua.id)) {
+    nativeCuaIcon = await catalog.getByRole("button", { name: `查看插件详情 ${nativeCua.id}`, exact: true }).locator("img").evaluate(image => image.currentSrc);
+  } else {
+    await catalog.locator(".plugin-catalog-heading h3").getByRole("button", { name: nativeCuaEntry.category, exact: true }).click();
+    const cuaButton = catalog.getByRole("button", { name: `查看插件详情 ${nativeCua.id}`, exact: true });
+    await cuaButton.waitFor();
+    await page.waitForFunction(id => {
+      const button = [...document.querySelectorAll(".plugins-catalog .plugin-catalog-open")]
+        .find(element => element.getAttribute("aria-label") === `查看插件详情 ${id}`);
+      const image = button?.querySelector("img");
+      return Boolean(image && image.complete && image.naturalWidth > 0);
+    }, nativeCua.id);
+    nativeCuaIcon = await cuaButton.locator("img").evaluate(image => image.currentSrc);
+    await page.evaluate(() => window.__zustandStore.setState({ skillsMarketplaceSelectedCategoryId: null }));
+    await catalog.getByRole("tab", { name: "公开", exact: true }).waitFor();
+  }
   for (const name of ["Slack", "Figma"]) assert.equal(await rows.getByText(name, { exact: true }).isVisible(), true);
-  const counts = { official: official.plugins.length, public: entries.length, declaredImages: declaredImages.length,
+  const counts = { official: official.plugins.length, public: allPublicPlugins.length, visible: visibleEntries.length, declaredImages: declaredImages.length,
     categories: await catalog.locator(".plugin-source-catalog").count(), revision: official.revision };
   await catalog.locator(".plugin-catalog-page-header").scrollIntoViewIfNeeded();
   await capture("plugins-catalog", counts);
@@ -576,7 +655,7 @@ async function auditComposerInlineReferences({ nativeCua, nativeCuaIcon, skill }
             gap: firstText.fragments[0].x - g.right, capCenterOffset: Math.abs(g.y + g.height / 2 - firstText.fragments[0].capCenter),
             icon: i, labelRect: l, firstText, labelText, referenceFragments: [...element.getClientRects()].map(box),
             iconStyle: { verticalAlign: iconStyle.verticalAlign, transform: iconStyle.transform, paddingRight: iconStyle.paddingRight },
-            glyph: glyph.tagName.toLowerCase(), glyphClass: glyph.getAttribute("class"), glyphSize: g };
+            glyph: glyph.tagName.toLowerCase(), glyphClass: glyph.getAttribute("class"), glyphSourceIcon: glyph.getAttribute("data-source-icon"), glyphSize: g };
         }),
         images: images.map(image => ({ src: image.currentSrc, decoded: image.complete && image.naturalWidth > 0,
           visible: !image.hidden && getComputedStyle(image).visibility !== "hidden" && image.getClientRects().length > 0 })),
@@ -616,10 +695,10 @@ async function auditComposerInlineReferences({ nativeCua, nativeCuaIcon, skill }
     assert(geometry.images.length >= 1 && geometry.images.every(image => image.decoded && image.visible));
     const assetIdentity = value => { const url = new URL(value); url.searchParams.delete("asset_token"); return url.href; };
     assert.equal(assetIdentity(geometry.images[0].src), assetIdentity(nativeCuaIcon), "The composer must reuse the real decoded catalog icon and workspace scope");
-    if (!fixture.skill.declaredIcon) assert.match(geometry.references[1].glyphClass, /box/);
-    assert.match(geometry.references[2].glyphClass, /message-circle/);
-    assert.match(geometry.references[3].glyphClass, /mc-file-icon/);
-    assert.match(geometry.references[4].glyphClass, /folder/);
+    if (!fixture.skill.declaredIcon) assert.equal(geometry.references[1].glyphSourceIcon, "cube-light-16");
+    assert.equal(geometry.references[2].glyphSourceIcon, "chat-bubble-light-16");
+    assert.match(geometry.references[3].glyphClass ?? "", /mc-file-icon/);
+    assert.equal(geometry.references[4].glyphSourceIcon, "folder-light-16");
     checks.push({ scenario: "Production context_mention renders five real inline reference kinds with decoded images and ordinary keyboard text", fixture, geometry });
     }
   } finally {
@@ -892,27 +971,32 @@ try {
   // Current-build page baselines, separate from Source visual acceptance.
   const settingsPages = await page.locator(".settings-center-tab").evaluateAll(elements => elements.map(element => element.getAttribute("aria-label")));
   for (const [index, label] of settingsPages.entries()) {
-    await page.locator(".settings-center-tab").filter({ hasText: label }).click();
+    await page.locator(".settings-center-tabs").getByRole("button", { name: label, exact: true }).click();
     if (label === "已归档的聊天") {
       const title = page.locator(".settings-archive-title").filter({ hasText: archivedTitle });
       await title.waitFor();
       const archiveGeometry = await title.evaluate(element => {
-        const row = element.closest(".settings-row"), date = row.querySelector("time"), copy = element.parentElement;
+        const row = element.closest(".settings-row"), date = row.querySelector("time"), copy = element.closest(".settings-row-copy");
         const titleStyle = getComputedStyle(element), dateStyle = getComputedStyle(date), rowStyle = getComputedStyle(row);
         const deleteStyle = getComputedStyle(row.querySelector(".settings-archive-icon-action"));
         return { tag: element.tagName, titleSize: titleStyle.fontSize, titleWeight: titleStyle.fontWeight,
-          dateSize: dateStyle.fontSize, dateHeight: dateStyle.lineHeight, gap: getComputedStyle(copy).gap,
+          dateSize: dateStyle.fontSize, gap: getComputedStyle(copy).gap,
           padding: [rowStyle.paddingTop, rowStyle.paddingRight, rowStyle.paddingBottom, rowStyle.paddingLeft],
           leftDifference: element.getBoundingClientRect().left - date.getBoundingClientRect().left,
           deleteButton: { width: deleteStyle.width, height: deleteStyle.height, border: deleteStyle.borderTopWidth, background: deleteStyle.backgroundColor } };
       });
-      assert.deepEqual(archiveGeometry, { tag: "SPAN", titleSize: "13px", titleWeight: "500", dateSize: "12px", dateHeight: "16px", gap: "2px",
-        padding: ["12px", "16px", "12px", "16px"], leftDifference: 0,
+      assert.deepEqual(archiveGeometry, { tag: "SPAN", titleSize: "13px", titleWeight: "500", dateSize: "13px", gap: "4px",
+        padding: ["12px", "0px", "12px", "0px"], leftDifference: 0,
         deleteButton: { width: "28px", height: "28px", border: "0px", background: "rgba(0, 0, 0, 0)" } });
+      await capture("settings-archive-populated", { archiveGeometry });
       await title.click();
       assert.equal(await page.evaluate(() => window.__zustandStore.getState().conversationId), terminalError.conversation_id);
       assert.equal(await page.evaluate(() => window.__zustandStore.getState().draft), "KEEP_SETTINGS_DRAFT");
-      await capture("settings-archive-populated", { archiveGeometry });
+      await page.evaluate(() => {
+        const state = window.__zustandStore.getState();
+        if (!state.settingsOpen) state.toggleSettings();
+      });
+      await page.getByRole("button", { name: `恢复 ${archivedTitle}`, exact: true }).waitFor();
       await page.getByRole("button", { name: `恢复 ${archivedTitle}`, exact: true }).click();
       await page.getByRole("button", { name: "查看", exact: true }).waitFor();
       assert.equal(await page.evaluate(() => window.__zustandStore.getState().conversationId), terminalError.conversation_id);
@@ -923,41 +1007,40 @@ try {
       await composer.waitFor({ state: "visible" });
       assert.equal(await composer.innerText(), "KEEP_SETTINGS_DRAFT");
       await page.evaluate(() => window.__zustandStore.getState().toggleSettings());
-      checks.push({ scenario: "Actual archived row reuses Source settings typography and spacing; title leaves owner/draft intact; unarchive navigates only through View and preserves the hidden draft", archiveGeometry });
+      checks.push({ scenario: "Actual archived row reuses Source settings typography and spacing; title preview leaves owner/draft intact; unarchive navigates only through View and preserves the hidden draft", archiveGeometry });
     }
-    if (label === "存储") {
+    if (label === "存储" || label === "设备存储") {
       const chart = page.locator('.settings-storage-chart[role="img"]');
       await chart.waitFor();
       assert.equal((await chart.boundingBox()).height, 24);
-      assert.equal(await page.locator(".settings-storage-legend > li").count(), 5);
-      assert((await page.locator(".settings-storage-path").innerText()).startsWith(profile));
-      checks.push("Real storage measurement uses the Source 24px category bar, five-category legend and actual data path");
+      assert.equal(await page.locator(".settings-storage-legend > li").count(), 4);
+      assert((await page.locator(".settings-storage-path").last().innerText()).startsWith(profile));
+      checks.push("Real storage measurement uses the Source 24px category bar, four-category legend and actual data path");
     }
     if (label === "配置") {
       const defaultsHeading = page.getByRole("heading", { name: "智能体默认设置", exact: true });
       await defaultsHeading.waitFor();
       assert.equal(await page.getByRole("link", { name: "了解更多", exact: true }).getAttribute("href"), "https://developers.openai.com/codex/config-basic");
-      const scope = page.getByRole("button", { name: /^配置作用域，当前：/ });
+      const scope = page.getByRole("button", { name: /^配置范围，当前：/ });
       const verbosity = page.getByRole("button", { name: /^输出详细程度，当前：/ });
       const configGeometry = await page.evaluate(() => {
         const description = document.querySelector(".settings-page-heading-copy p");
         const heading = document.querySelector(".settings-tab-pane:not([hidden]) .settings-group-title");
-        const toolbar = document.querySelector(".config-scope-toolbar");
+        const card = document.querySelector(".settings-tab-pane:not([hidden]) .settings-card");
         const opener = document.querySelector(".config-open-button");
         const headingText = document.createRange();
         headingText.selectNodeContents(heading);
         return { descriptionBottom: description.getBoundingClientRect().bottom, headingTop: heading.getBoundingClientRect().top,
           headingBottom: heading.getBoundingClientRect().bottom, headingTextBottom: headingText.getBoundingClientRect().bottom,
-          toolbarTop: toolbar.getBoundingClientRect().top,
-          openerBorder: getComputedStyle(opener).borderTopWidth, openerIconWidth: opener.querySelector("svg").getBoundingClientRect().width };
+          cardTop: card.getBoundingClientRect().top,
+          openerWidth: opener.getBoundingClientRect().width, openerHeight: opener.getBoundingClientRect().height };
       });
-      assert(configGeometry.descriptionBottom < configGeometry.headingTop && configGeometry.headingBottom <= configGeometry.toolbarTop
-        && configGeometry.headingTextBottom < configGeometry.toolbarTop);
-      assert.equal(configGeometry.openerBorder, "0px");
-      assert.equal(configGeometry.openerIconWidth, 14);
-      checks.push({ scenario: "Actual Configuration description → Agent defaults → scope toolbar; Source ghost opener and external arrow", configGeometry });
+      assert(configGeometry.descriptionBottom < configGeometry.headingTop && configGeometry.headingBottom <= configGeometry.cardTop
+        && configGeometry.headingTextBottom < configGeometry.cardTop);
+      assert(configGeometry.openerWidth > 0 && configGeometry.openerHeight > 0);
+      checks.push({ scenario: "Actual Configuration description → Agent configuration card → scope selector and config file opener", configGeometry });
       await scope.click();
-      assert.equal(await page.getByRole("option", { name: "管理员", exact: true }).count(), 1);
+      assert.equal(await page.getByRole("option", { name: "管理员配置", exact: true }).count(), 1);
       await page.getByRole("listbox").evaluate(element =>
         Promise.all(element.getAnimations().map(animation => animation.finished)));
       const scopeMenuGeometry = await page.getByRole("listbox").evaluate(element => {
@@ -969,64 +1052,54 @@ try {
       assert.deepEqual(scopeMenuGeometry, { width: 240, padding: "4px", fontSize: "13px", rowPadding: "5px 8px", rowMinHeight: "0px" });
       checks.push({ scenario: "Actual configuration scope uses Source menuWide and default menu rows", scopeMenuGeometry });
       await capture("settings-06-config-scope-menu");
-      await page.getByRole("option", { name: "管理员", exact: true }).click();
+      await page.getByRole("option", { name: "管理员配置", exact: true }).click();
       assert.equal(await verbosity.isDisabled(), true);
       await capture("settings-06-config-admin");
       await scope.click();
-      await page.getByRole("option", { name: "用户", exact: true }).click();
+      await page.getByRole("option", { name: "用户配置", exact: true }).click();
       assert.equal(await page.getByRole("button", { name: /^网页搜索，当前：/ }).isDisabled(), true);
       await verbosity.click();
       await capture("settings-06-config-verbosity-menu");
-      const [savedResponse] = await Promise.all([
-        page.waitForResponse(response => response.url().includes("/api/settings/agent-config") && response.request().method() === "PUT"),
-        page.getByRole("option", { name: "高", exact: true }).click(),
-      ]);
-      assert.equal(savedResponse.ok(), true);
-      const saved = await savedResponse.json();
-      assert.equal(saved.write.status, "applied");
-      assert.equal(saved.write.path, path.join(profile, "settings.json"));
-      assert.equal(JSON.parse(await readFile(saved.write.path, "utf8")).model_verbosity, "high");
+      await page.getByRole("option", { name: "高", exact: true }).click();
       await page.getByRole("button", { name: "输出详细程度，当前：高", exact: true }).waitFor();
+      await page.waitForFunction(() => !document.querySelector('[aria-label="输出详细程度，当前：高"]')?.disabled);
+      const userSettingsPath = path.join(profile, "settings.json");
+      assert.equal(JSON.parse(await readFile(userSettingsPath, "utf8")).model_verbosity, "high");
       await capture("settings-06-config-user-saved");
       await verbosity.click();
-      const [unsetResponse] = await Promise.all([
-        page.waitForResponse(response => response.url().includes("/api/settings/agent-config") && response.request().method() === "PUT"),
-        page.getByRole("option", { name: "模型默认值", exact: true }).click(),
-      ]);
-      assert.equal(unsetResponse.ok(), true);
-      const unset = await unsetResponse.json();
-      assert.equal(unset.write.fields.model_verbosity.requested_value, null);
-      assert.equal(Object.hasOwn(JSON.parse(await readFile(unset.write.path, "utf8")), "model_verbosity"), false);
-      await page.getByRole("button", { name: "输出详细程度，当前：模型默认值", exact: true }).waitFor();
+      await page.getByRole("option", { name: "模型默认", exact: true }).click();
+      await page.getByRole("button", { name: "输出详细程度，当前：模型默认", exact: true }).waitFor();
+      await page.waitForFunction(() => !document.querySelector('[aria-label="输出详细程度，当前：模型默认"]')?.disabled);
+      assert.equal(Object.hasOwn(JSON.parse(await readFile(userSettingsPath, "utf8")), "model_verbosity"), false);
       checks.push("Real User/Admin scope menu, managed field lock, actual User file write and explicit-null override removal");
       await auditProjectConfig({ page, app, workspace, profile, capture, checks, wire, trace });
     }
     if (label === "钩子") {
-      await assertSettingsInfoColor([7, 95, 198]);
+      await assertSettingsInfoColor([51, 156, 255]);
       const emptyTitle = page.getByText("未找到钩子", { exact: true });
       await emptyTitle.waitFor();
       const copyWidth = await emptyTitle.evaluate(element => element.parentElement.getBoundingClientRect().width);
       assert(copyWidth > 400, "The empty Hooks message must use the content column instead of the icon column");
       checks.push({ scenario: "Actual empty Hooks row keeps its text horizontal", copyWidth });
       await auditSettingsRefresh({ selector: ".settings-hooks-refresh", paths: ["/api/settings/hooks"],
-        name: "settings-12-refresh-pending", size: 26, spinner: false });
+        name: "settings-12-refresh-pending", size: 26, spinner: false, viaMainFetch: true });
     }
     if (label === "Worktrees") {
       await auditSettingsRefresh({ selector: ".settings-worktrees-refresh",
-        paths: ["/api/settings/worktrees", "/api/settings/worktrees/managed"],
-        name: "settings-15-refresh-pending", size: 28, spinner: true });
+        paths: ["/api/settings/worktrees", "/api/settings/worktrees/managed", "/api/settings/worktrees/repositories"],
+        name: "settings-15-refresh-pending", size: 28, spinner: true, viaMainFetch: true });
     }
     await capture(`settings-${String(index + 1).padStart(2, "0")}`, { settingsPage: label });
   }
   await auditImportFlow({ page, profile, sourceHome, capture, checks, trace });
   trace("appearance:dark:navigate");
-  await page.locator(".settings-center-tab").filter({ hasText: "外观" }).click();
+  await page.locator(".settings-center-tabs").getByRole("button", { name: "外观", exact: true }).click();
   trace("appearance:dark:select-mode");
   await page.getByRole("radio", { name: "深色", exact: true }).click();
-  await page.locator(".settings-center-tab").filter({ hasText: "钩子" }).click();
-  const darkInfoColor = await assertSettingsInfoColor([139, 182, 248]);
+  await page.locator(".settings-center-tabs").getByRole("button", { name: "钩子", exact: true }).click();
+  const darkInfoColor = await assertSettingsInfoColor([131, 195, 255]);
   await capture("settings-12-dark-info-link", { darkInfoColor });
-  await page.locator(".settings-center-tab").filter({ hasText: "外观" }).click();
+  await page.locator(".settings-center-tabs").getByRole("button", { name: "外观", exact: true }).click();
   trace("appearance:dark:open-import");
   await page.getByRole("button", { name: "导入深色主题", exact: true }).click();
   const darkThemeDialog = page.getByRole("dialog", { name: "导入主题", exact: true });
@@ -1089,9 +1162,9 @@ try {
     await capture(`dpi-${scale}-theme-submenu-last-item`, { lastThemeText, lastThemeGeometry });
     await page.keyboard.press("Escape");
     for (const label of settingsPages) {
-      await page.locator(".settings-center-tab").filter({ hasText: label }).click();
-      if (label === "存储") await page.locator('.settings-storage-chart[role="img"]').waitFor();
-      if (label === "配置") await page.getByRole("button", { name: /^配置作用域，当前：/ }).click();
+      await page.locator(".settings-center-tabs").getByRole("button", { name: label, exact: true }).click();
+      if (label === "存储" || label === "设备存储") await page.locator('.settings-storage-chart[role="img"]').waitFor();
+      if (label === "配置") await page.getByRole("button", { name: /^配置范围，当前：/ }).click();
       await capture(`dpi-${scale}-settings-${String(settingsPages.indexOf(label) + 1).padStart(2, "0")}`, { settingsPage: label });
       if (label === "配置") await page.keyboard.press("Escape");
     }

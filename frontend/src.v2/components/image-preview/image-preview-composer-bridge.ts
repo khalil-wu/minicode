@@ -408,8 +408,19 @@ export function attachAnnotatedPngToComposer(
   const owner = options?.owner ?? captureImagePreviewOwner(item);
   if (!isCapturedOwnerReachable(owner)) return false;
   const base = suggestedImageFilename(item).replace(/\.[^.]+$/, "") || "image";
-  const filename = `${base}-markup.png`;
-  const file = new File([blob], filename, { type: "image/png" });
+  const blobType = blob.type.toLowerCase();
+  const ext = blobType === "image/jpeg" || blobType === "image/jpg"
+    ? "jpg"
+    : blobType === "image/webp"
+      ? "webp"
+      : "png";
+  const mime = blobType === "image/jpeg" || blobType === "image/jpg"
+    ? "image/jpeg"
+    : blobType === "image/webp"
+      ? "image/webp"
+      : "image/png";
+  const filename = `${base}-markup.${ext}`;
+  const file = new File([blob], filename, { type: mime });
   if (promptText.trim() && !appendDraftTextToOwner(owner, promptText)) {
     return false;
   }

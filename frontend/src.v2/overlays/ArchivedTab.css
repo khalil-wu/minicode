@@ -15,6 +15,9 @@
 .settings-archive-project-heading > span { margin-left: auto; flex-shrink: 0; color: var(--text-secondary); font-size: var(--mc-font-secondary); font-weight: var(--fw-regular); }
 .settings-archive-project-heading > svg { color: var(--text-secondary); flex-shrink: 0; }
 .settings-archive-title, .settings-archive-date { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.settings-archive-open-button { padding: 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; max-width: 100%; }
+.settings-archive-open-button:hover { text-decoration: underline; text-underline-offset: 2px; }
+.settings-archive-open-button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; border-radius: 4px; }
 .settings-archive-icon-action { width: 28px; height: 28px; border: 0; background: transparent; color: var(--text-tertiary); }
 .settings-archive-project-chats .settings-archive-icon-action { color: var(--text-tertiary); }
 .settings-archive-project-chats .settings-archive-icon-action:hover:not(:disabled) { background: var(--color-background-danger-soft-alpha); color: var(--state-danger); }

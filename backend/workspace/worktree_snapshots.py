@@ -54,6 +54,13 @@ class WorktreeSnapshotRecord:
     def from_dict(cls, payload: dict[str, Any]) -> "WorktreeSnapshotRecord":
         if not isinstance(payload, dict):
             raise ValueError("Worktree snapshot metadata must be an object")
+        raw_links = payload.get("symbolic_links")
+        if raw_links is None:
+            symbolic_links: tuple[str, ...] = ()
+        elif isinstance(raw_links, (list, tuple)):
+            symbolic_links = tuple(str(item) for item in raw_links)
+        else:
+            raise ValueError("symbolic_links must be a list or null")
         return cls(
             id=str(payload.get("id", "")),
             conversation_id=str(payload.get("conversation_id", "")),
@@ -66,7 +73,7 @@ class WorktreeSnapshotRecord:
             snapshot_ref=str(payload.get("snapshot_ref", "")),
             label=str(payload.get("label", "")),
             raw_worktree=bool(payload.get("raw_worktree", False)),
-            symbolic_links=tuple(payload.get("symbolic_links", ())),
+            symbolic_links=symbolic_links,
             created_at=str(payload.get("created_at", "")),
         )
 
@@ -98,7 +105,18 @@ class WorktreeSnapshotStore:
         with file_mutation_locks([path]):
             if not path.exists():
                 return None
-            return WorktreeSnapshotRecord.from_dict(json.loads(path.read_text(encoding="utf-8")))
+            try:
+                raw = path.read_text(encoding="utf-8")
+            except FileNotFoundError:
+                return None
+            except UnicodeDecodeError as exc:
+                logger.warning("Cannot decode worktree snapshot metadata %s: %s", path, exc)
+                return None
+            try:
+                return WorktreeSnapshotRecord.from_dict(json.loads(raw))
+            except (ValueError, TypeError) as exc:
+                logger.warning("Cannot parse worktree snapshot metadata %s: %s", path, exc)
+                return None
 
     def delete(self, snapshot_id: str) -> bool:
         """Delete one metadata record after its matching git ref is removed."""
@@ -134,7 +152,7 @@ class WorktreeSnapshotStore:
             with file_mutation_locks([path]):
                 try:
                     record = WorktreeSnapshotRecord.from_dict(json.loads(path.read_text(encoding="utf-8")))
-                except (OSError, ValueError) as exc:
+                except (OSError, UnicodeDecodeError, ValueError, TypeError) as exc:
                     logger.warning("Cannot read worktree snapshot metadata %s: %s", path, exc)
                     continue
             if conversation_id and record.conversation_id != conversation_id:

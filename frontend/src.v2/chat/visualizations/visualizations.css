@@ -282,7 +282,7 @@
 .mc-visualization-portal {
   position: fixed;
   inset: 0;
-  z-index: 50;
+  z-index: var(--z-modal);
   contain: layout;
   pointer-events: none;
   color: var(--color-text);
@@ -306,7 +306,7 @@
   position: fixed;
   left: 50%;
   top: 50%;
-  z-index: 50;
+  z-index: var(--z-dialog);
   width: calc(var(--spacing) * 150);
   max-width: 92vw;
   transform: translate(-50%, -50%);
@@ -725,4 +725,158 @@
   :root:not([data-reduced-motion]) .mc-visualization-confirmation[data-dialog-height-ready="true"] {
     transition: height var(--transition-duration-relaxed, .3s) var(--ease-enter-snappy, cubic-bezier(.23, 1, .32, 1));
   }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html:not([data-reduced-motion="false"]) .mc-visualization-loading[data-animate]::before {
+    animation: none;
+  }
+}
+
+html[data-reduced-motion="true"] .mc-visualization-loading[data-animate]::before {
+  animation: none;
+}
+
+.mc-visualization-preview-tool {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: calc(var(--spacing) * 9);
+  height: calc(var(--spacing) * 9);
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-full);
+  background: var(--color-surface-tertiary);
+  color: var(--color-text);
+  box-shadow: 0 0 0 1px color-mix(in oklab, black 5%, transparent), var(--shadow-md);
+  cursor: var(--cursor-interaction);
+  outline: none;
+  pointer-events: auto;
+  -webkit-app-region: no-drag;
+}
+
+.mc-visualization-preview-tool:hover:not(:disabled) {
+  background: var(--color-surface-elevated);
+}
+
+.mc-visualization-preview-tool:focus-visible {
+  box-shadow: 0 0 0 2px var(--color-ring);
+}
+
+.mc-visualization-preview-tool:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.mc-visualization-preview-carousel {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(var(--spacing) * 3);
+  padding: calc(var(--spacing) * 1.5) calc(var(--spacing) * 3);
+  border-radius: var(--radius-full);
+  background: var(--color-surface-tertiary);
+  color: var(--color-text);
+  font-size: var(--text-sm);
+}
+
+.mc-visualization-preview-counter {
+  min-width: 44px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.mc-visualization-warning-bounds {
+  position: absolute;
+  inset-inline: calc(var(--spacing) * 2);
+  top: calc(var(--spacing) * 2);
+  z-index: 38;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.mc-visualization-warning-alert {
+  box-sizing: border-box;
+  display: inline-flex;
+  flex-direction: column;
+  gap: calc(var(--spacing) * 1.5);
+  max-width: min(100%, 560px);
+  padding: calc(var(--spacing) * 2) calc(var(--spacing) * 3);
+  border: 1px solid var(--border-subtle, var(--color-border));
+  border-radius: var(--radius-xl);
+  background: var(--color-surface-elevated-secondary, var(--color-surface));
+  color: var(--color-text);
+  font-size: var(--text-sm);
+  pointer-events: auto;
+}
+
+.mc-visualization-warning-details {
+  margin: 6px 0 0;
+  padding: 6px 8px;
+  border-radius: var(--radius-md);
+  background: color-mix(in oklab, var(--color-text) 5%, transparent);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  white-space: pre-wrap;
+  max-height: 140px;
+  overflow: auto;
+}
+
+.mc-visualization-tweak-bar {
+  position: absolute;
+  inset-inline: calc(var(--spacing) * 2);
+  bottom: calc(var(--spacing) * 2);
+  z-index: 39;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-xl);
+  background: var(--color-surface-elevated-secondary, var(--color-surface));
+  color: var(--color-text);
+  font-size: var(--text-sm);
+  box-shadow: var(--shadow-md);
+  pointer-events: auto;
+}
+
+.mc-visualization-tweak-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.mc-visualization-tweak-toggle {
+  border: 0;
+  background: transparent;
+  color: var(--color-text);
+  font-weight: var(--font-weight-medium, 500);
+  padding: 0;
+  cursor: pointer;
+}
+
+.mc-visualization-tweak-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.mc-visualization-tweak-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 120px;
+  overflow: auto;
+}
+
+.mc-visualization-tweak-item label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
 }

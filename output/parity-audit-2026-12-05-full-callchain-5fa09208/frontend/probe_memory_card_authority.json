@@ -1,0 +1,120 @@
+{
+  "hashes": {
+    "frontend/src.v2/composer/ComposerExtendedModals.tsx": "1862e80f0bdf215aed4d8d920f83fa1a055601e80c9fe0e667e7177abd8d5248",
+    "frontend/src.v2/protocol/ws-outbox.ts": "4352fe4601073a766d16b819ea38dbe065aa28bb1d0d9f978969bcdecdda3e86",
+    "webview/assets/async/852088.3d517e9177.js": "0f748f0ba8610aecfdee74c941c49227e1844dcb41649bca23f3323c4659ae3c",
+    "webview/assets/async/337991.769b9ee7ca.js": "7bfeec515fbe39fab6b31f9b5fe054c9df6a2b598a034bfd0a0d1fd93ac1d5be"
+  },
+  "ranges": {
+    "referenceCard": {
+      "startCharacter": 256634,
+      "endCharacterExclusive": 263158
+    },
+    "referenceAtomModule": {
+      "startCharacter": 162235,
+      "endCharacterExclusive": 162556
+    }
+  },
+  "local": {
+    "existingThread": {
+      "view": {
+        "checked": true,
+        "disabled": false
+      },
+      "authoritative": "disabled"
+    },
+    "offline": {
+      "view": {
+        "checked": false,
+        "disabled": false
+      },
+      "authoritative": "enabled",
+      "storage": {
+        "useMemories": true,
+        "generateMemories": false
+      },
+      "toasts": [
+        [
+          "操作失败：连接已断开。",
+          "error",
+          3000
+        ]
+      ]
+    },
+    "activeRun": {
+      "view": {
+        "checked": false,
+        "disabled": false
+      },
+      "command": {
+        "type": "conversation.memory_mode.set",
+        "conversation_id": "thread-A",
+        "memory_mode": "disabled"
+      },
+      "backend": {
+        "receipts": [
+          {
+            "command": "conversation.memory_mode.set",
+            "message": "Stop the active agent run before changing long-term memory eligibility.",
+            "level": "warning",
+            "data": {
+              "conversation_id": "thread-A",
+              "reason": "run_active"
+            }
+          }
+        ],
+        "writes": [],
+        "memory_mode": "enabled",
+        "sha256": "0a64ed4357b08a1622eb7d5487c4b6a3e12ddc425e68f0227aacca9a32d2f965",
+        "ranges": [
+          [
+            178,
+            194
+          ],
+          [
+            3960,
+            4043
+          ]
+        ]
+      }
+    },
+    "draftPositiveControl": {
+      "metadata": {
+        "memoryMode": "enabled",
+        "useMemories": false
+      },
+      "commands": []
+    }
+  },
+  "reference": {
+    "existingThread": {
+      "checked": false
+    },
+    "rejected": {
+      "checked": true,
+      "requests": [
+        {
+          "method": "thread/memoryMode/set",
+          "args": {
+            "threadId": "thread-A",
+            "mode": "disabled"
+          }
+        }
+      ],
+      "errors": 1
+    },
+    "success": {
+      "checked": false,
+      "requests": [
+        {
+          "method": "thread/memoryMode/set",
+          "args": {
+            "threadId": "thread-A",
+            "mode": "disabled"
+          }
+        }
+      ]
+    }
+  },
+  "limitations": "Full local module/card and production sendClientCommand execute with memory React hooks/JSX/store/localStorage. Backend actual handler/helper use actual pending asyncio task, actual payload parser, in-memory repository and session enumeration boundary; reject occurs before writes. Reference full dY and actual fj7z seed/atoms execute with memory hooks/atom/config/RPC fixtures; creation caller only source-read. No React DOM, real user conversations/settings, WS connection, provider call, browser UI or screenshots."
+}

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import binascii
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
@@ -54,7 +55,61 @@ def is_app_sandbox_hostname(hostname: str | None) -> bool:
 
 
 def is_app_sandbox_origin(origin: str | None) -> bool:
-    return is_app_sandbox_hostname(urlsplit(origin).hostname) if origin else False
+    if not origin or not isinstance(origin, str):
+        return False
+    try:
+        parsed = urlsplit(origin)
+    except ValueError:
+        return False
+    if parsed.scheme not in {"http", "https"}:
+        return False
+    if parsed.username is not None or parsed.password is not None:
+        return False
+    if parsed.path not in {"", "/"} or parsed.query or parsed.fragment:
+        return False
+    return is_app_sandbox_hostname(parsed.hostname)
+
+
+def _is_valid_csp_origin(domain: str) -> bool:
+    if not domain or any(ch.isspace() or ch in ";'\"@" for ch in domain):
+        return False
+    if "://" not in domain:
+        return False
+    scheme, _, rest = domain.partition("://")
+    if scheme.lower() not in {"http", "https", "ws", "wss"} or not rest:
+        return False
+    # Reject paths (other than optional trailing '/'), queries, and fragments.
+    if "?" in rest or "#" in rest:
+        return False
+    host_port, slash, trailing = rest.partition("/")
+    if slash and trailing:
+        return False
+    if not host_port:
+        return False
+    wildcard_prefix = False
+    if host_port.startswith("*."):
+        wildcard_prefix = True
+        host_port = host_port[2:]
+    if "*" in host_port:
+        return False
+    try:
+        parsed = urlsplit(f"{scheme}://{host_port}")
+    except ValueError:
+        return False
+    if parsed.username is not None or parsed.password is not None:
+        return False
+    hostname = parsed.hostname
+    if not hostname or "*" in hostname or ".." in hostname:
+        return False
+    # Wildcard subdomains must anchor to a real multi-label domain (e.g. *.example.com),
+    # never a bare TLD or single '*' wildcard.
+    if wildcard_prefix and ("." not in hostname or hostname.startswith(".") or hostname.endswith(".")):
+        return False
+    try:
+        _ = parsed.port
+    except ValueError:
+        return False
+    return True
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,7 +130,13 @@ def parse_app_resource(result: dict[str, Any], uri: str) -> MCPAppResource:
             continue
         html = content.get("text")
         if html is None and isinstance(content.get("blob"), str):
-            html = base64.b64decode(content["blob"], validate=True).decode("utf-8")
+            try:
+                html = base64.b64decode(content["blob"], validate=True).decode("utf-8")
+            except (binascii.Error, ValueError, UnicodeDecodeError) as exc:
+                raise MCPAppError(
+                    "Invalid MCP App resource HTML blob",
+                    code="invalid_resource",
+                ) from exc
         if not isinstance(html, str):
             raise MCPAppError("MCP App resource has no HTML body", code="invalid_resource")
         metadata = content.get("_meta") or {}
@@ -93,9 +154,7 @@ def parse_app_resource(result: dict[str, Any], uri: str) -> MCPAppResource:
             if not isinstance(domains, list) or any(not isinstance(domain, str) for domain in domains):
                 raise MCPAppError(f"Invalid MCP App CSP {current}", code="invalid_resource")
             for domain in domains:
-                parsed = urlsplit(domain.replace("*.", "wildcard."))
-                if parsed.scheme not in {"http", "https", "ws", "wss"} or not parsed.hostname or any(
-                        character.isspace() or character in ";'\"" for character in domain):
+                if not _is_valid_csp_origin(domain):
                     raise MCPAppError(f"Invalid MCP App CSP origin: {domain}", code="invalid_resource")
             rules[current] = domains
         return MCPAppResource(uri, html, mime, rules, ui.get("permissions") or {},

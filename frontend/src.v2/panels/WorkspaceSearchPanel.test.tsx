@@ -50,10 +50,13 @@ describe("project search and selected replacement UI", () => {
     fireEvent.click(screen.getByRole("button", { name: "搜索", exact: true }));
     await screen.findByText(/已显示 2 处匹配/);
     expect(vi.mocked(searchWorkspaceText).mock.calls[0][2]).toEqual([{ path: "src/main.ts", content, original: "disk baseline", content_hash: "disk-hash", read_only: false }]);
+    // Default browse mode hides selection checkboxes and highlights matched keywords
+    expect(screen.queryAllByRole("checkbox")).toHaveLength(0);
+    expect(mounted.container.querySelectorAll("mark.workspace-search-highlight").length).toBeGreaterThan(0);
     fireEvent.click(screen.getByRole("button", { name: /1:4/ }));
     expect(useAppStore.getState().editorOpenRequests.at(-1)).toMatchObject({ path: "src/main.ts", line: 1, column: 4, endLine: 1, endColumn: 7 });
-    fireEvent.click(screen.getByRole("checkbox", { name: "选择 src/main.ts 第2行第1列" }));
     fireEvent.click(screen.getByText("替换", { selector: "summary" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "选择 src/main.ts 第2行第1列" }));
     fireEvent.change(screen.getByRole("textbox", { name: "替换为" }), { target: { value: "bar" } });
     fireEvent.click(screen.getByRole("button", { name: /预览选中替换/ }));
     const dialog = await screen.findByRole("dialog", { name: "项目替换预览" });
@@ -186,5 +189,58 @@ describe("project search and selected replacement UI", () => {
     expect(searchCss).toContain("height:26px; min-height:26px;");
     expect(searchCss).toContain(".workspace-search-input:focus-within");
     expect(polishCss).toContain(".workspace-search-input input,");
+  });
+
+  it("W8ED-07: collapses/expands all result files and dismisses individual matches or files cleanly", async () => {
+    const workspace = "/search-w8ed07";
+    useAppStore.setState({ workingDirectory: workspace, editorTabs: [], activeTabPath: null, activeEditorPath: null });
+    vi.mocked(searchWorkspaceText).mockResolvedValueOnce({
+      workspace_root: workspace,
+      match_count: 3,
+      truncated: false,
+      issues: [],
+      files: [
+        {
+          path: "src/a.ts",
+          content: "foo one\nfoo two\n",
+          original: "foo one\nfoo two\n",
+          content_hash: "h1",
+          size_bytes: 16,
+          read_only: false,
+          from_buffer: false,
+          matches: [match("a1", 0, 1, 1), match("a2", 8, 2, 1)],
+        },
+        {
+          path: "src/b.ts",
+          content: "foo three\n",
+          original: "foo three\n",
+          content_hash: "h2",
+          size_bytes: 10,
+          read_only: false,
+          from_buffer: false,
+          matches: [match("b1", 0, 1, 1)],
+        },
+      ],
+    });
+
+    render(<LanguageProvider locale="zh-CN"><WorkspaceSearchPanel /></LanguageProvider>);
+    fireEvent.change(screen.getByRole("textbox", { name: "搜索项目内容" }), { target: { value: "foo" } });
+    fireEvent.click(screen.getByRole("button", { name: "搜索", exact: true }));
+    await screen.findByText(/已显示 3 处匹配/);
+
+    // Collapse All hides all match rows, Expand All restores them
+    fireEvent.click(screen.getByRole("button", { name: "折叠全部结果" }));
+    expect(screen.queryByRole("button", { name: /1:1/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "展开全部结果" }));
+    expect(screen.getAllByRole("button", { name: /1:1/ }).length).toBe(2);
+
+    // Dismiss one match in src/a.ts -> match count drops from 3 to 2
+    fireEvent.click(screen.getByRole("button", { name: "忽略 src/a.ts:1" }));
+    expect(screen.getByText(/已显示 2 处匹配/)).toBeTruthy();
+
+    // Dismiss entire src/b.ts -> only 1 match in 1 file remains
+    fireEvent.click(screen.getByRole("button", { name: "忽略 src/b.ts" }));
+    expect(screen.getByText(/已显示 1 处匹配/)).toBeTruthy();
+    expect(screen.queryByText("b.ts")).toBeNull();
   });
 });

@@ -2,10 +2,11 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 import re
+import sys
 from typing import Any, Literal
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
-from backend.runtime_env import sanitized_git_env
+from backend.runtime_env import detect_fsmonitor_override_async, sanitized_git_env
 from backend.subprocesses import communicate, spawn_exec
 from backend.services.github_service import (
     GitHubCommandError, github_cli_command, github_connection_status, github_repository_context,
@@ -212,7 +213,18 @@ async def workspace_git_blame(root: Path, file_path: str) -> dict[str, Any]:
         return {"available": False, "lines": []}
     output, blame_status, _ = await run_delivery_command(
         root,
-        ["git", "blame", "--line-porcelain", "--", file_path],
+        [
+            "git",
+            "-c",
+            "attr.tree=",
+            "-c",
+            "core.attributesFile=",
+            "blame",
+            "--no-textconv",
+            "--line-porcelain",
+            "--",
+            file_path,
+        ],
         allow_failure=True,
     )
     if blame_status != 0:
@@ -234,6 +246,8 @@ class GitDeliveryRequest(BaseModel):
         "stash_drop",
         "tag_create",
         "cherry_pick",
+        "cherry_pick_continue",
+        "cherry_pick_abort",
         "reset",
         "rebase_start",
         "rebase_continue",
@@ -265,16 +279,33 @@ async def run_delivery_command(
     input_data: bytes | None = None,
     allow_failure=False,
 ):
+    git_env = {
+        **sanitized_git_env(root),
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_OPTIONAL_LOCKS": "0",
+        "GIT_EDITOR": "true",
+        "GH_PROMPT_DISABLED": "1",
+    }
+    effective_command = list(command)
+    if effective_command and Path(effective_command[0]).name.lower() in {"git", "git.exe"}:
+        hooks_path = "NUL" if sys.platform == "win32" else "/dev/null"
+        fsmonitor_cfg = await detect_fsmonitor_override_async(root, env=git_env)
+        effective_command = [
+            effective_command[0],
+            "--no-optional-locks",
+            "-c",
+            "safe.bareRepository=explicit",
+            "-c",
+            f"core.hooksPath={hooks_path}",
+            "-c",
+            fsmonitor_cfg,
+            *effective_command[1:],
+        ]
     try:
         process = await spawn_exec(
-            *command,
+            *effective_command,
             cwd=root,
-            env={
-                **sanitized_git_env(root),
-                "GIT_TERMINAL_PROMPT": "0",
-                "GIT_EDITOR": "true",
-                "GH_PROMPT_DISABLED": "1",
-            },
+            env=git_env,
             stdin=asyncio.subprocess.PIPE if input_data is not None else asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
@@ -304,13 +335,24 @@ async def _is_rebase_in_progress(root: Path) -> bool:
     return False
 
 
+async def _is_cherry_pick_in_progress(root: Path) -> bool:
+    raw_path, code, _ = await run_delivery_command(
+        root, ["git", "rev-parse", "--git-path", "CHERRY_PICK_HEAD"], allow_failure=True
+    )
+    if code != 0 or not raw_path.strip():
+        return False
+    candidate = Path(raw_path.strip())
+    resolved = candidate if candidate.is_absolute() else (root / candidate)
+    return resolved.exists()
+
+
 async def git_delivery_status(root: Path, *, include_github: bool = True):
     repo, status, error = await run_delivery_command(
         root, ["git", "rev-parse", "--show-toplevel"], allow_failure=True
     )
     if status:
         return {"is_git_repo": False, "error": error, "preferences": get_git_preferences().model_dump()}
-    branch, remotes, upstream, log, stashes, rebase_in_progress = await asyncio.gather(
+    branch, remotes, upstream, log, stashes, rebase_in_progress, cherry_pick_in_progress = await asyncio.gather(
         run_delivery_command(root, ["git", "branch", "--show-current"]),
         run_delivery_command(root, ["git", "remote"]),
         run_delivery_command(
@@ -325,6 +367,7 @@ async def git_delivery_status(root: Path, *, include_github: bool = True):
             root, ["git", "stash", "list", "--format=%gd%x09%gs"], allow_failure=True
         ),
         _is_rebase_in_progress(root),
+        _is_cherry_pick_in_progress(root),
     )
     result = {
         "is_git_repo": True,
@@ -339,6 +382,7 @@ async def git_delivery_status(root: Path, *, include_github: bool = True):
         "stashes": parse_stash_list_output(stashes[0]) if stashes[1] == 0 else [],
         "detached": not branch[0],
         "rebase_in_progress": rebase_in_progress,
+        "cherry_pick_in_progress": cherry_pick_in_progress,
         "preferences": get_git_preferences().model_dump(),
     }
     if include_github:
@@ -427,6 +471,13 @@ async def git_delivery_action(root: Path, request: GitDeliveryRequest):
     elif request.action == "cherry_pick":
         commit_hash = validate_git_commit_ref(request.commit_hash)
         output, _, _ = await run_delivery_command(root, ["git", "cherry-pick", commit_hash])
+    elif request.action in {"cherry_pick_continue", "cherry_pick_abort"}:
+        if not status.get("cherry_pick_in_progress"):
+            raise HTTPException(status_code=409, detail="当前没有正在进行的 Cherry-pick 操作。")
+        flag = "--continue" if request.action == "cherry_pick_continue" else "--abort"
+        output, _, _ = await run_delivery_command(
+            root, ["git", "-c", "core.editor=true", "cherry-pick", flag]
+        )
     elif request.action == "reset":
         commit_hash = validate_git_commit_ref(request.commit_hash)
         mode = "mixed" if request.reset_mode == "mixed" else "soft"

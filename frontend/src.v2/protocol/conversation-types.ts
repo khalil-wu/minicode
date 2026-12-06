@@ -297,6 +297,7 @@ export interface ConversationSummaryPayload {
   projectless_browser_root?: string | null;
   git_branch?: string | null;
   worktree_path?: string | null;
+  worktree_repo_root?: string | null;
   git_isolated?: boolean;
   goal?: GoalInfo | null;
   parent_conversation_id?: string | null;
@@ -320,7 +321,7 @@ export interface ConversationRecordPayload extends ConversationSummaryPayload {
 
 export interface SidebarOrderPayload {
   revision: number;
-  sort_mode: "manual" | "updated_at";
+  sort_mode: "manual" | "updated_at" | "created_at";
   project_order: string[];
   project_thread_orders: Record<string, string[]>;
   recent_thread_ids: string[];
@@ -388,6 +389,8 @@ export interface LlmModelUpdatedEvent {
   max_output_tokens_verified?: boolean;
   default_reasoning_effort?: string;
   default_reasoning_summary?: string;
+  service_tier?: string | null;
+  personality?: string | null;
   working_directory?: string | null;
 }
 
@@ -561,6 +564,7 @@ export interface ConversationCreateCommand {
   conversation_type?: "main" | "side_chat";
   source_conversation_id?: string;
   git_isolated?: boolean;
+  base_branch?: string;
   workspace_root?: string;
   execution_cwd?: string;
   projectless_base?: string;
@@ -570,6 +574,12 @@ export interface ConversationCreateCommand {
   official_reasoning_effort?: string;
   permission_mode?: "plan" | "confirm" | "bypass" | "auto";
   agent_mode?: "build" | "plan" | "review" | "explore";
+  ephemeral?: boolean;
+  memory_mode?: "enabled" | "disabled";
+  use_memories?: boolean;
+  environment_name?: string;
+  include_uncommitted?: boolean;
+  remote_host_id?: string;
 }
 
 export interface ConversationSwitchCommand {
@@ -696,7 +706,7 @@ export interface ConversationPinReorderCommand {
 
 export interface SidebarSortSetCommand {
   type: "sidebar.sort.set";
-  mode: "manual" | "updated_at";
+  mode: "manual" | "updated_at" | "created_at";
   project_thread_seeds: Record<string, string[]>;
 }
 
@@ -800,14 +810,17 @@ export interface TurnSettingsUpdateCommand {
   turn_id: string;
   model?: string;
   effort?: string;
+  service_tier?: string | null;
 }
 
 export interface LlmConfigSetCommand {
   type: "llm.config.set";
   conversation_id?: string;
-  provider: string;
+  provider?: string;
   api_key?: string;
   base_url?: string;
   model?: string;
+  service_tier?: string | null;
+  personality?: string | null;
   [key: string]: unknown;
 }

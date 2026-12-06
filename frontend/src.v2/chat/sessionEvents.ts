@@ -1,11 +1,15 @@
 import { useAppStore } from "../stores";
+import { getAppLocale } from "../i18n";
+import { uniqueMessageId, updateMessagesForConversation } from "../stores/shared-helpers";
+import { setProjectedServiceTier } from "../composer/serviceTierState";
 import { normalizeUserMessageFormat } from "./localUserMessageFormats";
 import { pendingPromptMatchesOwner } from "../lib/pending-prompts";
-import type { PendingApproval, PendingDiffReview } from "../stores/types";
+import type { PendingApproval, PendingAskUser, PendingDiffReview } from "../stores/types";
 import { composerDraftOf, composerWorkspaceKey, emptyComposerDraft, isComposerConversationDeleted } from "../stores/composer-drafts";
 import { selectPendingDraftUserMessage } from "../stores/conversation-drafts";
 import { captureCommittedUserMessage, capturePendingUserMessageQueueUpdate } from "./sendChatMessage";
 import { hydrateGuardianApprovedReviews } from "./guardianApprovalState";
+import { openArchivedConversationPreview } from "./archivedPreviewStore";
 import { subagentModelPatch } from "../lib/subagent-model";
 import type {
   ConversationListEvent,
@@ -72,6 +76,7 @@ import {
 } from "../protocol/streaming-types";
 import { isDesktop, ptyKillConversation } from "../desktop/runtime";
 import { releasePreviewScope } from "./previewRequestScope";
+import { clearPlanSidePanelsForConversation, resetPlanSidePanels } from "../lib/plan-side-panel";
 import { providerTracePayloadFromDone } from "./providerTrace";
 import { incomingConversationMetaIsStale, isVisibleConversationMeta, normalizedConversationRevision } from "./activeConversation";
 import { modelSelectionPatch, runtimeModelSelectionPatch } from "../lib/model-selection";
@@ -318,6 +323,9 @@ export const toConversationMeta = (conversation: ConversationSummary) => ({
   projectlessBrowserRoot: maybeString(conversation.projectless_browser_root),
   gitBranch: maybeString(conversation.git_branch),
   worktreePath: maybeString(conversation.worktree_path),
+  ...(maybeString(conversation.worktree_repo_root)
+    ? { worktreeRepoRoot: maybeString(conversation.worktree_repo_root) }
+    : {}),
   gitIsolated: conversation.git_isolated,
   agentMode: conversation.agent_mode,
   goal: toConversationGoal(conversation.goal),
@@ -1369,7 +1377,7 @@ export const applyRuntimeSessionSnapshot = (session: RuntimeSessionSnapshot | un
 
 export const handleSessionEvent = (
   e: ServerEvent,
-  buffers: { textStreamBuffer: StreamBuffer; thinkingStreamBuffer: StreamBuffer },
+  buffers: { textStreamBuffer: StreamBuffer; thinkingStreamBuffer: StreamBuffer; toolOutputBuffer?: { destroy: () => void } },
 ): boolean => {
   const s = useAppStore.getState();
   switch (e.type) {
@@ -1387,8 +1395,46 @@ export const handleSessionEvent = (
       }
       if (s.activeConversationDraftId) return true;
       if (ev.conversation_id !== undefined && (ev.conversation_id || null) !== (s.conversationId || null)) return true;
+      const previousModel = String(s.currentModel || "").trim();
       const model = stringValue(ev.current_model) || stringValue(ev.model);
+      if ("service_tier" in ev) {
+        setProjectedServiceTier(ev.conversation_id ?? s.conversationId, ev.service_tier);
+      }
       useAppStore.setState(modelSelectionPatch(ev));
+      const explicitCommandType = String((e as { client_command_type?: unknown }).client_command_type || "").trim();
+      const isExplicitInConversationModelSwitch = Boolean(
+        ev.conversation_id
+        && ev.conversation_id === s.conversationId
+        && !s.settingsOpen
+        && (explicitCommandType === "llm.model.set" || explicitCommandType === "turn.settings.update"),
+      );
+      if (
+        !isReplayedEvent(e)
+        && isExplicitInConversationModelSwitch
+        && s.conversationId
+        && !s.pendingConversationSwitchId
+        && previousModel
+        && model
+        && previousModel !== model
+        && s.messages.length > 0
+      ) {
+        const noticeId = uniqueMessageId("model-changed");
+        const targetConversationId = s.conversationId;
+        const noticeTitle = getAppLocale() === "en-US"
+          ? `Model switched to ${model}`
+          : `模型已切换为 ${model}`;
+        useAppStore.setState((state) => updateMessagesForConversation(state, targetConversationId, (messages) => [
+          ...messages,
+          {
+            id: noticeId,
+            role: "system",
+            content: `${previousModel} → ${model}`,
+            systemNoticeTitle: noticeTitle,
+            artifacts: [],
+            timestamp: Date.now(),
+          },
+        ]));
+      }
             setAvailableModelsForCurrentProvider(ev.available_models, model, maybeString(ev.provider), maybeString(ev.models_source));
       const workingDirectory = maybeString(ev.working_directory);
       if (workingDirectory && !activeConversationWorkspace()) {
@@ -1504,6 +1550,9 @@ export const handleSessionEvent = (
           const reviews = [s.pendingDiffReview, ...s.diffReviewQueue]
             .filter((item): item is PendingDiffReview => Boolean(item) && pendingPromptMatchesOwner(item, staleOwner));
           if (reviews.length) s.clearDiffReviews(reviews.map(item => item.requestId), staleOwner);
+          const askUsers = [s.pendingAskUser, ...s.askUserQueue]
+            .filter((item): item is PendingAskUser => item !== null && !item.planReview && pendingPromptMatchesOwner(item, staleOwner));
+          if (askUsers.length) s.clearAskUsers(askUsers.map(item => item.requestId), activeConversationId);
         }
       }
       const pendingNavigation = useAppStore.getState();
@@ -1545,6 +1594,7 @@ export const handleSessionEvent = (
       // Flush pending text before projecting ownership. An idle session is not
       // a turn outcome: only the durable transcript or a terminal event can
       // seal its tools and reject late same-turn evidence.
+      buffers.toolOutputBuffer?.destroy();
       buffers.textStreamBuffer.destroy();
       buffers.thinkingStreamBuffer.destroy();
 
@@ -1561,6 +1611,9 @@ export const handleSessionEvent = (
           { activate: false, forceAuthoritative: authoritativeEpochReset, preserveStreamingAssistant: hasActiveStream });
       } else if (activeConversationIsHidden) {
         clearActiveConversationView();
+        if (activeConversation?.archived) {
+          void openArchivedConversationPreview(toConversationMeta(activeConversation));
+        }
       } else if (switchEventWillHydrate) {
         // The backend will immediately emit the canonical conversation.switched
         // event. Keep conversation activation on that single path so restore and
@@ -1686,9 +1739,13 @@ export const handleSessionEvent = (
         const removedConversationIds = storeState.conversations
           .map((conversation) => conversation.id)
           .filter((id) => !knownConversationIds.has(id));
+        if (inventoryEpochChanged) {
+          resetPlanSidePanels();
+        }
         for (const removedId of removedConversationIds) {
           releaseConversationReadingState(removedId);
           releasePreviewScope(removedId);
+          clearPlanSidePanelsForConversation(removedId);
           useAppStore.getState().clearPendingProviderProgress(removedId);
           useAppStore.getState().clearConversationControlPlaneState(removedId);
           if (isDesktop()) {
@@ -1749,9 +1806,34 @@ export const handleSessionEvent = (
             conversationAgentStates: Object.fromEntries(
               Object.entries(state.conversationAgentStates ?? {}).filter(([id]) => knownConversationIds.has(id)),
             ),
-            conversationWorkbenchStates: state.conversationWorkbenchStates,
+            conversationWorkbenchStates: Object.fromEntries(
+              Object.entries(state.conversationWorkbenchStates).filter(([id, wb]) => knownConversationIds.has(id) || Boolean(
+                wb.draft?.trim() || (wb.attachments?.length ?? 0) > 0 || wb.quotedMessage || wb.queuedEdit || wb.retainedInputEdit,
+              )),
+            ),
             conversationRecallTruncations: Object.fromEntries(
               Object.entries(state.conversationRecallTruncations ?? {}).filter(([id]) => knownConversationIds.has(id)),
+            ),
+            conversationHydration: Object.fromEntries(
+              Object.entries(state.conversationHydration ?? {}).filter(([id]) => knownConversationIds.has(id)),
+            ),
+            permissionRulesByConversation: Object.fromEntries(
+              Object.entries(state.permissionRulesByConversation ?? {}).filter(([id]) => knownConversationIds.has(id)),
+            ),
+            checkpointsByConversation: Object.fromEntries(
+              Object.entries(state.checkpointsByConversation ?? {}).filter(([id]) => knownConversationIds.has(id)),
+            ),
+            runCheckpointsByConversation: Object.fromEntries(
+              Object.entries(state.runCheckpointsByConversation ?? {}).filter(([id]) => knownConversationIds.has(id)),
+            ),
+            checkpointResumeByConversation: Object.fromEntries(
+              Object.entries(state.checkpointResumeByConversation ?? {}).filter(([id]) => knownConversationIds.has(id)),
+            ),
+            guidelineReloadsByConversation: Object.fromEntries(
+              Object.entries(state.guidelineReloadsByConversation ?? {}).filter(([id]) => knownConversationIds.has(id)),
+            ),
+            providerOAuthFlowsByConversation: Object.fromEntries(
+              Object.entries(state.providerOAuthFlowsByConversation ?? {}).filter(([id]) => knownConversationIds.has(id)),
             ),
             turnDiffs: Object.fromEntries(
               Object.entries(state.turnDiffs).filter(([id]) => knownConversationIds.has(id) || Boolean(state.sideChats[id])),
@@ -1811,8 +1893,15 @@ export const handleSessionEvent = (
             hydrateActiveConversation(activeConversation, effectiveActiveConversationId, undefined, { upsertMeta: false });
           }
         } else {
+          const archivedActiveFromOtherWindow = Boolean(
+            eventActiveConversation?.archived
+            && storeState.conversationId === eventActiveConversation.id
+            && (ev as unknown as { archive_navigation?: string }).archive_navigation !== "home",
+          );
           clearActiveConversationView({ preserveMode: (ev as unknown as { archive_navigation?: string }).archive_navigation === "home" });
-          if (activationNeedsBackendSync && fallbackActiveConversationId) {
+          if (archivedActiveFromOtherWindow && eventActiveConversation) {
+            void openArchivedConversationPreview(toConversationMeta(eventActiveConversation));
+          } else if (activationNeedsBackendSync && fallbackActiveConversationId) {
             sendClientCommand({ type: "conversation.switch", conversation_id: fallbackActiveConversationId });
           }
         }
@@ -1885,7 +1974,11 @@ export const handleSessionEvent = (
           { activate: false, preserveStreamingAssistant: !ev.authoritative_empty, forceAuthoritative });
       } else if (ev.conversation_id === null && ev.conversation === null) {
         clearActiveConversationView({ preserveMode: (ev as unknown as { archive_navigation?: string }).archive_navigation === "home" });
-      } else if (ev.conversation?.archived || ev.conversation?.conversation_type === "side_chat") {
+      } else if (ev.conversation?.archived) {
+        const archivedMeta = toConversationMeta(ev.conversation);
+        clearActiveConversationView();
+        void openArchivedConversationPreview(archivedMeta);
+      } else if (ev.conversation?.conversation_type === "side_chat") {
         clearActiveConversationView();
       } else if (ev.conversation) {
         const nextConversationId = switchedConversationId ?? ev.conversation.id;

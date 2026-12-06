@@ -145,6 +145,7 @@ async def test_network_consumer_error_answers_the_original_native_rpc_waiter(net
     # only the outgoing wire sink is replaced for this boundary assertion.
     rpc = RpcConnection.__new__(RpcConnection)
     rpc.closed, rpc.failure = False, None
+    rpc.active_inbound_ids = set()
     rpc.inbound_request = native._inbound
     rpc.send = AsyncMock()
     try:

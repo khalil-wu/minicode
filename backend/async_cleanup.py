@@ -11,6 +11,9 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 CANCELLATION_DRAIN_TIMEOUT_SECONDS = 5.0
+# Strong-reference owner for cancellation-resistant cleanup tasks that outlive
+# bounded drain deadlines when callers do not supply an explicit owner set.
+_RETAINED_BACKGROUND_TASKS: set[asyncio.Task[Any]] = set()
 
 
 async def to_thread_cancel_safe(func: Any, /, *args: Any, **kwargs: Any) -> Any:
@@ -195,11 +198,16 @@ async def cancel_and_drain(
         if timeout is None
         else max(0.0, timeout)
     )
-    done, still_pending = await asyncio.wait(pending, timeout=effective_timeout)
-    for task in done:
-        _consume_task_result(task)
-    for task in still_pending:
-        task.add_done_callback(_consume_task_result)
+    done: set[asyncio.Task[Any]] = set()
+    still_pending: set[asyncio.Task[Any]] = set(pending)
+    try:
+        done, still_pending = await asyncio.wait(pending, timeout=effective_timeout)
+    finally:
+        for task in pending:
+            if task.done():
+                _consume_task_result(task)
+            else:
+                task.add_done_callback(_consume_task_result)
     if still_pending:
         logger.warning("Timed out draining %s (%d task(s) still pending)", label, len(still_pending))
     return still_pending
@@ -213,16 +221,20 @@ async def cancel_and_drain_to_completion(
 ) -> set[asyncio.Task[Any]]:
     """Cancel side-effecting tasks behind a hard deadline.
 
-    Ownership is retained by the task callbacks after the deadline. Waiting
-    indefinitely here would let one cancellation-resistant child block the
-    canonical run terminal transition forever.
+    Ownership is retained in ``_RETAINED_BACKGROUND_TASKS`` after the deadline
+    so in-flight cleanup tasks cannot be garbage-collected mid-teardown.
     """
     owned = {
         task
         for task in tasks
         if task is not asyncio.current_task() and not task.done()
     }
-    receipt = await cancel_and_drain_receipt(owned, timeout=timeout, label=label)
+    receipt = await cancel_and_drain_receipt(
+        owned,
+        timeout=timeout,
+        label=label,
+        owner=_RETAINED_BACKGROUND_TASKS,
+    )
     if receipt.timed_out:
         logger.warning(
             "Cleanup deadline reached for %s; retaining %d task(s) asynchronously",
@@ -282,6 +294,16 @@ async def await_with_deadline(
         logger.warning("Timed out awaiting %s", label)
         return False
     except asyncio.CancelledError:
+        current = asyncio.current_task()
+        caller_cancelled = bool(
+            current is not None
+            and callable(getattr(current, "cancelling", None))
+            and current.cancelling() > 0
+        )
+        if not caller_cancelled and task.cancelled():
+            # Only the watched child task was cancelled by another owner; do not
+            # misclassify that as cancellation of the outer cleanup coordinator.
+            return False
         if owner is not None:
             retain_cleanup_task(task, owner)
         else:

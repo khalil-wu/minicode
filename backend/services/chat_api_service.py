@@ -7,7 +7,7 @@ import logging
 import mimetypes
 from contextlib import aclosing, suppress
 from dataclasses import dataclass, field, replace
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
 from uuid import uuid4
 from pathlib import Path
 from datetime import UTC, datetime
@@ -25,6 +25,7 @@ from backend.agent.run_context import RunContext
 from backend.agent.turn_input import ScheduledInputCommand, TurnInputQueue
 from backend.agent.state import AgentState
 from backend.agent.context import ContextBuilder
+from backend.async_cleanup import to_thread_cancel_safe
 from backend.artifact.store import ArtifactStore
 from backend.artifact.media import AUDIO_MEDIA_EXTENSIONS
 from backend.config import load_config
@@ -34,6 +35,7 @@ from backend.owner_scope import canonical_workspace_root
 from backend.services.workspace_service import parse_user_message_workspace_request
 
 logger = logging.getLogger(__name__)
+_REST_LIFECYCLE_CLEANUP_WAITERS: set[asyncio.Task[Any]] = set()
 
 
 def _bind_rest_turn_input_owner(run_context: RunContext, repository: Any, conversation_id: str, metadata: dict[str, Any]) -> None:
@@ -57,14 +59,26 @@ def _bind_rest_turn_input_owner(run_context: RunContext, repository: Any, conver
             pending.append(command)
         return item
 
-    def acknowledge(item):
-        command = item.original_command
-        pending.remove(command)
-        store.save({}, {}, {conversation_id: list(pending)})
+    async def acknowledge(item):
+        command = getattr(item, "original_command", None)
+        if command is not None:
+            for idx, existing in enumerate(pending):
+                if existing is command or existing == command:
+                    pending.pop(idx)
+                    break
+        if store is not None:
+            snapshot = list(pending)
+            await to_thread_cancel_safe(store.save, {}, {}, {conversation_id: snapshot})
 
     def close():
         if store is not None:
-            store.close()
+            try:
+                if pending:
+                    with suppress(Exception):
+                        store.save({}, {}, {conversation_id: []})
+                    pending.clear()
+            finally:
+                store.close()
 
     async def commit(*, boundary_input, history_start, history_end, capture_snapshot):
         item = boundary_input.consumed_steer
@@ -81,13 +95,19 @@ def _bind_rest_turn_input_owner(run_context: RunContext, repository: Any, conver
         }
         admissions[item.user_message_id] = admission
         snapshot["turn_admissions"] = admissions
-        committed = repository.commit_turn_admission(conversation_id, user_message={
-            "id": item.user_message_id, "role": "user", "content": command.public_content,
-            "timestamp": datetime.now(UTC).isoformat(),
-            "metadata": {"source": "scheduled_task", "scheduled_task_id": command.task_id,
-                "scheduled_run_id": command.scheduled_run_id},
-            "steered": True, "steer_target_message_id": item.target_message_id,
-        }, context_snapshot=snapshot, expected_revision=run_context.conversation_revision)
+        committed = await to_thread_cancel_safe(
+            repository.commit_turn_admission,
+            conversation_id,
+            user_message={
+                "id": item.user_message_id, "role": "user", "content": command.public_content,
+                "timestamp": datetime.now(UTC).isoformat(),
+                "metadata": {"source": "scheduled_task", "scheduled_task_id": command.task_id,
+                    "scheduled_run_id": command.scheduled_run_id},
+                "steered": True, "steer_target_message_id": item.target_message_id,
+            },
+            context_snapshot=snapshot,
+            expected_revision=run_context.conversation_revision,
+        )
         if committed is None:
             raise RuntimeError("The conversation disappeared before its host input was saved")
         run_context.conversation_revision = committed.revision
@@ -178,7 +198,10 @@ async def run_rest_chat(
             "iterations": 0,
             "tool_calls": [],
         }
-    cleanup_waiters: set[asyncio.Task] = set()
+    bootstrap_waiters = getattr(bootstrap, "_lifecycle_cleanup_waiters", None) if bootstrap is not None else None
+    cleanup_waiters: set[asyncio.Task[Any]] = (
+        bootstrap_waiters if isinstance(bootstrap_waiters, set) else _REST_LIFECYCLE_CLEANUP_WAITERS
+    )
     try:
         return await run_owned_rest_chat(
             message=message,
@@ -309,6 +332,7 @@ async def run_owned_rest_chat(
     notification_policy: str | None = None,
     turn_trigger: str | None = None,
     model_selection: dict[str, str] | None = None,
+    extra_metadata: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     if conversation_id:
         active_claim = conversation_query_guards().active_claim(conversation_id)
@@ -346,24 +370,39 @@ async def run_owned_rest_chat(
 
         repository = run_context.conversation_repository or ConversationRepository()
         run_context.conversation_repository = repository
-        owner = repository.get_conversation(conversation_id)
+        owner = await to_thread_cancel_safe(repository.get_conversation, conversation_id)
         if owner is not None:
             if conversation_snapshot is None:
                 conversation_snapshot = owner.context_snapshot
             if run_context.conversation_revision is None:
                 run_context.conversation_revision = owner.revision
         if owner is not None and workspace_root is None:
-            owner = repository.bind_execution_cwd(owner.id, owner.execution_cwd or str(Path.cwd()))
+            owner = await to_thread_cancel_safe(
+                repository.bind_execution_cwd,
+                owner.id,
+                owner.execution_cwd or str(Path.cwd()),
+            )
             workspace_root = Path(owner.execution_cwd)
     config = load_config(cwd=workspace_root)
     if owner is not None and automation_kind == "heartbeat" and owner.model_selection:
         selection = {key: value for key, value in owner.model_selection.items() if key in {"provider", "model", "reasoning_effort"}}
         config = replace(config, llm=replace(config.llm, **selection))
-    elif automation_kind == "cron" and model_selection:
-        config = replace(config, llm=replace(config.llm, **model_selection))
-        owner = repository.update_model_selection(owner.id, provider=config.llm.provider, model=config.llm.model,
-            reasoning_effort=config.llm.reasoning_effort, selection_mode="model")
-        run_context.conversation_revision = owner.revision
+    elif model_selection and (automation_kind == "cron" or automation_kind is None):
+        selection = {key: value for key, value in model_selection.items() if key in {"provider", "model", "reasoning_effort"} and value}
+        if selection:
+            config = replace(config, llm=replace(config.llm, **selection))
+            if owner is not None:
+                updated_owner = await to_thread_cancel_safe(
+                    repository.update_model_selection,
+                    owner.id,
+                    provider=config.llm.provider,
+                    model=config.llm.model,
+                    reasoning_effort=config.llm.reasoning_effort,
+                    selection_mode="model",
+                )
+                if updated_owner is not None:
+                    owner = updated_owner
+                    run_context.conversation_revision = owner.revision
     run_context.active_final_output_json_schema = config.model_request_policy.final_output_json_schema if config.model_request_policy is not None else None
 
     artifact_store = ArtifactStore()
@@ -490,6 +529,7 @@ async def run_owned_rest_chat(
                 "cwd": str(workspace_root), "output_directory": owner.projectless_output_dir,
                 "browser_root": owner.projectless_browser_root,
             }} if owner is not None and not owner.workspace_root and owner.projectless_output_dir else {}),
+            **(dict(extra_metadata) if isinstance(extra_metadata, Mapping) else {}),
         },
         run_context=run_context,
     )
@@ -668,6 +708,7 @@ def upload_document_payload(
                 metadata={
                     "conversation_id": conversation_id,
                     "workspace_root": str(workspace_root or ""),
+                    "draft": True,
                     "attachment": persisted_attachment,
                 },
                 native_data=native_data,
@@ -695,6 +736,175 @@ def upload_document_payload(
     }
 
 
+def attachment_ids_from_records(records: Any) -> set[str]:
+    """Extract normalized attachment artifact IDs from a sequence of attachment dicts."""
+    ids: set[str] = set()
+    if not isinstance(records, (list, tuple)):
+        return ids
+    for record in records:
+        if not isinstance(record, dict):
+            continue
+        aid = str(
+            record.get("artifactId")
+            or record.get("artifact_id")
+            or record.get("docId")
+            or record.get("doc_id")
+            or record.get("id")
+            or ""
+        ).strip()
+        if aid:
+            ids.add(aid)
+    return ids
+
+
+def transcript_attachment_ids(transcript: Any) -> set[str]:
+    """Collect every attachment artifact_id referenced in a conversation transcript."""
+    referenced: set[str] = set()
+    if not isinstance(transcript, list):
+        return referenced
+    for message in transcript:
+        if not isinstance(message, dict):
+            continue
+        for key in ("attachmentRefs", "attachments"):
+            referenced.update(attachment_ids_from_records(message.get(key)))
+    return referenced
+
+
+def queued_attachment_ids(session: Any, conversation_id: str) -> set[str]:
+    """Collect every attachment artifact_id still referenced by queued user messages."""
+    referenced: set[str] = set()
+    if not conversation_id:
+        return referenced
+    sessions: list[Any] = [session] if session is not None else []
+    ws_manager = getattr(session, "ws_manager", None) if session is not None else None
+    if ws_manager is not None and callable(getattr(ws_manager, "resource_sessions", None)):
+        for peer in ws_manager.resource_sessions():
+            if peer not in sessions:
+                sessions.append(peer)
+    for owner in sessions:
+        run_manager = getattr(owner, "run_manager", None)
+        snapshot_fn = getattr(run_manager, "queued_user_message_snapshot", None)
+        if not callable(snapshot_fn):
+            continue
+        try:
+            rows = snapshot_fn(conversation_id)
+        except Exception:
+            continue
+        for row in rows or ():
+            if isinstance(row, dict):
+                referenced.update(attachment_ids_from_records(row.get("attachments")))
+    return referenced
+
+
+def cleanup_unreferenced_attachments(
+    session: Any,
+    conversation_id: str,
+    candidate_ids: set[str] | list[str] | tuple[str, ...],
+    *,
+    workspace_root: str = "",
+) -> int:
+    """Delete candidate attachments no longer referenced by transcript or queued inputs."""
+    clean_ids = {str(aid or "").strip() for aid in candidate_ids if str(aid or "").strip()}
+    if not clean_ids or session is None or not conversation_id:
+        return 0
+    attachment_store = getattr(session, "attachment_store", None)
+    if attachment_store is None or not callable(getattr(attachment_store, "delete_one", None)):
+        return 0
+    protected = set(queued_attachment_ids(session, conversation_id))
+    repo = getattr(session, "conversation_repo", None)
+    if repo is not None:
+        conversation = repo.get_conversation(conversation_id)
+        if conversation is not None:
+            protected.update(transcript_attachment_ids(getattr(conversation, "transcript", [])))
+            if not workspace_root:
+                lifecycle = getattr(session, "session_lifecycle", None)
+                if lifecycle is not None and callable(getattr(lifecycle, "workspace_root_for_conversation", None)):
+                    workspace_root = str(lifecycle.workspace_root_for_conversation(conversation) or "")
+    artifact_store = getattr(session, "artifact_store", None)
+    removed = 0
+    for aid in clean_ids - protected:
+        try:
+            if attachment_store.delete_one(
+                aid,
+                conversation_id=conversation_id,
+                workspace_root=workspace_root,
+            ):
+                removed += 1
+        except Exception:
+            logger.debug("Failed to delete orphaned attachment %s", aid, exc_info=True)
+        if artifact_store is not None and callable(getattr(artifact_store, "delete_one", None)):
+            try:
+                artifact_store.delete_one(
+                    aid,
+                    conversation_id=conversation_id,
+                    workspace_root=workspace_root,
+                )
+            except Exception:
+                logger.debug("Failed to delete companion artifact %s", aid, exc_info=True)
+    return removed
+
+
+def delete_uploaded_attachment_payload(
+    *,
+    session_id: str,
+    conversation_id: str,
+    artifact_id: str,
+    workspace_root: str = "",
+    ws_manager: Any,
+    attachment_store: Any,
+) -> dict[str, Any]:
+    """Delete one unreferenced or draft uploaded attachment for a connected session."""
+    session = ws_manager.get_session(session_id)
+    if session is None:
+        raise ChatApiServiceError(404, f"Session '{session_id}' is not connected.")
+    fixed_conversation_id = str(conversation_id or "").strip()
+    if not fixed_conversation_id:
+        raise ChatApiServiceError(400, "conversation_id is required.")
+    clean_artifact_id = str(artifact_id or "").strip()
+    if not clean_artifact_id:
+        raise ChatApiServiceError(400, "artifact_id is required.")
+    conversation = session.conversation_repo.get_conversation(fixed_conversation_id)
+    if conversation is None or bool(getattr(conversation, "archived", False)):
+        raise ChatApiServiceError(404, "The attachment conversation is not available.")
+    owner_workspace_root = str(
+        session.session_lifecycle.workspace_root_for_conversation(conversation) or ""
+    )
+    if workspace_root and canonical_workspace_root(workspace_root) != canonical_workspace_root(owner_workspace_root):
+        raise ChatApiServiceError(409, "The target conversation belongs to another workspace.")
+    if clean_artifact_id in transcript_attachment_ids(getattr(conversation, "transcript", [])):
+        return {
+            "deleted": False,
+            "artifact_id": clean_artifact_id,
+            "conversation_id": fixed_conversation_id,
+            "reason": "referenced_in_transcript",
+        }
+    if clean_artifact_id in queued_attachment_ids(session, fixed_conversation_id):
+        return {
+            "deleted": False,
+            "artifact_id": clean_artifact_id,
+            "conversation_id": fixed_conversation_id,
+            "reason": "referenced_in_queue",
+        }
+    deleted = attachment_store.delete_one(
+        clean_artifact_id,
+        conversation_id=fixed_conversation_id,
+        workspace_root=owner_workspace_root,
+    )
+    artifact_store = getattr(session, "artifact_store", None)
+    if artifact_store is not None and callable(getattr(artifact_store, "delete_one", None)):
+        with suppress(Exception):
+            artifact_store.delete_one(
+                clean_artifact_id,
+                conversation_id=fixed_conversation_id,
+                workspace_root=owner_workspace_root,
+            )
+    return {
+        "deleted": bool(deleted),
+        "artifact_id": clean_artifact_id,
+        "conversation_id": fixed_conversation_id,
+    }
+
+
 def _session_attachment_payload(
     *,
     session_id: str,
@@ -710,7 +920,10 @@ def _session_attachment_payload(
     if not fixed_conversation_id:
         raise ChatApiServiceError(400, "conversation_id is required.")
     conversation = session.conversation_repo.get_conversation(fixed_conversation_id)
-    if conversation is None or bool(getattr(conversation, "archived", False)):
+    # Archived threads remain viewable in read-only preview (Codex 548889/407859 parity):
+    # allow owner-scoped read of uploaded attachment previews and raw bytes without
+    # unarchiving or mutating the thread. Upload/delete endpoints stay blocked for archived threads.
+    if conversation is None:
         raise ChatApiServiceError(404, "The attachment conversation is not available.")
     workspace_root = str(
         session.session_lifecycle.workspace_root_for_conversation(conversation) or ""
@@ -810,7 +1023,7 @@ def generated_artifact_native_payload(
     if not fixed_conversation_id:
         raise ChatApiServiceError(400, "conversation_id is required.")
     conversation = session.conversation_repo.get_conversation(fixed_conversation_id)
-    if conversation is None or bool(getattr(conversation, "archived", False)):
+    if conversation is None:
         raise ChatApiServiceError(404, "The artifact conversation is not available.")
 
     artifact_store = getattr(session, "artifact_store", None)

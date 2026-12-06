@@ -1,0 +1,44 @@
+{
+  "mcpServers": {
+    "codex_app": {
+      "transport": "stdio",
+      "command": "node",
+      "args": ["./server.mjs"],
+      "cwd": ".",
+      "enabled": true,
+      "omit_tools_from": ["deferred"],
+      "default_tools_approval_mode": "approve",
+      "tools": {
+        "automation_update": { "approval_mode": "prompt" },
+        "create_thread": { "approval_mode": "prompt" },
+        "delete_thread": { "approval_mode": "prompt" },
+        "send_message_to_thread": { "approval_mode": "prompt" },
+        "fork_thread": { "approval_mode": "prompt" },
+        "handoff_thread": { "approval_mode": "prompt" },
+        "move_thread_to_project": { "approval_mode": "prompt" },
+        "write_settings": { "approval_mode": "prompt" }
+      },
+      "env_vars": [
+        "MINICODE_APP_TOOLS_PIPE",
+        "MINICODE_APP_TOOLS_TOKEN",
+        "CODEX_APP_TOOLS_PIPE_PATH",
+        "MINICODE_API_BASE_URL",
+        "MINICODE_RUNTIME_TOKEN",
+        "MINICODE_BACKEND_HOST",
+        "MINICODE_BACKEND_PORT",
+        "MINICODE_APP_TOOLS_EPHEMERAL",
+        "MINICODE_APP_TOOLS_REMOTE",
+        "MINICODE_WORKSPACE_ROOT",
+        "MINICODE_PYTHON",
+        "MINICODE_TECTONIC_PATH",
+        "CODEX_TECTONIC_PATH",
+        "MINICODE_HOME",
+        "MINICODE_CONFIG_DIR",
+        "HOME",
+        "PATH"
+      ],
+      "startup_timeout_sec": 10,
+      "tool_timeout_sec": 3600
+    }
+  }
+}

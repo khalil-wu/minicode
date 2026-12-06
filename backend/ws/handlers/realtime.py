@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from pydantic import ValidationError
 
+from backend.async_cleanup import to_thread_cancel_safe
 from backend.realtime.protocol import COMMAND_PARAMS, voices
 from backend.realtime.session import start_runtime, thread_runtime
 from backend.ws.command_results import emit_command_error
@@ -19,7 +20,7 @@ async def handle_realtime(session, data, *, operation):
             return True
         if conversation_id != data.get("conversation_id") or not conversation_id:
             raise ValueError("threadId must match the addressed conversation")
-        if session.conversation_repo.get_conversation_summary(conversation_id) is None:
+        if await to_thread_cancel_safe(session.conversation_repo.get_conversation_summary, conversation_id) is None:
             raise ValueError("The realtime thread was not found")
         params_data = {key: value for key, value in data.items()
             if key not in {"conversation_id", "client_command_id", "owner_conversation_id", "ownerConversationId"}

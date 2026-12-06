@@ -19,6 +19,26 @@ from backend.agent.message import (
 from backend.agent.stream_attempt import StreamAttemptState, StreamTextState
 from backend.agent.tool_events import tool_call_pending_event
 from backend.llm.base import StreamEvent, StreamEventType, ToolCallEvent, ToolCallStartEvent
+from backend.tools.apply_patch_parser import ApplyPatchArgumentDiffConsumer, ApplyPatchError
+
+
+def _apply_patch_streaming_enabled(tool_context: Any | None) -> bool:
+    """Return True when Feature::ApplyPatchStreamingEvents is enabled on tool_context."""
+    if tool_context is None:
+        return False
+    run_ctx = getattr(tool_context, "run_context", None)
+    for cfg in (
+        getattr(getattr(run_ctx, "model_execution", None), "config", None),
+        getattr(getattr(tool_context, "model_execution", None), "config", None),
+        getattr(tool_context, "config", None),
+    ):
+        flags = getattr(cfg, "feature_flags", None)
+        if flags is not None and callable(getattr(flags, "enabled", None)):
+            return bool(flags.enabled("apply_patch_streaming_events", False))
+    flags = getattr(tool_context, "feature_flags", None)
+    if flags is not None and callable(getattr(flags, "enabled", None)):
+        return bool(flags.enabled("apply_patch_streaming_events", False))
+    return False
 
 
 _MAX_BRIDGE_KEY_CHARS = 1_024
@@ -506,6 +526,8 @@ async def project_non_text_provider_event(
                 tool.create_streamed_input_preview_consumer(context=tool_context)
                 if tool is not None else None
             )
+            if start.name == "apply_patch" and _apply_patch_streaming_enabled(tool_context):
+                stream_state.partial_patch_consumers[start.id] = ApplyPatchArgumentDiffConsumer()
             yield tool_call_pending_event(
                 start,
                 started_at=int(time.time() * 1000),
@@ -527,6 +549,16 @@ async def project_non_text_provider_event(
                         preview,
                         stream_text.iteration_id,
                     )
+            patch_consumer = stream_state.partial_patch_consumers.get(delta.id)
+            if patch_consumer is not None:
+                patch_event = patch_consumer.consume_diff(delta.id, delta.partial_arguments)
+                if patch_event is not None:
+                    yield AgentEvent.patch_apply_updated(
+                        call_id=delta.id,
+                        changes=patch_event["changes"],
+                        tool_name=stream_state.partial_tool_names.get(delta.id, "apply_patch"),
+                        iteration_id=stream_text.iteration_id,
+                    )
         yield ProviderProjectionResult(True)
         return
     # The first typed tool frame proves any preceding unphased assistant text
@@ -535,7 +567,9 @@ async def project_non_text_provider_event(
     stream_text.reclassify_unphased_as_process()
 
     tool_only_batch = bool(
-        (event.tool_calls_final or event.tool_calls_committed) and not stream_text.agent_message_started
+        (event.tool_calls_final or event.tool_calls_committed)
+        and not stream_text.agent_message_started
+        and not stream_state.tool_assistant_bridged
     )
 
     if (event.tool_calls_final or event.tool_calls_committed) and stream_text.agent_message_started:
@@ -553,21 +587,17 @@ async def project_non_text_provider_event(
             status="completed",
         )
         if completed is not None:
-            completed.data["tool_calls"] = [
-                {
-                    "id": str(tool_call.id or ""),
-                    "name": str(tool_call.name or ""),
-                    "arguments": dict(tool_call.arguments or {}),
-                }
-                for tool_call in (event.tool_calls if event.tool_calls_committed else stream_state.tool_calls)
-                if str(tool_call.id or "").strip()
-            ]
+            completed.data["tool_calls"] = _bounded_bridge_tool_calls(
+                event.tool_calls if event.tool_calls_committed else stream_state.tool_calls
+            )
+            stream_state.tool_assistant_bridged = True
             yield completed
     elif tool_only_batch:
         # A tool-only provider response is an assistant message in Pi, but it
         # is not a visible MiniCode answer item. Reuse the existing hidden raw
         # stream envelope for the bridge-only message metadata; this avoids
         # duplicating public tool_call events or fabricating an empty answer.
+        stream_state.tool_assistant_bridged = True
         yield AgentEvent.stream_event(
             provider="agent-loop",
             event_type="tool_only_assistant",
@@ -585,6 +615,19 @@ async def project_non_text_provider_event(
                 if preview is not None:
                     yield _tool_input_preview_event(
                         call.id, call.name, preview, stream_text.iteration_id,
+                    )
+            patch_consumer = stream_state.partial_patch_consumers.pop(call.id, None)
+            if patch_consumer is not None:
+                try:
+                    patch_event = patch_consumer.finish(call.id, call.arguments)
+                except ApplyPatchError:
+                    patch_event = None
+                if patch_event is not None:
+                    yield AgentEvent.patch_apply_updated(
+                        call_id=call.id,
+                        changes=patch_event["changes"],
+                        tool_name=call.name or "apply_patch",
+                        iteration_id=stream_text.iteration_id,
                     )
 
     if event.tool_calls_committed:

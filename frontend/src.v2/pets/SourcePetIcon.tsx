@@ -11,8 +11,8 @@ const idlePaths = [
   "M18.5996 13.9004C18.5996 11.1307 17.6085 8.45685 16.2334 6.4834C15.5472 5.49865 14.7819 4.7122 14.0273 4.17969C13.2656 3.64217 12.5686 3.40039 12 3.40039C11.4314 3.40039 10.7344 3.64218 9.97266 4.17969C9.21806 4.7122 8.4528 5.49865 7.7666 6.4834C6.39149 8.45685 5.40039 11.1307 5.40039 13.9004C5.40057 17.5937 7.97001 20.5996 12 20.5996C16.03 20.5996 18.5994 17.5937 18.5996 13.9004ZM20.4004 13.9004C20.4002 18.4857 17.1232 22.4004 12 22.4004C6.87675 22.4004 3.5998 18.4857 3.59961 13.9004C3.59961 10.721 4.72971 7.69336 6.29004 5.4541C7.07147 4.33275 7.97761 3.3843 8.93457 2.70898C9.88439 2.03873 10.9396 1.59961 12 1.59961C13.0604 1.59961 14.1156 2.03873 15.0654 2.70898C16.0224 3.3843 16.9285 4.33275 17.71 5.4541C19.2703 7.69336 20.4004 10.721 20.4004 13.9004Z"
 ];
 
-export function SourcePetIcon({ active }: { active: boolean }) {
-  return <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true">
+export function SourcePetIcon({ active, size = 16 }: { active: boolean; size?: number }) {
+  return <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true" data-source-icon={active ? "pet-active" : "pet-idle"}>
     {(active ? activePaths : idlePaths).map((path, index) => <path key={index} d={path} fillRule="evenodd" clipRule="evenodd" />)}
   </svg>;
 }

@@ -378,11 +378,14 @@ def test_context_builder_runtime_update_on_internal_loop_when_tool_context_chang
         "developer",
         "user",
         "assistant",
+        "developer",
     ]
+    # Prefix developer message stays byte-identical to preserve KV cache & WS incremental replay.
+    assert second[2].content == first[2].content
     assert user_messages[0].endswith("work")
     assert "<tool_runtime_context>" not in user_messages[0]
-    assert "Runtime contract: second tool set" in developer_messages[1]
-    assert "exact_tool" in developer_messages[1]
+    assert "Runtime contract: second tool set" in developer_messages[-1]
+    assert "exact_tool" in developer_messages[-1]
 
 
 def test_context_builder_does_not_persist_runtime_only_updates_as_user_messages() -> None:

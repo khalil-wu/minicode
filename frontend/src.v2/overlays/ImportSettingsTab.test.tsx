@@ -836,3 +836,57 @@ it("FE-IMPORT-SYNC-VISIBLE-CATEGORIES: scopes SyncSelectionDialog to connected c
   expect((within(reopened).getByRole("button", { name: "保存" }) as HTMLButtonElement).disabled).toBe(true);
   expect(within(reopened).getByRole("alert").textContent).toContain("请至少选择一个类别");
 });
+
+it("SETTINGS-08 & W11SET-07: detects claude_cowork, renders Needs attention with direct settings jumps, and surfaces unsupported projects", async () => {
+  const seenDetectBodies: unknown[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (input, init) => {
+    const url = new URL(String(input));
+    if (url.pathname === "/api/settings/import/detect") {
+      seenDetectBodies.push(JSON.parse(String(init?.body || "{}")));
+      return new Response(JSON.stringify({
+        items: [
+          { ...item("cowork-skill", "skills"), provider_id: "claude_cowork", title: "Cowork Skill" },
+          { ...item("remote-proj", "projects", false, "/remote/repo"), provider_id: "claude_cowork", reason: "Remote project unsupported" },
+        ],
+      }), { status: 200 });
+    }
+    return new Response(JSON.stringify({
+      ...state(),
+      providers: [
+        { id: "claude", name: "Claude Code" },
+        { id: "claude_cowork", name: "Claude Cowork" },
+        { id: "cursor", name: "Cursor" },
+      ],
+      needs_attention: {
+        total_count: 3,
+        mcps: [{ item_id: "mcp-1", name: "Linear MCP", provider_name: "Claude Cowork", url: "https://mcp.linear.app" }],
+        mcp_check_error: null,
+        hooks: [{ item_id: "hook-1", title: "PreToolUse", untrusted_count: 2 }],
+        plugins: [{ item_id: "plug-1", plugin_id: "demo@local", title: "Demo Plugin", reason: "Manual install required" }],
+      },
+      history: [{
+        id: "hist-1",
+        completed_at: "2026-12-05T00:00:00Z",
+        automatic: false,
+        workspace_root: "C:/project",
+        provider_ids: ["claude_cowork"],
+        provider_names: ["Claude Cowork"],
+        category_attention: { mcp_auth_required_count: 1, hooks_needs_review: true },
+        results: [{ ...item("cowork-skill", "skills"), provider_id: "claude_cowork", status: "imported", message: "ok" }],
+      }],
+    }), { status: 200 });
+  }));
+
+  render(<ImportSettingsTab active />);
+  const attention = await screen.findByTestId("import-needs-attention");
+  expect(attention.textContent).toContain("Linear MCP");
+  expect(attention.textContent).toContain("PreToolUse");
+  expect(attention.textContent).toContain("Demo Plugin");
+  expect(screen.getByText(/从 Claude Cowork 导入/)).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("button", { name: "审查 Hook" }));
+  expect(useAppStore.getState().settingsTab).toBe("hooks");
+
+  expect(await screen.findByTestId("import-unsupported-projects")).toBeTruthy();
+  expect(seenDetectBodies[0]).toMatchObject({ provider_ids: ["claude", "claude_cowork", "cursor"] });
+});

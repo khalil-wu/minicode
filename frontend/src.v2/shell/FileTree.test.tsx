@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorkspaceTreeNode } from "../protocol/workspace";
 
@@ -458,5 +458,117 @@ describe("FileTree directory request ownership", () => {
     fireEvent.keyDown(findInput, { key: "Escape" });
     expect(screen.queryByRole("textbox", { name: "搜索工作区文件" })).toBeNull();
     await waitFor(() => expect(document.activeElement?.getAttribute("role")).toBe("treeitem"));
+  });
+
+  it("W10FW2-08: renders unified 5-view Code Activity Bar with inline Source Control, Testing, and Settings gear", async () => {
+    useAppStore.setState({ appMode: "code", workingDirectory: "workspace-a", settingsOpen: false });
+    mocks.listWorkspaceTree.mockResolvedValue(rootNode("workspace-a"));
+    render(<FileTree />);
+    await screen.findByRole("treeitem", { name: "src" });
+
+    expect(screen.getByRole("button", { name: "资源管理器视图" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "全局搜索视图" })).toBeTruthy();
+    const gitBtn = screen.getByRole("button", { name: "源代码管理视图" });
+    const testBtn = screen.getByRole("button", { name: "测试资源管理器视图" });
+    expect(screen.getByRole("button", { name: "运行与调试视图" })).toBeTruthy();
+    const settingsBtn = screen.getByRole("button", { name: "设置" });
+
+    fireEvent.click(gitBtn);
+    expect(await screen.findByTestId("code-source-control-sidebar")).toBeTruthy();
+
+    fireEvent.click(testBtn);
+    expect(await screen.findByTestId("code-testing-sidebar")).toBeTruthy();
+
+    fireEvent.click(settingsBtn);
+    expect(useAppStore.getState().settingsOpen).toBe(true);
+  });
+
+  it("W8ED-02: mounts collapsible OUTLINE and TIMELINE ViewPanes at Explorer bottom and jumps to symbols", async () => {
+    const { publishWorkbenchEditorStatus } = await import("./workbenchStatusStore");
+    useAppStore.setState({
+      appMode: "code",
+      workingDirectory: "workspace-a",
+      activeEditorPath: "src/app.ts",
+      editorTabs: [{ id: "tab-app", path: "src/app.ts", content: "function run() {}", original: "function run() {}", loading: false }],
+    });
+    publishWorkbenchEditorStatus({
+      fileName: "app.ts",
+      filePath: "src/app.ts",
+      dirty: false,
+      readOnly: false,
+      cursorText: "Ln 1, Col 1",
+      canGoToLine: true,
+      indentLabel: "Spaces: 2",
+      encoding: "UTF-8",
+      eol: "LF",
+      languageLabel: "TypeScript",
+      saveStatus: "idle",
+      errorCount: 0,
+      warningCount: 0,
+      outlineSymbols: [{ name: "run", kind: 11, line: 12, column: 3, depth: 0 }],
+      predictionLabel: "",
+      predictionPending: false,
+      predictionError: false,
+    });
+    mocks.listWorkspaceTree.mockResolvedValue(rootNode("workspace-a"));
+    try {
+      render(<FileTree />);
+      fireEvent.click(screen.getByRole("button", { name: "资源管理器视图" }));
+      await screen.findByRole("treeitem", { name: "src" });
+      const panes = screen.getByTestId("explorer-bottom-viewpanes");
+      const outlineBtn = within(panes).getByRole("button", { name: /大纲/ });
+      const timelineBtn = within(panes).getByRole("button", { name: /时间线/ });
+      expect(outlineBtn.getAttribute("aria-expanded")).toBe("false");
+      expect(timelineBtn.getAttribute("aria-expanded")).toBe("false");
+
+      fireEvent.click(outlineBtn);
+      expect(outlineBtn.getAttribute("aria-expanded")).toBe("true");
+      const symBtn = within(panes).getByRole("listitem", { name: /run/ });
+      fireEvent.click(symBtn);
+      expect(useAppStore.getState().activeEditorPath).toBe("src/app.ts");
+    } finally {
+      publishWorkbenchEditorStatus(null);
+    }
+  });
+
+  it("TREE-09: collapses a compacted folder chain completely when intermediate ancestor paths were expanded", async () => {
+    localStorage.setItem("minicode.files.compactFolders", "true");
+    localStorage.setItem("minicode.files.expanded:workspace-a", JSON.stringify(["a", "a/b"]));
+    mocks.listWorkspaceTree.mockResolvedValue({
+      name: "workspace-a",
+      path: ".",
+      is_dir: true,
+      children: [
+        {
+          name: "a",
+          path: "a",
+          is_dir: true,
+          children: [
+            {
+              name: "b",
+              path: "a/b",
+              is_dir: true,
+              children: [
+                {
+                  name: "c",
+                  path: "a/b/c",
+                  is_dir: true,
+                  children: [{ name: "leaf.ts", path: "a/b/c/leaf.ts", is_dir: false }],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    render(<FileTree />);
+    const compactedRow = await screen.findByRole("treeitem", { name: /a\/b\/c/ });
+    expect(compactedRow.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByRole("treeitem", { name: /leaf\.ts/ })).toBeTruthy();
+
+    fireEvent.click(compactedRow);
+    await waitFor(() => expect(compactedRow.getAttribute("aria-expanded")).toBe("false"));
+    expect(screen.queryByRole("treeitem", { name: /leaf\.ts/ })).toBeNull();
+    expect(readExpandedPaths("workspace-a")).toEqual(new Set());
   });
 });

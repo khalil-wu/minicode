@@ -70,6 +70,7 @@ def test_api_tool_call_record_from_internal_maps_projected_fields() -> None:
         "model_observation": "ok",
         "delegations": [],
         "command_actions": [],
+        "terminal_interactions": [],
         "stdout_preview": None,
         "stderr_preview": None,
         "exit_code": None,

@@ -14,11 +14,18 @@ from backend.tools.toolsets import ToolsetPolicy
 
 
 def test_sleep_waits_briefly() -> None:
-    result = asyncio.run(SleepTool().execute({"duration_ms": 1}))
+    events = []
+    async def emit(kind, payload):
+        events.append((kind, payload))
+    context = ToolExecutionContext(permission=PermissionContext(), tool_call_id="sleep-1", emit_event=emit)
+    result = asyncio.run(SleepTool().execute({"duration_ms": 1}, context=context))
 
     assert result.is_error is False
-    assert "elapsed_seconds" in result.content
+    assert "Wall time:" in result.content
+    assert "Sleep completed." in result.content
     assert result.result_kind == "status"
+    assert [kind for kind, _ in events] == ["item.started", "item.completed"]
+    assert events[0][1]["item"] == {"type": "sleep", "id": "sleep-1", "duration_ms": 1}
 
 
 def test_sleep_is_cancel_aware() -> None:
@@ -29,10 +36,8 @@ def test_sleep_is_cancel_aware() -> None:
         cancel_event=cancel_event,
     )
 
-    result = asyncio.run(SleepTool().execute({"duration_ms": 5000}, context=context))
-
-    assert "elapsed_seconds" in result.content
-    assert result.duration_ms < 1000
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(SleepTool().execute({"duration_ms": 5000}, context=context))
 
 
 @pytest.mark.parametrize("supports_search_tool", [False, True])
@@ -41,9 +46,9 @@ def test_sleep_exposure_follows_selected_model_search_capability(tmp_path, suppo
         {"features": {"sleep_tool": {"mode": "always_on"}}}),)))
     registry = build_tool_registry(ArtifactStore(storage_dir=tmp_path / "artifacts"), config=config)
 
-    assert registry.get_tool("sleep") is not None
+    assert registry.get_tool("clock__sleep") is not None
     policy = ToolsetPolicy(supports_search_tool=supports_search_tool)
     names = {schema["function"]["name"] for schema in registry.get_schemas(toolset_policy=policy)}
-    assert "sleep" in names
-    view = registry.get_schema_view("sleep", toolset_policy=policy)
+    assert "clock__sleep" in names
+    view = registry.get_schema_view("clock__sleep", toolset_policy=policy)
     assert view.exposure == "direct_model_only" and view.direct

@@ -6,6 +6,7 @@ from dataclasses import replace
 from typing import Any, TYPE_CHECKING, cast
 
 from backend.agent.message import AgentEvent
+from backend.api.i18n import session_locale, t_api
 from backend.ws.command_scope import CommandScope, resolve_command_scope
 from backend.ws.events import ServerEventType, is_server_event
 from backend.ws.command_results import emit_command_error
@@ -66,7 +67,7 @@ async def handle_preview_launch_config(session: "WebSocketSession", data: dict[s
         return True
     workspace_root = scope.workspace_root
     try:
-        configs = load_preview_launch_configs(workspace_root)
+        configs = await asyncio.to_thread(load_preview_launch_configs, workspace_root)
     except PreviewLaunchConfigError as exc:
         # An empty config list means "no preview configured"; a rejected
         # launch.json must not be reported that way.
@@ -104,10 +105,21 @@ async def handle_preview_launch_start(session: "WebSocketSession", data: dict[st
     )
     from backend.ws.lifecycle_scope import handoff_command_lifecycle_prefix
 
+    from pathlib import Path
+    from backend.workspace.trust import is_workspace_trusted
+
     scope = await _resolve_scope(session, data, "preview.launch.start")
     if scope is None:
         return True
     workspace_root = scope.workspace_root
+    if not is_workspace_trusted(Path(workspace_root).expanduser().resolve()):
+        await emit_command_error(
+            session,
+            "preview.launch.start",
+            "Workspace folder is not trusted; trust this workspace before starting preview commands.",
+            data=scope.apply({"reason": "workspace_untrusted"}),
+        )
+        return True
     name = str(data.get("name") or "").strip() or None
 
     async def broadcast(event: dict[str, Any]) -> None:
@@ -160,7 +172,7 @@ async def handle_preview_launch_start(session: "WebSocketSession", data: dict[st
         )
     await session.send_event(_scope_event(preview_verified_event(verification), scope))
     await session.send_event(_scope_event(AgentEvent.command_result(
-        "preview.launch.start", "" if verification.ok else "进程已启动，HTTP 检测尚未通过。",
+        "preview.launch.start", "" if verification.ok else t_api("ws.preview.http_not_ready", locale=session_locale(session)),
         level="success" if verification.ok else "warning" if process.is_active else "error",
         data={"process": process.to_dict(), "verification": verification.to_dict()},
     ), scope))
@@ -224,6 +236,17 @@ async def handle_preview_navigate(session: "WebSocketSession", data: dict[str, A
         await session.send_event(_scope_event(AgentEvent.command_result("preview.navigate", str(exc), level="error"), scope))
         return True
     await session.send_event(_scope_event(preview_verified_event(result), scope))
+    await session.send_event(
+        _scope_event(
+            AgentEvent.command_result(
+                "preview.navigate",
+                "",
+                level="success" if result.ok else "warning",
+                data={"url": url, "verification": result.to_dict()},
+            ),
+            scope,
+        )
+    )
     return True
 
 

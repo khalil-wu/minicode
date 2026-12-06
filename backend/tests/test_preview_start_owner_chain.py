@@ -24,6 +24,7 @@ async def test_start_readiness_retains_the_original_process_and_request_owner(tm
         id="start-owner", config=launcher.PreviewLaunchConfig("web", "controlled", str(tmp_path), 49123, "http://127.0.0.1:49123"),
         process=SimpleNamespace(pid=123, returncode=None), session_id="session", conversation_id="conversation-a", workspace_root=str(tmp_path),
     )
+    monkeypatch.setattr("backend.workspace.trust.is_workspace_trusted", lambda _p: True)
     monkeypatch.setattr(launcher, "_RUNNING", {process.id: process})
     monkeypatch.setattr(launcher, "start_preview_launch", AsyncMock(return_value=process))
     monkeypatch.setattr("backend.preview.start_preview_launch", AsyncMock(return_value=process))
@@ -152,6 +153,7 @@ async def test_preview_start_handoffs_lifecycle_lock_and_stop_interrupts_readine
     session.active_conversation_id = conv_a.id
     session.session_lifecycle.workspace_root = ws_a
     # Pre-bind workspace context on ws_b or use real activation without global trust failure
+    monkeypatch.setattr("backend.workspace.trust.is_workspace_trusted", lambda _p: True)
     monkeypatch.setattr("backend.services.workspace_service.is_workspace_trusted", lambda _p: True, raising=False)
     monkeypatch.setattr(session.session_lifecycle, "switch_workspace_for_conversation", AsyncMock(return_value=True))
 
@@ -163,6 +165,7 @@ async def test_preview_start_handoffs_lifecycle_lock_and_stop_interrupts_readine
         conversation_id=conv_a.id,
         workspace_root=str(ws_a),
     )
+    monkeypatch.setattr("backend.workspace.trust.is_workspace_trusted", lambda _p: True)
     monkeypatch.setattr(launcher, "_RUNNING", {process.id: process})
     monkeypatch.setattr(launcher, "start_preview_launch", AsyncMock(return_value=process))
     monkeypatch.setattr("backend.preview.start_preview_launch", AsyncMock(return_value=process))
@@ -329,6 +332,7 @@ async def test_preview_monitor_tracks_latest_generation_across_reconnect_without
     monkeypatch.setattr(verifier, "_verify_preview_url_http", AsyncMock(
         return_value=verifier.PreviewVerification("http://127.0.0.1:49321", True, 200, 1)
     ))
+    monkeypatch.setattr("backend.workspace.trust.is_workspace_trusted", lambda _p: True)
     monkeypatch.setattr("backend.services.workspace_service.is_workspace_trusted", lambda _p: True, raising=False)
 
     session = WebSocketSession(

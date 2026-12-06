@@ -133,4 +133,34 @@ describe("ThinkingCell", () => {
     expect(agentLoopCss).toContain("border-radius: calc(.5rem * 1.25)");
     expect(agentLoopCss).toContain("box-shadow: inset 0 0 0 2px var(--focus-ring)");
   });
+
+  it("FE-13: renders completed elapsed time for both multi-second and sub-second thinking cells", () => {
+    const { container, rerender } = render(
+      <ThinkingCell
+        cell={thinkingCell({
+          source: "provider",
+          providerReasoningType: "reasoning_summary_text",
+          content: "Analyzed the build pipeline.",
+          createdAt: 1_000,
+          completedAt: 4_500,
+          durationMs: 3_500,
+        })}
+      />,
+    );
+    expect(container.querySelector('[data-thinking-elapsed="3s"]')).toBeTruthy();
+
+    rerender(
+      <ThinkingCell
+        cell={thinkingCell({
+          source: "provider",
+          providerReasoningType: "reasoning_summary_text",
+          content: "Quick check complete.",
+          createdAt: 1_000,
+          completedAt: 1_450,
+          durationMs: 450,
+        })}
+      />,
+    );
+    expect(container.querySelector('[data-thinking-elapsed="<1s"]')).toBeTruthy();
+  });
 });

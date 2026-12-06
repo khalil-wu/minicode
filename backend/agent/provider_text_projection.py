@@ -195,7 +195,7 @@ async def _project_visible_provider_text(
             for projected in stream_text.project_agent_message_delta(
                 visible_chunk, text_item=text_item, source="commentary", item_id=event.item_id,
             ):
-                if live_text_streaming or projected.type == "item.started":
+                if live_text_streaming or projected.type != "agent_message.delta":
                     yield projected
         else:
             stream_text.append_process_text(visible_chunk)

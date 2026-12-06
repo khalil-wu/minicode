@@ -12,12 +12,14 @@ import * as deferredTurnDiff from "../chat/loadMessageTurnDiff";
 import type { ChatMessage, GitChangeFile, GitChangesState, GitComparisonState, GitDiffSource, GitReviewSelection, TurnDiffState } from "../stores/types";
 import { clearDiffCommentScope, clearDiffReaderDrafts, readDiffCommentState } from "../lib/diff-comment-storage";
 import { setWordDiffsEnabled } from "../chat/diff/word-diff-preference";
+import { setDiffViewPreference } from "../chat/diff/diff-view-preferences";
 import { clearGitReviewSelection } from "../chat/diff/git-review-selection";
 import { readGitReviewOptions, type GitReviewOptions } from "../chat/diff/git-review-options";
 import { clearReviewExpansion } from "../chat/diff/review-expansion-state";
 import { readFileWorkspaceApplyPatch, readFileWorkspaceBranches, readFileWorkspaceChanges, readFileWorkspaceComparisonOriginal, readFileWorkspaceComparisonPreview } from "../protocol/file-workspace";
 import * as clipboard from "../lib/clipboard";
-import { toggleChangesPanel } from "../lib/changes-panel";
+import { publishReviewDeepLink, toggleChangesPanel } from "../lib/changes-panel";
+import * as workspaceProtocol from "../protocol/workspace";
 import * as reviewHistory from "../lib/review-history";
 import * as codeReview from "../chat/codeReview";
 import { PanelVisibilityContext } from "../shell/panelVisibility";
@@ -65,7 +67,7 @@ vi.mock("../overlays/DialogService", () => ({
 }));
 
 vi.mock("../lib/monaco-colorize", () => ({
-  guessLanguageFromPath: () => "python",
+  guessLanguageFromPath: (path?: string) => (path && /\.[cm]?tsx?$/i.test(path) ? "typescript" : "python"),
   extractFilePathFromDiff: () => "src/app.py",
   useColorizedLines: (lines: Array<{ kind: string; text: string }>) =>
     lines.map((line) => `<span data-testid="syntax-${line.kind}">${line.text}</span>`),
@@ -1686,15 +1688,14 @@ describe("Source ordinary Diff annotations", () => {
     expect(screen.queryByRole("button", { name: "评论", exact: true })).toBeNull();
   });
 
-  it("keeps an old approval draft bound to its original request when another request takes the view", () => {
+  it("keeps approval drafts isolated from global diff-comment-storage when another request takes the view", () => {
     useAppStore.setState({ diffReview: { ...review(), mode: "approval", status: "pending" } }); render(<DiffPanel />);
     fireEvent.click(screen.getByRole("button", { name: "评论 R200" }));
     fireEvent.change(screen.getByRole("textbox", { name: "评论 R200" }), { target: { value: "Only for the first request" } });
+    expect(readDiffCommentState("conv-diff").drafts).toEqual({});
     act(() => useAppStore.setState({ diffReview: { ...review(), requestId: "replacement-request", mode: "approval", status: "pending" } }));
     expect(screen.queryByRole("textbox", { name: "评论 R200" })).toBeNull();
-    expect(Object.values(readDiffCommentState("conv-diff").drafts).map(draft => draft.text)).toEqual(["Only for the first request"]);
-    act(() => useAppStore.setState({ diffReview: { ...review(), mode: "approval", status: "pending" } }));
-    expect((screen.getByRole("textbox", { name: "评论 R200" }) as HTMLTextAreaElement).value).toBe("Only for the first request");
+    expect(readDiffCommentState("conv-diff").drafts).toEqual({});
   });
 
   it("restores unsaved comments after switching conversations and after switching Diff sources", () => {
@@ -1879,5 +1880,791 @@ describe("Source ordinary Diff annotations", () => {
     act(() => useAppStore.setState({ rightPanelExpanded: false }));
     expect(view.container.querySelector('.mc-diff-git-layout[data-expanded="true"]')).toBeNull();
     expect(view.container.querySelector(".mc-diff-git-layout")).toBeTruthy();
+  });
+
+  it("W10FW7-06: supports LSP context menu and 5-filter References panel with Calls filter directly inside DiffPanel", async () => {
+    const pyPatch = [
+      "diff --git a/src/service.py b/src/service.py",
+      "@@ -1,2 +1,3 @@",
+      " def compute_total(items):",
+      "+    return compute_total(items)",
+      "     pass",
+    ].join("\n");
+    useAppStore.setState({
+      workingDirectory: "/workspace",
+      diffReview: {
+        requestId: "lsp-diff-1",
+        toolName: "edit_file",
+        workspaceRoot: "/workspace",
+        diff: pyPatch,
+        files: [{ path: "src/service.py", patch: pyPatch, additions: 1, deletions: 0 }],
+        selectedPath: "src/service.py",
+        status: "viewing",
+        mode: "view",
+        fileDecisions: {},
+        lineComments: [],
+      },
+    });
+
+    const apiMod = await import("../protocol/api");
+    const seenBindingTokens: Array<string | null> = [];
+    const fetchSpy = vi.spyOn(apiMod, "fetchWithTimeout").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.includes("/api/workspace/language")) {
+        seenBindingTokens.push(new Headers(init?.headers).get("x-minicode-window-binding-token"));
+        return new Response(JSON.stringify({
+          result: [
+            { uri: "file:///workspace/src/service.py", range: { start: { line: 0, character: 4 }, end: { line: 0, character: 17 } } },
+            { uri: "file:///workspace/src/service.py", range: { start: { line: 1, character: 11 }, end: { line: 1, character: 24 } } },
+          ],
+        }), { status: 200 });
+      }
+      return new Response("{}", { status: 200 });
+    });
+
+    try {
+      const view = render(<DiffPanel />);
+      const addedRow = view.container.querySelector<HTMLElement>('.mc-diff-code-row[data-diff-kind="add"] .mc-diff-code-content');
+      expect(addedRow).toBeTruthy();
+      fireEvent.contextMenu(addedRow!);
+      fireEvent.click(await screen.findByRole("menuitem", { name: "查找所有引用" }));
+      const lspPanel = await screen.findByTestId("file-viewer-lsp-panel");
+      expect(within(lspPanel).getByRole("tab", { name: /调用 \(1\)/ })).toBeTruthy();
+      expect(seenBindingTokens[0]).toBeTruthy();
+      view.unmount();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("W10UX-10: supports batch review (Start/Add/Submit review), Dismiss confirmation, Revert skip preference, and large file Open in editor", async () => {
+    const prLinks = await import("../lib/conversation-pr-links");
+    const openWorkspace = await import("../workspace/openWorkspaceFolder");
+    prLinks.resetConversationPrLinksForTests();
+    const openFileSpy = vi.spyOn(openWorkspace, "openWorkspaceSourceFile").mockImplementation(() => {});
+    const patch = [
+      "diff --git a/src/batch.ts b/src/batch.ts",
+      "@@ -1,2 +1,3 @@",
+      " const a = 1;",
+      "+const b = 2;",
+      "+const c = 3;",
+    ].join("\n");
+
+    try {
+      useAppStore.setState({
+        diffReview: null,
+        gitChanges: gitFixture([{ path: "src/batch.ts", patch, additions: 2, deletions: 0 }]),
+      });
+      render(<DiffPanel />);
+      openGitFile("src/batch.ts");
+
+      // 1. Batch review: Start your review -> Add to review -> batch summary bar -> Dismiss comment confirm
+      fireEvent.click(screen.getByRole("button", { name: "评论 R2" }));
+      fireEvent.change(screen.getByRole("textbox", { name: "评论 R2" }), { target: { value: "Batch note one" } });
+      fireEvent.click(screen.getByRole("button", { name: "开始评审" }));
+      expect(screen.getByTestId("diff-review-batch-bar").textContent).toContain("1 条待提交评论");
+
+      fireEvent.click(screen.getByRole("button", { name: "评论 R3" }));
+      fireEvent.change(screen.getByRole("textbox", { name: "评论 R3" }), { target: { value: "Batch note two" } });
+      fireEvent.click(screen.getByRole("button", { name: "加入评审" }));
+      expect(screen.getByTestId("diff-review-batch-bar").textContent).toContain("2 条待提交评论");
+
+      // Dismiss comment prompts confirmation
+      vi.mocked(showConfirm).mockResolvedValueOnce(true);
+      fireEvent.click(screen.getAllByRole("button", { name: "隐藏评论" })[0]);
+      await waitFor(() => expect(showConfirm).toHaveBeenCalledWith(expect.objectContaining({
+        title: "要隐藏这条评审评论吗？",
+      })));
+      await waitFor(() => expect(screen.getByTestId("diff-review-batch-bar").textContent).toContain("1 条待提交评论"));
+
+      // Submit review clears batch indicator
+      fireEvent.click(screen.getByRole("button", { name: "提交评审 (1)" }));
+      expect(screen.queryByTestId("diff-review-batch-bar")).toBeNull();
+
+      // 2. Revert "Don't ask again" skips subsequent confirmation dialog
+      vi.mocked(showConfirm).mockClear();
+      prLinks.setSkipDiffRevertConfirm(true);
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "放弃 src/batch.ts 的更改" })));
+      expect(showConfirm).not.toHaveBeenCalled();
+      expect(sendClientCommandAwaitResult).toHaveBeenCalledWith(
+        expect.objectContaining({ type: "diff.git_revert_file", path: "src/batch.ts", confirmed: true }),
+        "diff.git_revert_file",
+        { silent: true },
+      );
+
+      // 3. Large single-file Diff shows "Open in editor" card
+      const hugePatch = `diff --git a/src/huge.ts b/src/huge.ts\n@@ -1,1 +1,1600 @@\n${"+line\n".repeat(1600)}`;
+      act(() => {
+        useAppStore.setState({
+          gitChanges: gitFixture([{ path: "src/huge.ts", patch: hugePatch, additions: 1600, deletions: 0 }]),
+        });
+      });
+      const hugeCard = screen.getByTestId("diff-too-large-card");
+      expect(hugeCard.textContent).toContain("此文件差异过大");
+      fireEvent.click(within(hugeCard).getByRole("button", { name: "在编辑器中打开" }));
+      expect(openFileSpy).toHaveBeenCalledWith("src/huge.ts", "C:\\workspace");
+    } finally {
+      openFileSpy.mockRestore();
+      prLinks.resetConversationPrLinksForTests();
+    }
+  });
+
+  it("W10FW12A-01: releases approval draft cleanly on synchronous clearDiffReview unmount without polluting global diff-comment-storage", () => {
+    const patch = "diff --git a/src/approval-leak.ts b/src/approval-leak.ts\n@@ -1 +1 @@\n-old\n+new";
+    useAppStore.setState({
+      conversationId: "conv-diff",
+      workingDirectory: "C:\\workspace",
+      diffReview: {
+        requestId: "approval-sync-clear",
+        conversationId: "conv-diff",
+        workspaceRoot: "C:\\workspace",
+        toolName: "edit_file",
+        diff: patch,
+        files: [{ path: "src/approval-leak.ts", patch }],
+        selectedPath: "src/approval-leak.ts",
+        status: "pending",
+        mode: "approval",
+        fileDecisions: {},
+        lineComments: [],
+      },
+    });
+    render(<DiffPanel />);
+    fireEvent.click(screen.getByRole("button", { name: "评论 R1" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "评论 R1" }), { target: { value: "Transient approval note" } });
+    expect((screen.getByRole("textbox", { name: "评论 R1" }) as HTMLTextAreaElement).value).toBe("Transient approval note");
+    expect(readDiffCommentState("conv-diff").drafts).toEqual({});
+
+    // Synchronously unmount <ActiveReviewTab /> via clearDiffReview (same path as InlineAgentPrompt approval completion).
+    act(() => {
+      useAppStore.getState().updateDiffReviewStatus("approval-sync-clear", { status: "approved", error: undefined });
+      useAppStore.getState().clearDiffReview("approval-sync-clear");
+    });
+    expect(screen.queryByRole("textbox", { name: "评论 R1" })).toBeNull();
+    expect(readDiffCommentState("conv-diff").drafts).toEqual({});
+
+    // Re-opening the same file in a fresh approval request (or even the same requestId) starts clean with 0 stale drafts.
+    act(() => {
+      useAppStore.setState({
+        diffReview: {
+          requestId: "approval-sync-clear",
+          conversationId: "conv-diff",
+          workspaceRoot: "C:\\workspace",
+          toolName: "edit_file",
+          diff: patch,
+          files: [{ path: "src/approval-leak.ts", patch }],
+          selectedPath: "src/approval-leak.ts",
+          status: "pending",
+          mode: "approval",
+          fileDecisions: {},
+          lineComments: [],
+        },
+      });
+    });
+    expect(screen.queryByRole("textbox", { name: "评论 R1" })).toBeNull();
+    expect(readDiffCommentState("conv-diff").drafts).toEqual({});
+  });
+
+  it("W10APP-14: preserves previous diff snapshot with stale banner on refresh error and renders dedicated index.lock guidance", async () => {
+    const validComparison = {
+      source: "unstaged" as const,
+      files: [{
+        path: "src/app.ts",
+        status: "M",
+        additions: 1,
+        deletions: 0,
+        patch: "@@ -1,1 +1,2 @@\n const a = 1;\n+const b = 2;\n",
+      }],
+      diff: "@@ -1,1 +1,2 @@\n const a = 1;\n+const b = 2;\n",
+      snapshot: { conversationId: "conv-lock", workspaceRoot: "C:\\workspace", source: "unstaged" as const, generation: "g1" },
+      loading: false,
+      error: undefined,
+    };
+    const requestGitComparison = vi.fn();
+    useAppStore.setState({
+      conversationId: "conv-lock",
+      workingDirectory: "C:\\workspace",
+      isConnected: true,
+      diffReview: null,
+      messages: [],
+      requestGitComparison,
+      gitChanges: {
+        ...useAppStore.getState().gitChanges,
+        isGitRepo: true,
+        loading: false,
+        files: validComparison.files,
+        diff: validComparison.diff,
+        comparison: validComparison,
+      },
+    });
+
+    const { rerender } = render(<DiffPanel />);
+    expect(await screen.findByText("app.ts")).toBeTruthy();
+
+    // Simulate index.lock refresh failure while previous snapshot exists -> retains previous diff + shows stale banner
+    act(() => {
+      useAppStore.setState({
+        gitChanges: {
+          ...useAppStore.getState().gitChanges,
+          comparison: {
+            source: "unstaged",
+            files: [],
+            diff: "",
+            loading: false,
+            error: "fatal: Unable to create 'C:/workspace/.git/index.lock': File exists.",
+          },
+        },
+      });
+    });
+    rerender(<DiffPanel />);
+    const staleBanner = await screen.findByTestId("diff-stale-snapshot-banner");
+    expect(staleBanner.textContent).toContain("index.lock");
+    expect(screen.getByText("app.ts")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("diff-stale-retry-btn"));
+    expect(requestGitComparison).toHaveBeenCalled();
+
+    // Fresh conversation with no previous snapshot and index.lock failure -> dedicated index.lock guidance card
+    act(() => {
+      useAppStore.setState({
+        conversationId: "conv-lock-fresh",
+        gitChanges: {
+          ...useAppStore.getState().gitChanges,
+          comparison: {
+            source: "unstaged",
+            files: [],
+            diff: "",
+            loading: false,
+            error: "fatal: Unable to create '.git/index.lock': File exists.",
+          },
+        },
+      });
+    });
+    rerender(<DiffPanel />);
+    expect(await screen.findByTestId("diff-index-lock-error")).toBeTruthy();
+  });
+
+  it("AUDIT261205-FE-011: preserves viewed state across standalone Changes refresh and fileTreeVersion bumps, invalidating only when diff revision/content changes", async () => {
+    window.localStorage.removeItem("minicode.review-viewed-files.v1");
+    const root = "C:/fe011-standalone-repo";
+    let phase = 1;
+    vi.mocked(readFileWorkspaceBranches).mockReset().mockResolvedValue(defaultOptions);
+    vi.mocked(readFileWorkspaceChanges).mockReset().mockImplementation(async (_owner, selection) => {
+      const files: GitChangeFile[] = [
+        {
+          path: "src/a.ts",
+          status: "M",
+          additions: 1,
+          deletions: 1,
+          revision: phase >= 3 ? "rev-a-2" : "rev-a-1",
+          patch: phase >= 3
+            ? "diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-old\n+updated-a\n"
+            : "diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-old\n+initial-a\n",
+        },
+        {
+          path: "src/b.ts",
+          status: "M",
+          additions: 1,
+          deletions: 1,
+          revision: "rev-b-1",
+          patch: "diff --git a/src/b.ts b/src/b.ts\n--- a/src/b.ts\n+++ b/src/b.ts\n@@ -1 +1 @@\n-old\n+initial-b\n",
+        },
+      ];
+      return {
+        ...selection,
+        loading: false,
+        isGitRepo: true,
+        status: "success",
+        files,
+        diff: files.map((file) => file.patch ?? "").join("\n"),
+      };
+    });
+
+    useAppStore.setState((state) => ({
+      conversationId: null,
+      activeConversationDraftId: "fe011-draft",
+      workingDirectory: root,
+      gitReviewRequest: null,
+      fileTreeVersion: 1,
+      isConnected: true,
+      conversationDrafts: {
+        ...state.conversationDrafts,
+        "fe011-draft": {
+          id: "fe011-draft",
+          workspaceRoot: root,
+          bindWorkspace: true,
+          appMode: "code",
+          permissionMode: "confirm",
+          permissionEdited: false,
+          modelSelection: { mode: "default" },
+          selectionLoading: false,
+          selectionError: null,
+          preferencesLoading: false,
+        },
+      },
+    }));
+
+    render(<DiffPanel />);
+    await screen.findByText("initial-a");
+    fireEvent.click(screen.getByRole("button", { name: "Diff 来源" }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "此分支" }));
+    await screen.findByRole("button", { name: "审阅此分支 src/a.ts" });
+
+    // Mark both a.ts and b.ts viewed.
+    fireEvent.click(screen.getByRole("checkbox", { name: "标记 src/a.ts 为已查看" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "标记 src/b.ts 为已查看" }));
+    expect(screen.getByText("已查看 2/2")).toBeTruthy();
+
+    const scopesBefore = JSON.parse(window.localStorage.getItem("minicode.review-viewed-files.v1") ?? "[]");
+    expect(scopesBefore).toHaveLength(1);
+
+    // Phase 2: Manual refresh + unrelated fileTreeVersion bump with identical diff -> viewed state retained, no extra scope slot created.
+    phase = 2;
+    fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+    await waitFor(() => expect(readFileWorkspaceChanges).toHaveBeenCalledTimes(3));
+    expect(screen.getByText("已查看 2/2")).toBeTruthy();
+    expect((screen.getByRole("checkbox", { name: "取消已查看 src/a.ts" }) as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByRole("checkbox", { name: "取消已查看 src/b.ts" }) as HTMLInputElement).checked).toBe(true);
+
+    act(() => {
+      useAppStore.setState({ fileTreeVersion: 2 });
+    });
+    await waitFor(() => expect(readFileWorkspaceChanges).toHaveBeenCalledTimes(4));
+    expect(screen.getByText("已查看 2/2")).toBeTruthy();
+    const scopesAfterRefresh = JSON.parse(window.localStorage.getItem("minicode.review-viewed-files.v1") ?? "[]");
+    expect(scopesAfterRefresh).toHaveLength(1);
+
+    // Phase 3: Refresh where src/a.ts diff actually changes -> src/a.ts invalidates, unchanged src/b.ts stays viewed.
+    phase = 3;
+    fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+    await waitFor(() => expect(readFileWorkspaceChanges).toHaveBeenCalledTimes(5));
+    expect(screen.getByText("已查看 1/2")).toBeTruthy();
+    expect((screen.getByRole("checkbox", { name: "标记 src/a.ts 为已查看" }) as HTMLInputElement).checked).toBe(false);
+    expect((screen.getByRole("checkbox", { name: "取消已查看 src/b.ts" }) as HTMLInputElement).checked).toBe(true);
+  });
+
+  it("AUDIT261205-FE-012: keeps side=left on old diff column (never staged), isolates PR comparison identity, matches renamed left paths, waits for async mount, and highlights/scrolls exact Diff DOM rows", async () => {
+    const scrollIntoViewSpy = vi.fn();
+    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: scrollIntoViewSpy });
+
+    const localPatchA = "diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -41,3 +51,3 @@\n context41\n-old line 42\n+new line 52\n context43\n";
+    const localPatchB = "diff --git a/src/b.ts b/src/b.ts\n--- a/src/b.ts\n+++ b/src/b.ts\n@@ -41,3 +51,3 @@\n other41\n-other old 42\n+other new 52\n other43\n";
+    const requestGitComparison = vi.fn();
+    useAppStore.setState({
+      conversationId: "conv-fe012",
+      workingDirectory: "C:\\workspace",
+      isConnected: true,
+      diffReview: null,
+      messages: [],
+      requestGitComparison,
+      gitChanges: {
+        ...useAppStore.getState().gitChanges,
+        isGitRepo: true,
+        loading: false,
+        comparison: comparisonFixture([
+          { path: "src/a.ts", status: "M", additions: 1, deletions: 1, patch: localPatchA },
+          { path: "src/b.ts", status: "M", additions: 1, deletions: 1, patch: localPatchB },
+        ], { source: "unstaged", snapshot: { conversationId: "conv-fe012", workspaceRoot: "C:\\workspace", source: "unstaged", generation: "g-fe012", hideWhitespace: false } }),
+      },
+    });
+
+    const { container } = render(<DiffPanel />);
+    await screen.findByText("context41");
+
+    // 1. Local review deep link with side="left" stays on unstaged (NOT staged) and highlights exact left line 42 inside src/a.ts only.
+    act(() => {
+      publishReviewDeepLink({ path: "src/a.ts", line: 42, side: "left" });
+    });
+
+    await waitFor(() => {
+      const highlighted = container.querySelectorAll<HTMLElement>('[data-diff-deep-link-highlight="true"]');
+      expect(highlighted).toHaveLength(1);
+      expect(highlighted[0].dataset.diffOldLine).toBe("42");
+      expect(highlighted[0].dataset.diffSelected).toBe("true");
+      expect(highlighted[0].closest("section.mc-diff-file-section")?.getAttribute("data-path")).toBe("src/a.ts");
+      expect(scrollIntoViewSpy).toHaveBeenCalledWith({ behavior: "auto", block: "center" });
+    });
+    expect(screen.getByRole("button", { name: /Diff 来源：未暂存/ })).toBeTruthy();
+
+    // 2. Context line targeting on side="left" matches oldLine=41 (not newLine=51) in Unified mode, and side="right" matches newLine=52 in Split mode.
+    act(() => {
+      publishReviewDeepLink({ path: "src/a.ts", line: 41, side: "left" });
+    });
+    await waitFor(() => {
+      const highlighted = container.querySelectorAll<HTMLElement>('[data-diff-deep-link-highlight="true"]');
+      expect(highlighted).toHaveLength(1);
+      expect(highlighted[0].dataset.diffOldLine).toBe("41");
+      expect(highlighted[0].dataset.diffNewLine).toBe("51");
+    });
+
+    changeDiffLayout("split");
+    act(() => {
+      publishReviewDeepLink({ path: "src/a.ts", line: 52, side: "right" });
+    });
+    await waitFor(() => {
+      const highlighted = container.querySelectorAll<HTMLElement>('[data-diff-deep-link-highlight="true"]');
+      expect(highlighted).toHaveLength(1);
+      expect(highlighted[0].dataset.diffNewLine).toBe("52");
+      expect(highlighted[0].dataset.diffLineSide).toBe("right");
+    });
+    changeDiffLayout("unified");
+
+    // 3. PR review deep link with comparisonId + renamed file left-side waits for async PR diff mount instead of highlighting unrelated local src/a.ts.
+    const prComparisonId = 'pr-review:["local","","github:github.com:org/repo:99","base-1","head-2"]';
+    const prPatch = "diff --git a/src/a.ts b/src/renamed-a.ts\nrename from src/a.ts\nrename to src/renamed-a.ts\n@@ -10,2 +20,2 @@\n-pr deleted line 10\n+pr added line 20\n pr context\n";
+
+    act(() => {
+      publishReviewDeepLink({
+        pullRequest: "https://github.com/org/repo/pull/99",
+        path: "src/renamed-a.ts",
+        targetPath: "src/a.ts",
+        line: 10,
+        side: "left",
+        comparisonId: prComparisonId,
+      } as Parameters<typeof publishReviewDeepLink>[0]);
+    });
+
+    // Before PR diff mounts, local src/a.ts must NOT be highlighted for this PR comparisonId.
+    await new Promise((resolve) => setTimeout(resolve, 75));
+    expect(container.querySelectorAll('[data-diff-deep-link-highlight="true"]')).toHaveLength(0);
+
+    // Once PR diff mounts asynchronously, retry loop locates the renamed file via oldPath="src/a.ts" and highlights old line 10.
+    act(() => {
+      useAppStore.getState().setDiffReviewState({
+        requestId: prComparisonId,
+        conversationId: "conv-fe012",
+        workspaceRoot: "C:\\workspace",
+        toolName: "PR #99 · org/repo",
+        diff: prPatch,
+        files: [{ path: "src/renamed-a.ts", patch: prPatch, additions: 1, deletions: 1 }],
+        selectedPath: "src/renamed-a.ts",
+        status: "viewing",
+        mode: "view",
+        fileDecisions: {},
+      });
+    });
+
+    await waitFor(() => {
+      const highlighted = container.querySelectorAll<HTMLElement>('[data-diff-deep-link-highlight="true"]');
+      expect(highlighted).toHaveLength(1);
+      const section = highlighted[0].closest<HTMLElement>("section.mc-diff-file-section");
+      expect(section?.dataset.reviewComparisonId).toBe(prComparisonId);
+      expect(section?.dataset.path).toBe("src/renamed-a.ts");
+      expect(section?.dataset.oldPath).toBe("src/a.ts");
+      expect(highlighted[0].dataset.diffOldLine).toBe("10");
+    });
+  });
+
+  it("AUDIT261205-FE-013: allows browsing and opening unchanged nested files via All files tree inside Changes", async () => {
+    const listSpy = vi.spyOn(workspaceProtocol, "listWorkspaceTree").mockImplementation(async (_root, dirPath) => {
+      if (dirPath === ".") {
+        return {
+          name: "workspace",
+          path: ".",
+          is_dir: true,
+          children: [
+            { name: "src", path: "src", is_dir: true, has_children: true, children: [] },
+            { name: "README.md", path: "README.md", is_dir: false },
+          ],
+        };
+      }
+      if (dirPath === "src") {
+        return {
+          name: "src",
+          path: "src",
+          is_dir: true,
+          children: [
+            { name: "lib", path: "src/lib", is_dir: true, has_children: true, children: [] },
+          ],
+        };
+      }
+      if (dirPath === "src/lib") {
+        return {
+          name: "lib",
+          path: "src/lib",
+          is_dir: true,
+          children: [
+            { name: "helper.ts", path: "src/lib/helper.ts", is_dir: false },
+          ],
+        };
+      }
+      return { name: dirPath, path: dirPath, is_dir: true, children: [] };
+    });
+
+    const openEditorFile = vi.fn();
+    useAppStore.setState({
+      conversationId: "conv-fe013",
+      workingDirectory: "C:\\workspace",
+      isConnected: true,
+      diffReview: null,
+      messages: [],
+      openEditorFile,
+      gitChanges: {
+        ...useAppStore.getState().gitChanges,
+        isGitRepo: true,
+        loading: false,
+        comparison: comparisonFixture([
+          { path: "README.md", status: "M", additions: 1, deletions: 0, patch: "@@ -1 +1,2 @@\n title\n+line\n" },
+        ], { source: "unstaged", snapshot: { conversationId: "conv-fe013", workspaceRoot: "C:\\workspace", source: "unstaged", generation: "g-fe013", hideWhitespace: false } }),
+      },
+    });
+    setDiffViewPreference("filesVisible", true);
+
+    try {
+      render(<DiffPanel />);
+      fireEvent.click(await screen.findByRole("tab", { name: "全部文件" }));
+      fireEvent.click(await screen.findByRole("treeitem", { name: "src" }));
+      fireEvent.click(await screen.findByRole("treeitem", { name: "lib" }));
+      fireEvent.click(await screen.findByRole("treeitem", { name: "src/lib/helper.ts" }));
+      expect(listSpy).toHaveBeenCalledWith("C:\\workspace", "src", undefined, expect.any(AbortSignal));
+      expect(listSpy).toHaveBeenCalledWith("C:\\workspace", "src/lib", undefined, expect.any(AbortSignal));
+      expect(openEditorFile).toHaveBeenCalledWith("src/lib/helper.ts", "helper.ts", expect.objectContaining({ exact: true }));
+    } finally {
+      listSpy.mockRestore();
+      setDiffViewPreference("filesVisible", false);
+    }
+  });
+
+  it("AUDIT261205-FE-008/009/010: DiffPanel routes TS to real LSP, blocks stale async navigation on close/replace/file-switch, and loads cross-file reference previews", async () => {
+    const apiMod = await import("../protocol/api");
+    const openWorkspace = await import("../workspace/openWorkspaceFolder");
+    const openSourceSpy = vi.spyOn(openWorkspace, "openWorkspaceSourceFile").mockImplementation(() => {});
+
+    const tsPatch = [
+      "diff --git a/src/app.ts b/src/app.ts",
+      "@@ -1,2 +1,3 @@",
+      ' import { User, formatName as fmt } from "./lib";',
+      '+const user: User = { id: "1" };',
+      "+const out = fmt(user.id);",
+    ].join("\n");
+    const pyPatch = [
+      "diff --git a/src/service.py b/src/service.py",
+      "@@ -1,1 +1,2 @@",
+      " from other import compute_total",
+      "+result = compute_total(items)",
+    ].join("\n");
+
+    type DeferredLsp = {
+      method: string;
+      language: string;
+      signal?: AbortSignal;
+      resolve: (res: Response) => void;
+    };
+    const pendingLsp: DeferredLsp[] = [];
+    const fetchSpy = vi.spyOn(apiMod, "fetchWithTimeout").mockImplementation((input, init) => {
+      const url = String(input);
+      if (url.includes("/api/workspace/preview") || url.includes("/api/workspace/browser-preview")) {
+        if (url.includes("other.py")) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                path: "src/other.py",
+                file_name: "other.py",
+                kind: "text",
+                media_type: "text/plain",
+                truncated: false,
+                content: "def compute_total(items):\n    return sum(items)\ncompute_total = wrap(compute_total)\nvalue = compute_total(items)\n",
+              }),
+              { status: 200 },
+            ),
+          );
+        }
+        if (url.includes("broken.py")) {
+          return Promise.resolve(new Response("Forbidden", { status: 403 }));
+        }
+        if (url.includes("app.ts")) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                path: "src/app.ts",
+                file_name: "app.ts",
+                kind: "text",
+                media_type: "text/plain",
+                truncated: false,
+                content: 'import { User, formatName as fmt } from "./lib";\nconst user: User = { id: "1" };\nconst out = fmt(user.id);\n',
+              }),
+              { status: 200 },
+            ),
+          );
+        }
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              path: "src/service.py",
+              file_name: "service.py",
+              kind: "text",
+              media_type: "text/plain",
+              truncated: false,
+              content: "from other import compute_total\nresult = compute_total(items)\n",
+            }),
+            { status: 200 },
+          ),
+        );
+      }
+      if (url.includes("/api/workspace/language")) {
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          method?: string;
+          documents?: Array<{ language?: string }>;
+        };
+        return new Promise<Response>((resolve) => {
+          pendingLsp.push({
+            method: String(body.method ?? ""),
+            language: String(body.documents?.[0]?.language ?? ""),
+            signal: init?.signal ?? undefined,
+            resolve,
+          });
+        });
+      }
+      return Promise.resolve(new Response("{}", { status: 200 }));
+    });
+
+    try {
+      useAppStore.setState({
+        workingDirectory: "/workspace",
+        diffReview: {
+          requestId: "diff-fe-008-009-010",
+          toolName: "edit_file",
+          workspaceRoot: "/workspace",
+          diff: tsPatch,
+          files: [{ path: "src/app.ts", patch: tsPatch, additions: 2, deletions: 0 }],
+          selectedPath: "src/app.ts",
+          status: "viewing",
+          mode: "view",
+          fileDecisions: {},
+          lineComments: [],
+        },
+      });
+      const view = render(<DiffPanel />);
+      const addedRows = view.container.querySelectorAll<HTMLElement>('.mc-diff-code-row[data-diff-kind="add"] .mc-diff-code-content');
+      expect(addedRows.length).toBeGreaterThanOrEqual(2);
+
+      // 1. FE-008 + FE-009: TS diff line hits real backend `/api/workspace/language`, then closing aborts & blocks stale jump
+      fireEvent.contextMenu(addedRows[0]);
+      fireEvent.click(await screen.findByRole("menuitem", { name: "转到类型定义" }));
+      await waitFor(() => expect(pendingLsp).toHaveLength(1));
+      expect(pendingLsp[0].language).toBe("typescript");
+      expect(pendingLsp[0].method).toBe("typeDefinition");
+
+      const loadingPanel = await screen.findByTestId("file-viewer-lsp-panel");
+      fireEvent.click(within(loadingPanel).getByRole("button", { name: "关闭代码导航" }));
+      expect(screen.queryByTestId("file-viewer-lsp-panel")).toBeNull();
+      expect(pendingLsp[0].signal?.aborted).toBe(true);
+
+      await act(async () => {
+        pendingLsp[0].resolve(
+          new Response(
+            JSON.stringify({
+              status: "success",
+              result: [{ uri: "file:///workspace/src/lib.ts", range: { start: { line: 0, character: 17 }, end: { line: 0, character: 21 } } }],
+            }),
+            { status: 200 },
+          ),
+        );
+        await Promise.resolve();
+      });
+      expect(screen.queryByTestId("file-viewer-lsp-panel")).toBeNull();
+      expect(openSourceSpy).not.toHaveBeenCalled();
+
+      // 2. FE-009: Slow query A -> replaced by query B -> B completes first -> late A single definition must NOT override or jump
+      fireEvent.contextMenu(addedRows[0]);
+      fireEvent.click(await screen.findByRole("menuitem", { name: "转到定义" }));
+      await waitFor(() => expect(pendingLsp).toHaveLength(2));
+      const slowA = pendingLsp[1];
+
+      fireEvent.contextMenu(addedRows[1]);
+      fireEvent.click(await screen.findByRole("menuitem", { name: "查找所有引用" }));
+      await waitFor(() => expect(pendingLsp).toHaveLength(3));
+      const fastB = pendingLsp[2];
+      expect(slowA.signal?.aborted).toBe(true);
+
+      await act(async () => {
+        fastB.resolve(
+          new Response(
+            JSON.stringify({
+              status: "success",
+              result: [
+                {
+                  uri: "file:///workspace/src/app.ts",
+                  range: { start: { line: 2, character: 12 }, end: { line: 2, character: 15 } },
+                  referenceType: "call",
+                },
+              ],
+            }),
+            { status: 200 },
+          ),
+        );
+      });
+      const panelAfterB = await screen.findByTestId("file-viewer-lsp-panel");
+      expect(within(panelAfterB).getByRole("tab", { name: /调用 \(1\)/ })).toBeTruthy();
+
+      await act(async () => {
+        slowA.resolve(
+          new Response(
+            JSON.stringify({
+              status: "success",
+              result: [{ uri: "file:///workspace/src/stale.ts", range: { start: { line: 0, character: 0 }, end: { line: 0, character: 4 } } }],
+            }),
+            { status: 200 },
+          ),
+        );
+        await Promise.resolve();
+      });
+      expect(openSourceSpy).not.toHaveBeenCalled();
+      expect(within(screen.getByTestId("file-viewer-lsp-panel")).getByRole("tab", { name: /调用 \(1\)/ })).toBeTruthy();
+
+      // 3. FE-009 file switch + FE-010 cross-file preview hydration in DiffPanel
+      act(() => {
+        useAppStore.setState({
+          diffReview: {
+            requestId: "diff-fe-010-py",
+            toolName: "edit_file",
+            workspaceRoot: "/workspace",
+            diff: pyPatch,
+            files: [{ path: "src/service.py", patch: pyPatch, additions: 1, deletions: 0 }],
+            selectedPath: "src/service.py",
+            status: "viewing",
+            mode: "view",
+            fileDecisions: {},
+            lineComments: [],
+          },
+        });
+      });
+      await waitFor(() => expect(screen.queryByTestId("file-viewer-lsp-panel")).toBeNull());
+
+      const pyRow = view.container.querySelector<HTMLElement>('.mc-diff-code-row[data-diff-kind="add"] .mc-diff-code-content');
+      expect(pyRow).toBeTruthy();
+      fireEvent.contextMenu(pyRow!);
+      fireEvent.click(await screen.findByRole("menuitem", { name: "查找所有引用" }));
+      await waitFor(() => expect(pendingLsp).toHaveLength(4));
+
+      await act(async () => {
+        pendingLsp[3].resolve(
+          new Response(
+            JSON.stringify({
+              status: "success",
+              result: [
+                { uri: "file:///workspace/src/other.py", range: { start: { line: 0, character: 4 }, end: { line: 0, character: 17 } } },
+                { uri: "file:///workspace/src/other.py", range: { start: { line: 2, character: 0 }, end: { line: 2, character: 13 } } },
+                { uri: "file:///workspace/src/other.py", range: { start: { line: 3, character: 8 }, end: { line: 3, character: 21 } } },
+                { uri: "file:///workspace/src/broken.py", range: { start: { line: 0, character: 0 }, end: { line: 0, character: 13 } } },
+              ],
+            }),
+            { status: 200 },
+          ),
+        );
+      });
+
+      const pyPanel = await screen.findByTestId("file-viewer-lsp-panel");
+      await waitFor(() => expect(within(pyPanel).getByRole("tab", { name: /定义 \(1\)/ })).toBeTruthy());
+      expect(within(pyPanel).getByRole("tab", { name: /写入 \(1\)/ })).toBeTruthy();
+      expect(within(pyPanel).getByRole("tab", { name: /调用 \(1\)/ })).toBeTruthy();
+      expect(within(pyPanel).getByRole("tab", { name: /读取 \(0\)/ })).toBeTruthy();
+      expect(pyPanel.textContent).toContain("def compute_total(items):");
+      expect(pyPanel.textContent).toContain("value = compute_total(items)");
+      expect(pyPanel.textContent).toContain("预览不可用");
+      expect(pyPanel.querySelectorAll("mark.mc-file-viewer-lsp-match")).toHaveLength(3);
+      view.unmount();
+    } finally {
+      fetchSpy.mockRestore();
+      openSourceSpy.mockRestore();
+    }
   });
 });

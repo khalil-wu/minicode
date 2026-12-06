@@ -44,6 +44,13 @@ def _owners(tmp_path: Path, monkeypatch):
     return manager, session, store
 
 
+def _fake_request():
+    async def is_disconnected() -> bool:
+        return False
+
+    return SimpleNamespace(is_disconnected=is_disconnected)
+
+
 @pytest.mark.parametrize("worker_fails", [False, True])
 def test_cancelled_upload_keeps_delete_reservation_until_worker_settles(tmp_path, monkeypatch, worker_fails):
     manager, session, _ = _owners(tmp_path, monkeypatch)
@@ -68,6 +75,7 @@ def test_cancelled_upload_keeps_delete_reservation_until_worker_settles(tmp_path
     async def run():
         upload = UploadFile(filename="source.txt", file=io.BytesIO(b"contents"))
         task = asyncio.create_task(routes_chat.upload_document(
+            request=_fake_request(),
             session_id="upload-session", conversation_id=conversation.id, workspace_root="", file=upload,
         ))
         assert await asyncio.to_thread(entered.wait, 2)
@@ -94,6 +102,7 @@ def test_upload_rejected_during_body_read_releases_reservation(tmp_path, monkeyp
     upload = UploadFile(filename="source.txt", file=io.BytesIO(b"contents"))
     with pytest.raises(HTTPException, match="50 MB") as exc:
         asyncio.run(routes_chat.upload_document(
+            request=_fake_request(),
             session_id="upload-session", conversation_id=conversation.id, workspace_root="", file=upload,
         ))
     assert exc.value.status_code == 413

@@ -225,7 +225,7 @@ async def test_failed_recent_removal_does_not_close_the_initiating_conversation(
     assert session.emit_command_result.call_args.kwargs["level"] == "error"
     assert RecentProjectStore().list()[0].path == str(root)
     assert ConversationRepository(repo.storage_root).get_conversation(record.id).project_id == ""
-    session.send_conversation_list.assert_awaited_once()
+    session.send_conversation_list.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -246,7 +246,7 @@ async def test_settings_queries_publish_a_success_receipt_after_their_snapshot(t
     monkeypatch.setattr("backend.services.env_vault_service.list_env_entries", lambda: SimpleNamespace(entries=[]))
     monkeypatch.setattr(mcp, "_get_scheduler", lambda _: object())
     scope = CommandScope("owner-a", str(tmp_path), "query-1")
-    monkeypatch.setattr(mcp, "_scheduler_command_scope", lambda *_: scope)
+    monkeypatch.setattr(mcp, "_scheduler_command_scope", lambda *_args, **_kwargs: scope)
     monkeypatch.setattr("backend.services.scheduler_service.list_scheduled_tasks", lambda *args, **kwargs: SimpleNamespace(tasks=[], runs=[]))
     handler = mcp.handle_env_list if command == "env.list" else mcp.handle_scheduler_list
     await handler(session, {})

@@ -323,7 +323,7 @@ it("keeps the saved plugin state and actual runtime failure distinct from succes
   render(<Harness />);
   fireEvent.click(await screen.findByRole("switch", { name: "切换 Computer Use" }));
   expect(await screen.findByRole("alert")).toHaveProperty("textContent", "Actual CUA runtime failed to load");
-  expect(screen.getByRole("switch").getAttribute("aria-checked")).toBe("true");
+  expect(screen.getByRole("switch", { name: "切换 Computer Use" }).getAttribute("aria-checked")).toBe("true");
   expect(mocks.toast).not.toHaveBeenCalled();
 });
 
@@ -370,4 +370,72 @@ it("FE-COMPUTER-USE-UNINSTALLED-CATALOG-ICON-LOST: renders declared catalog icon
   expect(lightUrl.pathname).toBe("/api/plugins/asset");
   expect(lightUrl.searchParams.get("plugin_path")).toBe("C:/bundled/computer-use");
   expect(lightUrl.searchParams.get("variant")).toBe("logo");
+});
+
+it("W6FE2-07: mcp_registry_version updates do not flash-blank or abort in-flight mutations, and openPluginDetails preserves an open marketplace", async () => {
+  const removing = deferred<Response>();
+  mocks.fetch.mockImplementation(async (_url: URL, init?: RequestInit) => init?.method === "POST"
+    ? removing.promise
+    : response(snapshot({ controls: [anyApp({ installed: true, enabled: true, can_toggle: true })] })));
+
+  render(<Harness />);
+  const removeBtn = await screen.findByRole("button", { name: "移除 Actual App A" });
+  fireEvent.click(removeBtn);
+  await waitFor(() => expect(mocks.fetch.mock.calls.some(([, init]) => init?.method === "POST")).toBe(true));
+
+  // Incrementing mcp_registry_version mid-mutation must NOT blank the view or abort the in-flight POST
+  act(() => {
+    useAppStore.setState({
+      runtimeCapabilities: { ...(useAppStore.getState().runtimeCapabilities ?? {}), mcp_registry_version: 99 } as never,
+    });
+  });
+  expect(screen.getByText("Actual App A")).toBeTruthy();
+  const postCall = mocks.fetch.mock.calls.find(([, init]) => init?.method === "POST")!;
+  expect(postCall[1].signal.aborted).toBe(false);
+
+  await act(async () => removing.resolve(response(snapshot({ approved_apps: [], controls: [anyApp({ installed: true, enabled: true, can_toggle: true })] }))));
+  expect(screen.queryByText("Actual App A")).toBeNull();
+
+  // Clicking plugin details while marketplace is already open must NOT close it
+  act(() => {
+    useAppStore.setState({ skillsMarketplaceOpen: true, skillsMarketplaceTab: "skills" });
+  });
+  fireEvent.click(screen.getByRole("button", { name: "查看插件详情 Computer Use" }));
+  expect(useAppStore.getState().skillsMarketplaceOpen).toBe(true);
+  expect(useAppStore.getState().skillsMarketplaceTab).toBe("plugins");
+  expect(useAppStore.getState().skillsMarketplaceSelectedPluginId).toBe("computer-use@openai-bundled");
+});
+
+it("W8FE1-12: configures clickSound, lockedBackground, Office plugins, and Chrome/Edge/Safari/Messages permission subpages", async () => {
+  mocks.fetch.mockResolvedValue(response(snapshot({
+    available: true,
+    capabilities: { sound_mode: true, locked_use: true },
+    controls: [anyApp({ installed: true, enabled: true, can_toggle: true })],
+  })));
+  render(<Harness />);
+  await screen.findByRole("switch", { name: "切换 Computer Use" });
+
+  fireEvent.change(screen.getByTestId("computer-use-click-sound"), { target: { value: "all" } });
+  expect(useAppStore.getState().workbenchPreferences.computerUseClickSound).toBe("all");
+
+  fireEvent.click(screen.getByTestId("computer-use-locked-background"));
+  expect(useAppStore.getState().workbenchPreferences.computerUseLockedBackground).toBe(true);
+
+  fireEvent.click(screen.getByTestId("computer-use-office-excel"));
+  expect(useAppStore.getState().workbenchPreferences.computerUseOfficePlugins.excel).toBe(true);
+
+  // Navigate to Messages subpage, add rule, delete rule, return
+  fireEvent.click(screen.getByTestId("computer-use-open-messages"));
+  expect(screen.getByTestId("computer-use-subpage-messages")).toBeTruthy();
+  fireEvent.change(screen.getByTestId("computer-use-rule-target-input"), { target: { value: "Alice" } });
+  fireEvent.click(screen.getByTestId("computer-use-add-rule"));
+  expect(screen.getByText("Alice")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "删除规则 Alice" }));
+  expect(screen.queryByText("Alice")).toBeNull();
+  fireEvent.click(screen.getByTestId("computer-use-subpage-back"));
+  expect(screen.queryByTestId("computer-use-subpage-messages")).toBeNull();
+
+  // Navigate to Chrome subpage
+  fireEvent.click(screen.getByTestId("computer-use-open-chrome"));
+  expect(screen.getByTestId("computer-use-subpage-chrome")).toBeTruthy();
 });

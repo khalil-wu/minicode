@@ -144,6 +144,7 @@ async def run_notification_hook_for_event(*, event_type: str, payload: dict[str,
         "approval_request": "permission_prompt",
         "approval.file_diff": "permission_prompt",
         "ask_user": "elicitation_dialog",
+        "request_user_input": "elicitation_dialog",
         "approval.cancelled": "permission_prompt",
         "idle_prompt": "idle_prompt",
         "auth_success": "auth_success",
@@ -154,31 +155,45 @@ async def run_notification_hook_for_event(*, event_type: str, payload: dict[str,
     canonical_type = notification_type_map.get(clean_type, clean_type)
     if not canonical_type:
         return None
-    message = str(
-        payload.get("content")
-        or payload.get("message")
-        or payload.get("error")
-        or payload.get("detail")
-        or ""
-    ).strip()
-    if not message:
-        message = str(
-            payload.get("reason")
-            or payload.get("detail")
-            or payload.get("prompt")
-            or payload.get("question")
-            or ""
-        ).strip()
+    nested_request = payload.get("request") if isinstance(payload.get("request"), dict) else {}
+
+    def _extract_message() -> str:
+        for source in (payload, nested_request):
+            for key in ("content", "message", "error", "detail", "reason", "prompt", "question"):
+                value = str(source.get(key) or "").strip()
+                if value:
+                    return value
+        questions = nested_request.get("questions") or payload.get("questions")
+        if isinstance(questions, list):
+            for entry in questions:
+                if isinstance(entry, dict):
+                    q_text = str(entry.get("question") or entry.get("header") or entry.get("prompt") or "").strip()
+                    if q_text:
+                        return q_text
+                elif isinstance(entry, str) and entry.strip():
+                    return entry.strip()
+        cmd = str(nested_request.get("command") or payload.get("command") or "").strip()
+        tool_name = str(nested_request.get("tool_name") or payload.get("tool_name") or "").strip()
+        if tool_name and cmd:
+            return f"{tool_name}: {cmd}"
+        if tool_name:
+            return f"Approval required for {tool_name}"
+        if cmd:
+            return cmd
+        return ""
+
+    message = _extract_message()
     if not message:
         return None
     title = str(
         payload.get("title")
+        or nested_request.get("title")
         or ("Error" if clean_type == "error" else "Notification")
     ).strip()
+    # Preserve canonical notification types (`system_notice`, `error`, `permission_prompt`,
+    # `elicitation_dialog`) so registered matchers do not break when `level`/`error_type` is present.
     notification_type = str(
         payload.get("notification_type")
-        or (payload.get("level") if clean_type in {"system_notice", "error"} else "")
-        or (payload.get("error_type") if clean_type == "error" else "")
         or canonical_type
     ).strip()
     try:

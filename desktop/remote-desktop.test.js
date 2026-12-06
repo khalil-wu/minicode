@@ -169,6 +169,82 @@ test("desktop live edits preserve a renamed owner, replace a changed transport a
   assert.equal(remote.hosts.saved.releasedWindows.length, 1);
 });
 
+test("same-host reattach updates runtime in-place without reload and ssh auth pause keeps status disconnected with metadata", async t => {
+  const { remote, broadcasts, record, reloads } = desktopFixture(t);
+  await remote.save({ id: "live", kind: "ssh", displayName: "Reattach Host", sshHost: "reattach.example" });
+  let nextPort = 9001;
+  remote.hosts.connect = async id => {
+    const connection = remote.hosts.catalog.find(item => item.id === id);
+    const host = ownedHost(connection, "old-generation");
+    host.backendPort = nextPort++;
+    remote.hosts.hosts.set(id, host);
+    return host;
+  };
+  const beforeReloads = reloads();
+  await remote.connectHost("live", { isReconnect: true });
+  assert.equal(reloads(), beforeReloads, "same-host reattach must not call reloadWindow");
+  const runtimeChangedMsg = broadcasts.find(([channel]) => channel === "minicode:runtime:changed");
+  assert.ok(runtimeChangedMsg, "same-host reattach sends minicode:runtime:changed");
+  assert.equal(runtimeChangedMsg[1].reattach, true);
+  assert.equal(runtimeChangedMsg[1].revision, 2);
+
+  // Verify preload.js handles reattach without window.location.reload() and dispatches minicode:runtime-updated
+  const ipc = new EventEmitter();
+  ipc.sendSync = () => ({ revision: 1, apiBaseUrl: "http://127.0.0.1:9000", wsBaseUrl: "ws://127.0.0.1:9000", runtimeToken: "t0" });
+  ipc.invoke = async () => null;
+  let preloadReloads = 0;
+  const windowEvents = [];
+  let exposed;
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "preload.js"), "utf8"), {
+    require: () => ({ ipcRenderer: ipc, contextBridge: { exposeInMainWorld(_k, v) { exposed = v; } } }),
+    process: { env: {}, argv: [], contextIsolated: true, platform: process.platform, arch: process.arch },
+    window: {
+      location: { reload() { preloadReloads += 1; } },
+      dispatchEvent(evt) { windowEvents.push(evt); },
+    },
+    Event: class { constructor(type) { this.type = type; } },
+    CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init?.detail; } },
+    console,
+  });
+  const callbackUpdates = [];
+  const off = exposed.desktop.onRuntimeUpdated(detail => callbackUpdates.push(detail));
+  ipc.emit("minicode:runtime:changed", {}, runtimeChangedMsg[1]);
+  assert.equal(preloadReloads, 0, "reattach must NOT reload the window");
+  assert.equal(windowEvents.length, 1);
+  assert.equal(windowEvents[0].type, "minicode:runtime-updated");
+  assert.equal(windowEvents[0].detail.apiBaseUrl, runtimeChangedMsg[1].apiBaseUrl);
+  assert.equal(callbackUpdates.length, 1);
+  assert.equal(exposed.desktop.getRuntimeConfig().revision, 2);
+  assert.equal(exposed.desktop.getRuntimeConfig().apiBaseUrl, runtimeChangedMsg[1].apiBaseUrl);
+  // Explicit forceReload or non-reattach revision bump still triggers reload
+  ipc.emit("minicode:runtime:changed", {}, { revision: 3, apiBaseUrl: "http://127.0.0.1:9999" });
+  assert.equal(preloadReloads, 1);
+  off();
+
+  // Verify SSH authentication pause keeps status: "disconnected" while exposing disconnectReason/authPaused/error
+  const pausedProfile = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-ssh-auth-pause-"));
+  t.after(() => fs.rmSync(pausedProfile, { recursive: true, force: true }));
+  const pausedBroadcasts = [];
+  const pausedRemote = new RemoteDesktop({
+    userData: pausedProfile,
+    log() {},
+    windowManager: { getMainWindows: () => [{ webContents: { send: (...args) => pausedBroadcasts.push(args) } }], getWindowRecord: () => ({ remoteHostId: null }) },
+    browserBridge: { registerRemoteHost() {}, unregisterRemoteHost() {} },
+  });
+  await pausedRemote.save({ id: "auth-fail", kind: "ssh", displayName: "Auth Fail Host", sshHost: "auth.example" });
+  pausedRemote.hosts.connect = async () => { throw new Error("Permission denied (publickey)."); };
+  await assert.rejects(pausedRemote.connect("auth-fail"), /Permission denied/);
+  const lastConnections = pausedBroadcasts.filter(([ch]) => ch === "minicode:connections:changed").at(-1)[1];
+  const entry = lastConnections.find(c => c.id === "auth-fail");
+  assert.equal(entry.status, "disconnected");
+  assert.equal(entry.disconnectReason, "ssh_authentication_paused");
+  assert.equal(entry.authPaused, true);
+  assert.match(entry.error, /Permission denied/);
+  // Must remain removable because status is "disconnected"
+  await pausedRemote.remove("auth-fail");
+  assert.equal((await pausedRemote.list()).length, 0);
+});
+
 async function releaseHttpFixture(t) {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-release-disconnect-"));
   const connection = { id: "release-owner", kind: "ssh", displayName: "Release owner", sshHost: "owned.example" };
@@ -550,3 +626,199 @@ for (const action of ["transport-close", "window-release-disconnect"]) {
     assert.doesNotMatch(log, /Exception in ASGI application|httpx\.RemoteProtocolError|Unclosed <MemoryObjectReceiveStream|ResourceWarning|Traceback/);
   });
 }
+
+test("W11SET-08: RemoteDesktop exposes updateRequired, busy concurrency guard, authStatus/logout, and validatePath across IPC and preload", async (t) => {
+  const { remote, broadcasts } = desktopFixture(t);
+  await remote.save({ id: "wsl-old", kind: "wsl", displayName: "Ubuntu Old", distribution: "Ubuntu-24.04" });
+
+  // 1) Busy concurrency guard rejects concurrent remove/logout while connect is in flight
+  let finishConnect;
+  remote.hosts.connect = async () => new Promise((_resolve, reject) => {
+    finishConnect = reject;
+  });
+  const pendingConnect = remote.connect("wsl-old");
+  await new Promise(setImmediate);
+  const midList = remote.decorateConnections(remote.hosts.list());
+  assert.equal(midList.find((c) => c.id === "wsl-old").busy, true);
+  await assert.rejects(
+    remote.logout("wsl-old"),
+    (err) => err.code === "ERR_REMOTE_CONNECTION_BUSY",
+  );
+  const versionErr = Object.assign(new Error("CLI 0.0.5 < 0.1.0"), {
+    code: "ERR_REMOTE_APP_SERVER_UPDATE_REQUIRED",
+    details: { currentVersion: "0.0.5", minRequiredVersion: "0.1.0", wslTooltip: "Upgrade in Ubuntu-24.04" },
+  });
+  finishConnect(versionErr);
+  await assert.rejects(pendingConnect, (err) => err.code === "ERR_REMOTE_APP_SERVER_UPDATE_REQUIRED");
+  const failedRow = remote.decorateConnections(remote.hosts.list()).find((c) => c.id === "wsl-old");
+  assert.equal(failedRow.connectionFailed, true);
+  assert.equal(failedRow.updateRequired, true);
+  assert.equal(failedRow.upgradeGuidance.minRequiredVersion, "0.1.0");
+  assert.equal(failedRow.busy, undefined);
+
+  // 2) validatePath requires connected host first, then validates POSIX/traversal rules
+  assert.equal(remote.validatePath("wsl-old", "/home/ubuntu/repo").code, "connect_first");
+  const liveHost = ownedHost(remote.hosts.catalog.find((c) => c.id === "wsl-old"), "gen-wsl");
+  liveHost.ready.platform = "linux";
+  liveHost.ready.home = "/home/ubuntu";
+  liveHost.logout = async () => { await liveHost.close(); return { id: "wsl-old", loggedOut: true, authStatus: "login_required" }; };
+  liveHost.checkAuthStatus = async () => ({ authenticated: false, loginRequired: true, status: "login_required", message: "Login required" });
+  remote.hosts.hosts.set("wsl-old", liveHost);
+
+  assert.equal(remote.validatePath("wsl-old", "/home/ubuntu/repo").valid, true);
+  assert.equal(remote.validatePath("wsl-old", "/home/ubuntu/../etc").valid, false);
+  const authSnap = await remote.authStatus("wsl-old");
+  assert.equal(authSnap.loginRequired, true);
+  const logoutRes = await remote.logout("wsl-old");
+  assert.equal(logoutRes.loggedOut, true);
+  assert.equal(remote.decorateConnections(remote.hosts.list()).find((c) => c.id === "wsl-old").authRequired, true);
+  assert.ok(broadcasts.length > 0);
+});
+
+test("W10DW7-03: scheduleReconnect and onNetworkOnline permanently stop retrying on version-too-low and login-required failures", async (t) => {
+  const { remote } = desktopFixture(t);
+  remote.reconnectInitialDelayMs = 5;
+  remote.reconnectMaxDelayMs = 10;
+  remote.maxReconnectAttempts = 5;
+
+  remote.hosts.catalog = [
+    { id: "ssh-old-cli", kind: "ssh", name: "Old CLI", alias: "old-cli", status: "disconnected" },
+    { id: "ssh-logged-out", kind: "ssh", name: "Logged Out", alias: "logged-out", status: "disconnected" },
+  ];
+  remote.hosts.refresh = async () => remote.hosts.catalog;
+
+  let oldCliAttempts = 0;
+  let loggedOutAttempts = 0;
+  remote.hosts.connect = async (id) => {
+    if (id === "ssh-old-cli") {
+      oldCliAttempts += 1;
+      const err = new Error("Remote minicode-host version 0.0.1 is below minimum 0.1.0");
+      err.code = "ERR_REMOTE_APP_SERVER_UPDATE_REQUIRED";
+      err.details = { minRequiredVersion: "0.1.0", detectedVersion: "0.0.1" };
+      throw err;
+    }
+    loggedOutAttempts += 1;
+    const err = new Error("Login required on remote host");
+    err.code = "ERR_REMOTE_LOGIN_REQUIRED";
+    throw err;
+  };
+
+  // Trigger initial scheduled reconnects for both hosts
+  assert.equal(remote.scheduleReconnect("ssh-old-cli"), true);
+  assert.equal(remote.scheduleReconnect("ssh-logged-out"), true);
+  await new Promise((resolve) => setTimeout(resolve, 60));
+
+  // Must have attempted only ONCE each and permanently cleared reconnect state
+  assert.equal(oldCliAttempts, 1, "version-too-low must stop auto-reconnect after first failure");
+  assert.equal(loggedOutAttempts, 1, "login-required must stop auto-reconnect after first failure");
+  assert.equal(remote.reconnectStates.has("ssh-old-cli"), false);
+  assert.equal(remote.reconnectStates.has("ssh-logged-out"), false);
+
+  // Subsequent scheduleReconnect & onNetworkOnline must stay blocked (0 retries)
+  assert.equal(remote.scheduleReconnect("ssh-old-cli"), false);
+  assert.equal(remote.scheduleReconnect("ssh-logged-out"), false);
+  remote.onNetworkOnline();
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.equal(oldCliAttempts, 1, "onNetworkOnline must not retry update-required host");
+  assert.equal(loggedOutAttempts, 1, "onNetworkOnline must not retry login-required host");
+});
+
+test("DESK-006: auto-reconnect preserves exponential backoff attempt count, enforces maxReconnectAttempts, and resets only after successful connect", async () => {
+  const vm = require("node:vm");
+  const queue = [];
+  const scheduledDelays = [];
+  let transportFailures = 0;
+  let shouldSucceed = false;
+  class MemoryRemoteHosts {
+    constructor() {
+      this.catalog = [{ id: "backoff-host" }];
+      this.hosts = new Map();
+    }
+    list() { return []; }
+    async connect(id) {
+      if (!shouldSucceed) {
+        transportFailures += 1;
+        const err = new Error("fixture refused");
+        err.code = "ECONNREFUSED";
+        throw err;
+      }
+      const host = {
+        id,
+        closed: false,
+        status: "connected",
+        desktopBound: true,
+        runtime: () => ({ apiBaseUrl: "http://127.0.0.1:9", wsBaseUrl: "ws://127.0.0.1:9", remoteHost: { id, generation: "g1" } }),
+        on() {},
+      };
+      this.hosts.set(id, host);
+      return host;
+    }
+  }
+  const source = fs.readFileSync(path.join(__dirname, "remote-desktop.js"), "utf8");
+  const moduleBox = { exports: {} };
+  vm.runInNewContext(source, {
+    module: moduleBox,
+    exports: moduleBox.exports,
+    process,
+    Buffer,
+    URL,
+    setTimeout(callback, delay) {
+      const timer = { callback, cancelled: false, unref() {} };
+      queue.push(timer);
+      scheduledDelays.push(delay);
+      return timer;
+    },
+    clearTimeout(timer) {
+      if (timer) timer.cancelled = true;
+    },
+    require(name) {
+      if (name === "./remote-host") {
+        return {
+          RemoteHosts: MemoryRemoteHosts,
+          isSshAuthenticationError: () => false,
+          isRemoteLoginRequiredError: () => false,
+          validateRemoteProjectPath: (v) => v,
+        };
+      }
+      if (name === "./window-lifecycle") return { releaseEditorWindow() {} };
+      return require(name);
+    },
+  });
+
+  const manager = new moduleBox.exports.RemoteDesktop({
+    userData: "/audit/user-data",
+    bridgeEndpoint: "fixture",
+    windowManager: { getMainWindows: () => [] },
+    browserBridge: { registerRemoteHost() {}, unregisterRemoteHost() {} },
+    maxReconnectAttempts: 3,
+    reconnectInitialDelayMs: 1000,
+    reconnectMaxDelayMs: 30000,
+  });
+
+  assert.equal(manager.scheduleReconnect("backoff-host"), true);
+  for (let i = 0; i < 5; i += 1) {
+    const timer = queue.shift();
+    if (!timer || timer.cancelled) break;
+    timer.callback();
+    for (let m = 0; m < 12; m += 1) await Promise.resolve();
+  }
+  assert.equal(transportFailures, 3, "must stop after maxReconnectAttempts=3");
+  assert.deepEqual(scheduledDelays, [1000, 2000, 4000], "must apply exponential backoff");
+  assert.equal(manager.reconnectStates.has("backoff-host"), false, "state must clear once cap reached");
+
+  // Verify successful reconnect resets attempt counter so a later disconnect restarts from initial delay
+  scheduledDelays.length = 0;
+  transportFailures = 0;
+  assert.equal(manager.scheduleReconnect("backoff-host"), true); // attempt 1 -> 1000
+  queue.shift().callback();
+  for (let m = 0; m < 12; m += 1) await Promise.resolve();
+  assert.equal(scheduledDelays.at(-1), 2000); // attempt 2 -> 2000
+  shouldSucceed = true;
+  queue.shift().callback();
+  for (let m = 0; m < 12; m += 1) await Promise.resolve();
+  assert.equal(manager.reconnectStates.has("backoff-host"), false, "successful connect clears reconnect state");
+  manager.hosts.hosts.clear();
+  shouldSucceed = false;
+  assert.equal(manager.scheduleReconnect("backoff-host"), true);
+  assert.equal(scheduledDelays.at(-1), 1000, "after success, next disconnect restarts backoff at initial delay");
+});

@@ -2,13 +2,17 @@ from __future__ import annotations
 
 import asyncio
 import base64
-from contextlib import nullcontext
+import binascii
+from contextlib import nullcontext, suppress
 import inspect
 import json
 import logging
 import math
+import time
+import uuid
 from dataclasses import replace
 
+import anyio
 from mcp.shared.exceptions import McpError
 from typing import Any
 
@@ -23,6 +27,7 @@ from backend.tools.base import (
 from backend.tools.contracts import ToolSpec
 
 logger = logging.getLogger(__name__)
+_MCP_CALL_ERRORS = (McpError, OSError, TimeoutError, ConnectionError)
 
 
 def _catalog_parameter_schema(raw):
@@ -112,65 +117,297 @@ async def _invoke_with_request_owner(
         return await fn(*args, **kwargs)
 
 
+def _ensure_mcp_server_enabled(
+    manager: Any | None,
+    server_name: str,
+    context: ToolExecutionContext | None,
+) -> str | None:
+    """Enforce Codex server enabled & orchestrator.mcp.enabled gates."""
+    if not server_name:
+        return None
+    if server_name == "codex_apps":
+        model_exec = getattr(context, "model_execution", None) if context is not None else None
+        cfg = getattr(model_exec, "config", None) if model_exec is not None else None
+        if cfg is not None and getattr(cfg, "orchestrator_mcp_enabled", True) is False:
+            return "MCP server 'codex_apps' is disabled by `orchestrator.mcp.enabled`"
+    get_config = getattr(manager, "get_server_config", None) if manager is not None else None
+    if callable(get_config):
+        server_cfg = get_config(server_name)
+        if server_cfg is not None and getattr(server_cfg, "enabled", True) is False:
+            return f"MCP server '{server_name}' is disabled."
+    return None
+
+
+def _is_mcp_server_enabled(
+    manager: Any | None,
+    server_name: str,
+    context: ToolExecutionContext | None,
+) -> bool:
+    return _ensure_mcp_server_enabled(manager, server_name, context) is None
+
+
+def _collect_deferred_servers(
+    manager: Any | None,
+    context: ToolExecutionContext | None,
+    *,
+    queried_servers: set[str],
+    failed_deferred: set[str] | None = None,
+) -> list[str]:
+    """Return sorted deferred/lazy enabled MCP server names not included in live listing."""
+    if manager is None:
+        return []
+    deferred: set[str] = set()
+    deferred_fn = getattr(manager, "deferred_servers", None)
+    if callable(deferred_fn):
+        try:
+            for name in deferred_fn() or ():
+                if isinstance(name, str) and name.strip():
+                    deferred.add(name.strip())
+        except Exception:
+            pass
+    for attr in ("_lazy_servers", "_dormant_servers"):
+        raw = getattr(manager, attr, None)
+        if isinstance(raw, (set, frozenset, list, tuple)):
+            for name in raw:
+                if isinstance(name, str) and name.strip():
+                    deferred.add(name.strip())
+    if failed_deferred:
+        deferred.update(name for name in failed_deferred if isinstance(name, str) and name.strip())
+    result: list[str] = []
+    for name in sorted(deferred):
+        if name in queried_servers:
+            continue
+        if not _is_mcp_server_enabled(manager, name, context):
+            continue
+        if manager.get_client(name) is not None and name not in (failed_deferred or set()):
+            continue
+        result.append(name)
+    return result
+
+
+async def _emit_mcp_tool_call_event(
+    context: ToolExecutionContext | None,
+    *,
+    call_id: str,
+    server: str,
+    tool: str,
+    arguments: dict[str, Any],
+    phase: str,
+    result_text: str | None = None,
+    is_error: bool = False,
+    error_message: str | None = None,
+    duration_ms: int | None = None,
+) -> None:
+    emit = getattr(context, "emit_event", None) if context is not None else None
+    if not callable(emit):
+        return
+    if phase == "begin":
+        item = {
+            "id": call_id,
+            "type": "mcpToolCall",
+            "server": server or "mcp",
+            "tool": tool,
+            "arguments": dict(arguments),
+            "status": "inProgress",
+            "result": None,
+            "error": None,
+            "durationMs": None,
+        }
+        await emit("item.started", {"item": item})
+        return
+    call_result = (
+        {
+            "content": [{"type": "text", "text": result_text or ""}],
+            "structuredContent": None,
+            "isError": bool(is_error),
+        }
+        if error_message is None
+        else None
+    )
+    item = {
+        "id": call_id,
+        "type": "mcpToolCall",
+        "server": server or "mcp",
+        "tool": tool,
+        "arguments": dict(arguments),
+        "status": "failed" if (error_message is not None or is_error) else "completed",
+        "result": call_result,
+        "error": {"message": error_message} if error_message is not None else None,
+        "durationMs": duration_ms,
+    }
+    await emit("item.completed", {"item": item})
+
+
 async def _list_resource_payload(manager, args, context, *, templates: bool, prepare_call=None) -> ToolResult:
+    tool_name = "list_mcp_resource_templates" if templates else "list_mcp_resources"
     if manager is None:
         return ToolResult("MCP Manager is not initialized or connected.", is_error=True)
     server = str(args.get("server") or "").strip()
     cursor = str(args.get("cursor") or "").strip() or None
     if cursor is not None and not server:
         return ToolResult("server is required when cursor is provided", is_error=True)
-    key = "resourceTemplates" if templates else "resources"
     if server:
-        if prepare_call is not None:
-            await prepare_call(server)
-        client = manager.get_client(server)
-        if client is None:
-            return ToolResult(f"MCP server is not connected: {server}", is_error=True)
-        owner = _resource_request_owner(manager, server, context)
-        try:
-            result = await _invoke_with_request_owner(
-                client.list_resource_templates_result if templates else client.list_resources_result,
-                cursor,
-                request_owner=owner,
-            )
-        except (McpError, OSError, TimeoutError) as error:
-            return ToolResult(f"{'resources/templates/list' if templates else 'resources/list'} failed: {error}", is_error=True)
-        payload = {"server": server, key: [{"server": server, **item} for item in result[key]]}
-        if result.get("nextCursor") is not None:
-            payload["nextCursor"] = result["nextCursor"]
-        return _resource_output(payload, context)
-    rows = []
-    names = {name for name, _client in manager.iter_connected_clients()}
-    if prepare_call is not None:
-        names.update(manager.get_all_tools())
-    ordered_names = sorted(names)
-
-    async def _fetch_server(name: str) -> list[dict[str, Any]]:
-        try:
-            # Readiness is per server: one stale cached server must not keep
-            # the healthy ones out of the aggregate listing.
+        disabled_reason = _ensure_mcp_server_enabled(manager, server, context)
+        if disabled_reason is not None:
+            return ToolResult(disabled_reason, is_error=True)
+    key = "resourceTemplates" if templates else "resources"
+    call_id = str(getattr(context, "tool_call_id", "") or f"{tool_name}-{uuid.uuid4().hex[:8]}")
+    invocation_args = {k: v for k, v in (("server", server or None), ("cursor", cursor)) if v is not None}
+    started = time.monotonic()
+    await _emit_mcp_tool_call_event(
+        context,
+        call_id=call_id,
+        server=server or "mcp",
+        tool=tool_name,
+        arguments=invocation_args,
+        phase="begin",
+    )
+    completed_emitted = False
+    try:
+        if server:
             if prepare_call is not None:
-                await prepare_call(name)
-            client = manager.get_client(name)
+                try:
+                    await prepare_call(server)
+                except _MCP_CALL_ERRORS as error:
+                    err = f"{'resources/templates/list' if templates else 'resources/list'} failed: {error}"
+                    duration_ms = int((time.monotonic() - started) * 1000)
+                    await _emit_mcp_tool_call_event(
+                        context, call_id=call_id, server=server, tool=tool_name,
+                        arguments=invocation_args, phase="end", is_error=True,
+                        error_message=err, duration_ms=duration_ms,
+                    )
+                    completed_emitted = True
+                    return ToolResult(err, is_error=True)
+            client = manager.get_client(server)
             if client is None:
-                return []
-            # The full listing retains every original MCP resource field.
-            owner = _resource_request_owner(manager, name, context)
-            items = await _invoke_with_request_owner(
-                client.list_all_resource_items,
-                templates=templates,
-                request_owner=owner,
+                err = f"MCP server is not connected: {server}"
+                duration_ms = int((time.monotonic() - started) * 1000)
+                await _emit_mcp_tool_call_event(
+                    context, call_id=call_id, server=server, tool=tool_name,
+                    arguments=invocation_args, phase="end", is_error=True,
+                    error_message=err, duration_ms=duration_ms,
+                )
+                completed_emitted = True
+                return ToolResult(err, is_error=True)
+            owner = _resource_request_owner(manager, server, context)
+            try:
+                result = await _invoke_with_request_owner(
+                    client.list_resource_templates_result if templates else client.list_resources_result,
+                    cursor,
+                    request_owner=owner,
+                )
+            except _MCP_CALL_ERRORS as error:
+                err = f"{'resources/templates/list' if templates else 'resources/list'} failed: {error}"
+                duration_ms = int((time.monotonic() - started) * 1000)
+                await _emit_mcp_tool_call_event(
+                    context, call_id=call_id, server=server, tool=tool_name,
+                    arguments=invocation_args, phase="end", is_error=True,
+                    error_message=err, duration_ms=duration_ms,
+                )
+                completed_emitted = True
+                return ToolResult(err, is_error=True)
+            payload = {"server": server, key: [{"server": server, **item} for item in result[key]]}
+            if result.get("nextCursor") is not None:
+                payload["nextCursor"] = result["nextCursor"]
+            output_result = _resource_output(payload, context)
+            duration_ms = int((time.monotonic() - started) * 1000)
+            output_result.runtime_metadata["mcp_invocation"] = {
+                "server": server,
+                "tool": tool_name,
+                "arguments": invocation_args,
+                "duration_ms": duration_ms,
+            }
+            await _emit_mcp_tool_call_event(
+                context, call_id=call_id, server=server, tool=tool_name,
+                arguments=invocation_args, phase="end",
+                result_text=output_result.content, duration_ms=duration_ms,
             )
-            return [{"server": name, **item} for item in items]
-        except (McpError, OSError, TimeoutError) as error:
-            logger.warning("Failed to list MCP %s for %s: %s", key, name, error)
-            return []
+            completed_emitted = True
+            return output_result
 
-    if ordered_names:
-        batches = await asyncio.gather(*(_fetch_server(name) for name in ordered_names))
-        for batch in batches:
-            rows.extend(batch)
-    return _resource_output({key: rows}, context)
+        rows: list[dict[str, Any]] = []
+        names = {
+            name
+            for name, _client in manager.iter_connected_clients()
+            if _is_mcp_server_enabled(manager, name, context)
+        }
+        if prepare_call is not None:
+            for name in manager.get_all_tools():
+                if _is_mcp_server_enabled(manager, name, context):
+                    names.add(name)
+        ordered_names = sorted(names)
+        queried_servers: set[str] = set()
+        failed_deferred: set[str] = set()
+        catalog_is_cached = getattr(manager, "catalog_is_cached", None)
+
+        async def _fetch_server(name: str) -> list[dict[str, Any]]:
+            was_deferred = bool(
+                callable(catalog_is_cached) and catalog_is_cached(name)
+            ) or name in (getattr(manager, "_dormant_servers", None) or ())
+            try:
+                # Readiness is per server: one stale cached server must not keep
+                # the healthy ones out of the aggregate listing.
+                if prepare_call is not None:
+                    await prepare_call(name)
+                client = manager.get_client(name)
+                if client is None:
+                    if was_deferred:
+                        failed_deferred.add(name)
+                    return []
+                # The full listing retains every original MCP resource field.
+                owner = _resource_request_owner(manager, name, context)
+                items = await _invoke_with_request_owner(
+                    client.list_all_resource_items,
+                    templates=templates,
+                    request_owner=owner,
+                )
+                queried_servers.add(name)
+                return [{"server": name, **item} for item in items]
+            except _MCP_CALL_ERRORS as error:
+                if was_deferred:
+                    failed_deferred.add(name)
+                logger.warning("Failed to list MCP %s for %s: %s", key, name, error)
+                return []
+
+        if ordered_names:
+            batches = await asyncio.gather(*(_fetch_server(name) for name in ordered_names))
+            for batch in batches:
+                rows.extend(batch)
+        deferred_servers = _collect_deferred_servers(
+            manager,
+            context,
+            queried_servers=queried_servers,
+            failed_deferred=failed_deferred,
+        )
+        payload = {key: rows}
+        if deferred_servers:
+            payload["deferredServers"] = deferred_servers
+        output_result = _resource_output(payload, context)
+        duration_ms = int((time.monotonic() - started) * 1000)
+        output_result.runtime_metadata["mcp_invocation"] = {
+            "server": "mcp",
+            "tool": tool_name,
+            "arguments": invocation_args,
+            "duration_ms": duration_ms,
+        }
+        await _emit_mcp_tool_call_event(
+            context, call_id=call_id, server="mcp", tool=tool_name,
+            arguments=invocation_args, phase="end",
+            result_text=output_result.content, duration_ms=duration_ms,
+        )
+        completed_emitted = True
+        return output_result
+    except BaseException as exc:
+        if not completed_emitted:
+            duration_ms = int((time.monotonic() - started) * 1000)
+            with anyio.CancelScope(shield=True):
+                with suppress(Exception):
+                    await _emit_mcp_tool_call_event(
+                        context, call_id=call_id, server=server or "mcp", tool=tool_name,
+                        arguments=invocation_args, phase="end", is_error=True,
+                        error_message=f"{type(exc).__name__}: {exc}", duration_ms=duration_ms,
+                    )
+        raise
 
 
 class _McpBridgeTool(BaseTool):
@@ -324,41 +561,140 @@ class ReadMcpResourceTool(_McpResourceTool):
             return self._error_result("server and uri are required")
         if self._mcp_manager is None:
             return self._error_result("MCP Manager is not initialized or connected.")
-        if self.prepare_call is not None:
-            await self.prepare_call(server)
-        client = self._mcp_manager.get_client(server)
-        if client is None:
-            return self._error_result(f"MCP server is not connected: {server}")
-        owner = _resource_request_owner(self._mcp_manager, server, context)
+        disabled_reason = _ensure_mcp_server_enabled(self._mcp_manager, server, context)
+        if disabled_reason is not None:
+            return self._error_result(disabled_reason)
+
+        call_id = str(getattr(context, "tool_call_id", "") or f"{self.name}-{uuid.uuid4().hex[:8]}")
+        invocation_args = {"server": server, "uri": uri}
+        started = time.monotonic()
+        await _emit_mcp_tool_call_event(
+            context,
+            call_id=call_id,
+            server=server,
+            tool=self.name,
+            arguments=invocation_args,
+            phase="begin",
+        )
+        completed_emitted = False
         try:
-            result = await _invoke_with_request_owner(
-                client.read_resource_result,
-                uri,
-                request_owner=owner,
+            if self.prepare_call is not None:
+                try:
+                    await self.prepare_call(server)
+                except _MCP_CALL_ERRORS as error:
+                    err = f"resources/read failed: {error}"
+                    duration_ms = int((time.monotonic() - started) * 1000)
+                    await _emit_mcp_tool_call_event(
+                        context, call_id=call_id, server=server, tool=self.name,
+                        arguments=invocation_args, phase="end", is_error=True,
+                        error_message=err, duration_ms=duration_ms,
+                    )
+                    completed_emitted = True
+                    return self._error_result(err)
+            client = self._mcp_manager.get_client(server)
+            if client is None:
+                err = f"MCP server is not connected: {server}"
+                duration_ms = int((time.monotonic() - started) * 1000)
+                await _emit_mcp_tool_call_event(
+                    context, call_id=call_id, server=server, tool=self.name,
+                    arguments=invocation_args, phase="end", is_error=True,
+                    error_message=err, duration_ms=duration_ms,
+                )
+                completed_emitted = True
+                return self._error_result(err)
+            owner = _resource_request_owner(self._mcp_manager, server, context)
+            try:
+                result = await _invoke_with_request_owner(
+                    client.read_resource_result,
+                    uri,
+                    request_owner=owner,
+                )
+            except _MCP_CALL_ERRORS as error:
+                err = f"resources/read failed: {error}"
+                duration_ms = int((time.monotonic() - started) * 1000)
+                await _emit_mcp_tool_call_event(
+                    context, call_id=call_id, server=server, tool=self.name,
+                    arguments=invocation_args, phase="end", is_error=True,
+                    error_message=err, duration_ms=duration_ms,
+                )
+                completed_emitted = True
+                return self._error_result(err)
+            projected = _resource_output({"server": server, "uri": uri, **result}, context)
+            artifacts = []
+            for content in result.get("contents") or ():
+                if not isinstance(content, dict) or "blob" not in content or self._artifact_store is None:
+                    continue
+                blob = content["blob"]
+                media_type = str(content.get("mimeType") or "application/octet-stream")
+                resource_uri = str(content.get("uri") or uri)
+                if not isinstance(blob, str):
+                    err = f"Invalid base64 blob in MCP resource {server}/{resource_uri}: expected string"
+                    duration_ms = int((time.monotonic() - started) * 1000)
+                    await _emit_mcp_tool_call_event(
+                        context, call_id=call_id, server=server, tool=self.name,
+                        arguments=invocation_args, phase="end", is_error=True,
+                        error_message=err, duration_ms=duration_ms,
+                    )
+                    completed_emitted = True
+                    return self._error_result(err)
+                compact_blob = "".join(blob.split())
+                try:
+                    body = base64.b64decode(compact_blob, validate=True)
+                except (binascii.Error, ValueError) as exc:
+                    err = f"Invalid base64 blob in MCP resource {server}/{resource_uri}: {exc}"
+                    duration_ms = int((time.monotonic() - started) * 1000)
+                    await _emit_mcp_tool_call_event(
+                        context, call_id=call_id, server=server, tool=self.name,
+                        arguments=invocation_args, phase="end", is_error=True,
+                        error_message=err, duration_ms=duration_ms,
+                    )
+                    completed_emitted = True
+                    return self._error_result(err)
+                artifact = self._artifact_store.save(
+                    content=compact_blob,
+                    source=f"mcp:{server}:{resource_uri}",
+                    type="mcp_resource",
+                    media_type=media_type,
+                )
+                artifacts.append({"artifact_id": artifact, "uri": resource_uri, "media_type": media_type, "bytes": len(body)})
+            if artifacts:
+                first = artifacts[0]
+                projected.artifact_id = first["artifact_id"]
+                projected.artifact_kind = (
+                    "image"
+                    if first["media_type"].startswith("image/")
+                    else "file"
+                    if first["media_type"].startswith("audio/") or first["media_type"] == "application/pdf"
+                    else "binary"
+                )
+                projected.artifact_media_type = first["media_type"]
+                projected.artifact_bytes = first["bytes"]
+                projected.runtime_metadata["mcp_resource_artifacts"] = artifacts
+            duration_ms = int((time.monotonic() - started) * 1000)
+            projected.runtime_metadata["mcp_invocation"] = {
+                "server": server,
+                "tool": self.name,
+                "arguments": invocation_args,
+                "duration_ms": duration_ms,
+            }
+            await _emit_mcp_tool_call_event(
+                context, call_id=call_id, server=server, tool=self.name,
+                arguments=invocation_args, phase="end",
+                result_text=projected.content, duration_ms=duration_ms,
             )
-        except (McpError, OSError, TimeoutError) as error:
-            return self._error_result(f"resources/read failed: {error}")
-        projected = _resource_output({"server": server, "uri": uri, **result}, context)
-        artifacts = []
-        for content in result["contents"]:
-            if "blob" not in content or self._artifact_store is None:
-                continue
-            blob = content["blob"]
-            media_type = content.get("mimeType", "application/octet-stream")
-            body = base64.b64decode(blob, validate=True)
-            resource_uri = content["uri"]
-            artifact = self._artifact_store.save(content=blob, source=f"mcp:{server}:{resource_uri}",
-                type="mcp_resource", media_type=media_type)
-            artifacts.append({"artifact_id": artifact, "uri": resource_uri, "media_type": media_type, "bytes": len(body)})
-        if artifacts:
-            first = artifacts[0]
-            projected.artifact_id = first["artifact_id"]
-            projected.artifact_kind = ("image" if first["media_type"].startswith("image/")
-                else "file" if first["media_type"].startswith("audio/") or first["media_type"] == "application/pdf" else "binary")
-            projected.artifact_media_type = first["media_type"]
-            projected.artifact_bytes = first["bytes"]
-            projected.runtime_metadata["mcp_resource_artifacts"] = artifacts
-        return projected
+            completed_emitted = True
+            return projected
+        except BaseException as exc:
+            if not completed_emitted:
+                duration_ms = int((time.monotonic() - started) * 1000)
+                with anyio.CancelScope(shield=True):
+                    with suppress(Exception):
+                        await _emit_mcp_tool_call_event(
+                            context, call_id=call_id, server=server, tool=self.name,
+                            arguments=invocation_args, phase="end", is_error=True,
+                            error_message=f"{type(exc).__name__}: {exc}", duration_ms=duration_ms,
+                        )
+            raise
 
 
 class ListMcpResourceTemplatesTool(_McpResourceTool):
@@ -441,22 +777,29 @@ class SubscribeMcpResourceTool(_McpBridgeTool):
         args: dict[str, Any],
         context: ToolExecutionContext | None = None,
     ) -> ToolResult:
-        del context
-        client_or_error = self._client_for_args(args)
+        client_or_error = await self._client_for_args(args, context)
         if isinstance(client_or_error, ToolResult):
             return client_or_error
         server_name, uri, client = client_or_error
+        owner = _resource_request_owner(self._mcp_manager, server_name, context)
         subscribe = getattr(self._mcp_manager, "subscribe_resource", None)
-        ok = (
-            await subscribe(server_name, uri)
-            if callable(subscribe)
-            else await client.subscribe_resource(uri)
-        )
+        try:
+            ok = (
+                await _invoke_with_request_owner(subscribe, server_name, uri, request_owner=owner)
+                if callable(subscribe)
+                else await _invoke_with_request_owner(client.subscribe_resource, uri, request_owner=owner)
+            )
+        except _MCP_CALL_ERRORS as error:
+            return self._error_result(f"resources/subscribe failed: {error}")
         if not ok:
             return self._error_result(f"MCP server does not support resource subscriptions or refused URI: {server_name}/{uri}")
         return self._success_result(f"Subscribed to MCP resource updates: {server_name} {uri}")
 
-    def _client_for_args(self, args: dict[str, Any]) -> tuple[str, str, Any] | ToolResult:
+    async def _client_for_args(
+        self,
+        args: dict[str, Any],
+        context: ToolExecutionContext | None = None,
+    ) -> tuple[str, str, Any] | ToolResult:
         if not self._mcp_manager:
             return self._error_result("MCP Manager is not initialized or connected.")
         server_name = str(args.get("server") or "").strip()
@@ -465,6 +808,14 @@ class SubscribeMcpResourceTool(_McpBridgeTool):
             return self._error_result("Missing required argument: server")
         if not uri:
             return self._error_result("Missing required argument: uri")
+        disabled_reason = _ensure_mcp_server_enabled(self._mcp_manager, server_name, context)
+        if disabled_reason is not None:
+            return self._error_result(disabled_reason)
+        if self.prepare_call is not None:
+            try:
+                await self.prepare_call(server_name)
+            except _MCP_CALL_ERRORS as error:
+                return self._error_result(f"MCP server preparation failed for {server_name}: {error}")
         client = self._mcp_manager.get_client(server_name)
         if client is None or not (
             getattr(client, "connected", False) or getattr(client, "is_http_recovering", False)
@@ -486,17 +837,20 @@ class UnsubscribeMcpResourceTool(SubscribeMcpResourceTool):
         args: dict[str, Any],
         context: ToolExecutionContext | None = None,
     ) -> ToolResult:
-        del context
-        client_or_error = self._client_for_args(args)
+        client_or_error = await self._client_for_args(args, context)
         if isinstance(client_or_error, ToolResult):
             return client_or_error
         server_name, uri, client = client_or_error
+        owner = _resource_request_owner(self._mcp_manager, server_name, context)
         unsubscribe = getattr(self._mcp_manager, "unsubscribe_resource", None)
-        ok = (
-            await unsubscribe(server_name, uri)
-            if callable(unsubscribe)
-            else await client.unsubscribe_resource(uri)
-        )
+        try:
+            ok = (
+                await _invoke_with_request_owner(unsubscribe, server_name, uri, request_owner=owner)
+                if callable(unsubscribe)
+                else await _invoke_with_request_owner(client.unsubscribe_resource, uri, request_owner=owner)
+            )
+        except _MCP_CALL_ERRORS as error:
+            return self._error_result(f"resources/unsubscribe failed: {error}")
         if not ok:
             return self._error_result(f"MCP server does not support resource subscriptions or refused URI: {server_name}/{uri}")
         return self._success_result(f"Unsubscribed from MCP resource updates: {server_name} {uri}")
@@ -535,21 +889,45 @@ class ListMcpResourceNotificationsTool(_McpBridgeTool):
         args: dict[str, Any],
         context: ToolExecutionContext | None = None,
     ) -> ToolResult:
-        del context
         if not self._mcp_manager:
             return self._error_result("MCP Manager is not initialized or connected.")
 
         lines: list[str] = []
         failures: list[str] = []
-        for server_name, client in self._mcp_manager.iter_connected_clients():
-            subscriptions = getattr(client, "list_resource_subscriptions", lambda: [])()
-            for uri in subscriptions:
-                lines.append(f"- Server: {server_name} | Subscribed: {uri}")
-            try:
-                notifications = client.consume_resource_notifications()
-            except Exception as exc:
-                failures.append(f"{server_name}: {type(exc).__name__}: {exc}")
-                continue
+        clients_by_name: dict[str, Any] = {
+            server_name: client
+            for server_name, client in self._mcp_manager.iter_connected_clients()
+            if _is_mcp_server_enabled(self._mcp_manager, server_name, context)
+        }
+        if self.prepare_call is not None:
+            for server_name in sorted(self._mcp_manager.get_all_tools()):
+                if server_name in clients_by_name or not _is_mcp_server_enabled(self._mcp_manager, server_name, context):
+                    continue
+                try:
+                    await self.prepare_call(server_name)
+                except _MCP_CALL_ERRORS as exc:
+                    failures.append(f"{server_name}: {type(exc).__name__}: {exc}")
+                    continue
+                client = self._mcp_manager.get_client(server_name)
+                if client is not None:
+                    clients_by_name[server_name] = client
+
+        for server_name in sorted(clients_by_name):
+            client = clients_by_name[server_name]
+            owner = _resource_request_owner(self._mcp_manager, server_name, context)
+            with mcp_request_owner(owner) if owner is not None else nullcontext():
+                try:
+                    subscriptions = getattr(client, "list_resource_subscriptions", lambda: [])()
+                except Exception as exc:
+                    failures.append(f"{server_name}: {type(exc).__name__}: {exc}")
+                    continue
+                for uri in subscriptions:
+                    lines.append(f"- Server: {server_name} | Subscribed: {uri}")
+                try:
+                    notifications = client.consume_resource_notifications()
+                except Exception as exc:
+                    failures.append(f"{server_name}: {type(exc).__name__}: {exc}")
+                    continue
             for item in notifications:
                 method = str(item.get("method") or "")
                 uri = str(item.get("uri") or "")
@@ -600,15 +978,31 @@ class ListMcpPromptsTool(_McpBridgeTool):
         args: dict[str, Any],
         context: ToolExecutionContext | None = None,
     ) -> ToolResult:
-        del context
         if not self._mcp_manager:
             return self._error_result("MCP Manager is not initialized or connected.")
 
         lines: list[str] = []
         failures: list[str] = []
-        for server_name, client in self._mcp_manager.iter_connected_clients():
+        server_names = {
+            server_name
+            for server_name, _client in self._mcp_manager.iter_connected_clients()
+            if _is_mcp_server_enabled(self._mcp_manager, server_name, context)
+        }
+        if self.prepare_call is not None:
+            for server_name in self._mcp_manager.get_all_tools():
+                if _is_mcp_server_enabled(self._mcp_manager, server_name, context):
+                    server_names.add(server_name)
+
+        for server_name in sorted(server_names):
             try:
-                for prompt in await client.list_prompts():
+                if self.prepare_call is not None:
+                    await self.prepare_call(server_name)
+                client = self._mcp_manager.get_client(server_name)
+                if client is None:
+                    continue
+                owner = _resource_request_owner(self._mcp_manager, server_name, context)
+                prompts = await _invoke_with_request_owner(client.list_prompts, request_owner=owner)
+                for prompt in prompts:
                     arg_bits = []
                     for arg in prompt.arguments:
                         suffix = "required" if arg.required else "optional"
@@ -639,6 +1033,7 @@ class GetMcpPromptTool(_McpBridgeTool):
     """Render a prompt template from a connected MCP server."""
 
     read_only = True
+    external_context = True
     result_kind = "mcp"
     activity_kind = "genericTool"
     display_label = "Get MCP prompt"
@@ -687,7 +1082,6 @@ class GetMcpPromptTool(_McpBridgeTool):
         args: dict[str, Any],
         context: ToolExecutionContext | None = None,
     ) -> ToolResult:
-        del context
         if not self._mcp_manager:
             return self._error_result("MCP Manager is not initialized or connected.")
 
@@ -697,7 +1091,16 @@ class GetMcpPromptTool(_McpBridgeTool):
             return self._error_result("Missing required argument: server")
         if not prompt_name:
             return self._error_result("Missing required argument: name")
+        disabled_reason = _ensure_mcp_server_enabled(self._mcp_manager, server_name, context)
+        if disabled_reason is not None:
+            return self._error_result(disabled_reason)
         prompt_args = args.get("arguments") if isinstance(args.get("arguments"), dict) else {}
+
+        if self.prepare_call is not None:
+            try:
+                await self.prepare_call(server_name)
+            except _MCP_CALL_ERRORS as error:
+                return self._error_result(f"prompts/get failed: {error}")
 
         client = self._mcp_manager.get_client(server_name)
         if client is None or not (
@@ -705,9 +1108,19 @@ class GetMcpPromptTool(_McpBridgeTool):
         ):
             return self._error_result(f"MCP server is not connected: {server_name}")
 
-        rendered = await client.get_prompt(prompt_name, prompt_args)
+        owner = _resource_request_owner(self._mcp_manager, server_name, context)
+        try:
+            rendered = await _invoke_with_request_owner(
+                client.get_prompt,
+                prompt_name,
+                prompt_args,
+                request_owner=owner,
+            )
+        except _MCP_CALL_ERRORS as error:
+            return self._error_result(f"prompts/get failed: {error}")
         if not rendered:
             return self._error_result(f"Could not render MCP prompt: {server_name}/{prompt_name}")
-        return self._success_result(
-            f"MCP prompt {server_name}/{prompt_name} rendered successfully:\n\n{rendered}"
+        return ToolResult(
+            content=f"MCP prompt {server_name}/{prompt_name} rendered successfully:\n\n{rendered}",
+            external_context=True,
         )

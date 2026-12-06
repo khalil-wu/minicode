@@ -18,8 +18,26 @@ export const defaultAppearanceColors: Record<AppearanceVariant, AppearanceColorV
   light: { accent: "#339cff", surface: "#ffffff", ink: "#1a1c1f" },
   dark: { accent: "#339cff", surface: "#181818", ink: "#ffffff" },
 };
-export const parseAppearanceColors = (raw: string | null): AppearanceColors =>
-  raw === null ? emptyAppearanceColors() : savedColors.parse(JSON.parse(raw));
+export const parseAppearanceColors = (raw: string | null): AppearanceColors => {
+  if (raw === null) return emptyAppearanceColors();
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    const full = savedColors.safeParse(parsed);
+    if (full.success) return full.data;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      const record = parsed as Record<string, unknown>;
+      const light = colorValues.nullable().safeParse(record.light);
+      const dark = colorValues.nullable().safeParse(record.dark);
+      return {
+        light: light.success ? light.data : null,
+        dark: dark.success ? dark.data : null,
+      };
+    }
+  } catch {
+    // Corrupted localStorage falls back to default colors rather than crashing startup.
+  }
+  return emptyAppearanceColors();
+};
 
 // Keep incomplete input local; commit only six hex digits.
 export const colorInputDraft = (value: string) => `#${value.toUpperCase().replace(/[^0-9A-F]/g, "").slice(0, 6)}`;
@@ -279,7 +297,7 @@ export function appearanceColorTokens(colors: AppearanceColorValues, variant: Ap
   const borderLight = alpha(ink, light ? .04 + contrast * .02 : .03 + contrast * .02);
   const secondaryHover = alpha(ink, light ? .04 + contrast * .03 : .06 + contrast * .03);
   const focus = light ? colors.accent : alpha(mix(accent, white, .3 + contrast * .15), .7 + contrast * .1);
-  const muted = alpha(ink, light ? .45 + contrast * .1 : .42 + contrast * .13);
+  const muted = alpha(ink, .45 + contrast * .1);
   const semantic = theme?.semanticColors;
   return {
     "--codex-base-accent": colors.accent,
@@ -309,21 +327,22 @@ export function appearanceColorTokens(colors: AppearanceColorValues, variant: Ap
     "--surface-raised": elevated,
     "--codex-surface-tertiary": light ? solid(mix(mix(surface, white, .08 + contrast * .08), ink, .04 + contrast * .02)) : editorOpaque,
     "--codex-surface-elevated": alpha(elevatedColor, .96),
-    "--surface-hover": hover,
+    "--codex-background-composer-surface": elevated,
+    "--surface-hover": secondaryHover,
     "--surface-active": active,
     "--workbench-sidebar": under,
     "--workbench-tool": control,
     "--menu-surface": control,
-    "--workbench-hover": hover,
+    "--workbench-hover": secondaryHover,
     "--workbench-active": active,
     "--app-color-simple-scrim": alpha(light ? black : ink, .08 + .04 * contrast),
     "--text-primary": foregroundColor,
     "--codex-icon-primary": light ? colors.ink : alpha(ink, .82 + contrast * .14),
     "--text-secondary": alpha(foreground, .65),
     "--text-muted": muted,
-    "--text-disabled": alpha(ink, light ? .45 + contrast * .1 : .42 + contrast * .13),
+    "--text-disabled": muted,
     "--text-on-accent": onAccent(accent),
-    "--codex-switch-track-checked": theme?.codeThemeId && theme.codeThemeId !== "codex" ? colors.accent : "#0285ff",
+    "--codex-switch-track-checked": theme?.accentSource === "custom" || (theme?.codeThemeId && theme.codeThemeId !== "codex") ? colors.accent : "#0285ff",
     "--text-info": accentText,
     "--border-subtle": border,
     "--border-soft": borderLight,

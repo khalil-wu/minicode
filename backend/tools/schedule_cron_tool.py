@@ -5,11 +5,24 @@ schedule_cron returns a job ID; schedule_cron_delete cancels a job by that ID.
 """
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any
 
+from backend.async_cleanup import to_thread_cancel_safe
 from backend.permissions.context import ToolExecutionContext
 from backend.tools.base import BaseTool, PermissionLevel, ToolResult, ToolSchema
+
+
+def _is_remote_executor_context(context: ToolExecutionContext | None) -> bool:
+    if context is None:
+        return False
+    turn_env = getattr(context, "turn_environment", None)
+    if turn_env is not None and bool(getattr(turn_env, "is_remote", False)):
+        return True
+    workspace_root = str(getattr(context, "workspace_root", "") or "").strip()
+    if workspace_root.startswith("file://") and turn_env is not None:
+        return bool(getattr(turn_env, "is_remote", False))
+    return False
 
 
 class _SchedulerTool(BaseTool):
@@ -65,6 +78,16 @@ class ScheduleCronTool(_SchedulerTool):
         )
 
     async def execute(self, args: dict[str, Any], context: ToolExecutionContext | None = None) -> ToolResult:
+        from backend.agent.side_conversation import is_side_chat_context
+
+        if _is_remote_executor_context(context):
+            return self._error_result(
+                "Scheduled tasks are only supported for local workspaces and cannot be registered for a remote executor."
+            )
+        if is_side_chat_context(context):
+            return self._error_result(
+                "Scheduled updates cannot be created in a side conversation. Open the main chat or start a new chat to schedule recurring tasks."
+            )
         name = str(args.get("name") or "").strip()
         prompt = str(args.get("prompt") or "").strip()
         cron = str(args.get("cron") or "").strip()
@@ -75,12 +98,13 @@ class ScheduleCronTool(_SchedulerTool):
         try:
             from backend.tasks.scheduler import validate_schedule
 
-            validate_schedule(cron, timezone="", dtstart=datetime.now(UTC))
+            validate_schedule(cron, timezone="", dtstart=datetime.now().astimezone())
             scheduler = self._scheduler()
             workspace_root = str(getattr(context, "workspace_root", "") or "") if context else ""
             if not workspace_root:
                 return self._error_result("Open a workspace before scheduling a recurring task")
-            task = scheduler.add_task(
+            task = await to_thread_cancel_safe(
+                scheduler.add_task,
                 name=name,
                 prompt=prompt,
                 schedule=cron,
@@ -122,12 +146,16 @@ class ScheduleCronListTool(_SchedulerTool):
         )
 
     async def execute(self, args: dict[str, Any], context: ToolExecutionContext | None = None) -> ToolResult:
+        if _is_remote_executor_context(context):
+            return self._error_result(
+                "Scheduled tasks are only supported for local workspaces and cannot be listed for a remote executor."
+            )
         try:
             scheduler = self._scheduler()
             workspace_root = str(getattr(context, "workspace_root", "") or "") if context else ""
             if not workspace_root:
                 return self._error_result("Open a workspace before listing recurring tasks")
-            rows = scheduler.list_tasks(workspace_root=workspace_root)
+            rows = await to_thread_cancel_safe(scheduler.list_tasks, workspace_root=workspace_root)
         except Exception as exc:
             return self._error_result(f"Failed to list scheduled tasks: {exc}")
 
@@ -184,6 +212,16 @@ class ScheduleCronDeleteTool(_SchedulerTool):
         )
 
     async def execute(self, args: dict[str, Any], context: ToolExecutionContext | None = None) -> ToolResult:
+        from backend.agent.side_conversation import is_side_chat_context
+
+        if _is_remote_executor_context(context):
+            return self._error_result(
+                "Scheduled tasks are only supported for local workspaces and cannot be deleted for a remote executor."
+            )
+        if is_side_chat_context(context):
+            return self._error_result(
+                "Scheduled updates cannot be modified in a side conversation. Open the main chat to manage scheduled tasks."
+            )
         job_id = str(args.get("job_id") or "").strip()
         if not job_id:
             return self._error_result("job_id is required")
@@ -193,7 +231,7 @@ class ScheduleCronDeleteTool(_SchedulerTool):
             workspace_root = str(getattr(context, "workspace_root", "") or "") if context else ""
             if not workspace_root:
                 return self._error_result("Open a workspace before deleting recurring tasks")
-            removed = scheduler.remove_task(job_id, workspace_root=workspace_root)
+            removed = await to_thread_cancel_safe(scheduler.remove_task, job_id, workspace_root=workspace_root)
         except Exception as exc:
             return self._error_result(f"Failed to delete job '{job_id}': {exc}")
 

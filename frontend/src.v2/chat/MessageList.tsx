@@ -14,12 +14,17 @@ import {
   projectMessagesToTurns,
   projectRecentMessagesToTurns,
 } from "./chatSurfaceState";
+import { LoaderCircle } from "../lib/icons";
 import { SafeBoundary } from "../shell/ChunkErrorBoundary";
-import { loadEarlierConversationMessages } from "./historyPagination";
+import {
+  clearHistoryPaginationError,
+  loadEarlierConversationMessages,
+  useHistoryPaginationError,
+} from "./historyPagination";
 import { hasVisibleActiveConversation } from "./activeConversation";
 import { applyAuthoritativeTurnDiff } from "../lib/turn-diff";
 import type { ChatTurnState } from "./cells/cellTypes";
-import { loadRevealMessage } from "./revealConversationMessage";
+import { clearRevealMessageLocator, loadRevealMessage, resolveRevealedMessage } from "./revealConversationMessage";
 import { useReplyViewport } from "./useReplyViewport";
 import { conversationReadingState } from "./transcriptReadingState";
 import { ProjectScopePicker } from "../composer/ProjectScopePicker";
@@ -29,6 +34,7 @@ import { visibleRetainedComposerInputs } from "../composer/retainedComposerInput
 import { conversationWorkspacePath } from "../stores/shared-helpers";
 import type { ChatMessage } from "../stores/types";
 import { findNavigationMessage, threadNavigationItems, type ThreadNavigationItem } from "./thread-navigation";
+import { toggleThreadBookmark, useThreadBookmarkStore } from "./threadBookmarkStore";
 
 const EMPTY_MESSAGES: ChatMessage[] = [];
 const ChatTurn = lazy(() => import("./components/ChatTurn").then(module => ({ default: module.ChatTurn })));
@@ -268,8 +274,8 @@ function observeMessageListOffset<T extends Element>(
   };
 }
 
-export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolean; previewConversationId?: string }>(
-  function MessageList({ searchActive = false, previewConversationId } = {}, forwardedRef) {
+export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolean; previewConversationId?: string; archivedReadOnly?: boolean }>(
+  function MessageList({ searchActive = false, previewConversationId, archivedReadOnly = false } = {}, forwardedRef) {
   const { t: tr } = useI18n();
   const messages = useAppStore((s) => previewConversationId ? s.conversationMessages[previewConversationId] ?? EMPTY_MESSAGES : s.messages);
   const retainedDraftInputs = useAppStore(useShallow(state => previewConversationId ? [] : visibleRetainedComposerInputs(state)));
@@ -286,7 +292,7 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
   const renderedConversationIdRef = useRef(conversationId);
   renderedConversationIdRef.current = conversationId;
   const readingState = useMemo(() => conversationId ? conversationReadingState(conversationId) : undefined, [conversationId]);
-  const historyPage = useAppStore((s) => !previewConversationId && conversationId ? s.conversationHistoryPages[conversationId] : undefined);
+  const historyPage = useAppStore((s) => (!previewConversationId || archivedReadOnly) && conversationId ? s.conversationHistoryPages[conversationId] : undefined);
   const revealTarget = useAppStore((s) => previewConversationId ? null : s.messageRevealTarget);
   const hydrating = useAppStore((s) => Boolean(!previewConversationId && conversationId && s.conversationHydration[conversationId]?.isHydrating));
   const pendingConversationSwitchId = useAppStore((s) => s.pendingConversationSwitchId);
@@ -411,6 +417,7 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
   }, []);
 
   const shouldShowMessages = hasVisibleActiveConversationFlag
+    || Boolean(archivedReadOnly && previewConversationId)
     || retainedDraftInputs.length > 0
     || Boolean(pendingDraftMessage)
     || (isStreaming && messages.length > 0);
@@ -488,12 +495,23 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
       }
     }
   }
-  const navigationItems = useMemo(
-    () => shouldShowMessages
-      ? threadNavigationItems(latestTimelineMessagesRef.current, workingDirectory, () => latestTimelineMessagesRef.current)
-      : [],
-    [navigationUserSignature, workingDirectory, shouldShowMessages],
-  );
+  const bookmarkedTurnIds = useThreadBookmarkStore((state) => (
+    conversationId ? state.byConversation[conversationId] : undefined
+  ));
+  const bookmarkedTurnKey = bookmarkedTurnIds?.join("\0") ?? "";
+  const navigationItems = useMemo(() => {
+    if (!shouldShowMessages) return [];
+    const baseItems = threadNavigationItems(latestTimelineMessagesRef.current, workingDirectory, () => latestTimelineMessagesRef.current);
+    if (!bookmarkedTurnKey) {
+      return baseItems.map((item) => ({ ...item, bookmarkId: item.id, isBookmarked: false }));
+    }
+    const bookmarkedSet = new Set(bookmarkedTurnKey.split("\0"));
+    return baseItems.map((item) => ({
+      ...item,
+      bookmarkId: item.id,
+      isBookmarked: bookmarkedSet.has(item.id),
+    }));
+  }, [navigationUserSignature, workingDirectory, shouldShowMessages, bookmarkedTurnKey]);
   const [retainedSelection, setRetainedSelection] = useState<{ conversationId: string | null; turnIds: string[] }>({
     conversationId,
     turnIds: [],
@@ -547,10 +565,11 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
         || latest.activeConversationDraftId
       ) return;
       if (result === "found") {
+        const resolvedMessage = resolveRevealedMessage(latest.messages, revealTarget);
         setShowAllHistory(true);
         setSourceMessage({
           conversationId: revealTarget.conversationId,
-          id: revealTarget.messageId,
+          id: resolvedMessage?.id ?? latest.messageRevealTarget?.messageId ?? revealTarget.messageId,
           requestId: revealTarget.requestId,
         });
       } else {
@@ -591,6 +610,7 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
       return;
     }
     settledRevealRequestRef.current = ownedSourceMessage.requestId;
+    clearRevealMessageLocator(ownedSourceMessage.requestId);
     target.scrollIntoView({ block: "center", behavior: programmaticScrollBehavior(latest) });
     ref.current?.focus({ preventScroll: true });
     setRevealStatus(null);
@@ -1201,12 +1221,25 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
     setIsFollowing(false);
   }, [cancelBottomScroll, conversationId]);
 
-  const revealEarlierHistory = useCallback(() => {
+  const historyError = useHistoryPaginationError(conversationId);
+  const historyErrorRef = useRef(historyError);
+  historyErrorRef.current = historyError;
+
+  useEffect(() => {
+    if (!conversationId || !historyPage?.hasMore) {
+      if (conversationId) clearHistoryPaginationError(conversationId);
+    }
+  }, [conversationId, historyPage?.beforeMessageId, historyPage?.hasMore]);
+
+  const revealEarlierHistory = useCallback((options?: { manual?: boolean }) => {
     if (followPausedRef.current) return;
     if (hiddenTurnCount > 0) {
       captureHistoryScroll();
       setShowAllHistory(true);
     } else if (conversationId && historyPage?.hasMore && !historyPage.loading) {
+      // Stop top-scroll/wheel request storms after a paging failure until the user explicitly retries.
+      if (!options?.manual && historyErrorRef.current) return;
+      if (options?.manual) clearHistoryPaginationError(conversationId);
       void loadEarlierConversationMessages(conversationId, () => {
         if (useAppStore.getState().conversationId !== conversationId) return;
         captureHistoryScroll();
@@ -1408,10 +1441,12 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
 
   useEffect(() => () => cancelBottomScroll(), [cancelBottomScroll]);
 
+  const switchPendingPreview = Boolean(previewConversationId && !archivedReadOnly);
+
   return (
     <div
       data-testid="message-list-shell"
-      ref={node => { if (node) node.inert = Boolean(previewConversationId); }}
+      ref={node => { if (node) node.inert = switchPendingPreview; }}
       className="relative flex-1 min-h-0 h-full flex flex-col"
       style={{ position: "relative", flex: 1, minHeight: 0, height: "100%", display: "flex", flexDirection: "column" }}
     >
@@ -1459,6 +1494,75 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
             <EmptyState />
           ) : (
             <>
+            {!previewConversationId && conversationId && (historyError || historyPage?.loading || historyPage?.hasMore) && (
+              <div
+                className="message-list-history-controls"
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  padding: "6px 12px",
+                  flex: "0 0 auto",
+                }}
+              >
+                {historyError ? (
+                  <div
+                    role="alert"
+                    data-testid="history-load-error"
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "8px",
+                      padding: "6px 10px",
+                      borderRadius: "8px",
+                      border: "1px solid var(--border-subtle)",
+                      background: "var(--surface-elevated)",
+                      fontSize: "var(--text-xs)",
+                      color: "var(--text-secondary)",
+                    }}
+                  >
+                    <span>{tr("historyPagination.loadFailed")}</span>
+                    <button
+                      type="button"
+                      className="mc-dialog-btn"
+                      data-variant="ghost"
+                      data-testid="history-load-retry"
+                      style={{ padding: "2px 8px", fontSize: "var(--text-xs)" }}
+                      onClick={() => revealEarlierHistory({ manual: true })}
+                    >
+                      {tr("重试")}
+                    </button>
+                  </div>
+                ) : historyPage?.loading ? (
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    data-testid="history-load-loading"
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "6px",
+                      fontSize: "var(--text-xs)",
+                      color: "var(--text-muted)",
+                    }}
+                  >
+                    <LoaderCircle size={13} className="animate-spin" aria-hidden="true" />
+                    <span>{tr("historyPagination.loadingEarlier")}</span>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    className="mc-dialog-btn"
+                    data-variant="ghost"
+                    data-testid="history-load-earlier"
+                    style={{ padding: "4px 10px", fontSize: "var(--text-xs)" }}
+                    onClick={() => revealEarlierHistory({ manual: true })}
+                  >
+                    {tr("historyPagination.loadEarlier")}
+                  </button>
+                )}
+              </div>
+            )}
             {shouldVirtualize ? (
               <div
                 ref={virtualListRef}
@@ -1489,7 +1593,7 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
                     >
                       <SafeBoundary fallback={<TurnRenderFallback />}>
                         <Suspense fallback={null}>
-                        <ChatTurn turn={turn} conversationId={conversationId ?? undefined} workspaceRoot={workingDirectory} readOnly={Boolean(previewConversationId)} onBeforeHistoryPrepend={previewConversationId ? undefined : captureHistoryScroll} />
+                        <ChatTurn turn={turn} conversationId={conversationId ?? undefined} workspaceRoot={workingDirectory} readOnly={Boolean(previewConversationId)} isLatestTurn={false} onBeforeHistoryPrepend={switchPendingPreview ? undefined : captureHistoryScroll} />
                         </Suspense>
                       </SafeBoundary>
                     </div>
@@ -1515,7 +1619,7 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
                 <div ref={isTail ? tailContentRef : undefined}>
                 <SafeBoundary fallback={<TurnRenderFallback />}>
                   <Suspense fallback={null}>
-                  <ChatTurn turn={turn} conversationId={conversationId ?? undefined} workspaceRoot={workingDirectory} readOnly={Boolean(previewConversationId)} onBeforeHistoryPrepend={previewConversationId ? undefined : captureHistoryScroll} />
+                  <ChatTurn turn={turn} conversationId={conversationId ?? undefined} workspaceRoot={workingDirectory} readOnly={Boolean(previewConversationId)} isLatestTurn={isTail} onBeforeHistoryPrepend={switchPendingPreview ? undefined : captureHistoryScroll} />
                   </Suspense>
                 </SafeBoundary>
                 </div>
@@ -1529,7 +1633,10 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
       {!previewConversationId && !searchActive && navigationItems.length > 0 && (
         <Suspense fallback={null}>
           <ThreadNavigation key={conversationId ?? ""} getScrollElement={getScrollElement} items={navigationItems}
-            reducedMotion={reducedMotion} onRevealItem={revealNavigationItem} onBeforeScroll={() => {
+            reducedMotion={reducedMotion}
+            hasPartialCoverage={Boolean(historyPage?.hasMore)}
+            onBookmarkChange={conversationId ? (item, bookmarked) => { toggleThreadBookmark(conversationId, item.id, bookmarked); } : undefined}
+            onRevealItem={revealNavigationItem} onBeforeScroll={() => {
               cancelBottomScroll();
               navigationHoldRef.current = true;
               isNearBottom.current = false;
@@ -1552,11 +1659,15 @@ export const MessageList = forwardRef<MessageListHandle, { searchActive?: boolea
 });
 
 const EmptyState = () => {
-  const { t: tr } = useI18n();
+  const { t: tr, locale } = useI18n();
   const workingDirectory = useAppStore((state) => {
     const conversation = state.conversations.find((item) => item.id === state.conversationId);
     return conversation?.executionCwd && !conversation.workspaceRoot && !conversation.worktreePath ? "" : state.workingDirectory;
   });
+  const heroTemplate = locale === "en-US"
+    ? "What should we build in {project}?"
+    : "你想让我们在 {project} 中构建什么？";
+  const [heroBefore, heroAfter = ""] = heroTemplate.split("{project}");
   return (
   <div className="workbench-empty-state">
     <section className="workbench-empty-hero">
@@ -1564,7 +1675,11 @@ const EmptyState = () => {
         <div className="workbench-empty-mark" aria-hidden="true">
           <HomeTaskMark />
         </div>
-        <h1 className="workbench-empty-title">{workingDirectory ? <>{tr("你想让我们在")}<ProjectScopePicker variant="hero" /> {tr("中构建什么？")}</> : tr("我们要构建什么？")}</h1>
+        <h1 className="workbench-empty-title">
+          {workingDirectory
+            ? <>{heroBefore}<ProjectScopePicker variant="hero" />{heroAfter}</>
+            : tr("我们要构建什么？")}
+        </h1>
       </div>
     </section>
   </div>

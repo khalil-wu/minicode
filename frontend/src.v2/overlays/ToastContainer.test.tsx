@@ -288,4 +288,18 @@ describe("ToastContainer", () => {
     const bottomContainer = screen.getByRole("status").closest(".toast-container") as HTMLElement;
     expect(bottomContainer.style.top).toBe("auto");
   });
+
+  it("UI13-11: localizes ToastContainer dismiss aria-label in English and sets assertive aria-live + aria-atomic on alerts", async () => {
+    const { LanguageProvider } = await import("../i18n");
+    render(
+      <LanguageProvider locale="en-US">
+        <ToastContainer />
+      </LanguageProvider>,
+    );
+    act(() => pushToast("Connection error", "error", 0));
+    const alert = screen.getByRole("alert");
+    expect(alert.getAttribute("aria-live")).toBe("assertive");
+    expect(alert.getAttribute("aria-atomic")).toBe("true");
+    expect(screen.getByRole("button", { name: "Dismiss notification" })).toBeTruthy();
+  });
 });

@@ -13,7 +13,7 @@ from backend.agent.parent_notification_outbox import (
     release_parent_notification_wake,
     subscribe_parent_notification_enqueued,
 )
-from backend.agent.message import UserCommand
+from backend.agent.message import AgentEvent, UserCommand
 from backend.atomic_io import await_task_despite_cancellation
 from backend.ws.utils import USER_INPUT_METADATA_KEYS, project_public_user_input
 from backend.agent.run_context import RunContext, SUSPEND_CANCEL_REASONS
@@ -728,27 +728,93 @@ class SessionRunManager:
             snapshots.append({"conversation_id": current_id, **snapshot})
         return snapshots
 
-    def _seal_turn_input_queue(self, conversation_id: str) -> None:
+    def _seal_turn_input_queue(self, conversation_id: str, *, discard_unconsumed: bool = False) -> None:
         queue = self._turn_input_queues.get(conversation_id)
         unconsumed = [item.original_command for item in queue.snapshot()] if queue is not None else []
         durable_pending = self._durable_turn_inputs.get(conversation_id, [])
-        restored = list(durable_pending)
-        restored.extend(
-            command
-            for command in unconsumed
-            if not any(command is pending for pending in durable_pending)
-        )
-        if restored and not getattr(self, "_durable_queue_closed", False):
-            existing = self.queued_user_messages(conversation_id)
-            turn_inputs = dict(self._durable_turn_inputs)
-            turn_inputs.pop(conversation_id, None)
-            self._persist_user_queues(
-                queues={**self._user_message_queues, conversation_id: deque([*restored, *existing])},
-                turn_inputs=turn_inputs,
+        discarded: list[Any] = []
+        if discard_unconsumed:
+            discarded = list(durable_pending)
+            discarded.extend(
+                command
+                for command in unconsumed
+                if not any(command is pending for pending in durable_pending)
             )
+            if conversation_id in self._durable_turn_inputs and not getattr(self, "_durable_queue_closed", False):
+                turn_inputs = dict(self._durable_turn_inputs)
+                turn_inputs.pop(conversation_id, None)
+                self._persist_user_queues(queues=dict(self._user_message_queues), turn_inputs=turn_inputs)
+        else:
+            restored = list(durable_pending)
+            restored.extend(
+                command
+                for command in unconsumed
+                if not any(command is pending for pending in durable_pending)
+            )
+            if restored and not getattr(self, "_durable_queue_closed", False):
+                existing = self.queued_user_messages(conversation_id)
+                turn_inputs = dict(self._durable_turn_inputs)
+                turn_inputs.pop(conversation_id, None)
+                self._persist_user_queues(
+                    queues={**self._user_message_queues, conversation_id: deque([*restored, *existing])},
+                    turn_inputs=turn_inputs,
+                )
         self._turn_input_queues.pop(conversation_id, None)
         if queue is not None:
             queue.seal_and_drain_commands()
+        if discarded:
+            self._schedule_discarded_turn_input_notices(conversation_id, discarded, reason="user_regenerated")
+
+    def _schedule_discarded_turn_input_notices(
+        self,
+        conversation_id: str,
+        commands: list[Any],
+        *,
+        reason: str,
+    ) -> None:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+
+        async def _notify() -> None:
+            for index, cmd in enumerate(commands):
+                cmd_data = cmd.data if isinstance(getattr(cmd, "data", None), dict) else {}
+                client_cmd_id = str(
+                    getattr(cmd, "client_command_id", "") or cmd_data.get("client_command_id") or ""
+                ).strip()
+                user_msg_id = str(cmd_data.get("user_message_id") or "").strip()
+                msg_id = str(
+                    cmd_data.get("assistant_message_id")
+                    or user_msg_id
+                    or client_cmd_id
+                    or f"discarded:{index}"
+                ).strip()
+                try:
+                    await self._session.send_event(
+                        AgentEvent.user_message_queue_updated(
+                            status="cancelled",
+                            conversation_id=conversation_id,
+                            message_id=msg_id,
+                            user_message_id=user_msg_id,
+                            reason=reason,
+                        )
+                    )
+                except Exception:
+                    logger.debug("Failed to notify cancelled steer queue event for %s", conversation_id, exc_info=True)
+                dispatcher = getattr(self._session, "command_dispatcher", None)
+                emit_cancelled = getattr(dispatcher, "emit_cancelled_user_message", None)
+                if client_cmd_id and callable(emit_cancelled):
+                    try:
+                        await emit_cancelled(cmd)
+                    except Exception:
+                        logger.debug("Failed to emit cancelled steer command receipt for %s", conversation_id, exc_info=True)
+
+        task = loop.create_task(_notify())
+        cleanup_tasks = getattr(self._session, "cleanup_tasks", None)
+        if isinstance(cleanup_tasks, set):
+            cleanup_tasks.add(task)
+            task.add_done_callback(cleanup_tasks.discard)
 
     def promote_queued_user_message(self, conversation_id: str, message_id: str) -> list[Any] | None:
         """Move one queued prompt to the front and return the new queue order."""
@@ -1242,19 +1308,36 @@ class SessionRunManager:
         def _discard(completed: asyncio.Task[None]) -> None:
             if self._notification_wake_tasks.get(conversation_id) is completed:
                 self._notification_wake_tasks.pop(conversation_id, None)
-            if completed.cancelled():
-                return
             try:
-                completed.result()
-            except Exception:
-                logger.exception(
-                    "Parent notification wake failed for conversation %s",
-                    conversation_id,
-                )
-            if self._notification_request_generation.get(conversation_id, 0) > scheduled_generation:
-                self._schedule_parent_notification_wake(conversation_id)
+                if not completed.cancelled():
+                    try:
+                        completed.result()
+                    except Exception:
+                        logger.exception(
+                            "Parent notification wake failed for conversation %s",
+                            conversation_id,
+                        )
+                    if self._notification_request_generation.get(conversation_id, 0) > scheduled_generation:
+                        self._schedule_parent_notification_wake(conversation_id)
+            finally:
+                ws_manager = getattr(self._session, "ws_manager", None)
+                if ws_manager is not None:
+                    ws_manager.note_execution_activity(conversation_id)
 
         task.add_done_callback(_discard)
+
+    def _filter_replayable_parent_notifications(
+        self,
+        notifications: list[Any],
+    ) -> bool:
+        return any(
+            str(item.status or "pending") in {"pending", "delivered", "failed"}
+            and item.starts_turn
+            and not self._notification_owned_by_other_live_session(
+                str(item.session_id or "")
+            )
+            for item in notifications
+        )
 
     def _has_replayable_parent_notification(self, conversation_id: str) -> bool:
         try:
@@ -1267,14 +1350,23 @@ class SessionRunManager:
                 conversation_id,
             )
             return False
-        return any(
-            str(item.status or "pending") in {"pending", "delivered", "failed"}
-            and item.starts_turn
-            and not self._notification_owned_by_other_live_session(
-                str(item.session_id or "")
+        return self._filter_replayable_parent_notifications(notifications)
+
+    async def _has_replayable_parent_notification_async(
+        self,
+        conversation_id: str,
+    ) -> bool:
+        try:
+            notifications = await load_parent_outbox(
+                conversation_id=conversation_id,
+            ).replayable_async()
+        except Exception:
+            logger.exception(
+                "Failed to inspect parent notifications for conversation %s",
+                conversation_id,
             )
-            for item in notifications
-        )
+            return False
+        return self._filter_replayable_parent_notifications(notifications)
 
     async def _dispatch_parent_notification_wake(
         self,
@@ -1312,7 +1404,7 @@ class SessionRunManager:
             ):
                 return
 
-            if not self._has_replayable_parent_notification(conversation_id):
+            if not await self._has_replayable_parent_notification_async(conversation_id):
                 self._notification_attempt_generation[conversation_id] = requested
                 return
             if not claim_parent_notification_wake(
@@ -1423,6 +1515,8 @@ class SessionRunManager:
             )
         registered_task = self.run_tasks.get(conversation_id) if conversation_id else None
         newer_run_registered = registered_task is not None and registered_task is not task
+        finished_run_context = self._run_contexts.get(conversation_id) if conversation_id else None
+        discard_unconsumed = str(getattr(finished_run_context, "cancel_reason", "") or "") == "user_regenerated"
         self._delivery_complete.discard((conversation_id, task_id))
         if conversation_id and registered_task is task:
             self.run_tasks.pop(conversation_id, None)
@@ -1438,12 +1532,85 @@ class SessionRunManager:
         if self._active_run_cancel_event is cancel_event:
             self._active_run_cancel_event = None
         if not newer_run_registered:
-            self._seal_turn_input_queue(conversation_id)
+            self._seal_turn_input_queue(conversation_id, discard_unconsumed=discard_unconsumed)
             self._terminal_statuses.pop(conversation_id, "")
         # The canonical agent.run.completed event is emitted by the agent loop.
         # Cleanup only releases manager bookkeeping; recording another terminal
         # event here produced a second, run-id-less completion after DONE.
         self._session.session_lifecycle.schedule_task_runtime_update()
+
+    def interrupt_turn_if_no_pending_input(
+        self,
+        conversation_id: str,
+        turn_id: str,
+    ) -> bool:
+        """Atomically interrupt `turn_id` only if no steer, queued follow-up, or mailbox input exists."""
+        cid = str(conversation_id or "").strip()
+        target_turn_id = str(turn_id or "").strip()
+        if not cid or not target_turn_id:
+            return False
+        task = self.run_tasks.get(cid)
+        stream = getattr(self._session, "_conversation_streams", {}).get(cid) or {}
+        active_turn_id = str(stream.get("turn_id") or "").strip()
+        if (
+            task is None
+            or task.done()
+            or stream.get("terminal_fenced")
+            or (active_turn_id and active_turn_id != target_turn_id)
+        ):
+            return False
+
+        def _has_pending_mailbox() -> bool:
+            try:
+                from backend.agent.runtime import get_agent_runtime
+
+                rt = get_agent_runtime()
+                run_ctx = self._run_contexts.get(cid)
+                agent_id = (
+                    str(getattr(run_ctx, "subagent_id", "") or getattr(run_ctx, "agent_id", "") or "").strip()
+                    or "parent"
+                )
+                return bool(
+                    rt.has_pending_agent_input(
+                        agent_id=agent_id,
+                        conversation_id=cid,
+                        trigger_turn_only=False,
+                    )
+                )
+            except Exception:
+                return False
+
+        def _has_other_pending() -> bool:
+            return bool(self.queued_user_messages(cid) or self._durable_turn_inputs.get(cid))
+
+        queue = self._turn_input_queues.get(cid)
+        if queue is not None:
+            accepted = queue.try_begin_interrupt_if_no_pending(
+                target_turn_id,
+                has_pending_mailbox=_has_pending_mailbox,
+                has_other_pending=_has_other_pending,
+            )
+            if not accepted:
+                return False
+        elif _has_other_pending() or _has_pending_mailbox():
+            return False
+
+        run_ctx = self._run_contexts.get(cid)
+        if run_ctx is not None and not getattr(run_ctx, "cancel_reason", ""):
+            run_ctx.cancel_reason = "user_interrupted"
+        cancel_event = self.cancel_events.get(cid)
+        if isinstance(cancel_event, asyncio.Event):
+            cancel_event.set()
+        if not task.done() and not task.cancelling():
+            try:
+                current_task = asyncio.current_task()
+            except RuntimeError:
+                current_task = None
+            if task is current_task:
+                asyncio.get_running_loop().call_soon(task.cancel)
+            else:
+                task.cancel()
+        return True
 
     async def cancel(
         self,

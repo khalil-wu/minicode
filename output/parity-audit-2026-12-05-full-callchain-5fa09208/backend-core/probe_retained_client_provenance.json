@@ -1,0 +1,90 @@
+{
+  "app_server_tool_output": {
+    "scope": "production validator + synthetic carrier matching actual constructor; not full turn/start",
+    "normalized_retain": true,
+    "client_authored_field": false,
+    "retained": []
+  },
+  "app_server_developer": {
+    "scope": "production response_item_to_llm_message_and_v2",
+    "metadata": {
+      "client_authored": true
+    },
+    "client_authored_field": false,
+    "retained": []
+  },
+  "sdk_named_tool": {
+    "direct_retention": [
+      {
+        "type": "function_call_output",
+        "call_id": null,
+        "output": "client evidence",
+        "name": "calendar_result"
+      }
+    ],
+    "projection_count": 0,
+    "history_count_after_reconcile": 0,
+    "extension_error": "extension context contains orphan tool result: ''"
+  },
+  "developer_snapshot": {
+    "before_flags": [
+      false,
+      true
+    ],
+    "serialized_history": [
+      {
+        "role": "user",
+        "content": "task",
+        "timestamp_ms": 1,
+        "is_user_input": true
+      },
+      {
+        "role": "developer",
+        "content": "client note",
+        "timestamp_ms": 2,
+        "content_kind": "client.note"
+      }
+    ],
+    "after_flags": [
+      false,
+      false
+    ],
+    "retained_before": [
+      {
+        "type": "message",
+        "role": "user",
+        "content": [
+          {
+            "type": "input_text",
+            "text": "task"
+          }
+        ]
+      },
+      {
+        "type": "message",
+        "role": "developer",
+        "content": [
+          {
+            "type": "input_text",
+            "text": "client note"
+          }
+        ],
+        "client_authored": true
+      }
+    ],
+    "retained_after": [
+      {
+        "type": "message",
+        "role": "user",
+        "content": [
+          {
+            "type": "input_text",
+            "text": "task"
+          }
+        ]
+      }
+    ]
+  },
+  "network_requests": 0,
+  "filesystem_persistence_operations": 0
+}

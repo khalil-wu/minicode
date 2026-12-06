@@ -142,12 +142,15 @@ describe("BottomDock", () => {
     expect(screen.getByText("终端面板").closest("[hidden]")).toBeTruthy();
   });
 
-  it("preserves the first terminal surface across Git switches and closing the drawer", async () => {
+  it("preserves the first terminal surface across Output switches and closing the drawer", async () => {
     useAppStore.setState({ dockCollapsed: false, activeBottomTab: "terminal" });
     render(<BottomDock />);
     const surface = await screen.findByRole("textbox", { name: "终端阅读状态" });
     fireEvent.change(surface, { target: { value: "保留阅读位置" } });
-    fireEvent.click(screen.getByRole("tab", { name: "Git" }));
+    // W10VSC-02: Code BottomDock strictly renders the 4 VS Code tabs (no Git or Usage tabs).
+    expect(screen.queryByRole("tab", { name: "Git" })).toBeNull();
+    expect(screen.queryByRole("tab", { name: "用量" })).toBeNull();
+    fireEvent.click(screen.getByRole("tab", { name: "输出" }));
     expect(surface.closest("[hidden]")).toBeTruthy();
     fireEvent.click(screen.getByRole("tab", { name: "终端" }));
     expect(screen.getByRole("textbox", { name: "终端阅读状态" })).toBe(surface);
@@ -218,15 +221,35 @@ describe("BottomDock", () => {
     render(<BottomDock />);
     const first = await screen.findByRole("tab", { name: "终端 1", exact: true });
     const second = await screen.findByRole("tab", { name: "终端 2", exact: true });
-    expect(first.closest('[role="tablist"]')).toBeTruthy();
-    expect(screen.queryByRole("tab", { name: "终端", exact: true })).toBeNull();
-    fireEvent.keyDown(first, { key: "ArrowRight" });
+    const sidebar = screen.getByTestId("bottom-terminal-sidebar");
+    expect(sidebar.contains(first)).toBe(true);
+    expect(sidebar.contains(second)).toBe(true);
+    // W10FW2-07: static 终端 top-level tab remains intact alongside the 3 sibling Code tabs.
+    expect(screen.getByRole("tab", { name: "终端", exact: true })).toBeTruthy();
+    fireEvent.keyDown(first, { key: "ArrowDown" });
     expect(second.getAttribute("aria-selected")).toBe("true");
     fireEvent.click(screen.getByRole("button", { name: "新建终端", exact: true }));
     expect(await screen.findByRole("tab", { name: "终端 3", exact: true })).toBeTruthy();
     expect(terminalCreateMock).toHaveBeenCalledOnce();
-    expect(screen.getByRole("tab", { name: "Git", exact: true })).toBeTruthy();
-    expect(useAppStore.getState()).toMatchObject({ activeBottomTab: "terminal", activeTerminalSessionId: "fixture-terminal-3", draft: "Keep bottom draft" });
+    expect(screen.getByRole("tab", { name: "问题", exact: true })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "输出", exact: true })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "调试", exact: true })).toBeTruthy();
+    expect(screen.queryByRole("tab", { name: "Git", exact: true })).toBeNull();
+    expect(screen.queryByRole("tab", { name: "用量", exact: true })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "终止终端" }));
+    await waitFor(() => expect(terminalCloseMock).toHaveBeenCalledWith("fixture-terminal-3"));
+    expect(useAppStore.getState()).toMatchObject({ activeBottomTab: "terminal", draft: "Keep bottom draft" });
+  });
+
+  it("W10FW2-07: enables New Terminal button once lazy TerminalPanel mounts even with zero initial sessions", async () => {
+    terminalFixtureCount = 0;
+    useAppStore.setState({ activeBottomTab: "terminal", activeTerminalSessionId: null });
+    render(<BottomDock />);
+    await screen.findByText("终端面板");
+    const createBtn = screen.getByRole("button", { name: "新建终端", exact: true }) as HTMLButtonElement;
+    await waitFor(() => expect(createBtn.disabled).toBe(false));
+    fireEvent.click(createBtn);
+    expect(terminalCreateMock).toHaveBeenCalledOnce();
   });
 
   it("routes focused terminal actions before the right panel and closes the drawer only after the last success", async () => {
@@ -254,5 +277,53 @@ describe("BottomDock", () => {
       expect(otherPanelRoute).not.toHaveBeenCalled();
       expect(useAppStore.getState().draft).toBe("Keep bottom close draft");
     } finally { window.removeEventListener("close-tab", otherPanelRoute); }
+  });
+
+  it("W8ED-12 & W8ED-14: exposes Code-mode maximize/restore toggle and avoids unrelated chat WS DebugLog in Debug tab", async () => {
+    useAppStore.setState({ appMode: "code", dockCollapsed: false, activeBottomTab: "debug" });
+    const { container } = render(<BottomDock />);
+    const drawer = container.querySelector<HTMLElement>(".mc-bottom-drawer")!;
+    expect(drawer.getAttribute("data-app-mode")).toBe("code");
+    const maxBtn = screen.getByRole("button", { name: "最大化底部面板" });
+    expect(maxBtn.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(maxBtn);
+    expect(drawer.getAttribute("data-maximized")).toBe("true");
+    const restoreBtn = screen.getByRole("button", { name: "还原底部面板大小" });
+    expect(restoreBtn.getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(restoreBtn);
+    expect(drawer.getAttribute("data-maximized")).toBeNull();
+    // Debug tab must never flash unrelated chat WS connection stats
+    expect(screen.queryByText(/流式输出：/)).toBeNull();
+  });
+
+  it("W10CHK-08: hides BottomDock cleanly when desktop showBottomPanel preference is false", async () => {
+    const listeners = new Set<(prefs: Record<string, unknown>) => void>();
+    const prevRuntime = window.__MINICODE_RUNTIME__;
+    window.__MINICODE_RUNTIME__ = {
+      desktop: {
+        platformInfo: { isDesktop: true, platform: "darwin", arch: "arm64" },
+        preferences: {
+          get: async () => ({ showBottomPanel: false }),
+          set: async (patch: Record<string, unknown>) => patch,
+          onChanged: (fn: (prefs: Record<string, unknown>) => void) => {
+            listeners.add(fn);
+            return () => listeners.delete(fn);
+          },
+        },
+      },
+    } as never;
+
+    try {
+      useAppStore.setState({ appMode: "code", dockCollapsed: false, activeBottomTab: "terminal" });
+      const { container } = render(<BottomDock />);
+      await waitFor(() => expect(container.querySelector(".mc-bottom-drawer")?.getAttribute("data-open")).toBe("false"));
+
+      act(() => {
+        for (const listener of listeners) listener({ showBottomPanel: true });
+      });
+      await waitFor(() => expect(container.querySelector(".mc-bottom-drawer")?.getAttribute("data-open")).toBe("true"));
+    } finally {
+      window.__MINICODE_RUNTIME__ = prevRuntime;
+    }
   });
 });

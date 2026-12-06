@@ -13,7 +13,12 @@ export function defineMiniCodeMonacoTheme(monaco: { editor: { defineTheme: (name
   themeRequests.set(monaco, revision);
   const style = getComputedStyle(document.documentElement);
   const color = (token: string) => formatHex8(style.getPropertyValue(token).trim())!;
+  const optionalColor = (token: string, fallback: string) => {
+    const raw = style.getPropertyValue(token).trim();
+    return formatHex8(raw || fallback) ?? formatHex8(fallback)!;
+  };
   const syntax = (token: string) => formatHex(style.getPropertyValue(token).trim())!.slice(1);
+  const isLight = theme === "light";
   const data: editor.IStandaloneThemeData = {
     base: theme === "light" ? "vs" : "vs-dark",
     inherit: false,
@@ -75,9 +80,13 @@ export function defineMiniCodeMonacoTheme(monaco: { editor: { defineTheme: (name
       "editorBracketMatch.border": color("--editor-indent-guide-active"),
       "editor.findMatchBackground": color("--editor-find-match"),
       "editor.findMatchHighlightBackground": color("--editor-find-range"),
+      "editor.findRangeHighlightBackground": isLight ? "#b4b4b440" : "#3a3d4166",
       "editorWidget.background": color("--editor-widget"),
+      "editorWidget.foreground": color("--editor-foreground"),
       "editorWidget.border": color("--editor-border"),
+      "editorWidget.resizeBorder": optionalColor("--accent-primary", isLight ? "#005fb8" : "#0078d4"),
       "editorHoverWidget.background": color("--editor-widget"),
+      "editorHoverWidget.foreground": color("--editor-foreground"),
       "editorHoverWidget.border": color("--editor-border"),
       "editorSuggestWidget.background": color("--editor-widget"),
       "editorSuggestWidget.border": color("--editor-border"),
@@ -88,8 +97,37 @@ export function defineMiniCodeMonacoTheme(monaco: { editor: { defineTheme: (name
       "editorSuggestWidget.highlightForeground": color("--editor-foreground"),
       "editorSuggestWidget.focusHighlightForeground": color("--editor-foreground"),
       "editorStickyScroll.background": color("--editor-background"),
+      "editorStickyScroll.border": color("--editor-border"),
+      "editorStickyScroll.shadow": isLight ? "#0000001a" : "#00000066",
       "editorStickyScrollHover.background": color("--editor-line-highlight"),
+      "editorGutter.modifiedBackground": optionalColor("--accent-primary", isLight ? "#005fb8" : "#0078d4"),
+      "editorGutter.addedBackground": color("--diff-added-foreground"),
+      "editorGutter.deletedBackground": color("--diff-removed-foreground"),
       "editorOverviewRuler.border": color("--editor-border"),
+      "scrollbar.shadow": isLight ? "#dddddd80" : "#00000080",
+      "widget.shadow": isLight ? "#00000020" : "#0000005c",
+      "focusBorder": optionalColor("--accent-primary", isLight ? "#005fb8" : "#0078d4"),
+      "input.background": optionalColor("--surface-base", isLight ? "#ffffff" : "#1f1f1f"),
+      "input.foreground": color("--editor-foreground"),
+      "input.border": color("--editor-border"),
+      "inputOption.activeBorder": optionalColor("--accent-primary", isLight ? "#005fb8" : "#0078d4"),
+      "inputOption.activeBackground": optionalColor("--accent-soft", isLight ? "#005fb826" : "#0078d433"),
+      "inputValidation.errorBorder": optionalColor("--state-danger", "#f14c4c"),
+      "inputValidation.warningBorder": optionalColor("--state-warning", "#cca700"),
+      "dropdown.background": color("--editor-widget"),
+      "dropdown.foreground": color("--editor-foreground"),
+      "dropdown.border": color("--editor-border"),
+      "button.background": optionalColor("--accent-primary", isLight ? "#005fb8" : "#0078d4"),
+      "button.foreground": "#ffffffff",
+      "button.hoverBackground": optionalColor("--accent-hover", isLight ? "#0258a8" : "#1177bb"),
+      "list.hoverBackground": color("--editor-line-highlight"),
+      "list.activeSelectionBackground": color("--editor-widget-selection"),
+      "list.activeSelectionForeground": color("--editor-foreground"),
+      "menu.background": color("--editor-widget"),
+      "menu.foreground": color("--editor-foreground"),
+      "menu.border": color("--editor-border"),
+      "menu.selectionBackground": color("--editor-widget-selection"),
+      "menu.selectionForeground": color("--editor-foreground"),
       "scrollbarSlider.background": color("--border-soft"),
       "scrollbarSlider.hoverBackground": color("--border-strong"),
       "scrollbarSlider.activeBackground": color("--border-strong"),

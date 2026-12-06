@@ -25,7 +25,7 @@
 .voice-shortcut-capture-group { display: flex; align-items: center; gap: 8px; }
 .voice-shortcut-capture-input { width: 144px; max-width: 100%; height: 36px; min-height: 36px; padding: 0 10px; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--codex-background-control); color: var(--text-primary); font-family: var(--font-ui); font-size: 13px; font-weight: var(--font-ui-weight); line-height: calc(1.25 / .875); outline: none; box-shadow: none; }
 .voice-shortcut-capture-input:focus,
-.voice-shortcut-capture-input:focus-visible { border-color: var(--codex-ring-secondary); box-shadow: none; outline: none; }
+.voice-shortcut-capture-input:focus-visible { border-color: var(--focus-ring); box-shadow: 0 0 0 2px color-mix(in oklab, var(--focus-ring) 24%, transparent); outline: none; }
 .voice-shortcut-capture-input[aria-invalid="true"] { border-color: var(--state-danger); }
 .voice-shortcut-control .voice-shortcut-clear { width: 28px; height: 28px; margin-inline-start: 8px; }
 .voice-history-row { display: flex; align-items: center; gap: 8px; padding: 12px 16px; border-top: 1px solid var(--border-subtle); }
@@ -44,12 +44,37 @@
 .voice-dictionary-entry input::placeholder { color: var(--text-tertiary); opacity: 1; }
 .voice-dictionary-entry input:hover:not(:disabled) { border-color: var(--border-strong); }
 .voice-dictionary-entry input:focus,
-.voice-dictionary-entry input:focus-visible { border-color: var(--codex-ring-secondary); box-shadow: none; outline: none; }
+.voice-dictionary-entry input:focus-visible { border-color: var(--focus-ring); box-shadow: 0 0 0 2px color-mix(in oklab, var(--focus-ring) 24%, transparent); outline: none; }
 .voice-dictionary-entry input:disabled { background: color-mix(in oklab, var(--text-primary) 5%, transparent); color: var(--text-secondary); cursor: not-allowed; }
 
 .voice-history-row[data-selected="true"] .voice-history-transcript { overflow: visible; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .voice-history-show-all { padding: 8px 16px; }
-.voice-history-show-all button { padding: 0; font-size: var(--text-sm); }
+.voice-history-show-all button,
+.voice-history-show-all .settings-text-button {
+  display: inline-flex;
+  align-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--codex-link-primary-text, var(--accent-primary));
+  font: inherit;
+  font-size: var(--text-sm);
+  line-height: 18px;
+  cursor: pointer;
+}
+.voice-history-show-all .settings-text-button:hover:not(:disabled) {
+  color: var(--codex-link-primary-text-hover, var(--accent-primary));
+  text-decoration: underline;
+}
+.voice-history-show-all .settings-text-button:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+.voice-history-show-all .settings-text-button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
 .settings-center-main[data-settings-panel="voice"] :is(.voice-realtime-card, .voice-dictionary-entry, .voice-history-row, .voice-history-show-all, .voice-settings-observation) { padding-inline: 0; }
 .settings-center-main[data-settings-panel="voice"] .voice-settings-error { margin-inline: 0; }
 .settings-center-main[data-settings-panel="voice"] .voice-dictionary-entry:not(:last-child)::after,

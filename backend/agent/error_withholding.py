@@ -62,7 +62,7 @@ def is_context_overflow_error(error: Any) -> bool:
     )
 
 
-_MEDIA_SIZE_PDF_PAGES_RE = re.compile(r"maximum of \d+ PDF pages")
+_MEDIA_SIZE_PDF_PAGES_RE = re.compile(r"maximum of \d+ pdf pages", re.IGNORECASE)
 
 
 def is_media_size_error(error: Any) -> bool:

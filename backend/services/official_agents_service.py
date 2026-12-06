@@ -10,6 +10,7 @@ import contextlib
 import hashlib
 import inspect
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -24,7 +25,13 @@ import uuid
 
 from backend.atomic_io import atomic_write_text, file_mutation_locks
 from backend.config import STATE_ROOT
+from backend.runtime_env import _NON_INHERITABLE_ENV_NAMES
 from backend.secret_redaction import redact_secrets
+
+logger = logging.getLogger(__name__)
+_QUOTA_MAX_CONCURRENCY = 4
+_QUOTA_FETCH_TIMEOUT_SECONDS = 20.0
+_ACP_INSTALL_TIMEOUT_SECONDS = 1800.0
 
 
 PROVIDERS = {
@@ -64,8 +71,46 @@ _BLOCKED_SECRET_ENV_NAMES = {
     "PYTHONPATH", "PYTHONSTARTUP", "CODEX_HOME", "GEMINI_HOME",
     "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
     "LLM_PROXY_URL", "MINICODE_LLM_PROXY_URL",
+    *_NON_INHERITABLE_ENV_NAMES,
 }
 _BLOCKED_SECRET_ENV_PREFIXES = ("LD_", "DYLD_")
+
+_ALWAYS_STRIPPED_HOST_ENV_NAMES = frozenset(_NON_INHERITABLE_ENV_NAMES) | frozenset(
+    {
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "CUSTOM_API_KEY",
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "AWS_BEARER_TOKEN_BEDROCK",
+        "OLLAMA_API_KEY",
+        "LMSTUDIO_API_KEY",
+    }
+)
+_ALWAYS_STRIPPED_HOST_ENV_PREFIXES = (
+    "MINICODE_PROFILE_",
+    "MINICODE_OPENAI_API_KEY",
+    "MINICODE_ANTHROPIC_API_KEY",
+    "MINICODE_CUSTOM_API_KEY",
+    "MINICODE_OPENAI_IMAGE_API_KEY",
+    "MINICODE_ANTHROPIC_IMAGE_API_KEY",
+    "MINICODE_CUSTOM_IMAGE_API_KEY",
+    "MINICODE_PROVIDER_CREDENTIAL_",
+    "MINICODE_PROVIDER_HEADERS_",
+    "OPENAI_API_KEY_",
+    "ANTHROPIC_API_KEY_",
+    "CUSTOM_API_KEY_",
+)
+
+
+def _is_stripped_host_env_key(key: str, provider_removed: set[str]) -> bool:
+    upper = key.upper()
+    return (
+        upper in _ALWAYS_STRIPPED_HOST_ENV_NAMES
+        or upper in provider_removed
+        or upper.startswith(_ALWAYS_STRIPPED_HOST_ENV_PREFIXES)
+    )
 
 
 def _is_native_acp(provider: str) -> bool:
@@ -168,6 +213,7 @@ class OfficialAgentsService:
         self._uninstalling_connections: dict[str, int] = {}
         self._uninstalling_runtimes: dict[tuple[str, str], dict[str, Any]] = {}
         self._sessions: dict[str, set[Callable]] = {}
+        self._quota_semaphore = asyncio.Semaphore(_QUOTA_MAX_CONCURRENCY)
         self._closed = False
         self._registry = None
 
@@ -188,13 +234,28 @@ class OfficialAgentsService:
                 raise ValueError("invalid connections")
             seen = set()
             normalized = []
-            for row in rows:
+            for idx, row in enumerate(rows):
                 if not isinstance(row, dict) or not re.fullmatch(r"[a-f0-9]{32}", str(row.get("id", ""))):
-                    raise ValueError("invalid connection")
+                    logger.warning("Skipping malformed official-agents connection entry at index %d", idx)
+                    continue
                 if row["id"] in seen or row.get("provider") not in PROVIDERS:
-                    raise ValueError("invalid provider")
+                    logger.warning(
+                        "Skipping duplicate or unsupported official-agents connection id=%s provider=%r",
+                        row.get("id"),
+                        row.get("provider"),
+                    )
+                    continue
+                try:
+                    validated = self._validate_config({key: value for key, value in row.items() if key != "id"})
+                except OfficialAgentError as exc:
+                    logger.warning(
+                        "Skipping invalid official-agents connection id=%s: %s",
+                        row.get("id"),
+                        exc,
+                    )
+                    continue
                 seen.add(row["id"])
-                normalized.append({"id": row["id"], **self._validate_config({key: value for key, value in row.items() if key != "id"})})
+                normalized.append({"id": row["id"], **validated})
             return normalized
         except (OSError, KeyError, ValueError) as exc:
             raise OfficialAgentError("官方智能体配置无法读取；请保留原文件并检查其格式。", 500) from exc
@@ -243,13 +304,17 @@ class OfficialAgentsService:
     def _write_env_secrets(self, connection_id: str, secrets: dict[str, str]) -> None:
         path = self._secret_file(connection_id)
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with contextlib.suppress(OSError):
+            os.chmod(path.parent, 0o700)
         with file_mutation_locks([path]):
             if not secrets:
                 path.unlink(missing_ok=True)
                 return
-            atomic_write_text(path, json.dumps(secrets, ensure_ascii=False, indent=2) + "\n")
-            with contextlib.suppress(OSError):
-                os.chmod(path, 0o600)
+            atomic_write_text(
+                path,
+                json.dumps(secrets, ensure_ascii=False, indent=2) + "\n",
+                mode=0o600,
+            )
 
     def _allowed_secret_env_names(self, connection_id: str, row: dict) -> set[str]:
         methods = self._snapshots.get(connection_id, {}).get("auth_methods") or []
@@ -897,9 +962,14 @@ class OfficialAgentsService:
         profile = self.state_dir / "official-agents" / row["provider"] / connection_id
         profile.mkdir(parents=True, exist_ok=True, mode=0o700)
         removed = _REMOVED_ENV if row["provider"] in {"codex", "antigravity"} else ({"META_API_KEY"} if row["provider"] == "muse" else set())
-        environment = {key: value for key, value in os.environ.items() if key.upper() not in removed}
+        environment = {
+            key: value
+            for key, value in os.environ.items()
+            if not _is_stripped_host_env_key(key, removed)
+        }
         for secret_key, secret_value in self._read_env_secrets(connection_id).items():
-            if secret_key.upper() not in removed:
+            upper_secret = secret_key.upper()
+            if upper_secret not in removed and upper_secret not in _NON_INHERITABLE_ENV_NAMES:
                 environment[secret_key] = secret_value
         _apply_official_agent_proxy_env(environment)
         if row["provider"] == "codex":
@@ -1068,6 +1138,11 @@ class OfficialAgentsService:
             pending = self._tasks.get(connection_id)
             if pending is not None and not pending.done():
                 raise OfficialAgentError("该连接已有正在进行的操作。", 409)
+            if kind == "login":
+                await self._stop_sessions(connection_id)
+                await self._clear_quota_cache(connection_id)
+                if row["provider"] == "codex":
+                    await self._invalidate_codex_pool(connection_id)
             return self._start_operation(connection_id, kind, method_id)
 
     async def install_provider(self, provider: str) -> dict:
@@ -1098,23 +1173,34 @@ class OfficialAgentsService:
                     return {"connection": connection}
                 return self._start_operation(connection_id, "install")
 
+    def _update_persisted_row(self, connection_id: str, mutator: Callable[[dict], dict]) -> None:
+        with file_mutation_locks([self.config_path]):
+            rows = self._read()
+            if not any(item["id"] == connection_id for item in rows):
+                raise OfficialAgentError("官方智能体连接不存在。", 404)
+            self._write([mutator(item) if item["id"] == connection_id else item for item in rows])
+
     async def _perform(self, connection_id: str, operation_id: str, kind: str, method_id: str | None = None, *, connect=False) -> None:
+        from backend.async_cleanup import to_thread_cancel_safe
         try:
             row = self.get_connection_config(connection_id)
             if kind == "install":
                 if row["provider"] == "antigravity":
-                    from backend.services.antigravity_installer import install_managed_antigravity
-                    async with asyncio.timeout(1800):
+                    from backend.services.antigravity_installer import install_managed_antigravity, _MANAGED_SIZE_CACHE, _managed_root
+                    async with asyncio.timeout(_ACP_INSTALL_TIMEOUT_SECONDS):
                         installed = await install_managed_antigravity(
                             self.state_dir,
                             on_progress=lambda message: self._operation(connection_id, operation_id, message=message),
                         )
+                    _MANAGED_SIZE_CACHE.pop(str(_managed_root(self.state_dir)), None)
                     if row.get("binary_path"):
                         configured_path = Path(row["binary_path"]).expanduser()
                         if not (configured_path.is_file() and os.access(configured_path, os.X_OK)):
-                            with file_mutation_locks([self.config_path]):
-                                rows = self._read()
-                                self._write([{**item, "binary_path": ""} if item["id"] == connection_id else item for item in rows])
+                            await to_thread_cancel_safe(
+                                self._update_persisted_row,
+                                connection_id,
+                                lambda item: {**item, "binary_path": ""},
+                            )
                     self._publish(
                         connection_id,
                         runtime={
@@ -1153,21 +1239,20 @@ class OfficialAgentsService:
                 registry_agent_id = PROVIDERS[row["provider"]].get("registry_agent_id")
                 if not registry_agent_id:
                     raise OfficialAgentError("该智能体暂不支持一键安装托管运行时。", 409)
-                installed = await self.registry.install_package(
-                    registry_agent_id,
-                    on_progress=lambda message: self._operation(connection_id, operation_id, message=message),
+                async with asyncio.timeout(_ACP_INSTALL_TIMEOUT_SECONDS):
+                    installed = await self.registry.install_package(
+                        registry_agent_id,
+                        on_progress=lambda message: self._operation(connection_id, operation_id, message=message),
+                    )
+                await to_thread_cancel_safe(
+                    self._update_persisted_row,
+                    connection_id,
+                    lambda item: {
+                        **item,
+                        "binary_path": installed["command"],
+                        "registry_install": installed["install_id"],
+                    },
                 )
-                with file_mutation_locks([self.config_path]):
-                    rows = self._read()
-                    self._write([
-                        {
-                            **item,
-                            "binary_path": installed["command"],
-                            "registry_install": installed["install_id"],
-                        }
-                        if item["id"] == connection_id else item
-                        for item in rows
-                    ])
                 self._publish(
                     connection_id,
                     runtime={
@@ -1220,6 +1305,8 @@ class OfficialAgentsService:
                                 self._operation(connection_id, operation_id, authorization_url=_authorization_url(value, "cursor"),
                                     message="在浏览器中完成 Cursor 登录。")
                             await start_cursor_login(self.connection_launch_spec(connection_id), on_url)
+                            await self._stop_sessions(connection_id)
+                            await self._clear_quota_cache(connection_id)
                             await self._dedicated_refresh(connection_id, "cursor")
                     else:
                         await self._dedicated_refresh(connection_id, row["provider"])
@@ -1227,6 +1314,8 @@ class OfficialAgentsService:
                     return
                 if row["provider"] == "antigravity" and kind == "login":
                     await self._antigravity_login(connection_id, operation_id)
+                    await self._stop_sessions(connection_id)
+                    await self._clear_quota_cache(connection_id)
                 async with self._client(connection_id, auth_setup=kind == "login" and _is_native_acp(row["provider"])) as client:
                     self._operation_clients[connection_id] = client
                     self._capture_version(connection_id, client)
@@ -1235,6 +1324,9 @@ class OfficialAgentsService:
                             await self._codex_refresh(connection_id, client)
                         if kind == "login" and (not connect or self._snapshots[connection_id]["auth"]["status"] == "signed_out"):
                             await self._codex_login(connection_id, operation_id, client)
+                            await self._stop_sessions(connection_id)
+                            await self._invalidate_codex_pool(connection_id)
+                            await self._clear_quota_cache(connection_id)
                             await self._codex_refresh(connection_id, client)
                         elif not connect:
                             await self._codex_refresh(connection_id, client)
@@ -1260,6 +1352,8 @@ class OfficialAgentsService:
                                         self._finish_operation(connection_id, operation_id, connect=True)
                                         return
                                 await self._acp_login(connection_id, operation_id, client, method_id)
+                                await self._stop_sessions(connection_id)
+                                await self._clear_quota_cache(connection_id)
                         await self._other_refresh(connection_id, client)
             self._finish_operation(connection_id, operation_id, connect=connect)
         except asyncio.CancelledError:
@@ -1369,26 +1463,28 @@ class OfficialAgentsService:
                 await client.respond(event["id"], result={"action": action})
                 self._operation(connection_id, operation_id, authorization_url=None, interaction_id=None, requires_consent=False)
             await authenticate
-            with file_mutation_locks([self.config_path]):
-                rows = self._read()
-                if not any(row["id"] == connection_id for row in rows):
-                    raise OfficialAgentError("官方智能体连接不存在。", 404)
-                self._write([{**row, "auth_method_id": method_id} if row["id"] == connection_id else row for row in rows])
+            from backend.async_cleanup import to_thread_cancel_safe
+            await to_thread_cancel_safe(
+                self._update_persisted_row,
+                connection_id,
+                lambda row: {**row, "auth_method_id": method_id},
+            )
         finally:
             for task in (authenticate, next_event):
                 if task is not None and not task.done(): task.cancel()
             await asyncio.gather(*(task for task in (authenticate, next_event) if task is not None), return_exceptions=True)
 
     async def respond_login(self, connection_id: str, operation_id: str, interaction_id: str, action: str) -> dict:
-        self.get_connection_config(connection_id)
-        operation = self._snapshots.get(connection_id, {}).get("operation", {})
-        waiting = self._consent_waiters.get(connection_id)
-        if (operation.get("id") != operation_id or operation.get("status") != "pending"
-            or not waiting or waiting[0] != interaction_id or waiting[1].done()):
-            raise OfficialAgentError("该登录授权请求已失效。", 409)
-        if action not in {"accept", "decline"}: raise OfficialAgentError("无效的授权操作。")
-        waiting[1].set_result(action)
-        return self.get_connection(connection_id)
+        async with self._lock(connection_id):
+            self.get_connection_config(connection_id)
+            operation = self._snapshots.get(connection_id, {}).get("operation", {})
+            waiting = self._consent_waiters.get(connection_id)
+            if (operation.get("id") != operation_id or operation.get("status") != "pending"
+                or not waiting or waiting[0] != interaction_id or waiting[1].done()):
+                raise OfficialAgentError("该登录授权请求已失效。", 409)
+            if action not in {"accept", "decline"}: raise OfficialAgentError("无效的授权操作。")
+            waiting[1].set_result(action)
+            return self.get_connection(connection_id)
 
     async def _codex_login(self, connection_id: str, operation_id: str, client: Any) -> None:
         result = await client.request("account/login/start", {"type": "chatgpt"})
@@ -1418,8 +1514,16 @@ class OfficialAgentsService:
                 break
         finally:
             if not completed:
-                with contextlib.suppress(Exception):
-                    await client.request("account/login/cancel", {"loginId": login_id}, timeout=5)
+                cancel_task = asyncio.create_task(
+                    client.request("account/login/cancel", {"loginId": login_id}, timeout=5)
+                )
+                try:
+                    await asyncio.wait_for(asyncio.shield(cancel_task), timeout=5.0)
+                except BaseException:
+                    if not cancel_task.done():
+                        cancel_task.cancel()
+                        with contextlib.suppress(BaseException):
+                            await cancel_task
 
     async def _codex_refresh(self, connection_id: str, client: Any) -> None:
         result = await client.request("account/read", {})
@@ -1672,37 +1776,39 @@ class OfficialAgentsService:
             return
         quota: dict | None = None
         try:
-            if provider == "codex":
-                from backend.services.official_agent_quotas import parse_codex_quota
-                if self._client_factory is not None:
-                    async with self._client(connection_id) as client:
-                        acc = await client.request("account/read", {}, timeout=6)
-                        rl = await client.request("account/rateLimits/read", {}, timeout=8)
-                else:
-                    from backend.official_agents.codex_runtime import acquire_codex_session
-                    async with acquire_codex_session({**spec, "ephemeral_process": True}) as lease:
-                        acc = await lease.client.request("account/read", {}, timeout=6)
-                        rl = await lease.client.request("account/rateLimits/read", {}, timeout=8)
-                if isinstance((acc or {}).get("account"), dict):
-                    quota = parse_codex_quota(rl, acc)
-            elif provider == "antigravity":
-                from backend.services.official_agent_quotas import fetch_antigravity_quota
-                quota = await fetch_antigravity_quota(spec)
-            elif provider == "claude":
-                if (snapshot.get("auth") or {}).get("type") in {"relay", "api_key"}:
-                    return
-                from backend.official_agents.claude_runtime import probe_claude
-                from backend.services.official_agent_quotas import parse_claude_quota
-                res = await probe_claude(spec)
-                if (res.get("auth") or {}).get("status") == "signed_in" and (res.get("auth") or {}).get("type") not in {"relay", "api_key"}:
-                    quota = parse_claude_quota(res.get("usage_raw"), res.get("account_raw"))
-            elif provider == "cursor":
-                from backend.official_agents.sdk_runtime import probe_cursor
-                from backend.services.official_agent_quotas import parse_cursor_quota
-                res = await probe_cursor(spec)
-                raw = res.get("quota_raw") or {}
-                if (res.get("auth") or {}).get("status") == "signed_in" and isinstance(raw, dict):
-                    quota = parse_cursor_quota(raw.get("usage"), raw.get("plan"))
+            async with self._quota_semaphore:
+                async with asyncio.timeout(_QUOTA_FETCH_TIMEOUT_SECONDS):
+                    if provider == "codex":
+                        from backend.services.official_agent_quotas import parse_codex_quota
+                        if self._client_factory is not None:
+                            async with self._client(connection_id) as client:
+                                acc = await client.request("account/read", {}, timeout=6)
+                                rl = await client.request("account/rateLimits/read", {}, timeout=8)
+                        else:
+                            from backend.official_agents.codex_runtime import acquire_codex_session
+                            async with acquire_codex_session({**spec, "ephemeral_process": True}) as lease:
+                                acc = await lease.client.request("account/read", {}, timeout=6)
+                                rl = await lease.client.request("account/rateLimits/read", {}, timeout=8)
+                        if isinstance((acc or {}).get("account"), dict):
+                            quota = parse_codex_quota(rl, acc)
+                    elif provider == "antigravity":
+                        from backend.services.official_agent_quotas import fetch_antigravity_quota
+                        quota = await fetch_antigravity_quota(spec)
+                    elif provider == "claude":
+                        if (snapshot.get("auth") or {}).get("type") in {"relay", "api_key"}:
+                            return
+                        from backend.official_agents.claude_runtime import probe_claude
+                        from backend.services.official_agent_quotas import parse_claude_quota
+                        res = await probe_claude(spec)
+                        if (res.get("auth") or {}).get("status") == "signed_in" and (res.get("auth") or {}).get("type") not in {"relay", "api_key"}:
+                            quota = parse_claude_quota(res.get("usage_raw"), res.get("account_raw"))
+                    elif provider == "cursor":
+                        from backend.official_agents.sdk_runtime import probe_cursor
+                        from backend.services.official_agent_quotas import parse_cursor_quota
+                        res = await probe_cursor(spec)
+                        raw = res.get("quota_raw") or {}
+                        if (res.get("auth") or {}).get("status") == "signed_in" and isinstance(raw, dict):
+                            quota = parse_cursor_quota(raw.get("usage"), raw.get("plan"))
         except Exception:
             return
         try:
@@ -1760,14 +1866,24 @@ class OfficialAgentsService:
         environment = {key: value for key, value in spec["env"].items() if key not in {"DISPLAY", "WAYLAND_DISPLAY"}}
         child = await asyncio.create_subprocess_exec(spec["command"], *spec["args"], "--login",
             cwd=spec["cwd"], env=environment, stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, limit=32768,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, limit=1024 * 1024,
             start_new_session=os.name != "nt")
         waiter = asyncio.get_running_loop().create_future()
         self._code_waiters[connection_id] = waiter
 
         async def output():
             prefix = "Open the following link to authenticate the ACP server: "
-            while line := await child.stdout.readline():
+            while True:
+                try:
+                    line = await child.stdout.readline()
+                except ValueError:
+                    # Skip an oversized line chunk instead of aborting login.
+                    chunk = await child.stdout.read(65536)
+                    if not chunk:
+                        break
+                    continue
+                if not line:
+                    break
                 value = line.decode("utf-8", errors="replace").strip()
                 candidate = value[len(prefix):].strip() if value.startswith(prefix) else value
                 if candidate.startswith("https://accounts.google.com/"):
@@ -1807,7 +1923,14 @@ class OfficialAgentsService:
                     await asyncio.wait_for(child.wait(), 3)
                 except asyncio.TimeoutError:
                     if os.name == "nt":
-                        child.kill()
+                        with contextlib.suppress(Exception):
+                            killer = await asyncio.create_subprocess_exec(
+                                "taskkill", "/F", "/T", "/PID", str(child.pid),
+                                stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+                            )
+                            await asyncio.wait_for(killer.wait(), 3)
+                        with contextlib.suppress(ProcessLookupError):
+                            child.kill()
                     else:
                         with contextlib.suppress(ProcessLookupError):
                             os.killpg(child.pid, signal.SIGKILL)

@@ -25,6 +25,9 @@ USER_SKILLS_DIR = get_minicode_config_home_dir() / "skills"
 _SKILL_DIRECTORY_NAME = re.compile(r"(?!.*\.\.)[a-z0-9][a-z0-9._-]*")
 
 PUBLIC_SKILLS_CATALOG = Path(__file__).parent / "public-catalog.json"
+# Built-in v2 skills managed by MiniCode's bundled lifecycle must never be exposed
+# or installed from the curated public catalog to prevent homonymous v1 conflicts.
+_EXCLUDED_CURATED_SKILLS = frozenset({"hatch-pet"})
 MCP_REGISTRY_SERVERS_URL = "https://registry.modelcontextprotocol.io/v0.1/servers?limit=10"
 MARKETPLACE_CACHE_TTL_SECONDS = 15 * 60
 MARKETPLACE_ERROR_CACHE_TTL_SECONDS = 60
@@ -88,10 +91,25 @@ def _slug(value: str) -> str:
     return slug or "mcp-provider"
 
 
+def _is_excluded_curated_skill(entry_or_name: str | dict[str, Any]) -> bool:
+    if isinstance(entry_or_name, str):
+        return entry_or_name.strip().lower() in _EXCLUDED_CURATED_SKILLS
+    candidates = {
+        str(entry_or_name.get("name") or "").strip().lower(),
+        str(entry_or_name.get("id") or "").strip().lower(),
+    }
+    raw_path = str(entry_or_name.get("path") or "").strip()
+    if raw_path:
+        candidates.add(Path(raw_path).name.strip().lower())
+    return bool(candidates & _EXCLUDED_CURATED_SKILLS)
+
+
 def _find_catalog_skill(catalog: dict[str, Any], skill_name: str) -> dict[str, Any] | None:
     normalized = _safe_skill_name(skill_name)
+    if _is_excluded_curated_skill(normalized):
+        return None
     for skill in catalog.get("skills", []):
-        if not isinstance(skill, dict):
+        if not isinstance(skill, dict) or _is_excluded_curated_skill(skill):
             continue
         if skill.get("name") == normalized or skill.get("id") == normalized:
             return skill
@@ -117,6 +135,7 @@ def bundled_skills_marketplace(installed_names: set[str] | None = None) -> dict[
             ),
         }
         for skill in catalog["skills"]
+        if isinstance(skill, dict) and not _is_excluded_curated_skill(skill)
     ]
     return {"skills": skills, "source_status": {"openai_skills": {
         "source": "bundled", "ok": True, "count": len(skills), "revision": catalog["revision"],
@@ -316,6 +335,10 @@ async def install_marketplace_skill(
     skills_dir: Path | None = None,
 ) -> dict[str, Any]:
     requested_name = _safe_skill_name(skill_name)
+    if _is_excluded_curated_skill(requested_name):
+        raise ValueError(
+            f"Skill '{requested_name}' is managed by MiniCode's built-in bundle and cannot be installed from the public catalog."
+        )
     catalog = json.loads(PUBLIC_SKILLS_CATALOG.read_text(encoding="utf-8"))
     catalog_entry = _find_catalog_skill(catalog, requested_name)
     normalized_name = (

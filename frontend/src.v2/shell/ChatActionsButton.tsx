@@ -9,10 +9,11 @@ import type { ClientCommand } from "../protocol/events";
 import { commandResultSucceeded, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
 import { pushToast } from "../overlays/ToastContainer";
 import { copyText } from "../lib/clipboard";
+import { handoffConversationWorktree } from "../lib/handoff-worktree";
 import { canOpenThreadWindow, openThreadWindow } from "./threadWindowActions";
 import { useWorkspaceOpenMenu } from "./useWorkspaceOpenMenu";
 import { formatShortcutForDisplay } from "../lib/keyboard-shortcuts";
-import { captureThreadActionOwner, executeThreadAction, type ThreadActionId, type ThreadActionOwner } from "../lib/thread-actions";
+import { captureThreadActionOwner, copyConversationSessionId, executeThreadAction, type ThreadActionId, type ThreadActionOwner } from "../lib/thread-actions";
 import { loadThreadAutomations, openThreadAutomationEditor } from "../lib/automations-navigation";
 import { heartbeatRendererFactsForConversation, projectHeartbeatRendererEligibility } from "../chat/heartbeatRendererState";
 import type { ScheduledTaskEntry } from "../stores/types";
@@ -25,7 +26,8 @@ const sourceIcon = (name: "copy" | "fork" | "local" | "worktree" | "new-chat" | 
 
 /** Header actions capture the selected conversation, just like sidebar actions. */
 export function ChatActionsButton({ title, projectName }: { title?: string; projectName?: string }) {
-  const { t: tr } = useI18n();
+  const { t: tr, locale } = useI18n();
+  const isEn = locale === "en-US";
   const conversationId = useAppStore((state) => state.conversationId);
   const conversation = useAppStore((state) => state.conversations.find((item) => item.id === state.conversationId));
   const pendingOwner = useAppStore((state) => state.pendingConversationSwitchId);
@@ -67,10 +69,33 @@ export function ChatActionsButton({ title, projectName }: { title?: string; proj
     }
     catch (error) { pushToast(error instanceof Error ? error.message : String(error), "error"); }
   };
-  const fork = (owner: MenuOwner, createBranch: boolean) => runCommand({
-    type: "context.fork", conversation_id: owner.id, ...(owner.forkWorkspaceRoot ? { workspace_root: owner.forkWorkspaceRoot } : {}),
-    message_id: owner.messages.at(-1)!.id, create_branch: createBranch, activate: true,
-  });
+  const fork = async (owner: MenuOwner, useWorktree: boolean) => {
+    setBusy(true);
+    try {
+      const result = await sendClientCommandAwaitResult({
+        type: "context.fork",
+        conversation_id: owner.id,
+        ...(owner.forkWorkspaceRoot ? { workspace_root: owner.forkWorkspaceRoot } : {}),
+        message_id: owner.messages.at(-1)!.id,
+        create_branch: useWorktree,
+        activate: true,
+      }, "context.fork");
+      if (!commandResultSucceeded(result)) {
+        pushToast(result.message || tr("聊天操作未完成，请重试。"), "error");
+        return;
+      }
+      if (useWorktree && result.data?.branch_created === true && !result.data?.superseded) {
+        const branchId = String(result.data?.branch_conversation_id || "").trim();
+        if (branchId && branchId !== owner.id) {
+          await handoffConversationWorktree(branchId, `${owner.title || tr("新聊天")} · ${tr("分支")}`, "worktree");
+        }
+      }
+    } catch (error) {
+      pushToast(error instanceof Error ? error.message : String(error), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
   const owner = useMemo(() => menu && conversation?.id === menu.owner.id ? {
     ...menu.owner, title: conversation.title, pinned: Boolean(conversation.pinned), archived: Boolean(conversation.archived), isRunning: conversationRunning,
   } : undefined, [menu, conversation, conversationRunning]);
@@ -154,6 +179,7 @@ export function ChatActionsButton({ title, projectName }: { title?: string; proj
       ...(!owner.archived ? [{ id: "sep-copy", label: "", separator: true }] : []),
       { id: "copy", label: tr("复制"), icon: sourceIcon("copy"), submenu: [
         { id: "copy-deeplink", label: tr("复制深度链接"), icon: sourceIcon("copy"), shortcut: formatShortcutForDisplay(shortcutBindings.copyDeeplink), onClick: () => void runThreadAction("copyDeeplink", owner) },
+        { id: "copy-session-id", label: isEn ? "Copy session ID" : "复制会话 ID", icon: sourceIcon("copy"), onClick: () => void copyConversationSessionId(owner.id) },
         { id: "copy-markdown", label: tr("复制为 Markdown"), icon: sourceIcon("copy"), onClick: () => void copyMarkdown(owner) },
         { id: "copy-workdir", label: tr("复制工作目录"), icon: sourceIcon("copy"), shortcut: formatShortcutForDisplay(shortcutBindings.copyWorkingDirectory), disabled: !owner.workspaceRoot, onClick: () => void runThreadAction("copyWorkingDirectory", owner) },
       ] },

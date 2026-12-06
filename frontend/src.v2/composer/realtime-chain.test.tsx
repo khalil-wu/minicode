@@ -1,5 +1,5 @@
 /* @vitest-environment jsdom */
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAppStore } from "../stores";
 import { normalizeInboundServerEvent } from "../protocol/server-event-validation";
@@ -190,4 +190,172 @@ it("encodes actual signed 16-bit little endian microphone samples", async () => 
   const bytes = Uint8Array.from(atob(encoded), value => value.charCodeAt(0));
   const values = new DataView(bytes.buffer);
   expect(Array.from({ length: 6 }, (_, index) => values.getInt16(index * 2, true))).toEqual([-32768, 0, 32767, 16384, -32768, 32767]);
+});
+
+describe("W5FE1-01: realtime controller resilience and mute sync", () => {
+  it("syncs startup mute states to RealtimeAudio right after open completes", async () => {
+    let finishOpen!: () => void;
+    fixtures.open.mockImplementationOnce(() => new Promise<void>(resolve => { finishOpen = resolve; }));
+    const controller = new RealtimeController();
+    const starting = controller.start(capability);
+    await waitFor(() => expect(fixtures.open).toHaveBeenCalledOnce());
+    // Toggle both mutes before audio.open resolves
+    controller.toggleMicrophone();
+    controller.toggleOutput();
+    fixtures.microphone.mockClear();
+    fixtures.output.mockClear();
+    finishOpen();
+    await starting;
+    expect(fixtures.microphone).toHaveBeenCalledWith(true);
+    expect(fixtures.output).toHaveBeenCalledWith(true);
+    await controller.stop();
+  });
+
+  it("releases audio and transitions back to inactive even if connected thread/realtime/stop fails", async () => {
+    const controller = new RealtimeController();
+    await controller.start(capability);
+    controller.handleEvent(started);
+    fixtures.awaitResult.mockResolvedValueOnce({ type: "command.result", command: "thread/realtime/stop", level: "error", message: "session not found", data: {} });
+    const stopped = await controller.stop();
+    expect(stopped).toBe(false);
+    expect(fixtures.close).toHaveBeenCalledOnce();
+    expect(controller.getSnapshot().phase).toBe("inactive");
+  });
+
+  it("falls back to default microphone when exact deviceId throws OverconstrainedError", async () => {
+    const { RealtimeAudio } = await vi.importActual<typeof import("./realtime-audio")>("./realtime-audio");
+    const stopTrack = vi.fn();
+    const fakeStream = { getTracks: () => [{ stop: stopTrack }], getAudioTracks: () => [{ enabled: true, stop: stopTrack }] } as unknown as MediaStream;
+    const getUserMedia = vi.fn()
+      .mockRejectedValueOnce(new DOMException("device missing", "OverconstrainedError"))
+      .mockResolvedValueOnce(fakeStream);
+    Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: { getUserMedia } });
+    const audio = new RealtimeAudio();
+    const origAC = globalThis.AudioContext;
+    const origAWN = globalThis.AudioWorkletNode;
+    vi.stubGlobal("AudioContext", class {
+      sampleRate = 24000;
+      state = "running";
+      destination = {};
+      audioWorklet = { addModule: vi.fn(async () => {}) };
+      createGain() { return { gain: { value: 1 }, connect: vi.fn(), disconnect: vi.fn() }; }
+      createMediaStreamSource() { return { connect: vi.fn(), disconnect: vi.fn() }; }
+      resume = vi.fn(async () => {});
+      close = vi.fn(async () => { this.state = "closed"; });
+    });
+    vi.stubGlobal("AudioWorkletNode", class {
+      port = { onmessage: null };
+      connect = vi.fn();
+      disconnect = vi.fn();
+    });
+    try {
+      await audio.open(24000, "missing-mic-id", () => {});
+      expect(getUserMedia).toHaveBeenCalledTimes(2);
+      expect(getUserMedia.mock.calls[0][0].audio.deviceId).toEqual({ exact: "missing-mic-id" });
+      expect(getUserMedia.mock.calls[1][0].audio.deviceId).toBeUndefined();
+      await audio.close();
+      expect(stopTrack).toHaveBeenCalled();
+    } finally {
+      vi.stubGlobal("AudioContext", origAC);
+      vi.stubGlobal("AudioWorkletNode", origAWN);
+    }
+  });
+
+  it("W7FE2-08: settles in-flight streaming realtime items when thread/realtime/closed arrives", async () => {
+    const { handleRealtimeEvent } = await import("../chat/realtimeEvents");
+    useAppStore.setState({
+      conversationId: "rt-close-owner",
+      messages: [],
+      conversationMessages: { "rt-close-owner": [] },
+    });
+    handleRealtimeEvent({
+      type: "thread/realtime/item/started",
+      threadId: "rt-close-owner",
+      conversation_id: "rt-close-owner",
+      item: { id: "rt-item-1", type: "userTranscript", role: "user", text: "partial speech" },
+    } as never);
+    const before = useAppStore.getState().messages;
+    expect(before[0]?.realtimeCompleted).toBe(false);
+    expect(before[0]?.isStreaming).toBe(true);
+
+    handleRealtimeEvent({
+      type: "thread/realtime/closed",
+      threadId: "rt-close-owner",
+      conversation_id: "rt-close-owner",
+      reason: "done",
+    } as never);
+    const after = useAppStore.getState().messages;
+    expect(after[0]?.realtimeCompleted).toBe(true);
+    expect(after[0]?.isStreaming).toBe(false);
+  });
+
+  it("W11UI-29: opens lazy onboarding modal, guards remote/cross-window calls, and shows light-reasoning + delegated-task banners", async () => {
+    Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: { getUserMedia: vi.fn() } });
+    vi.stubGlobal("AudioContext", class {});
+    vi.stubGlobal("AudioWorkletNode", class {});
+    localStorage.removeItem("minicode.realtime.onboardingCompleted");
+    localStorage.removeItem("minicode.realtime.voice");
+    localStorage.removeItem("minicode.realtime.activeCallLock");
+
+    const acceptIntro = vi.fn(async () => ({ available: true, platformSupported: true, introAccepted: true, captureState: "idle" as const, previewAvailable: false }));
+    const prevRuntime = window.__MINICODE_RUNTIME__;
+    window.__MINICODE_RUNTIME__ = { ...(prevRuntime ?? {}), desktop: { ...(prevRuntime?.desktop ?? {}), appshots: { acceptIntro } } as never };
+
+    try {
+      const setEffortLevel = vi.fn();
+      useAppStore.setState({
+        conversationId: "conv-rt-ui",
+        draft: "",
+        isConnected: true,
+        isStreaming: false,
+        effortLevel: "high",
+        setEffortLevel,
+        conversations: [{ id: "conv-rt-ui", title: "Local chat", updatedAt: new Date().toISOString(), environment: "local" }],
+        runtimeCapabilities: { realtime: capability },
+      });
+
+      const { rerender } = render(<RealtimeComposerActions sendButton={<button>Send</button>} />);
+      fireEvent.click(screen.getByRole("button", { name: "开始语音聊天" }));
+      const dialog = await screen.findByTestId("realtime-voice-onboarding-modal");
+      expect(dialog).toBeTruthy();
+      fireEvent.click(screen.getByTestId("realtime-voice-option-coral"));
+      fireEvent.click(screen.getByTestId("realtime-appshots-consent"));
+      fireEvent.click(screen.getByTestId("realtime-onboarding-confirm"));
+      await waitFor(() => expect(localStorage.getItem("minicode.realtime.onboardingCompleted")).toBe("true"));
+      expect(localStorage.getItem("minicode.realtime.voice")).toBe("coral");
+      expect(acceptIntro).toHaveBeenCalledOnce();
+      await waitFor(() =>
+        expect(fixtures.awaitResult).toHaveBeenCalledWith(
+          expect.objectContaining({ type: "thread/realtime/start", voice: "coral" }),
+          "thread/realtime/start",
+        ),
+      );
+
+      // Wait for realtime call to become active and verify high-reasoning + delegated task cards
+      await waitFor(() => expect(realtimeController.getSnapshot().phase).toBe("starting"));
+      act(() => realtimeController.handleEvent({ ...started, threadId: "conv-rt-ui", conversation_id: "conv-rt-ui" }));
+      await waitFor(() => expect(realtimeController.getSnapshot().phase).toBe("active"));
+      act(() => useAppStore.setState({ isStreaming: true }));
+      expect(await screen.findByTestId("realtime-reasoning-banner")).toBeTruthy();
+      expect(screen.getByTestId("realtime-delegated-task-card")).toBeTruthy();
+      fireEvent.click(screen.getByTestId("realtime-switch-light-reasoning"));
+      expect(setEffortLevel).toHaveBeenCalledWith("low");
+
+      // Switching to another thread renders return-to-active-call pill
+      act(() => useAppStore.setState({ conversationId: "conv-other", isStreaming: false }));
+      expect(await screen.findByTestId("realtime-return-to-call")).toBeTruthy();
+      await act(async () => { await realtimeController.stop(); });
+
+      // Remote workspace shows unsupported guard
+      act(() => useAppStore.setState({
+        conversationId: "conv-remote-guard",
+        conversations: [{ id: "conv-remote-guard", title: "SSH chat", updatedAt: new Date().toISOString(), environment: "ssh-prod" }],
+      }));
+      rerender(<RealtimeComposerActions sendButton={<button>Send</button>} />);
+      const remoteGuard = screen.getByTestId("realtime-guard-remote") as HTMLButtonElement;
+      expect(remoteGuard.disabled).toBe(true);
+    } finally {
+      window.__MINICODE_RUNTIME__ = prevRuntime;
+    }
+  });
 });

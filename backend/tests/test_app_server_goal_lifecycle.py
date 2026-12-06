@@ -219,8 +219,8 @@ async def test_goal_tools_owner_and_updated_notifications_end_to_end(
         tid_a = (await rpc.rpc("thread/start", {"cwd": ws}))["thread"]["id"]
         tid_b = (await rpc.rpc("thread/start", {"cwd": ws}))["thread"]["id"]
 
-        # Seed thread A with an active goal via RPC
-        await rpc.rpc("thread/goal/set", {"threadId": tid_a, "objective": "Thread A goal", "tokenBudget": 600})
+        # Seed thread A with a paused goal via RPC so post-turn auto-continuation does not race Thread B
+        await rpc.rpc("thread/goal/set", {"threadId": tid_a, "objective": "Thread A goal", "status": "paused", "tokenBudget": 600})
 
         # 1. Thread A calls get_goal (0 tokens) -> succeeds, no spurious thread/goal/updated
         llm_get = _ScriptedLLM([
@@ -260,6 +260,12 @@ async def test_goal_tools_owner_and_updated_notifications_end_to_end(
         assert create_notifs[0]["params"]["goal"]["objective"] == "Thread B budget goal"
         assert create_notifs[0]["params"]["goal"]["status"] == "active"
         assert create_notifs[0]["params"]["goal"]["tokenBudget"] == 500
+        # Cancel any scheduled post-turn continuation on Thread B and drain before resuming it on a fresh service
+        await rpc.rpc("turn/interrupt", {"threadId": tid_b})
+        for _ in range(50):
+            if service._active_turn_for_thread(tid_b) is None:
+                break
+            await asyncio.sleep(0.01)
         # Verify persistence via RPC and cold repo, and isolation of Thread A
         assert (await rpc.rpc("thread/goal/get", {"threadId": tid_b}))["goal"]["objective"] == "Thread B budget goal"
         assert (await rpc.rpc("thread/goal/get", {"threadId": tid_a}))["goal"]["objective"] == "Thread A goal"
@@ -370,19 +376,26 @@ async def test_goal_ordinary_turn_accounting_budget_and_isolation(
         assert budget_notifs[0]["params"]["goal"]["tokensUsed"] == 220
         assert budget_notifs[0]["params"]["goal"]["status"] == "budgetLimited"
 
-        # 2. Unbounded goal accumulates across 2 consecutive turns (220 -> 360, excluding cached tokens)
+        # 2. Unbounded active goal accumulates across automatic continuation (220 -> 360, excluding cached tokens)
         await rpc.rpc("thread/goal/set", {"threadId": tid_unbounded, "objective": "Unbounded goal"})
-        for expected_total, usage in (
-            (220, UsageInfo(input_tokens=200, output_tokens=20, cache_read_input_tokens=0)),
-            (360, UsageInfo(input_tokens=200, output_tokens=20, cache_read_input_tokens=80)),
-        ):
-            active_llm[:] = [_ScriptedLLM([{"text": "Step done", "usage": usage}])]
-            before = len(rpc.transport.all_messages)
-            await rpc.rpc("turn/start", {"threadId": tid_unbounded, "input": [{"type": "text", "text": "Continue"}]})
-            await rpc.wait_for_notification("turn/completed", after_index=before)
-            g = (await rpc.rpc("thread/goal/get", {"threadId": tid_unbounded}))["goal"]
-            assert g["tokensUsed"] == expected_total
-            assert g["status"] == "active"
+        active_llm[:] = [
+            _ScriptedLLM([
+                {"text": "Step 1 done", "usage": UsageInfo(input_tokens=200, output_tokens=20, cache_read_input_tokens=0)},
+                {"tool_call": {"id": "tc-pause-unbounded", "name": "update_goal", "arguments": {"status": "paused"}}, "usage": UsageInfo(input_tokens=200, output_tokens=20, cache_read_input_tokens=80)},
+                {"text": "Step 2 paused"},
+            ])
+        ]
+        before = len(rpc.transport.all_messages)
+        await rpc.rpc("turn/start", {"threadId": tid_unbounded, "input": [{"type": "text", "text": "Start goal"}]})
+        # Wait for initial turn + automatic continuation turn to both complete
+        first_done = await rpc.wait_for_notification("turn/completed", after_index=before)
+        first_idx = rpc.transport.all_messages.index(first_done, before)
+        await rpc.wait_for_notification("turn/completed", after_index=first_idx + 1)
+        g = (await rpc.rpc("thread/goal/get", {"threadId": tid_unbounded}))["goal"]
+        assert g["tokensUsed"] == 360
+        assert g["status"] == "paused"
+        # Resume to active for the disabled-goals check below (interrupt prevents immediate continuation)
+        await rpc.rpc("thread/goal/set", {"threadId": tid_unbounded, "status": "active"})
 
         # 3. Thread with NO goal does not emit goal updates or touch other threads' goals
         active_llm[:] = [

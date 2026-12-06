@@ -23,7 +23,13 @@ export type ArtifactItem = {
 }
 
 export function mergeResourceInventory(liveItems: ArtifactItem[], resources: ConversationResource[]): ArtifactItem[] {
-  const keyFor = (item: ArtifactItem) => item.kind === 'attachment' ? `attachment:${item.artifactId || item.id.replace(/^attachment:/, '')}` : item.artifactId ? `artifact:${item.artifactId}` : `workspace:${item.path}`
+  const keyFor = (item: ArtifactItem) => {
+    if (item.kind === 'attachment') return `attachment:${item.artifactId || item.id.replace(/^attachment:/, '')}`
+    if (item.artifactId) return `artifact:${item.artifactId}`
+    if (item.path) return `workspace:${item.path}`
+    if (item.url) return `url:${item.url}`
+    return `id:${item.id}`
+  }
   const items = new Map<string, ArtifactItem>()
   for (const resource of resources) {
     const mediaType = resource.media_type
@@ -188,6 +194,8 @@ function mergeArtifactItems(existing: ArtifactItem, incoming: ArtifactItem): Art
       ? incoming.label : existing.label,
     kind,
     detail: existing.detail || incoming.detail,
+    path: existing.path || incoming.path,
+    workspaceRoot: existing.workspaceRoot || incoming.workspaceRoot,
     url: incoming.url || existing.url,
     mediaType: incoming.kind === 'image'
       ? incoming.mediaType || existing.mediaType
@@ -200,8 +208,18 @@ function mergeArtifactItems(existing: ArtifactItem, incoming: ArtifactItem): Art
   }
 }
 
+const PLACEHOLDER_ARTIFACT_LABELS = new Set([
+  '未命名产物',
+  '生成文件',
+  '生成图片',
+  '生成的 PDF',
+  '音频输出',
+  '代码执行输出',
+])
+
 function isPlaceholderLabel(value: string): boolean {
-  return !cleanArtifactLabel(value) || value === '未命名产物' || value === '生成文件' || value === '生成图片'
+  const cleaned = cleanArtifactLabel(value)
+  return !cleaned || PLACEHOLDER_ARTIFACT_LABELS.has(value) || PLACEHOLDER_ARTIFACT_LABELS.has(cleaned)
 }
 
 function attachmentFromRef(messageId: string, attachment: MessageAttachmentRef): ArtifactItem {

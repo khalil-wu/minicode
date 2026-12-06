@@ -16,6 +16,8 @@ const COMPOSER_OVERLAY_SELECTOR = [
   ".code-review-menu",
   ".diff-comment-attachment-preview",
   ".chat-turn-change-floating",
+  ".turn-plan-popover",
+  ".composer-hooks-review-popover",
 ].join(", ");
 
 /** Computes the empty response-spacer pixels reserved below the tail turn content. */
@@ -125,11 +127,18 @@ export function ScrollToBottomButton({
   className?: string;
   testId?: string;
 }) {
+  const buttonRef = useRef<HTMLButtonElement>(null);
   const showWorkingDots = Boolean(show && isWorking);
   const buttonClass = className ? `mc-scroll-to-bottom ${className}` : "mc-scroll-to-bottom";
+  useEffect(() => {
+    if (!show && buttonRef.current && document.activeElement === buttonRef.current) {
+      buttonRef.current.blur();
+    }
+  }, [show]);
   return (
     <div className="mc-scroll-to-bottom-anchor">
       <button
+        ref={buttonRef}
         type="button"
         onClick={show ? onClick : undefined}
         aria-label={label}

@@ -152,7 +152,7 @@ describe("real child transcript process disclosure", () => {
     expect(await screen.findByText("检查第一轮文件。")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "收起处理步骤" }));
     expect(screen.queryByText("检查第一轮文件。")).toBeNull();
-    if (terminalStatus === "failed") expect(screen.getByText("真实文件读取失败")).toBeTruthy();
+    if (terminalStatus === "failed") expect(within(screen.getByRole("alert")).getByText("真实文件读取失败")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "展开处理步骤" }));
     expect(screen.getByText("检查第一轮文件。")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "返回子智能体列表" }));

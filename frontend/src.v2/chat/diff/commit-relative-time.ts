@@ -2,6 +2,7 @@
 export function compactCommitTime(dateString: string, now: Date, locale: "zh-CN" | "en-US"): string {
   const date = new Date(dateString);
   const elapsed = now.getTime() - date.getTime();
+  if (!Number.isFinite(elapsed)) return "";
   if (elapsed < 60_000) return locale === "zh-CN" ? "刚刚" : "just now";
   const minutes = Math.max(1, Math.floor(elapsed / 60_000));
   const hours = Math.floor(minutes / 60);

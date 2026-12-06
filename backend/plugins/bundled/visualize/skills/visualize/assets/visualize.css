@@ -1,0 +1,63 @@
+/* MiniCode Standalone Visualize Theme Tokens & Utility Styles */
+:root {
+  color-scheme: light dark;
+  --font-size-base: 14px;
+  --background: light-dark(#ffffff, #141416);
+  --foreground: light-dark(#111827, #f3f4f6);
+  --card: light-dark(#f8fafc, #1c1d21);
+  --card-foreground: var(--foreground);
+  --popover: light-dark(#ffffff, #1f2026);
+  --popover-foreground: var(--foreground);
+  --primary: light-dark(#0169cc, #58a6ff);
+  --primary-foreground: light-dark(#ffffff, #0b1118);
+  --secondary: light-dark(#eef2f6, #272930);
+  --secondary-foreground: var(--foreground);
+  --muted: light-dark(#f1f5f9, #23252c);
+  --muted-foreground: light-dark(#475569, #9ca3af);
+  --accent: light-dark(#e8f1fb, #1e2d40);
+  --accent-foreground: var(--foreground);
+  --destructive: light-dark(#dc2626, #f87171);
+  --border: light-dark(#e2e8f0, #2e313a);
+  --input: var(--border);
+  --ring: var(--primary);
+  --blue: light-dark(#0169cc, #58a6ff);
+  --orange: light-dark(#d97706, #fbbf24);
+  --green: light-dark(#15803d, #4ade80);
+  --red: light-dark(#dc2626, #f87171);
+  --purple: light-dark(#7c3aed, #c084fc);
+  --yellow: light-dark(#ca8a04, #facc15);
+  --viz-series-1: var(--blue);
+  --viz-series-2: var(--orange);
+  --viz-series-3: var(--green);
+  --viz-series-4: var(--purple);
+  --viz-series-5: var(--red);
+  --viz-series-6: var(--yellow);
+}
+* { box-sizing: border-box; }
+body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; font-size: var(--font-size-base); line-height: 1.5; color: var(--foreground); background: transparent; }
+h1, h2, h3, p { margin: 0; font-weight: 500; }
+p { font-weight: 400; }
+.tabular-nums { font-variant-numeric: tabular-nums; }
+.text-small { font-size: 12px; }
+.text-muted { color: var(--muted-foreground); }
+.text-destructive { color: var(--destructive); }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); border: 0; }
+.card { background: var(--card); color: var(--card-foreground); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }
+.viz-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
+.viz-row, .viz-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.viz-stat-value { font-size: 1.4em; font-weight: 500; }
+.viz-badge { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; background: var(--accent); color: var(--accent-foreground); font-size: 12px; }
+.btn { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--secondary); color: var(--secondary-foreground); font: inherit; cursor: pointer; }
+.btn-primary, .btn[aria-pressed="true"], .btn[aria-selected="true"], .btn.is-selected { background: var(--primary); color: var(--primary-foreground); border-color: transparent; }
+.btn-ghost { background: transparent; border-color: transparent; }
+.table-responsive { width: 100%; overflow-x: auto; }
+.table { width: 100%; border-collapse: collapse; }
+.table th, .table td { padding: 6px 8px; border-bottom: 1px solid var(--border); text-align: left; }
+.text-end { text-align: right; font-variant-numeric: tabular-nums; }
+.text-center { text-align: center; }
+.text-nowrap { white-space: nowrap; }
+.nav.nav-pills { display: inline-flex; gap: 4px; padding: 3px; border-radius: 9px; background: var(--muted); }
+.nav-link { border: 0; background: transparent; color: var(--muted-foreground); padding: 5px 10px; border-radius: 7px; font: inherit; cursor: pointer; }
+.nav-link.active, .nav-link[aria-selected="true"] { background: var(--card); color: var(--foreground); font-weight: 500; }
+.progress { width: 100%; height: 8px; border-radius: 999px; background: var(--muted); overflow: hidden; }
+.progress-bar { height: 100%; background: var(--viz-series-1); }

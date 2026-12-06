@@ -1,11 +1,16 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, KeyboardEvent, PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { animate, motion, useMotionValue, useTransform } from "motion/react";
-import { ChevronRight, MessageCircle, Search } from "../../lib/icons";
-import { fileIcon, folderIcon } from "../../lib/file-icons";
+import { ChevronRight, ListFilter, MessageCircle, Search } from "../../lib/icons";
+import { chatFileIcon } from "../../lib/chat-file-icons";
 import { useI18n } from "../../i18n";
 import { useAppStore } from "../../stores";
+import type { WorkspaceFileOwner } from "../../stores/types";
+import { workspaceRootsEqual } from "../../lib/workspace-path";
+import { listWorkspaceTree, searchWorkspaceFiles, type WorkspaceTreeNode } from "../../protocol/workspace";
+import { fileWorkspaceRequestOwner, readFileWorkspaceTree, searchFileWorkspace } from "../../protocol/file-workspace";
+import { workspaceRequestOwner } from "../../protocol/workspace-owner";
 import { rankChangedFilePaths } from "./changes-file-matcher";
 import { buildChangedFilesTree, type ChangesFileEntry, type TreeNode } from "./changed-files-tree";
 import "./ChangesFileNavigation.css";
@@ -28,6 +33,13 @@ export interface ChangedFilesTreeProps {
   parentWidth: number;
   onSelect: (path: string) => void;
   onClose: () => void;
+  workspaceRoot?: string;
+  fileOwner?: WorkspaceFileOwner;
+  refreshVersion?: number | string;
+  onOpenWorkspaceFile?: (path: string) => void;
+  filterGeneratedFiles?: boolean;
+  onToggleFilterGeneratedFiles?: () => void;
+  generatedHiddenCount?: number;
 }
 
 const pathParts = (path: string) => {
@@ -121,7 +133,10 @@ export function ChangesFileJump({ anchor, entries, onSelect, onClose }: ChangesF
 
   return createPortal(
     <div ref={popup} className="mc-changes-file-jump" role="dialog" aria-label={label} style={placement} onKeyDown={keyDown}
-      onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) dismiss(); }}>
+      onBlur={event => {
+        const next = event.relatedTarget as Node | null;
+        if (!event.currentTarget.contains(next) && next !== anchor && !anchor.contains(next)) dismiss();
+      }}>
       <div className="mc-changes-file-search">
         <Search size={12} aria-hidden="true" />
         <input ref={input} aria-label={label} placeholder={label} role="combobox" aria-expanded="true"
@@ -155,9 +170,13 @@ function visibleTreeRows(nodes: TreeNode[], collapsed: ReadonlySet<string>, dept
 }
 
 function FileCounts({ entry }: { entry: ChangesFileEntry }) {
+  const { locale } = useI18n();
+  const commentLabel = locale === "en-US"
+    ? `${entry.commentCount} ${entry.commentCount === 1 ? "comment" : "comments"}`
+    : `${entry.commentCount} 条评论`;
   return <span className="mc-changes-file-counts">
     {entry.commentCount !== undefined && entry.commentCount > 0 && <span className="mc-changes-file-comments"
-      aria-label={`${entry.commentCount} comments`}><MessageCircle size={12} aria-hidden="true" /><span>{entry.commentCount}</span></span>}
+      aria-label={commentLabel}><MessageCircle size={12} aria-hidden="true" /><span>{entry.commentCount}</span></span>}
     {entry.additions != null && entry.additions > 0 && <span className="mc-changes-file-added">+{entry.additions}</span>}
     {entry.deletions != null && entry.deletions > 0 && <span className="mc-changes-file-deleted">-{entry.deletions}</span>}
   </span>;
@@ -169,11 +188,111 @@ const MAX_TREE_RATIO = .6;
 const TREE_CLOSE_THRESHOLD = MIN_TREE_WIDTH * .5;
 const TREE_TRANSITION = { type: "spring" as const, duration: .5, bounce: .1 };
 
-export function ChangedFilesTree({ open, entries, activePath, parentWidth, onSelect, onClose }: ChangedFilesTreeProps) {
-  const { t } = useI18n();
+interface WorkspaceDirEntry {
+  name: string;
+  path: string;
+  isDir: boolean;
+  hasChildren?: boolean;
+}
+
+interface DirectoryCacheEntry {
+  entries: WorkspaceDirEntry[];
+  loading: boolean;
+  error: string;
+  loaded: boolean;
+}
+
+type RenderTreeRow =
+  | { kind: "treeitem"; row: VisibleRow; expanded?: boolean }
+  | { kind: "status"; key: string; dirPath: string; depth: number; status: "loading" | "error"; message: string };
+
+const normalizeWorkspaceRelPath = (raw: string): string => {
+  const normalized = raw.replaceAll("\\", "/").trim().replace(/^\.\//, "").replace(/^\/+|\/+$/g, "");
+  return normalized === "." ? "" : normalized;
+};
+
+const dirRowKey = (dirPath: string): string => (dirPath ? `${dirPath}/` : "");
+const dirPathFromRowKey = (key: string): string => normalizeWorkspaceRelPath(key);
+
+const isAbortFailure = (error: unknown): boolean => (
+  Boolean(error && typeof error === "object" && (error as { name?: string }).name === "AbortError")
+);
+
+function normalizeDirectoryChildNodes(nodes: readonly WorkspaceTreeNode[], parentDir: string): {
+  direct: WorkspaceDirEntry[];
+  preloaded: Record<string, WorkspaceDirEntry[]>;
+} {
+  const direct: WorkspaceDirEntry[] = [];
+  const preloaded: Record<string, WorkspaceDirEntry[]> = {};
+  const seen = new Set<string>();
+  for (const node of nodes) {
+    const rawPath = node.path ? normalizeWorkspaceRelPath(node.path) : "";
+    const resolvedPath = rawPath || (parentDir ? `${parentDir}/${node.name}` : node.name);
+    if (!resolvedPath || seen.has(resolvedPath)) continue;
+    seen.add(resolvedPath);
+    const name = node.name || resolvedPath.split("/").pop() || resolvedPath;
+    direct.push({
+      name,
+      path: resolvedPath,
+      isDir: Boolean(node.is_dir),
+      hasChildren: node.is_dir ? (node.has_children ?? Boolean(node.children?.length)) : false,
+    });
+    if (node.is_dir && Array.isArray(node.children) && node.children.length > 0) {
+      const nested = normalizeDirectoryChildNodes(node.children, resolvedPath);
+      preloaded[resolvedPath] = nested.direct;
+      Object.assign(preloaded, nested.preloaded);
+    }
+  }
+  return { direct, preloaded };
+}
+
+function collectLoadedFilePaths(cache: Record<string, DirectoryCacheEntry>): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const entry of Object.values(cache)) {
+    for (const item of entry.entries) {
+      if (!item.isDir && item.path && !seen.has(item.path)) {
+        seen.add(item.path);
+        result.push(item.path);
+      }
+    }
+  }
+  return result;
+}
+
+export function ChangedFilesTree({
+  open,
+  entries,
+  activePath,
+  parentWidth,
+  onSelect,
+  onClose,
+  workspaceRoot,
+  fileOwner,
+  refreshVersion,
+  onOpenWorkspaceFile,
+  filterGeneratedFiles,
+  onToggleFilterGeneratedFiles,
+  generatedHiddenCount = 0,
+}: ChangedFilesTreeProps) {
+  const { t, locale } = useI18n();
+  const isEn = locale === "en-US";
   const pane = useRef<HTMLElement>(null);
   const tree = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState("");
+  const [treeMode, setTreeMode] = useState<"changed" | "all">("changed");
+  const fileTreeVersion = useAppStore(state => state.fileTreeVersion);
+  const [dirCache, setDirCache] = useState<Record<string, DirectoryCacheEntry>>({});
+  const [expandedAllDirs, setExpandedAllDirs] = useState<ReadonlySet<string>>(new Set());
+  const [searchResultPaths, setSearchResultPaths] = useState<string[]>([]);
+  const dirCacheRef = useRef(dirCache);
+  dirCacheRef.current = dirCache;
+  const expandedAllDirsRef = useRef(expandedAllDirs);
+  expandedAllDirsRef.current = expandedAllDirs;
+  const dirControllersRef = useRef<Map<string, AbortController>>(new Map());
+  const loadGenerationRef = useRef(0);
+  const lastScopeKeyRef = useRef("");
+  const lastRefreshKeyRef = useRef("");
   const [width, setWidth] = useState(DEFAULT_TREE_WIDTH);
   const [resizing, setResizing] = useState(false);
   const [mounted, setMounted] = useState(open);
@@ -182,11 +301,401 @@ export function ChangedFilesTree({ open, entries, activePath, parentWidth, onSel
   const [focusedKey, setFocusedKey] = useState<string | null>(null);
   const resize = useRef<{ x: number; width: number; stop: () => void } | null>(null);
   const renderTree = mounted || open;
-  const rankedPaths = useMemo(() => renderTree ? rankChangedFilePaths(entries.map(entry => entry.path), query) : [], [renderTree, entries, query]);
+  const effectiveTreeMode = workspaceRoot ? treeMode : "changed";
+
+  const scopeIdentityKey = useMemo(
+    () => JSON.stringify([
+      workspaceRoot ?? "",
+      fileOwner?.scopeId ?? "",
+      fileOwner?.conversationId ?? "",
+      fileOwner?.environmentId ?? "",
+      fileOwner?.executionCwd ?? "",
+      fileOwner?.browserRoot ?? "",
+    ]),
+    [
+      workspaceRoot,
+      fileOwner?.scopeId,
+      fileOwner?.conversationId,
+      fileOwner?.environmentId,
+      fileOwner?.executionCwd,
+      fileOwner?.browserRoot,
+    ],
+  );
+  const effectiveRefreshKey = `${refreshVersion ?? ""}:${fileTreeVersion}`;
+
+  const abortAllDirectoryLoads = useCallback(() => {
+    for (const controller of dirControllersRef.current.values()) {
+      controller.abort();
+    }
+    dirControllersRef.current.clear();
+  }, []);
+
+  const abortDirectorySubtreeLoads = useCallback((dirPath: string) => {
+    const prefix = dirPath ? `${dirPath}/` : "";
+    for (const [key, controller] of dirControllersRef.current.entries()) {
+      if (key === dirPath || (prefix && key.startsWith(prefix))) {
+        controller.abort();
+        dirControllersRef.current.delete(key);
+      }
+    }
+  }, []);
+
+  const resolveRequestOwner = useCallback(() => {
+    if (fileOwner?.conversationId) {
+      try {
+        return fileWorkspaceRequestOwner(fileOwner) ?? undefined;
+      } catch {
+        return workspaceRequestOwner();
+      }
+    }
+    return workspaceRequestOwner();
+  }, [fileOwner]);
+
+  const useBrowserTreeEndpoint = Boolean(
+    fileOwner?.conversationId
+    && fileOwner.browserRoot
+    && fileOwner.executionCwd
+    && !workspaceRootsEqual(fileOwner.browserRoot, fileOwner.executionCwd),
+  );
+
+  const loadDirectory = useCallback((rawDirPath: string, options?: { force?: boolean }) => {
+    if (!workspaceRoot) return;
+    const dirPath = normalizeWorkspaceRelPath(rawDirPath);
+    const existing = dirCacheRef.current[dirPath];
+    if (!options?.force && existing?.loaded && !existing.error) return;
+    if (!options?.force && existing?.loading && dirControllersRef.current.has(dirPath)) return;
+
+    dirControllersRef.current.get(dirPath)?.abort();
+    const controller = new AbortController();
+    dirControllersRef.current.set(dirPath, controller);
+    const generation = loadGenerationRef.current;
+    const requestPath = dirPath || ".";
+
+    setDirCache((previous) => {
+      const current = previous[dirPath];
+      return {
+        ...previous,
+        [dirPath]: {
+          entries: current?.entries ?? [],
+          loaded: current?.loaded ?? false,
+          loading: true,
+          error: "",
+        },
+      };
+    });
+
+    const fetchPromise = useBrowserTreeEndpoint && fileOwner
+      ? readFileWorkspaceTree(fileOwner, requestPath, controller.signal).then((payload) => {
+        const rawEntries = Array.isArray(payload.entries) ? payload.entries : [];
+        const nodes: WorkspaceTreeNode[] = rawEntries.map((entry) => ({
+          name: entry.name,
+          path: entry.path,
+          is_dir: Boolean(entry.is_dir),
+          has_children: Boolean(entry.has_children),
+        }));
+        return { name: dirPath || ".", path: requestPath, is_dir: true, children: nodes } as WorkspaceTreeNode;
+      })
+      : listWorkspaceTree(workspaceRoot, requestPath, resolveRequestOwner(), controller.signal);
+
+    void fetchPromise
+      .then((node) => {
+        if (controller.signal.aborted || generation !== loadGenerationRef.current) return;
+        const childNodes = node
+          ? (node.is_dir && Array.isArray(node.children) ? node.children : [node])
+          : [];
+        const { direct, preloaded } = normalizeDirectoryChildNodes(childNodes, dirPath);
+        setDirCache((previous) => {
+          const next: Record<string, DirectoryCacheEntry> = {
+            ...previous,
+            [dirPath]: {
+              entries: direct,
+              loaded: true,
+              loading: false,
+              error: "",
+            },
+          };
+          for (const [subPath, subEntries] of Object.entries(preloaded)) {
+            next[subPath] = {
+              entries: subEntries,
+              loaded: true,
+              loading: false,
+              error: "",
+            };
+          }
+          return next;
+        });
+      })
+      .catch((error) => {
+        if (controller.signal.aborted || generation !== loadGenerationRef.current || isAbortFailure(error)) return;
+        const message = error instanceof Error
+          ? error.message
+          : (isEn ? "Failed to load workspace files" : "无法加载工作区文件");
+        const isNotFound = dirPath !== "" && /\b404\b|not found/i.test(message);
+        if (isNotFound) {
+          setExpandedAllDirs((previous) => {
+            if (!previous.has(dirPath)) return previous;
+            const next = new Set(previous);
+            next.delete(dirPath);
+            return next;
+          });
+          setDirCache((previous) => {
+            const next = { ...previous };
+            delete next[dirPath];
+            return next;
+          });
+          return;
+        }
+        setDirCache((previous) => ({
+          ...previous,
+          [dirPath]: {
+            entries: previous[dirPath]?.entries ?? [],
+            loaded: false,
+            loading: false,
+            error: message,
+          },
+        }));
+      })
+      .finally(() => {
+        if (dirControllersRef.current.get(dirPath) === controller) {
+          dirControllersRef.current.delete(dirPath);
+        }
+      });
+  }, [workspaceRoot, fileOwner, useBrowserTreeEndpoint, resolveRequestOwner, isEn]);
+
+  useEffect(() => {
+    if (!open || effectiveTreeMode !== "all" || !workspaceRoot) {
+      loadGenerationRef.current += 1;
+      abortAllDirectoryLoads();
+      return;
+    }
+    const scopeChanged = lastScopeKeyRef.current !== scopeIdentityKey;
+    const refreshChanged = lastRefreshKeyRef.current !== effectiveRefreshKey;
+    if (scopeChanged) {
+      loadGenerationRef.current += 1;
+      abortAllDirectoryLoads();
+      lastScopeKeyRef.current = scopeIdentityKey;
+      lastRefreshKeyRef.current = effectiveRefreshKey;
+      dirCacheRef.current = {};
+      expandedAllDirsRef.current = new Set();
+      setDirCache({});
+      setExpandedAllDirs(new Set());
+      setSearchResultPaths([]);
+      loadDirectory("", { force: true });
+      return;
+    }
+    if (refreshChanged) {
+      loadGenerationRef.current += 1;
+      abortAllDirectoryLoads();
+      lastRefreshKeyRef.current = effectiveRefreshKey;
+      loadDirectory("", { force: true });
+      for (const expandedDir of expandedAllDirsRef.current) {
+        loadDirectory(expandedDir, { force: true });
+      }
+      return;
+    }
+    if (!dirCacheRef.current[""]?.loaded && !dirCacheRef.current[""]?.loading) {
+      loadDirectory("");
+    }
+  }, [open, effectiveTreeMode, workspaceRoot, scopeIdentityKey, effectiveRefreshKey, abortAllDirectoryLoads, loadDirectory]);
+
+  useEffect(() => () => {
+    loadGenerationRef.current += 1;
+    abortAllDirectoryLoads();
+  }, [abortAllDirectoryLoads]);
+
+  const isFiltering = query.trim().length > 0;
+
+  useEffect(() => {
+    if (!open || effectiveTreeMode !== "all" || !workspaceRoot || !isFiltering) {
+      setSearchResultPaths([]);
+      return;
+    }
+    const trimmed = query.trim();
+    const controller = new AbortController();
+    const request = useBrowserTreeEndpoint && fileOwner
+      ? searchFileWorkspace(fileOwner, trimmed, controller.signal).then((payload) =>
+        (Array.isArray(payload.results) ? payload.results : [])
+          .filter((item) => !item.is_dir)
+          .map((item) => normalizeWorkspaceRelPath(item.path))
+          .filter(Boolean))
+      : searchWorkspaceFiles(workspaceRoot, trimmed, 100, "file", resolveRequestOwner(), controller.signal).then((results) =>
+        (Array.isArray(results) ? results : [])
+          .filter((item) => item.kind !== "folder")
+          .map((item) => normalizeWorkspaceRelPath(item.path))
+          .filter(Boolean));
+    void request
+      .then((paths) => {
+        if (!controller.signal.aborted) setSearchResultPaths(paths);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setSearchResultPaths([]);
+      });
+    return () => { controller.abort(); };
+  }, [open, effectiveTreeMode, workspaceRoot, isFiltering, query, useBrowserTreeEndpoint, fileOwner, resolveRequestOwner]);
+
+  const entryByPath = useMemo(() => {
+    const map = new Map<string, ChangesFileEntry>();
+    if (!renderTree) return map;
+    for (const entry of entries) map.set(normalizeWorkspaceRelPath(entry.path), entry);
+    return map;
+  }, [renderTree, entries]);
+
+  const effectiveEntries = useMemo<readonly ChangesFileEntry[]>(() => {
+    if (effectiveTreeMode !== "all") return entries;
+    const seen = new Set<string>();
+    const combined: ChangesFileEntry[] = [];
+    const loadedPaths = collectLoadedFilePaths(dirCache);
+    for (const path of [...loadedPaths, ...searchResultPaths]) {
+      const normalized = normalizeWorkspaceRelPath(path);
+      if (!normalized || seen.has(normalized)) continue;
+      seen.add(normalized);
+      combined.push(entryByPath.get(normalized) ?? { path: normalized });
+    }
+    for (const entry of entries) {
+      const normalized = normalizeWorkspaceRelPath(entry.path);
+      if (normalized && !seen.has(normalized)) {
+        seen.add(normalized);
+        combined.push(entry);
+      }
+    }
+    return combined;
+  }, [effectiveTreeMode, entries, dirCache, searchResultPaths, entryByPath]);
+
+  const effectiveCollapsed = useMemo<ReadonlySet<string>>(
+    () => (isFiltering ? new Set<string>() : collapsed),
+    [isFiltering, collapsed],
+  );
+  const useLazyWorkspaceHierarchy = effectiveTreeMode === "all" && !isFiltering;
+  const rankedPaths = useMemo(
+    () => (renderTree && !useLazyWorkspaceHierarchy ? rankChangedFilePaths(effectiveEntries.map(entry => entry.path), query) : []),
+    [renderTree, useLazyWorkspaceHierarchy, effectiveEntries, query],
+  );
   const matchingPaths = useMemo(() => new Set(rankedPaths), [rankedPaths]);
-  const nodes = useMemo(() => renderTree ? buildChangedFilesTree(entries, rankedPaths) : [], [renderTree, entries, rankedPaths]);
-  const rows = useMemo(() => visibleTreeRows(nodes, collapsed), [nodes, collapsed]);
-  const selectedPath = !renderTree ? undefined : matchingPaths.has(activePath ?? "") ? activePath : entries.find(entry => matchingPaths.has(entry.path))?.path;
+  const nodes = useMemo(
+    () => (renderTree && !useLazyWorkspaceHierarchy ? buildChangedFilesTree(effectiveEntries, rankedPaths) : []),
+    [renderTree, useLazyWorkspaceHierarchy, effectiveEntries, rankedPaths],
+  );
+
+  const renderRows = useMemo<RenderTreeRow[]>(() => {
+    if (!renderTree) return [];
+    if (!useLazyWorkspaceHierarchy) {
+      return visibleTreeRows(nodes, effectiveCollapsed).map((row) => ({
+        kind: "treeitem" as const,
+        row,
+        expanded: row.node.kind === "directory" ? !effectiveCollapsed.has(row.node.key) : undefined,
+      }));
+    }
+
+    const changedRelPaths = entries.map((entry) => ({
+      normalized: normalizeWorkspaceRelPath(entry.path),
+      entry,
+    })).filter((item) => Boolean(item.normalized));
+
+    const buildLevel = (dirPath: string, depth: number, parentKey?: string): RenderTreeRow[] => {
+      const cached = dirCache[dirPath];
+      const byPath = new Map<string, WorkspaceDirEntry>();
+      for (const item of cached?.entries ?? []) {
+        byPath.set(item.path, item);
+      }
+      const prefix = dirPath ? `${dirPath}/` : "";
+      for (const { normalized } of changedRelPaths) {
+        if (prefix && !normalized.startsWith(prefix)) continue;
+        const rest = prefix ? normalized.slice(prefix.length) : normalized;
+        if (!rest) continue;
+        const slash = rest.indexOf("/");
+        if (slash < 0) {
+          if (!byPath.has(normalized)) {
+            byPath.set(normalized, { name: rest, path: normalized, isDir: false });
+          }
+        } else {
+          const dirSegment = rest.slice(0, slash);
+          const childDirPath = prefix ? `${prefix}${dirSegment}` : dirSegment;
+          if (!byPath.has(childDirPath)) {
+            byPath.set(childDirPath, { name: dirSegment, path: childDirPath, isDir: true, hasChildren: true });
+          }
+        }
+      }
+
+      const sorted = Array.from(byPath.values()).sort((left, right) => {
+        if (left.isDir !== right.isDir) return left.isDir ? -1 : 1;
+        return left.name.localeCompare(right.name, undefined, { sensitivity: "base" });
+      });
+
+      const out: RenderTreeRow[] = [];
+      for (const item of sorted) {
+        if (item.isDir) {
+          const key = dirRowKey(item.path);
+          const isExpanded = expandedAllDirs.has(item.path);
+          out.push({
+            kind: "treeitem",
+            row: {
+              node: { kind: "directory", key, name: item.name, children: [] },
+              depth,
+              parent: parentKey,
+            },
+            expanded: isExpanded,
+          });
+          if (isExpanded) {
+            const childState = dirCache[item.path];
+            if (childState?.loading && !childState.loaded) {
+              out.push({
+                kind: "status",
+                key: `${key}__loading`,
+                dirPath: item.path,
+                depth: depth + 1,
+                status: "loading",
+                message: isEn ? "Loading…" : "正在加载…",
+              });
+            } else if (childState?.error) {
+              out.push({
+                kind: "status",
+                key: `${key}__error`,
+                dirPath: item.path,
+                depth: depth + 1,
+                status: "error",
+                message: childState.error,
+              });
+            } else {
+              out.push(...buildLevel(item.path, depth + 1, key));
+            }
+          }
+        } else {
+          const changed = entryByPath.get(item.path);
+          out.push({
+            kind: "treeitem",
+            row: {
+              node: { kind: "file", key: item.path, name: item.name, entry: changed ?? { path: item.path } },
+              depth,
+              parent: parentKey,
+            },
+          });
+        }
+      }
+      return out;
+    };
+
+    return buildLevel("", 1, undefined);
+  }, [renderTree, useLazyWorkspaceHierarchy, nodes, effectiveCollapsed, dirCache, expandedAllDirs, entries, entryByPath, isEn]);
+
+  const rows = useMemo(
+    () => renderRows
+      .filter((item): item is Extract<RenderTreeRow, { kind: "treeitem" }> => item.kind === "treeitem")
+      .map((item) => item.row),
+    [renderRows],
+  );
+  const selectedPath = useMemo(() => {
+    if (!renderTree) return undefined;
+    if (useLazyWorkspaceHierarchy) {
+      const normalizedActive = activePath ? normalizeWorkspaceRelPath(activePath) : "";
+      if (normalizedActive && rows.some((row) => row.node.kind === "file" && row.node.key === normalizedActive)) {
+        return normalizedActive;
+      }
+      return rows.find((row) => row.node.kind === "file")?.node.key;
+    }
+    return matchingPaths.has(activePath ?? "")
+      ? activePath
+      : effectiveEntries.find(entry => matchingPaths.has(entry.path))?.path;
+  }, [renderTree, useLazyWorkspaceHierarchy, activePath, rows, matchingPaths, effectiveEntries]);
   const focusKey = rows.some(row => row.node.key === focusedKey) ? focusedKey
     : rows.some(row => row.node.key === selectedPath) ? selectedPath : rows[0]?.node.key;
   const boundedWidth = Math.min(Math.max(width, MIN_TREE_WIDTH), Math.max(MIN_TREE_WIDTH, parentWidth * MAX_TREE_RATIO));
@@ -206,11 +715,47 @@ export function ChangedFilesTree({ open, entries, activePath, parentWidth, onSel
   useEffect(() => () => resize.current?.stop(), []);
   useEffect(() => { if (!open) resize.current?.stop(); }, [open]);
 
-  const toggle = (key: string, close?: boolean) => setCollapsed(current => {
-    const next = new Set(current);
-    if (close ?? !next.has(key)) next.add(key); else next.delete(key);
-    return next;
-  });
+  const isDirectoryExpanded = (key: string): boolean => (
+    useLazyWorkspaceHierarchy
+      ? expandedAllDirs.has(dirPathFromRowKey(key))
+      : !effectiveCollapsed.has(key)
+  );
+
+  const toggle = (key: string, close?: boolean) => {
+    if (useLazyWorkspaceHierarchy) {
+      const dirPath = dirPathFromRowKey(key);
+      const currentlyExpanded = expandedAllDirsRef.current.has(dirPath);
+      const shouldClose = close ?? currentlyExpanded;
+      if (shouldClose) {
+        abortDirectorySubtreeLoads(dirPath);
+        setDirCache((previous) => {
+          const existing = previous[dirPath];
+          if (!existing?.loading) return previous;
+          return { ...previous, [dirPath]: { ...existing, loading: false } };
+        });
+        setExpandedAllDirs((current) => {
+          if (!current.has(dirPath)) return current;
+          const next = new Set(current);
+          next.delete(dirPath);
+          return next;
+        });
+      } else {
+        setExpandedAllDirs((current) => {
+          if (current.has(dirPath)) return current;
+          const next = new Set(current);
+          next.add(dirPath);
+          return next;
+        });
+        loadDirectory(dirPath);
+      }
+      return;
+    }
+    setCollapsed(current => {
+      const next = new Set(current);
+      if (close ?? !next.has(key)) next.add(key); else next.delete(key);
+      return next;
+    });
+  };
   const focusRow = (key: string) => {
     setFocusedKey(key);
     Array.from(tree.current!.querySelectorAll<HTMLButtonElement>("[role=treeitem]"))
@@ -225,11 +770,11 @@ export function ChangedFilesTree({ open, entries, activePath, parentWidth, onSel
       focusRow(rows[next].node.key);
     } else if (event.key === "ArrowRight" && row.node.kind === "directory") {
       event.preventDefault();
-      if (collapsed.has(row.node.key)) toggle(row.node.key, false);
+      if (!isDirectoryExpanded(row.node.key)) toggle(row.node.key, false);
       else if (rows[index + 1]?.parent === row.node.key) focusRow(rows[index + 1].node.key);
     } else if (event.key === "ArrowLeft") {
       event.preventDefault();
-      if (row.node.kind === "directory" && !collapsed.has(row.node.key)) toggle(row.node.key, true);
+      if (row.node.kind === "directory" && isDirectoryExpanded(row.node.key)) toggle(row.node.key, true);
       else if (row.parent) focusRow(row.parent);
     }
   };
@@ -240,51 +785,157 @@ export function ChangedFilesTree({ open, entries, activePath, parentWidth, onSel
     const cursor = document.body.style.cursor, userSelect = document.body.style.userSelect;
     document.body.style.cursor = "col-resize"; document.body.style.userSelect = "none";
     setResizing(true);
-    const move = (next: PointerEvent) => {
-      const desired = boundedWidth + event.clientX - next.clientX;
-      if (desired < TREE_CLOSE_THRESHOLD) { onClose(); return; }
-      setWidth(Math.min(Math.max(desired, MIN_TREE_WIDTH), Math.max(MIN_TREE_WIDTH, parentWidth * MAX_TREE_RATIO)));
-    };
     const stop = () => {
       window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", stop);
       window.removeEventListener("pointercancel", stop);
       document.body.style.cursor = cursor; document.body.style.userSelect = userSelect;
       resize.current = null; setResizing(false);
     };
+    const move = (next: PointerEvent) => {
+      const desired = boundedWidth + event.clientX - next.clientX;
+      if (desired < TREE_CLOSE_THRESHOLD) {
+        stop();
+        onClose();
+        return;
+      }
+      setWidth(Math.min(Math.max(desired, MIN_TREE_WIDTH), Math.max(MIN_TREE_WIDTH, parentWidth * MAX_TREE_RATIO)));
+    };
     resize.current = { x: event.clientX, width: boundedWidth, stop };
     window.addEventListener("pointermove", move); window.addEventListener("pointerup", stop);
     window.addEventListener("pointercancel", stop);
+  };
+  const maxWidth = Math.max(MIN_TREE_WIDTH, parentWidth * MAX_TREE_RATIO);
+  const separatorKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const step = event.shiftKey ? 40 : 16;
+    if (event.key === "ArrowLeft") {
+      event.preventDefault();
+      setWidth((current) => Math.min(maxWidth, Math.max(MIN_TREE_WIDTH, current + step)));
+    } else if (event.key === "ArrowRight") {
+      event.preventDefault();
+      setWidth((current) => Math.min(maxWidth, Math.max(MIN_TREE_WIDTH, current - step)));
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      setWidth(MIN_TREE_WIDTH);
+    } else if (event.key === "End") {
+      event.preventDefault();
+      setWidth(maxWidth);
+    }
   };
 
   if (!mounted && !open) return null;
   return <motion.aside ref={pane} className="mc-changed-files-tree" aria-label={t("已更改文件")}
     aria-hidden={!open} data-open={open} data-resizing={resizing}
     style={{ width: animatedWidth, opacity: progress }}>
-    <div className="mc-changed-files-tree-resize" role="separator" aria-label={t("调整文件树宽度")}
-      aria-orientation="vertical" aria-valuemin={MIN_TREE_WIDTH} aria-valuemax={Math.max(MIN_TREE_WIDTH, parentWidth * MAX_TREE_RATIO)}
-      aria-valuenow={boundedWidth} onPointerDown={startResize} />
+    <div className="mc-changed-files-tree-resize" role="separator" tabIndex={0} aria-label={t("调整文件树宽度")}
+      aria-orientation="vertical" aria-valuemin={MIN_TREE_WIDTH} aria-valuemax={maxWidth}
+      aria-valuenow={boundedWidth} onPointerDown={startResize} onKeyDown={separatorKeyDown} />
     <div className="mc-changed-files-tree-content">
-      <div className="mc-changes-file-search">
-        <Search size={14} aria-hidden="true" />
-        <input aria-label={t("筛选文件")} placeholder={t("筛选文件")}
-          autoComplete="off" spellCheck={false} value={query} onChange={event => setQuery(event.target.value)} />
+      {workspaceRoot && (
+        <div className="mc-changes-tree-mode-bar" role="tablist" aria-label={isEn ? "File tree mode" : "文件树模式"}>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={effectiveTreeMode === "changed"}
+            className="mc-changes-tree-mode-tab"
+            data-active={effectiveTreeMode === "changed" ? "true" : undefined}
+            onClick={() => setTreeMode("changed")}
+          >
+            {isEn ? "Changed files" : "已更改文件"}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={effectiveTreeMode === "all"}
+            className="mc-changes-tree-mode-tab"
+            data-active={effectiveTreeMode === "all" ? "true" : undefined}
+            onClick={() => setTreeMode("all")}
+          >
+            {isEn ? "All files" : "全部文件"}
+          </button>
+        </div>
+      )}
+      <div className="mc-changes-file-search-row">
+        <div className="mc-changes-file-search">
+          <Search size={14} aria-hidden="true" />
+          <input aria-label={t("筛选文件")} placeholder={t("筛选文件")}
+            autoComplete="off" spellCheck={false} value={query} onChange={event => setQuery(event.target.value)} />
+        </div>
+        {onToggleFilterGeneratedFiles && (
+          <button
+            type="button"
+            className={`mc-changes-tree-filter-btn${filterGeneratedFiles ? " is-active" : ""}`}
+            aria-label={isEn ? "Filter generated files" : "过滤自动生成文件"}
+            aria-pressed={Boolean(filterGeneratedFiles)}
+            title={
+              filterGeneratedFiles && generatedHiddenCount > 0
+                ? (isEn ? `Filter generated files (${generatedHiddenCount} hidden)` : `过滤自动生成文件（已隐藏 ${generatedHiddenCount} 个）`)
+                : (isEn ? "Filter generated files" : "过滤自动生成文件")
+            }
+            onClick={onToggleFilterGeneratedFiles}
+          >
+            <ListFilter size={13} aria-hidden="true" />
+          </button>
+        )}
       </div>
-      <div ref={tree} className="mc-changed-files-tree-rows" role="tree" aria-label={t("已更改文件")}>
-        {rows.length === 0 ? <div className="mc-changes-file-empty">{t("无匹配文件")}</div>
-          : rows.map(row => <button type="button" key={row.node.key} data-key={row.node.key} role="treeitem"
-            aria-label={row.node.kind === "file" ? row.node.entry.path : row.node.name}
-            aria-level={row.depth} aria-expanded={row.node.kind === "directory" ? !collapsed.has(row.node.key) : undefined}
-            aria-selected={row.node.kind === "file" && row.node.entry.path === selectedPath}
-            tabIndex={row.node.key === focusKey ? 0 : -1} style={{ paddingInlineStart: (row.depth - 1) * 14 + 4 }}
-            onFocus={() => setFocusedKey(row.node.key)} onKeyDown={event => rowKeyDown(event, row)}
-            onClick={() => row.node.kind === "directory" ? toggle(row.node.key) : onSelect(row.node.entry.path)}>
-            {row.node.kind === "directory"
-              ? <><ChevronRight size={12} className="mc-changes-directory-chevron" data-expanded={!collapsed.has(row.node.key)} aria-hidden="true" />
-                {folderIcon(!collapsed.has(row.node.key), 16, row.node.name)}</>
-              : <><span className="mc-changes-file-indent" />{fileIcon(row.node.name, { size: 16 })}</>}
-            <span className="mc-changes-tree-name">{row.node.name}</span>
-            {row.node.kind === "file" && <FileCounts entry={row.node.entry} />}
-          </button>)}
+      <div ref={tree} className="mc-changed-files-tree-rows" role="tree" aria-label={effectiveTreeMode === "all" ? (isEn ? "All files" : "全部文件") : t("已更改文件")}>
+        {effectiveTreeMode === "all" && !isFiltering && dirCache[""]?.error && (
+          <div className="mc-changes-file-empty" role="alert" data-dir-status="error" data-dir-path="">
+            <span>{dirCache[""].error}</span>{" "}
+            <button type="button" onClick={() => loadDirectory("", { force: true })}>{t("重试")}</button>
+          </div>
+        )}
+        {effectiveTreeMode === "all" && !isFiltering && dirCache[""]?.loading && !dirCache[""]?.loaded ? (
+          <div className="mc-changes-file-empty" role="status">{isEn ? "Loading files…" : "正在加载文件…"}</div>
+        ) : renderRows.length === 0 ? (effectiveTreeMode === "all" && !isFiltering && dirCache[""]?.error ? null : <div className="mc-changes-file-empty">{t("无匹配文件")}</div>)
+          : renderRows.map(item => {
+            if (item.kind === "status") {
+              return (
+                <div
+                  key={item.key}
+                  className="mc-changes-file-empty"
+                  role={item.status === "error" ? "alert" : "status"}
+                  data-dir-status={item.status}
+                  data-dir-path={item.dirPath}
+                  style={{ paddingInlineStart: (item.depth - 1) * 14 + 16, paddingBlock: 4 }}
+                >
+                  <span>{item.message}</span>
+                  {item.status === "error" && (
+                    <>
+                      {" "}
+                      <button type="button" onClick={() => loadDirectory(item.dirPath, { force: true })}>
+                        {t("重试")}
+                      </button>
+                    </>
+                  )}
+                </div>
+              );
+            }
+            const { row } = item;
+            const expanded = row.node.kind === "directory" ? Boolean(item.expanded) : undefined;
+            return <button type="button" key={row.node.key} data-key={row.node.key} role="treeitem"
+              aria-label={row.node.kind === "file" ? row.node.entry.path : row.node.name}
+              aria-level={row.depth} aria-expanded={expanded}
+              aria-selected={row.node.kind === "file" && row.node.entry.path === selectedPath}
+              tabIndex={row.node.key === focusKey ? 0 : -1} style={{ paddingInlineStart: (row.depth - 1) * 14 + 4 }}
+              onFocus={() => setFocusedKey(row.node.key)} onKeyDown={event => rowKeyDown(event, row)}
+              onClick={() => {
+                if (row.node.kind === "directory") {
+                  toggle(row.node.key);
+                  return;
+                }
+                if (effectiveTreeMode === "all" && !entryByPath.has(normalizeWorkspaceRelPath(row.node.entry.path)) && onOpenWorkspaceFile) {
+                  onOpenWorkspaceFile(row.node.entry.path);
+                } else {
+                  onSelect(row.node.entry.path);
+                }
+              }}>
+              {row.node.kind === "directory"
+                ? <ChevronRight size={12} className="mc-changes-directory-chevron" data-expanded={expanded} aria-hidden="true" />
+                : <><span className="mc-changes-file-indent" />{chatFileIcon(row.node.name, { size: 16 })}</>}
+              <span className="mc-changes-tree-name">{row.node.name}</span>
+              {row.node.kind === "file" && <FileCounts entry={row.node.entry} />}
+            </button>;
+          })}
       </div>
     </div>
   </motion.aside>;

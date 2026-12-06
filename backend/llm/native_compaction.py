@@ -36,7 +36,7 @@ def validate_compaction_window(window: dict[str, Any]) -> dict[str, Any]:
 
 
 def native_compaction_windows(message: LLMMessage) -> list[dict[str, Any]]:
-    return [item for item in message.provider_items if item.get("type") == NATIVE_COMPACTION_TYPE]
+    return [item for item in message.provider_items if isinstance(item, dict) and item.get("type") == NATIVE_COMPACTION_TYPE]
 
 
 def require_native_context_origin(

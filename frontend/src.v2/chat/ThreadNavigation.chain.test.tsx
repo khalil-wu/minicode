@@ -325,4 +325,146 @@ describe("ThreadNavigation native behavior chain", () => {
     fireEvent.click(marker(incomingItems[0].id));
     expect(incoming.rows[0].scrollIntoView).toHaveBeenCalledExactlyOnceWith({ block: "start", behavior: "smooth" });
   });
+
+  it("W11UI-01: opens the Topic Rail, toggles bookmarks via onBookmarkChange, and filters bookmarked turns", () => {
+    const onBookmarkChange = vi.fn();
+    const items: ThreadNavigationItem[] = [
+      { id: "u0", turnKey: "t0", isLoaded: true, isHeartbeat: false, bookmarkId: "u0", isBookmarked: true,
+        getLabel: () => "Build authentication flow", getPreview: () => ({ response: "Added OAuth", outputs: [] }) },
+      { id: "u1", turnKey: "t1", isLoaded: true, isHeartbeat: false, bookmarkId: "u1", isBookmarked: false,
+        getLabel: () => "Fix test coverage", getPreview: () => ({ response: "Added vitest", outputs: [] }) },
+      { id: "u2", turnKey: "t2", isLoaded: true, isHeartbeat: false, bookmarkId: "u2", isBookmarked: false,
+        getLabel: () => "Optimize git diff rendering", getPreview: () => ({ response: "Batched updates", outputs: [] }) },
+      { id: "u3", turnKey: "t3", isLoaded: true, isHeartbeat: false, bookmarkId: "u3", isBookmarked: false,
+        getLabel: () => "Deploy desktop package", getPreview: () => ({ response: "Built app", outputs: [] }) },
+    ];
+    const fixture = transcript(items);
+    render(
+      <ThreadNavigation
+        getScrollElement={fixture.getScrollElement}
+        items={items}
+        reducedMotion={false}
+        onBeforeScroll={() => {}}
+        onRevealItem={async () => {}}
+        onBookmarkChange={onBookmarkChange}
+        hasPartialCoverage
+      />,
+    );
+    flushFrames();
+
+    fireEvent.click(screen.getByTestId("thread-topic-rail-trigger"));
+    const rail = screen.getByTestId("thread-topic-rail");
+    expect(rail.textContent).toContain("Build authentication flow");
+    expect(rail.textContent).toContain("仅涵盖当前已加载回合");
+
+    // Toggle bookmark on u1
+    const bookmarkBtn = rail.querySelectorAll<HTMLButtonElement>(".thread-topic-rail-bookmark-btn")[1];
+    fireEvent.click(bookmarkBtn);
+    expect(onBookmarkChange).toHaveBeenCalledWith(items[1], true);
+
+    // Filter to bookmarked turns only -> only u0 remains visible in the turn list
+    fireEvent.click(screen.getByTestId("thread-bookmark-filter-toggle"));
+    const filteredList = rail.querySelector(".thread-topic-rail-items")!;
+    expect(filteredList.textContent).toContain("Build authentication flow");
+    expect(filteredList.textContent).not.toContain("Fix test coverage");
+  });
+
+  it("W10FW2-10 (W11UI-01): anchors Topic Rail inside chat pane (no body portal), keeps >8 topics, and supports 1-3 turn bookmark trigger", () => {
+    const onBookmarkChange = vi.fn();
+    const shortItems: ThreadNavigationItem[] = [
+      { id: "s0", turnKey: "t0", isLoaded: true, isHeartbeat: false, bookmarkId: "s0", isBookmarked: false,
+        getLabel: () => "Short turn topic", getPreview: () => ({ response: "Done", outputs: [] }) },
+      { id: "s1", turnKey: "t1", isLoaded: true, isHeartbeat: false, bookmarkId: "s1", isBookmarked: true,
+        getLabel: () => "Second turn topic", getPreview: () => ({ response: "Ok", outputs: [] }) },
+    ];
+    const shortFixture = transcript(shortItems);
+    const shortView = render(
+      <ThreadNavigation
+        getScrollElement={shortFixture.getScrollElement}
+        items={shortItems}
+        reducedMotion={false}
+        onBeforeScroll={() => {}}
+        onRevealItem={async () => {}}
+        onBookmarkChange={onBookmarkChange}
+      />,
+    );
+    flushFrames();
+    expect(screen.queryByRole("navigation")).toBeNull();
+    const shortTrigger = screen.getByTestId("thread-topic-rail-trigger");
+    fireEvent.click(shortTrigger);
+    const shortPanel = screen.getByTestId("thread-topic-rail");
+    expect(shortPanel.parentElement).not.toBe(document.body);
+    expect(shortPanel.closest(".thread-navigation-rail")).toBeTruthy();
+    shortView.unmount();
+
+    const topics = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta", "iota", "kappa"];
+    const manyItems: ThreadNavigationItem[] = topics.map((word, index) => ({
+      id: `m${index}`,
+      turnKey: `mt${index}`,
+      isLoaded: true,
+      isHeartbeat: false,
+      bookmarkId: `m${index}`,
+      isBookmarked: false,
+      getLabel: () => `${word}module task`,
+      getPreview: () => ({ response: "ok", outputs: [] }),
+    }));
+    const manyFixture = transcript(manyItems);
+    const manyView = render(
+      <ThreadNavigation
+        getScrollElement={manyFixture.getScrollElement}
+        items={manyItems}
+        reducedMotion={false}
+        onBeforeScroll={() => {}}
+        onRevealItem={async () => {}}
+        onBookmarkChange={onBookmarkChange}
+      />,
+    );
+    flushFrames();
+    fireEvent.click(screen.getByTestId("thread-topic-rail-trigger"));
+    const manyPanel = screen.getByTestId("thread-topic-rail");
+    expect(manyPanel.parentElement).not.toBe(document.body);
+    expect(manyPanel.closest(".thread-navigation-rail")).toBeTruthy();
+    expect(manyPanel.querySelectorAll(".thread-topic-rail-chip").length).toBeGreaterThanOrEqual(10);
+    manyView.unmount();
+  });
+
+  it("W5FE1-05: guards Alt+ArrowUp/Down inside Monaco/ProseMirror/open modals & menus, and waits via rAF after onRevealItem", async () => {
+    const items = navigationItems(4);
+    const fixture = transcript(items);
+    fixture.rows[0].remove();
+    const reveal = vi.fn(async () => {
+      // Simulate React committing the revealed node on a subsequent frame instead of synchronously
+    });
+    render(<ThreadNavigation getScrollElement={fixture.getScrollElement} items={items} reducedMotion={false} onBeforeScroll={() => {}} onRevealItem={reveal} />);
+    flushFrames();
+
+    // 1. Inside Monaco editor: Alt+ArrowDown must NOT be intercepted
+    const monaco = document.createElement("div");
+    monaco.className = "monaco-editor";
+    const monacoInput = document.createElement("textarea");
+    monaco.append(monacoInput);
+    document.body.append(monaco);
+    expect(fireEvent.keyDown(monacoInput, { key: "ArrowDown", altKey: true })).toBe(true);
+    for (const row of fixture.rows) expect(row.scrollIntoView).not.toHaveBeenCalled();
+    monaco.remove();
+
+    // 2. When a menu or modal dialog is open: Alt+ArrowDown must NOT be intercepted
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    dialog.setAttribute("aria-modal", "true");
+    document.body.append(dialog);
+    expect(fireEvent.keyDown(fixture.scroll, { key: "ArrowDown", altKey: true })).toBe(true);
+    for (const row of fixture.rows) expect(row.scrollIntoView).not.toHaveBeenCalled();
+    dialog.remove();
+
+    // 3. Deferred DOM mount after onRevealItem is waited via rAF and scrolled
+    fireEvent.click(marker(items[0].id));
+    await act(async () => { await Promise.resolve(); });
+    expect(reveal).toHaveBeenCalledOnce();
+    expect(fixture.rows[0].scrollIntoView).not.toHaveBeenCalled();
+    fixture.content.append(fixture.rows[0]);
+    flushFrames();
+    await act(async () => { await Promise.resolve(); });
+    expect(fixture.rows[0].scrollIntoView).toHaveBeenCalledExactlyOnceWith({ block: "start", behavior: "instant" });
+  });
 });

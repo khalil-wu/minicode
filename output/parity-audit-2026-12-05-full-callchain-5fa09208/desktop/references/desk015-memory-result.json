@@ -1,0 +1,107 @@
+{
+  "scope": "Source wiring plus in-memory original enablement/UI-mutation and unchanged local preferences/maintenance/IPC callback. No backend startup or disk compression is executed.",
+  "sha256": {
+    "referenceMain": "8cf69aecc1b09a8796ae3608ae5843594b2cce7bf2e3a9682527273f20774520",
+    "referenceSettings": "90bd1238254ebca0fc275a885175682f0015d2fbc624953d68968f604b2fbd55",
+    "referenceHelpers": "de9d4b32741c00f8433085c14097fc42f2a7e1d50760627f4f1488f918995e93",
+    "desktop/preferences.js": "382b7669dc530e196fe4b5cc0685e66d8660e87bf0e056bd3cef96492051dbaa",
+    "desktop/general-maintenance.js": "f8ae53aa58f57338a22f2803e307cba777ee6479b2c88f6c0d7949eebf261d72",
+    "desktop/ipc-handlers.js": "819dc9e98b550b598f34e687e9ccc192ffc4d3b4a1b5870fd6300e608dca944f"
+  },
+  "offsetsUtf16": {
+    "referenceClass": [
+      3530568,
+      3534873
+    ],
+    "callback": [
+      7998592,
+      7998784
+    ],
+    "keyHelper": [
+      70056,
+      70106
+    ]
+  },
+  "cases": [
+    {
+      "config": true,
+      "desktop": false,
+      "referenceCompress": true,
+      "localCompress": false,
+      "localCalls": []
+    },
+    {
+      "config": false,
+      "desktop": true,
+      "referenceCompress": false,
+      "localCompress": true,
+      "localCalls": [
+        {
+          "auto_archive_after_days": 0,
+          "compress_local_history": true
+        }
+      ]
+    },
+    {
+      "config": false,
+      "desktop": false,
+      "referenceCompress": false,
+      "localCompress": false,
+      "localCalls": []
+    },
+    {
+      "config": true,
+      "desktop": true,
+      "referenceCompress": true,
+      "localCompress": true,
+      "localCalls": [
+        {
+          "auto_archive_after_days": 0,
+          "compress_local_history": true
+        }
+      ]
+    }
+  ],
+  "missingConfig": [
+    {
+      "gate": false,
+      "referenceCompress": false
+    },
+    {
+      "gate": true,
+      "referenceCompress": true
+    }
+  ],
+  "referenceToggle": [
+    {
+      "method": "config/batchWrite",
+      "params": {
+        "edits": [
+          {
+            "keyPath": "features.local_thread_store_compression",
+            "value": true,
+            "mergeStrategy": "upsert"
+          }
+        ],
+        "filePath": null,
+        "expectedVersion": null
+      }
+    }
+  ],
+  "localToggle": {
+    "writes": [
+      {
+        "file": "/memory/desktop-preferences.json",
+        "localHistoryCompression": true,
+        "hasFeaturesKey": false
+      }
+    ],
+    "maintenanceCalls": [
+      {
+        "auto_archive_after_days": 0,
+        "compress_local_history": true
+      }
+    ]
+  },
+  "errors": []
+}

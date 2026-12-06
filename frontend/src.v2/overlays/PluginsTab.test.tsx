@@ -8,6 +8,16 @@ import { pushToast } from "./ToastContainer";
 import { hasActiveFocusTrap, useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
 import { PluginMarketplaceDialog } from "./PluginMarketplaceDialog";
 import { PluginsTab, PluginSettingsToolbar } from "./PluginsTab";
+import { PluginEditorPage } from "./PluginEditorPage";
+import {
+  closePluginEditor,
+  getPluginEditorRoute,
+  parsePluginEditorRoute,
+  PLUGIN_MAX_ARCHIVE_FILES,
+  PLUGIN_MAX_FILE_BYTES,
+  validatePluginContentSize,
+  validatePluginRelativePath,
+} from "../lib/plugin-editor-navigation";
 import { useAppStore } from "../stores";
 import { sendClientCommand } from "../protocol/ws-outbox";
 import type { DraftModelSelection } from "../protocol/api";
@@ -29,6 +39,13 @@ vi.mock("./ToastContainer", () => ({
 }));
 
 vi.mock("../protocol/api", () => ({
+  ApiError: class ApiError extends Error {
+    status: number;
+    constructor(status: number, message: string) {
+      super(message);
+      this.status = status;
+    }
+  },
   apiBase: () => "http://test.local",
   authHeaders: (headers?: HeadersInit) => headers ?? {},
   fetchWithTimeout: (url: string, init?: RequestInit) => new URL(url).pathname === "/api/skills/settings"
@@ -45,12 +62,33 @@ vi.mock("../protocol/ws-outbox", () => ({
   sendClientCommand: vi.fn(),
 }));
 
+const desktopFixture = vi.hoisted(() => ({
+  isDesktop: false,
+  revealPath: vi.fn(),
+  pickFiles: vi.fn(async () => [] as Array<{ kind: "file" | "folder"; name: string; path: string }>),
+}));
+
 vi.mock("../desktop/runtime", () => ({
-  desktop: () => undefined,
-  isDesktop: () => false,
+  runtime: () => undefined,
+  desktop: () => (desktopFixture.isDesktop ? {
+    revealPath: desktopFixture.revealPath,
+    attachments: { pickFiles: desktopFixture.pickFiles },
+  } : undefined),
+  isDesktop: () => desktopFixture.isDesktop,
   pickDirectory: vi.fn(),
+  revealPath: vi.fn(),
 }));
 vi.mock("../chat/messages/MarkdownRenderer", () => ({ MarkdownRenderer: ({ content }: { content: string }) => <p>{content}</p> }));
+
+const confirmInstallModal = async () => {
+  const btn = await screen.findByTestId("plugin-install-confirm");
+  fireEvent.click(btn);
+};
+
+const confirmUninstallDialog = async () => {
+  const dialog = await screen.findByRole("dialog");
+  fireEvent.click(within(dialog).getByRole("button", { name: "卸载插件" }));
+};
 
 describe("PluginsTab loading", () => {
   beforeEach(() => {
@@ -60,6 +98,9 @@ describe("PluginsTab loading", () => {
   });
 
   afterEach(() => {
+    desktopFixture.isDesktop = false;
+    desktopFixture.revealPath.mockReset();
+    desktopFixture.pickFiles.mockReset();
     cleanup();
     vi.clearAllMocks();
     vi.unstubAllGlobals();
@@ -115,6 +156,7 @@ describe("PluginsTab loading", () => {
     const install = await screen.findByRole("button", { name: "安装插件 review@team-b" });
     await waitFor(() => expect((install as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(install);
+    await confirmInstallModal();
     await waitFor(() => expect(fetch).toHaveBeenCalledWith("http://test.local/api/plugins/install", expect.objectContaining({ method: "POST", body: JSON.stringify({ plugin_name: "review", marketplace: "team-b", refresh_marketplace: false, workspace_root: "" }) })));
     await waitFor(() => expect(pushToast).toHaveBeenCalledWith(expect.stringContaining("MCP unavailable"), "warning"));
     expect(pushToast).not.toHaveBeenCalledWith("已安装插件：review", "success");
@@ -145,6 +187,7 @@ describe("PluginsTab loading", () => {
     });
     await waitFor(() => expect(action).toHaveProperty("disabled", false));
     fireEvent.click(action);
+    if (operation === "install") await confirmInstallModal();
     const failurePrefix = operation === "install" ? "插件已安装，但状态刷新失败" : "插件设置已保存，但状态刷新失败";
     await waitFor(() => expect(pushToast).toHaveBeenCalledWith(`${failurePrefix}：inventory refresh failed`, "warning"));
     expect(pushToast).toHaveBeenCalledWith(expect.stringContaining("MCP unavailable"), "warning");
@@ -175,6 +218,7 @@ describe("PluginsTab loading", () => {
     const install = await screen.findByRole("button", { name: "安装插件 review@team" });
     await waitFor(() => expect(install).toHaveProperty("disabled", false));
     fireEvent.click(install);
+    await confirmInstallModal();
     await waitFor(() => expect(pushToast).toHaveBeenCalledWith("插件安装失败：install rejected", "error"));
     expect(pushToast).not.toHaveBeenCalledWith(expect.stringContaining("插件已安装"), "warning");
     expect(sendClientCommand).not.toHaveBeenCalled();
@@ -211,8 +255,11 @@ describe("PluginsTab loading", () => {
     const entry = await screen.findByRole("button", { name: `${operation === "install" ? "安装插件" : "查看插件详情"} ${pluginA.id}` });
     await waitFor(() => expect(entry).toHaveProperty("disabled", false));
     fireEvent.click(entry);
-    if (operation !== "install") {
+    if (operation === "install") {
+      await confirmInstallModal();
+    } else {
       fireEvent.click(await screen.findByRole("button", { name: operation === "state" ? "启用插件" : "卸载插件", exact: true }));
+      if (operation === "remove") await confirmUninstallDialog();
     }
     await waitFor(() => expect(writes).toBe(1));
     if (order === "return-c") {
@@ -256,7 +303,7 @@ describe("PluginsTab loading", () => {
     expect(writes).toBe(1);
   });
 
-  it("uninstalls directly without extra confirmation, retains its committed outcome on read failure, and retries without deleting twice", async () => {
+  it("UI13-07: confirms before uninstalling, retains its committed outcome on read failure, and retries without deleting twice", async () => {
     const plugin = { id: "review@team", name: "review", path: "/plugins/review", enabled: true, managed: true };
     let removed = false, failInventory = true;
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -272,7 +319,7 @@ describe("PluginsTab loading", () => {
     const remove = await screen.findByRole("button", { name: "卸载插件", exact: true });
     await waitFor(() => expect(remove).toHaveProperty("disabled", false));
     fireEvent.click(remove);
-    expect(screen.queryByRole("dialog", { name: "卸载插件" })).toBeNull();
+    await confirmUninstallDialog();
     await waitFor(() => expect(pushToast).toHaveBeenCalledWith("插件已卸载，但状态刷新失败：inventory refresh failed", "warning"));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(sendClientCommand).toHaveBeenCalledWith({ type: "mcp.list" }, { silent: true });
@@ -540,8 +587,10 @@ describe("PluginsTab loading", () => {
     render(<PluginsTab catalog />);
     const install = await screen.findByRole("button", { name: "安装插件 review@public" });
     await waitFor(() => expect(install).toHaveProperty("disabled", false));
-    fireEvent.click(install); fireEvent.click(install);
-    expect(writes).toBe(1);
+    fireEvent.click(install);
+    const confirmBtn = await screen.findByTestId("plugin-install-confirm");
+    fireEvent.click(confirmBtn); fireEvent.click(confirmBtn);
+    await waitFor(() => expect(writes).toBe(1));
     expect(install.querySelector(".settings-spin")).toBeTruthy();
     committed = true; await act(async () => commit(Response.json({ plugins: [installed] })));
     await waitFor(() => expect(finishInventory).toBeTypeOf("function"));
@@ -630,14 +679,18 @@ describe("PluginsTab loading", () => {
     expect(vi.mocked(fetch).mock.calls.filter(([input]) => String(input) === "http://test.local/api/plugins?workspace_root=C%3A%2Fproject")).toHaveLength(2);
   });
 
-  it("keeps the shared toolbar limited to source actions and routes each enabled menu item", () => {
+  it("keeps the shared toolbar actions and routes each enabled menu item including Create plugin", () => {
     const marketplace = vi.fn();
     const mcp = vi.fn();
-    render(<PluginSettingsToolbar onAddMarketplace={marketplace} onAddMcpServer={mcp} />);
+    const createPlugin = vi.fn();
+    render(<PluginSettingsToolbar onAddMarketplace={marketplace} onAddMcpServer={mcp} onCreatePlugin={createPlugin} />);
     expect(screen.getAllByRole("button")).toHaveLength(2);
     fireEvent.click(screen.getByRole("button", { name: "添加", exact: true }));
     expect(screen.getAllByRole("menuitem")).toHaveLength(3);
-    expect(screen.getByRole("menuitem", { name: "创建插件" })).toHaveProperty("disabled", true);
+    expect(screen.getByRole("menuitem", { name: "创建插件" })).toHaveProperty("disabled", false);
+    fireEvent.click(screen.getByRole("menuitem", { name: "创建插件" }));
+    expect(createPlugin).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole("button", { name: "添加", exact: true }));
     fireEvent.click(screen.getByRole("menuitem", { name: "添加插件市场" }));
     expect(marketplace).toHaveBeenCalledOnce();
     fireEvent.click(screen.getByRole("button", { name: "添加", exact: true }));
@@ -695,6 +748,7 @@ describe("PluginsTab loading", () => {
     const install = await screen.findByRole("button", { name: "安装插件 review@team" });
     await waitFor(() => expect(install).toHaveProperty("disabled", false));
     fireEvent.click(install);
+    await confirmInstallModal();
     await waitFor(() => expect(writes).toBe(1));
     view.rerender(consumers(true));
     await waitFor(() => expect(reads).toBe(2));
@@ -927,18 +981,19 @@ describe("PluginsTab loading", () => {
     expect(screen.queryByRole("button", { name: "卸载插件", exact: true })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "返回插件列表" }));
 
-    // Open local plugin details and click uninstall once -> immediate DELETE, fails cleanly, remains retryable
+    // Open local plugin details and click uninstall -> confirms via dialog, fails cleanly, remains retryable
     fireEvent.click(await screen.findByRole("button", { name: `查看插件详情 ${localPlugin.id}` }));
     const uninstallBtn = await screen.findByRole("button", { name: "卸载插件", exact: true });
     fireEvent.click(uninstallBtn);
-    expect(screen.queryByRole("dialog", { name: "卸载插件" })).toBeNull();
+    await confirmUninstallDialog();
     await waitFor(() => expect(pushToast).toHaveBeenCalledWith(expect.stringContaining("temporary uninstall error"), "error"));
     expect(uninstallBtn).toHaveProperty("disabled", false);
 
-    // Retry once -> enters pending immediately (disabled against double click), single DELETE submitted
+    // Retry once -> confirms, enters pending immediately (disabled against double click), single DELETE submitted
     fireEvent.click(uninstallBtn);
+    await confirmUninstallDialog();
+    await waitFor(() => expect(uninstallBtn).toHaveProperty("disabled", true));
     fireEvent.click(uninstallBtn);
-    expect(uninstallBtn).toHaveProperty("disabled", true);
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(fetchMock.mock.calls.filter(([, init]) => init?.method === "DELETE")).toHaveLength(2);
 
@@ -996,5 +1051,572 @@ describe("PluginsTab loading", () => {
     expect(screen.queryByText("No plugins found")).toBeNull();
     expect(screen.getByText("Alpha Helper")).toBeTruthy();
     expect(screen.getByText("Beta Helper")).toBeTruthy();
+  });
+
+  it("W8FE1-02: validates plugin file paths, size limits, and parses /plugins/:id/edit and /skills/manage/plugins/:id routes", () => {
+    expect(validatePluginRelativePath("../escape.json", [], false).ok).toBe(false);
+    expect(validatePluginRelativePath("/abs/path.json", [], false).ok).toBe(false);
+    expect(validatePluginRelativePath("C:/bad.json", [], false).ok).toBe(false);
+    expect(validatePluginRelativePath("CON", [], false).ok).toBe(false);
+    expect(validatePluginRelativePath("skills/dup.md", ["skills/dup.md"], false).ok).toBe(false);
+    expect(validatePluginRelativePath("skills/new-skill/SKILL.md", ["plugin.json"], false)).toMatchObject({
+      ok: true,
+      normalized: "skills/new-skill/SKILL.md",
+    });
+
+    expect(validatePluginContentSize("x".repeat(PLUGIN_MAX_FILE_BYTES + 1), { currentFileCount: 1, currentTotalBytes: 0 }).ok).toBe(false);
+    expect(validatePluginContentSize("hello", { currentFileCount: PLUGIN_MAX_ARCHIVE_FILES, currentTotalBytes: 0, isNewFile: true }).ok).toBe(false);
+    expect(validatePluginContentSize("hello", { currentFileCount: 10, currentTotalBytes: 4096 }).ok).toBe(true);
+
+    expect(parsePluginEditorRoute("/plugins/demo%40local/edit")).toEqual({ pluginId: "demo@local", mode: "edit" });
+    expect(parsePluginEditorRoute("/skills/manage/plugins/demo%40local")).toEqual({ pluginId: "demo@local", mode: "manage" });
+    expect(parsePluginEditorRoute("/", "#/plugins/hash-plugin/edit")).toEqual({ pluginId: "hash-plugin", mode: "edit" });
+    expect(parsePluginEditorRoute("/other/page")).toBeNull();
+    // W10FW8-08: malformed percent-encoding returns null without throwing URIError
+    expect(() => parsePluginEditorRoute("/plugins/%E0%A4%A/edit")).not.toThrow();
+    expect(parsePluginEditorRoute("/plugins/%E0%A4%A/edit")).toBeNull();
+    expect(parsePluginEditorRoute("/skills/manage/plugins/%E0%A4%A")).toBeNull();
+  });
+
+  it("W8FE1-02: opens PluginEditorPage from installed plugin detail and completes CRUD/save/validate/package/agent handoff via allowlisted /api/plugins/{id}/files/* endpoints", async () => {
+    closePluginEditor();
+    const installed = {
+      id: "demo@local",
+      name: "demo",
+      displayName: "Demo Plugin",
+      version: "1.0.0",
+      description: "Initial description",
+      path: "/Users/me/.minicode/extensions/plugins/installed/demo",
+      enabled: true,
+    };
+    const manifestJson = JSON.stringify({
+      name: "demo",
+      version: "1.0.0",
+      description: "Initial description",
+      interface: {
+        displayName: "Demo Plugin",
+        shortDescription: "Short",
+        category: "Developer Tools",
+        capabilities: ["Interactive"],
+        defaultPrompt: ["Run demo"],
+      },
+    }, null, 2);
+
+    const fileWrites: Array<{ path: string; expected_etag?: string; content: string; workspace_root?: string }> = [];
+    const mkdirCalls: Array<{ path: string }> = [];
+    const renameCalls: Array<{ from_path: string; to_path: string }> = [];
+    const deleteCalls: string[] = [];
+    const workspaceApiCalls: string[] = [];
+    let treeFiles = [
+      { name: "plugin.json", path: "plugin.json", is_dir: false, size_bytes: manifestJson.length, depth: 0 },
+      { name: "skills", path: "skills", is_dir: true, size_bytes: 0, depth: 0 },
+      { name: "SKILL.md", path: "skills/SKILL.md", is_dir: false, size_bytes: 42, depth: 1 },
+    ];
+    const encodedId = encodeURIComponent(installed.id);
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname.startsWith("/api/workspace/")) {
+        workspaceApiCalls.push(url.pathname);
+        return new Response(JSON.stringify({ detail: "Forbidden workspace API must not be used" }), { status: 403 });
+      }
+      if (url.pathname === "/api/plugins/marketplaces") {
+        return Response.json({ marketplaces: [] });
+      }
+      if (url.pathname === "/api/plugins") {
+        return Response.json({ plugins: [installed] });
+      }
+      if (url.pathname === `/api/plugins/${encodedId}/files/tree` && (!init?.method || init.method === "GET")) {
+        return Response.json({
+          plugin_id: installed.id,
+          root: installed.path,
+          editable: true,
+          files: treeFiles,
+        });
+      }
+      if (url.pathname === `/api/plugins/${encodedId}/files/content` && (!init?.method || init.method === "GET")) {
+        const reqPath = url.searchParams.get("path") || "";
+        return Response.json({
+          plugin_id: installed.id,
+          path: reqPath,
+          editable: true,
+          content: reqPath === "plugin.json" ? manifestJson : "# Skill",
+          etag: "sha-initial-1",
+          content_hash: "sha-initial-1",
+          size_bytes: manifestJson.length,
+        });
+      }
+      if (url.pathname === `/api/plugins/${encodedId}/files/content` && init?.method === "PUT") {
+        const body = JSON.parse(String(init.body || "{}")) as {
+          path: string;
+          expected_etag?: string;
+          content: string;
+          workspace_root?: string;
+        };
+        fileWrites.push(body);
+        if (body.expected_etag === "") {
+          treeFiles = [
+            ...treeFiles,
+            { name: body.path.split("/").pop() || body.path, path: body.path, is_dir: false, size_bytes: body.content.length, depth: 0 },
+          ];
+        }
+        return Response.json({
+          plugin_id: installed.id,
+          path: body.path,
+          created: body.expected_etag === "",
+          etag: "sha-updated-2",
+          content_hash: "sha-updated-2",
+          size_bytes: body.content.length,
+        });
+      }
+      if (url.pathname === `/api/plugins/${encodedId}/files/mkdir` && init?.method === "POST") {
+        const body = JSON.parse(String(init.body || "{}")) as { path: string };
+        mkdirCalls.push(body);
+        treeFiles = [...treeFiles, { name: body.path, path: body.path, is_dir: true, size_bytes: 0, depth: 0 }];
+        return Response.json({ plugin_id: installed.id, path: body.path, created: true });
+      }
+      if (url.pathname === `/api/plugins/${encodedId}/files/rename` && init?.method === "POST") {
+        const body = JSON.parse(String(init.body || "{}")) as { from_path: string; to_path: string };
+        renameCalls.push(body);
+        treeFiles = treeFiles.map((f) => (f.path === body.from_path ? { ...f, path: body.to_path, name: body.to_path } : f));
+        return Response.json({ plugin_id: installed.id, from_path: body.from_path, to_path: body.to_path });
+      }
+      if (url.pathname === `/api/plugins/${encodedId}/files` && init?.method === "DELETE") {
+        const delPath = url.searchParams.get("path") || "";
+        deleteCalls.push(delPath);
+        treeFiles = treeFiles.filter((f) => f.path !== delPath);
+        return Response.json({ plugin_id: installed.id, path: delPath, deleted: true });
+      }
+      if (url.pathname === "/api/plugins/validate" && init?.method === "POST") {
+        return Response.json({
+          ok: true,
+          plugin: { name: "demo", version: "1.2.0", file_count: 2, total_bytes: 512, skill_count: 1, mcp_server_count: 0 },
+          warnings: [],
+          errors: [],
+          excluded: [],
+        });
+      }
+      if (url.pathname === "/api/plugins/package" && init?.method === "POST") {
+        return Response.json({
+          ok: true,
+          package: { name: "demo-1.2.0.zip", path: "/tmp/demo-1.2.0.zip", file_count: 2, total_bytes: 1024 },
+        });
+      }
+      return Response.json({});
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    useAppStore.setState({ workingDirectory: "/workspace", draft: "" });
+
+    // 1. Entry from PluginsTab installed detail opens PluginEditorRoute
+    const tabView = render(<LanguageProvider locale="zh-CN"><PluginsTab active /></LanguageProvider>);
+    fireEvent.click(await screen.findByRole("button", { name: "查看插件详情 demo@local" }));
+    fireEvent.click(screen.getByTestId("plugin-detail-edit"));
+    expect(getPluginEditorRoute()).toMatchObject({ pluginId: "demo@local", pluginPath: installed.path, mode: "edit" });
+    tabView.unmount();
+
+    // 2. Render PluginEditorPage for installed plugin in STATE_ROOT (editable: true!) and run manifest edit -> save -> create/mkdir/rename -> validate -> package -> Agent handoff
+    render(
+      <LanguageProvider locale="zh-CN">
+        <PluginEditorPage target={{ pluginId: "demo@local", pluginPath: installed.path, pluginName: "Demo Plugin", mode: "edit" }} />
+      </LanguageProvider>,
+    );
+    expect(await screen.findByTestId("plugin-manifest-form")).toBeTruthy();
+    expect(screen.queryByTestId("plugin-readonly-banner")).toBeNull();
+
+    const versionInput = screen.getByDisplayValue("1.0.0") as HTMLInputElement;
+    fireEvent.change(versionInput, { target: { value: "1.2.0" } });
+
+    fireEvent.click(screen.getByRole("button", { name: /保存/ }));
+    await waitFor(() => expect(fileWrites).toHaveLength(1));
+    expect(fileWrites[0].path).toBe("plugin.json");
+    expect(fileWrites[0].expected_etag).toBe("sha-initial-1");
+    expect(fileWrites[0].workspace_root).toBe("/workspace");
+    expect(JSON.parse(fileWrites[0].content)).toMatchObject({ name: "demo", version: "1.2.0" });
+
+    // Create folder via POST /api/plugins/{id}/files/mkdir
+    fireEvent.click(screen.getByRole("button", { name: "新建文件夹" }));
+    fireEvent.change(screen.getByLabelText("新文件夹相对路径"), { target: { value: "scripts" } });
+    fireEvent.click(screen.getByRole("button", { name: "创建" }));
+    await waitFor(() => expect(mkdirCalls).toEqual([{ path: "scripts", workspace_root: "/workspace" }]));
+
+    // Create file via PUT /api/plugins/{id}/files/content with expected_etag=""
+    fireEvent.click(screen.getByRole("button", { name: "新建文件" }));
+    fireEvent.change(screen.getByLabelText("新文件相对路径"), { target: { value: "notes.md" } });
+    fireEvent.click(screen.getByRole("button", { name: "创建" }));
+    await waitFor(() => expect(fileWrites).toHaveLength(2));
+    expect(fileWrites[1]).toMatchObject({ path: "notes.md", expected_etag: "" });
+
+    // Rename file via POST /api/plugins/{id}/files/rename
+    fireEvent.click(await screen.findByRole("button", { name: "重命名 notes.md" }));
+    fireEvent.change(screen.getByLabelText("重命名路径"), { target: { value: "README.md" } });
+    fireEvent.click(screen.getByRole("button", { name: "重命名" }));
+    await waitFor(() => expect(renameCalls).toEqual([{ from_path: "notes.md", to_path: "README.md", workspace_root: "/workspace" }]));
+
+    // Never falls back to /api/workspace/*
+    expect(workspaceApiCalls).toEqual([]);
+    expect(deleteCalls).toEqual([]);
+
+    fireEvent.click(screen.getByRole("button", { name: /校验插件/ }));
+    expect(await screen.findByTestId("plugin-validation-report")).toBeTruthy();
+    expect(screen.getByTestId("plugin-validation-report").textContent).toContain("校验通过");
+
+    fireEvent.click(screen.getByRole("button", { name: /导出 ZIP/ }));
+    expect(await screen.findByTestId("plugin-package-report")).toBeTruthy();
+    expect(screen.getByTestId("plugin-package-report").textContent).toContain("/tmp/demo-1.2.0.zip");
+
+    fireEvent.click(screen.getByRole("button", { name: /用智能体编辑/ }));
+    expect(useAppStore.getState().draft).toContain(installed.path);
+    expect(useAppStore.getState().draft).toContain("README.md");
+    closePluginEditor();
+  });
+
+  it("W10FW8-06 + W10FW8-07 + W8FE1-02: handles 409 etag conflict with reload, editable=false bundled read-only preview, and 413/415 content errors", async () => {
+    const manifestV1 = JSON.stringify({ name: "demo", version: "1.0.0" }, null, 2);
+    const manifestV2 = JSON.stringify({ name: "demo", version: "2.0.0" }, null, 2);
+    const demoId = encodeURIComponent("demo@local");
+    let readCount = 0;
+
+    // Part A: 409 etag conflict on PUT /api/plugins/{id}/files/content + reload from disk
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/api/plugins") return Response.json({ plugins: [] });
+      if (url.pathname === `/api/plugins/${demoId}/files/tree`) {
+        return Response.json({
+          plugin_id: "demo@local",
+          root: "/Users/me/.minicode/extensions/plugins/installed/demo",
+          editable: true,
+          files: [
+            { name: "plugin.json", path: "plugin.json", is_dir: false, size_bytes: manifestV1.length, depth: 0 },
+            { name: "icon.png", path: "icon.png", is_dir: false, size_bytes: 512, depth: 0 },
+            { name: "huge.txt", path: "huge.txt", is_dir: false, size_bytes: 2 * 1024 * 1024, depth: 0 },
+          ],
+        });
+      }
+      if (url.pathname === `/api/plugins/${demoId}/files/content` && (!init?.method || init.method === "GET")) {
+        const reqPath = url.searchParams.get("path") || "";
+        if (reqPath === "icon.png") {
+          return new Response(JSON.stringify({ detail: "Binary or non-UTF-8 plugin files cannot be edited as text." }), { status: 415 });
+        }
+        if (reqPath === "huge.txt") {
+          return new Response(JSON.stringify({ detail: "Plugin file exceeds 1 MiB editor limit." }), { status: 413 });
+        }
+        if (reqPath !== "plugin.json") {
+          return new Response(JSON.stringify({ detail: "Not Found" }), { status: 404 });
+        }
+        readCount += 1;
+        return Response.json({
+          plugin_id: "demo@local",
+          path: "plugin.json",
+          editable: true,
+          content: readCount === 1 ? manifestV1 : manifestV2,
+          etag: readCount === 1 ? "etag-v1" : "etag-v2",
+          content_hash: readCount === 1 ? "etag-v1" : "etag-v2",
+        });
+      }
+      if (url.pathname === `/api/plugins/${demoId}/files/content` && init?.method === "PUT") {
+        return new Response(
+          JSON.stringify({ detail: "Plugin file changed on disk since it was loaded (etag conflict)." }),
+          { status: 409, headers: { "content-type": "application/json" } },
+        );
+      }
+      return Response.json({});
+    }));
+
+    const conflictView = render(
+      <LanguageProvider locale="zh-CN">
+        <PluginEditorPage target={{ pluginId: "demo@local", pluginPath: "/Users/me/.minicode/extensions/plugins/installed/demo", pluginName: "Demo", mode: "edit" }} />
+      </LanguageProvider>,
+    );
+    expect(await screen.findByTestId("plugin-manifest-form")).toBeTruthy();
+    fireEvent.change(screen.getByDisplayValue("1.0.0"), { target: { value: "1.1.0" } });
+    fireEvent.click(screen.getByRole("button", { name: /保存/ }));
+    expect(await screen.findByTestId("plugin-save-conflict")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("plugin-conflict-reload"));
+    expect(await screen.findByDisplayValue("2.0.0")).toBeTruthy();
+
+    // 415 binary & 413 oversized file errors surface cleanly
+    fireEvent.click(screen.getByRole("button", { name: "icon.png" }));
+    expect(await screen.findByText(/二进制或非 UTF-8 文件不支持文本编辑/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "huge.txt" }));
+    expect(await screen.findByText(/文件超出 1 MiB 文本编辑上限/)).toBeTruthy();
+    conflictView.unmount();
+
+    // Part B: bundled/untrusted plugin returns editable: false -> read-only banner + content still readable + write actions disabled
+    const sysId = encodeURIComponent("sys@bundled");
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/api/plugins") return Response.json({ plugins: [] });
+      if (url.pathname === `/api/plugins/${sysId}/files/tree`) {
+        return Response.json({
+          plugin_id: "sys@bundled",
+          root: "/app/bundled/plugins/sys",
+          editable: false,
+          files: [{ name: "plugin.json", path: "plugin.json", is_dir: false, size_bytes: 32, depth: 0 }],
+        });
+      }
+      if (url.pathname === `/api/plugins/${sysId}/files/content`) {
+        return Response.json({
+          plugin_id: "sys@bundled",
+          path: "plugin.json",
+          editable: false,
+          content: JSON.stringify({ name: "sys", version: "1.0.0" }),
+          etag: "bundled-etag",
+        });
+      }
+      if (url.pathname === "/api/plugins/validate") {
+        return Response.json({ ok: true, warnings: [], errors: [], excluded: [], plugin: { name: "sys", file_count: 1, total_bytes: 100 } });
+      }
+      return Response.json({});
+    }));
+
+    render(
+      <LanguageProvider locale="zh-CN">
+        <PluginEditorPage
+          target={{
+            pluginId: "sys@bundled",
+            pluginPath: "/app/bundled/plugins/sys",
+            pluginName: "Sys Plugin",
+            mode: "edit",
+          }}
+        />
+      </LanguageProvider>,
+    );
+    expect(await screen.findByTestId("plugin-readonly-banner")).toBeTruthy();
+    // Bundled plugin content is still viewable in read-only mode
+    expect((await screen.findByDisplayValue("sys") as HTMLInputElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "新建文件" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "新建文件夹" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: /保存/ }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: /校验插件/ }));
+    expect(await screen.findByTestId("plugin-validation-report")).toBeTruthy();
+  });
+
+  it("AUDIT261204-W5CSS-02: enforces WCAG-safe semantic token pairings across AccountMenu, EditorChrome, and PluginsTab CSS", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { resolve } = await import("node:path");
+    const accountCss = readFileSync(resolve(__dirname, "../shell/AccountMenu.css"), "utf8");
+    const editorCss = readFileSync(resolve(__dirname, "../panels/EditorChrome.css"), "utf8");
+    const pluginsCss = readFileSync(resolve(__dirname, "./PluginsTab.css"), "utf8");
+
+    // 1. AccountMenu primary solid button must pair --text-primary with --surface-page, never --text-on-accent.
+    const accountPrimaryBlock = accountCss.match(/\.mc-account-inline-btn\.is-primary[\s\S]*?\}/)?.[0] ?? "";
+    expect(accountPrimaryBlock).toContain("background: var(--text-primary);");
+    expect(accountPrimaryBlock).toContain("color: var(--surface-page);");
+    expect(accountPrimaryBlock).not.toContain("var(--text-on-accent)");
+
+    // 2. EditorChrome Next-Edit accept button must pair --accent-primary with --text-on-accent, never --surface-base.
+    const nextEditAcceptLine = editorCss.match(/\.mc-next-edit-btn-accept\s*\{[^}]*\}/)?.[0] ?? "";
+    expect(nextEditAcceptLine).toContain("background: var(--accent-primary);");
+    expect(nextEditAcceptLine).toContain("color: var(--text-on-accent);");
+    expect(nextEditAcceptLine).not.toContain("color: var(--surface-base)");
+
+    // 3. PluginsTab switch thumb must not use --surface-base on dark tracks, must provide disabled state, and must not reference removed --prose-font-size.
+    expect(pluginsCss).not.toContain("--prose-font-size");
+    const switchThumbRule = pluginsCss.match(/\.plugin-switch i\s*\{[^}]*\}/)?.[0] ?? "";
+    expect(switchThumbRule).toContain("background: var(--text-primary);");
+    expect(switchThumbRule).not.toContain("var(--surface-base)");
+    expect(pluginsCss).toContain(".plugin-switch input:checked + span i { transform: translateX(12px); background: var(--text-on-accent); }");
+    expect(pluginsCss).toContain(".plugin-switch:has(input:disabled) { cursor: not-allowed; }");
+    expect(pluginsCss).toContain(".plugin-switch input:disabled + span { opacity: 0.45; cursor: not-allowed; }");
+  });
+
+  it("F-W10b-1 (W5CSS/W6CSS/W7CSS): enforces semantic tokens, portal z-dialog, focus rings, reduced-motion guards, and zero ghost tokens", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { resolve } = await import("node:path");
+    const readCss = (rel: string) => readFileSync(resolve(__dirname, rel), "utf8");
+
+    // W5CSS-03..10
+    expect(readCss("./PullRequestsModal.css")).toContain("#root .unified-search-dialog.command-palette-surface.mc-pr-dialog");
+    expect(readCss("./PullRequestsModal.css")).toContain(".mc-pr-topbar .mc-icon-btn");
+    expect(readCss("../panels/LiveMarkdownEditor.css")).not.toContain("--hover-bg");
+    expect(readCss("../components/image-preview/image-view-dialog.css")).toContain("z-index: var(--z-dialog)");
+    expect(readCss("../panels/EditorChrome.css")).toContain("z-index: var(--z-dialog)");
+    expect(readCss("./PluginsTab.css")).toContain("z-index: var(--z-dialog)");
+    expect(readCss("./PluginsTab.css")).not.toContain("#1878c4");
+    expect(readCss("./StorageTab.css")).not.toContain("#0285ff");
+    expect(readCss("./StorageTab.css")).toContain("var(--dialog-overlay)");
+    expect(readCss("./SkillsMarketplace.css")).toContain(".skills-search:focus-within");
+    expect(readCss("../chat/InlineAgentPrompt.css")).toContain(".inline-request-input:focus-within");
+    expect(readCss("../chat/visualizations/visualizations.css")).toContain("prefers-reduced-motion: reduce");
+    expect(readCss("../panels/BrowserPanel.css")).toContain("@media (hover: none), (pointer: coarse)");
+    expect(readCss("../shell/tabs/SourcesTab.css")).toContain("@media (hover: none), (pointer: coarse)");
+
+    // W6CSS-03/04/07/08/09
+    expect(readCss("./FileTypeHandlersTab.css")).not.toContain("--bg-hover");
+    expect(readCss("./FileTypeHandlersTab.css")).not.toContain("--text-danger");
+    expect(readCss("./BrowserIntegrationTab.css")).not.toContain("--surface-subtle");
+    expect(readCss("./BrowserIntegrationTab.css")).toContain('.settings-browser-permission-form input[aria-invalid="true"]');
+    expect(readCss("./ClearBrowsingDataDialog.css")).toContain(".mc-clear-data-dialog .settings-row-title");
+    expect(readCss("./thread-automation-panel.css")).toContain("z-index: var(--z-dialog)");
+    expect(readCss("./thread-automation-panel.css")).toContain("background: var(--dialog-overlay)");
+    expect(readCss("../chat/visualizations/visualization-prompt.css")).toContain(".mc-visualization-link-form:focus-within");
+    expect(readCss("./AppearanceThemeSharing.css")).not.toContain("prefers-reduced-motion: no-preference");
+    expect(readCss("./AppearanceThemeSharing.css")).toContain('html[data-reduced-motion="true"] .appearance-theme-import-spinner');
+    expect(readCss("../chat/components/turn-plan-progress.css")).toContain('html[data-reduced-motion="true"] .turn-plan-pill');
+    expect(readCss("./ImportSettingsTab.css")).not.toContain("#339cff");
+    expect(readCss("./ImportSettingsTab.css")).not.toContain("#da6a44");
+    expect(readCss("./GeneralTab.css")).toContain(".settings-open-source-back:hover:not(:disabled)");
+
+    // W7CSS-02/03/04/05/07/08
+    const sharedCss = readCss("../styles/shared-controls.css");
+    expect(sharedCss).toContain(".settings-inline-error");
+    expect(sharedCss).toContain(".settings-text-button");
+    expect(readCss("./ConnectionsTab.css")).toContain(".remote-connection-dialog .mc-icon-btn");
+    expect(readCss("./RemoteDirectoryPicker.css")).toContain(".remote-directory-dialog .mc-icon-btn");
+    expect(readCss("./SourcePetsTab.css")).toContain(".settings-pet-customize-dialog .mc-icon-btn");
+    expect(readCss("./BedrockSetup.css")).toContain('.bedrock-setup-content p[role="alert"]');
+    expect(readCss("../chat/components/AsyncUserMessage.css")).not.toContain("--prose-font-size");
+    expect(readCss("./HooksTab.css")).not.toContain("--motion-duration-fast");
+    expect(readCss("../chat/diff/ChangesBranchComparison.css")).not.toContain("--viewer-control-height");
+    const filesTreeCss = readCss("../shell/tabs/ConversationFilesTree.css");
+    expect(filesTreeCss).not.toContain("!important");
+    expect(filesTreeCss).toContain(".mc-file-tree-filter:focus-within");
+    expect(filesTreeCss).toContain("--diff-added-foreground");
+    expect(readCss("../panels/PreviewServerManager.css")).toContain("z-index: var(--z-context-menu)");
+    expect(readCss("./SkillDetailsDialog.css")).toContain("z-index: var(--z-dialog)");
+    expect(readCss("./SkillDetailsDialog.css")).not.toContain("background: white");
+    expect(readCss("../panels/WorkspaceSearchPanel.css")).toContain("z-index:var(--z-dialog)");
+    expect(readCss("../composer/CodeReviewMenu.css")).toContain("z-index: var(--z-dropdown)");
+    expect(readCss("../composer/GuardianApprovalMenu.css")).toContain("z-index: var(--z-dropdown)");
+    expect(readCss("../chat/components/user-image-attachments.css")).not.toContain("prefers-reduced-motion: no-preference");
+    expect(readCss("./SourceEnvironmentsTab.css")).toContain('html[data-reduced-motion="true"] .source-environment-project-loading > svg');
+    expect(readCss("../desktop/mini-quick-chat.css")).toContain("@media (hover: none), (pointer: coarse)");
+    expect(readCss("../chat/cells/guardian-review.css")).toContain("@media (hover: none), (pointer: coarse)");
+  });
+
+  it("UI13-07 & W11UI-27: opens PluginInstallModal with Computer Use opt-in, shows Connect Apps checklist & onboarding card, inspects App Tools config.toml key path, exports ZIP, and renders 404 Not Found state", async () => {
+    const cuaCatalog = {
+      id: "computer-use@team",
+      name: "computer-use",
+      version: "1.0.0",
+      capabilities: ["computer-use"],
+      mcp_server_names: ["cua_server"],
+      skill_summaries: [{ name: "setup-cua", displayName: "Setup CUA", description: "Configure CUA" }],
+      app_count: 1,
+      interface: { displayName: "Computer Use Pro", shortDescription: "Automate desktop apps" },
+    };
+    const installedCua = {
+      id: "computer-use@team",
+      name: "computer-use",
+      displayName: "Computer Use Pro",
+      path: "/plugins/computer-use",
+      marketplace: "team",
+      enabled: true,
+      managed: true,
+      mcp_server_count: 1,
+      mcp_server_names: ["cua_server"],
+      app_count: 1,
+      skill_count: 1,
+    };
+    let installed = false;
+    let packageCalled = false;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/marketplaces")) {
+        return Response.json({
+          marketplaces: [{ name: "team", directory: "personal", status: "ready", source: { source: "directory", path: "/local" }, plugins: [cuaCatalog] }],
+        });
+      }
+      if (url.pathname.endsWith("/install") && init?.method === "POST") {
+        installed = true;
+        return Response.json({ plugins: [installedCua], runtime_refresh: { ok: true } });
+      }
+      if (url.pathname.endsWith("/package") && init?.method === "POST") {
+        packageCalled = true;
+        return Response.json({ archive_path: "/tmp/computer-use.zip" });
+      }
+      if (url.pathname === "/api/apps") {
+        return Response.json({
+          apps: [{ id: "desktop_ctrl", name: "Desktop Controller", enabled: false, callable: false, plugin_ids: ["computer-use@team"] }],
+          installed_ids: ["desktop_ctrl"],
+          disabled_ids: ["desktop_ctrl"],
+          route_available: true,
+        });
+      }
+      return Response.json({ plugins: installed ? [installedCua] : [] });
+    }));
+
+    render(<PluginsTab catalog />);
+    fireEvent.click(screen.getByRole("tab", { name: "个人", exact: true }));
+    const installBtn = await screen.findByRole("button", { name: "安装插件 computer-use@team" });
+    fireEvent.click(installBtn);
+
+    // Install preview modal requires Computer Use opt-in before Confirm is enabled
+    const optIn = await screen.findByTestId("plugin-install-computer-use-optin");
+    const confirmBtn = screen.getByTestId("plugin-install-confirm") as HTMLButtonElement;
+    expect(confirmBtn.disabled).toBe(true);
+    fireEvent.click(optIn.querySelector("input")!);
+    expect(confirmBtn.disabled).toBe(false);
+    fireEvent.click(confirmBtn);
+
+    // Post-install Connect Apps step + Onboarding card appear
+    expect(await screen.findByTestId("plugin-install-connect-apps")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "完成" }));
+    expect(await screen.findByTestId("plugin-onboarding-card")).toBeTruthy();
+
+    // Open detail -> MCP Settings + Export ZIP + App Tools diagnostic config.toml key path
+    fireEvent.click(screen.getByRole("button", { name: "查看插件详情 computer-use@team" }));
+    expect(await screen.findByTestId("plugin-detail-settings")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("plugin-detail-export-zip"));
+    await waitFor(() => expect(packageCalled).toBe(true));
+
+    fireEvent.click(screen.getByTestId("plugin-detail-app-tools"));
+    expect(await screen.findByTestId("plugin-app-tools-dialog")).toBeTruthy();
+    expect((await screen.findByTestId("plugin-app-recovery-key-desktop_ctrl")).textContent).toContain("apps.desktop_ctrl.enabled = true");
+    fireEvent.click(within(screen.getByTestId("plugin-app-tools-dialog")).getAllByRole("button", { name: "关闭" })[0]);
+
+    // 404 Not Found state for unknown requested plugin id
+    act(() => useAppStore.setState({ skillsMarketplaceSelectedPluginId: "missing@unknown" }));
+    expect(await screen.findByTestId("plugin-detail-not-found")).toBeTruthy();
+  });
+
+  it("W15A-HOLD-02: parses nested package.path from POST /api/plugins/package (revealing in desktop) and imports desktop .zip archives via attachments.pickFiles", async () => {
+    desktopFixture.isDesktop = true;
+    desktopFixture.pickFiles.mockResolvedValue([
+      { kind: "file", name: "demo.zip", path: "/Users/dev/Downloads/demo.zip" },
+    ]);
+    const installedPlugin = {
+      id: "demo@local",
+      name: "demo",
+      displayName: "Demo Plugin",
+      path: "/plugins/demo",
+      enabled: true,
+      managed: true,
+    };
+    const importBodies: Array<Record<string, unknown>> = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/marketplaces")) return Response.json({ marketplaces: [] });
+      if (url.pathname.endsWith("/package") && init?.method === "POST") {
+        // Exact backend/plugins/package.py:174-186 nested response shape
+        return Response.json({
+          ok: true,
+          package: { name: "demo.zip", path: "/tmp/exports/demo.zip", file_count: 4, total_bytes: 2048 },
+          validation: { ok: true, errors: [], warnings: [] },
+        });
+      }
+      if (url.pathname.endsWith("/import") && init?.method === "POST") {
+        importBodies.push(JSON.parse(String(init.body)));
+        return Response.json({ plugins: [installedPlugin], runtime_refresh: { ok: true } });
+      }
+      return Response.json({ plugins: [installedPlugin] });
+    }));
+
+    render(<PluginsTab />);
+    fireEvent.click(await screen.findByRole("button", { name: "查看插件详情 demo@local" }));
+    fireEvent.click(await screen.findByTestId("plugin-detail-export-zip"));
+    await waitFor(() => expect(desktopFixture.revealPath).toHaveBeenCalledWith("/tmp/exports/demo.zip"));
+    expect(pushToast).toHaveBeenCalledWith(expect.stringContaining("/tmp/exports/demo.zip"), "success");
+
+    // Return to list and trigger desktop .zip import from Add menu
+    fireEvent.click(screen.getByRole("button", { name: "返回插件列表" }));
+    fireEvent.click(screen.getByRole("button", { name: "添加", exact: true }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "导入插件 .zip 压缩包" }));
+    await waitFor(() => expect(desktopFixture.pickFiles).toHaveBeenCalledOnce());
+    await waitFor(() => expect(importBodies).toContainEqual({
+      source_path: "/Users/dev/Downloads/demo.zip",
+      overwrite: false,
+      marketplace: "local",
+    }));
   });
 });

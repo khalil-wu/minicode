@@ -28,7 +28,7 @@ async def test_repeated_focused_reads_keep_real_content_and_edit_hash_without_un
     context = ToolExecutionContext(permission=PermissionContext(mode="bypass"), workspace_root=tmp_path)
     reader = ReadFileTool(store)
     try:
-        args = {"file_path": "source.py", "start_line": 2.0, "end_line": 2}
+        args = {"file_path": "source.py", "start_line": 2, "end_line": 2}
         assert validate_tool_input(reader, args) == ""
         first = await reader.execute(args, context)
         second = await reader.execute(args, context)

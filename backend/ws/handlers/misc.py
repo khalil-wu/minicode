@@ -10,6 +10,8 @@ from fastapi import HTTPException
 from backend.environments.errors import ExecutorError
 
 from backend.agent.message import AgentEvent
+from backend.api.i18n import session_locale, t_api
+from backend.async_cleanup import to_thread_cancel_safe
 from backend.ws.command_results import emit_command_error
 from backend.ws.command_scope import CommandScope, resolve_command_scope
 from backend.config import get_available_models, get_models_source
@@ -331,19 +333,31 @@ async def handle_inspector_focus(session: "WebSocketSession", data: dict[str, An
 
 async def handle_turn_settings_update(session: "WebSocketSession", data: dict[str, Any]) -> bool:
     command = "turn.settings.update"
-    if any(name in data for name in ("approvals_reviewer", "environments", "summary", "service_tier")):
-        await emit_command_error(session, command, "Only model and effort turn settings are supported")
+    if any(name in data for name in ("approvals_reviewer", "environments", "summary")):
+        await emit_command_error(session, command, "Only model, effort, and service_tier turn settings are supported")
         return True
     conversation_id, turn_id = data["conversation_id"], data["turn_id"]
     owner = _model_execution_owner(session, conversation_id)
+    update_kwargs: dict[str, Any] = {"model": data.get("model"), "effort": data.get("effort")}
+    if "service_tier" in data:
+        update_kwargs["service_tier"] = data.get("service_tier")
     try:
-        applied = await owner.update_turn_model_settings(conversation_id, turn_id,
-            model=data.get("model"), effort=data.get("effort"))
+        applied = await owner.update_turn_model_settings(conversation_id, turn_id, **update_kwargs)
     except ValueError as error:
         await emit_command_error(session, command, error)
         return True
-    await session.emit_command_result(command, "", level="success", data={
-        "conversation_id": conversation_id, "turn_id": turn_id, "status": "applied" if applied else "targetUnavailable"})
+    result_data: dict[str, Any] = {
+        "conversation_id": conversation_id,
+        "turn_id": turn_id,
+        "status": "applied" if applied else "targetUnavailable",
+    }
+    if "service_tier" in data:
+        from backend.ws.command_handlers import normalize_service_tier_value
+
+        result_data["service_tier"] = normalize_service_tier_value(data.get("service_tier"))
+        if not conversation_id or conversation_id == session.active_conversation_id or owner is not session:
+            await session.send_llm_state(force=True)
+    await session.emit_command_result(command, "", level="success", data=result_data)
     return True
 
 
@@ -406,7 +420,10 @@ async def handle_read_artifact_command(session: "WebSocketSession", data: dict[s
         request_id = str(
             data.get("request_id") or data.get("client_command_id") or f"read_artifact:{artifact_id}"
         ).strip()
-        conversation = session.conversation_repo.get_conversation(conversation_id)
+        conversation = await to_thread_cancel_safe(
+            session.conversation_repo.get_conversation,
+            conversation_id,
+        )
         if conversation is None:
             raise ValueError("The conversation that owns this file no longer exists")
         if getattr(conversation, "archived", False):
@@ -735,7 +752,12 @@ async def _handle_agent_message(session: "WebSocketSession", data: dict[str, Any
                 prompt=content,
                 context=ToolExecutionContext(
                     permission=session.permission_context_for_conversation(
-                        session.conversation_repo.get_conversation(target_conversation_id), source=command),
+                        await to_thread_cancel_safe(
+                            session.conversation_repo.get_conversation,
+                            target_conversation_id,
+                        ),
+                        source=command,
+                    ),
                     workspace_root=(
                         Path(scope.workspace_root)
                         if scope.workspace_root
@@ -816,7 +838,25 @@ async def handle_user_message_queue_cancel(session: "WebSocketSession", data: di
             "conversation_id and message_id are required",
         )
         return True
+    from backend.services.chat_api_service import (
+        attachment_ids_from_records,
+        cleanup_unreferenced_attachments,
+    )
+
+    removed_attachment_ids: set[str] = set()
+    snapshot_fn = getattr(session.run_manager, "queued_user_message_snapshot", None)
+    if callable(snapshot_fn):
+        for row in snapshot_fn(conversation_id) or ():
+            if isinstance(row, dict) and str(row.get("message_id") or "").strip() == message_id:
+                removed_attachment_ids.update(attachment_ids_from_records(row.get("attachments")))
     if session.run_manager.remove_queued_user_message(conversation_id, message_id):
+        if removed_attachment_ids:
+            await asyncio.to_thread(
+                cleanup_unreferenced_attachments,
+                session,
+                conversation_id,
+                removed_attachment_ids,
+            )
         await session.send_event(
             AgentEvent.user_message_queue_updated(
                 status="cancelled",
@@ -851,7 +891,7 @@ async def handle_user_message_queue_steer(session: "WebSocketSession", data: dic
     rejection = session.run_manager.steer_target_rejection(conversation_id, expected_turn_id)
     if rejection is not None:
         reject_msg = (
-            "当前官方智能体会话不支持中途引导，消息已保留在排队队列中。"
+            t_api("ws.steer.official_agent_unsupported", locale=session_locale(session))
             if rejection.get("reason") == "active_turn_not_steerable" and rejection.get("turn_kind") == "official_agent"
             else "The requested turn is not available for steering; the queued message was retained."
         )
@@ -1019,7 +1059,7 @@ async def handle_user_message_queue_steer(session: "WebSocketSession", data: dic
                           "error_code": "queue_message_changed", "admitted": False, "queued": still_queued})
                 return True
             reject_msg = (
-                "当前官方智能体会话不支持中途引导，消息已保留在排队队列中。"
+                t_api("ws.steer.official_agent_unsupported", locale=session_locale(session))
                 if rejection.get("reason") == "active_turn_not_steerable" and rejection.get("turn_kind") == "official_agent"
                 else "The requested turn is not available for steering; the queued message was retained."
             )
@@ -1397,7 +1437,14 @@ async def handle_llm_config_set(session: "WebSocketSession", data: dict[str, Any
         # task. Apply the persisted profile through the existing model owner.
         conversation_id = str(data.get("conversation_id") or "").strip()
         requested_workspace = str(data.get("workspace_root") or "").strip()
-        conversation = session.conversation_repo.get_conversation_summary(conversation_id) if conversation_id else None
+        conversation = (
+            await to_thread_cancel_safe(
+                session.conversation_repo.get_conversation_summary,
+                conversation_id,
+            )
+            if conversation_id
+            else None
+        )
         try:
             if conversation_id and (conversation is None or conversation.archived):
                 raise ValueError("The conversation that requested this provider change is unavailable")
@@ -1407,7 +1454,7 @@ async def handle_llm_config_set(session: "WebSocketSession", data: dict[str, Any
                 from backend.official_agents.session_store import OfficialSessionStore
 
                 if OfficialSessionStore(session.conversation_repo).get(conversation_id) is not None:
-                    raise ValueError("当前聊天使用官方智能体，不能应用 API 供应商；请新建 API 对话。")
+                    raise ValueError(t_api("ws.llm.official_agent_forbids_api_provider", locale=session_locale(session)))
             workspace = session.session_lifecycle.workspace_root_for_conversation(conversation)
             if bool(requested_workspace) != bool(workspace) or (workspace and Path(requested_workspace).resolve() != Path(workspace).resolve()):
                 raise ValueError("The conversation workspace changed while the provider was being saved")
@@ -1429,6 +1476,37 @@ async def handle_llm_config_set(session: "WebSocketSession", data: dict[str, Any
         return True
     conversation_id = str(data.get("conversation_id") or session.active_conversation_id or "")
     owner = _model_execution_owner(session, conversation_id)
+    if "service_tier" in data and not any(key in data for key in ("provider", "model", "api_key", "base_url", "reasoning_effort")):
+        try:
+            applied_tier = await owner.set_service_tier(data.get("service_tier"), conversation_id=conversation_id or None)
+        except ValueError as exc:
+            await emit_command_error(session, "llm.config.set", exc)
+            return True
+        if not conversation_id or conversation_id == str(session.active_conversation_id or "") or owner is not session:
+            await session.send_llm_state(force=True)
+            await session.session_lifecycle.send_runtime_capabilities(source="llm.config.set", include_catalogs=False)
+        await session.emit_command_result(
+            "llm.config.set",
+            "",
+            level="success",
+            data={"conversation_id": conversation_id, "service_tier": applied_tier},
+        )
+        return True
+    if "personality" in data and not any(key in data for key in ("provider", "model", "api_key", "base_url", "reasoning_effort")):
+        try:
+            applied_personality = owner.set_personality(data.get("personality"), conversation_id=conversation_id or None)
+        except ValueError as exc:
+            await emit_command_error(session, "llm.config.set", exc)
+            return True
+        if not conversation_id or conversation_id == str(session.active_conversation_id or "") or owner is not session:
+            await session.send_llm_state(force=True)
+        await session.emit_command_result(
+            "llm.config.set",
+            "",
+            level="success",
+            data={"conversation_id": conversation_id, "personality": applied_personality},
+        )
+        return True
     from backend.services.misc_command_service import is_conversation_effort_command
 
     if is_conversation_effort_command(data, conversation_id):
@@ -1517,8 +1595,11 @@ async def handle_llm_config_set(session: "WebSocketSession", data: dict[str, Any
             await emit_command_error(session, "llm.config.set", exc)
             return True
     elif conversation_id:
-        session.conversation_repo.update_model_selection(
-            conversation_id, provider=provider, model=selected_model,
+        await to_thread_cancel_safe(
+            session.conversation_repo.update_model_selection,
+            conversation_id,
+            provider=provider,
+            model=selected_model,
             reasoning_effort=str(config.llm.reasoning_effort or ""),
         )
     # The target can change while the settings hook or model selection awaits.

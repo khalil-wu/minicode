@@ -6,7 +6,7 @@ import asyncio
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import APIRouter, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
 
 from backend.agent.instruction_discovery import clear_guideline_cache
@@ -34,6 +34,7 @@ from backend.services.bedrock_service import BedrockSetupRequest
 from backend.application_network import ApplicationNetworkDenied
 
 from . import _state
+from .i18n import bind_request_locale, t_api
 from .routes_health import get_mcp_status
 from backend.services.llm_provider_helpers import (
     _fetch_anthropic_models,
@@ -45,10 +46,11 @@ from .models import (
     LLMProviderHistoryDeleteRequest,
     LLMSettingsUpdateRequest,
     MCPConfigUpdateRequest,
+    OSSModelPrepareRequest,
     PersonalizationUpdateRequest,
 )
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(bind_request_locale)])
 USER_INSTRUCTIONS_FILE = canonical_user_instructions_path(get_minicode_config_home_dir())
 
 
@@ -90,7 +92,7 @@ async def update_memory_settings_api(request: MemorySettingsUpdate, response: Re
     except (ValueError, SettingsError, ConfigChangeHookBlocked) as error:
         raise HTTPException(409, str(error)) from error
     except OSError as error:
-        raise HTTPException(500, f"无法保存记忆设置：{error}") from error
+        raise HTTPException(500, t_api("settings.memory_save_failed", error=error)) from error
     if _state.bootstrap is not None:
         _state.bootstrap.config = config
     _state.invalidate_status_cache()
@@ -99,9 +101,19 @@ async def update_memory_settings_api(request: MemorySettingsUpdate, response: Re
 
 @router.get("/api/llm/bedrock/discover")
 def discover_bedrock_api(response: Response):
-    from backend.llm.bedrock import discover_bedrock
+    from backend.services.bedrock_service import discover_bedrock_for_account
     response.headers["Cache-Control"] = "no-store"
-    return discover_bedrock()
+    try:
+        return discover_bedrock_for_account()
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
+
+
+@router.get("/api/llm/gcp/discover")
+def discover_gcp_api(response: Response, credentials_path: str = ""):
+    from backend.llm.gcp import discover_gcp
+    response.headers["Cache-Control"] = "no-store"
+    return discover_gcp(credentials_path=credentials_path or None)
 
 
 @router.get("/api/llm/bedrock/gov-cloud-check")
@@ -316,10 +328,22 @@ def get_agent_config_settings_api(response: Response, workspace_root: str | None
 async def update_agent_config_settings_api(request: AgentConfigUpdate) -> dict[str, Any]:
     from backend.config_requirements import RequirementViolation
     from backend.hooks.runtime import ConfigChangeHookBlocked
-    from backend.services.agent_config_settings_service import update_agent_config_settings
+    from backend.services.agent_config_settings_service import (
+        AgentConfigWriteError,
+        update_agent_config_settings,
+    )
     try:
         return await update_agent_config_settings(request.model_dump(exclude_unset=True, exclude={"workspace_root", "scope_id", "expected_version"}), request.workspace_root,
                                                    scope_id=request.scope_id, expected_version=request.expected_version)
+    except AgentConfigWriteError as exc:
+        detail: dict[str, Any] = {"message": str(exc), "code": exc.code}
+        if exc.path:
+            detail["path"] = exc.path
+        raise HTTPException(
+            status_code=409,
+            detail=detail,
+            headers={"X-MiniCode-Error-Code": exc.code},
+        ) from exc
     except (ValueError, RequirementViolation, ConfigChangeHookBlocked) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except OSError as exc:
@@ -364,7 +388,7 @@ async def update_llm_settings_api(request: LLMSettingsUpdateRequest) -> dict[str
     except LLMSettingsServiceError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
     except OSError as exc:
-        raise HTTPException(status_code=500, detail=f"无法保存模型设置：{exc}") from exc
+        raise HTTPException(status_code=500, detail=t_api("settings.llm_save_failed", error=exc)) from exc
     if _state.bootstrap is not None:
         _state.bootstrap.config = result.config
     return result.payload
@@ -406,7 +430,7 @@ async def update_feature_flags_settings_api(request: FeatureFlagsUpdateRequest, 
     except FeatureFlagSettingsError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
     except OSError as exc:
-        raise HTTPException(status_code=500, detail=f"无法保存功能开关：{exc}") from exc
+        raise HTTPException(status_code=500, detail=t_api("settings.feature_flags_save_failed", error=exc)) from exc
     config = result.pop("_config", None)
     if config is not None and _state.bootstrap is not None:
         _state.bootstrap.config = config
@@ -418,17 +442,27 @@ async def update_feature_flags_settings_api(request: FeatureFlagsUpdateRequest, 
 
 
 def _personalization_payload() -> dict[str, Any]:
-    with file_mutation_locks([USER_INSTRUCTIONS_FILE, USER_INSTRUCTIONS_FILE.with_name("INSTRUCTIONS.md")]):
+    from backend.agent.user_instructions import (
+        has_active_user_instructions_override,
+        override_user_instructions_path,
+    )
+
+    override_file = override_user_instructions_path(USER_INSTRUCTIONS_FILE.parent)
+    with file_mutation_locks([USER_INSTRUCTIONS_FILE, override_file, USER_INSTRUCTIONS_FILE.with_name("INSTRUCTIONS.md")]):
         try:
             source = resolve_user_instructions_path(USER_INSTRUCTIONS_FILE)
             instructions = source.read_text(encoding="utf-8") if source.is_file() else ""
             exists = source.is_file()
+            has_override = has_active_user_instructions_override(USER_INSTRUCTIONS_FILE.parent)
         except (OSError, UnicodeDecodeError) as exc:
-            raise HTTPException(status_code=500, detail=f"无法读取自定义指令：{exc}") from exc
+            raise HTTPException(status_code=500, detail=t_api("settings.personalization_read_failed", error=exc)) from exc
     return {
         "instructions": instructions,
         "path": str(USER_INSTRUCTIONS_FILE),
         "exists": exists,
+        "hasOverride": has_override,
+        "has_override": has_override,
+        "overridePath": str(override_file),
     }
 
 
@@ -443,10 +477,13 @@ def update_personalization_settings_api(
     request: PersonalizationUpdateRequest,
     response: Response,
 ) -> dict[str, Any]:
+    from backend.agent.user_instructions import override_user_instructions_path
+
     response.headers["Cache-Control"] = "no-store"
     instructions = request.instructions.replace("\r\n", "\n")
+    override_file = override_user_instructions_path(USER_INSTRUCTIONS_FILE.parent)
     try:
-        with file_mutation_locks([USER_INSTRUCTIONS_FILE, USER_INSTRUCTIONS_FILE.with_name("INSTRUCTIONS.md")]):
+        with file_mutation_locks([USER_INSTRUCTIONS_FILE, override_file, USER_INSTRUCTIONS_FILE.with_name("INSTRUCTIONS.md")]):
             if instructions.strip():
                 atomic_write_text(USER_INSTRUCTIONS_FILE, instructions)
             elif USER_INSTRUCTIONS_FILE.name == "AGENTS.md" and USER_INSTRUCTIONS_FILE.with_name("INSTRUCTIONS.md").exists():
@@ -456,7 +493,7 @@ def update_personalization_settings_api(
             else:
                 USER_INSTRUCTIONS_FILE.unlink(missing_ok=True)
     except OSError as exc:
-        raise HTTPException(status_code=500, detail=f"无法保存自定义指令：{exc}") from exc
+        raise HTTPException(status_code=500, detail=t_api("settings.personalization_save_failed", error=exc)) from exc
     clear_guideline_cache()
     return _personalization_payload()
 
@@ -475,6 +512,27 @@ async def refresh_llm_models_api(request: LLMSettingsUpdateRequest) -> LLMModels
     except (SettingsError, ValueError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return LLMModelsRefreshResponse(**result)
+
+
+@router.post("/api/llm/oss/prepare")
+async def prepare_local_oss_model_api(request: OSSModelPrepareRequest, response: Response) -> dict[str, Any]:
+    """Probe local Ollama/LM Studio server, enforce version gate, and optionally pull/load a model."""
+    from backend.llm.oss_providers import ensure_local_oss_model_ready
+
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return await ensure_local_oss_model_ready(
+            request.provider,
+            request.model,
+            pull_if_missing=request.pull_if_missing,
+            preload=request.preload,
+        )
+    except ApplicationNetworkDenied as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ConnectionError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except (SettingsError, ValueError, RuntimeError, FileNotFoundError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 # ── MCP configuration ──

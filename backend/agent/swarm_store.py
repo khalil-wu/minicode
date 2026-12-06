@@ -230,19 +230,59 @@ class FileSwarmStore:
     def __init__(self, root: Path) -> None:
         self.root = Path(root)
         self.path = self.root / "swarm.sqlite3"
-        self.root.mkdir(parents=True, exist_ok=True)
+        if not (self.root.exists() and self.root.is_file()):
+            self.root.mkdir(parents=True, exist_ok=True)
         # Telemetry counters (process-lifetime, not persisted).
         self._busy_retries: int = 0
         self._write_count: int = 0
         self._migration_duration_ms: float = 0.0
         self._writer_lock = threading.Lock()
-        self._writer = self._connect(check_same_thread=False)
+        self.recovered_backup_dir: Path | None = None
+        self._writer = self._open_initial_writer()
         self._close_writer = weakref.finalize(self, self._writer.close)
         try:
             self._initialize()
+        except sqlite3.Error as exc:
+            from backend.sqlite_recovery import (
+                SqliteLockContentionError,
+                backup_runtime_db_for_fresh_start,
+                is_sqlite_corruption_error,
+                is_sqlite_lock_error,
+            )
+
+            self.close()
+            if is_sqlite_lock_error(exc):
+                raise SqliteLockContentionError(self.path, str(exc)) from exc
+            if not is_sqlite_corruption_error(exc, self.path):
+                raise
+            backup_dir, _backups = backup_runtime_db_for_fresh_start(self.path, reason=str(exc))
+            self.recovered_backup_dir = backup_dir
+            self._writer = self._connect(check_same_thread=False)
+            self._close_writer = weakref.finalize(self, self._writer.close)
+            try:
+                self._initialize()
+            except BaseException:
+                self.close()
+                raise
         except BaseException:
             self.close()
             raise
+
+    def _open_initial_writer(self) -> sqlite3.Connection:
+        from backend.sqlite_recovery import open_recoverable_sqlite
+
+        def _init_schema_probe(connection: sqlite3.Connection) -> None:
+            connection.execute("PRAGMA foreign_keys = ON")
+            connection.execute("PRAGMA synchronous = FULL")
+            connection.execute("PRAGMA journal_mode = WAL")
+
+        connection, backup_dir = open_recoverable_sqlite(
+            self.path,
+            initializer=_init_schema_probe,
+            connect_kwargs={"timeout": 5.0, "check_same_thread": False},
+        )
+        self.recovered_backup_dir = backup_dir
+        return connection
 
     def _connect(self, *, check_same_thread: bool = True) -> sqlite3.Connection:
         connection = sqlite3.connect(self.path, timeout=5.0, check_same_thread=check_same_thread)

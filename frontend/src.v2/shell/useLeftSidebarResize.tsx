@@ -12,6 +12,32 @@ type SidebarDrag = {
   didMove: boolean;
 };
 
+export function leftSidebarDualMaxWidth(
+  shellWidth: number,
+  rightPanelOpen: boolean,
+  rightPanelExpanded: boolean,
+  embedded = false,
+): number {
+  if (!embedded && rightPanelOpen && !rightPanelExpanded && shellWidth > 0 && shellWidth < 1120) {
+    return Math.max(200, Math.min(LEFT_SIDEBAR_MAX_WIDTH, shellWidth - 620));
+  }
+  return LEFT_SIDEBAR_MAX_WIDTH;
+}
+
+export function effectiveLeftSidebarWidth(
+  requestedWidth: number,
+  shellWidth: number,
+  minimumWidth: number,
+  options: { rightPanelOpen: boolean; rightPanelExpanded: boolean; embedded?: boolean },
+): number {
+  const rawWidth = visibleLeftSidebarWidth(requestedWidth, shellWidth, minimumWidth);
+  if (rawWidth <= 0) return 0;
+  return Math.min(
+    rawWidth,
+    leftSidebarDualMaxWidth(shellWidth, options.rightPanelOpen, options.rightPanelExpanded, options.embedded),
+  );
+}
+
 export function useLeftSidebarResize({ embedded = false, withGlobalRail = false, collapsible = true }: {
   embedded?: boolean;
   withGlobalRail?: boolean;
@@ -19,6 +45,8 @@ export function useLeftSidebarResize({ embedded = false, withGlobalRail = false,
 } = {}) {
   const leftSidebarWidth = useAppStore(state => state.leftSidebarWidth);
   const leftSidebarExpandedWidth = useAppStore(state => state.leftSidebarExpandedWidth);
+  const rightPanelOpen = useAppStore(state => state.rightPanelOpen);
+  const rightPanelExpanded = useAppStore(state => state.rightPanelExpanded);
   const setLeftSidebarWidth = useAppStore(state => state.setLeftSidebarWidth);
   const sidebarRef = useRef<HTMLElement>(null);
   const resizeRef = useRef<SidebarDrag | null>(null);
@@ -26,8 +54,16 @@ export function useLeftSidebarResize({ embedded = false, withGlobalRail = false,
   const [isResizing, setIsResizing] = useState(false);
   const minimumWidth = withGlobalRail && !embedded ? LEFT_SIDEBAR_RAIL_MIN_WIDTH : LEFT_SIDEBAR_MIN_WIDTH;
   const isOpen = embedded || !collapsible || leftSidebarWidth > 0;
-  const totalWidth = visibleLeftSidebarWidth(leftSidebarWidth, shellWidth, minimumWidth);
-  const contentTotalWidth = totalWidth || visibleLeftSidebarWidth(leftSidebarExpandedWidth, shellWidth, minimumWidth);
+  const dualSidebarMaxWidth = leftSidebarDualMaxWidth(shellWidth, rightPanelOpen, rightPanelExpanded, embedded);
+  const totalWidth = effectiveLeftSidebarWidth(leftSidebarWidth, shellWidth, minimumWidth, {
+    rightPanelOpen,
+    rightPanelExpanded,
+    embedded,
+  });
+  const contentTotalWidth = totalWidth || Math.min(
+    visibleLeftSidebarWidth(leftSidebarExpandedWidth, shellWidth, minimumWidth),
+    dualSidebarMaxWidth,
+  );
 
   useEffect(() => {
     const resized = () => setShellWidth(window.innerWidth);
@@ -48,7 +84,8 @@ export function useLeftSidebarResize({ embedded = false, withGlobalRail = false,
     const update = (event: globalThis.PointerEvent, drag: SidebarDrag) => {
       // Electron's page zoom already expresses clientX in Chromium CSS pixels.
       const width = drag.width + event.clientX - drag.x;
-      drag.nextWidth = collapsible && width < minimumWidth / 2 ? 0 : Math.max(minimumWidth, Math.min(width, LEFT_SIDEBAR_MAX_WIDTH));
+      const effectiveMin = Math.min(minimumWidth, dualSidebarMaxWidth);
+      drag.nextWidth = collapsible && width < effectiveMin / 2 ? 0 : Math.max(effectiveMin, Math.min(width, dualSidebarMaxWidth));
       setLeftSidebarWidth(drag.nextWidth, { persist: false, preserveCollapsed: !collapsible });
     };
     const finish = () => {
@@ -86,7 +123,7 @@ export function useLeftSidebarResize({ embedded = false, withGlobalRail = false,
       window.removeEventListener("pointercancel", cancel);
       window.removeEventListener("lostpointercapture", lostCapture);
     };
-  }, [isResizing, collapsible, minimumWidth, setLeftSidebarWidth]);
+  }, [isResizing, collapsible, minimumWidth, dualSidebarMaxWidth, setLeftSidebarWidth]);
 
   useEffect(() => () => {
     const drag = resizeRef.current;

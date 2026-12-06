@@ -2233,3 +2233,131 @@ it("FE-DONE-UNREPORTED-USAGE-PROTOCOL-REJECT: accepts empty unreported usage on 
   }
   warn.mockRestore();
 });
+
+it("W4FE2-01: accepts projectless checkpoint.list, checkpoint.run.list, and checkpoint.run.resume events without workspace_root", () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  expect(normalizeInboundServerEvent({
+    type: "checkpoint.list",
+    conversation_id: "conv-projectless",
+    checkpoints: [],
+  })).toMatchObject({ type: "checkpoint.list", conversation_id: "conv-projectless" });
+  expect(normalizeInboundServerEvent({
+    type: "checkpoint.run.list",
+    conversation_id: "conv-projectless",
+    session_id: "session-1",
+    checkpoints: [],
+    runs: [],
+    subagents: [],
+  })).toMatchObject({ type: "checkpoint.run.list", conversation_id: "conv-projectless" });
+  expect(normalizeInboundServerEvent({
+    type: "checkpoint.run.resume",
+    conversation_id: "conv-projectless",
+    session_id: "session-1",
+    resumed: true,
+    iteration: 2,
+    checkpoint_run_id: "cp-run-1",
+    run_id: "run-2",
+  })).toMatchObject({ type: "checkpoint.run.resume", conversation_id: "conv-projectless", run_id: "run-2" });
+  expect(warn).not.toHaveBeenCalled();
+  warn.mockRestore();
+});
+
+describe("protocol-synced network, elicitation, patch, and private session events", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("accepts valid network_approval_resolved, elicitation_abandoned, patch_apply_updated, and private_session_event payloads", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+
+    expect(normalizeInboundServerEvent({
+      type: "network_approval_resolved",
+      approval_id: "net-approval-1",
+      reason: "resolved",
+      execution_id: "exec-1",
+      host: "api.example.com",
+      protocol: "https",
+      port: 443,
+      conversation_id: "conv-1",
+      turn_id: "turn-1",
+      message_id: "msg-1",
+    })).toMatchObject({ type: "network_approval_resolved", approval_id: "net-approval-1" });
+
+    expect(normalizeInboundServerEvent({
+      type: "elicitation_abandoned",
+      server_name: "github",
+      id: 42,
+      request_id: "42",
+      reason: "mcp_elicitation_cancelled",
+      conversation_id: "",
+    })).toMatchObject({ type: "elicitation_abandoned", server_name: "github", request_id: "42" });
+
+    expect(normalizeInboundServerEvent({
+      type: "patch_apply_updated",
+      id: "call-1",
+      call_id: "call-1",
+      tool_call_id: "call-1",
+      tool_name: "apply_patch",
+      changes: [
+        { path: "src/app.ts", kind: { type: "update", move_path: null }, diff: "@@\n-a\n+b\n" },
+        { path: "src/new.ts", kind: { type: "add" }, diff: "export const x = 1;\n" },
+      ],
+      iteration_id: "iter-1",
+      conversation_id: "conv-1",
+    })).toMatchObject({ type: "patch_apply_updated", call_id: "call-1" });
+
+    expect(normalizeInboundServerEvent({
+      type: "private_session_event",
+      thread_id: "guardian-thread-1",
+      parent_thread_id: "conv-1",
+      turn_id: "guardian-run-1",
+      parent_turn_id: "",
+      payload_type: "recorded_item",
+      conversation_id: "conv-1",
+      message_id: "",
+      item: { id: "item-1", type: "toolResult", status: "completed", isError: false },
+    })).toMatchObject({ type: "private_session_event", thread_id: "guardian-thread-1", payload_type: "recorded_item" });
+
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("rejects malformed network_approval_resolved, elicitation_abandoned, patch_apply_updated, and private_session_event payloads", () => {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+
+    const invalid = [
+      { type: "network_approval_resolved", approval_id: "", reason: "resolved" },
+      { type: "network_approval_resolved", approval_id: "a1", reason: "resolved", port: 70_000 },
+      { type: "elicitation_abandoned", server_name: "github", request_id: "", reason: "abandoned" },
+      { type: "elicitation_abandoned", server_name: "github", id: {}, request_id: "req-1", reason: "abandoned" },
+      {
+        type: "patch_apply_updated",
+        id: "call-1",
+        call_id: "call-2",
+        tool_call_id: "call-1",
+        tool_name: "apply_patch",
+        changes: [{ path: "a.ts", kind: { type: "add" }, diff: "" }],
+      },
+      {
+        type: "patch_apply_updated",
+        id: "call-1",
+        call_id: "call-1",
+        tool_call_id: "call-1",
+        tool_name: "apply_patch",
+        changes: [],
+      },
+      {
+        type: "patch_apply_updated",
+        id: "call-1",
+        call_id: "call-1",
+        tool_call_id: "call-1",
+        tool_name: "apply_patch",
+        changes: [{ path: "a.ts", kind: { type: "rename" }, diff: "" }],
+      },
+      { type: "private_session_event", thread_id: "", payload_type: "turn_aborted" },
+      { type: "private_session_event", thread_id: "t1", payload_type: "recorded_item", item: "not-a-record" },
+    ];
+    for (const candidate of invalid) {
+      expect(normalizeInboundServerEvent(candidate)).toBeNull();
+    }
+  });
+});

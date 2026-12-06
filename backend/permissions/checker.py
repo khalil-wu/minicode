@@ -18,6 +18,7 @@ import logging
 import re
 import shlex
 import sys
+from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
@@ -248,6 +249,15 @@ def command_injection_risk(command: str) -> str:
     for pattern, description in _INJECTION_RISK_PATTERNS:
         if pattern.search(command or ""):
             return description
+    text = (command or "").strip()
+    if text and (sys.platform == "win32" or _looks_like_powershell(text)):
+        from backend.permissions import powershell_ast
+
+        parsed = powershell_ast.parse_literal_commands(
+            powershell_ast.powershell_equivalent(text)
+        )
+        if parsed is not None and not parsed.independent:
+            return "PowerShell command rebinding or pipeline cannot be classified independently"
     return ""
 
 
@@ -369,11 +379,19 @@ def _destructive_compound_reason(command: str) -> str:
 # of a protected path are not pattern-matched — any program can read any file,
 # so a string matcher would give false assurance. Read confinement belongs to
 # the sandbox filesystem policy, which denies these paths by profile.
-_SHELL_WRITE_REDIRECT_RE = re.compile(r">>?\s*([^\s;&|]+)")
+_SHELL_WRITE_REDIRECT_RE = re.compile(
+    r">>?\s*(?!&)(?:'([^']+)'|\"([^\"]+)\"|([^\s;&|<>]+))"
+)
 _SHELL_WRITE_COMMAND_RE = re.compile(
     r"\b(?:mv|cp|tee|install|ln)\b\s+(.+)", re.IGNORECASE
 )
-_DD_OUTPUT_RE = re.compile(r"\bof\s*=\s*([^\s;&|]+)", re.IGNORECASE)
+_DD_OUTPUT_RE = re.compile(
+    r"\bof\s*=\s*(?:'([^']+)'|\"([^\"]+)\"|([^\s;&|<>]+))", re.IGNORECASE
+)
+
+
+def _first_match_group(match: re.Match[str]) -> str:
+    return next((group for group in match.groups() if group is not None), "")
 
 
 def _path_is_protected_write(raw_path: str) -> bool:
@@ -394,20 +412,29 @@ def _path_is_protected_write(raw_path: str) -> bool:
 
 
 def _protected_write_reason(command: str) -> str:
+    from backend.permissions.denial_memory import shell_write_targets
+
     for segment in _split_shell_compound(command):
         dd_match = _DD_OUTPUT_RE.search(segment)
-        if dd_match and _path_is_protected_write(dd_match.group(1)):
+        if dd_match and _path_is_protected_write(_first_match_group(dd_match)):
             return "shell write to a protected path (dd output)"
         for match in _SHELL_WRITE_REDIRECT_RE.finditer(segment):
-            if _path_is_protected_write(match.group(1)):
+            if _path_is_protected_write(_first_match_group(match)):
                 return "shell write to a protected path (redirection)"
         command_match = _SHELL_WRITE_COMMAND_RE.search(segment)
         if command_match:
-            for token in command_match.group(1).split():
+            try:
+                tokens = shlex.split(command_match.group(1), posix=True)
+            except ValueError:
+                tokens = command_match.group(1).split()
+            for token in tokens:
                 if token.startswith("-"):
                     continue
                 if _path_is_protected_write(token):
                     return "shell write to a protected path (file command)"
+    for target in shell_write_targets(command):
+        if _path_is_protected_write(target):
+            return "shell write to a protected path (file command)"
     return ""
 
 
@@ -480,6 +507,11 @@ def _check_catastrophic_command(command: str, *, _depth: int = 0) -> tuple[bool,
     literal_reason = _literal_catastrophic_reason(stripped)
     if literal_reason:
         return False, f"命令被安全策略拦截: {literal_reason}"
+    from backend.permissions.windows_dangerous_commands import windows_dangerous_command_reason
+
+    windows_reason = windows_dangerous_command_reason(stripped)
+    if windows_reason:
+        return False, f"命令被安全策略拦截: {windows_reason}"
     if _depth >= 4:
         return False, "命令被安全策略拦截: shell wrapper nesting is too deep"
     for match in _COMMAND_SUBSTITUTION_RE.finditer(stripped):
@@ -1129,6 +1161,7 @@ class PermissionChecker:
         approval_policy: Any = "",
         granular_approval: dict[str, bool] | None = None,
         sandbox_mode: str = "",
+        sandbox_policy_override: Mapping[str, Any] | None = None,
         requirements_source: str = "",
         denied_write_paths: set[str] | None = None,
     ) -> PermissionContext:
@@ -1168,6 +1201,7 @@ class PermissionChecker:
             approval_policy=resolved.kind,
             granular_approval=resolved.granular.to_dict() if resolved.granular is not None else None,
             sandbox_mode=sandbox_mode,
+            sandbox_policy_override=dict(sandbox_policy_override) if isinstance(sandbox_policy_override, Mapping) else None,
             requirements_source=requirements_source,
         )
 
@@ -1194,6 +1228,45 @@ class PermissionChecker:
         """
         return self._evaluate_level(tool_name, args, context=context, tool=tool)[0]
 
+    def _intercepted_apply_patch_paths(
+        self,
+        args: dict[str, Any] | None,
+        context: PermissionContext | None,
+    ) -> tuple[bool, list[str], str]:
+        command = str((args or {}).get("command") or (args or {}).get("cmd") or "")
+        if not command:
+            return False, [], ""
+        from backend.tools.apply_patch_parser import (
+            ApplyPatchError,
+            extract_intercepted_apply_patch,
+            patch_target_paths,
+        )
+        from backend.tools.command_tool import _rebase_intercepted_patch_for_context
+
+        try:
+            intercepted = extract_intercepted_apply_patch(command)
+        except ApplyPatchError as exc:
+            return True, [], f"apply_patch verification failed: {exc}"
+        if intercepted is None:
+            return False, [], ""
+        patch_text, cd_dir = intercepted
+        effective_cwd = str(
+            context.captured_exec_policy.command.cwd
+            if context is not None and getattr(context, "captured_exec_policy", None) is not None
+            else ((args or {}).get("cwd") or (args or {}).get("workdir") or (context.workspace_root if context is not None else None) or ".")
+        )
+        try:
+            rebased = _rebase_intercepted_patch_for_context(
+                patch_text,
+                cd_dir=cd_dir,
+                effective_cwd=effective_cwd,
+                context=context,
+            )
+            paths = patch_target_paths(rebased)
+        except (ApplyPatchError, ValueError) as exc:
+            return True, [], f"apply_patch verification failed: {exc}"
+        return True, paths, ""
+
     def _evaluate_level(
         self,
         tool_name: str,
@@ -1202,13 +1275,24 @@ class PermissionChecker:
         context: PermissionContext | None = None,
         tool: "BaseTool | None" = None,
     ) -> tuple[PermissionLevel, str, str]:
-        if tool_name == "run_command" and context is not None and context.captured_exec_policy is not None:
+        if tool_name in {"run_command", "exec_command"} and context is not None and context.captured_exec_policy is not None:
             allowed, reason = self.capability_available(tool_name, context=context, tool=tool)
             if not allowed:
                 return PermissionLevel.ALWAYS_DENY, "capability_boundary", reason
             native = context.captured_exec_policy
             if native.kind == "forbidden":
                 return PermissionLevel.ALWAYS_DENY, "exec_policy", native.reason or "blocked by policy"
+            if native.kind == "needs_human_approval":
+                rejected_rules = rejected_approval_reason(context, "rules")
+                if rejected_rules is not None:
+                    source = "managed_requirements" if context.requirements_source else "approval_policy"
+                    return PermissionLevel.ALWAYS_DENY, source, rejected_rules
+                if context.strict_auto_review:
+                    return (
+                        PermissionLevel.ALWAYS_DENY,
+                        "managed_requirements",
+                        "Managed command policy requires human approval, but this session requires automatic review.",
+                    )
             policy_name = tool.policy_identity if tool is not None else tool_name
             aliases = tool.policy_aliases if tool is not None else ()
             deny_aliases = (*aliases, *getattr(tool, "policy_deny_aliases", ())) if tool is not None else ()
@@ -1254,6 +1338,51 @@ class PermissionChecker:
                 ask = (PermissionLevel.CONFIRM, "exec_policy", "env_override")
             else:
                 ask = None
+
+            # Intercepted shell `apply_patch` must route through file-edit
+            # approval (DIFF_REVIEW / plan deny) instead of letting native
+            # sandboxed command exec_policy auto-skip it.
+            is_intercepted_patch, _patch_paths, patch_err = self._intercepted_apply_patch_paths(args, context)
+            if is_intercepted_patch:
+                if patch_err:
+                    return PermissionLevel.ALWAYS_DENY, "capability_boundary", patch_err
+                if context.mode == "plan":
+                    return PermissionLevel.ALWAYS_DENY, "plan_mode", "apply_patch is not allowed in plan mode."
+                patch_level = tool.check_permission(args, context) if tool is not None else None
+                if patch_level == PermissionLevel.ALWAYS_DENY:
+                    return PermissionLevel.ALWAYS_DENY, "tool", "intercepted_apply_patch"
+                if patch_level == PermissionLevel.DIFF_REVIEW:
+                    candidate: tuple[PermissionLevel, str, str] = (
+                        PermissionLevel.DIFF_REVIEW,
+                        "tool",
+                        "intercepted_apply_patch",
+                    )
+                elif ask is not None:
+                    candidate = ask
+                elif context.strict_auto_review:
+                    candidate = (PermissionLevel.CONFIRM, "tool", "strict_auto_review")
+                elif patch_level == PermissionLevel.CONFIRM:
+                    candidate = (PermissionLevel.CONFIRM, "tool", "intercepted_apply_patch")
+                elif native.kind == "needs_human_approval":
+                    candidate = (PermissionLevel.DIFF_REVIEW, "exec_policy_human", native.reason or "needs_human_approval")
+                elif native.kind == "needs_approval":
+                    candidate = (PermissionLevel.DIFF_REVIEW, "exec_policy", native.reason or "needs_approval")
+                else:
+                    candidate = (PermissionLevel.AUTO, "tool", "intercepted_apply_patch")
+                if (
+                    candidate[0] in {PermissionLevel.CONFIRM, PermissionLevel.DIFF_REVIEW}
+                    and context.approval_policy in {"never", "granular"}
+                    and candidate[1:] != ("tool", "strict_auto_review")
+                ):
+                    flow = self._approval_flow(tool, candidate[1], candidate[2])
+                    reason = rejected_approval_reason(context, flow)
+                    if reason is not None:
+                        source = "managed_requirements" if context.requirements_source else "approval_policy"
+                        return PermissionLevel.ALWAYS_DENY, source, reason
+                return candidate
+
+            if native.kind == "needs_human_approval":
+                return PermissionLevel.CONFIRM, "exec_policy_human", native.reason or "needs_human_approval"
             if ask is not None:
                 if context.approval_policy in {"never", "granular"}:
                     reason = rejected_approval_reason(context, "rules")
@@ -1261,12 +1390,19 @@ class PermissionChecker:
                         source = "managed_requirements" if context.requirements_source else "approval_policy"
                         return PermissionLevel.ALWAYS_DENY, source, reason
                 return ask
-            if native.kind == "skip" and context.denied_write_paths and isinstance(native.command.cwd, Path):
+            if native.kind == "skip" and context.denied_write_paths and native.command.cwd is not None:
                 from backend.permissions.denial_memory import denied_shell_write_target
 
                 declined = denied_shell_write_target(context, str((args or {}).get("command") or ""), native.command.cwd)
                 if declined:
-                    return PermissionLevel.CONFIRM, "denial_memory", f"writes {declined}, which the user declined earlier in this conversation"
+                    denial_rule = f"writes {declined}, which the user declined earlier in this conversation"
+                    if context.approval_policy in {"never", "granular"}:
+                        flow = self._approval_flow(tool, "denial_memory", denial_rule)
+                        rejected = rejected_approval_reason(context, flow)
+                        if rejected is not None:
+                            source = "managed_requirements" if context.requirements_source else "approval_policy"
+                            return PermissionLevel.ALWAYS_DENY, source, rejected
+                    return PermissionLevel.CONFIRM, "denial_memory", denial_rule
             if context.strict_auto_review:
                 return PermissionLevel.CONFIRM, "tool", "strict_auto_review"
             return (PermissionLevel.AUTO if native.kind == "skip" else PermissionLevel.CONFIRM,
@@ -1380,7 +1516,7 @@ class PermissionChecker:
         explicit_static_floor: list[tuple[PermissionLevel, str, str]] = []
         granted_tool_auto = (
             context is not None
-            and tool_name in {"run_command", "apply_patch"}
+            and tool_name in {"run_command", "exec_command", "apply_patch"}
             and context.additional_permissions is not None
             and not context.additional_permissions.is_empty
             and tool_decision_is_explicit and tool_level == PermissionLevel.AUTO
@@ -1413,7 +1549,7 @@ class PermissionChecker:
             static_auto = (PermissionLevel.AUTO, "static_policy", matched)
 
         ordinary_exec = (
-            context is not None and tool is not None and tool_name == "run_command"
+            context is not None and tool is not None and tool_name in {"run_command", "exec_command"}
             and (args or {}).get("with_escalated_permissions") is not True
             and tool.get_side_effect_kind(args) != "destructive"
         )
@@ -1432,7 +1568,7 @@ class PermissionChecker:
         if args is not None and not strict_review and not (context is not None and (
             context.mode == "bypass" or context.approval_policy == "never"
         )) and (
-            fnmatch.fnmatch(tool_name, "run_command") or tool_name.startswith("terminal_")
+            fnmatch.fnmatch(tool_name, "run_command") or tool_name == "exec_command" or tool_name.startswith("terminal_")
         ):
             shell_command = str(args.get("command") or args.get("cmd") or "")
             injection_reason = command_injection_risk(shell_command)
@@ -1441,9 +1577,9 @@ class PermissionChecker:
                 raise_floor(PermissionLevel.CONFIRM, "injection_risk", injection_reason)
 
         if (
-            tool_name == "run_command"
+            tool_name in {"run_command", "exec_command"}
             and args is not None
-            and str(args.get("command") or "").strip()
+            and str(args.get("command") or args.get("cmd") or "").strip()
             and context is not None
             and context.mode != "bypass"
             and context.environment_scope is None
@@ -1752,7 +1888,29 @@ class PermissionChecker:
         if context is not None and context.environment_scope is not None:
             access = context.environment_scope.resolve_access(file_path)
             allowed = access.can_write if operation == "write" else access.can_read
-            return allowed, "" if allowed else f"The selected environment does not grant {operation} access to {file_path}"
+            if not allowed:
+                return False, f"The selected environment does not grant {operation} access to {file_path}"
+            if operation == "write":
+                from backend.security.sensitive_files import is_protected_write_path
+
+                remote_resolved = context.environment_scope.resolve_path(file_path)
+                remote_path = Path(remote_resolved.native)
+                raw_remote = Path(str(file_path).replace("\\", "/"))
+                if is_protected_write_path(
+                    remote_path,
+                    resolved_path=remote_path,
+                    application_roots=(),
+                    state_roots=(),
+                    managed_roots=(),
+                ) or is_protected_write_path(
+                    raw_remote,
+                    resolved_path=raw_remote,
+                    application_roots=(),
+                    state_roots=(),
+                    managed_roots=(),
+                ):
+                    return False, f"Refusing to modify protected application or repository state: {file_path}"
+            return True, ""
         effective_root = (
             getattr(context, "workspace_root", None)
             if context is not None and getattr(context, "workspace_root", None) is not None
@@ -1791,6 +1949,8 @@ class PermissionChecker:
             for raw_root in constraints.get("readable_roots", []):
                 try:
                     path.resolve().relative_to(Path(str(raw_root)).expanduser().resolve())
+                    if not self.is_path_allowed(file_path, context=context, include_granted_permissions=True):
+                        return False, f"Access denied by path denylist: {file_path}"
                     return True, ""
                 except (OSError, ValueError):
                     continue
@@ -1801,6 +1961,10 @@ class PermissionChecker:
         if effective_root is None:
             return False, "This operation requires an open workspace."
         effective_root = Path(effective_root).expanduser().resolve()
+        if (allow_workspace_escape or (context is not None and context.mode == "bypass")) and not self.is_path_allowed(
+            file_path, context=context, include_granted_permissions=True
+        ):
+            return False, f"Access denied by path denylist: {file_path}"
         matcher = (
             self._rule_matcher
             if self._workspace_root == effective_root and self._rule_matcher is not None
@@ -1864,7 +2028,7 @@ class PermissionChecker:
         )
 
     def validate_command(self, command: str) -> tuple[bool, str]:
-        return _check_catastrophic_command(command)
+        return check_catastrophic_command(command)
 
     def _is_allowed_workspace_root_path(
         self,
@@ -1965,6 +2129,44 @@ class PermissionChecker:
             _compiled_path_deny_spec(tuple(pattern.lower() for pattern in deny_patterns))
             if _FILESYSTEM_IS_CASE_INSENSITIVE else None
         )
+        workspace_deny_spec = deny_spec
+        workspace_folded_spec = folded_spec
+        if resolved_root is not None:
+            rewritten_patterns: list[str] = []
+            patterns_changed = False
+            root_posix = resolved_root.as_posix().rstrip("/")
+            for raw_pattern in deny_patterns:
+                negated = raw_pattern.startswith("!")
+                body = raw_pattern[1:] if negated else raw_pattern
+                rewritten = raw_pattern
+                # Rewrite absolute denylist entries targeting paths inside the
+                # workspace (e.g. a concrete plan file path) into anchored
+                # workspace-relative rules so inside-workspace checks never need
+                # to match full OS paths against workspace-relative patterns like
+                # `private/**` (which falsely matches macOS `/private/var/...`).
+                if body and (
+                    body.startswith(root_posix + "/")
+                    or body == root_posix
+                    or (
+                        Path(body).is_absolute()
+                        and not any(ch in body for ch in "*?[")
+                    )
+                ):
+                    try:
+                        rel_body = Path(body).expanduser().resolve().relative_to(resolved_root).as_posix()
+                    except (OSError, ValueError):
+                        rel_body = ""
+                    if rel_body and rel_body != ".":
+                        rewritten = ("!/" if negated else "/") + rel_body
+                        patterns_changed = True
+                rewritten_patterns.append(rewritten)
+            if patterns_changed:
+                workspace_patterns = tuple(rewritten_patterns)
+                workspace_deny_spec = _compiled_path_deny_spec(workspace_patterns)
+                workspace_folded_spec = (
+                    _compiled_path_deny_spec(tuple(pattern.lower() for pattern in workspace_patterns))
+                    if _FILESYSTEM_IS_CASE_INSENSITIVE else None
+                )
         bypass = context is not None and context.mode == "bypass"
         allow_patterns: list[str] = []
         for allow_pattern in path_allowlist:
@@ -1999,23 +2201,51 @@ class PermissionChecker:
                     continue
             if resolved_root is None and not declared_readable and not declared_grant:
                 return False
+            outside_workspace = False
             if resolved_root is not None:
                 try:
                     normalized_path = resolved_path.relative_to(resolved_root).as_posix()
                 except ValueError:
-                    normalized_path = str(file_path).replace("\\", "/").strip()
+                    outside_workspace = True
+                    normalized_path = resolved_path.as_posix()
             else:
+                outside_workspace = True
                 normalized_path = resolved_path.as_posix()
             if normalized_path == ".":
                 normalized_path = ""
             raw_path = str(file_path).replace("\\", "/").strip()
             while normalized_path.startswith("./"):
                 normalized_path = normalized_path[2:]
-            candidate = normalized_path or raw_path.lstrip("/")
-            if deny_spec.match_file(candidate):
-                return False
-            if folded_spec is not None and folded_spec.match_file(candidate.lower()):
-                return False
+            deny_candidates: list[str] = []
+            if outside_workspace:
+                resolved_posix = resolved_path.as_posix()
+                for cand in (
+                    resolved_posix.lstrip("/"),
+                    resolved_posix,
+                    resolved_path.name,
+                    raw_path.lstrip("/"),
+                    raw_path,
+                ):
+                    if cand and cand not in deny_candidates:
+                        deny_candidates.append(cand)
+                for readable_root in readable_roots:
+                    try:
+                        rel_readable = resolved_path.relative_to(readable_root).as_posix()
+                        if rel_readable and rel_readable != "." and rel_readable not in deny_candidates:
+                            deny_candidates.append(rel_readable)
+                    except ValueError:
+                        continue
+            else:
+                primary = normalized_path or raw_path.lstrip("/")
+                if primary:
+                    deny_candidates.append(primary)
+            active_deny_spec = deny_spec if outside_workspace else workspace_deny_spec
+            active_folded_spec = folded_spec if outside_workspace else workspace_folded_spec
+            for cand in deny_candidates:
+                if active_deny_spec.match_file(cand):
+                    return False
+                if active_folded_spec is not None and active_folded_spec.match_file(cand.lower()):
+                    return False
             if bypass or declared_readable or declared_grant or not allow_patterns:
                 return True
             for normalized in allow_patterns:
@@ -2057,9 +2287,23 @@ class PermissionChecker:
         context: PermissionContext | None = None,
         tool: "BaseTool | None" = None,
     ) -> str:
-        if tool_name == "run_command" and context is not None and context.captured_exec_policy is not None:
-            # Actual shell paths are enforced by the captured Source sandbox,
-            # rather than guessing a command's writes from its cwd argument.
+        if tool_name in {"run_command", "exec_command"} and context is not None and context.captured_exec_policy is not None:
+            # Intercepted shell `apply_patch` runs host-side via ApplyPatchTool,
+            # so enforce path_denylist and file-write capability boundaries here.
+            is_intercepted_patch, patch_paths, patch_err = self._intercepted_apply_patch_paths(args, context)
+            if not is_intercepted_patch:
+                # Actual shell paths are enforced by the captured Source sandbox,
+                # rather than guessing a command's writes from its cwd argument.
+                return ""
+            if patch_err:
+                return patch_err
+            path_allowed = self.prepare_path_check(context=context)
+            for raw_path in patch_paths:
+                if not path_allowed(str(raw_path)):
+                    return f"路径 '{raw_path}' 不在允许范围内。禁止的路径模式: {self._settings.path_denylist}。"
+                allowed, reason = self.validate_file_operation(str(raw_path), "write", context=context)
+                if not allowed:
+                    return reason
             return ""
         if context is not None and context.environment_scope is not None and tool is not None and tool.requires_execution_environment:
             operation = "write" if tool.get_side_effect_kind(args) in {"workspace", "destructive"} else "read"
@@ -2112,7 +2356,7 @@ class PermissionChecker:
                     plan_path_allowed = is_current_plan_file(str(file_path), context)
                 if (
                     not tool_result_read
-                    and not self.is_path_allowed(str(file_path), context=context, include_granted_permissions=tool_name in {"run_command", "apply_patch"})
+                    and not self.is_path_allowed(str(file_path), context=context, include_granted_permissions=tool_name in {"run_command", "exec_command", "apply_patch"})
                     and not root_path_allowed
                     and not plan_path_allowed
                 ):
@@ -2133,10 +2377,10 @@ class PermissionChecker:
                         operation,
                         context=context,
                         allow_workspace_escape=(
-                            (tool_name == "run_command"
+                            (tool_name in {"run_command", "exec_command"}
                              and args.get("with_escalated_permissions") is True
                              and (context is None or context.allow_unsandboxed_commands))
-                            or (tool_name in {"run_command", "apply_patch"}
+                            or (tool_name in {"run_command", "exec_command", "apply_patch"}
                                 and context is not None
                                 and (context.workspace_root is not None or context.environment_scope is not None)
                                 and _granted_path_allows_operation(context, str(file_path), operation))

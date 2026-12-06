@@ -10,6 +10,7 @@ import { activeComposerDraftKey, composerDraftOf, updateComposerDraftAttachment 
 import { emptyConversationWorkbenchState, liveConversationWorkbenchState } from "./ui-slice";
 import { editConversationDraftModel, isConversationDraftMaterializing } from "./conversation-drafts";
 import { isConversationMessageAwaitingReceipt } from "../chat/sendChatMessage";
+import { cancelPastedTextRestore } from "../composer/pastedText";
 
 /**
  * The permission mode and reasoning effort pills only move when the backend
@@ -112,6 +113,7 @@ export const createComposerSlice: StateCreator<AppStore, [], [], ComposerSlice> 
     }; }),
   removeAttachment: (id) =>
     set((s) => {
+      cancelPastedTextRestore(id);
       const removed = s.attachments.find((a) => a.id === id);
       revokeBlobDataUrl(removed?.dataUrl);
       return {
@@ -134,7 +136,10 @@ export const createComposerSlice: StateCreator<AppStore, [], [], ComposerSlice> 
       if (s.attachments.length === 0) return s;
       // Revoke every blob: dataURL so image blob URLs don't leak when the
       // composer is cleared on send / conversation switch / long sessions.
-      for (const attachment of s.attachments) revokeBlobDataUrl(attachment.dataUrl);
+      for (const attachment of s.attachments) {
+        cancelPastedTextRestore(attachment.id);
+        revokeBlobDataUrl(attachment.dataUrl);
+      }
       const removedIds = new Set(s.attachments.map((attachment) => attachment.id));
       return {
         attachments: [],

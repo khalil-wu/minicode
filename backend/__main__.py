@@ -39,6 +39,10 @@ def _resolve_ws_ping_interval() -> float | None:
 
 
 if __name__ == "__main__":
+    from backend.security.process_hardening import pre_main_hardening
+
+    pre_main_hardening()
+
     if os.environ.get("MINICODE_DESKTOP_OWNED") == "1":
         from backend.desktop_lifetime import bind_desktop_lifetime
 

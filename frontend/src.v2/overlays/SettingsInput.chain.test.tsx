@@ -98,7 +98,7 @@ it("commits native font-size drafts on blur, Enter and spinner release while ret
 it("resets sizes separately from editing behavior and retains custom code snippets", async () => {
   const snippet = { id: "saved", language: "typescript", prefix: "log", body: "console.log($1)", description: "log" };
   useAppStore.setState({ textScale: 16 / 14, codeTextScale: 18 / 14,
-    workbenchPreferences: { ...defaultWorkbenchPreferences, proseSize: 17, tabSize: 2, wordWrap: false, formatOnSave: true,
+    workbenchPreferences: { ...defaultWorkbenchPreferences, proseSize: 17, tabSize: 2, wordWrap: true, formatOnSave: true,
       aiEnabled: true, aiModel: "saved-model", snippets: [snippet] } });
   render(<AppearanceTab />);
 
@@ -107,10 +107,10 @@ it("resets sizes separately from editing behavior and retains custom code snippe
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "重置为默认设置", exact: true })); });
 
   expect(useAppStore.getState()).toMatchObject({ textScale: 1, codeTextScale: 1,
-    workbenchPreferences: { proseSize: 17, tabSize: 2, wordWrap: false, formatOnSave: true, aiEnabled: true, aiModel: "saved-model", snippets: [snippet] } });
-  expect(screen.getByRole("switch", { name: "自动换行" }).getAttribute("aria-checked")).toBe("false");
+    workbenchPreferences: { proseSize: 17, tabSize: 2, wordWrap: true, formatOnSave: true, aiEnabled: true, aiModel: "saved-model", snippets: [snippet] } });
+  expect(screen.getByRole("switch", { name: "自动换行" }).getAttribute("aria-checked")).toBe("true");
   fireEvent.click(screen.getByRole("button", { name: "恢复编辑器默认设置" }));
-  expect(useAppStore.getState().workbenchPreferences).toMatchObject({ proseSize: 17, tabSize: 4, wordWrap: true, formatOnSave: false,
+  expect(useAppStore.getState().workbenchPreferences).toMatchObject({ proseSize: 17, tabSize: 4, wordWrap: false, formatOnSave: false,
     aiEnabled: true, aiModel: "saved-model", snippets: [snippet] });
 });
 
@@ -241,7 +241,7 @@ it("FE-SHORTCUT-HELP-SEARCH-INITIAL-FOCUS: focuses search input after keyboard o
 
   fireEvent.change(helpSearch, { target: { value: "浏览器" } });
   expect(helpSearch.value).toBe("浏览器");
-  expect(dialog.querySelectorAll(".mc-shortcuts-help-row")).toHaveLength(5);
+  expect(dialog.querySelectorAll(".mc-shortcuts-help-row")).toHaveLength(7);
 
   fireEvent.keyDown(helpSearch, { key: "Tab" });
   expect(document.activeElement).toBe(closeButton);
@@ -288,7 +288,7 @@ it("FE-SHORTCUT-HELP-SEARCH-ESCAPE-CLOSES: clears non-empty query before closing
 
   // Non-empty query + IME composing Escape must neither clear query nor close dialog
   fireEvent.change(helpSearch, { target: { value: "浏览器" } });
-  expect(dialog.querySelectorAll(".mc-shortcuts-help-row")).toHaveLength(5);
+  expect(dialog.querySelectorAll(".mc-shortcuts-help-row")).toHaveLength(7);
   fireEvent.keyDown(helpSearch, { key: "Escape", keyCode: 229 });
   const composingNonEmpty = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
   Object.defineProperty(composingNonEmpty, "isComposing", { value: true });

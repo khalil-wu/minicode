@@ -270,6 +270,10 @@ def test_old_monitor_does_not_publish_a_terminal_event_for_a_replacement(
 
 @pytest.mark.parametrize("completion", ["live", "exited", "crashed", "stopping"])
 def test_preview_start_handler_does_not_accept_late_http_success(monkeypatch, tmp_path: Path, completion) -> None:
+    trust_file = tmp_path.parent / f".trusted-{tmp_path.name}.json"
+    trust_file.write_text(json.dumps([str(tmp_path.resolve())]), encoding="utf-8")
+    monkeypatch.setattr("backend.workspace.trust.TRUSTED_WORKSPACES_FILE", trust_file)
+
     async def scenario():
         launched = _launch_fixture(tmp_path)
         monkeypatch.setattr(launcher, "_RUNNING", {launched.id: launched})

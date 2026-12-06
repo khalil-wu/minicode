@@ -27,10 +27,6 @@
   gap: 12px;
 }
 
-[data-theme="light"] .settings-storage-breakdown {
-  --app-color-accent-blue: #0285ff;
-}
-
 :root:is([data-code-theme="catppuccin"], [data-code-theme="everforest"], [data-code-theme="nord"], [data-code-theme="rose-pine"], [data-code-theme="tokyo-night"]) .settings-storage-breakdown {
   --storage-chat-color: var(--app-color-accent-yellow);
   --storage-worktree-color: var(--app-color-accent-green);
@@ -187,7 +183,7 @@
   user-select: text;
 }
 
-.settings-storage-review-backdrop { position: fixed; inset: 0; z-index: var(--z-dialog); display: grid; place-items: center; padding: 16px; background: #0002; font-family: var(--font-ui); }
+.settings-storage-review-backdrop { position: fixed; inset: 0; z-index: var(--z-dialog); display: grid; place-items: center; padding: 16px; background: var(--dialog-overlay); font-family: var(--font-ui); }
 /* Default dialog: w-130, spacing=.25rem; app/browser zoom remains global. */
 .settings-storage-review { position: relative; box-sizing: border-box; width: calc(.25rem * 130); max-width: 92vw; overflow: hidden; border: .5px solid var(--border-subtle); border-radius: 1.25rem; background: color-mix(in srgb, var(--surface-raised) 90%, transparent); backdrop-filter: blur(24px); color: var(--text-primary); box-shadow: 0 4px 8px -2px #0000001a; }
 .settings-storage-review form { display: flex; flex-direction: column; box-sizing: border-box; max-height: min(85dvh, 44rem); overflow: hidden; margin: 0; padding: 1.25rem; font-size: var(--mc-font-body); line-height: var(--leading-normal); }
@@ -211,6 +207,6 @@
 .settings-storage-review-checkbox input:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
 .settings-storage-review footer p { margin: 0; color: var(--text-muted); font-size: var(--mc-font-secondary); }
 .settings-storage-review-actions { display: flex; justify-content: flex-end; gap: 8px; }
-.settings-storage-review-close { position: absolute; top: 16px; right: 16px; display: grid; place-items: center; box-sizing: border-box; width: 20px; height: 20px; padding: 4px; border: 0; border-radius: 4px; background: transparent; color: var(--text-secondary); }
+.settings-storage-review-close { position: absolute; top: 16px; right: 16px; display: grid; place-items: center; box-sizing: border-box; width: 20px; height: 20px; padding: 4px; border: 0; border-radius: 4px; background: transparent; color: var(--text-secondary); cursor: pointer; }
 .settings-storage-review-close:hover:not(:disabled) { background: var(--surface-hover); }
 .settings-storage-review-close:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 0; }

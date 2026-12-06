@@ -6,6 +6,38 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from backend.agent.model_execution import ModelExecutionSnapshot
+from backend.async_cleanup import to_thread_cancel_safe
+
+
+_UNSET_SETTING = object()
+_VALID_SERVICE_TIERS = frozenset({"", "default", "fast", "flex", "priority", "ultrafast"})
+_VALID_PERSONALITIES = frozenset({"", "default", "friendly", "pragmatic", "none"})
+
+
+def normalize_service_tier_value(value: Any) -> str:
+    if value is None:
+        return ""
+    tier = str(value).strip().lower()
+    if tier in {"off", "standard", "normal"}:
+        tier = "default"
+    elif tier == "on":
+        tier = "fast"
+    if tier not in _VALID_SERVICE_TIERS:
+        raise ValueError(
+            f"Unsupported service_tier '{value}'. Use default, fast, flex, or priority."
+        )
+    return "" if tier == "default" else tier
+
+
+def normalize_personality_value(value: Any) -> str:
+    if value is None:
+        return ""
+    personality = str(value).strip().lower()
+    if personality not in _VALID_PERSONALITIES:
+        raise ValueError(
+            f"Unsupported personality '{value}'. Use friendly, pragmatic, none, or default."
+        )
+    return "" if personality == "default" else personality
 
 
 class SessionCommandHandlersMixin:
@@ -204,16 +236,22 @@ class SessionCommandHandlersMixin:
     # ── LLM model selection ──────────────────────────────
 
     async def update_turn_model_settings(self, conversation_id: str, turn_id: str, *, model: str | None = None,
-                                         effort: str | None = None) -> bool:
+                                         effort: str | None = None, service_tier: Any = _UNSET_SETTING) -> bool:
         from backend.agent.model_activation import ModelActivationRejected, ModelActivationTargetUnavailable
         from backend.config import load_config
+        from backend.llm.model_request_policy import resolve_model_request_policy
         from backend.llm.model_selection import default_model_thinking_level, model_thinking_levels
         from backend.ws.agent_runner import _apply_thinking_level, _config_with_runtime_model_budget, _get_or_create_session_llm, _lease_session_llm_for_task
 
+        normalized_tier: str | None = None
+        if service_tier is not _UNSET_SETTING:
+            normalized_tier = normalize_service_tier_value(service_tier)
         original_task = self.run_manager.running_task_for(conversation_id)
         owner = self.run_manager.context_for(conversation_id)
         state = owner.model_activation if owner is not None else None
         if original_task is None or state is None or state.turn_id != turn_id:
+            if normalized_tier is not None:
+                self._apply_persisted_service_tier(conversation_id, normalized_tier)
             return False
         async with state.updates:
             try:
@@ -239,8 +277,18 @@ class SessionCommandHandlersMixin:
                 config = _config_with_runtime_model_budget(replace(current.config,
                     llm=replace(current.config.llm, model=selected_model, reasoning_effort=selected_effort)),
                     model_runtime=runtime, provider=provider, model=selected_model)
+                if normalized_tier is not None:
+                    policy = resolve_model_request_policy(
+                        config,
+                        model=selected_model,
+                        definition=definition,
+                        root_service_tier=normalized_tier or None,
+                    )
+                    config = replace(config, model_request_policy=policy)
                 adapter = _get_or_create_session_llm(self, config=config, provider=provider,
                     model=selected_model, model_runtime=runtime, conversation_id=conversation_id)
+                if config.model_request_policy is not None and hasattr(adapter, "apply_model_request_policy"):
+                    adapter.apply_model_request_policy(config.model_request_policy)
                 effective = _apply_thinking_level(adapter, definition, selected_effort)
                 config = replace(config, llm=replace(config.llm, reasoning_effort=effective))
                 destination = ModelExecutionSnapshot(config=config, llm=adapter, provider=provider, model=selected_model,
@@ -252,9 +300,41 @@ class SessionCommandHandlersMixin:
                     self.run_manager.running_task_for(conversation_id) is original_task
                     and self.run_manager.context_for(conversation_id) is owner)
                 _lease_session_llm_for_task(self, adapter, state.task)
+                if normalized_tier is not None:
+                    self._apply_persisted_service_tier(conversation_id, normalized_tier)
                 return True
             except ModelActivationTargetUnavailable:
+                if normalized_tier is not None:
+                    self._apply_persisted_service_tier(conversation_id, normalized_tier)
                 return False
+
+    def _apply_persisted_service_tier(self, conversation_id: str | None, normalized_tier: str) -> None:
+        self._service_tier_override = normalized_tier
+        owner_id = str(conversation_id or self.active_conversation_id or "").strip()
+        if owner_id and self.conversation_repo.get_conversation_summary(owner_id) is not None:
+            self.conversation_repo.update_model_selection(owner_id, service_tier=normalized_tier)
+
+    async def set_service_tier(self, service_tier: Any, *, conversation_id: str | None = None) -> str:
+        normalized = normalize_service_tier_value(service_tier)
+        owner_id = str(conversation_id or self.active_conversation_id or "").strip()
+        self._apply_persisted_service_tier(owner_id or None, normalized)
+        if owner_id:
+            owner = self.run_manager.context_for(owner_id)
+            state = owner.model_activation if owner is not None else None
+            if state is not None and state.turn_id:
+                try:
+                    await self.update_turn_model_settings(owner_id, state.turn_id, service_tier=normalized)
+                except ValueError:
+                    pass
+        return normalized
+
+    def set_personality(self, personality: Any, *, conversation_id: str | None = None) -> str:
+        normalized = normalize_personality_value(personality)
+        self._personality_override = normalized
+        owner_id = str(conversation_id or self.active_conversation_id or "").strip()
+        if owner_id and self.conversation_repo.get_conversation_summary(owner_id) is not None:
+            self.conversation_repo.update_model_selection(owner_id, personality=normalized)
+        return normalized
 
     async def _set_selected_provider_model(
         self,
@@ -280,7 +360,11 @@ class SessionCommandHandlersMixin:
         if not normalized_provider or not normalized_model:
             return False
         owner_id = conversation_id or self.active_conversation_id
-        conversation = self.conversation_repo.get_conversation_summary(owner_id) if owner_id else None
+        conversation = (
+            await to_thread_cancel_safe(self.conversation_repo.get_conversation_summary, owner_id)
+            if owner_id
+            else None
+        )
         workspace_root = self.session_lifecycle.workspace_root_for_conversation(conversation)
         if owner_id and conversation is None:
             raise ValueError("The conversation selected for this model change no longer exists")
@@ -388,9 +472,14 @@ class SessionCommandHandlersMixin:
         else:
             models_source = resolve_models_source(normalized_provider)
         if conversation is not None and manual_override:
-            self.conversation_repo.update_model_selection(conversation.id,
-                provider=normalized_provider, model=normalized_model, reasoning_effort=effective,
-                selection_mode=selection_mode)
+            await to_thread_cancel_safe(
+                self.conversation_repo.update_model_selection,
+                conversation.id,
+                provider=normalized_provider,
+                model=normalized_model,
+                reasoning_effort=effective,
+                selection_mode=selection_mode,
+            )
         if owner_id == self.active_conversation_id:
             self.config = config
             self.provider = normalized_provider
@@ -412,7 +501,7 @@ class SessionCommandHandlersMixin:
             self.refresh_llm_selection()
             provider, current_model = self.provider, self.selected_model
         else:
-            conversation = self.conversation_repo.get_conversation_summary(owner_id)
+            conversation = await to_thread_cancel_safe(self.conversation_repo.get_conversation_summary, owner_id)
             if conversation is None:
                 raise ValueError("The conversation selected for this model change no longer exists")
             scoped_config = load_config(cwd=self.session_lifecycle.workspace_root_for_conversation(conversation),
@@ -550,6 +639,21 @@ class SessionCommandHandlersMixin:
         conversation = self.conversation_repo.get_conversation_summary(self.active_conversation_id) if self.active_conversation_id else None
         payload["model_selection_mode"] = (conversation.model_selection.get("selection_mode", "model")
             if conversation is not None and conversation.model_selection else "model" if self._model_override_active else "default")
+        effective_cfg = settings_data if isinstance(settings_data, dict) else {}
+        selected_tier = (
+            conversation.model_selection.get("service_tier")
+            if conversation is not None and "service_tier" in conversation.model_selection
+            else getattr(self, "_service_tier_override", None)
+        )
+        if selected_tier is None:
+            selected_tier = str(effective_cfg.get("service_tier") or "").strip().lower()
+        payload["service_tier"] = "" if selected_tier == "default" else str(selected_tier or "").strip().lower()
+        selected_personality = (
+            conversation.model_selection.get("personality")
+            if conversation is not None and "personality" in conversation.model_selection
+            else getattr(self, "_personality_override", None)
+        )
+        payload["personality"] = "" if selected_personality == "default" else str(selected_personality or "").strip().lower()
         return payload
 
     async def _report_model_catalog_error(self, model_runtime: Any) -> None:
@@ -579,8 +683,20 @@ class SessionCommandHandlersMixin:
 
     # ── Workspace utilities ──────────────────────────────
 
-    async def create_isolated_conversation_worktree(self, conversation: Any) -> Any | None:
-        return await self.session_lifecycle.create_isolated_conversation_worktree(conversation)
+    async def create_isolated_conversation_worktree(
+        self,
+        conversation: Any,
+        *,
+        base_branch: str | None = None,
+        include_uncommitted: bool = False,
+        environment_name: str | None = None,
+    ) -> Any | None:
+        return await self.session_lifecycle.create_isolated_conversation_worktree(
+            conversation,
+            base_branch=base_branch,
+            include_uncommitted=include_uncommitted,
+            environment_name=environment_name,
+        )
 
     async def switch_workspace_for_conversation(
         self,

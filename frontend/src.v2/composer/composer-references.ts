@@ -34,8 +34,20 @@ export function composerReferenceLabel(reference: InlineComposerReference): stri
 
 export function conversationIdFromReference(path: string): string | null {
   const codex = /^codex(?:-dev)?:\/\/threads\/([^/?#]+)/.exec(path);
-  if (codex) return decodeURIComponent(codex[1]);
-  if (path.startsWith("minicode://conversation?")) return new URL(path).searchParams.get("conversation_id");
+  if (codex) {
+    try {
+      return decodeURIComponent(codex[1]);
+    } catch {
+      return null;
+    }
+  }
+  if (path.startsWith("minicode://conversation?")) {
+    try {
+      return new URL(path).searchParams.get("conversation_id");
+    } catch {
+      return null;
+    }
+  }
   return null;
 }
 
@@ -72,7 +84,14 @@ export function composerReferenceFromLink(label: string, path: string): InlineCo
   if (label.startsWith("$")) return { kind: "skill", name: label.slice(1), path: path || undefined };
   if (conversationIdFromReference(path)) return { kind: "url", name: label, path };
   if (/^(?:file:|[a-z]:[/\\]|\.{0,2}[/\\])/i.test(path) || (path && !path.startsWith("#") && !/^[a-z][a-z\d+.-]*:/i.test(path))) {
-    const filePath = path.startsWith("file://") ? decodeURIComponent(new URL(path).pathname).replace(/^\/([a-z]:)/i, "$1") : path;
+    let filePath = path;
+    if (path.startsWith("file://")) {
+      try {
+        filePath = decodeURIComponent(new URL(path).pathname).replace(/^\/([a-z]:)/i, "$1");
+      } catch {
+        return null;
+      }
+    }
     return { kind: /[/\\]$/.test(filePath) ? "folder" : "file", name: label, path: filePath };
   }
   return null;

@@ -794,9 +794,14 @@ def test_task_tool_retains_max_iteration_fallback_as_partial(monkeypatch, tmp_pa
         assert snapshot["result"]["status"] == "partial"
         assert done_events[0]["status"] == "partial"
         assert done_events[0]["termination_reason"] == "max_iterations"
-        assert done_events[0]["usage"] == asdict(UsageInfo(
-            input_tokens=3, output_tokens=5, cache_read_input_tokens=2, cost_usd=0.05,
-        ))
+        expected_usage = {
+            key: value
+            for key, value in asdict(UsageInfo(
+                input_tokens=3, output_tokens=5, cache_read_input_tokens=2, cost_usd=0.05,
+            )).items()
+            if value is not None
+        }
+        assert done_events[0]["usage"] == expected_usage
         assert tracker.get_summary()["input_tokens"] == 0
 
     asyncio.run(run())

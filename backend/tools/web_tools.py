@@ -14,9 +14,11 @@ Web 工具（DESIGN.md §8.2）。
 from __future__ import annotations
 
 import asyncio
+import codecs
 import json
 import logging
 import os
+import re
 import time
 import urllib.parse
 from collections import OrderedDict
@@ -26,6 +28,11 @@ from typing import Any
 
 import httpx
 
+from backend.application_network import (
+    ApplicationNetworkDenied,
+    application_http_ssl_context,
+    application_network_policy,
+)
 from backend.artifact.store import ArtifactStore
 from backend.permissions.context import ToolExecutionContext
 from backend.permissions.network import (
@@ -51,11 +58,26 @@ from backend.tools.web_support import (
     _is_hostile_fetch_url,
     _is_permitted_redirect,
     _normalize_domain_list,
+    _proxy_target_block_reason,
     _strip_www,
     _url_has_credentials,
     _wrap_untrusted_content,
     _read_response_bytes,
 )
+
+_CHARSET_RE = re.compile(r"charset\s*=\s*['\"]?([a-zA-Z0-9._-]+)['\"]?", re.IGNORECASE)
+
+
+def _extract_charset(content_type: str) -> str:
+    match = _CHARSET_RE.search(content_type or "")
+    if not match:
+        return "utf-8"
+    candidate = match.group(1).strip()
+    try:
+        codecs.lookup(candidate)
+        return candidate
+    except LookupError:
+        return "utf-8"
 logger = logging.getLogger(__name__)
 
 WEB_FETCH_MAX_CHARS = 100_000
@@ -118,9 +140,32 @@ Fetches content from a specified URL and processes it using an AI model. Takes a
         self._artifact_store = artifact_store
         self._client = None
         self._unrestricted_client = None
+        self._owned_client = None
+        self._owned_unrestricted_client = None
         self._proxy_url: str | None = None
+        self._unrestricted_proxy_url: str | None = None
+        self._stale_clients: list[Any] = []
         self._url_cache: OrderedDict[tuple[str, bool], _WebFetchCacheEntry] = OrderedDict()
         self._url_cache_size_bytes = 0
+
+    async def aclose(self) -> None:
+        clients: list[Any] = []
+        for attr in ("_client", "_unrestricted_client"):
+            client = getattr(self, attr, None)
+            if client is not None and client not in clients:
+                clients.append(client)
+            setattr(self, attr, None)
+        self._owned_client = None
+        self._owned_unrestricted_client = None
+        clients.extend(self._stale_clients)
+        self._stale_clients.clear()
+        for client in clients:
+            close = getattr(client, "aclose", None)
+            if callable(close):
+                try:
+                    await close()
+                except Exception:
+                    logger.debug("Failed closing WebFetchTool HTTP client", exc_info=True)
 
     async def _extract_with_prompt(self, text: str, prompt: str, context) -> str:
         """Apply the WebFetch secondary-model prompt contract."""
@@ -200,34 +245,56 @@ Fetches content from a specified URL and processes it using an AI model. Takes a
 
     def _get_client(self, *, enforce_network: bool = True):
         client = self._client if enforce_network else self._unrestricted_client
+        owned = self._owned_client if enforce_network else self._owned_unrestricted_client
+        proxy_url = _detect_proxy()
+        current_proxy = self._proxy_url if enforce_network else self._unrestricted_proxy_url
         if client is not None:
-            return client
+            # Preserve test-injected clients; rebuild tool-owned clients if proxy changed.
+            if client is not owned or proxy_url == current_proxy:
+                return client
+            self._stale_clients.append(client)
 
         try:
             import httpx
         except ImportError:
             raise RuntimeError("需要安装 httpx: pip install httpx")
 
-        # Detect system proxy and configure explicitly to avoid httpx auto-detection issues
-        proxy_url = _detect_proxy()
-
-        client = httpx.AsyncClient(
-            timeout=WEB_REQUEST_TIMEOUT_SECONDS,
-            follow_redirects=False,
-            proxy=proxy_url,
-            trust_env=False,
-            transport=public_http_transport() if enforce_network and proxy_url is None else None,
-            headers={
+        transport = public_http_transport() if enforce_network and proxy_url is None else None
+        client_kwargs: dict[str, Any] = {
+            "timeout": WEB_REQUEST_TIMEOUT_SECONDS,
+            "follow_redirects": False,
+            "proxy": proxy_url,
+            "trust_env": False,
+            "headers": {
                 "User-Agent": "MiniCode/0.2 (AI Agent; +https://github.com/minicode)",
                 "Accept": "text/html,text/plain,application/json,*/*",
             },
-        )
+        }
+        if transport is not None:
+            client_kwargs["transport"] = transport
+        else:
+            client_kwargs["verify"] = application_http_ssl_context()
+
+        client = httpx.AsyncClient(**client_kwargs)
         if enforce_network:
             self._client = client
+            self._owned_client = client
             self._proxy_url = proxy_url
         else:
             self._unrestricted_client = client
+            self._owned_unrestricted_client = client
+            self._unrestricted_proxy_url = proxy_url
         return client
+
+    async def _drain_stale_clients(self) -> None:
+        while self._stale_clients:
+            stale = self._stale_clients.pop()
+            close = getattr(stale, "aclose", None)
+            if callable(close):
+                try:
+                    await close()
+                except Exception:
+                    pass
 
     async def _get_with_permitted_redirects(
         self,
@@ -242,16 +309,23 @@ Fetches content from a specified URL and processes it using an AI model. Takes a
         response is None and redirect_url is the target for the model to re-fetch.
         """
         client = self._get_client(enforce_network=enforce_network)
+        await self._drain_stale_clients()
+        policy = application_network_policy()
         current = url
         for _ in range(max_redirects + 1):
+            permit = policy.acquire(current)
             if enforce_network:
+                if self._proxy_url:
+                    proxy_block = _proxy_target_block_reason(current)
+                    if proxy_block:
+                        raise RuntimeError(proxy_block)
                 assessment = await asyncio.to_thread(
                     assess_network_url,
                     current,
                 )
                 if not assessment.allowed:
                     raise RuntimeError(f"Network target blocked: {assessment.reason}")
-            resp = await self._get_limited_response(client, current)
+            resp = await permit.run(lambda target=current: self._get_limited_response(client, target))
             if enforce_network:
                 peer_error = _actual_peer_network_error(
                     resp,
@@ -267,6 +341,10 @@ Fetches content from a specified URL and processes it using an AI model. Takes a
                 redirect_url = urllib.parse.urljoin(current, location)
                 if _is_permitted_redirect(current, redirect_url):
                     if enforce_network:
+                        if self._proxy_url:
+                            proxy_block = _proxy_target_block_reason(redirect_url)
+                            if proxy_block:
+                                raise RuntimeError(proxy_block)
                         assessment = await asyncio.to_thread(
                             assess_network_url,
                             redirect_url,
@@ -349,7 +427,7 @@ Fetches content from a specified URL and processes it using an AI model. Takes a
         if not prompt:
             return self._error_result("Missing prompt parameter")
 
-        if not url.startswith(("http://", "https://")):
+        if not url.lower().startswith(("http://", "https://")):
             return self._error_result("URL must start with http:// or https://")
         if len(url) > WEB_FETCH_MAX_URL_LENGTH:
             return self._error_result(
@@ -398,12 +476,15 @@ Fetches content from a specified URL and processes it using an AI model. Takes a
                 resp.raise_for_status()
 
                 content_type = resp.headers.get("content-type", "")
-                charset = "utf-8"
-                if "charset=" in content_type:
-                    charset = content_type.split("charset=")[-1].split(";")[0].strip()
+                content_type_lower = content_type.lower()
+                charset = _extract_charset(content_type)
 
                 raw_text = resp.content.decode(charset, errors="replace")
 
+            except ApplicationNetworkDenied as exc:
+                return self._error_result(
+                    f"Fetch failed for {url}: blocked by application network policy ({exc})"
+                )
             except Exception as exc:
                 detail = f"{type(exc).__name__}: {str(exc).strip()}".rstrip(": ")
                 logger.warning("web_fetch 失败 %s: %s", url, detail)
@@ -449,7 +530,7 @@ Fetches content from a specified URL and processes it using an AI model. Takes a
             raw_length = len(raw_text)
             limitation = ""
             has_body = bool(raw_text.strip())
-            if "application/json" in content_type:
+            if "application/json" in content_type_lower:
                 cleaned = raw_text.strip()
                 status = "ok" if cleaned else "failed"
                 artifact_type = "json_content"
@@ -457,7 +538,7 @@ Fetches content from a specified URL and processes it using an AI model. Takes a
                     status = "failed"
                     limitation = "The site rejected direct extraction."
             else:
-                if "text/html" in content_type or "<html" in raw_text.lower() or "<body" in raw_text.lower():
+                if "text/html" in content_type_lower or "<html" in raw_text.lower() or "<body" in raw_text.lower():
                     cleaned, status, limitation, has_body = sanitize_html_with_status(raw_text)
                 else:
                     cleaned = raw_text.strip()
@@ -593,10 +674,13 @@ Fetches content from a specified URL and processes it using an AI model. Takes a
 
     @staticmethod
     def _boss_blocked_response(url: str, content: str) -> bool:
-        host = urlparse(url).hostname or ""
+        host = (urlparse(url).hostname or "").lower()
         if host != "zhipin.com" and not host.endswith(".zhipin.com"):
             return False
-        payload = json.loads(content)
+        try:
+            payload = json.loads(content)
+        except (json.JSONDecodeError, ValueError, TypeError):
+            return False
         return isinstance(payload, dict) and payload.get("code") == 37
 
 
@@ -671,9 +755,27 @@ class WebSearchTool(BaseTool):
     def __init__(self, llm_provider: Any | None = None) -> None:
         self._llm_provider = llm_provider
         self._client = None
+        self._owned_client = None
         self._proxy_url: str | None = None
+        self._stale_clients: list[Any] = []
         self._search_credential_stamp: tuple[Any, ...] | None = None
         self._direct_search_configured = False
+
+    async def aclose(self) -> None:
+        clients: list[Any] = []
+        if self._client is not None:
+            clients.append(self._client)
+            self._client = None
+        self._owned_client = None
+        clients.extend(self._stale_clients)
+        self._stale_clients.clear()
+        for client in clients:
+            close = getattr(client, "aclose", None)
+            if callable(close):
+                try:
+                    await close()
+                except Exception:
+                    logger.debug("Failed closing WebSearchTool HTTP client", exc_info=True)
 
     def source_available(self, *, hosted_search: bool) -> bool:
         return hosted_search or self._direct_source_available()
@@ -700,24 +802,33 @@ class WebSearchTool(BaseTool):
         return self._direct_search_configured
 
     def _get_client(self) -> Any:
+        proxy_url = _detect_proxy()
         if self._client is not None:
-            return self._client
+            if self._client is not self._owned_client or proxy_url == self._proxy_url:
+                return self._client
+            self._stale_clients.append(self._client)
         try:
             import httpx
         except ImportError:
             raise RuntimeError("需要安装 httpx: pip install httpx")
-        self._proxy_url = _detect_proxy()
-        self._client = httpx.AsyncClient(
-            timeout=WEB_REQUEST_TIMEOUT_SECONDS,
-            follow_redirects=False,
-            proxy=self._proxy_url,
-            trust_env=False,
-            transport=public_http_transport() if self._proxy_url is None else None,
-            headers={
+        self._proxy_url = proxy_url
+        transport = public_http_transport() if self._proxy_url is None else None
+        client_kwargs: dict[str, Any] = {
+            "timeout": WEB_REQUEST_TIMEOUT_SECONDS,
+            "follow_redirects": False,
+            "proxy": self._proxy_url,
+            "trust_env": False,
+            "headers": {
                 "User-Agent": "MiniCode/0.2 (AI Agent; +https://github.com/minicode)",
                 "Accept": "application/json",
             },
-        )
+        }
+        if transport is not None:
+            client_kwargs["transport"] = transport
+        else:
+            client_kwargs["verify"] = application_http_ssl_context()
+        self._client = httpx.AsyncClient(**client_kwargs)
+        self._owned_client = self._client
         return self._client
 
     @staticmethod
@@ -737,11 +848,12 @@ class WebSearchTool(BaseTool):
         *,
         allowed_domains: list[str],
         blocked_domains: list[str],
+        search_context_size: str | None = None,
     ) -> ToolResult:
         from backend.vault.store import VaultReadError
 
         try:
-            api_key = self._search_api_key()
+            api_key = await asyncio.to_thread(self._search_api_key)
         except VaultReadError as exc:
             return ToolResult(
                 content=f"Web search credential is unavailable: {exc}",
@@ -766,26 +878,105 @@ class WebSearchTool(BaseTool):
                 display_summary="Web search unavailable",
             )
         search_url = "https://api.tavily.com/search"
+        policy = application_network_policy()
+        try:
+            permit = policy.acquire(search_url)
+        except ApplicationNetworkDenied as exc:
+            return self._error_result(f"Network target blocked by application policy: {exc}")
         assessment = await asyncio.to_thread(assess_network_url, search_url)
         if not assessment.allowed:
             return self._error_result(f"Network target blocked: {assessment.reason}")
         client = self._get_client()
-        request = {"query": query, "max_results": 8, "search_depth": "basic", "include_answer": False}
+        while self._stale_clients:
+            stale = self._stale_clients.pop()
+            close = getattr(stale, "aclose", None)
+            if callable(close):
+                try:
+                    await close()
+                except Exception:
+                    pass
+        search_depth = "advanced" if search_context_size == "high" else "basic"
+        request = {"query": query, "max_results": 8, "search_depth": search_depth, "include_answer": False}
         if allowed_domains:
             request["include_domains"] = allowed_domains
         if blocked_domains:
             request["exclude_domains"] = blocked_domains
-        async with client.stream(
-            "POST", search_url, headers={"Authorization": f"Bearer {api_key}"}, json=request,
-        ) as response:
-            peer_error = _actual_peer_network_error(response, search_url, proxy_url=self._proxy_url)
+
+        async def _execute_request() -> tuple[str, bytes]:
+            async with client.stream(
+                "POST", search_url, headers={"Authorization": f"Bearer {api_key}"}, json=request,
+            ) as response:
+                peer_error = _actual_peer_network_error(response, search_url, proxy_url=self._proxy_url)
+                if peer_error:
+                    return peer_error, b""
+                response.raise_for_status()
+                return "", await _read_response_bytes(response)
+
+        try:
+            peer_error, raw_body = await permit.run(_execute_request)
             if peer_error:
                 return self._error_result(peer_error)
-            response.raise_for_status()
-            payload = json.loads(await _read_response_bytes(response))
+            payload = json.loads(raw_body)
+        except ApplicationNetworkDenied as exc:
+            return ToolResult(
+                content=f"Web search blocked by application network policy: {exc}",
+                is_error=True,
+                extraction_status="failed",
+                result_kind="search",
+                provider="tavily",
+                error_kind="web_search_network_denied",
+                user_summary="网页搜索被应用网络策略阻止。",
+            )
+        except (httpx.TimeoutException, TimeoutError) as exc:
+            detail = f"{type(exc).__name__}: {str(exc).strip()}".rstrip(": ").replace(api_key, "***")
+            return ToolResult(
+                content=f"Web search timed out: {detail}",
+                is_error=True,
+                extraction_status="failed",
+                result_kind="search",
+                provider="tavily",
+                error_kind="web_search_timeout",
+                user_summary="网页搜索超时。",
+                developer_detail=detail,
+            )
+        except httpx.HTTPStatusError as exc:
+            status_code = getattr(getattr(exc, "response", None), "status_code", None)
+            detail = f"{type(exc).__name__}: HTTP {status_code or 'error'}".replace(api_key, "***")
+            return ToolResult(
+                content=f"Web search provider returned HTTP {status_code}: {detail}",
+                is_error=True,
+                extraction_status="failed",
+                result_kind="search",
+                provider="tavily",
+                error_kind="web_search_http_status",
+                user_summary=f"网页搜索失败（HTTP {status_code}）。",
+                developer_detail=detail,
+            )
+        except (httpx.RequestError, json.JSONDecodeError, UnicodeDecodeError, ValueError, RuntimeError) as exc:
+            detail = f"{type(exc).__name__}: {str(exc).strip()}".rstrip(": ").replace(api_key, "***")
+            return ToolResult(
+                content=f"Web search failed: {detail}",
+                is_error=True,
+                extraction_status="failed",
+                result_kind="search",
+                provider="tavily",
+                error_kind="web_search_error",
+                user_summary="网页搜索失败。",
+                developer_detail=detail,
+            )
+
         if not isinstance(payload, dict) or not isinstance(payload.get("results"), list):
             return self._error_result("The search provider returned no results array.")
-        candidates = [(item["title"], item["url"], item.get("content", "")) for item in payload["results"]]
+        candidates: list[tuple[str, str, str]] = []
+        for item in payload["results"]:
+            if not isinstance(item, dict):
+                continue
+            link = str(item.get("url") or "").strip()
+            if not link:
+                continue
+            title = str(item.get("title") or link).strip()
+            snippet = str(item.get("content") or "")
+            candidates.append((title, link, snippet))
         filtered = [
             result for result in candidates
             if (not allowed_domains or self._domain_matches(result[1], allowed_domains))
@@ -840,13 +1031,21 @@ class WebSearchTool(BaseTool):
         self, args: dict[str, Any], context: ToolExecutionContext | None = None
     ) -> ToolResult:
         query = str(args.get("query") or "").strip()
-        from backend.llm.model_request_policy import resolve_web_search_mode
+        from backend.llm.model_request_policy import resolve_web_search_config, resolve_web_search_mode
         snapshot = context.model_execution if context is not None else None
         if snapshot is None and context is not None and context.run_context is not None:
             snapshot = context.run_context.model_execution
         search_mode = resolve_web_search_mode(snapshot.config, permission_mode=context.permission.mode) if snapshot is not None else "live"
         if search_mode == "disabled":
             return self._error_result("Web search is disabled by the active configuration.")
+        client_search_provider = (
+            str(getattr(snapshot.config, "client_search_provider", "") or "").strip()
+            if snapshot is not None
+            else ""
+        )
+        if client_search_provider.lower() in {"disabled", "none"}:
+            return self._error_result("Client web search provider is disabled by tools.client_search_provider.")
+        search_config = resolve_web_search_config(snapshot.config) if snapshot is not None else None
         allowed_domains = _normalize_domain_list(args.get("allowed_domains"))
         blocked_domains = _normalize_domain_list(args.get("blocked_domains"))
 
@@ -858,15 +1057,40 @@ class WebSearchTool(BaseTool):
                 "Cannot specify both allowed_domains and blocked_domains in the same request."
             )
 
+        if search_config is not None and search_config.allowed_domains:
+            configured_allowed = _normalize_domain_list(list(search_config.allowed_domains))
+            if configured_allowed:
+                if blocked_domains:
+                    return self._error_result(
+                        "Cannot specify blocked_domains when [tools.web_search].allowed_domains is configured."
+                    )
+                if allowed_domains:
+                    allowed_domains = [
+                        domain for domain in allowed_domains
+                        if any(
+                            domain == cfg or domain.endswith(f".{cfg}")
+                            for cfg in configured_allowed
+                        )
+                    ]
+                    if not allowed_domains:
+                        return self._error_result(
+                            "Requested allowed_domains do not overlap with configured [tools.web_search].allowed_domains."
+                        )
+                else:
+                    allowed_domains = configured_allowed
+
+        direct_search_kwargs: dict[str, Any] = {
+            "allowed_domains": allowed_domains,
+            "blocked_domains": blocked_domains,
+        }
+        if search_config is not None and search_config.search_context_size:
+            direct_search_kwargs["search_context_size"] = search_config.search_context_size
+
         # A configured dedicated search source owns search independently of
         # the conversation model. Select it before resolving hosted capability;
         # failures stay with the selected source and never switch providers.
-        if search_mode == "live" and self._direct_source_available():
-            return await self._direct_search(
-                query,
-                allowed_domains=allowed_domains,
-                blocked_domains=blocked_domains,
-            )
+        if search_mode == "live" and await asyncio.to_thread(self._direct_source_available):
+            return await self._direct_search(query, **direct_search_kwargs)
 
         llm = getattr(context, "llm", None) if context is not None else None
         if llm is None:
@@ -879,11 +1103,7 @@ class WebSearchTool(BaseTool):
         if not supports_hosted_search:
             if search_mode == "cached":
                 return self._error_result("Cached web search requires a provider with declared hosted-search support.")
-            return await self._direct_search(
-                query,
-                allowed_domains=allowed_domains,
-                blocked_domains=blocked_domains,
-            )
+            return await self._direct_search(query, **direct_search_kwargs)
         if blocked_domains and not llm.hosted_web_search_supports_blocked_domains():
             return self._error_result(
                 "blocked_domains is unavailable for the active hosted-search provider."
@@ -913,6 +1133,17 @@ class WebSearchTool(BaseTool):
                     web_search_indexed_web_access=True if search_mode == "indexed" else None,
                     web_search_allowed_domains=tuple(allowed_domains),
                     web_search_blocked_domains=tuple(blocked_domains),
+                    web_search_context_size=(
+                        search_config.search_context_size if search_config is not None else None
+                    ),
+                    web_search_user_location=(
+                        search_config.user_location.to_user_location()
+                        if search_config is not None and search_config.user_location is not None
+                        else None
+                    ),
+                    web_search_content_types=(
+                        search_config.search_content_types if search_config is not None else ()
+                    ),
                 ),
                 turn_context=(
                     context.run_context.llm_turn_context

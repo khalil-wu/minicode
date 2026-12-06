@@ -81,7 +81,7 @@ html[data-pointer-cursors="true"] :where(button:not(:disabled), a[href], [role="
   outline-offset: 2px;
 }
 
-#root :where(input, select, textarea):focus {
+#root :where(input, select, textarea:not(.personalization-instructions-input)):focus {
   outline: none !important;
 }
 
@@ -99,10 +99,11 @@ html[data-pointer-cursors="true"] :where(button:not(:disabled), a[href], [role="
     .plugin-marketplace-fields input,
     .chat-search-input,
     .voice-dictionary-entry input,
-    .voice-shortcut-capture-input
+    .voice-shortcut-capture-input,
+    .automation-title
   ),
   select,
-  textarea:not(.composer-textarea, .plugin-marketplace-fields textarea)
+  textarea:not(.composer-textarea, .plugin-marketplace-fields textarea, .personalization-instructions-input, .automation-prompt)
 ):focus-visible {
   border-color: var(--border-focus) !important;
   box-shadow: 0 0 0 2px color-mix(in oklab, var(--border-focus) 18%, transparent) !important;
@@ -138,10 +139,8 @@ html[data-pointer-cursors="true"] :where(button:not(:disabled), a[href], [role="
 }
 
 #root :where(
-  .mc-icon-button,
   .settings-icon-button:not(.plugin-marketplace-settings .settings-icon-button),
-  .cell-action-btn,
-  .mc-pdf-icon-button
+  .cell-action-btn
 ) {
   border-radius: var(--mc-control-radius);
 }
@@ -152,8 +151,7 @@ html[data-pointer-cursors="true"] :where(button:not(:disabled), a[href], [role="
 
 #root :where(
   .mc-icon-button,
-  .settings-icon-button:not(.plugin-marketplace-settings .settings-icon-button),
-  .mc-pdf-icon-button
+  .settings-icon-button:not(.plugin-marketplace-settings .settings-icon-button)
 ) svg {
   width: var(--mc-icon-size, var(--mc-icon-md));
   height: var(--mc-icon-size, var(--mc-icon-md));
@@ -177,13 +175,13 @@ html[data-native-window-opaque="false"] .mc-desktop-workspace {
 }
 
 html:has(.mc-desktop-shell[data-native-titlebar="true"][data-app-shell-page-surface="true"]) {
-  --native-shell-background: light-dark(color-mix(in srgb, var(--desktop-shell-background) 85%, transparent), color-mix(in srgb, var(--app-color-background-editor-opaque) 80%, transparent));
-  --native-titlebar-background: var(--codex-titlebar-tint, transparent);
+  --native-shell-background: var(--desktop-shell-background);
+  --native-titlebar-background: transparent;
 }
 
 .mc-desktop-shell[data-app-shell-page-surface="true"] {
   --native-workspace-background: transparent;
-  --native-sidebar-background: color-mix(in oklab, var(--surface-base) 65%, transparent);
+  --native-sidebar-background: transparent;
 }
 
 html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titlebar="true"][data-app-shell-page-surface="true"]),
@@ -210,7 +208,7 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
 
 .mc-sidebar-left,
 .sidebar-animate {
-  background: var(--native-sidebar-background, var(--workbench-sidebar)) !important;
+  background: var(--native-sidebar-background, var(--desktop-shell-background)) !important;
 }
 
 .mc-sidebar-project-label {
@@ -231,8 +229,8 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
 }
 
 .mc-sidebar-nav {
-  gap: 0 !important;
-  padding: 0 0 4px !important;
+  gap: 0;
+  padding: 0 0 4px;
 }
 
 .mc-sidebar-action {
@@ -546,18 +544,26 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
   min-height: 20px;
   padding: 0;
   border-radius: 6px;
-  margin-right: 5px !important;
+  margin-right: 0;
   color: var(--text-muted) !important;
   pointer-events: auto;
+  transition: width var(--transition-fast), opacity var(--transition-fast);
 }
 
 .mc-sidebar-right-tab-frame[data-active="false"] .mc-sidebar-right-tab-close {
+  width: 0;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
   opacity: 0;
   pointer-events: none;
 }
 
 .mc-sidebar-right-tab-frame[data-active="false"]:hover .mc-sidebar-right-tab-close,
 .mc-sidebar-right-tab-frame[data-active="false"]:focus-within .mc-sidebar-right-tab-close {
+  width: 20px;
+  min-width: 20px;
   opacity: 1;
   pointer-events: auto;
 }
@@ -636,16 +642,22 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
 
 #root .chat-pane .composer-container,
 #root .workbench-home-composer .composer-container {
-  width: min(var(--mc-chat-width), calc(100% - 32px)) !important;
-  max-width: min(var(--mc-chat-width), calc(100% - 32px)) !important;
-  margin-inline: auto !important;
-  margin-top: 0 !important;
-  margin-bottom: 16px !important;
-  padding: 14px 8px 8px !important;
-  border: 0 !important;
-  border-radius: var(--radius-composer) !important;
-  background: var(--composer-background, var(--surface-base)) !important;
-  box-shadow: var(--composer-shadow) !important;
+  width: min(var(--mc-chat-width), calc(100% - 32px));
+  max-width: min(var(--mc-chat-width), calc(100% - 32px));
+  margin-inline: auto;
+  margin-top: 0;
+  margin-bottom: 16px;
+  padding: 14px 8px 8px;
+  border: 0;
+  border-radius: var(--radius-composer);
+  background: color-mix(in oklab, var(--composer-background, var(--surface-base)) 95%, transparent);
+  backdrop-filter: blur(12px);
+  box-shadow: var(--composer-shadow);
+}
+
+#root .chat-pane .composer-container[data-layout-mode="code"] {
+  width: var(--chat-code-composer-width);
+  max-width: var(--chat-code-composer-width);
 }
 
 #root .chat-pane .composer-container:has(.composer-attachment-strip),
@@ -723,7 +735,7 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
   border: 0 !important;
   background: transparent !important;
   color: var(--text-primary) !important;
-  caret-color: var(--brand-ember);
+  caret-color: var(--color-codex-editor-cursor, var(--text-primary));
   font-family: var(--font-prose) !important;
   font-size: var(--mc-font-reading) !important;
   font-weight: var(--font-ui-weight) !important;
@@ -820,10 +832,10 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
 }
 
 .composer-send-btn {
-  width: 28px !important;
-  height: 28px !important;
-  min-width: 28px !important;
-  min-height: 28px !important;
+  width: 32px !important;
+  height: 32px !important;
+  min-width: 32px !important;
+  min-height: 32px !important;
   border-radius: 50% !important;
   background: var(--text-primary) !important;
   color: var(--surface-base) !important;
@@ -857,29 +869,24 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
 .queued-message-menu,
 .mc-conversation-menu,
 .prompt-history-card {
-  border: 1px solid var(--border-subtle) !important;
-  background: var(--surface-raised) !important;
-  box-shadow: var(--shadow-medium) !important;
-}
-
-.mc-dropdown-menu:not(.composer-add-menu, .composer-menu-list, .composer-picker-menu, .composer-project-menu, .mc-editor-menu-surface),
-.queued-message-menu,
-.mc-conversation-menu,
-.prompt-history-card {
-  border-radius: var(--radius-md) !important;
+  border: 0;
+  border-radius: var(--radius-lg);
+  background: var(--menu-background-color, color-mix(in oklab, var(--codex-surface-elevated-secondary) 90%, transparent));
+  backdrop-filter: var(--menu-backdrop-filter, blur(8px));
+  box-shadow: 0 0 0 .5px var(--codex-border-default), var(--codex-shadow-xl);
 }
 
 .mc-dropdown-menu:not(.composer-add-menu) :where(button, [role="option"]),
 .queued-message-menu button,
 .mc-conversation-menu [role="menuitem"] {
-  font-family: var(--font-ui) !important;
+  font-family: var(--font-ui);
   letter-spacing: 0;
 }
 
 .mc-dropdown-menu:not(.composer-add-menu, .composer-menu-list, .composer-picker-menu, .composer-project-menu, .mc-editor-menu-surface) :where(button, [role="option"]),
 .queued-message-menu button,
 .mc-conversation-menu [role="menuitem"] {
-  border-radius: var(--radius-sm) !important;
+  border-radius: var(--radius-md);
 }
 
 /* Shared desktop popup surface for menus and flyouts. */
@@ -913,7 +920,7 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
 
 .mc-dropdown-menu.composer-project-menu {
   border: 0;
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-2xl);
   background: color-mix(in oklab, var(--codex-surface-elevated-secondary) 90%, transparent);
   color: var(--text-primary);
   box-shadow: 0 0 0 .5px var(--codex-border-default), var(--codex-shadow-xl);
@@ -928,7 +935,7 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
 .mc-dropdown-menu.composer-menu-list {
   padding: 4px;
   border: 1px solid var(--codex-border-default);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-2xl);
   background: var(--codex-surface-elevated-secondary);
   color: var(--text-primary);
   box-shadow: none;
@@ -959,9 +966,9 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
   .context-menu-surface:not(.mc-editor-menu-surface), .mc-dropdown-menu.composer-add-menu { border-radius: 20px; corner-shape: superellipse(1.5); }
   .context-menu-surface:not(.mc-editor-menu-surface) .mc-menu-item, .composer-add-menu > button { border-radius: 15px; corner-shape: superellipse(1.5); }
   .mc-dropdown-menu.composer-menu-list,
-  .mc-dropdown-menu.composer-project-menu { border-radius: calc(var(--radius-lg) * var(--corner-radius-scale)); corner-shape: var(--codex-corner-shape); }
+  .mc-dropdown-menu.composer-project-menu { border-radius: calc(var(--radius-2xl) * var(--corner-radius-scale)); corner-shape: var(--codex-corner-shape); }
   .composer-menu-list .composer-menu-item,
-  .composer-project-menu button { border-radius: calc(var(--radius-md) * var(--corner-radius-scale)); corner-shape: var(--codex-corner-shape); }
+  .composer-project-menu button { border-radius: calc(var(--radius-xl) * var(--corner-radius-scale)); corner-shape: var(--codex-corner-shape); }
 }
 @media (forced-colors: active) {
   .context-menu-surface .mc-menu-item, .composer-add-menu > button { outline-offset: 2px; outline: 2px solid transparent; }
@@ -989,15 +996,21 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
   background: transparent !important;
   position: fixed;
   z-index: var(--z-modal);
-  inset: var(--header-height) var(--shell-page-inset-end) var(--shell-page-inset-bottom) var(--desktop-rail-width);
+  inset: var(--height-toolbar-sm) var(--shell-page-inset-end) var(--shell-page-inset-bottom) var(--desktop-rail-width);
   border: 0;
   border-radius: var(--shell-page-radius);
   box-shadow: var(--shell-page-shadow);
 }
 
+html:has(.mc-desktop-shell[data-native-titlebar="true"]) .settings-workspace.settings-center {
+  inset: 0 0 0 var(--desktop-rail-width);
+  border-radius: 0;
+  box-shadow: none;
+}
+
 .settings-workspace-sidebar {
-  background: color-mix(in oklab, var(--surface-base) 65%, transparent) !important;
-  border-right-color: var(--border-subtle) !important;
+  background: var(--native-shell-background, var(--desktop-shell-background)) !important;
+  border-right-color: transparent;
 }
 
 .settings-center-main {
@@ -1048,14 +1061,14 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
   .skills-empty-state,
   .scheduler-editor
 ) {
-  border-radius: 16px !important;
-  border-color: var(--border-subtle) !important;
-  background: var(--surface-base) !important;
-  box-shadow: none !important;
+  border-radius: 16px;
+  border-color: var(--border-subtle);
+  background: var(--surface-base);
+  box-shadow: none;
   transition:
     background-color var(--transition-fast),
     border-color var(--transition-fast),
-    box-shadow var(--transition-fast) !important;
+    box-shadow var(--transition-fast);
 }
 
 .settings-center-main :where(
@@ -1178,7 +1191,7 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
   background: var(--surface-base) !important;
 }
 
-#root :where(.mc-browser-tabs, .mc-browser-toolbar, .mc-pdf-toolbar) {
+#root :where(.mc-browser-tabs, .mc-browser-toolbar) {
   min-height: 40px;
 }
 
@@ -1187,9 +1200,7 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
   .mc-browser-annotation input,
   .mc-browser-annotation textarea,
   .mc-browser-setting-row .mc-select-trigger,
-  .mc-browser-picker-button,
-  .mc-pdf-scale,
-  .mc-pdf-page-control
+  .mc-browser-picker-button
 ) {
   border-radius: var(--mc-control-radius);
   font-size: var(--mc-font-secondary);
@@ -1199,7 +1210,16 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
   font-family: var(--font-ui);
 }
 
-#root :where(.modal-content, [role="dialog"]):not(.mc-chat-context-card, .composer-project-menu) {
+:where(#root .modal-content, #root [role="dialog"]):where(
+  :not(
+    .mc-chat-context-card,
+    .composer-project-menu,
+    .mc-shortcuts-help-dialog,
+    .turn-plan-popover,
+    .source-environment-variables,
+    .automation-dialog
+  )
+) {
   border-radius: var(--radius-lg);
 }
 
@@ -1387,13 +1407,28 @@ html[data-native-window-opaque="true"]:has(.mc-desktop-shell[data-native-titleba
   transition: background-color var(--transition-fast), color var(--transition-fast);
 }
 
-html[data-reduced-motion="true"] :where(:not(.mc-navigation-rail button)),
-html[data-reduced-motion="true"] :where(:not(.mc-navigation-rail button))::before,
-html[data-reduced-motion="true"] :where(:not(.mc-navigation-rail button))::after {
+html[data-reduced-motion="true"] *,
+html[data-reduced-motion="true"] *::before,
+html[data-reduced-motion="true"] *::after {
   scroll-behavior: auto !important;
   animation-duration: 0.01ms !important;
   animation-iteration-count: 1 !important;
   transition-duration: 0.01ms !important;
+}
+
+html[data-reduced-motion="true"] :where(
+  .animate-spin,
+  .animate-pulse,
+  .animate-ping,
+  .animate-bounce,
+  .thinking-mini-dot,
+  .mc-select-trigger-loading,
+  .mc-account-spin,
+  .settings-spin,
+  .process-shimmer[data-sweeping] > .process-shimmer-sweep,
+  .process-shimmer[data-sweeping] > .process-shimmer-sweep > .process-shimmer-highlight
+) {
+  animation: none !important;
 }
 
 html[data-reduced-motion="true"]::view-transition,
@@ -1519,4 +1554,39 @@ kbd {
 
 html[data-full-width-pages="true"] {
   --mc-chat-width: 100%;
+  --input-max-width: 100%;
+  --chat-axis-width: calc(100% - 32px);
+  --chat-composer-axis-width: calc(100% - 32px);
+  --chat-wide-axis-width: calc(100% - 32px);
+  --chat-code-composer-width: calc(100% - 32px);
+}
+
+/* W8FE1-08: GPU Tearing Debug compositor isolation toggles */
+html[data-debug-disable-scroll-fade-mask="true"] * {
+  mask-image: none;
+  -webkit-mask-image: none;
+}
+
+html[data-debug-disable-scroll-fade-animation="true"] * {
+  scroll-behavior: auto;
+  animation-timeline: auto;
+}
+
+html[data-debug-disable-backdrop-blur="true"] * {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+html[data-debug-disable-css-motion="true"] *,
+html[data-debug-disable-css-motion="true"] *::before,
+html[data-debug-disable-css-motion="true"] *::after {
+  animation-name: none;
+  transition-property: none;
+}
+
+html[data-debug-force-opaque-background="true"],
+html[data-debug-force-opaque-background="true"] body,
+html[data-debug-force-opaque-background="true"] #root {
+  background-color: var(--bg-primary, #121212);
+  opacity: 1;
 }

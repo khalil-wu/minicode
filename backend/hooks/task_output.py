@@ -93,11 +93,17 @@ class HookTaskOutput:
         task_id: str,
         max_memory_bytes: int = DEFAULT_MAX_MEMORY_BYTES,
         max_disk_bytes: int = MAX_HOOK_OUTPUT_BYTES,
+        max_semantic_stdout_bytes: int | None = None,
     ) -> None:
         self.scope_id = str(scope_id or "startup").strip() or "startup"
         self.task_id = _safe_task_id(task_id)
         self.max_memory_bytes = max(0, int(max_memory_bytes))
         self.max_disk_bytes = max(0, int(max_disk_bytes))
+        self.max_semantic_stdout_bytes = (
+            max(0, int(max_semantic_stdout_bytes))
+            if max_semantic_stdout_bytes is not None
+            else max(self.max_memory_bytes, DEFAULT_MAX_MEMORY_BYTES)
+        )
 
         self._stdout = bytearray()
         self._stderr = bytearray()
@@ -105,6 +111,10 @@ class HookTaskOutput:
         self._file: BinaryIO | None = None
         self._semantic_stdout_path: Path | None = None
         self._semantic_stdout_file: BinaryIO | None = None
+        self._semantic_stdout_bytes = 0
+        self._semantic_stdout_truncated = False
+        self._semantic_stdout_cached: str | None = None
+        self._semantic_stdout_consumed = False
         self._disk_bytes = 0
         self._disk_capped = False
         self._finished = False
@@ -205,7 +215,8 @@ class HookTaskOutput:
                     await _run_blocking(_write_all, handle, initial)
                     disk_bytes = len(initial)
 
-            await self._append_semantic_stdout(bytes(self._stdout))
+            if not disk_capped:
+                await self._append_semantic_stdout(bytes(self._stdout))
 
             self._path = path
             self._file = handle
@@ -233,15 +244,32 @@ class HookTaskOutput:
             await self._append_semantic_stdout(data)
 
     async def _append_semantic_stdout(self, data: bytes) -> None:
-        if not data:
+        if not data or self._semantic_stdout_truncated:
             return
-        if self._semantic_stdout_file is None:
-            self._semantic_stdout_path, self._semantic_stdout_file = await _open_hook_output_file(
-                _scope_output_directory(self.scope_id),
-                prefix=f"{self.task_id}-",
-                suffix=".stdout",
-            )
-        await _run_blocking(_write_all, self._semantic_stdout_file, data)
+        # Cap semantic stdout spill strictly to `max_semantic_stdout_bytes` (default 8 MiB)
+        # so multi-GB command output never duplicates 5 GiB on disk or OOMs on readback.
+        if self._semantic_stdout_bytes + len(data) > self.max_semantic_stdout_bytes:
+            self._semantic_stdout_truncated = True
+            await self._discard_semantic_stdout()
+            return
+        try:
+            if self._semantic_stdout_file is None:
+                self._semantic_stdout_path, self._semantic_stdout_file = await _open_hook_output_file(
+                    _scope_output_directory(self.scope_id),
+                    prefix=f"{self.task_id}-",
+                    suffix=".stdout",
+                )
+            await _run_blocking(_write_all, self._semantic_stdout_file, data)
+            self._semantic_stdout_bytes += len(data)
+        except asyncio.CancelledError:
+            raise
+        except HookOutputCaptureError:
+            raise
+        except Exception as exc:
+            await self._discard_semantic_stdout()
+            raise HookOutputCaptureError(
+                f"failed to write hook semantic stdout under {TOOL_RESULT_DATA_DIR}: {exc}"
+            ) from exc
 
     async def _discard_semantic_stdout(self) -> None:
         handle, path = self._semantic_stdout_file, self._semantic_stdout_path
@@ -249,21 +277,44 @@ class HookTaskOutput:
         self._semantic_stdout_path = None
         if handle is not None and path is not None:
             await _discard_unpublished_output(handle, path)
+        elif path is not None:
+            await _run_blocking(_unlink_quietly, path)
 
     async def semantic_stdout_text(self) -> str | None:
-        """Return complete stdout separately when the display output spilled."""
+        """Return bounded stdout when spilled, cleaning up the temporary `.stdout` spill file."""
         if self._disk_capped:
+            await self._discard_semantic_stdout()
             raise HookOutputCaptureError(
                 f"hook output exceeded the {MAX_HOOK_OUTPUT_BYTES_DISPLAY} disk cap"
             )
-        if self._semantic_stdout_path is None:
-            return "" if self._path is not None else None
+        if self._semantic_stdout_consumed:
+            return self._semantic_stdout_cached
+        if self._semantic_stdout_truncated:
+            await self._discard_semantic_stdout()
+            self._semantic_stdout_consumed = True
+            self._semantic_stdout_cached = self.stdout_text()
+            return self._semantic_stdout_cached
+        path = self._semantic_stdout_path
+        if path is None:
+            self._semantic_stdout_consumed = True
+            self._semantic_stdout_cached = "" if self._path is not None else None
+            return self._semantic_stdout_cached
+        self._semantic_stdout_path = None
         try:
-            return await _run_blocking(self._semantic_stdout_path.read_text, encoding="utf-8", errors="replace")
+            raw = await _run_blocking(_read_bounded_and_unlink, path, self.max_semantic_stdout_bytes)
         except OSError as exc:
             raise HookOutputCaptureError(
-                f"failed to read hook stdout at {self._semantic_stdout_path}: {exc}"
+                f"failed to read hook stdout at {path}: {exc}"
             ) from exc
+        if raw is None:
+            self._semantic_stdout_truncated = True
+            self._semantic_stdout_consumed = True
+            self._semantic_stdout_cached = self.stdout_text()
+            return self._semantic_stdout_cached
+        text = raw.decode("utf-8", errors="replace")
+        self._semantic_stdout_consumed = True
+        self._semantic_stdout_cached = text
+        return text
 
     async def _append_raw_disk(self, payload: bytes) -> None:
         if not payload or self._disk_capped:
@@ -457,6 +508,23 @@ def _create_hook_output_file(
 def _close_and_unlink_output_file(handle: BinaryIO, path: Path) -> None:
     try:
         handle.close()
+    finally:
+        with suppress(OSError):
+            path.unlink()
+
+
+def _unlink_quietly(path: Path) -> None:
+    with suppress(OSError):
+        path.unlink()
+
+
+def _read_bounded_and_unlink(path: Path, max_bytes: int) -> bytes | None:
+    try:
+        with path.open("rb") as handle:
+            data = handle.read(max_bytes + 1)
+        if len(data) > max_bytes:
+            return None
+        return data
     finally:
         with suppress(OSError):
             path.unlink()

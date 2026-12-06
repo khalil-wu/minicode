@@ -5,6 +5,8 @@ description: Bootstrap, develop, and design modern WinUI 3 desktop applications 
 
 # WinUI App
 
+> **Offline preview note:** Companion files under `scripts/`, `references/`, and `assets/` are bundled when the full skill package is installed into MiniCode.
+
 Use this skill for WinUI 3 and Windows App SDK work that needs grounded setup guidance, app bootstrap, modern Windows UX decisions, or concrete implementation patterns.
 
 ## Required Flow

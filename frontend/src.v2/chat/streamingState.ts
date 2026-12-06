@@ -74,7 +74,9 @@ const streamingTargets = (
 export const clearStreamingState = (buffers: {
   textStreamBuffer: StreamBuffer;
   thinkingStreamBuffer: StreamBuffer;
+  toolOutputBuffer?: { destroy: () => void };
 }, options: ClearStreamingStateOptions = {}) => {
+  buffers.toolOutputBuffer?.destroy();
   buffers.textStreamBuffer.destroy();
   buffers.thinkingStreamBuffer.destroy();
   const state = useAppStore.getState();

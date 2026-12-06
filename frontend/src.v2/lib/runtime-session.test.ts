@@ -110,4 +110,15 @@ describe("conversation-scoped runtime pending prompts", () => {
     expect(runtimePendingUserActionLabelForConversation(runtimeSession, "conv-active")).toBe("等待 write_file");
     expect(hasRuntimePendingUserActionForConversation(runtimeSession, "conv-other")).toBe(false);
   });
+
+  it("W7FE4-08: recognizes approval_pending items across conversation label and sidebar label APIs", () => {
+    const snapshot: RuntimeSessionSnapshot = {
+      active_conversation_id: "conv-1",
+      pending_approval_count: 1,
+      pending_approvals: [{ request_id: "req-1", type: "approval_pending" }],
+    };
+    expect(hasRuntimePendingUserActionForConversation(snapshot, "conv-1")).toBe(true);
+    expect(runtimePendingUserActionLabelForConversation(snapshot, "conv-1")).toBe("等待批准");
+    expect(runtimePendingUserActionLabels(snapshot).get("conv-1")).toBe("等待批准");
+  });
 });

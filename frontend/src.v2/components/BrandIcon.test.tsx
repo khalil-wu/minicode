@@ -102,10 +102,19 @@ describe("BrandIcon", () => {
     expect(resolveWebsiteBrandIcon(url)?.label ?? null).toBe(label);
   });
 
-  it("keeps the bundled host identity instead of an unrelated third-party profile logo", () => {
-    const { container } = render(<BrandIcon value="OpenAI article" websiteUrl="https://github.com/openai" iconUrl="https://profiles.example/avatar.png" fallback="web" />);
-    expect(container.querySelector('[data-brand="github"] svg')).toBeTruthy();
-    expect(container.querySelector("img")).toBeNull();
+  it("W6FE2-11: prefers explicit iconUrl over bundled host identity while falling back to bundled host identity on error and omitting google favicon when iconUrl is absent", () => {
+    const withIcon = render(<BrandIcon value="OpenAI article" websiteUrl="https://github.com/openai" iconUrl="https://profiles.example/avatar.png" fallback="web" />);
+    const img = withIcon.container.querySelector<HTMLImageElement>("img.brand-icon-remote")!;
+    expect(img?.getAttribute("src")).toBe("https://profiles.example/avatar.png");
+    fireEvent.error(img);
+    expect(withIcon.container.querySelector('[data-brand="github"] svg')).toBeTruthy();
+
+    const withoutIcon = render(<BrandIcon value="OpenAI article" websiteUrl="https://github.com/openai" fallback="web" />);
+    expect(withoutIcon.container.querySelector('[data-brand="github"] svg')).toBeTruthy();
+    expect(withoutIcon.container.querySelector("img")).toBeNull();
+
+    const nonWebFallback = render(<BrandIcon value="GitHub Models" websiteUrl="https://models.inference.ai.azure.com" fallback="skill" />);
+    expect(nonWebFallback.container.querySelector('[data-brand="github"] svg')).toBeTruthy();
   });
 
   it("preserves monochrome asset contrast inside Markdown links in both themes", () => {

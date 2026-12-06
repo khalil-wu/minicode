@@ -9,6 +9,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import time
 from typing import Any, Literal
 from urllib.parse import unquote, urlsplit
 
@@ -30,6 +31,9 @@ MAX_WARNING_COUNT = 4
 MAX_WARNING_BYTES = 256
 MAX_ALIAS_ROOTS = 2048
 MAX_ALIAS_BYTES = 16 * 1024
+CATALOG_REFRESH_BACKOFF_INITIAL_SECONDS = 30.0
+CATALOG_REFRESH_BACKOFF_MAX_SECONDS = 300.0
+MAX_TURN_ACCEPTED_AUTH_ENTRIES = 256
 OVERSIZED_ENTRY_WARNING = "Some skills were omitted because their metadata is too large."
 
 SkillSourceKind = Literal["host", "executor", "cloud"]
@@ -523,6 +527,46 @@ class CloudSkillGeneration:
     catalog: SkillCatalog | None = None
 
 
+class CatalogRefreshBackoff:
+    """Codex-parity monotonic exponential backoff (30s -> 300s) for failed cloud catalog refreshes."""
+
+    def __init__(
+        self,
+        *,
+        initial_seconds: float = CATALOG_REFRESH_BACKOFF_INITIAL_SECONDS,
+        max_seconds: float = CATALOG_REFRESH_BACKOFF_MAX_SECONDS,
+        clock: Callable[[], float] | None = None,
+    ) -> None:
+        self._initial_seconds = max(0.0, float(initial_seconds))
+        self._max_seconds = max(self._initial_seconds, float(max_seconds))
+        self._clock = clock or time.monotonic
+        self._key: tuple[Any, Any] | None = None
+        self._failures = 0
+        self._next_retry_at = 0.0
+
+    def is_active(self, key: tuple[Any, Any]) -> bool:
+        if self._key != key or self._failures <= 0:
+            return False
+        return self._clock() < self._next_retry_at
+
+    def record_failure(self, key: tuple[Any, Any]) -> float:
+        if self._key != key:
+            self._key = key
+            self._failures = 0
+        self._failures += 1
+        delay = min(
+            self._max_seconds,
+            self._initial_seconds * (2 ** (self._failures - 1)),
+        )
+        self._next_retry_at = self._clock() + delay
+        return delay
+
+    def reset(self) -> None:
+        self._key = None
+        self._failures = 0
+        self._next_retry_at = 0.0
+
+
 class CloudSkillState:
     """Thread-scoped Cloud skill availability, generation-safe catalog cache, and read cache."""
 
@@ -551,7 +595,7 @@ class CloudSkillState:
             max_entries=max_cached_resources, max_bytes=max_cached_bytes
         )
         self._turn_accepted_auth: dict[str, Any] = {}
-        self._failed_retry_key: tuple[Any, Any] | None = None
+        self._refresh_backoff = CatalogRefreshBackoff()
 
     @property
     def cloud_skills_available(self) -> bool:
@@ -574,12 +618,19 @@ class CloudSkillState:
         if self._cloud_skill_enabled != next_enabled:
             self._cloud_skill_enabled = next_enabled
             self._generation = None
-            self._failed_retry_key = None
+            self._refresh_backoff.reset()
             self._resources = CloudResourceCache(
                 max_entries=self._max_cached_resources,
                 max_bytes=self._max_cached_bytes,
             )
             self._turn_accepted_auth.clear()
+
+    def _record_turn_accepted_auth(self, turn_id: str, auth_key: Any) -> None:
+        self._turn_accepted_auth.pop(turn_id, None)
+        self._turn_accepted_auth[turn_id] = auth_key
+        while len(self._turn_accepted_auth) > MAX_TURN_ACCEPTED_AUTH_ENTRIES:
+            oldest = next(iter(self._turn_accepted_auth))
+            self._turn_accepted_auth.pop(oldest, None)
 
     def _uses_mcp_resources(self) -> bool:
         return bool(getattr(self.provider, "uses_mcp_resources", True))
@@ -641,10 +692,8 @@ class CloudSkillState:
             ):
                 return
             resource_key = self._current_resource_key()
-            if (
-                self._failed_retry_key is not None
-                and self._failed_retry_key == (generation.auth_cache_key, resource_key)
-            ):
+            backoff_key = (generation.auth_cache_key, resource_key)
+            if self._refresh_backoff.is_active(backoff_key):
                 return
             if turn_id is not None:
                 self._turn_accepted_auth.pop(turn_id, None)
@@ -657,9 +706,9 @@ class CloudSkillState:
                 )
                 and generation.resource_cache_key == resource_key
             ):
-                self._failed_retry_key = None
+                self._refresh_backoff.reset()
                 if turn_id is not None:
-                    self._turn_accepted_auth[turn_id] = generation.auth_cache_key
+                    self._record_turn_accepted_auth(turn_id, generation.auth_cache_key)
                 return
 
             self._last_refresh_succeeded = False
@@ -673,7 +722,7 @@ class CloudSkillState:
                 ):
                     # Ignore superseded errors.
                     return
-                self._failed_retry_key = (generation.auth_cache_key, resource_key)
+                self._refresh_backoff.record_failure(backoff_key)
                 raise
 
             fetched.entries.sort(key=lambda entry: entry.package)
@@ -685,7 +734,7 @@ class CloudSkillState:
                 # Ignore superseded results.
                 return
 
-            self._failed_retry_key = None
+            self._refresh_backoff.reset()
             catalog = fetched
             if (
                 catalog.is_partial
@@ -708,7 +757,7 @@ class CloudSkillState:
             )
             self._generation = next_generation
             if turn_id is not None:
-                self._turn_accepted_auth[turn_id] = next_generation.auth_cache_key
+                self._record_turn_accepted_auth(turn_id, next_generation.auth_cache_key)
             self._last_refresh_succeeded = True
 
     async def read_cloud_skill(
@@ -721,8 +770,18 @@ class CloudSkillState:
         if not self.cloud_skill_enabled or self.provider is None:
             raise SkillProviderError("cloud skills are disabled")
         generation = self._prepare_generation()
+        current_resource_key = self._current_resource_key()
         if not self._is_generation_auth_current(generation):
             raise SkillProviderError("cloud skill cache changed before read")
+        if (
+            generation.resource_cache_key is not None
+            and generation.resource_cache_key != current_resource_key
+        ):
+            self._resources = CloudResourceCache(
+                max_entries=self._max_cached_resources,
+                max_bytes=self._max_cached_bytes,
+            )
+            raise SkillProviderError("cloud skill resource generation changed before read")
         cache_key = (authority, package, resource)
         cached = self._resources.get(cache_key)
         if cached is not None:
@@ -735,6 +794,7 @@ class CloudSkillState:
         )
         if (
             not self._is_generation_auth_current(generation)
+            or self._current_resource_key() != current_resource_key
             or self._generation is not generation
             or not self.cloud_skill_enabled
         ):
@@ -918,6 +978,13 @@ def _ceil_utf8_boundary(encoded: bytes, offset: int) -> int:
     return pos
 
 
+def _floor_utf8_boundary(encoded: bytes, offset: int) -> int:
+    pos = min(len(encoded), max(0, offset))
+    while 0 < pos < len(encoded) and (encoded[pos] & 0xC0) == 0x80:
+        pos -= 1
+    return pos
+
+
 def _validate_installation_source(source: Any) -> dict[str, str] | None:
     if source is None:
         return None
@@ -969,7 +1036,7 @@ class UnifiedSkillCatalog:
         self.discovery_v2 = bool(discovery_v2)
         self.executor_catalog = executor_catalog
         self.cloud_state = cloud_state
-        self._executor_read_snapshot: tuple[SkillAuthority, str, str, str] | None = None
+        self._executor_read_snapshot: tuple[SkillAuthority, str, str, str, tuple[tuple[str, str], ...] | None] | None = None
 
         cloud = deepcopy(cloud_catalog) if cloud_catalog is not None else None
         executor = (
@@ -1273,13 +1340,19 @@ class UnifiedSkillCatalog:
         else:
             if self.executor_catalog is None:
                 raise ValueError("skill package is not available")
-            # Reuse executor snapshot for continuations on the same resource.
-            if cursor is not None and self._executor_read_snapshot is not None:
-                snap_auth, snap_pkg, snap_res, snap_contents = self._executor_read_snapshot
+            # Reuse executor snapshot for continuations on the same resource & access scope.
+            source_filter_key = (
+                tuple(sorted((str(k), str(v)) for k, v in source_filter.items()))
+                if source_filter is not None
+                else None
+            )
+            if cursor is not None and self._executor_read_snapshot is not None and selected_source.enabled:
+                snap_auth, snap_pkg, snap_res, snap_contents, snap_filter = self._executor_read_snapshot
                 if (
                     snap_auth == selected_source.authority
                     and snap_pkg == target_package
                     and snap_res == requested_resource
+                    and snap_filter == source_filter_key
                 ):
                     try:
                         _parse_pagination_cursor(
@@ -1357,7 +1430,10 @@ class UnifiedSkillCatalog:
                     lower = end_byte
                     best = candidate_resp
                 else:
-                    upper = end_byte - 1
+                    # Floor to valid UTF-8 boundary strictly below `mid` so multibyte
+                    # characters can never trap `(lower + upper) // 2 + 1` in a loop
+                    # (1:1 with Codex `skills/tools/read.rs:503`).
+                    upper = _floor_utf8_boundary(encoded, mid - 1)
             if best is None:
                 raise ValueError("skills.read response budget leaves no room for contents")
             response = best
@@ -1367,11 +1443,17 @@ class UnifiedSkillCatalog:
             and response.get("next_cursor") is not None
             and len(encoded) <= MAX_SKILL_RESOURCE_CONTENT_BYTES
         ):
+            source_filter_key = (
+                tuple(sorted((str(k), str(v)) for k, v in source_filter.items()))
+                if source_filter is not None
+                else None
+            )
             self._executor_read_snapshot = (
                 selected_source.authority,
                 target_package,
                 actual_resource,
                 contents,
+                source_filter_key,
             )
 
         response_authority = output_authority

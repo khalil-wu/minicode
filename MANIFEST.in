@@ -1,3 +1,6 @@
 recursive-include frontend/public/apps *
 recursive-include frontend/public/pets *
 include frontend/public/theme-boot.js
+recursive-include bundled-skills *
+prune bundled-skills/hatch-pet/tests
+global-exclude __pycache__ *.py[cod] .pytest_cache

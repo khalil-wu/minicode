@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAppStore } from "../stores";
 import type { ChatMessage, ContentBlock } from "../stores/types";
 import { MessageList } from "./MessageList";
-import { loadEarlierConversationMessages, loadEarlierToolItems } from "./historyPagination";
+import { loadEarlierConversationMessages, loadEarlierToolItems, resetHistoryPaginationErrorsForTests } from "./historyPagination";
 import { handleSessionEvent } from "./sessionEvents";
 import { hydrateMessages } from "./transcriptHydration";
 import type { ServerEvent } from "../protocol/events";
@@ -63,6 +63,7 @@ const toolPageResponse = () => new Response(JSON.stringify({
 
 beforeEach(() => {
   vi.clearAllMocks();
+  resetHistoryPaginationErrorsForTests();
   mocks.projections.length = 0;
   useAppStore.setState({ ...initial, conversationId: "A", workingDirectory: "C:/A",
     activeConversationDraftId: null, conversationDrafts: {}, pendingConversationSwitchId: null, pendingConversationCreateId: null,
@@ -142,7 +143,7 @@ describe("history ownership, commit and reading position", () => {
     expect(screen.queryByRole("button", { name: /更早的消息/ })).toBeNull();
   });
 
-  it("reports a real paging failure and retries through the next deliberate upward scroll", async () => {
+  it("UI13-05: stops top-scroll request storms after a paging failure and exposes an inline alert with Retry", async () => {
     mocks.fetch.mockResolvedValueOnce(new Response(JSON.stringify({ detail: "history unavailable" }), { status: 503 }));
     mocks.fetch.mockResolvedValueOnce(pageResponse());
     render(<MessageList />);
@@ -152,9 +153,17 @@ describe("history ownership, commit and reading position", () => {
     expect(useAppStore.getState().conversationHistoryPages.A.loading).toBe(false);
     expect(mocks.fetch).toHaveBeenCalledTimes(1);
     expect(useAppStore.getState().messages[0].id).toBe("user-current");
+    const alert = await screen.findByTestId("history-load-error");
+    expect(alert.getAttribute("role")).toBe("alert");
+    // Repeated wheel/scroll at the top must NOT trigger a request storm while error is active.
     fireEvent.wheel(scroll, { deltaY: -120 });
+    fireEvent.scroll(scroll);
+    expect(mocks.fetch).toHaveBeenCalledTimes(1);
+    // Explicit Retry button clears the error and loads earlier history cleanly.
+    fireEvent.click(screen.getByTestId("history-load-retry"));
     await waitFor(() => expect(useAppStore.getState().messages[0].id).toBe("user-earlier"));
     expect(mocks.fetch).toHaveBeenCalledTimes(2);
+    expect(screen.queryByTestId("history-load-error")).toBeNull();
   });
 
   it("never projects deferred A messages with B's owner or workspace", () => {

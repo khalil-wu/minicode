@@ -10,7 +10,10 @@
 .guardian-review-details[data-high-risk="true"] .guardian-review-detail-button,
 .guardian-review-glyph-warning { color: var(--state-warning); }
 .guardian-review-chevron { flex-shrink: 0; opacity: 0; transition: opacity var(--transition-fast), transform var(--transition-fast); }
-.guardian-review-action:hover .guardian-review-chevron, .guardian-review-detail-button:hover .guardian-review-chevron,
+.guardian-review-action:hover .guardian-review-chevron,
+.guardian-review-action:focus-visible .guardian-review-chevron,
+.guardian-review-detail-button:hover .guardian-review-chevron,
+.guardian-review-detail-button:focus-visible .guardian-review-chevron,
 .guardian-review-chevron[data-expanded="true"] { opacity: 1; }
 .guardian-review-rationale { max-width: 80ch; margin: 0; padding-top: 4px; color: var(--text-secondary); line-height: 1.6; white-space: pre-wrap; }
 .guardian-warning-cell { display: flex; align-items: center; gap: 6px; color: var(--text-secondary); }
@@ -26,5 +29,10 @@
 .guardian-patch-cell { display: flex; flex-direction: column; gap: 8px; }
 .guardian-patch-header { display: inline-flex; gap: 6px; max-width: 100%; }
 .guardian-patch-file-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.guardian-patch-header:hover .guardian-review-chevron { opacity: 1; }
+.guardian-patch-header:hover .guardian-review-chevron,
+.guardian-patch-header:focus-within .guardian-review-chevron { opacity: 1; }
+@media (hover: none), (pointer: coarse) {
+  .guardian-review-chevron { opacity: 1; }
+}
 @media (prefers-reduced-motion: reduce) { html:not([data-reduced-motion="false"]) .guardian-review-chevron { transition: none; } }
+html[data-reduced-motion="true"] .guardian-review-chevron { transition: none; }

@@ -10,6 +10,14 @@ const unwrap = (response) => {
   return response.data;
 };
 
+const modelRef = (value) => {
+  if (!value) return undefined;
+  if (typeof value !== "string") throw new BridgeError("OpenCode model must include a provider ID");
+  const separator = value.indexOf("/");
+  if (separator < 1 || separator === value.length - 1) throw new BridgeError("OpenCode model must include a provider ID");
+  return { providerID: value.slice(0, separator), modelID: value.slice(separator + 1) };
+};
+
 export function openCodePermissions(spec) {
   if (fullAccess(spec)) return [{ permission: "*", pattern: "*", action: "allow" }, { permission: "external_directory", pattern: "*", action: "allow" }];
   const plan = spec.permission_mode === "plan";
@@ -33,7 +41,9 @@ async function freePort() {
 
 export async function openOpenCode(input, context, sdk) {
   sdk ??= await import("@opencode-ai/sdk/v2");
+  if (context?.signal?.aborted) throw new BridgeError("OpenCode cancelled before startup");
   const port = await freePort(), password = randomBytes(32).toString("hex");
+  if (context?.signal?.aborted) throw new BridgeError("OpenCode cancelled before startup");
   const env = { ...(input.spec.env ?? process.env), OPENCODE_SERVER_PASSWORD: password, OPENCODE_SERVER_USERNAME: "minicode" };
   env.OPENCODE_CONFIG_CONTENT ??= "{}";
   const child = spawn(input.spec.command, [...(input.spec.args ?? []), "serve", "--hostname", "127.0.0.1", "--port", String(port)], {
@@ -129,17 +139,31 @@ export async function runOpenCode1(input, context, sdk, open = openOpenCode) {
   }
   const failStream = new Promise((_, reject) => { streamFailure = reject; });
   failStream.catch(() => {});
+  const interactionTasks = new Set();
+  const trackInteraction = (run) => {
+    const task = Promise.resolve().then(run);
+    interactionTasks.add(task);
+    task.finally(() => interactionTasks.delete(task));
+    task.catch((error) => {
+      if (!stopping) streamFailure(error);
+    });
+  };
   const partUpdated = (part) => {
     if (!ownedSessions.has(part.sessionID) || roles.get(part.messageID) !== "assistant") return;
     parts.set(part.id, part);
     if (part.type === "step-finish") steps.set(part.id, part.tokens);
     else if (part.type === "text") projection.text(part.id, part.text);
     else if (part.type === "reasoning") {
+      const text = part.text ?? "";
       const previous = thoughtText.get(part.id) ?? "";
-      if (part.text.startsWith(previous)) projection.thinking(part.id, part.text.slice(previous.length));
-      thoughtText.set(part.id, part.text);
+      if (text.startsWith(previous)) projection.thinking(part.id, text.slice(previous.length));
+      thoughtText.set(part.id, text);
     } else if (part.type === "tool") {
-      for (const existing of parts.values()) if (existing.type === "text") projection.closeText(existing.id, "model_process");
+      for (const existing of parts.values()) {
+        if (existing.type === "text" && existing.sessionID === part.sessionID) {
+          projection.closeText(existing.id, "model_process");
+        }
+      }
       projection.tool(part.callID, part.tool, part.state.input, part.state.output || part.state.error || "",
         ["pending", "running"].includes(part.state.status) ? "running" : part.state.status === "completed" ? "completed" : "failed");
     }
@@ -158,18 +182,23 @@ export async function runOpenCode1(input, context, sdk, open = openOpenCode) {
     } else if (event.type === "message.part.updated") partUpdated(data.part);
     else if (event.type === "message.part.delta" && ownedSessions.has(data.sessionID) && data.field === "text") {
       const part = parts.get(data.partID);
-      if (part && ["text", "reasoning"].includes(part.type)) partUpdated({ ...part, text: part.text + data.delta });
+      if (part && ["text", "reasoning"].includes(part.type)) partUpdated({ ...part, text: (part.text ?? "") + (data.delta ?? "") });
     } else if (event.type === "permission.asked" && ownedSessions.has(data.sessionID) && !permissions.has(data.id)) {
       permissions.add(data.id);
-      const answer = await context.approve(data.permission, { id: data.id, args: data.metadata, patterns: data.patterns });
-      unwrap(await client.permission.reply({ requestID: data.id, reply: answer.action === "approve" ? "once" : "reject" }));
+      trackInteraction(async () => {
+        const answer = await context.approve(data.permission, { id: data.id, args: data.metadata, patterns: data.patterns });
+        const approved = ["approve", "allow", "approve_once"].includes(answer?.action);
+        unwrap(await client.permission.reply({ requestID: data.id, reply: approved ? "once" : "reject" }));
+      });
     } else if (event.type === "question.asked" && ownedSessions.has(data.sessionID) && !permissions.has(`question:${data.id}`)) {
       permissions.add(`question:${data.id}`);
-      const questions = data.questions.map((question, index) => ({ ...question, id: `${data.id}:${index}` }));
-      const response = await context.approve("request_user_input", { id: data.id, questions });
-      const answers = questions.map((question) => response.answers?.[question.id]?.answers ?? []);
-      if (answers.some((answer) => !answer.length)) unwrap(await client.question.reject({ requestID: data.id }));
-      else unwrap(await client.question.reply({ requestID: data.id, answers }));
+      trackInteraction(async () => {
+        const questions = data.questions.map((question, index) => ({ ...question, id: `${data.id}:${index}` }));
+        const response = await context.approve("request_user_input", { id: data.id, questions });
+        const answers = questions.map((question) => response.answers?.[question.id]?.answers ?? []);
+        if (answers.some((answer) => !answer.length)) unwrap(await client.question.reject({ requestID: data.id }));
+        else unwrap(await client.question.reply({ requestID: data.id, answers }));
+      });
     } else if (event.type === "session.error" && data.sessionID === sessionID) streamFailure(new BridgeError("OpenCode session failed"));
   };
   context.onCancel(async () => {
@@ -203,13 +232,25 @@ export async function runOpenCode1(input, context, sdk, open = openOpenCode) {
     })();
     streamTask.catch(streamFailure);
     host.closed.then(() => { if (!stopping) streamFailure(new BridgeError("OpenCode server exited during turn")); });
-    await Promise.race([connected, failStream, delay(10000, undefined, { signal: abort.signal }).then(() => { throw new BridgeError("OpenCode event stream did not connect"); })]);
-    const separator = input.model.indexOf("/");
-    if (input.model && separator < 1) throw new BridgeError("OpenCode model must include a provider ID");
-    const response = await Promise.race([
-      client.session.prompt({ sessionID, ...(input.model ? { model: { providerID: input.model.slice(0, separator), modelID: input.model.slice(separator + 1) } } : {}),
-        parts: [{ type: "text", text: input.prompt }] }, { signal: abort.signal }), failStream,
-    ]);
+    let connectTimer;
+    const connectTimeout = new Promise((_, reject) => {
+      connectTimer = setTimeout(() => reject(new BridgeError("OpenCode event stream did not connect")), 10000);
+      connectTimer.unref?.();
+    });
+    connectTimeout.catch(() => {});
+    try {
+      await Promise.race([connected, failStream, connectTimeout]);
+    } finally {
+      clearTimeout(connectTimer);
+    }
+    const model = modelRef(input.model);
+    const promptTask = client.session.prompt({
+      sessionID,
+      ...(model ? { model } : {}),
+      parts: [{ type: "text", text: input.prompt }],
+    }, { signal: abort.signal });
+    promptTask.catch(() => {});
+    const response = await Promise.race([promptTask, failStream]);
     const result = unwrap(response);
     if (ownedSessions.size > 1) {
       // A background child can outlive the root prompt's HTTP response. Keep
@@ -243,21 +284,31 @@ export async function runOpenCode1(input, context, sdk, open = openOpenCode) {
   }
 }
 
-async function detectMajor(input) {
-  const { stdout } = await promisify(execFile)(input.spec.command, [...(input.spec.args ?? []), "--version"], {
-    cwd: input.spec.cwd, env: input.spec.env ?? process.env, timeout: 10000, maxBuffer: 65536, windowsHide: true,
-  });
-  const version = stdout.match(/(?:\b|v)([12])\.\d+\.\d+/);
-  if (!version) throw new BridgeError("Unrecognized OpenCode version");
-  return Number(version[1]);
+async function detectMajor(input, context) {
+  if (context?.signal?.aborted) throw new BridgeError("OpenCode cancelled before startup");
+  const controller = new AbortController();
+  const onAbort = () => controller.abort();
+  context?.signal?.addEventListener("abort", onAbort, { once: true });
+  context?.onCancel?.(() => controller.abort());
+  try {
+    const { stdout } = await promisify(execFile)(input.spec.command, [...(input.spec.args ?? []), "--version"], {
+      cwd: input.spec.cwd, env: input.spec.env ?? process.env, timeout: 10000, maxBuffer: 65536, windowsHide: true,
+      signal: controller.signal,
+    });
+    const version = stdout.match(/(?:\b|v)([12])\.\d+\.\d+/);
+    if (!version) throw new BridgeError("Unrecognized OpenCode version");
+    return Number(version[1]);
+  } finally {
+    context?.signal?.removeEventListener("abort", onAbort);
+  }
 }
 
 export async function probeOpenCode(input, context) {
-  if (await detectMajor(input) === 2) return await (await import("./opencode2.mjs")).probeOpenCode2(input, context);
+  if (await detectMajor(input, context) === 2) return await (await import("./opencode2.mjs")).probeOpenCode2(input, context);
   return await probeOpenCode1(input, context);
 }
 
 export async function runOpenCode(input, context) {
-  if (await detectMajor(input) === 2) return await (await import("./opencode2.mjs")).runOpenCode2(input, context);
+  if (await detectMajor(input, context) === 2) return await (await import("./opencode2.mjs")).runOpenCode2(input, context);
   return await runOpenCode1(input, context);
 }

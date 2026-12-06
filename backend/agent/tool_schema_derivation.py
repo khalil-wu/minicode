@@ -13,7 +13,7 @@ from backend.permissions.context import PermissionContext
 from backend.tools.registry import ToolRegistry
 from backend.tools.catalog import canonicalize_tool_schemas
 from backend.tools.toolsets import ToolsetPolicy
-from backend.tools.toolsets import SOURCE_MESSAGE_BOARD_TOOLS, SOURCE_V2_COORDINATION_TOOLS
+from backend.tools.toolsets import SOURCE_MESSAGE_BOARD_TOOLS, SOURCE_V1_COORDINATION_TOOLS, SOURCE_V2_COORDINATION_TOOLS
 from backend.llm.provider_contracts import normalize_tool_mode
 
 
@@ -30,8 +30,10 @@ WORKSPACE_REQUIRED_TOOL_PATTERNS = (
     "lsp_*",
     "git_*",
     "run_command",
+    "exec_command",
     "terminal_*",
     "read_terminal",
+    "read_thread_terminal",
     "*worktree*",
     "workspace_*",
     "preview_*",
@@ -136,7 +138,17 @@ def effective_toolset_policy(
 
         from backend.agents.source_roles import source_agent_options
         from backend.llm.model_request_policy import source_model_request_capabilities
-        from backend.tools.collaboration_tools import SpawnAgentTool, ListAgentsTool, WaitAgentTool, InterruptAgentTool
+        from backend.tools.collaboration_tools import (
+            CloseAgentTool,
+            InterruptAgentTool,
+            ListAgentsTool,
+            ResumeAgentTool,
+            SendInputTool,
+            SpawnAgentTool,
+            SpawnAgentV1Tool,
+            WaitAgentTool,
+            WaitAgentV1Tool,
+        )
         from backend.tools.swarm_tools import FollowupTaskTool, SourceSendMessageTool
         coordination = source_agent_options(config, model=model_name, definition=model_info, version=multi_agent_version)
         from backend.agents.model_catalog import capture_spawn_model_catalog
@@ -144,10 +156,11 @@ def effective_toolset_policy(
         if tool_registry.get_tool("task") is not None or tool_registry.get_tool("spawn_agent") is not None:
             spawn_model_catalog = capture_spawn_model_catalog(model_execution, coordination)
         v2_names = {"spawn_agent", "list_agents", "wait_agent", "interrupt_agent"}
+        v1_names = set(SOURCE_V1_COORDINATION_TOOLS)
         legacy_names = {"task", "task_status", "task_stop", "send_message", "followup_task", "message_list",
             "task_create", "task_list", "task_get", "task_update", "task_output", "team_create", "team_list", "team_delete"}
         if not coordination["enabled"]:
-            denied.update(v2_names | legacy_names)
+            denied.update(v2_names | v1_names | legacy_names)
             denied.update(SOURCE_MESSAGE_BOARD_TOOLS)
         elif coordination["version"] == "v2":
             coordination_options = coordination
@@ -157,9 +170,16 @@ def effective_toolset_policy(
                 register_selected(FollowupTaskTool())
             task = tool_registry.get_tool("task")
             if task is not None:
-                for tool in (SpawnAgentTool(task), ListAgentsTool(), WaitAgentTool(config), InterruptAgentTool()):
-                    if tool_registry.get_tool(tool.name) is None:
+                for tool in (SpawnAgentTool(task), ListAgentsTool(), WaitAgentTool(config, options=coordination), InterruptAgentTool()):
+                    existing = tool_registry.get_tool(tool.name)
+                    if existing is None:
                         register_selected(tool)
+                    elif isinstance(existing, WaitAgentTool):
+                        existing.refresh_options(coordination, config=config)
+            existing_wait = tool_registry.get_tool("wait_agent")
+            if isinstance(existing_wait, WaitAgentTool):
+                existing_wait.refresh_options(coordination, config=config)
+            denied.update(v1_names)
             denied.update(legacy_names - {"send_message", "followup_task"})
             if is_subagent and source_model_request_capabilities(model_name,
                     model_info).get("multi_agent_version") != "v2":
@@ -180,16 +200,41 @@ def effective_toolset_policy(
             else:
                 denied.update(SOURCE_MESSAGE_BOARD_TOOLS)
         else:
+            task = tool_registry.get_tool("task")
+            if task is not None:
+                for tool in (
+                    SpawnAgentV1Tool(task),
+                    SendInputTool(),
+                    ResumeAgentTool(),
+                    WaitAgentV1Tool(config, options=coordination),
+                    CloseAgentTool(),
+                ):
+                    existing = tool_registry.get_tool(tool.name)
+                    if existing is None:
+                        register_selected(tool)
+                    elif isinstance(existing, WaitAgentV1Tool):
+                        existing.refresh_options(coordination, config=config)
+            existing_v1_wait = tool_registry.get_tool("multi_agent_v1__wait_agent")
+            if isinstance(existing_v1_wait, WaitAgentV1Tool):
+                existing_v1_wait.refresh_options(coordination, config=config)
             denied.update(v2_names)
             denied.update(SOURCE_MESSAGE_BOARD_TOOLS)
-        from backend.tools.agent_user_tools import RequestUserInputAsyncTool, SendMessageToUserAsyncTool
+        from backend.tools.agent_user_tools import (
+            RequestUserInputAsyncTool,
+            RequestUserInputTool,
+            SendMessageToUserAsyncTool,
+        )
         from backend.tools.goal_tools import GoalTool
         from backend.tools.plan_tool import UpdatePlanTool
         from backend.tools.sleep_tool import CurrentTimeTool, SleepTool
         from backend.tools.source_tool_gates import source_utility_tool_gates
-        factories = {"request_user_input_async": RequestUserInputAsyncTool,
+        factories = {
+            "request_user_input": lambda: RequestUserInputTool(
+                default_mode_enabled=config.feature_flags.enabled("default_mode_request_user_input")
+            ),
+            "request_user_input_async": RequestUserInputAsyncTool,
             "send_message_to_user_async": SendMessageToUserAsyncTool, "clock__curr_time": CurrentTimeTool,
-            "sleep": SleepTool, "update_plan": UpdatePlanTool,
+            "clock__sleep": SleepTool, "update_plan": UpdatePlanTool,
             **{name: (lambda name=name: GoalTool(name, config)) for name in ("create_goal", "get_goal", "update_goal")}}
         for name, available in source_utility_tool_gates(config, model=model_name, definition=model_info, is_subagent=is_subagent).items():
             if not available:
@@ -215,6 +260,7 @@ def effective_toolset_policy(
         (base_policy or ToolsetPolicy.default()).with_disabled_tools(denied),
         realtime_service=realtime_service if not is_subagent else None,
         unified_exec_enabled=config.feature_flags.enabled("unified_exec", True) if config is not None else True,
+        unified_exec_tty_enabled=config.feature_flags.enabled("unified_exec_tty", True) if config is not None else True,
     )
     mode = tool_mode if tool_registry.get_tool("tool_exec") is not None else "direct"
     code_mode_config = (config.config_layer_stack.effective_config().get("code_mode", {})

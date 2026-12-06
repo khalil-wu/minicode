@@ -4,7 +4,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { usePanelMessages } from '../usePanelMessages'
-import { ChevronDown, Copy, Database, Download, FolderOpen, GitBranch, TerminalSquare, Upload } from 'lucide-react'
+import { ChevronDown, Copy, Database, Download, FolderOpen, GitBranch, TerminalSquare, Trash2, Upload } from '../../lib/icons'
 import { isDesktop, revealPath } from '../../desktop/runtime'
 import { fetchWorkspaceGitStatus, type WorkspaceGitStatusResponse } from '../../protocol/workspace'
 import { useAppStore } from '../../stores'
@@ -599,6 +599,13 @@ const ContextTab = () => {
 
 // ── Details Tab ────────────────────────────────────────────────
 
+const MAX_TRACE_JSONL_BYTES = 25 * 1024 * 1024
+const INSPECTOR_PAGE_SIZE = 20
+
+const entryMatchesOwnerConversation = (entry: InspectorEntry, activeConversationId: string | null): boolean => (
+  (entry.conversationId ?? '').trim() === (activeConversationId ?? '').trim()
+)
+
 const RuntimeMetricsSection = () => {
   const { t } = useI18n()
   const messages = usePanelMessages()
@@ -606,7 +613,7 @@ const RuntimeMetricsSection = () => {
   const inspectorEntries = useAppStore((s) => s.inspectorEntries)
   const conversationId = useAppStore((s) => s.conversationId)
   const cacheEntries = useMemo(() => inspectorEntries.filter((entry) =>
-    entry.conversationId === conversationId && isCacheMetricEntry(entry)), [inspectorEntries, conversationId])
+    entryMatchesOwnerConversation(entry, conversationId) && isCacheMetricEntry(entry)), [inspectorEntries, conversationId])
   const summary = useMemo(
     () => buildRuntimeMetricSummary(messages, agentProgress, cacheEntries),
     [messages, agentProgress, cacheEntries],
@@ -655,52 +662,82 @@ const DetailsTab = ({ traceExportEnabled, focusedOnly = false }: { traceExportEn
     return [...restored, ...liveEntries]
   }, [messages, liveEntries, conversationId])
   const inspectorFocus = useAppStore((s) => s.inspectorFocus)
-  const addInspectorEntry = useAppStore((s) => s.addInspectorEntry)
+  const addInspectorEntries = useAppStore((s) => s.addInspectorEntries)
+  const clearInspector = useAppStore((s) => s.clearInspector)
   const [filter, setFilter] = useState<'all' | 'provider' | 'tool' | 'cache' | 'usage'>('all')
+  const [searchQuery, setSearchQuery] = useState('')
+  const [visibleLimit, setVisibleLimit] = useState(INSPECTOR_PAGE_SIZE)
   const importRef = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    setVisibleLimit(INSPECTOR_PAGE_SIZE)
+  }, [filter, searchQuery, conversationId])
   const focusedEntry = useMemo(
     () => inspectorFocus
       ? inspectorEntries.find((e) => entryMatchesInspectorFocus(e, inspectorFocus, conversationId))
       : null,
     [inspectorEntries, inspectorFocus, conversationId],
   )
-  const providerEntries = useMemo(() => inspectorEntries.filter((entry) => entry.conversationId === conversationId && isProviderTraceEntry(entry)), [inspectorEntries, conversationId])
-  const cacheEntries = useMemo(() => inspectorEntries.filter((entry) => entry.conversationId === conversationId && isCacheMetricEntry(entry)), [inspectorEntries, conversationId])
+  const providerEntries = useMemo(() => inspectorEntries.filter((entry) => entryMatchesOwnerConversation(entry, conversationId) && isProviderTraceEntry(entry)), [inspectorEntries, conversationId])
+  const cacheEntries = useMemo(() => inspectorEntries.filter((entry) => entryMatchesOwnerConversation(entry, conversationId) && isCacheMetricEntry(entry)), [inspectorEntries, conversationId])
   const providerRaws = useMemo(() => providerEntries.map((entry) => providerRawFromPayload(entry.payload)), [providerEntries])
-  const visibleEntries = useMemo(() => inspectorEntries.filter((entry) => {
-    if (filter === 'provider') return isProviderTraceEntry(entry)
-    if (filter === 'tool') return entry.targetKind === 'tool_call'
-    if (filter === 'cache') return entry.targetKind === 'cache'
-    if (filter === 'usage') return isProviderTraceEntry(entry) || entry.targetKind === 'budget' || entry.targetKind === 'cache'
-    return true
-  }), [filter, inspectorEntries])
+  const visibleEntries = useMemo(() => {
+    const normalizedSearch = searchQuery.trim().toLowerCase()
+    return inspectorEntries.filter((entry) => {
+      if (filter === 'provider' && !isProviderTraceEntry(entry)) return false
+      if (filter === 'tool' && entry.targetKind !== 'tool_call') return false
+      if (filter === 'cache' && entry.targetKind !== 'cache') return false
+      if (filter === 'usage' && !(isProviderTraceEntry(entry) || entry.targetKind === 'budget' || entry.targetKind === 'cache')) return false
+      if (!normalizedSearch) return true
+      const rowText = [
+        entry.targetKind,
+        entry.targetId,
+        entry.targetKind === 'provider' ? providerEntryRowLabel(entry) : '',
+        entry.targetKind === 'cache' ? cacheMetricRowLabel(entry) : '',
+        JSON.stringify(entry.payload),
+      ].join(' ').toLowerCase()
+      return rowText.includes(normalizedSearch)
+    })
+  }, [filter, inspectorEntries, searchQuery])
+  const reversedEntries = useMemo(() => [...visibleEntries].reverse(), [visibleEntries])
+  const pagedEntries = useMemo(() => reversedEntries.slice(0, visibleLimit), [reversedEntries, visibleLimit])
+  const remainingEntries = Math.max(0, reversedEntries.length - pagedEntries.length)
   const usageTotals = useAppStore((s) => s.usageTotals)
   const sessionCacheHit = useMemo(() => promptCacheHitRate(usageTotals), [usageTotals])
 
   const importProviderTraceJsonl = async (file: File | undefined) => {
     if (!file) return
+    if (typeof file.size === 'number' && file.size > MAX_TRACE_JSONL_BYTES) {
+      pushToast(t('JSONL 文件过大（上限 {limit} MB），无法导入', { limit: 25 }), 'error')
+      return
+    }
     const ownerConversationId = conversationId
     const text = await file.text()
-    let imported = 0
+    const baseTimestamp = Date.now()
+    const importedEntries: InspectorEntry[] = []
     for (const [index, line] of text.split(/\r?\n/).entries()) {
       const trimmed = line.trim()
       if (!trimmed) continue
       try {
         const payload = providerTracePayloadFromExport(safeJsonParse<unknown>(trimmed, null))
         if (!payload) continue
-        addInspectorEntry({
+        importedEntries.push({
           targetKind: 'provider',
-          targetId: `imported-provider-${Date.now()}-${index}`,
+          targetId: `imported-provider-${baseTimestamp}-${index}`,
           conversationId: ownerConversationId || undefined,
           payload,
-          timestamp: Date.now(),
+          timestamp: baseTimestamp + index,
         })
-        imported += 1
       } catch {
         // Ignore malformed lines so partial JSONL exports can still be inspected.
       }
     }
-    if (imported > 0 && useAppStore.getState().conversationId === ownerConversationId) setFilter('provider')
+    if (importedEntries.length === 0) {
+      pushToast(t('未在 JSONL 文件中找到有效的 Provider 调用记录'), 'warning')
+      return
+    }
+    addInspectorEntries(importedEntries)
+    pushToast(t('已导入 {count} 条 Provider 调用记录', { count: importedEntries.length }), 'info')
+    if (useAppStore.getState().conversationId === ownerConversationId) setFilter('provider')
   }
 
   const focusedDetails = focusedEntry && (isProviderTraceEntry(focusedEntry)
@@ -783,10 +820,36 @@ const DetailsTab = ({ traceExportEnabled, focusedOnly = false }: { traceExportEn
               </button>
             ))}
           </div>
+          <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+            <input
+              type="search"
+              aria-label={t('搜索原始诊断…')}
+              placeholder={t('搜索原始诊断…')}
+              value={searchQuery}
+              onChange={(event) => setSearchQuery(event.target.value)}
+              style={{
+                flex: '1 1 140px',
+                minWidth: 0,
+                padding: '4px 8px',
+                borderRadius: 'var(--radius-sm, 6px)',
+                border: '1px solid var(--border-subtle)',
+                background: 'var(--surface-soft)',
+                color: 'var(--text-primary)',
+                fontSize: 'var(--text-xs)',
+              }}
+            />
+            {allLiveEntries.length > 0 && (
+              <SmallButton
+                icon={<Trash2 size={13} />}
+                label={t('清空诊断记录')}
+                onClick={() => clearInspector()}
+              />
+            )}
+          </div>
           {focusedDetails}
-          {visibleEntries.slice(-10).reverse().map((entry, i) => (
+          {pagedEntries.map((entry, i) => (
             <button
-              key={`${entry.targetId}-${i}`}
+              key={`${entry.targetKind}-${entry.targetId}-${i}`}
               type="button"
               onClick={() => focusInspectorEntry(entry)}
               style={eventButtonStyle(entry.targetKind === inspectorFocus?.kind && entry.targetId === inspectorFocus.id
@@ -806,6 +869,24 @@ const DetailsTab = ({ traceExportEnabled, focusedOnly = false }: { traceExportEn
               )}
             </button>
           ))}
+          {remainingEntries > 0 && (
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="btn-ghost"
+                onClick={() => setVisibleLimit((limit) => limit + INSPECTOR_PAGE_SIZE)}
+              >
+                {t('加载更多 ({remaining})', { remaining: remainingEntries })}
+              </button>
+              <button
+                type="button"
+                className="btn-ghost"
+                onClick={() => setVisibleLimit(reversedEntries.length)}
+              >
+                {t('显示全部 ({count})', { count: reversedEntries.length })}
+              </button>
+            </div>
+          )}
         </>
       )}
     </div>

@@ -1,3 +1,5 @@
+@import "../styles/editor-tokens.css";
+
 .unified-search-backdrop {
   position: fixed;
   inset: 0;
@@ -90,7 +92,8 @@
   border-radius: 10px;
   padding: 7px 10px;
   font-family: var(--font-ui);
-  opacity: 0.75;
+  color: var(--text-secondary);
+  opacity: 1;
 }
 
 .unified-search-dialog .quick-open-option:hover:not(:disabled, [aria-disabled="true"], [aria-selected="true"], [data-selected="true"]),
@@ -98,7 +101,7 @@
 .unified-search-dialog .mc-file-content-search-match:hover:not(:disabled, [aria-disabled="true"], [aria-selected="true"]),
 .unified-search-dialog .mc-file-content-search-history:hover:not(:disabled, [aria-disabled="true"], [aria-selected="true"]) {
   background: var(--surface-hover);
-  opacity: 1;
+  color: var(--text-primary);
 }
 
 #root .unified-search-dialog .quick-open-option:focus-visible,
@@ -112,10 +115,62 @@
 .unified-search-dialog .mc-file-content-search-match[aria-selected="true"],
 .unified-search-dialog .mc-file-content-search-history[aria-selected="true"] {
   background: var(--surface-hover);
-  opacity: 1;
+  color: var(--text-primary);
 }
 
 .unified-search-dialog .quick-open-footer,
 .unified-search-dialog .command-palette-footer {
   flex-shrink: 0;
+}
+
+/* Code Workbench IDE Quick Pick (VS Code / Cursor top-anchored compact overlay).
+ * Strictly scoped via [data-code-quick-pick="true"] so Chat/Cowork keeps its
+ * frosted-glass Codex modal style untouched. */
+.unified-search-backdrop[data-code-quick-pick="true"] {
+  background: transparent;
+  padding-top: calc(var(--header-height, 46px) + 4px);
+}
+
+#root .unified-search-backdrop[data-code-quick-pick="true"] .unified-search-dialog.quick-open-surface,
+#root .unified-search-backdrop[data-code-quick-pick="true"] .unified-search-dialog.command-palette-surface,
+.unified-search-backdrop[data-code-quick-pick="true"] .unified-search-dialog.quick-open-surface,
+.unified-search-backdrop[data-code-quick-pick="true"] .unified-search-dialog.command-palette-surface {
+  margin-top: 0;
+  width: min(600px, calc(100vw - 24px));
+  height: auto;
+  max-height: min(440px, 65vh);
+  border-radius: var(--mc-code-radius-overlay, 8px);
+  border: 1px solid var(--mc-code-border-strong, var(--border-default));
+  background: var(--mc-code-widget-bg, var(--surface-raised));
+  backdrop-filter: none;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.28);
+}
+
+.unified-search-backdrop[data-code-quick-pick="true"] .unified-search-dialog .quick-open-results,
+.unified-search-backdrop[data-code-quick-pick="true"] .unified-search-dialog .command-palette-listbox {
+  gap: 1px;
+  padding: 4px 6px;
+}
+
+.unified-search-backdrop[data-code-quick-pick="true"] .unified-search-dialog .quick-open-option,
+.unified-search-backdrop[data-code-quick-pick="true"] .unified-search-dialog .command-palette-option,
+.unified-search-backdrop[data-code-quick-pick="true"] .unified-search-dialog .mc-file-content-search-match,
+.unified-search-backdrop[data-code-quick-pick="true"] .unified-search-dialog .mc-file-content-search-history {
+  min-height: 24px;
+  border-radius: var(--mc-code-radius-control, 4px);
+  padding: 3px 8px;
+  font-size: var(--text-xs);
+  opacity: 1;
+}
+
+.unified-search-backdrop[data-code-quick-pick="true"] .unified-search-dialog .quick-open-option:hover:not(:disabled, [aria-disabled="true"], [aria-selected="true"], [data-selected="true"]),
+.unified-search-backdrop[data-code-quick-pick="true"] .unified-search-dialog .command-palette-option:hover:not(:disabled, [aria-disabled="true"], [aria-selected="true"], [data-selected="true"]) {
+  background: var(--mc-code-list-hover, var(--surface-hover));
+}
+
+.unified-search-backdrop[data-code-quick-pick="true"] .unified-search-dialog .quick-open-option[aria-selected="true"],
+.unified-search-backdrop[data-code-quick-pick="true"] .unified-search-dialog .quick-open-option[data-selected="true"],
+.unified-search-backdrop[data-code-quick-pick="true"] .unified-search-dialog .command-palette-option[aria-selected="true"],
+.unified-search-backdrop[data-code-quick-pick="true"] .unified-search-dialog .command-palette-option[data-selected="true"] {
+  background: var(--mc-code-list-active, var(--surface-active));
 }

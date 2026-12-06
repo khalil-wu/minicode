@@ -54,11 +54,9 @@
 /* ── Glass popups ──────────────────────────────────────── */
 
 .context-menu-surface {
-  background: color-mix(in oklab, var(--menu-surface) 92%, transparent);
-  backdrop-filter: blur(12px);
-  box-shadow:
-    inset 0 0 0 0.5px color-mix(in oklab, var(--text-primary) 14%, transparent),
-    var(--menu-shadow);
+  background: var(--menu-background-color, color-mix(in oklab, var(--menu-surface) 90%, transparent));
+  backdrop-filter: var(--menu-backdrop-filter, blur(8px));
+  box-shadow: var(--menu-shadow);
 }
 
 /* ── Navigation ────────────────────────────────────────── */
@@ -75,7 +73,7 @@
 /* ── Live output ───────────────────────────────────────── */
 
 .thinking-mini-dot {
-  background: var(--brand-gradient);
+  background: var(--text-secondary);
 }
 
 @media (prefers-reduced-motion: reduce) {

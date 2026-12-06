@@ -120,10 +120,11 @@ def test_manage_context_budget_lets_the_provider_decide_when_the_estimate_stays_
 
     events = asyncio.run(_collect(ctx, state, TokenBudget(total=1000)))
 
-    assert [event.type for event in events] == ["context_compacted"]
-    assert events[0].data["before_tokens"] == 950
-    assert events[0].data["after_tokens"] == 930
-    assert events[0].data["retained_categories"] == ["history"]
+    assert [event.type for event in events] == ["item.started", "context_compacted", "item.completed"]
+    compacted = next(event for event in events if event.type == "context_compacted")
+    assert compacted.data["before_tokens"] == 950
+    assert compacted.data["after_tokens"] == 930
+    assert compacted.data["retained_categories"] == ["history"]
     assert state.stopped_reason is None
     assert ctx.compact_calls == 1
 
@@ -134,7 +135,7 @@ def test_manage_context_budget_emits_one_compaction_at_the_inclusive_source_limi
 
     events = asyncio.run(_collect(ctx, state, TokenBudget(total=1000)))
 
-    assert [event.type for event in events] == ["context_compacted"]
+    assert [event.type for event in events] == ["item.started", "context_compacted", "item.completed"]
     assert ctx.compact_calls == 1
 
 
@@ -171,10 +172,10 @@ def test_compaction_boundary_uses_estimate_until_post_compaction_actual_is_known
 
     events = asyncio.run(_collect(ctx, state, TokenBudget(total=1000)))
 
-    assert events[0].type == "context_compacted"
-    assert events[0].data["before_tokens"] == 900
-    assert events[0].data["after_tokens"] == 500
-    assert events[0].data["ledger"]["actual_tokens"] == 0
+    compacted = next(event for event in events if event.type == "context_compacted")
+    assert compacted.data["before_tokens"] == 900
+    assert compacted.data["after_tokens"] == 500
+    assert compacted.data["ledger"]["actual_tokens"] == 0
 
 
 def test_pre_compact_blocked_is_reported_without_vetoing_compaction() -> None:
@@ -240,10 +241,10 @@ def test_compact_hook_messages_are_visible_without_becoming_model_instructions()
     ctx.compact = compact
     events = asyncio.run(_collect(ctx, state, TokenBudget(total=1000)))
 
-    assert events and events[0].type == "context_compacted"
+    assert [event.type for event in events] == ["item.started", "context_compacted", "item.completed", "system_notice"]
     assert compact_focus == [""]
     assert ctx.user_context == [] and ctx.system_notes == []
-    assert events[1].type == "system_notice" and events[1].data["content"] == "post-compact system note"
+    assert events[-1].type == "system_notice" and events[-1].data["content"] == "post-compact system note"
 
 
 @pytest.mark.parametrize("used", [163_616, 170_000, 179_999])
@@ -278,5 +279,5 @@ def test_small_declared_model_window_compacts_at_ninety_percent_without_a_warnin
     ctx.token_usage = window * 84 // 100
     assert asyncio.run(_collect(ctx, state, budget)) == []
     ctx.token_usage = window * 9 // 10
-    assert [event.type for event in asyncio.run(_collect(ctx, state, budget))] == ["context_compacted"]
+    assert [event.type for event in asyncio.run(_collect(ctx, state, budget))] == ["item.started", "context_compacted", "item.completed"]
     assert ctx.compact_calls == 1

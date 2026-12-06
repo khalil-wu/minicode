@@ -1,5 +1,6 @@
 import { defineConfig, loadEnv } from "vite";
 import react from "@vitejs/plugin-react";
+import fs from "fs";
 import path from "path";
 import { resolveMiniCodeDevBackendOrigins } from "./src.v2/lib/dev-backend";
 
@@ -95,6 +96,9 @@ export default defineConfig(async ({ command, mode }) => {
       setupFiles: [path.resolve(__dirname, "test/setup-browser.ts")],
       exclude: ["tests/**", "node_modules/**", ".minicode/**"],
       testTimeout: 10_000,
+      ...(Number(process.versions.node.split(".")[0]) >= 25
+        ? { execArgv: ["--no-experimental-webstorage"] }
+        : {}),
     },
     resolve: {
       alias: {
@@ -103,6 +107,14 @@ export default defineConfig(async ({ command, mode }) => {
     },
     server: {
       port: 5173,
+      fs: {
+        allow: Array.from(new Set([
+          __dirname,
+          (() => {
+            try { return fs.realpathSync(path.join(__dirname, "node_modules")); } catch { return path.join(__dirname, "node_modules"); }
+          })(),
+        ])),
+      },
       proxy: {
         "/ws": {
           target: wsProxyTarget,
@@ -140,64 +152,136 @@ export default defineConfig(async ({ command, mode }) => {
       rollupOptions: {
         input: { main: path.resolve(__dirname, "index.html"), dictationSetup: path.resolve(__dirname, "dictation-setup.html"), miniQuickChat: path.resolve(__dirname, "mini-quick-chat.html") },
         output: {
-          manualChunks(id) {
-            const normalized = id.replace(/\\/g, "/");
-            // Keep transport, event dispatch and the send-message import cycle together.
-            if (
-              normalized.endsWith("/src.v2/hooks/useWebSocket.ts")
-              || normalized.endsWith("/src.v2/chat/sendChatMessage.ts")
-              || /\/src\.v2\/chat\/[^/]+Events\.tsx?$/.test(normalized)
-            ) return "websocket-runtime";
-            if (
-              normalized.endsWith("/src.v2/lib/agent-avatar-assets.ts")
-              || normalized.includes("/src.v2/assets/agent-avatars/")
-            ) return "agent-avatars";
-            if (!normalized.includes("/node_modules/")) return undefined;
-            if (/\/node_modules\/(?:react|react-dom|scheduler)\//.test(normalized)) return "react-vendor";
-            if (/\/node_modules\/(?:framer-motion|motion|motion-dom|motion-utils)\//.test(normalized)) return "motion-vendor";
-            if (/\/node_modules\/(?:zod|culori|@noble\/hashes|zustand)\//.test(normalized)) return "runtime-vendor";
-            if (normalized.includes("/elkjs/")) return "elk-vendor";
-            if (/\/node_modules\/(?:prosemirror-[^/]+|orderedmap|rope-sequence|w3c-keyname)\//.test(normalized)) return "composer-richtext-vendor";
-            if (/\/node_modules\/(?:@dnd-kit|@tanstack)\//.test(normalized)) return "interaction-vendor";
-            if (normalized.includes("/@monaco-editor/react/")) return "monaco-react";
-            if (normalized.includes("/monaco-editor/esm/vs/languages/definitions/")) return "monaco-languages";
-            if (normalized.includes("/monaco-editor/esm/vs/features/")) {
-              const feature = normalized.split("/monaco-editor/esm/vs/features/")[1].split("/")[0];
-              return `monaco-contrib-${feature}`;
-            }
-            if (normalized.includes("/monaco-editor/esm/vs/editor/contrib/")) {
-              const feature = normalized.split("/monaco-editor/esm/vs/editor/contrib/")[1].split("/")[0];
-              return `monaco-contrib-${feature}`;
-            }
-            if (normalized.includes("/monaco-editor/esm/vs/editor/browser/")) return "monaco-editor-ui";
-            if (normalized.includes("/monaco-editor/esm/vs/editor/common/")) return "monaco-editor-core";
-            if (normalized.includes("/monaco-editor/esm/vs/platform/")) return "monaco-platform";
-            if (normalized.includes("/monaco-editor/esm/vs/base/")) return "monaco-base";
-            if (
-              normalized.includes("/react-markdown/")
-              || normalized.includes("/marked/")
-              || normalized.includes("/remark-")
-              || normalized.includes("/rehype-")
-              || normalized.includes("/unified/")
-              || normalized.includes("/micromark")
-              || normalized.includes("/mdast-")
-              || normalized.includes("/hast-")
-              || normalized.includes("/katex/")
-              || /\/node_modules\/(?:markdown-it|mdurl|linkify-it|uc\.micro|punycode\.js|entities)\//.test(normalized)
-            ) {
-              return "markdown-vendor";
-            }
-            if (
-              normalized.includes("/@iconify/")
-              || normalized.includes("/@iconify-icons/")
-              || normalized.includes("/@lobehub/icons")
-              || normalized.includes("/lucide-react/")
-              || normalized.includes("/material-icon-theme/")
-            ) {
-              return "icons-vendor";
-            }
-            if (normalized.includes("/@xterm/")) return "terminal-vendor";
-            return undefined;
+          codeSplitting: {
+            includeDependenciesRecursively: false,
+            groups: [
+              // Keep Vite's virtual preload helper out of lazy Monaco chunks so
+              // entry/core chunks never statically import monaco-*.js/.css.
+              {
+                name: "vite-preload-helper",
+                test: /vite[\\/]preload-helper/,
+                priority: 100,
+              },
+              // Keep transport, event dispatch and the send-message import cycle together.
+              {
+                name: "websocket-runtime",
+                test: (id) => {
+                  const normalized = id.replace(/\\/g, "/");
+                  return (
+                    normalized.endsWith("/src.v2/hooks/useWebSocket.ts")
+                    || normalized.endsWith("/src.v2/chat/sendChatMessage.ts")
+                    || /\/src\.v2\/chat\/[^/]+Events\.tsx?$/.test(normalized)
+                  );
+                },
+                priority: 90,
+              },
+              {
+                name: "agent-avatars",
+                test: (id) => {
+                  const normalized = id.replace(/\\/g, "/");
+                  return (
+                    normalized.endsWith("/src.v2/lib/agent-avatar-assets.ts")
+                    || normalized.includes("/src.v2/assets/agent-avatars/")
+                  );
+                },
+                priority: 85,
+              },
+              { name: "react-vendor", test: /[\\/]node_modules[\\/](?:react|react-dom|scheduler)[\\/]/, priority: 80 },
+              { name: "motion-vendor", test: /[\\/]node_modules[\\/](?:framer-motion|motion|motion-dom|motion-utils)[\\/]/, priority: 75 },
+              { name: "runtime-vendor", test: /[\\/]node_modules[\\/](?:zod|culori|@noble[\\/]hashes|zustand)[\\/]/, priority: 70 },
+              { name: "elk-vendor", test: /[\\/]node_modules[\\/](?:.*[\\/])?elkjs[\\/]/, priority: 65 },
+              { name: "composer-richtext-vendor", test: /[\\/]node_modules[\\/](?:prosemirror-[^\\/]+|orderedmap|rope-sequence|w3c-keyname)[\\/]/, priority: 60 },
+              { name: "interaction-vendor", test: /[\\/]node_modules[\\/](?:@dnd-kit|@tanstack)[\\/]/, priority: 55 },
+              { name: "monaco-react", test: /[\\/]node_modules[\\/].*[\\/]@monaco-editor[\\/]react[\\/]/, priority: 50 },
+              { name: "monaco-languages", test: /[\\/]node_modules[\\/].*[\\/]monaco-editor[\\/]esm[\\/]vs[\\/]languages[\\/]definitions[\\/]/, priority: 50 },
+              {
+                debugName: "monaco-features",
+                test: /[\\/]node_modules[\\/].*[\\/]monaco-editor[\\/]esm[\\/]vs[\\/]features[\\/]/,
+                name: (id) => {
+                  const normalized = id.replace(/\\/g, "/");
+                  const feature = normalized.split("/monaco-editor/esm/vs/features/")[1]?.split("/")[0];
+                  return feature ? `monaco-contrib-${feature}` : null;
+                },
+                priority: 50,
+              },
+              {
+                debugName: "monaco-contrib",
+                test: /[\\/]node_modules[\\/].*[\\/]monaco-editor[\\/]esm[\\/]vs[\\/]editor[\\/]contrib[\\/]/,
+                name: (id) => {
+                  const normalized = id.replace(/\\/g, "/");
+                  const feature = normalized.split("/monaco-editor/esm/vs/editor/contrib/")[1]?.split("/")[0];
+                  return feature ? `monaco-contrib-${feature}` : null;
+                },
+                priority: 50,
+              },
+              { name: "monaco-editor-ui", test: /[\\/]node_modules[\\/].*[\\/]monaco-editor[\\/]esm[\\/]vs[\\/]editor[\\/]browser[\\/]/, priority: 48 },
+              { name: "monaco-editor-core", test: /[\\/]node_modules[\\/].*[\\/]monaco-editor[\\/]esm[\\/]vs[\\/]editor[\\/]common[\\/]/, priority: 48 },
+              { name: "monaco-platform", test: /[\\/]node_modules[\\/].*[\\/]monaco-editor[\\/]esm[\\/]vs[\\/]platform[\\/]/, priority: 48 },
+              { name: "monaco-base", test: /[\\/]node_modules[\\/].*[\\/]monaco-editor[\\/]esm[\\/]vs[\\/]base[\\/]/, priority: 48 },
+              {
+                name: "markdown-vendor",
+                test: (id) => {
+                  const normalized = id.replace(/\\/g, "/");
+                  if (!normalized.includes("/node_modules/")) return false;
+                  return (
+                    normalized.includes("/react-markdown/")
+                    || normalized.includes("/marked/")
+                    || normalized.includes("/remark-")
+                    || normalized.includes("/rehype-")
+                    || normalized.includes("/unified/")
+                    || normalized.includes("/micromark")
+                    || normalized.includes("/mdast-")
+                    || normalized.includes("/hast-")
+                    || normalized.includes("/unist-")
+                    || normalized.includes("/vfile")
+                    || normalized.includes("/katex/")
+                    || /\/node_modules\/(?:@ungap\/structured-clone|bail|ccount|character-entities(?:-[^/]+)?|character-reference-invalid|comma-separated-tokens|decode-named-character-reference|dequal|devlop|entities|escape-string-regexp|estree-util-[^/]+|extend|hastscript|html-url-attributes|html-void-elements|inline-style-parser|is-alphabetical|is-alphanumerical|is-decimal|is-hexadecimal|is-plain-obj|linkify-it|longest-streak|markdown-it|markdown-table|mdurl|parse-entities|parse5|property-information|punycode\.js|space-separated-tokens|stringify-entities|style-to-js|style-to-object|trim-lines|trough|uc\.micro|web-namespaces|zwitch)\//.test(normalized)
+                  );
+                },
+                priority: 45,
+              },
+              {
+                name: "icons-vendor",
+                test: (id) => {
+                  const normalized = id.replace(/\\/g, "/");
+                  if (!normalized.includes("/node_modules/")) return false;
+                  return (
+                    normalized.includes("/@iconify/")
+                    || normalized.includes("/@iconify-icons/")
+                    || normalized.includes("/@lobehub/icons")
+                    || normalized.includes("/lucide-react/")
+                    || normalized.includes("/material-icon-theme/")
+                  );
+                },
+                priority: 45,
+              },
+              {
+                name: "markdown-renderer",
+                test: (id) => {
+                  const normalized = id.replace(/\\/g, "/");
+                  return (
+                    normalized.endsWith("/src.v2/chat/messages/MarkdownRenderer.tsx")
+                    || normalized.endsWith("/src.v2/lib/markdown-clipboard.ts")
+                    || normalized.includes("/src.v2/chat/visualizations/")
+                  );
+                },
+                priority: 44,
+              },
+              {
+                name: "icon-artwork",
+                test: (id) => {
+                  const normalized = id.replace(/\\/g, "/");
+                  return (
+                    normalized.endsWith("/src.v2/chat/components/user-attachment-artwork.json")
+                    || normalized.endsWith("/src.v2/lib/file-tree-icons.tsx")
+                    || normalized.endsWith("/src.v2/lib/codex-source-icons.tsx")
+                    || normalized.endsWith("/src.v2/lib/source-icon.tsx")
+                  );
+                },
+                priority: 44,
+              },
+              { name: "terminal-vendor", test: /[\\/]node_modules[\\/](?:.*[\\/])?@xterm[\\/]/, priority: 45 },
+            ],
           },
         },
       },

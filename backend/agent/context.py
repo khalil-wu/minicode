@@ -41,6 +41,7 @@ from backend.agent.attachment_policy import (
     AttachmentInputPlan,
     AttachmentUnavailableError,
     build_attachment_input_plan,
+    unified_image_budget_enabled,
     unsupported_image_hint,
     supports_native_pdf_input,
 )
@@ -51,7 +52,13 @@ from backend.llm.base import (
     estimate_tool_schema_tokens,
 )
 from backend.llm.capabilities import capabilities_for_adapter
-from backend.llm.native_compaction import NATIVE_COMPACTION_TYPE, native_compaction_windows, require_native_context_origin, validate_compaction_window
+from backend.llm.native_compaction import (
+    NATIVE_COMPACTION_TYPE,
+    NativeContextCompatibilityError,
+    native_compaction_windows,
+    require_native_context_origin,
+    validate_compaction_window,
+)
 from backend.ids import new_uuid7
 from backend.hooks.models import HookContext
 from backend.skills.manager import SkillManager
@@ -75,7 +82,13 @@ from backend.agent.tool_result_persistence import (
 )
 from backend.tools.base import ToolResult
 from backend.tools.untrusted import wrap_untrusted_content
-from backend.agent.codex_prompts import codex_collaboration_mode, codex_multi_agent_mode, codex_multi_agent_role, codex_side_chat_instructions
+from backend.agent.codex_prompts import (
+    codex_collaboration_mode,
+    codex_multi_agent_mode,
+    codex_multi_agent_role,
+    codex_side_chat_instructions,
+    codex_thread_coordination_instructions,
+)
 from backend.llm.reasoning_effort import reasoning_effort_wire_map
 
 if TYPE_CHECKING:
@@ -128,6 +141,8 @@ def _sanitize_prompt_images(images: list[dict[str, Any]]) -> tuple[list[dict[str
 
 # ContextBuilder owns model history and its projection, while plan ownership,
 # UI state and task provenance belong to the enclosing conversation.
+_UNSET_SENTINEL = object()
+
 MODEL_CONTEXT_SNAPSHOT_KEYS = frozenset({
     "context_schema_version", "guardian_evidence", "history", "history_frozen_count", "turn_admissions",
     "persistent_notes", "extension_state", "extension_cursor", "read_file_hashes", "compaction_count",
@@ -136,7 +151,66 @@ MODEL_CONTEXT_SNAPSHOT_KEYS = frozenset({
     "inactive_context_windows", "history_notes_hint",
     "context_sampling_usage",
     "reference_context_item", "turn_context_items",
+    "previous_turn_settings", "prefix_model_slug", "last_announced_model_slug",
+    "prefix_tool_runtime_context", "last_emitted_tool_runtime_context",
+    "prefix_collaboration_mode", "last_emitted_collaboration_mode",
+    "prefix_permissions_instructions", "last_emitted_permissions_instructions",
+    "last_emitted_environment_state", "last_emitted_non_env_runtime",
+    "needs_post_compaction_environment_context",
+    "inherited_user_instructions",
 })
+
+
+def comp_hash_changed(previous_hash: Any, current_hash: Any) -> bool:
+    """Return True only when both models declare non-empty comp_hash values and they differ."""
+    prev = str(previous_hash or "").strip()
+    curr = str(current_hash or "").strip()
+    return bool(prev and curr and prev != curr)
+
+
+_NON_FALLBACK_COMPACTION_ERROR_MARKERS = (
+    "turn_aborted",
+    "turn aborted",
+    "interrupted",
+    "session_budget_exceeded",
+    "session budget exceeded",
+    "inference_hook_denied",
+    "inference hook denied",
+    "workspace_access_denied",
+    "workspace access denied",
+    "content_policy",
+    "content policy",
+    "response_incomplete",
+    "response incomplete",
+)
+
+
+def should_retry_compaction_with_current_model(
+    error: BaseException,
+    *,
+    previous_llm: Any,
+    current_llm: Any,
+) -> bool:
+    """Codex parity (compact_model_fallback.rs:10-36): decide whether previous-model compaction failure falls back."""
+    if isinstance(error, (asyncio.CancelledError, KeyboardInterrupt, CompactionNoopError, NativeContextCompatibilityError)):
+        return False
+    if previous_llm is None or current_llm is None or previous_llm is current_llm:
+        return False
+    prev_model = previous_llm.model_id() if isinstance(previous_llm, LLMAdapter) else str(getattr(getattr(previous_llm, "_settings", None), "model", "") or "")
+    curr_model = current_llm.model_id() if isinstance(current_llm, LLMAdapter) else str(getattr(getattr(current_llm, "_settings", None), "model", "") or "")
+    prev_provider = str(getattr(getattr(previous_llm, "_settings", None), "provider", "") or "")
+    curr_provider = str(getattr(getattr(current_llm, "_settings", None), "provider", "") or "")
+    if prev_model and curr_model and prev_model == curr_model and prev_provider == curr_provider:
+        return False
+
+    err_code = str(getattr(error, "error_code", "") or getattr(error, "code", "") or "").strip().lower()
+    err_type = str(getattr(error, "error_type", "") or getattr(error, "provider_error_type", "") or "").strip().lower()
+    err_name = type(error).__name__.lower()
+    err_msg = str(error or "").strip().lower()
+    combined = f"{err_name} {err_code} {err_type} {err_msg}"
+    if any(marker in combined for marker in _NON_FALLBACK_COMPACTION_ERROR_MARKERS):
+        return False
+    return True
 
 
 class CompactionNoopError(RuntimeError):
@@ -219,6 +293,7 @@ def clone_context_builder(builder: "ContextBuilder", *, copy_history: bool = Tru
     cloned._async_compaction_execution = None
     cloned._git_status_authority = None
     cloned._prepared_environment_snapshot = None
+    cloned._prepared_project_instruction_settings = None
     cloned._environment_project_doc_text = ""
     cloned._environment_project_guidelines = ""
     cloned._environment_project_directory = None
@@ -227,6 +302,8 @@ def clone_context_builder(builder: "ContextBuilder", *, copy_history: bool = Tru
     cloned._emitted_project_instruction_warning_key = None
     cloned._last_host_user_instructions = ""
     cloned._has_loaded_host_user_instructions = False
+    cloned._use_inherited_user_instructions = builder._use_inherited_user_instructions
+    cloned._inherited_user_instructions = builder._inherited_user_instructions
     cloned._request_usage_accepted = False
     return cloned
 
@@ -354,6 +431,39 @@ def _sanitize_provider_items(raw_items: Any) -> list[dict[str, Any]]:
                 safe["content"] = safe_content
                 sanitized.append(safe)
             continue
+        if item_type == "message":
+            role_val = safe.get("role")
+            raw_content = safe.get("content")
+            if (
+                isinstance(role_val, str)
+                and role_val.strip()
+                and (
+                    isinstance(raw_content, str)
+                    or (
+                        isinstance(raw_content, list)
+                        and all(isinstance(part, dict) for part in raw_content)
+                    )
+                )
+            ):
+                sanitized.append(safe)
+            continue
+        if item_type == "function_call_output":
+            raw_call_id = safe.get("call_id")
+            raw_name = safe.get("name")
+            has_call_id = isinstance(raw_call_id, str) and bool(raw_call_id.strip())
+            has_standalone_name = (
+                (raw_call_id is None or (isinstance(raw_call_id, str) and not raw_call_id.strip()))
+                and isinstance(raw_name, str)
+                and bool(raw_name.strip())
+            )
+            if "output" in safe and (has_call_id or has_standalone_name):
+                sanitized.append(safe)
+            continue
+        if item_type == "custom_tool_call_output":
+            raw_call_id = safe.get("call_id")
+            if "output" in safe and isinstance(raw_call_id, str) and raw_call_id.strip():
+                sanitized.append(safe)
+            continue
         if item_type not in {
             "agent_message",
             "reasoning",
@@ -473,6 +583,22 @@ class _ToolResultBudgetCandidate:
     tool_name: str
     content: str
     size: int
+
+# Bounded additional_context tool output naming (`codex-rs/context-fragments`).
+ADDITIONAL_CONTEXT_TOOL_NAMESPACE = "agent"
+_MAX_ADDITIONAL_CONTEXT_TOOL_NAME_CHARS = 128
+
+
+def _derive_additional_context_tool_name(
+    key: str, explicit_name: str | None = None
+) -> str:
+    candidate = str(explicit_name or "").strip()
+    if candidate:
+        return candidate[:_MAX_ADDITIONAL_CONTEXT_TOOL_NAME_CHARS]
+    clean = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(key or "").strip()).strip("_")
+    derived = f"additional_context_{clean}" if clean else "additional_context"
+    return derived[:_MAX_ADDITIONAL_CONTEXT_TOOL_NAME_CHARS]
+
 
 # Per-message tool result budget: when a single user message's tool_result
 # blocks together exceed this many characters, the largest fresh results are
@@ -795,6 +921,7 @@ class ContextBuilder:
         source_agent_role: bool = False,
         compact_prompt: str | None = None,
         experimental_compact_prompt_file: str | None = None,
+        inherited_user_instructions: str | None = None,
     ) -> None:
         self._budget = token_budget or TokenBudget()
         self._agent_settings = agent_settings or AgentSettings()
@@ -821,6 +948,7 @@ class ContextBuilder:
         self._compact_prompt_inline = str(compact_prompt or "").strip() or None
         self._compact_prompt_file = str(experimental_compact_prompt_file or "").strip() or None
         self._skill_role_features = role_features or {}
+        self._feature_flags: Any | None = None
         self._source_agent_role = source_agent_role
         self._skill_snapshot_source: tuple[int, str, str | None] | None = None
         self._skill_snapshot_turn_id = ""
@@ -850,6 +978,8 @@ class ContextBuilder:
         self._request_history_estimate = 0
         self._request_history_count = 0
         self._request_usage_accepted = False
+        self._sampled_through_timestamp_ms = 0
+        self._request_sampled_through_timestamp_ms = 0
         self._pending_hydration_usage_prefix_count = 0
         self._pending_hydration_model_output_prefix_count = 0
         self._observed_prompt_estimate = 0
@@ -863,9 +993,30 @@ class ContextBuilder:
         self._read_file_hashes: dict[str, str] = {}
         self._executor_read_file_hashes: dict[str, str] = {}
         self._executor_observed_files: dict[str, dict[str, Any]] = {}
+        self._side_conversation_boundary_index: int | None = None
+        self._side_conversation_mode: str = "temporary"
         self._turn_admissions: dict[str, dict[str, Any]] = {}
         self._reference_context_item: dict[str, Any] | None = None
         self._turn_context_items: list[dict[str, Any]] = []
+        self._previous_turn_settings: dict[str, Any] | None = None
+        self._prefix_model_slug: str | None = None
+        self._prefix_model_messages: Any = None
+        self._prefix_has_captured_model: bool = False
+        self._last_announced_model_slug: str | None = None
+        self._prefix_tool_runtime_context: str | None = None
+        self._last_emitted_tool_runtime_context: str | None = None
+        self._prefix_collaboration_mode: str | None = None
+        self._last_emitted_collaboration_mode: str | None = None
+        self._prefix_permissions_instructions: str | None = None
+        self._last_emitted_permissions_instructions: str | None = None
+        self._last_emitted_environment_state: dict[str, Any] | None = None
+        self._last_emitted_non_env_runtime: str | None = None
+        self._needs_post_compaction_environment_context: bool = False
+        self._pending_environment_state: dict[str, Any] | None = None
+        self._pending_non_env_runtime: str | None = None
+        self._pending_prefix_tool_runtime_context: str | None = None
+        self._pending_prefix_collaboration_mode: str | None = None
+        self._pending_prefix_permissions_instructions: str | None = None
         self._background_commands: Any | None = None
         self._prepared_prompt_parts: PromptParts | None = None
         self._prepared_prompt_state: AgentState | None = None
@@ -885,6 +1036,7 @@ class ContextBuilder:
         self._worktree_preference_context = ""
         self._tool_execution_context: ToolExecutionContext | None = None
         self._prepared_environment_snapshot = None
+        self._prepared_project_instruction_settings: tuple[Any, ...] | None = None
         self._environment_project_doc_text = ""
         self._environment_project_guidelines = ""
         self._environment_project_directory = None
@@ -893,11 +1045,14 @@ class ContextBuilder:
         self._emitted_project_instruction_warning_key: tuple[Any, ...] | None = None
         self._last_host_user_instructions = ""
         self._has_loaded_host_user_instructions = False
+        self._use_inherited_user_instructions = inherited_user_instructions is not None
+        self._inherited_user_instructions = str(inherited_user_instructions) if inherited_user_instructions is not None else ""
         self._exec_policy_owner: Any | None = None
         self._guideline_load_reason = "session_start"
         self._project_root_markers: tuple[str, ...] | None = None
         self._project_doc_fallback_filenames: tuple[str, ...] = ()
         self._project_doc_max_bytes: int | None = None
+        self._project_instructions_trusted: bool = True
         self._project_instruction_directories: tuple[Path, ...] = ()
         # Freeze each aggregate tool-result budget decision by
         # tool-use ID. A result already sent inline must never be replaced on a
@@ -951,6 +1106,7 @@ class ContextBuilder:
         self._skill_snapshot_turn_id = ""
         self._extension_system_prompt_override = None
         self._prepared_environment_snapshot = None
+        self._prepared_project_instruction_settings = None
         self._git_status_authority = None
         self._environment_project_doc_text = ""
         self._environment_project_guidelines = ""
@@ -1024,6 +1180,7 @@ class ContextBuilder:
                 model_context_window=self._model_context_window_config.model_context_window,
                 model_auto_compact_token_limit=self._model_context_window_config.model_auto_compact_token_limit,
                 model_auto_compact_token_limit_scope=self._model_context_window_config.model_auto_compact_token_limit_scope,
+                model_post_turn_compact_threshold_percent=self._model_context_window_config.model_post_turn_compact_threshold_percent,
             )
 
     def bind_context_window_model(self, snapshot: Any, *, startup: bool = False,
@@ -1055,6 +1212,28 @@ class ContextBuilder:
         self.configure_context_window(resolve_context_window_config(prepared.config, prepared.model_info))
         self._model_context_window_config = resolve_model_context_window_config(prepared.config, prepared.model_info)
         return prepared
+
+    @property
+    def _active_feature_flags(self) -> Any | None:
+        if self._feature_flags is not None:
+            return self._feature_flags
+        src_cfg = getattr(self, "_context_window_source_config", None)
+        flags = getattr(src_cfg, "feature_flags", None)
+        if flags is not None:
+            return flags
+        tool_ctx = getattr(self, "_tool_execution_context", None)
+        run_ctx = getattr(tool_ctx, "run_context", None)
+        model_exec = getattr(run_ctx, "model_execution", None)
+        return getattr(getattr(model_exec, "config", None), "feature_flags", None)
+
+    def _feature_flag_enabled(self, key: str, default: bool = False) -> bool:
+        flags = self._active_feature_flags
+        checker = getattr(flags, "enabled", None)
+        if callable(checker):
+            return bool(checker(key, default))
+        if isinstance(flags, Mapping):
+            return bool(flags.get(key, default))
+        return bool(default)
 
     @property
     def token_budget_enabled(self) -> bool:
@@ -1232,10 +1411,86 @@ class ContextBuilder:
     def reference_context_item(self) -> dict[str, Any] | None:
         return deepcopy(self._reference_context_item)
 
+    def previous_turn_settings(self) -> dict[str, Any] | None:
+        """Return the last sampled model settings (Codex previous_turn_settings parity)."""
+        if isinstance(self._previous_turn_settings, dict) and self._previous_turn_settings.get("model"):
+            return deepcopy(self._previous_turn_settings)
+        ref = self._reference_context_item
+        if isinstance(ref, dict) and ref.get("model"):
+            fallback: dict[str, Any] = {"model": str(ref["model"])}
+            if ref.get("comp_hash"):
+                fallback["comp_hash"] = str(ref["comp_hash"])
+            if ref.get("provider"):
+                fallback["provider"] = str(ref["provider"])
+            if ref.get("context_window"):
+                fallback["context_window"] = int(ref["context_window"])
+            if ref.get("auto_compact_token_limit") is not None:
+                fallback["auto_compact_token_limit"] = int(ref["auto_compact_token_limit"])
+            return fallback
+        return None
+
+    def record_turn_model_settings(
+        self,
+        *,
+        model: str | None = None,
+        provider: str | None = None,
+        comp_hash: str | None = None,
+        context_window: int | None = None,
+        auto_compact_token_limit: int | None = None,
+    ) -> None:
+        """Persist the actual sampled turn model/comp_hash/window for cross-turn switches."""
+        resolved_model = str(model or "").strip()
+        if not resolved_model and isinstance(self._llm, LLMAdapter):
+            resolved_model = str(self._llm.model_id() or "").strip()
+        if not resolved_model:
+            return
+        resolved_provider = str(
+            provider
+            or getattr(getattr(self._llm, "_settings", None), "provider", "")
+            or ""
+        ).strip()
+        resolved_comp_hash = str(comp_hash or "").strip() or None
+        if resolved_comp_hash is None:
+            info = self._context_window_model_info
+            if info is not None and getattr(info, "comp_hash", None):
+                resolved_comp_hash = str(info.comp_hash).strip() or None
+        resolved_window = context_window
+        if resolved_window is None:
+            resolved_window = (
+                self._model_context_window_config.model_context_window
+                or (self._budget.total if self._budget is not None else None)
+            )
+        resolved_auto_limit = auto_compact_token_limit
+        if resolved_auto_limit is None:
+            resolved_auto_limit = self._model_context_window_config.model_auto_compact_token_limit
+        entry: dict[str, Any] = {"model": resolved_model}
+        if resolved_provider:
+            entry["provider"] = resolved_provider
+        if resolved_comp_hash is not None:
+            entry["comp_hash"] = resolved_comp_hash
+        if resolved_window is not None:
+            entry["context_window"] = int(resolved_window)
+        if resolved_auto_limit is not None:
+            entry["auto_compact_token_limit"] = int(resolved_auto_limit)
+        self._previous_turn_settings = entry
+
     def _record_reference_context_item(self, state: AgentState) -> None:
         from backend.agent.reference_context import capture_turn_context_item
 
         item = capture_turn_context_item(self._tool_execution_context, state)
+        if item is not None:
+            exec_snap = (
+                self._tool_execution_context.model_execution
+                if self._tool_execution_context is not None
+                else None
+            )
+            self.record_turn_model_settings(
+                model=item.get("model"),
+                provider=getattr(exec_snap, "provider", None),
+                comp_hash=item.get("comp_hash"),
+            )
+        else:
+            self.record_turn_model_settings()
         if item is None or item == self._reference_context_item:
             return
         self._turn_context_items.append({"history_end": self.history_length, "context": item})
@@ -1281,24 +1536,45 @@ class ContextBuilder:
 
         snapshot = config if isinstance(config, dict) else {}
         raw_markers = snapshot.get("project_root_markers")
-        self._project_root_markers = (
+        next_markers = (
             tuple(str(value) for value in raw_markers if isinstance(value, str))
             if isinstance(raw_markers, list)
             else None
         )
         raw_fallbacks = snapshot.get("project_doc_fallback_filenames")
-        self._project_doc_fallback_filenames = (
+        next_fallbacks = (
             tuple(str(value) for value in raw_fallbacks if isinstance(value, str))
             if isinstance(raw_fallbacks, list)
             else ()
         )
         raw_max_bytes = snapshot.get("project_doc_max_bytes")
         try:
-            self._project_doc_max_bytes = (
+            next_max_bytes = (
                 max(0, int(raw_max_bytes)) if raw_max_bytes is not None else None
             )
         except (TypeError, ValueError):
-            self._project_doc_max_bytes = None
+            next_max_bytes = None
+        raw_trusted = snapshot.get("project_trusted")
+        next_trusted = True if raw_trusted is None else bool(raw_trusted)
+
+        changed = (
+            next_markers != self._project_root_markers
+            or next_fallbacks != self._project_doc_fallback_filenames
+            or next_max_bytes != self._project_doc_max_bytes
+            or next_trusted != self._project_instructions_trusted
+        )
+        self._project_root_markers = next_markers
+        self._project_doc_fallback_filenames = next_fallbacks
+        self._project_doc_max_bytes = next_max_bytes
+        self._project_instructions_trusted = next_trusted
+        if changed:
+            self._environment_project_doc_text = ""
+            self._environment_project_directory = None
+            self._prepared_project_instruction_settings = None
+            self._latest_project_instruction_warnings = ()
+            self._latest_project_instruction_warning_key = None
+            self._prepared_prompt_parts = None
+            self._prepared_prompt_state = None
 
     def set_extension_system_prompt(self, prompt: str | None) -> None:
         """Apply the current turn's MiniCode extension system-prompt override."""
@@ -1358,11 +1634,51 @@ class ContextBuilder:
                 # prompt assembly; clearing earlier lets that accounting load
                 # and cache the bundle under the wrong lifecycle reason.
                 instruction_discovery.clear_guideline_cache()
-        resolved_workspace = workspace_root if workspace_root is not None else self._workspace_root
+        resolved_workspace = (
+            (workspace_root if workspace_root is not None else self._workspace_root)
+            if self._project_instructions_trusted
+            else None
+        )
+        effective_additional_dirs = (
+            self._project_instruction_directories
+            if self._project_instructions_trusted
+            else ()
+        )
+        if self._use_inherited_user_instructions:
+            bundle = instruction_discovery.load_project_guideline_bundle(
+                resolved_workspace,
+                additional_directories=effective_additional_dirs,
+                load_reason=reason,
+                project_root_markers=self._project_root_markers,
+                project_doc_fallback_filenames=self._project_doc_fallback_filenames,
+                project_doc_max_bytes=self._project_doc_max_bytes,
+                include_user_instructions=False,
+                hook_manager=self._hook_manager,
+            )
+            if consume_load_reason:
+                warnings = tuple(getattr(bundle, "warnings", ()) or ())
+                max_bytes = instruction_discovery._normalize_project_doc_max_bytes(self._project_doc_max_bytes)
+                self._latest_project_instruction_warnings = warnings
+                self._latest_project_instruction_warning_key = (
+                    (("host", str(resolved_workspace or "")), max_bytes, warnings)
+                    if warnings
+                    else None
+                )
+            inherited_user = self._inherited_user_instructions.strip()
+            project_md = bundle.rendered_markdown.strip()
+            if inherited_user and project_md:
+                project_body = project_md.removeprefix("# Project Guidelines & Memory").strip()
+                if inherited_user.startswith("# Project Guidelines & Memory"):
+                    return f"\n\n{inherited_user}\n\n{project_body}" if project_body else f"\n\n{inherited_user}"
+                return f"\n\n# Project Guidelines & Memory\n{inherited_user}\n\n{project_body}" if project_body else f"\n\n{inherited_user}"
+            if inherited_user:
+                return f"\n\n{inherited_user}" if not inherited_user.startswith("\n") else inherited_user
+            return bundle.rendered_markdown
+
         if getattr(instruction_discovery.load_project_guidelines, "__module__", "") != instruction_discovery.__name__:
             return instruction_discovery.load_project_guidelines(
                 resolved_workspace,
-                additional_directories=self._project_instruction_directories,
+                additional_directories=effective_additional_dirs,
                 load_reason=reason,
                 project_root_markers=self._project_root_markers,
                 project_doc_fallback_filenames=self._project_doc_fallback_filenames,
@@ -1371,13 +1687,23 @@ class ContextBuilder:
             )
         bundle = instruction_discovery.load_project_guideline_bundle(
             resolved_workspace,
-            additional_directories=self._project_instruction_directories,
+            additional_directories=effective_additional_dirs,
             load_reason=reason,
             project_root_markers=self._project_root_markers,
             project_doc_fallback_filenames=self._project_doc_fallback_filenames,
             project_doc_max_bytes=self._project_doc_max_bytes,
             hook_manager=self._hook_manager,
         )
+        user_blocks = [
+            block for block in getattr(bundle, "blocks", ())
+            if getattr(block, "source_kind", "") in {"managed_instruction", "managed_rule", "user_instruction", "user_rule"}
+        ]
+        self._last_host_user_instructions = (
+            "\n\n# Project Guidelines & Memory\n" + "\n\n".join(block.to_markdown() for block in user_blocks)
+            if user_blocks
+            else ""
+        )
+        self._has_loaded_host_user_instructions = True
         if consume_load_reason:
             warnings = tuple(getattr(bundle, "warnings", ()) or ())
             max_bytes = instruction_discovery._normalize_project_doc_max_bytes(self._project_doc_max_bytes)
@@ -1616,6 +1942,11 @@ class ContextBuilder:
             workspace_root=str(workspace_root or ""),
             retain_native_media=True,
             emit_resize_notice=bool(getattr(self._agent_settings, "image_resize_notice", False)),
+            unified_image_budget=unified_image_budget_enabled(
+                self._active_feature_flags,
+                model_info=getattr(self, "_context_window_model_info", None),
+                llm=self._llm,
+            ),
         )
         if attachment_plan.unavailable:
             raise AttachmentUnavailableError(attachment_plan.unavailable)
@@ -1627,7 +1958,9 @@ class ContextBuilder:
                 part for part in (task_context, user_turn_content) if part.strip()
             )
         runtime_context = self._build_runtime_context_prefix(state).strip()
-        user_turn_content = self._build_user_turn_content(user_turn_content, state)
+        user_turn_content = self._build_user_turn_content(user_turn_content, state, runtime_context=runtime_context)
+        if runtime_context and "<environment_context>" in runtime_context:
+            self._needs_post_compaction_environment_context = False
         has_user_body = bool(
             user_turn_content.strip()
             or attachment_plan.images
@@ -1764,13 +2097,385 @@ class ContextBuilder:
         self._compact_old_user_runtime_context_for_cache()
         self._refresh_active_user_runtime_context(active_state)
         self._sync_realtime_world_state()
-
+        self._sync_model_switch_world_state(active_state)
+        self._sync_world_state_deltas(active_state)
         self._sync_model_catalog(active_state)
         messages = self._render_prompt_messages(active_state, workspace_root, prompt_parts)
+        self._commit_emitted_world_state_baselines()
         self._record_reference_context_item(active_state)
         # Freeze the transcript used by this request; subsequent runtime updates append.
         self._history_frozen_count = max(self._history_frozen_count, len(self._history))
         return messages
+
+    def _prompt_config_flag(
+        self,
+        name: str,
+        state: AgentState | None = None,
+        *,
+        default: bool = True,
+    ) -> bool:
+        """Resolve Codex prompt-assembly config gates with explicit precedence."""
+        if state is not None:
+            pc = self._prompt_context(state)
+            if isinstance(pc.get(name), bool):
+                return bool(pc[name])
+        for cfg in (
+            getattr(getattr(self._tool_execution_context, "model_execution", None), "config", None),
+            self._context_window_source_config,
+            self._agent_settings,
+        ):
+            if cfg is not None:
+                val = getattr(cfg, name, None)
+                if isinstance(val, bool):
+                    return val
+        if self._skill_config_stack is not None and callable(getattr(self._skill_config_stack, "effective_config", None)):
+            effective = self._skill_config_stack.effective_config()
+            if isinstance(effective, dict) and isinstance(effective.get(name), bool):
+                return bool(effective[name])
+        return default
+
+    def _resolve_environment_network_policy(self, state: AgentState) -> dict[str, Any] | None:
+        context = self._tool_execution_context
+        snapshot = self._execution_environment_snapshot()
+        if context is not None and snapshot is not None:
+            run_context = getattr(context, "run_context", None)
+            network_step = getattr(run_context, "network_step", None) if run_context is not None else None
+            primary = snapshot.primary()
+            if network_step is not None and primary is not None:
+                try:
+                    policy = network_step.policy_for(primary)
+                except Exception:
+                    policy = None
+                if policy is not None and isinstance(getattr(policy, "effective_policy", None), dict):
+                    return dict(policy.effective_policy)
+        for stack_owner in (
+            getattr(getattr(context, "model_execution", None), "config", None),
+            self._context_window_source_config,
+        ):
+            stack = getattr(stack_owner, "config_layer_stack", None)
+            reqs = getattr(stack, "requirements", None) if stack is not None else None
+            net = getattr(reqs, "network_constraints", None) if reqs is not None else None
+            if isinstance(net, dict) and net:
+                return dict(net)
+        if self._skill_config_stack is not None:
+            reqs = getattr(self._skill_config_stack, "requirements", None)
+            net = getattr(reqs, "network_constraints", None) if reqs is not None else None
+            if isinstance(net, dict) and net:
+                return dict(net)
+        prompt_context = self._prompt_context(state)
+        environment = prompt_context.get("environment")
+        for candidate in (
+            environment.get("network") if isinstance(environment, dict) else None,
+            prompt_context.get("network"),
+            prompt_context.get("network_policy"),
+        ):
+            if isinstance(candidate, dict):
+                return dict(candidate)
+        return None
+
+    def _resolve_environment_subagents(self, state: AgentState) -> str:
+        from backend.agent.environment_prompt import format_environment_subagents
+
+        prompt_context = self._prompt_context(state)
+        environment = prompt_context.get("environment")
+        for candidate in (
+            environment.get("subagents") if isinstance(environment, dict) else None,
+            prompt_context.get("subagents"),
+        ):
+            if isinstance(candidate, str) and candidate.strip():
+                return candidate.strip()
+            if isinstance(candidate, (list, tuple)) and candidate:
+                return format_environment_subagents(list(candidate), v2=False)
+        context = self._tool_execution_context
+        run_context = getattr(context, "run_context", None) if context is not None else None
+        if run_context is None or getattr(run_context, "is_subagent", False):
+            return ""
+        agent_runtime = getattr(run_context, "agent_runtime", None)
+        if agent_runtime is None:
+            return ""
+        raw_subagents = getattr(agent_runtime, "_subagents", None)
+        if not isinstance(raw_subagents, dict) or not raw_subagents:
+            return ""
+        current_run_id = str(context.metadata.get("run_id") or "").strip() if context is not None else ""
+        current_session_id = str(getattr(context, "session_id", "") or "").strip() if context is not None else ""
+        current_conv_id = str(self._conversation_id or "").strip()
+        is_v2 = str(getattr(run_context, "multi_agent_version", "") or "").strip().lower() == "v2"
+        live_sessions = getattr(agent_runtime, "_subagent_sessions", None) or {}
+        terminal_statuses = {"closed", "cancelled", "failed", "completed", "error"}
+        entries: list[dict[str, str]] = []
+        for sub in list(raw_subagents.values()):
+            sub_id = str(getattr(sub, "subagent_id", "") or "").strip()
+            if not sub_id:
+                continue
+            status = str(getattr(sub, "status", "") or "").strip().lower()
+            is_open = (status not in terminal_statuses) or (sub_id in live_sessions)
+            if not is_open:
+                continue
+            parent_run = str(getattr(sub, "parent_run_id", "") or "").strip()
+            sub_session = str(getattr(sub, "session_id", "") or "").strip()
+            sub_conv = str((getattr(sub, "resume_config", None) or {}).get("conversation_id") or "").strip()
+            matches_owner = (
+                (current_run_id and parent_run == current_run_id)
+                or (current_conv_id and sub_conv == current_conv_id)
+                or (current_session_id and sub_session == current_session_id)
+            )
+            if not matches_owner:
+                continue
+            agent_path = str(getattr(sub, "agent_path", "") or "").strip()
+            nickname = str(getattr(sub, "nickname", "") or getattr(sub, "teammate_name", "") or "").strip()
+            entries.append({
+                "id": sub_id,
+                "name": agent_path or sub_id,
+                "agent_path": agent_path,
+                "nickname": nickname,
+            })
+        if not entries:
+            return ""
+        entries.sort(key=lambda item: (item["agent_path"], item["id"]))
+        return format_environment_subagents(entries, v2=is_v2)
+
+    def _current_permissions_instructions(self, state: AgentState) -> str | None:
+        if not self._prompt_config_flag("include_permissions_instructions", state, default=True):
+            return None
+        if self._tool_execution_context is None or self._tool_execution_context.run_context.exec_policy_owner is None:
+            return None
+        from backend.permissions.prompt import permission_instructions
+
+        return permission_instructions(self._tool_execution_context)
+
+    def _reference_collaboration_mode_block(self, ref: dict[str, Any]) -> str | None:
+        raw_collab = ref.get("collaboration_mode")
+        if not isinstance(raw_collab, dict):
+            return None
+        mode = "plan" if raw_collab.get("mode") == "plan" else "default"
+        raw_settings = raw_collab.get("settings")
+        dev_inst = (
+            raw_settings.get("developer_instructions")
+            if isinstance(raw_settings, dict) and isinstance(raw_settings.get("developer_instructions"), str)
+            else None
+        )
+        model_messages, _ = self._captured_prompt_model_messages()
+        return codex_collaboration_mode(
+            mode,
+            model_messages,
+            developer_instructions=dev_inst,
+            update_plan_enabled=self._prompt_config_flag("update_plan_enabled", default=True),
+        )
+
+    def _reference_permissions_changed(self, ref: dict[str, Any]) -> bool:
+        context = self._tool_execution_context
+        if context is None:
+            return False
+        from backend.agent.reference_context import capture_turn_context_item
+
+        current_ref = capture_turn_context_item(context, AgentState(user_message=""))
+        if not isinstance(current_ref, dict):
+            return False
+        for key in ("approval_policy", "approvals_reviewer", "permission_profile"):
+            if ref.get(key) != current_ref.get(key):
+                return True
+        return False
+
+    def _sync_world_state_deltas(self, state: AgentState) -> None:
+        """Codex WorldState parity (world_state/mod.rs): append dynamic deltas to history tail."""
+        prompt_context = self._prompt_context(state)
+        runtime_deltas = str(prompt_context.pop("runtime_deltas", "") or "").strip()
+        if runtime_deltas:
+            delta_body = (
+                "<tool_runtime_context>\n"
+                f"{runtime_deltas}\n"
+                "</tool_runtime_context>"
+            )
+            self._history_store.append(
+                LLMMessage(
+                    role="developer",
+                    content=delta_body,
+                    content_kind="world_state.runtime_deltas",
+                    private_model_only=True,
+                ),
+                raw_content=delta_body,
+            )
+
+        if self._history_frozen_count <= 0:
+            return
+
+        ref = self.reference_context_item()
+
+        # 1. Tool runtime guidance / deferred tools delta (append to tail, keep prefix immutable).
+        current_tool_ctx = self._build_tool_runtime_context_block(state).strip()
+        prev_tool_ctx = (
+            self._last_emitted_tool_runtime_context
+            if self._last_emitted_tool_runtime_context is not None
+            else self._prefix_tool_runtime_context
+        )
+        if prev_tool_ctx is not None and current_tool_ctx != prev_tool_ctx:
+            tail_tool_body = (
+                current_tool_ctx
+                if current_tool_ctx
+                else "<tool_runtime_context>\nAll dynamic tool runtime overrides have been cleared.\n</tool_runtime_context>"
+            )
+            self._history_store.append(
+                LLMMessage(
+                    role="developer",
+                    content=tail_tool_body,
+                    content_kind="world_state.tool_runtime_context",
+                    private_model_only=True,
+                ),
+                raw_content=tail_tool_body,
+            )
+            self._last_emitted_tool_runtime_context = current_tool_ctx
+
+        # 2. Collaboration mode delta (reconstructing baseline from reference_context_item on cold resume).
+        if self._prompt_config_flag("include_collaboration_mode_instructions", state, default=True):
+            current_collab = self._build_collaboration_mode_block(state)
+            if self._prefix_collaboration_mode is None and isinstance(ref, dict):
+                ref_collab = self._reference_collaboration_mode_block(ref)
+                if ref_collab is not None:
+                    self._prefix_collaboration_mode = ref_collab
+            prev_collab = (
+                self._last_emitted_collaboration_mode
+                if self._last_emitted_collaboration_mode is not None
+                else self._prefix_collaboration_mode
+            )
+            if prev_collab is not None and current_collab != prev_collab:
+                self._history_store.append(
+                    LLMMessage(
+                        role="developer",
+                        content=current_collab,
+                        content_kind="world_state.collaboration_mode",
+                        private_model_only=True,
+                    ),
+                    raw_content=current_collab,
+                )
+                self._last_emitted_collaboration_mode = current_collab
+
+        # 3. Permissions instructions delta (including cold-resume detection via reference_context_item).
+        current_perms = self._current_permissions_instructions(state)
+        if current_perms is not None:
+            prev_perms = (
+                self._last_emitted_permissions_instructions
+                if self._last_emitted_permissions_instructions is not None
+                else self._prefix_permissions_instructions
+            )
+            perms_changed = (
+                (prev_perms is not None and current_perms != prev_perms)
+                or (prev_perms is None and isinstance(ref, dict) and self._reference_permissions_changed(ref))
+            )
+            if perms_changed:
+                self._history_store.append(
+                    LLMMessage(
+                        role="developer",
+                        content=current_perms,
+                        content_kind="world_state.permissions",
+                        private_model_only=True,
+                    ),
+                    raw_content=current_perms,
+                )
+                self._last_emitted_permissions_instructions = current_perms
+
+    def _commit_emitted_world_state_baselines(self) -> None:
+        if self._pending_prefix_permissions_instructions is not None:
+            if self._prefix_permissions_instructions is None:
+                self._prefix_permissions_instructions = self._pending_prefix_permissions_instructions
+            if self._last_emitted_permissions_instructions is None:
+                self._last_emitted_permissions_instructions = self._pending_prefix_permissions_instructions
+            self._pending_prefix_permissions_instructions = None
+        if self._pending_prefix_collaboration_mode is not None:
+            if self._prefix_collaboration_mode is None:
+                self._prefix_collaboration_mode = self._pending_prefix_collaboration_mode
+            if self._last_emitted_collaboration_mode is None:
+                self._last_emitted_collaboration_mode = self._pending_prefix_collaboration_mode
+            self._pending_prefix_collaboration_mode = None
+        if self._pending_prefix_tool_runtime_context is not None:
+            if self._prefix_tool_runtime_context is None:
+                self._prefix_tool_runtime_context = self._pending_prefix_tool_runtime_context
+            if self._last_emitted_tool_runtime_context is None:
+                self._last_emitted_tool_runtime_context = self._pending_prefix_tool_runtime_context
+            self._pending_prefix_tool_runtime_context = None
+        if self._pending_environment_state is not None:
+            self._last_emitted_environment_state = deepcopy(self._pending_environment_state)
+            self._pending_environment_state = None
+        if self._pending_non_env_runtime is not None:
+            self._last_emitted_non_env_runtime = self._pending_non_env_runtime
+            self._pending_non_env_runtime = None
+
+    def _suppress_model_change_announcements(self) -> bool:
+        for cfg in (
+            getattr(getattr(self._tool_execution_context, "model_execution", None), "config", None),
+            self._context_window_source_config,
+        ):
+            flags = getattr(cfg, "feature_flags", None)
+            if flags is not None and callable(getattr(flags, "enabled", None)):
+                if flags.enabled("suppress_model_change_announcements", False):
+                    return True
+        if self._skill_config_stack is not None and callable(getattr(self._skill_config_stack, "effective_config", None)):
+            effective = self._skill_config_stack.effective_config()
+            if isinstance(effective, dict):
+                feats = effective.get("features")
+                if isinstance(feats, dict) and feats.get("suppress_model_change_announcements") is True:
+                    return True
+        return False
+
+    def _sync_model_switch_world_state(self, state: AgentState) -> None:
+        """Codex parity (world_state/model.rs & model_switch_instructions.rs): append <model_switch> on mid-session model change."""
+        if not isinstance(self._llm, LLMAdapter):
+            return
+        current_slug = str(self._llm.model_id() or "").strip()
+        if not current_slug:
+            return
+        if not self._history:
+            return
+        prev_settings = self.previous_turn_settings() or {}
+        previous_model = str(
+            self._last_announced_model_slug
+            or prev_settings.get("model")
+            or self._prefix_model_slug
+            or ""
+        ).strip()
+        if not previous_model:
+            self._last_announced_model_slug = current_slug
+            return
+        if previous_model == current_slug:
+            self._last_announced_model_slug = current_slug
+            return
+        self._last_announced_model_slug = current_slug
+        if self._suppress_model_change_announcements():
+            return
+        from backend.agent.codex_prompts import (
+            MODEL_SWITCH_CONTENT_KIND,
+            codex_model_instructions,
+            render_model_switch_instructions,
+        )
+
+        model_messages, has_model = self._captured_prompt_model_messages()
+        update_plan_enabled = self._prompt_config_flag("update_plan_enabled", state, default=True)
+        if self._base_instructions is not None:
+            instructions = self._base_instructions
+        elif has_model:
+            instructions = codex_model_instructions(
+                current_slug,
+                self._role_personality,
+                model_messages=model_messages,
+                update_plan_enabled=update_plan_enabled,
+            )
+        else:
+            instructions = build_stable_prompt(
+                model_slug=current_slug,
+                personality=self._role_personality,
+                update_plan_enabled=update_plan_enabled,
+            )
+        if not str(instructions or "").strip():
+            return
+        rendered = render_model_switch_instructions(instructions)
+        self._history_store.append(
+            LLMMessage(
+                role="developer",
+                content=rendered,
+                content_kind=MODEL_SWITCH_CONTENT_KIND,
+                private_model_only=True,
+            ),
+            raw_content=rendered,
+        )
 
     def _sync_model_catalog(self, state: AgentState) -> None:
         from backend.agents.model_catalog import INVALIDATED_CATALOG, MODEL_CATALOG_KIND
@@ -1798,6 +2503,11 @@ class ContextBuilder:
             for identity, text in pending:
                 self.append_realtime_transcript_tail(text, identity)
             pending.clear()
+            pending_untrusted = getattr(context.run_context, "pending_untrusted_turn_context", None)
+            if pending_untrusted:
+                for turn_id, key, value in pending_untrusted:
+                    self.inject_untrusted_context_for_turn(turn_id, key, value)
+                pending_untrusted.clear()
         owner = context.run_context.environment_thread_runtime if context is not None else None
         service = owner.realtime_runtime if owner is not None else None
         active = service is not None and service.context_active
@@ -1811,6 +2521,74 @@ class ContextBuilder:
         body, kind = contextual_fragment(active, service)
         content = "<realtime_conversation>\n" + body + "\n</realtime_conversation>"
         self._history_store.append(LLMMessage(role="developer", content=content, content_kind=kind), raw_content=content)
+
+    def inject_untrusted_context_for_turn(
+        self,
+        turn_id: str,
+        key: str,
+        value: str,
+        *,
+        untrusted_as_tool_output: bool | None = None,
+    ) -> LLMMessage | None:
+        """Append untrusted per-turn additional context without touching Guardian user-authorization evidence."""
+        clean_key = str(key or "").strip()
+        clean_value = str(value or "").strip()
+        if not clean_key or not clean_value:
+            return None
+        source = f"untrusted-turn-context:{turn_id}:{clean_key}"
+        as_tool = (
+            self._feature_flag_enabled("untrusted_as_tool_output", True)
+            if untrusted_as_tool_output is None
+            else bool(untrusted_as_tool_output)
+        )
+        if as_tool:
+            tool_name = _derive_additional_context_tool_name(clean_key)
+            for existing in self._history:
+                if existing.answer_source == source and existing.content == clean_value:
+                    return existing
+            message = LLMMessage(
+                role="tool",
+                name=tool_name,
+                tool_call_id="",
+                content=clean_value,
+                provider_items=[
+                    {
+                        "type": "function_call_output",
+                        "call_id": None,
+                        "name": tool_name,
+                        "namespace": ADDITIONAL_CONTEXT_TOOL_NAMESPACE,
+                        "output": clean_value,
+                    }
+                ],
+                content_kind="additional_context.tool_output",
+                content_metadata={
+                    "key": clean_key,
+                    "turn_id": turn_id,
+                    "trust": "untrusted",
+                    "source": "untrusted",
+                    "additional_context_tool_output": True,
+                },
+                answer_source=source,
+                private_model_only=True,
+                is_user_input=False,
+            )
+            self._history_store.append(message, raw_content=clean_value)
+            return message
+        content = f'<additional_context key="{clean_key}" trust="untrusted">\n{clean_value}\n</additional_context>'
+        for existing in self._history:
+            if existing.answer_source == source and existing.content == content:
+                return existing
+        message = LLMMessage(
+            role="user",
+            content=content,
+            content_kind="untrusted_context",
+            content_metadata={"key": clean_key, "turn_id": turn_id, "trust": "untrusted"},
+            answer_source=source,
+            private_model_only=True,
+            is_user_input=False,
+        )
+        self._history_store.append(message, raw_content=content)
+        return message
 
     def append_realtime_transcript_tail(self, content: str, identity: str) -> None:
         source = "rt-tail:" + identity.replace("-", "")
@@ -1837,9 +2615,11 @@ class ContextBuilder:
         if self._extension_system_prompt_override is not None:
             system_content = self._extension_system_prompt_override
         plugin_instructions = self._build_plugin_instructions(state)
-        tool_runtime_instructions = self._build_tool_runtime_context_block(
-            state
-        ).strip()
+        if self._history_frozen_count > 0 and self._prefix_tool_runtime_context is not None:
+            tool_runtime_instructions = self._prefix_tool_runtime_context
+        else:
+            tool_runtime_instructions = self._build_tool_runtime_context_block(state).strip()
+            self._pending_prefix_tool_runtime_context = tool_runtime_instructions
         # ── End of system prompt ────────────────────────────────────────────────
         # Retrieval remains agentic: memory and document context enter through
         # explicit tool results instead of an implicit per-turn injection.
@@ -1853,7 +2633,10 @@ class ContextBuilder:
             chunks = (split_evidence_chunks(prompt_parts.memory_context) if memory.version is MemoryVersion.V2
                 else [prompt_parts.memory_context])
             messages.extend(LLMMessage(role="developer", content=chunk, content_kind="memories.instructions") for chunk in chunks)
-        if self._execution_environment_snapshot() is not None:
+        if (
+            self._execution_environment_snapshot() is not None
+            and self._prompt_config_flag("include_environment_context", state, default=True)
+        ):
             from backend.agent.environment_prompt import ENVIRONMENTS_INSTRUCTIONS
 
             messages.append(LLMMessage(role="developer", content=ENVIRONMENTS_INSTRUCTIONS))
@@ -1882,9 +2665,13 @@ class ContextBuilder:
             guidance = self._context_window_config.guidance_message
             if guidance:
                 messages.append(LLMMessage(role="developer", content=f"<context_window_guidance>\n{guidance}\n</context_window_guidance>"))
-        messages.append(LLMMessage(role="developer", content=self._build_collaboration_mode_block(state)))
-        if state.prompt_context.get("conversation_type") == "side_chat":
-            messages.append(LLMMessage(role="developer", content=codex_side_chat_instructions()))
+        if self._prompt_config_flag("include_collaboration_mode_instructions", state, default=True):
+            if self._history_frozen_count > 0 and self._prefix_collaboration_mode is not None:
+                collab_block = self._prefix_collaboration_mode
+            else:
+                collab_block = self._build_collaboration_mode_block(state)
+                self._pending_prefix_collaboration_mode = collab_block
+            messages.append(LLMMessage(role="developer", content=collab_block))
         context = self._tool_execution_context
         policy = context.metadata.get("_toolset_policy") if context is not None else None
         coordination = policy.coordination_options if policy is not None else None
@@ -1901,6 +2688,8 @@ class ContextBuilder:
                 model_messages=model_messages, options=coordination)
             if multi_agent_mode:
                 messages.append(LLMMessage(role="developer", content=multi_agent_mode))
+        if self._has_thread_coordination_tools(state):
+            messages.append(LLMMessage(role="developer", content=codex_thread_coordination_instructions()))
         if tool_runtime_instructions:
             # Current tool/deferred-tool availability is request-scoped control
             # data. Keep it in leading instructions so every provider request
@@ -1925,11 +2714,67 @@ class ContextBuilder:
         supports_images = capabilities_for_adapter(self._llm).vision is not False
         supports_pdf = supports_native_pdf_input(self._llm)
         history = self._get_history_within_budget()
+        side_emit_messages: list[LLMMessage] = []
+        side_split_pos = 0
+        if state.prompt_context.get("conversation_type") == "side_chat":
+            from backend.agent.side_conversation import (
+                SIDE_CONVERSATION_BOUNDARY_KIND,
+                SIDE_CONVERSATION_POLICY_KIND,
+                has_side_conversation_boundary,
+                has_side_conversation_policy,
+                side_conversation_boundary_text,
+            )
+
+            mode = "attached" if self._side_conversation_mode == "attached" else "temporary"
+            parent_thread_id = str(
+                state.prompt_context.get("parent_conversation_id")
+                or state.prompt_context.get("parent_thread_id")
+                or state.prompt_context.get("attached_to_thread_id")
+                or ""
+            ).strip() or None
+            parent_host_id = str(
+                state.prompt_context.get("parent_host_id")
+                or state.prompt_context.get("environment_id")
+                or "local"
+            ).strip() or "local"
+            if not has_side_conversation_policy(history):
+                side_emit_messages.append(
+                    LLMMessage(
+                        role="developer",
+                        content=codex_side_chat_instructions(
+                            mode,
+                            parent_thread_id=parent_thread_id,
+                            parent_host_id=parent_host_id,
+                        ),
+                        content_kind=SIDE_CONVERSATION_POLICY_KIND,
+                    )
+                )
+            if not has_side_conversation_boundary(history):
+                side_emit_messages.append(
+                    LLMMessage(
+                        role="user",
+                        content=side_conversation_boundary_text(),
+                        content_kind=SIDE_CONVERSATION_BOUNDARY_KIND,
+                    )
+                )
+            if self._side_conversation_boundary_index is not None:
+                clamped = max(0, min(len(self._history), int(self._side_conversation_boundary_index)))
+                active_identities = {id(item) for item in self._history[clamped:]}
+                side_split_pos = next(
+                    (idx for idx, item in enumerate(history) if id(item) in active_identities),
+                    len(history),
+                )
+            else:
+                side_split_pos = 0
         attachment_tokens_left = max(
             0, self._budget.total - self._budget.reserved_response_tokens
-            - sum(self._estimate_history_message(message) for message in messages + history),
+            - sum(self._estimate_history_message(message) for message in messages + history + side_emit_messages),
         ) if not supports_pdf and any(message.documents for message in history) else 0
-        for message in history:
+        side_fragments_inserted = False
+        for idx, message in enumerate(history):
+            if side_emit_messages and not side_fragments_inserted and idx == side_split_pos:
+                messages.extend(side_emit_messages)
+                side_fragments_inserted = True
             if message.timestamp_ms in self._withheld_media_timestamps:
                 references = ", ".join(
                     f"read_artifact('{ref['artifact_id']}')"
@@ -1976,12 +2821,42 @@ class ContextBuilder:
                 message = replace(message, documents=[], content=self._with_attachment_text_fallback(message.content, plan))
             if message.images and supports_images:
                 valid_images, dropped_invalid = _sanitize_prompt_images(message.images)
+                use_unified_img = unified_image_budget_enabled(
+                    self._active_feature_flags,
+                    model_info=getattr(self, "_context_window_model_info", None),
+                    llm=self._llm,
+                )
+                from backend.agent.attachment_policy import resolve_image_detail
+
+                projected_images: list[dict[str, Any]] = []
+                detail_notices: list[str] = []
+                for img in valid_images:
+                    eff_detail, detail_err = resolve_image_detail(
+                        img.get("detail"),
+                        unified_budget=use_unified_img,
+                    )
+                    if detail_err is not None:
+                        detail_notices.append(f"[{detail_err}]")
+                        continue
+                    img_copy = dict(img)
+                    if use_unified_img:
+                        img_copy["detail"] = eff_detail or "original"
+                    elif img.get("detail") is not None and eff_detail:
+                        img_copy["detail"] = eff_detail
+                    projected_images.append(img_copy)
+                notes: list[str] = []
                 if dropped_invalid:
-                    note = "[omitted invalid image: image could not be decoded as a supported image]"
+                    notes.append("[omitted invalid image: image could not be decoded as a supported image]")
+                notes.extend(detail_notices)
+                if notes or projected_images != message.images:
+                    extra = "\n\n".join(notes)
+                    new_content = (
+                        (message.content + "\n\n" + extra) if message.content else extra
+                    ) if extra else message.content
                     message = replace(
                         message,
-                        images=valid_images,
-                        content=(message.content + "\n\n" + note) if message.content else note,
+                        images=projected_images,
+                        content=new_content,
                     )
             if not supports_images and message.has_image_inputs():
                 # Keep canonical pixels/refs and typed blocks in history. Like
@@ -1992,6 +2867,8 @@ class ContextBuilder:
                 ] or [unsupported_image_hint("Image")]) if message.images else []
                 message = message.without_image_inputs(image_hints=hints)
             messages.append(message)
+        if side_emit_messages and not side_fragments_inserted:
+            messages.extend(side_emit_messages)
         if plugin_instructions.strip():
             # Emit turn-scoped plugin selection after history so it enters API
             # input without mutating leading cached instructions.
@@ -2226,51 +3103,76 @@ class ContextBuilder:
             clear_guideline_cache()
 
         # Host user/managed instructions are explicit controller configuration and
-        # must refresh every step (Codex agents_md_manager.refresh); project
-        # documents belong to the captured executor snapshot.
-        try:
-            user = await to_thread_cancel_safe(
-                load_project_guidelines,
-                None,
-                hook_manager=self._hook_manager,
-                load_reason=load_reason,
-            )
-        except (OSError, UnicodeDecodeError) as exc:
-            logger.warning("Failed to load host user/managed instructions: %s", exc)
-            user = self._last_host_user_instructions
+        # must refresh every step (Codex agents_md_manager.refresh); subagents
+        # inherit the parent's applied global snapshot without rereading host files.
+        if self._use_inherited_user_instructions:
+            user = self._inherited_user_instructions
         else:
-            if (
-                self._has_loaded_host_user_instructions
-                and self._last_host_user_instructions
-                and "[This instruction file exists but could not be read (" in user
-            ):
-                logger.warning("Retaining last successful host user instructions after read failure.")
+            try:
+                user = await to_thread_cancel_safe(
+                    load_project_guidelines,
+                    None,
+                    hook_manager=self._hook_manager,
+                    load_reason=load_reason,
+                )
+            except (OSError, UnicodeDecodeError) as exc:
+                logger.warning("Failed to load host user/managed instructions: %s", exc)
                 user = self._last_host_user_instructions
             else:
-                self._last_host_user_instructions = user
-                self._has_loaded_host_user_instructions = True
+                if (
+                    self._has_loaded_host_user_instructions
+                    and self._last_host_user_instructions
+                    and "[This instruction file exists but could not be read (" in user
+                ):
+                    logger.warning("Retaining last successful host user instructions after read failure.")
+                    user = self._last_host_user_instructions
+                else:
+                    self._last_host_user_instructions = user
+                    self._has_loaded_host_user_instructions = True
 
-        snapshot_changed = self._prepared_environment_snapshot is not snapshot
+        current_settings = (
+            self._project_root_markers,
+            self._project_doc_fallback_filenames,
+            self._project_doc_max_bytes,
+            self._project_instructions_trusted,
+        )
+        snapshot_changed = (
+            self._prepared_environment_snapshot is not snapshot
+            or self._prepared_project_instruction_settings != current_settings
+        )
         if snapshot_changed:
+            # Clear stale project instructions before reloading so a failed or
+            # cancelled reload cannot leak instructions from an earlier budget
+            # or trust state (matches Codex agents_md_manager.rs:88).
+            self._environment_project_doc_text = ""
+            self._environment_project_directory = None
+            self._prepared_environment_snapshot = None
+            self._prepared_project_instruction_settings = None
+            self._latest_project_instruction_warnings = ()
+            self._latest_project_instruction_warning_key = None
+
             max_bytes = self._project_doc_max_bytes if self._project_doc_max_bytes is not None else 32 * 1024
-            project = await load_environment_project_instructions(
-                snapshot,
-                project_root_markers=self._project_root_markers,
-                fallback_filenames=self._project_doc_fallback_filenames,
-                max_bytes=max_bytes,
-            )
-            self._environment_project_doc_text = project.text
-            self._environment_project_directory = project.directory
+            if self._project_instructions_trusted:
+                project = await load_environment_project_instructions(
+                    snapshot,
+                    project_root_markers=self._project_root_markers,
+                    fallback_filenames=self._project_doc_fallback_filenames,
+                    max_bytes=max_bytes,
+                    project_trusted=True,
+                )
+                self._environment_project_doc_text = project.text
+                self._environment_project_directory = project.directory
+                warnings = tuple(getattr(project, "warnings", ()) or ())
+                selection_key = tuple(
+                    (item.selection.environment_id, item.selection.cwd)
+                    for item in snapshot.turn_environments()
+                )
+                self._latest_project_instruction_warnings = warnings
+                self._latest_project_instruction_warning_key = (
+                    (selection_key, max_bytes, warnings) if warnings else None
+                )
             self._prepared_environment_snapshot = snapshot
-            warnings = tuple(getattr(project, "warnings", ()) or ())
-            selection_key = tuple(
-                (item.selection.environment_id, item.selection.cwd)
-                for item in snapshot.turn_environments()
-            )
-            self._latest_project_instruction_warnings = warnings
-            self._latest_project_instruction_warning_key = (
-                (selection_key, max_bytes, warnings) if warnings else None
-            )
+            self._prepared_project_instruction_settings = current_settings
 
         previous_guidelines = self._environment_project_guidelines
         next_guidelines = "\n\n--- project-doc ---\n\n".join(
@@ -2491,7 +3393,7 @@ class ContextBuilder:
         matched_rules = ""
         self._project_instruction_directories = ()
         environment_snapshot = self._execution_environment_snapshot()
-        if workspace_root is not None and environment_snapshot is None:
+        if workspace_root is not None and environment_snapshot is None and self._project_instructions_trusted:
             from backend.agent.instruction_discovery import load_matching_project_rules
 
             resolved_workspace_root = Path(workspace_root).resolve()
@@ -2520,6 +3422,32 @@ class ContextBuilder:
         project_guidelines = self._get_project_guidelines(workspace_root)
         builder = PromptBuilderV2()
         model_messages, has_model = self._captured_prompt_model_messages()
+        current_model_slug = self._llm.model_id() if isinstance(self._llm, LLMAdapter) else ""
+        if self._history or self._previous_turn_settings is not None:
+            if self._prefix_model_slug is None:
+                prev_settings = self.previous_turn_settings() or {}
+                locked_slug = str(prev_settings.get("model") or current_model_slug or "").strip()
+                if locked_slug:
+                    self._prefix_model_slug = locked_slug
+                    if locked_slug == current_model_slug:
+                        self._prefix_model_messages = deepcopy(model_messages)
+                        self._prefix_has_captured_model = has_model
+                    else:
+                        self._prefix_model_messages = None
+                        self._prefix_has_captured_model = False
+            prompt_model_slug = self._prefix_model_slug or current_model_slug
+            if prompt_model_slug == current_model_slug:
+                prompt_model_messages, prompt_has_model = model_messages, has_model
+            else:
+                prompt_model_messages, prompt_has_model = self._prefix_model_messages, self._prefix_has_captured_model
+        else:
+            prompt_model_slug = current_model_slug
+            prompt_model_messages, prompt_has_model = model_messages, has_model
+            if current_model_slug:
+                self._prefix_model_slug = current_model_slug
+                self._prefix_model_messages = deepcopy(model_messages)
+                self._prefix_has_captured_model = has_model
+                self._last_announced_model_slug = current_model_slug
         sections = builder.build_sections(
             state=state,
             workspace_root=workspace_root,
@@ -2528,17 +3456,26 @@ class ContextBuilder:
             skill_context=self._build_skill_catalog(),
             memory_context=self._build_memory_context() if memory_context is None else memory_context,
             persistent_context=self._build_persistent_context(),
-            model_slug=self._llm.model_id() if isinstance(self._llm, LLMAdapter) else "",
+            model_slug=prompt_model_slug,
             personality=self._role_personality,
             base_instructions=self._base_instructions,
-            captured_model_messages=model_messages,
-            has_captured_model=has_model,
+            captured_model_messages=prompt_model_messages,
+            has_captured_model=prompt_has_model,
             include_host_context=environment_snapshot is None,
+            update_plan_enabled=self._prompt_config_flag("update_plan_enabled", state, default=True),
         )
-        if self._tool_execution_context is not None and self._tool_execution_context.run_context.exec_policy_owner is not None:
+        if (
+            self._prompt_config_flag("include_permissions_instructions", state, default=True)
+            and self._tool_execution_context is not None
+            and self._tool_execution_context.run_context.exec_policy_owner is not None
+        ):
             from backend.permissions.prompt import permission_instructions
             from backend.agent.prompting import system_prompt_section
-            permissions = permission_instructions(self._tool_execution_context)
+            if self._history_frozen_count > 0 and self._prefix_permissions_instructions is not None:
+                permissions = self._prefix_permissions_instructions
+            else:
+                permissions = permission_instructions(self._tool_execution_context)
+                self._pending_prefix_permissions_instructions = permissions
             sections.insert(1, system_prompt_section("permissions", lambda: permissions, layer="context", cache_key=permissions))
         self._last_prompt_section_summary = summarize_prompt_sections(sections)
         state.prompt_context["prompt_section_summary"] = (
@@ -2594,11 +3531,17 @@ class ContextBuilder:
         self,
         user_message: str,
         state: AgentState,
+        *,
+        runtime_context: str | None = None,
     ) -> str:
-        runtime_context = self._build_runtime_context_prefix(state).strip()
-        if not runtime_context:
+        resolved_runtime = (
+            str(runtime_context).strip()
+            if runtime_context is not None
+            else self._build_runtime_context_prefix(state).strip()
+        )
+        if not resolved_runtime:
             return user_message
-        reminder = f"<system-reminder>\n{runtime_context}\n</system-reminder>"
+        reminder = f"<system-reminder>\n{resolved_runtime}\n</system-reminder>"
         # Keep trusted, turn-scoped runtime context in a leading
         # reminder attached to the real user turn.  The user text remains last,
         # which is especially important for short steers such as ``continue``:
@@ -2607,11 +3550,90 @@ class ContextBuilder:
         # cleanup never has to trust a user-authored tag merely by its spelling.
         return f"{reminder}\n\n{user_message}" if user_message.strip() else reminder
 
+    def _post_compaction_insertion_index(self) -> int | None:
+        """Codex parity (compact.rs:665-714): insert initial context before last real user or summary, never before an atomic native compaction carrier."""
+        last_real_user_index: int | None = None
+        last_user_or_summary_index: int | None = None
+        last_compaction_index: int | None = None
+        for index in range(len(self._history) - 1, -1, -1):
+            message = self._history[index]
+            if native_compaction_windows(message):
+                if last_compaction_index is None:
+                    last_compaction_index = index
+                break
+            if message.role == "user" and not message.tool_call_id and not message.tool_calls and not self._is_durable_runtime_update(message):
+                content = str(message.content or "")
+                is_summary = content.startswith(COMPACTION_SUMMARY_PREFIX)
+                if (message.is_user_input and not is_summary) or message.input_origin == "agent":
+                    if last_real_user_index is None:
+                        last_real_user_index = index
+                        break
+                if last_user_or_summary_index is None:
+                    last_user_or_summary_index = index
+        if last_real_user_index is not None:
+            return last_real_user_index
+        if last_user_or_summary_index is not None:
+            return last_user_or_summary_index
+        if last_compaction_index is not None:
+            # Provider-native compaction carriers are opaque prefix bundles whose
+            # trailing compaction checkpoint supersedes anything placed before
+            # them; re-injected post-compaction environment context must follow
+            # the native carrier so the prefix stays intact and model-visible.
+            return last_compaction_index + 1
+        return None
+
     def _refresh_active_user_runtime_context(self, state: AgentState) -> bool:
         """Refresh the active turn's trusted runtime reminder before each call."""
-        refreshed_runtime = self._build_runtime_context_prefix(state).strip()
-        if not refreshed_runtime:
-            return False
+        env_state_out: list[dict[str, Any]] = []
+        non_env_runtime = self._build_non_env_runtime_context_blocks(state)
+        self._pending_non_env_runtime = non_env_runtime
+
+        # Codex parity (compact.rs:655-714): after compaction, re-inject canonical
+        # <environment_context> strictly BEFORE the last real user message,
+        # summary message, or compaction item so the compaction/user item stays last.
+        if self._needs_post_compaction_environment_context and self._history:
+            env_xml = self._build_environment_context_xml(
+                state,
+                diff_against=None,
+                capture_state_out=env_state_out,
+            )
+            if env_state_out:
+                self._pending_environment_state = env_state_out[-1]
+            full_runtime = "\n\n".join(part for part in (env_xml, non_env_runtime) if part.strip()).strip()
+            self._needs_post_compaction_environment_context = False
+            if not full_runtime:
+                return False
+            insertion_index = self._post_compaction_insertion_index()
+            wrapper = f"<system-reminder>\n{full_runtime}\n</system-reminder>"
+            env_message = LLMMessage(
+                role="user",
+                content=wrapper,
+                runtime_context=full_runtime,
+            )
+            if insertion_index is not None:
+                self._history.insert(insertion_index, env_message)
+                self._history_store.rebuild_token_cache()
+            else:
+                self._history_store.append(env_message, raw_content=wrapper)
+            self._last_actual_prompt_tokens = 0
+            self._last_estimated_prompt_tokens = 0
+            self._invalidate_context_window_usage()
+            self._pending_runtime_context_update = ""
+            return True
+
+        diff_baseline = (
+            None
+            if (self._history_frozen_count == 0 and self._reference_context_item is None)
+            else self._last_emitted_environment_state
+        )
+        env_diff = self._build_environment_context_xml(
+            state,
+            diff_against=diff_baseline,
+            capture_state_out=env_state_out,
+        )
+        if env_state_out:
+            self._pending_environment_state = env_state_out[-1]
+
         current_request = str(getattr(state, "user_message", "") or "")
         active_index: int | None = None
         for index in range(len(self._history) - 1, -1, -1):
@@ -2627,8 +3649,11 @@ class ContextBuilder:
             ):
                 continue
             content = str(message.content or "")
+            if content.startswith(COMPACTION_SUMMARY_PREFIX):
+                continue
             if (
-                not str(message.runtime_context or "").strip()
+                not message.is_user_input
+                and not str(message.runtime_context or "").strip()
                 and current_request.strip()
                 and not content.rstrip().endswith(current_request.rstrip())
             ):
@@ -2639,24 +3664,51 @@ class ContextBuilder:
             return False
         active = self._history[active_index]
         if native_compaction_windows(active) or self._history_message_is_frozen(active_index):
+            # Only append a mid-turn runtime update when environment or non-env
+            # runtime state actually changed relative to what was already sent.
+            non_env_changed = (
+                self._last_emitted_non_env_runtime is not None
+                and non_env_runtime != self._last_emitted_non_env_runtime
+            )
+            delta_parts: list[str] = []
+            if env_diff.strip():
+                delta_parts.append(env_diff.strip())
+            if non_env_changed and non_env_runtime.strip():
+                delta_parts.append(non_env_runtime.strip())
+            delta_runtime = "\n\n".join(delta_parts).strip()
+            if not delta_runtime:
+                return False
             latest_runtime = str(active.runtime_context or "").strip()
             for later in reversed(self._history[active_index + 1 :]):
                 if self._is_durable_runtime_update(later):
                     latest_runtime = str(later.runtime_context or "").strip()
                     break
-            if latest_runtime == refreshed_runtime:
+            if latest_runtime == delta_runtime or (
+                delta_parts
+                and all(
+                    part == latest_runtime
+                    or latest_runtime.startswith(f"{part}\n\n")
+                    or latest_runtime.endswith(f"\n\n{part}")
+                    or f"\n\n{part}\n\n" in latest_runtime
+                    for part in delta_parts
+                )
+            ):
                 return False
-            wrapper = f"<system-reminder>\n{refreshed_runtime}\n</system-reminder>"
+            wrapper = f"<system-reminder>\n{delta_runtime}\n</system-reminder>"
             self._history_store.append(
                 LLMMessage(
                     role="user",
                     content=wrapper,
-                    runtime_context=refreshed_runtime,
+                    runtime_context=delta_runtime,
                 ),
                 raw_content=wrapper,
             )
             self._pending_runtime_context_update = ""
             return True
+
+        refreshed_runtime = "\n\n".join(
+            part for part in (env_diff, non_env_runtime) if part.strip()
+        ).strip()
         content = str(active.content or "")
         runtime_context = str(active.runtime_context or "").strip()
         user_text = (
@@ -2668,11 +3720,16 @@ class ContextBuilder:
             active.images or active.documents or active.attachment_refs
         ):
             return False
-        refreshed = (
-            f"<system-reminder>\n{refreshed_runtime}\n</system-reminder>"
-            if not user_text.strip()
-            else self._build_user_turn_content(user_text, state)
-        )
+        if not refreshed_runtime:
+            if not runtime_context:
+                return False
+            refreshed = user_text
+        else:
+            refreshed = (
+                f"<system-reminder>\n{refreshed_runtime}\n</system-reminder>"
+                if not user_text.strip()
+                else self._build_user_turn_content(user_text, state, runtime_context=refreshed_runtime)
+            )
         if refreshed == content and runtime_context == refreshed_runtime:
             return False
         self._history[active_index] = replace(
@@ -2789,9 +3846,8 @@ class ContextBuilder:
         remainder = leading[end + len(closing) :].lstrip()
         return body, remainder
 
-    def _build_runtime_context_prefix(self, state: AgentState) -> str:
+    def _build_non_env_runtime_context_blocks(self, state: AgentState) -> str:
         blocks = [
-            self._build_environment_context_xml(state),
             self._worktree_preference_context,
             ContextBuilder._build_agent_mode_block(state),
             ContextBuilder._build_permission_plan_block(state),
@@ -2799,12 +3855,27 @@ class ContextBuilder:
         ]
         return "\n\n".join(block for block in blocks if block.strip())
 
-    @staticmethod
-    def _build_plugin_instructions(state: AgentState) -> str:
+    def _build_runtime_context_prefix(
+        self,
+        state: AgentState,
+        *,
+        diff_against: dict[str, Any] | None | object = _UNSET_SENTINEL,
+    ) -> str:
+        effective_diff = (
+            self._last_emitted_environment_state
+            if diff_against is _UNSET_SENTINEL
+            else diff_against
+        )
+        env_xml = self._build_environment_context_xml(state, diff_against=effective_diff)
+        non_env = self._build_non_env_runtime_context_blocks(state)
+        return "\n\n".join(block for block in (env_xml, non_env) if block.strip())
+
+    def _build_plugin_instructions(self, state: AgentState) -> str:
         prompt_context = ContextBuilder._prompt_context(state)
         plugins = prompt_context.get("plugin_injections")
         if not isinstance(plugins, list):
             return ""
+        include_apps = self._prompt_config_flag("include_apps_instructions", state, default=True)
         rendered: list[str] = []
         for plugin in plugins:
             if not isinstance(plugin, dict):
@@ -2833,13 +3904,17 @@ class ContextBuilder:
                     + ", ".join(f"`{name}`" for name in servers)
                     + "."
                 )
-            apps = sorted(
-                {
-                    str(name).strip()
-                    for name in (plugin.get("available_apps") or [])
-                    if str(name).strip()
-                },
-                key=str.casefold,
+            apps = (
+                sorted(
+                    {
+                        str(name).strip()
+                        for name in (plugin.get("available_apps") or [])
+                        if str(name).strip()
+                    },
+                    key=str.casefold,
+                )
+                if include_apps
+                else []
             )
             if apps:
                 lines.append(
@@ -2880,16 +3955,57 @@ class ContextBuilder:
         value = getattr(state, "prompt_context", None)
         return value if isinstance(value, dict) else {}
 
-    def _build_environment_context_xml(self, state: AgentState) -> str:
+    def _build_environment_context_xml(
+        self,
+        state: AgentState,
+        *,
+        diff_against: dict[str, Any] | None = None,
+        capture_state_out: list[dict[str, Any]] | None = None,
+    ) -> str:
+        if not self._prompt_config_flag("include_environment_context", state, default=True):
+            return ""
+        include_time = self._prompt_config_flag("include_environment_context_time", state, default=True)
+        network = self._resolve_environment_network_policy(state)
+        subagents = self._resolve_environment_subagents(state)
         prompt_context = ContextBuilder._prompt_context(state)
         snapshot = self._execution_environment_snapshot()
         if snapshot is not None:
-            from backend.agent.environment_prompt import render_environment_context
+            from backend.agent.environment_prompt import (
+                build_turn_environment_state,
+                render_environment_context,
+            )
 
-            return render_environment_context(snapshot,
-                current_date=datetime.now().astimezone().strftime("%Y-%m-%d"),
-                timezone=self._session_timezone or "local",
-                shell_version=self._tool_execution_context.run_context.shell_version)
+            current_date = datetime.now().astimezone().strftime("%Y-%m-%d")
+            timezone = self._session_timezone or "local"
+            shell_version = (
+                self._tool_execution_context.run_context.shell_version
+                if self._tool_execution_context is not None
+                else None
+            )
+            if capture_state_out is not None:
+                capture_state_out.append(
+                    build_turn_environment_state(
+                        snapshot,
+                        current_date=current_date,
+                        timezone=timezone,
+                        shell_version=shell_version,
+                        include_time=include_time,
+                        network=network,
+                        subagents=subagents or None,
+                    )
+                )
+            return render_environment_context(
+                snapshot,
+                current_date=current_date,
+                timezone=timezone,
+                shell_version=shell_version,
+                include_time=include_time,
+                network=network,
+                subagents=subagents or None,
+                previous_state=diff_against,
+            )
+        from backend.agent.environment_prompt import extract_network_domains, render_network_context
+
         environment = prompt_context.get("environment")
         if not isinstance(environment, dict):
             environment = {}
@@ -2930,16 +4046,39 @@ class ContextBuilder:
             name: value for name, value in normalized_user_directories.items() if value
         }
 
-        current_date = str(
-            environment.get("current_date")
-            or prompt_context.get("current_date")
-            or datetime.now().astimezone().strftime("%Y-%m-%d")
+        raw_shell_version = (
+            environment.get("shell_version")
+            if "shell_version" in environment
+            else (
+                prompt_context.get("shell_version")
+                if "shell_version" in prompt_context
+                else (
+                    self._tool_execution_context.run_context.shell_version
+                    if self._tool_execution_context is not None
+                    else None
+                )
+            )
         )
-        timezone = str(
-            environment.get("timezone")
-            or prompt_context.get("timezone")
-            or self._session_timezone
-            or "local"
+        shell_version = str(raw_shell_version).strip() if isinstance(raw_shell_version, str) and raw_shell_version.strip() else None
+
+        current_date = (
+            str(
+                environment.get("current_date")
+                or prompt_context.get("current_date")
+                or datetime.now().astimezone().strftime("%Y-%m-%d")
+            )
+            if include_time
+            else None
+        )
+        timezone = (
+            str(
+                environment.get("timezone")
+                or prompt_context.get("timezone")
+                or self._session_timezone
+                or "local"
+            )
+            if include_time
+            else None
         )
 
         permission = environment.get("permission")
@@ -2989,6 +4128,39 @@ class ContextBuilder:
             else:
                 file_system_type = "computer"
 
+        domains = extract_network_domains(network)
+        network_rendered = render_network_context(domains[0], domains[1]) if domains is not None else None
+        editor_map = {
+            key: str(environment[key])
+            for key in ("primary_file", "active_tab_path")
+            if environment.get(key)
+        }
+        host_state = {
+            "mode": "host",
+            "cwd": cwd,
+            "shell": shell,
+            "shell_version": shell_version,
+            "current_date": current_date,
+            "timezone": timezone,
+            "user_directories": dict(normalized_user_directories),
+            "editor": editor_map,
+            "workspace_roots": list(normalized_roots),
+            "permission_mode": mode,
+            "permission_source": source,
+            "file_system_type": file_system_type,
+            "workspace_scope": workspace_scope,
+            "network": network_rendered,
+            "subagents": subagents or None,
+        }
+        if capture_state_out is not None:
+            capture_state_out.append(host_state)
+
+        prev = diff_against if isinstance(diff_against, dict) and diff_against.get("mode") == "host" else None
+        if prev is not None and prev == host_state:
+            return ""
+        shell_version_removed = prev is not None and prev.get("shell_version") is not None and shell_version is None
+        current_date_removed = prev is not None and prev.get("current_date") is not None and current_date is None
+
         if normalized_roots:
             root_lines = "\n".join(
                 f"      <root>{_xml_text(root)}</root>" for root in normalized_roots
@@ -3010,28 +4182,44 @@ class ContextBuilder:
             user_directories_block = "  <user_directories />"
 
         editor_fields = "\n".join(
-            f"    <{key}>{_xml_text(str(environment[key]))}</{key}>"
-            for key in ("primary_file", "active_tab_path")
-            if environment.get(key)
+            f"    <{key}>{_xml_text(value)}</{key}>"
+            for key, value in editor_map.items()
         )
-        editor_context = f"  <editor_context>\n{editor_fields}\n  </editor_context>\n" if editor_fields else ""
-        return (
-            "<environment_context>\n"
-            f"  <cwd>{_xml_text(cwd)}</cwd>\n"
-            f"  <shell>{_xml_text(shell)}</shell>\n"
-            f"  <current_date>{_xml_text(current_date)}</current_date>\n"
-            f"  <timezone>{_xml_text(timezone)}</timezone>\n"
-            f"{user_directories_block}\n"
-            f"{editor_context}"
-            "  <filesystem>\n"
-            f"{workspace_roots_block}\n"
-            f'    <permission_profile type="{_xml_text(mode)}" source="{_xml_text(source)}">\n'
-            f'      <file_system type="{_xml_text(file_system_type)}" '
-            f'workspace_scope="{_xml_text(workspace_scope)}" />\n'
-            "    </permission_profile>\n"
-            "  </filesystem>\n"
-            "</environment_context>"
-        )
+        lines = [
+            "<environment_context>",
+            f"  <cwd>{_xml_text(cwd)}</cwd>",
+            f"  <shell>{_xml_text(shell)}</shell>",
+        ]
+        if shell_version_removed:
+            lines.append('  <shell_version status="unavailable" />')
+        elif shell_version is not None:
+            lines.append(f"  <shell_version>{_xml_text(shell_version)}</shell_version>")
+        if current_date_removed:
+            lines.append('  <current_date status="unavailable" />')
+        elif current_date is not None:
+            lines.append(f"  <current_date>{_xml_text(current_date)}</current_date>")
+        if timezone is not None:
+            lines.append(f"  <timezone>{_xml_text(timezone)}</timezone>")
+        lines.append(user_directories_block)
+        if editor_fields:
+            lines.append(f"  <editor_context>\n{editor_fields}\n  </editor_context>")
+        if network_rendered is not None:
+            lines.append(f"  {network_rendered}")
+        lines.extend([
+            "  <filesystem>",
+            workspace_roots_block,
+            f'    <permission_profile type="{_xml_text(mode)}" source="{_xml_text(source)}">',
+            f'      <file_system type="{_xml_text(file_system_type)}" workspace_scope="{_xml_text(workspace_scope)}" />',
+            "    </permission_profile>",
+            "  </filesystem>",
+        ])
+        if subagents:
+            lines.append("  <subagents>")
+            for sub_line in subagents.splitlines():
+                lines.append(f"    {sub_line}")
+            lines.append("  </subagents>")
+        lines.append("</environment_context>")
+        return "\n".join(lines)
 
     def _build_collaboration_mode_block(self, state: AgentState) -> str:
         prompt_context = ContextBuilder._prompt_context(state)
@@ -3042,6 +4230,7 @@ class ContextBuilder:
             mode,
             model_messages,
             developer_instructions=custom_instructions if isinstance(custom_instructions, str) else None,
+            update_plan_enabled=self._prompt_config_flag("update_plan_enabled", state, default=True),
         )
 
     @staticmethod
@@ -3120,6 +4309,48 @@ class ContextBuilder:
             "</turn_aborted>"
         )
 
+    def _has_thread_coordination_tools(self, state: AgentState) -> bool:
+        context = self._tool_execution_context
+        registry = getattr(context, "tool_registry", None) if context is not None else None
+        if registry is not None:
+            list_tools = getattr(registry, "list_tools", None)
+            if callable(list_tools):
+                for name in list_tools():
+                    tool_name = str(name or "")
+                    if (
+                        tool_name.startswith(("mcp__codex_app__", "mcp__codex_tui__", "codex_app__", "codex_tui__"))
+                        or tool_name.endswith(("__read_thread", "__send_message_to_thread", "__create_thread"))
+                    ):
+                        return True
+            get_tools = getattr(registry, "get_tools", None)
+            if callable(get_tools):
+                for tool in get_tools():
+                    ns = str(
+                        getattr(tool, "model_namespace", "")
+                        or getattr(tool, "namespace", "")
+                        or getattr(tool, "server_name", "")
+                        or ""
+                    )
+                    if ns in ("codex_app", "codex_tui", "mcp__codex_app", "mcp__codex_tui"):
+                        return True
+        prompt_context = ContextBuilder._prompt_context(state)
+        prompt_tools = prompt_context.get("available_tools") or prompt_context.get("tools") or ()
+        for item in prompt_tools:
+            if isinstance(item, Mapping):
+                name = str(item.get("name") or "")
+                ns = str(item.get("namespace") or "")
+                if (
+                    ns in ("codex_app", "codex_tui", "mcp__codex_app", "mcp__codex_tui")
+                    or name.endswith(("__read_thread", "__send_message_to_thread", "__create_thread"))
+                ):
+                    return True
+            elif isinstance(item, str) and (
+                item.startswith(("mcp__codex_app__", "mcp__codex_tui__", "codex_app__", "codex_tui__"))
+                or item.endswith(("__read_thread", "__send_message_to_thread", "__create_thread"))
+            ):
+                return True
+        return False
+
     @staticmethod
     def _build_tool_runtime_context_block(state: AgentState) -> str:
         prompt_context = ContextBuilder._prompt_context(state)
@@ -3129,10 +4360,7 @@ class ContextBuilder:
         deferred_tools_prompt_block = str(
             prompt_context.get("deferred_tools_prompt_block") or ""
         ).strip()
-        runtime_deltas = str(
-            prompt_context.get("runtime_deltas") or ""
-        ).strip()
-        if not tool_runtime_guidance and not deferred_tools_prompt_block and not runtime_deltas:
+        if not tool_runtime_guidance and not deferred_tools_prompt_block:
             return ""
         parts = [
             "<tool_runtime_context>",
@@ -3142,8 +4370,6 @@ class ContextBuilder:
             parts.extend(["", tool_runtime_guidance])
         if deferred_tools_prompt_block:
             parts.extend(["", deferred_tools_prompt_block])
-        if runtime_deltas:
-            parts.extend(["", runtime_deltas])
         parts.append("</tool_runtime_context>")
         return "\n".join(parts)
 
@@ -3192,6 +4418,38 @@ class ContextBuilder:
     def append_message_board_notification(self, content: str) -> None:
         self._history_store.append(LLMMessage(role="assistant", content=content,
             content_kind="agent_message_board.notification", answer_source="agent_message_board.notification"), raw_content=content)
+
+    def append_code_mode_notification(
+        self,
+        *,
+        tool_call_id: str,
+        cell_id: str,
+        text: str,
+        tool_name: str = "tool_exec",
+        max_output_tokens: int = 10000,
+    ) -> None:
+        raw = str(text or "")
+        if not raw.strip():
+            return
+        from backend.mcp.result_projection import _truncate_text
+
+        budget = max(1, int(max_output_tokens or 10000))
+        truncated = _truncate_text(raw, "tokens", budget)
+        self._history_store.append(
+            LLMMessage(
+                role="tool",
+                content=truncated,
+                name=tool_name,
+                tool_call_id=tool_call_id,
+                content_kind="code_mode.notify",
+                content_metadata={
+                    "code_mode_notify": True,
+                    "cell_id": cell_id,
+                    "origin_call_id": tool_call_id,
+                },
+            ),
+            raw_content=truncated,
+        )
 
     def _record_guardian_assistant(self, content: str, *, phase: str,
         provider_items: list[dict[str, Any]] | None, fallback_id: str | None = None) -> None:
@@ -3321,9 +4579,28 @@ class ContextBuilder:
         """Keep tool results in call order before the next provider request."""
         index = next(i for i, item in enumerate(self._history) if item is message)
         ids = {call.id for call in message.tool_calls}
-        results = {item.tool_call_id: item for item in self._history[index + 1:] if item.role == "tool" and item.tool_call_id in ids}
-        remainder = [item for item in self._history[index + 1:] if not (item.role == "tool" and item.tool_call_id in ids)]
-        self._history[index + 1:] = [results[call.id] for call in message.tool_calls if call.id in results] + remainder
+        tail = self._history[index + 1:]
+        results: dict[str, LLMMessage] = {}
+        notifications: list[LLMMessage] = []
+        placed_ids: set[int] = set()
+        for item in tail:
+            if item.role == "tool" and item.tool_call_id in ids:
+                if item.content_kind == "code_mode.notify":
+                    notifications.append(item)
+                    placed_ids.add(id(item))
+                else:
+                    results[item.tool_call_id] = item
+        ordered_results: list[LLMMessage] = []
+        for call in message.tool_calls:
+            if call.id in results:
+                ordered_results.append(results[call.id])
+                placed_ids.add(id(results[call.id]))
+        # Place code_mode.notify items strictly AFTER all matched tool results
+        # so OpenAI Chat / Anthropic / Responses never see a user/notify item
+        # interleaved between assistant(tool_calls) and its tool outputs.
+        ordered_results.extend(notifications)
+        remainder = [item for item in tail if id(item) not in placed_ids]
+        self._history[index + 1:] = ordered_results + remainder
         self._history_store.rebuild_token_cache(changed_from=index + 1)
 
     def reconcile_dangling_tool_calls(self) -> int:
@@ -3355,6 +4632,73 @@ class ContextBuilder:
                 content_metadata=deepcopy(content_metadata) if content_metadata is not None else {}),
             raw_content=content,
         )
+
+    def append_additional_context_entry(
+        self,
+        entry: Mapping[str, Any],
+        *,
+        untrusted_as_tool_output: bool | None = None,
+    ) -> LLMMessage | None:
+        """Append client `additionalContext` respecting Feature::UntrustedAsToolOutput."""
+        text = str(entry.get("content") or entry.get("text") or "").strip()
+        if not text:
+            return None
+        source = str(entry.get("source") or entry.get("type") or "application").strip().lower()
+        if source == "untrusted":
+            as_tool = (
+                self._feature_flag_enabled("untrusted_as_tool_output", True)
+                if untrusted_as_tool_output is None
+                else bool(untrusted_as_tool_output)
+            )
+            key = str(entry.get("key") or "context").strip() or "context"
+            explicit_name = str(entry.get("name") or "").strip() or None
+            if as_tool:
+                tool_name = _derive_additional_context_tool_name(key, explicit_name)
+                msg = LLMMessage(
+                    role="tool",
+                    name=tool_name,
+                    tool_call_id="",
+                    content=text,
+                    provider_items=[
+                        {
+                            "type": "function_call_output",
+                            "call_id": None,
+                            "name": tool_name,
+                            "namespace": ADDITIONAL_CONTEXT_TOOL_NAMESPACE,
+                            "output": text,
+                        }
+                    ],
+                    content_kind="additional_context.tool_output",
+                    content_metadata={
+                        "source": "untrusted",
+                        "trust": "untrusted",
+                        "key": key,
+                        "additional_context_tool_output": True,
+                    },
+                    private_model_only=True,
+                    is_user_input=False,
+                )
+                self._history_store.append(msg, raw_content=text)
+                return msg
+            wrapped = f'<external_{key}>\n{text}\n</external_{key}>'
+            msg = LLMMessage(
+                role="user",
+                content=wrapped,
+                content_kind="untrusted_context",
+                content_metadata={"source": "untrusted", "trust": "untrusted", "key": key},
+                private_model_only=True,
+                is_user_input=False,
+            )
+            self._history_store.append(msg, raw_content=wrapped)
+            return msg
+        msg = LLMMessage(
+            role="developer",
+            content=text,
+            content_kind="additional_context",
+            content_metadata={"source": source or "application"},
+        )
+        self._history_store.append(msg, raw_content=text)
+        return msg
 
     def append_hook_contexts(self, contexts: tuple[HookContext, ...]) -> None:
         for context in contexts:
@@ -3895,18 +5239,50 @@ class ContextBuilder:
             "entries": entries,
         }
 
+    @staticmethod
+    def _max_message_sequence(messages: list[LLMMessage]) -> int:
+        highest = 0
+        for message in messages:
+            raw_ts = getattr(message, "timestamp_ms", None)
+            if raw_ts is not None and not isinstance(raw_ts, bool):
+                try:
+                    highest = max(highest, int(raw_ts))
+                except (TypeError, ValueError):
+                    pass
+            for window in native_compaction_windows(message):
+                raw_seqs = window.get("item_sequences")
+                if isinstance(raw_seqs, list):
+                    for entry in raw_seqs:
+                        if entry is not None and not isinstance(entry, bool):
+                            try:
+                                highest = max(highest, int(entry))
+                            except (TypeError, ValueError):
+                                pass
+        return highest
+
     def begin_provider_request(self, messages: list[LLMMessage], tools: list[dict[str, Any]]) -> None:
         """Capture the admitted input before streamed tool items change history."""
         self._request_prompt_estimate = estimate_llm_context_tokens(messages) + self._estimate_tool_tokens(tools)
         self._request_history_estimate = self._history_tokens_total
         self._request_history_count = len(self._history)
         self._request_usage_accepted = False
+        self._request_sampled_through_timestamp_ms = self._max_message_sequence(messages)
         window = self._context_window_state
         if window.last_response_total_tokens is None:
             window.last_response_total_tokens = self._request_prompt_estimate
             window.last_usage_history_count = self._request_history_count
         if window.prefill_input_tokens is None:
             window.prefill_input_tokens = self._request_prompt_estimate
+
+    def mark_regular_inference_sampled(self, messages: list[LLMMessage] | None = None) -> int:
+        """Advance delivery proof only after a regular model request succeeds."""
+        if messages is not None:
+            through = max(self._max_message_sequence(messages), self._request_sampled_through_timestamp_ms)
+        else:
+            through = self._request_sampled_through_timestamp_ms
+        if through > self._sampled_through_timestamp_ms:
+            self._sampled_through_timestamp_ms = through
+        return self._sampled_through_timestamp_ms
 
     def record_actual_usage(
         self, usage: UsageInfo | None, provider_raw: dict[str, Any] | None = None
@@ -3918,6 +5294,24 @@ class ContextBuilder:
         """
         if usage is None:
             return None
+        self._last_request_usage = {
+            "input_tokens": int(getattr(usage, "input_tokens", 0) or 0),
+            "cached_input_tokens": int(
+                getattr(usage, "cache_read_input_tokens", 0)
+                or getattr(usage, "cached_input_tokens", 0)
+                or 0
+            ),
+            "cache_creation_input_tokens": int(
+                getattr(usage, "cache_creation_input_tokens", 0) or 0
+            ),
+            "output_tokens": int(getattr(usage, "output_tokens", 0) or 0),
+            "reasoning_output_tokens": int(
+                getattr(usage, "reasoning_tokens", 0)
+                or getattr(usage, "reasoning_output_tokens", 0)
+                or 0
+            ),
+            "total_tokens": int(getattr(usage, "total_tokens", 0) or 0),
+        }
         window = self._context_window_state
         window.last_response_total_tokens = usage.total_tokens
         window.last_usage_history_count = max(
@@ -4476,6 +5870,11 @@ class ContextBuilder:
             max(0, int(cloned._history_frozen_count)),
             len(cloned._history),
         )
+        if cloned._side_conversation_boundary_index is not None:
+            cloned._side_conversation_boundary_index = min(
+                max(0, int(cloned._side_conversation_boundary_index)),
+                len(cloned._history),
+            )
         cloned._history_store.rebuild_token_cache()
         cloned._last_actual_prompt_tokens = 0
         cloned._last_estimated_prompt_tokens = 0
@@ -4591,13 +5990,36 @@ class ContextBuilder:
             )
         )
         if use_native:
-            return await self._compact_native_context(
-                focus, restore_state, replacement_budget=replacement_budget,
-                replacement_llm=replacement_llm,
-                tool_schemas=tool_schemas,
-                request_metadata=request_metadata,
-                wait_for_background=wait_for_background,
-            )
+            try:
+                return await self._compact_native_context(
+                    focus, restore_state, replacement_budget=replacement_budget,
+                    replacement_llm=replacement_llm,
+                    tool_schemas=tool_schemas,
+                    request_metadata=request_metadata,
+                    wait_for_background=wait_for_background,
+                )
+            except Exception as exc:
+                if replacement_llm is not None and should_retry_compaction_with_current_model(
+                    exc, previous_llm=self._llm, current_llm=replacement_llm,
+                ):
+                    logger.warning(
+                        "Previous-model native compaction failed (%s); falling back to current model",
+                        exc,
+                    )
+                    self.bind_llm(replacement_llm)
+                    if replacement_budget is not None:
+                        self.bind_budget(replacement_budget)
+                    return await self.compact(
+                        focus=focus,
+                        restore_state=restore_state,
+                        replacement_budget=replacement_budget,
+                        replacement_llm=None,
+                        manual=manual,
+                        tool_schemas=tool_schemas,
+                        request_metadata=request_metadata,
+                        wait_for_background=wait_for_background,
+                    )
+                raise
         # A local summary can compact newer readable history, but may not
         # rewrite or discard an already-installed encrypted provider window.
         pinned_end = next((index + 1 for index in range(len(self._history) - 1, -1, -1)
@@ -4632,9 +6054,32 @@ class ContextBuilder:
         )
         # One summary sees the complete removed prefix, even when the cut is
         # inside a turn. User constraints also survive as admitted source text.
-        compressed_summary = await self._summarize_early(
-            early_messages, focus=focus, max_tokens=summary_limit,
-        )
+        try:
+            compressed_summary = await self._summarize_early(
+                early_messages, focus=focus, max_tokens=summary_limit,
+            )
+        except Exception as exc:
+            if replacement_llm is not None and should_retry_compaction_with_current_model(
+                exc, previous_llm=self._llm, current_llm=replacement_llm,
+            ):
+                logger.warning(
+                    "Previous-model local compaction failed (%s); falling back to current model",
+                    exc,
+                )
+                self.bind_llm(replacement_llm)
+                if replacement_budget is not None:
+                    self.bind_budget(replacement_budget)
+                return await self.compact(
+                    focus=focus,
+                    restore_state=restore_state,
+                    replacement_budget=replacement_budget,
+                    replacement_llm=None,
+                    manual=manual,
+                    tool_schemas=tool_schemas,
+                    request_metadata=request_metadata,
+                    wait_for_background=wait_for_background,
+                )
+            raise
         # Tool execution can append its real results while an extension's
         # compaction request is in flight. The live call message and every
         # result added after it remain owned by the execution/settlement path.
@@ -4647,8 +6092,10 @@ class ContextBuilder:
             ),
         )
         # Compaction changes the text projection, not ownership of user media.
-        # Keep durable references outside the model-written summary so another
-        # compaction or model switch can still rehydrate the originals.
+        # Keep durable attachment_refs outside the model-written summary so
+        # originals remain retrievable via read_artifact without cloning
+        # unbounded discarded images/PDFs into the compacted window
+        # (Codex compact.rs:729-785 parity).
         retained_refs = {
             ref["artifact_id"]: ref
             for message in pinned + recent
@@ -4659,14 +6106,40 @@ class ContextBuilder:
                 if ref["artifact_id"] not in retained_refs:
                     summary_message.attachment_refs.append(ref)
                     retained_refs[ref["artifact_id"]] = ref
-            summary_message.images.extend(message.images)
-            summary_message.documents.extend(message.documents)
+        retained_early_tools: list[LLMMessage] = []
+        if self._feature_flag_enabled("retain_client_tool_outputs", True):
+            from backend.llm.compaction_v2 import _is_retained_client_tool_output_item
+
+            retained_tool_budget = max(0, min(64_000, available // 4))
+            used_retained_tokens = 0
+            for prior in reversed(early_messages):
+                meta = prior.content_metadata if isinstance(prior.content_metadata, Mapping) else {}
+                is_retained_tool = (
+                    (bool(getattr(prior, "client_authored", False))
+                     and prior.role == "tool"
+                     and not str(getattr(prior, "tool_call_id", "") or "").strip()
+                     and bool(str(getattr(prior, "name", "") or "").strip()))
+                    or bool(meta.get("retain"))
+                    or any(
+                        isinstance(p, dict) and _is_retained_client_tool_output_item(p)
+                        for p in (getattr(prior, "provider_items", None) or ())
+                    )
+                )
+                if not is_retained_tool:
+                    continue
+                msg_tokens = self._estimate_history_message(prior)
+                if used_retained_tokens + msg_tokens > retained_tool_budget and retained_early_tools:
+                    break
+                if msg_tokens <= retained_tool_budget:
+                    retained_early_tools.append(deepcopy(prior))
+                    used_retained_tokens += msg_tokens
+            retained_early_tools.reverse()
         self.bind_budget(budget)
         self._install_compacted_history(
             # Retained requests are historical input. Put the checkpoint after
             # them so the model continues from progress instead of treating an
             # echoed original request as a newly submitted task.
-            pinned + user_messages + [summary_message] + recent,
+            pinned + user_messages + retained_early_tools + [summary_message] + recent,
             removed_prefix=recent_start, recent_count=len(recent), restore_state=restore_state,
         )
         await self._restore_executor_files_after_compaction(restore_state)
@@ -4698,13 +6171,62 @@ class ContextBuilder:
         # Source replaces active items with a new initial context. Skills are
         # still selected host context; user turns and tool evidence stay only
         # in the durable prior-window checkpoint and the execution journal.
+        retain_tool_outputs = self._feature_flag_enabled("retain_client_tool_outputs", True)
+        retain_dev_msgs = bool(
+            getattr(self._context_window_source_config, "retain_client_developer_messages", False)
+        )
+        prior_messages = list(self._history)
+        retained_client_messages: list[LLMMessage] = []
+        if retain_tool_outputs or retain_dev_msgs:
+            from backend.llm.compaction_v2 import (
+                _is_retained_client_developer_item,
+                _is_retained_client_tool_output_item,
+            )
+
+            for prior in prior_messages:
+                meta = prior.content_metadata if isinstance(prior.content_metadata, Mapping) else {}
+                has_retained_tool = retain_tool_outputs and (
+                    (bool(getattr(prior, "client_authored", False))
+                     and prior.role == "tool"
+                     and not str(getattr(prior, "tool_call_id", "") or "").strip()
+                     and bool(str(getattr(prior, "name", "") or "").strip()))
+                    or bool(meta.get("retain"))
+                    or any(
+                        isinstance(p, dict) and _is_retained_client_tool_output_item(p)
+                        for p in (getattr(prior, "provider_items", None) or ())
+                    )
+                )
+                has_retained_dev = retain_dev_msgs and (
+                    (bool(getattr(prior, "client_authored", False)) and prior.role == "developer")
+                    or any(
+                        isinstance(p, dict) and _is_retained_client_developer_item(p)
+                        for p in (getattr(prior, "provider_items", None) or ())
+                    )
+                )
+                if has_retained_tool or has_retained_dev:
+                    retained_client_messages.append(deepcopy(prior))
+            if retained_client_messages:
+                # Bound retained client messages to Codex's RETAINED_MESSAGE_TOKEN_BUDGET (64k).
+                budget_left = 64_000
+                bounded_retained: list[LLMMessage] = []
+                for msg in reversed(retained_client_messages):
+                    cost = self._estimate_history_message(msg)
+                    if cost <= budget_left:
+                        bounded_retained.append(msg)
+                        budget_left -= cost
+                bounded_retained.reverse()
+                retained_client_messages = bounded_retained
         self._history = [
             LLMMessage(role="user", content=self._render_skill_payload(payload))
             for payload in self._invoked_skill_payloads.values()
         ]
         self._history_store.append(LLMMessage(role="user", content=self._build_environment_context_xml(state)))
+        for retained_msg in retained_client_messages:
+            self._history_store.append(retained_msg, raw_content=retained_msg.content)
         self._history_frozen_count = 0
         self._pending_hydration_frozen_prefix_count = 0
+        if self._side_conversation_boundary_index is not None:
+            self._side_conversation_boundary_index = 0
         self._turn_admissions.clear()
         # This is provider read provenance, not filesystem/environment state.
         # Never authorize a later guarded write from discarded active items.
@@ -4718,6 +6240,13 @@ class ContextBuilder:
         self._tool_result_budget_seen_ids.clear()
         self._tool_result_budget_replacements.clear()
         self._pending_runtime_context_update = ""
+        prior_commands = self._post_compaction_commands(state) or []
+        self._command_world_state = {
+            str(item["command_id"]): dict(item)
+            for item in prior_commands
+            if item.get("command_id")
+        }
+        self._prompt_context(state).pop("runtime_deltas", None)
         self._prepared_prompt_parts = None
         self._prepared_prompt_state = None
         self._last_actual_prompt_tokens = 0
@@ -4728,6 +6257,24 @@ class ContextBuilder:
         initial_tokens = estimate_llm_context_tokens(self._render_budget_messages(state, self._workspace_root_for_state(state))) + self._request_tool_schema_tokens
         self._turn_context_items.clear()
         self._reference_context_item = None
+        self._prefix_model_slug = None
+        self._prefix_model_messages = None
+        self._prefix_has_captured_model = False
+        self._last_announced_model_slug = None
+        self._prefix_tool_runtime_context = None
+        self._last_emitted_tool_runtime_context = None
+        self._prefix_collaboration_mode = None
+        self._last_emitted_collaboration_mode = None
+        self._prefix_permissions_instructions = None
+        self._last_emitted_permissions_instructions = None
+        self._last_emitted_environment_state = None
+        self._last_emitted_non_env_runtime = None
+        self._needs_post_compaction_environment_context = True
+        self._pending_environment_state = None
+        self._pending_non_env_runtime = None
+        self._pending_prefix_tool_runtime_context = None
+        self._pending_prefix_collaboration_mode = None
+        self._pending_prefix_permissions_instructions = None
         self._record_reference_context_item(state)
         self._context_window_state.last_response_total_tokens = initial_tokens
         self._context_window_state.last_usage_history_count = len(self._history)
@@ -4803,9 +6350,19 @@ class ContextBuilder:
                     conversation_id=self._conversation_id or str(raw_execution_metadata.get("conversation_id") or ""),
                     provider_lifecycle_runtime=getattr(getattr(execution, "run_context", None), "lifecycle_runtime", None),
                 )
+            from backend.llm.compaction_v2 import prepare_request
+
+            prepared_v2 = prepare_request(
+                self._llm,
+                messages,
+                tools=tools,
+                metadata=effective_metadata,
+                sampled_through=self._sampled_through_timestamp_ms,
+            )
             replacement = await self._llm.compact_context_v2(messages, tools=tools,
                 metadata=effective_metadata,
-                turn_context=self._llm_turn_context)
+                turn_context=self._llm_turn_context,
+                prepared=prepared_v2)
         else:
             replacement = await self._llm.compact_context(messages, turn_context=self._llm_turn_context)
         if replacement_llm is not None:
@@ -4829,6 +6386,7 @@ class ContextBuilder:
         self, history: list[LLMMessage], *, removed_prefix: int, recent_count: int, restore_state: AgentState | None,
     ) -> None:
         """Publish a successful replacement and reset its derived context state."""
+        pre_compact_history = list(self._history)
         pre_compact_snapshot = self.export_snapshot()
         pre_compact_snapshot.pop("inactive_context_windows", None)
         self._last_pre_compaction_snapshot = pre_compact_snapshot
@@ -4842,10 +6400,37 @@ class ContextBuilder:
         self._baseline_conditional_rules = None
         self._pending_turn_conditional_rules = ""
         self._history = history
+        if self._side_conversation_boundary_index is not None:
+            summary_count = max(0, len(history) - max(0, int(recent_count)))
+            if self._side_conversation_boundary_index <= removed_prefix:
+                self._side_conversation_boundary_index = summary_count
+            else:
+                self._side_conversation_boundary_index = min(
+                    len(history),
+                    summary_count + (self._side_conversation_boundary_index - removed_prefix),
+                )
         # A summary alone cannot establish the initial-context baseline. The
         # next receiving build records it after rendering the full context.
         self._turn_context_items.clear()
         self._reference_context_item = None
+        self._prefix_model_slug = None
+        self._prefix_model_messages = None
+        self._prefix_has_captured_model = False
+        self._last_announced_model_slug = None
+        self._prefix_tool_runtime_context = None
+        self._last_emitted_tool_runtime_context = None
+        self._prefix_collaboration_mode = None
+        self._last_emitted_collaboration_mode = None
+        self._prefix_permissions_instructions = None
+        self._last_emitted_permissions_instructions = None
+        self._last_emitted_environment_state = None
+        self._last_emitted_non_env_runtime = None
+        self._needs_post_compaction_environment_context = True
+        self._pending_environment_state = None
+        self._pending_non_env_runtime = None
+        self._pending_prefix_tool_runtime_context = None
+        self._pending_prefix_collaboration_mode = None
+        self._pending_prefix_permissions_instructions = None
         window = next((window for message in reversed(history)
             for window in reversed(native_compaction_windows(message))), None)
         checkpoint = next((item for item in reversed(window["output"])
@@ -4878,6 +6463,15 @@ class ContextBuilder:
         self._context_sampling_usage = None
         self._context_window_state.advance()
         self._request_usage_accepted = False
+        if restore_state is not None:
+            from backend.agent.mailbox_delivery import reconcile_delivered_mail_after_compaction
+
+            reconcile_delivered_mail_after_compaction(
+                restore_state,
+                pre_history=pre_compact_history,
+                post_history=self._history,
+                sampled_through=self._sampled_through_timestamp_ms,
+            )
         self._restore_recent_files_after_compaction(restore_state)
 
     async def _compaction_chat(
@@ -4990,26 +6584,39 @@ class ContextBuilder:
         return None
 
     async def _summarize_early(self, early: list[LLMMessage], focus: str = "", *, max_tokens: int | None = None) -> str:
+        from backend.agent.error_withholding import is_context_overflow_error
+
         previous_summary, current_messages = self._split_previous_compaction_summary(
             early
         )
         raw_text = format_compaction_history(current_messages)
         if previous_summary and not raw_text:
             return previous_summary
-        if self._llm is not None and raw_text:
+        if self._llm is None:
+            if raw_text:
+                raise RuntimeError("No LLM is bound to this context for compaction")
+            raise CompactionNoopError()
+        if not raw_text:
+            raise CompactionNoopError()
+
+        working_messages = list(current_messages)
+        while True:
+            raw_text = format_compaction_history(working_messages)
+            if previous_summary and not raw_text:
+                return previous_summary
+            if not raw_text:
+                raise CompactionNoopError()
+            prompt = build_compaction_prompt(
+                raw_text,
+                focus=focus,
+                previous_summary=previous_summary,
+                custom_prompt=self._resolve_custom_compaction_prompt(),
+            )
+            cache_messages = [
+                LLMMessage(role="system", content=COMPACTION_SYSTEM_PROMPT),
+                LLMMessage(role="user", content=prompt),
+            ]
             try:
-                prompt = build_compaction_prompt(
-                    raw_text,
-                    focus=focus,
-                    previous_summary=previous_summary,
-                    custom_prompt=self._resolve_custom_compaction_prompt(),
-                )
-
-                cache_messages = [
-                    LLMMessage(role="system", content=COMPACTION_SYSTEM_PROMPT),
-                    LLMMessage(role="user", content=prompt),
-                ]
-
                 # Compaction is a forked model task and is not
                 # served from a process-global result cache. Provider prefix
                 # caching still applies to the repeated message prefix.
@@ -5022,15 +6629,30 @@ class ContextBuilder:
                     return self._consume_compaction_output(output)
                 raise RuntimeError("Compaction model returned an empty summary")
             except Exception as exc:
+                # Codex parity (compact.rs:347-359): on ContextWindowExceeded during
+                # local compaction, drop the oldest history item and retry until it fits.
+                if is_context_overflow_error(exc):
+                    if len(working_messages) > 1:
+                        logger.warning(
+                            "Context window exceeded while compacting; removing oldest history item (%d -> %d). Error: %s",
+                            len(working_messages),
+                            len(working_messages) - 1,
+                            exc,
+                        )
+                        working_messages.pop(0)
+                        continue
+                    if previous_summary:
+                        logger.warning(
+                            "Context window exceeded during compaction with 1 remaining item; dropping previous summary and retrying."
+                        )
+                        previous_summary = ""
+                        continue
                 # A failed compaction must be visible to the caller. Returning
                 # the complete pre-compact transcript as a "summary" makes the
                 # context larger while hiding a retry failure from the circuit
                 # breaker.
                 logger.debug("LLM summarization failed: %s", exc)
                 raise
-        if raw_text:
-            raise RuntimeError("No LLM is bound to this context for compaction")
-        raise CompactionNoopError()
 
     @staticmethod
     def _split_previous_compaction_summary(
@@ -5086,6 +6708,7 @@ class ContextBuilder:
         self._executor_observed_files.clear()
         self._compaction_count = 0
         self._prepared_environment_snapshot = None
+        self._prepared_project_instruction_settings = None
         self._environment_project_doc_text = ""
         self._environment_project_guidelines = ""
         self._environment_project_directory = None
@@ -5097,6 +6720,25 @@ class ContextBuilder:
         self._turn_admissions.clear()
         self._turn_context_items.clear()
         self._reference_context_item = None
+        self._previous_turn_settings = None
+        self._prefix_model_slug = None
+        self._prefix_model_messages = None
+        self._prefix_has_captured_model = False
+        self._last_announced_model_slug = None
+        self._prefix_tool_runtime_context = None
+        self._last_emitted_tool_runtime_context = None
+        self._prefix_collaboration_mode = None
+        self._last_emitted_collaboration_mode = None
+        self._prefix_permissions_instructions = None
+        self._last_emitted_permissions_instructions = None
+        self._last_emitted_environment_state = None
+        self._last_emitted_non_env_runtime = None
+        self._needs_post_compaction_environment_context = False
+        self._pending_environment_state = None
+        self._pending_non_env_runtime = None
+        self._pending_prefix_tool_runtime_context = None
+        self._pending_prefix_collaboration_mode = None
+        self._pending_prefix_permissions_instructions = None
         self._request_tool_schema_tokens = 0
         self._prepared_prompt_parts = None
         self._prepared_prompt_state = None
@@ -5137,6 +6779,10 @@ class ContextBuilder:
         self._request_usage_accepted = False
         self._pending_hydration_usage_prefix_count = 0
         self._pending_hydration_model_output_prefix_count = 0
+        self._sampled_through_timestamp_ms = 0
+        self._request_sampled_through_timestamp_ms = 0
+        self._side_conversation_boundary_index = None
+        self._side_conversation_mode = "temporary"
 
     def export_snapshot(
         self,
@@ -5196,7 +6842,7 @@ class ContextBuilder:
                 value = getattr(message, key)
                 if value:
                     serialized[key] = value
-            for key in ("is_error", "private_model_only", "is_user_input"):
+            for key in ("is_error", "private_model_only", "is_user_input", "client_authored"):
                 if getattr(message, key):
                     serialized[key] = True
             if message.content_metadata:
@@ -5311,9 +6957,22 @@ class ContextBuilder:
             "guardian_evidence": self.guardian_evidence.checkpoint(),
             "history": sanitized_history,
             "history_frozen_count": frozen_count,
+            **({"sampled_through_timestamp_ms": int(self._sampled_through_timestamp_ms)} if self._sampled_through_timestamp_ms > 0 else {}),
             **({"turn_admissions": admissions} if admissions else {}),
             "reference_context_item": deepcopy(self._reference_context_item),
             "turn_context_items": turn_context_items,
+            **({"previous_turn_settings": deepcopy(self._previous_turn_settings)} if self._previous_turn_settings is not None else {}),
+            **({"prefix_model_slug": self._prefix_model_slug} if self._prefix_model_slug is not None else {}),
+            **({"last_announced_model_slug": self._last_announced_model_slug} if self._last_announced_model_slug is not None else {}),
+            **({"prefix_tool_runtime_context": self._prefix_tool_runtime_context} if self._prefix_tool_runtime_context is not None else {}),
+            **({"last_emitted_tool_runtime_context": self._last_emitted_tool_runtime_context} if self._last_emitted_tool_runtime_context is not None else {}),
+            **({"prefix_collaboration_mode": self._prefix_collaboration_mode} if self._prefix_collaboration_mode is not None else {}),
+            **({"last_emitted_collaboration_mode": self._last_emitted_collaboration_mode} if self._last_emitted_collaboration_mode is not None else {}),
+            **({"prefix_permissions_instructions": self._prefix_permissions_instructions} if self._prefix_permissions_instructions is not None else {}),
+            **({"last_emitted_permissions_instructions": self._last_emitted_permissions_instructions} if self._last_emitted_permissions_instructions is not None else {}),
+            **({"last_emitted_environment_state": deepcopy(self._last_emitted_environment_state)} if self._last_emitted_environment_state is not None else {}),
+            **({"last_emitted_non_env_runtime": self._last_emitted_non_env_runtime} if self._last_emitted_non_env_runtime is not None else {}),
+            **({"needs_post_compaction_environment_context": True} if self._needs_post_compaction_environment_context else {}),
             "persistent_notes": deepcopy(self._persistent_notes),
             "extension_state": extension_state,
             "extension_cursor": deepcopy(self.extension_cursor),
@@ -5334,7 +6993,39 @@ class ContextBuilder:
             **({"inactive_context_windows": deepcopy(self._inactive_context_windows)} if self._inactive_context_windows else {}),
             **({"history_notes_hint": deepcopy(self._history_notes_hint)} if self._history_notes_hint else {}),
             **({"baseline_conditional_rules": self._baseline_conditional_rules} if self._baseline_conditional_rules is not None else {}),
+            **({"inherited_user_instructions": self._inherited_user_instructions} if self._use_inherited_user_instructions else {}),
+            **(
+                {
+                    "side_conversation_boundary_index": max(
+                        0,
+                        min(
+                            len(sanitized_history),
+                            int(self._side_conversation_boundary_index)
+                            - (omitted_prefix_count if max_messages is not None or max_chars is not None else 0),
+                        ),
+                    ),
+                    "side_conversation_mode": self._side_conversation_mode,
+                }
+                if self._side_conversation_boundary_index is not None
+                else {}
+            ),
         }
+
+    def export_inherited_user_instructions(self) -> str:
+        """Capture the applied global user-instructions snapshot for child subagents."""
+        if self._use_inherited_user_instructions:
+            return self._inherited_user_instructions
+        if self._has_loaded_host_user_instructions:
+            return self._last_host_user_instructions
+        from backend.agent.instruction_discovery import load_project_guidelines
+
+        try:
+            loaded = load_project_guidelines(None, hook_manager=self._hook_manager)
+        except (OSError, UnicodeDecodeError):
+            return self._last_host_user_instructions
+        self._last_host_user_instructions = loaded
+        self._has_loaded_host_user_instructions = True
+        return loaded
 
     def prepare_recovery_snapshot(self) -> None:
         """Prepare the idle thread's canonical, detached history projection."""
@@ -5384,18 +7075,22 @@ class ContextBuilder:
             return
 
         self._load_snapshot_metadata(snapshot, guardian_history_reset=guardian_history_reset)
+        restored_frozen_metadata_present = self._history_frozen_metadata_present
+        restored_frozen_count = self._history_frozen_count
         if prepared_history is None:
             self._history = self._deserialize_normalized_history(
                 self._snapshot_history_with_admissions(snapshot)
             )
         else:
             self._history_store = prepared_history
+        self._history_frozen_metadata_present = restored_frozen_metadata_present
         if not self._history_frozen_metadata_present and self._history:
             self._history_frozen_count = len(self._history)
-        self._history_frozen_count = min(
-            max(0, int(self._history_frozen_count)),
-            len(self._history),
-        )
+        else:
+            self._history_frozen_count = min(
+                max(0, int(restored_frozen_count)),
+                len(self._history),
+            )
         self._last_message_timestamp_ms = max(
             (int(message.timestamp_ms or 0) for message in self._history),
             default=0,
@@ -5564,6 +7259,7 @@ class ContextBuilder:
             # context; importing history must not guess from text spelling.
             raw["runtime_context"] = str(raw.get("runtime_context") or "")
             raw["is_user_input"] = role == "user" and raw.get("is_user_input") is True
+            raw["client_authored"] = raw.get("client_authored") is True
             sanitized.append(raw)
         return sanitized
 
@@ -5651,6 +7347,7 @@ class ContextBuilder:
                     history_notes_output=deepcopy(raw.get("history_notes_output")),
                     native_tool_output=deepcopy(raw.get("native_tool_output")),
                     private_model_only=raw.get("private_model_only") is True,
+                    client_authored=raw.get("client_authored") is True,
                     images=raw["images"],
                     documents=raw["documents"],
                     attachment_refs=raw["attachment_refs"],
@@ -5696,6 +7393,29 @@ class ContextBuilder:
         self._turn_admissions = {str(key): dict(value) for key, value in snapshot.get("turn_admissions", {}).items()}
         self._reference_context_item = deepcopy(snapshot.get("reference_context_item"))
         self._turn_context_items = deepcopy(snapshot.get("turn_context_items", []))
+        raw_prev_turn = snapshot.get("previous_turn_settings")
+        self._previous_turn_settings = deepcopy(raw_prev_turn) if isinstance(raw_prev_turn, dict) else None
+        raw_prefix_slug = snapshot.get("prefix_model_slug")
+        self._prefix_model_slug = str(raw_prefix_slug).strip() or None if isinstance(raw_prefix_slug, str) else None
+        raw_announced_slug = snapshot.get("last_announced_model_slug")
+        self._last_announced_model_slug = str(raw_announced_slug).strip() or None if isinstance(raw_announced_slug, str) else None
+        raw_prefix_tool = snapshot.get("prefix_tool_runtime_context")
+        self._prefix_tool_runtime_context = raw_prefix_tool if isinstance(raw_prefix_tool, str) else None
+        raw_last_tool = snapshot.get("last_emitted_tool_runtime_context")
+        self._last_emitted_tool_runtime_context = raw_last_tool if isinstance(raw_last_tool, str) else None
+        raw_prefix_collab = snapshot.get("prefix_collaboration_mode")
+        self._prefix_collaboration_mode = raw_prefix_collab if isinstance(raw_prefix_collab, str) else None
+        raw_last_collab = snapshot.get("last_emitted_collaboration_mode")
+        self._last_emitted_collaboration_mode = raw_last_collab if isinstance(raw_last_collab, str) else None
+        raw_prefix_perms = snapshot.get("prefix_permissions_instructions")
+        self._prefix_permissions_instructions = raw_prefix_perms if isinstance(raw_prefix_perms, str) else None
+        raw_last_perms = snapshot.get("last_emitted_permissions_instructions")
+        self._last_emitted_permissions_instructions = raw_last_perms if isinstance(raw_last_perms, str) else None
+        raw_last_env = snapshot.get("last_emitted_environment_state")
+        self._last_emitted_environment_state = deepcopy(raw_last_env) if isinstance(raw_last_env, dict) else None
+        raw_last_non_env = snapshot.get("last_emitted_non_env_runtime")
+        self._last_emitted_non_env_runtime = raw_last_non_env if isinstance(raw_last_non_env, str) else None
+        self._needs_post_compaction_environment_context = bool(snapshot.get("needs_post_compaction_environment_context", False))
         self.extension_state = deepcopy(snapshot.get("extension_state", {}))
         self.extension_cursor = dict(snapshot.get("extension_cursor", {}))
         self._history_frozen_metadata_present = "history_frozen_count" in snapshot
@@ -5707,6 +7427,16 @@ class ContextBuilder:
         except (TypeError, ValueError):
             self._history_frozen_count = 0
         self._last_message_timestamp_ms = 0
+        raw_sampled_through = snapshot.get("sampled_through_timestamp_ms", 0)
+        try:
+            self._sampled_through_timestamp_ms = (
+                max(0, int(raw_sampled_through))
+                if not isinstance(raw_sampled_through, bool) and raw_sampled_through is not None
+                else 0
+            )
+        except (TypeError, ValueError):
+            self._sampled_through_timestamp_ms = 0
+        self._request_sampled_through_timestamp_ms = 0
         self._persistent_notes = [
             {
                 "kind": str(note.get("kind", "")),
@@ -5727,6 +7457,11 @@ class ContextBuilder:
         self._baseline_conditional_rules = (
             raw_baseline_rules if isinstance(raw_baseline_rules, str) else None
         )
+        if "inherited_user_instructions" in snapshot:
+            raw_inherited_user = snapshot.get("inherited_user_instructions")
+            if isinstance(raw_inherited_user, str):
+                self._use_inherited_user_instructions = True
+                self._inherited_user_instructions = raw_inherited_user
         # A durable projection is not proof of its original execution authority.
         self._git_status_authority = None
         self._invoked_skill_payloads = {}
@@ -5748,6 +7483,17 @@ class ContextBuilder:
             0,
             int(snapshot.get("consecutive_autocompact_failures", 0) or 0),
         )
+        raw_side_boundary = snapshot.get("side_conversation_boundary_index")
+        try:
+            self._side_conversation_boundary_index = (
+                max(0, int(raw_side_boundary))
+                if raw_side_boundary is not None and not isinstance(raw_side_boundary, bool)
+                else None
+            )
+        except (TypeError, ValueError):
+            self._side_conversation_boundary_index = None
+        raw_side_mode = str(snapshot.get("side_conversation_mode") or "").strip().lower()
+        self._side_conversation_mode = "attached" if raw_side_mode == "attached" else "temporary"
         raw_hashes = snapshot.get("read_file_hashes")
         if isinstance(raw_hashes, dict):
             from backend.atomic_io import canonical_file_path_key

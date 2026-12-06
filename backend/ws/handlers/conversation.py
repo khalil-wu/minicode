@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, TYPE_CHECKING
 
 from backend.agent.message import AgentEvent
+from backend.api.i18n import session_locale, t_api
 from backend.conversations.repository import AttachedThreadsExistError, ConversationLifecycleBusyError
 from backend.memory.pollution import fork_memory_state
 from backend.async_cleanup import (
@@ -83,8 +84,9 @@ async def _broadcast_conversation_lists(
 
     errors: list[str] = []
     for owner_session in _all_live_sessions(session):
-        if not owner_session.is_connected:
+        if not getattr(owner_session, "is_connected", True):
             continue
+        owner_session_id = str(getattr(owner_session, "session_id", "") or "unknown")
         try:
             list_arguments = {}
             if owner_session is session and archive_navigation is not None:
@@ -92,16 +94,16 @@ async def _broadcast_conversation_lists(
             sent = await await_with_deadline(
                 owner_session.send_conversation_list(**list_arguments),
                 timeout=CANCELLATION_DRAIN_TIMEOUT_SECONDS,
-                label=f"conversation inventory for session {owner_session.session_id}",
+                label=f"conversation inventory for session {owner_session_id}",
             )
-            if not sent:
-                errors.append(str(owner_session.session_id))
+            if sent is False:
+                errors.append(owner_session_id)
         except Exception:
             logger.exception(
                 "Failed to broadcast conversation inventory to session %s",
-                owner_session.session_id,
+                owner_session_id,
             )
-            errors.append(str(owner_session.session_id))
+            errors.append(owner_session_id)
     return errors
 
 
@@ -129,7 +131,7 @@ async def _switch_active_sessions_to_conversation_workspace(
             )
             if not switched:
                 raise RuntimeError("workspace activation did not complete")
-            current = owner_session.conversation_repo.get_conversation(conversation_id)
+            current = await to_thread_cancel_safe(owner_session.conversation_repo.get_conversation, conversation_id)
             if current is None:
                 raise RuntimeError("conversation disappeared after workspace activation")
             await owner_session.send_payload(
@@ -529,6 +531,19 @@ async def _purge_conversation_runtime_state(
         logger.warning("Failed to purge diagnostics for %s: %s", owner, exc)
         errors.append("diagnostics")
 
+    try:
+        from backend.services.goal_attachment_service import cleanup_goal_attachments_for_conversation
+
+        counts["goal_attachments"] = int(
+            await to_thread_cancel_safe(
+                cleanup_goal_attachments_for_conversation,
+                conversation_id=owner,
+            )
+        )
+    except Exception as exc:
+        logger.warning("Failed to purge goal attachments for %s: %s", owner, exc)
+        errors.append("goal_attachments")
+
     if runtime is not None:
         try:
             if preserve_message_board:
@@ -700,6 +715,12 @@ def _side_chat_source_fields(session: "WebSocketSession", request: Any, data: di
         )
         snapshot["extension_cursor"] = {}
     _, copied_plan_path = copy_plan_for_fork(snapshot, snapshot, workspace or None)
+    snapshot["side_conversation_boundary_index"] = len(snapshot.get("history", []))
+    snapshot["side_conversation_mode"] = (
+        "attached"
+        if str(data.get("side_conversation_mode") or "").strip().lower() == "attached"
+        else "temporary"
+    )
     return {
         "transcript": copy.deepcopy(source.transcript), "context_snapshot": snapshot,
         "summary": source.summary, "workspace_root": workspace if source.workspace_root else "", "execution_cwd": workspace,
@@ -753,7 +774,7 @@ async def handle_conversation_create(
         or workspace_root.startswith("file:") or execution_cwd.startswith("file:")):
         from backend.ws.command_results import emit_command_error
 
-        await emit_command_error(session, command, "官方智能体需要在本机工作目录中新建对话。", data={
+        await emit_command_error(session, command, t_api("ws.official_agent_requires_local_workspace", locale=session_locale(session)), data={
             "conversation_id": request.conversation_id or "", "created": False, "activated": False,
         })
         return True
@@ -819,6 +840,13 @@ async def handle_conversation_create(
         git_branch = await asyncio.to_thread(session.git_branch_for, Path(workspace_root)) if workspace_root and not request.git_isolated else ""
 
     try:
+        initial_context_snapshot: dict[str, Any] = {}
+        if request.environment_name:
+            initial_context_snapshot["local_environment_name"] = request.environment_name
+        if request.ephemeral:
+            initial_context_snapshot["ephemeral"] = True
+        if request.use_memories is not None:
+            initial_context_snapshot["use_memories"] = request.use_memories
         creation_fields = dict(
             conversation_id=request.conversation_id,
             title=request.title,
@@ -832,7 +860,7 @@ async def handle_conversation_create(
             permission_mode=request.permission_mode,
             agent_mode=request.agent_mode,
             summary="",
-            context_snapshot={},
+            context_snapshot=initial_context_snapshot,
             workspace_root=workspace_root,
             execution_cwd=execution_cwd,
             projectless_base=request.projectless_base,
@@ -840,6 +868,7 @@ async def handle_conversation_create(
             sidebar_section_id=request.sidebar_section_id,
             git_branch=git_branch,
             git_isolated=request.git_isolated,
+            ephemeral=request.ephemeral,
             model_selection=(
                 {"provider": session.provider, "model": session.selected_model,
                  "reasoning_effort": str(session.config.llm.reasoning_effort or "")}
@@ -857,7 +886,10 @@ async def handle_conversation_create(
                 **creation_fields,
             )
         else:
-            created = session.conversation_repo.create_conversation(**creation_fields)
+            created = await to_thread_cancel_safe(
+                session.conversation_repo.create_conversation,
+                **creation_fields,
+            )
     except ValueError as exc:
         from backend.agent.plans import cleanup_plan_file
         from backend.ws.command_results import emit_command_error
@@ -881,7 +913,7 @@ async def handle_conversation_create(
         try:
             await remote_activation.bind(session, created)
         except (ExecutorError, ValueError, PermissionError) as exc:
-            session.conversation_repo.delete_conversation(created.id)
+            await to_thread_cancel_safe(session.conversation_repo.delete_conversation, created.id)
             await emit_command_error(session, command, str(exc), data={"created": False, "activated": False})
             return True
     if request.conversation_type == "side_chat" and request.source_conversation_id:
@@ -900,8 +932,44 @@ async def handle_conversation_create(
                 "reason": "resource_synchronization_failed",
             })
             return True
+    if request.environment_name and workspace_root and remote_activation is None and not request.git_isolated:
+        try:
+            from backend.services.local_environment_settings import (
+                resolve_environment_config_by_name,
+                select_environment,
+            )
+
+            env_root = Path(workspace_root)
+            resolved_env = await asyncio.to_thread(
+                resolve_environment_config_by_name,
+                env_root,
+                request.environment_name,
+            )
+            if resolved_env is not None:
+                await asyncio.to_thread(select_environment, env_root, str(resolved_env))
+        except Exception:
+            logger.warning(
+                "Failed to bind requested local environment %r for workspace %s",
+                request.environment_name,
+                workspace_root,
+                exc_info=True,
+            )
     if request.git_isolated and not source_fields and not created.worktree_path:
-        isolated = await session.create_isolated_conversation_worktree(created)
+        import inspect
+
+        isolated_kwargs: dict[str, Any] = {"base_branch": request.base_branch}
+        try:
+            create_sig = inspect.signature(session.create_isolated_conversation_worktree)
+            if request.include_uncommitted and "include_uncommitted" in create_sig.parameters:
+                isolated_kwargs["include_uncommitted"] = True
+            if request.environment_name and "environment_name" in create_sig.parameters:
+                isolated_kwargs["environment_name"] = request.environment_name
+        except (TypeError, ValueError):
+            pass
+        isolated = await session.create_isolated_conversation_worktree(
+            created,
+            **isolated_kwargs,
+        )
         if isolated is None:
             # The isolation request failed and the lifecycle owner already
             # reported the concrete error.  Do not continue with a shared
@@ -919,14 +987,17 @@ async def handle_conversation_create(
             )
             if not activated:
                 if session.session_lifecycle.foreground_navigation_is_current():
-                    session.conversation_repo.delete_conversation(created.id)
+                    await to_thread_cancel_safe(session.conversation_repo.delete_conversation, created.id)
                     return True
                 activate = False
         else:
             session.session_lifecycle.clear_workspace_runtime()
         activate = activate and session.session_lifecycle.foreground_navigation_is_current()
+        previous_active_id = str(session.active_conversation_id or "").strip()
         if activate:
             session.active_conversation_id = created.id
+            if session.ws_manager is not None and previous_active_id and previous_active_id != created.id:
+                session.ws_manager.unobserve_conversation_stream(session, previous_active_id)
     is_hydrating = False
     if activate:
         is_hydrating = bool(
@@ -1057,6 +1128,10 @@ async def handle_conversation_clone(session: "WebSocketSession", data: dict[str,
         previous_active_id = session.active_conversation_id
         session.active_conversation_id = clone.id
         if await session.switch_workspace_for_conversation(clone, announce=False):
+            if session.ws_manager is not None:
+                if previous_active_id and previous_active_id != clone.id:
+                    session.ws_manager.unobserve_conversation_stream(session, previous_active_id)
+                await session.ws_manager.observe_conversation_stream(session, clone.id)
             is_hydrating = session.load_active_conversation_snapshot(
                 clone.id, clone.context_snapshot, snapshot_revision=clone.revision, notify=True, defer_start=True,
             )
@@ -1101,12 +1176,20 @@ async def handle_conversation_clone(session: "WebSocketSession", data: dict[str,
 async def handle_conversation_merge(session: "WebSocketSession", data: dict[str, Any]) -> bool:
     """Fast-forward a branch into its direct parent, with explicit conflicts."""
     source_id = str(data.get("conversation_id") or session.active_conversation_id or "").strip()
-    source = session.conversation_repo.get_conversation(source_id) if source_id else None
+    source = (
+        await to_thread_cancel_safe(session.conversation_repo.get_conversation, source_id)
+        if source_id
+        else None
+    )
     if source is None:
         await emit_conversation_not_found(session, source_id)
         return True
     target_id = str(data.get("target_conversation_id") or source.parent_conversation_id or "").strip()
-    target = session.conversation_repo.get_conversation(target_id) if target_id else None
+    target = (
+        await to_thread_cancel_safe(session.conversation_repo.get_conversation, target_id)
+        if target_id
+        else None
+    )
     if target is None:
         await emit_conversation_not_found(session, target_id)
         return True
@@ -1147,31 +1230,49 @@ async def handle_conversation_merge(session: "WebSocketSession", data: dict[str,
         "conversation_not_found": "Merge stopped: a session no longer exists.",
     }
     level = "success" if status in {"merged", "already_up_to_date"} and not attachment_merge_error else "warning"
-    active_target_merged = status == "merged" and updated_target is not None and session.active_conversation_id == updated_target.id
-    if active_target_merged and updated_target is not None:
+    projection_errors: list[str] = []
+    if status == "merged" and updated_target is not None:
         from backend.services.conversation_payload_service import build_conversation_switched_payload
 
-        is_hydrating = session.load_active_conversation_snapshot(
-            updated_target.id,
-            updated_target.context_snapshot,
-            snapshot_revision=updated_target.revision,
-            notify=True,
-            defer_start=True,
-        )
-        await session.send_payload(
-            await asyncio.to_thread(build_conversation_switched_payload,
-                updated_target,
-                is_hydrating=is_hydrating,
-                runtime_snapshot=session.runtime_snapshot(),
-                artifact_store=session.artifact_store,
-            ),
-            log_context="conversation.switched",
-        )
-        if is_hydrating:
-            session.start_active_conversation_hydration(updated_target.id)
-    projection_errors: list[str] = []
+        for live_session in _all_live_sessions(session):
+            if not getattr(live_session, "is_connected", True):
+                continue
+            if live_session.active_conversation_id != updated_target.id:
+                continue
+            live_session_id = str(getattr(live_session, "session_id", "") or "unknown")
+            try:
+                is_hydrating = live_session.load_active_conversation_snapshot(
+                    updated_target.id,
+                    updated_target.context_snapshot,
+                    snapshot_revision=updated_target.revision,
+                    notify=True,
+                    defer_start=True,
+                )
+                payload = await asyncio.to_thread(
+                    build_conversation_switched_payload,
+                    updated_target,
+                    is_hydrating=is_hydrating,
+                    runtime_snapshot=live_session.runtime_snapshot(),
+                    artifact_store=live_session.artifact_store,
+                )
+                sent = await await_with_deadline(
+                    live_session.send_payload(payload, log_context="conversation.switched"),
+                    timeout=CANCELLATION_DRAIN_TIMEOUT_SECONDS,
+                    label=f"conversation.switched merge refresh for session {live_session_id}",
+                )
+                if sent is False:
+                    projection_errors.append(f"{live_session_id}:conversation.switched")
+                elif is_hydrating:
+                    live_session.start_active_conversation_hydration(updated_target.id)
+            except Exception:
+                logger.exception(
+                    "Failed to refresh merged conversation %s for session %s",
+                    updated_target.id,
+                    live_session_id,
+                )
+                projection_errors.append(f"{live_session_id}:conversation.switched")
     if status in {"merged", "already_up_to_date"}:
-        projection_errors = await _broadcast_conversation_lists(session)
+        projection_errors.extend(await _broadcast_conversation_lists(session))
     merge_message = messages.get(status, f"Merge stopped: {status}")
     if attachment_merge_error:
         merge_message = (
@@ -1196,7 +1297,11 @@ async def handle_conversation_merge(session: "WebSocketSession", data: dict[str,
 
 async def handle_conversation_export(session: "WebSocketSession", data: dict[str, Any]) -> bool:
     source_id = str(data.get("conversation_id") or session.active_conversation_id or "").strip()
-    record = session.conversation_repo.get_conversation(source_id) if source_id else None
+    record = (
+        await to_thread_cancel_safe(session.conversation_repo.get_conversation, source_id)
+        if source_id
+        else None
+    )
     if record is None:
         await emit_conversation_not_found(session, source_id)
         return True
@@ -1304,12 +1409,16 @@ async def _publish_conversation_switch(
         await session.emit_command_result("conversation.switch", "A newer selection replaced this request.", level="warning",
                                           data={"conversation_id": target.id, "activated": False, "superseded": True})
         return
+    previous_active_id = str(session.active_conversation_id or "").strip()
     session.active_conversation_id = target.id
+    if session.ws_manager is not None and previous_active_id and previous_active_id != target.id:
+        session.ws_manager.unobserve_conversation_stream(session, previous_active_id)
     session.permission_context = session.permission_context_for_conversation(target, source="conversation.switch")
     if not await refresh_selection(target.id):
         return
     initial_view_delivered = False
     initial_connection_generation = session.connection_generation
+    stream_observed = False
 
     async def restored(owner: str) -> None:
         if owner != session.active_conversation_id or not session.session_lifecycle.foreground_navigation_is_current():
@@ -1354,7 +1463,10 @@ async def _publish_conversation_switch(
                 and session.session_lifecycle.foreground_navigation_is_current()):
             session.session_lifecycle.schedule_runtime_capabilities(source="workspace.activate.conversation.switch")
         if data.get("_reemit_pending", True):
-            await session.reemit_pending_state(conversation_id=owner)
+            await session.reemit_pending_state(
+                conversation_id=owner,
+                observe=not stream_observed,
+            )
 
     # Empty transcripts are common for the first message of a new draft. Load
     # their actual checkpoint once under the same projection boundary used by
@@ -1375,6 +1487,7 @@ async def _publish_conversation_switch(
             if not pending_hydration:
                 if session.ws_manager is not None:
                     await session.ws_manager.observe_conversation_stream(session, target.id)
+                    stream_observed = True
                 await restored(target.id)
                 return
     else:
@@ -1389,6 +1502,7 @@ async def _publish_conversation_switch(
     if session.session_lifecycle.foreground_navigation_is_current() and session.active_conversation_id == target.id:
         if session.ws_manager is not None:
             await session.ws_manager.observe_conversation_stream(session, target.id)
+            stream_observed = True
         session.start_active_conversation_hydration(target.id)
 
 
@@ -1413,6 +1527,7 @@ def _clear_context_builder(session: "WebSocketSession", *, reason: str) -> None:
 
 
 def _clear_active_conversation_runtime(session: "WebSocketSession") -> None:
+    previous_active_id = str(session.active_conversation_id or "").strip()
     _clear_context_builder(session, reason="active conversation reset")
     try:
         session.session_lifecycle.clear_workspace_runtime()
@@ -1422,6 +1537,8 @@ def _clear_active_conversation_runtime(session: "WebSocketSession") -> None:
             "Failed to clear workspace runtime during active conversation reset"
         ) from exc
     session.active_conversation_id = None
+    if session.ws_manager is not None and previous_active_id:
+        session.ws_manager.unobserve_conversation_stream(session, previous_active_id)
 
 
 async def _activate_conversation_or_blank(
@@ -1484,7 +1601,10 @@ async def handle_conversation_list(session: "WebSocketSession", data: dict[str, 
     if preferred:
         await _activate_conversation_or_blank(session, preferred)
     elif session.active_conversation_id:
-        active = session.conversation_repo.get_conversation_summary(session.active_conversation_id)
+        active = await to_thread_cancel_safe(
+            session.conversation_repo.get_conversation_summary,
+            session.active_conversation_id,
+        )
         if active is None or getattr(active, "archived", False):
             await _activate_conversation_or_blank(session)
     await session.send_conversation_list()
@@ -1492,9 +1612,23 @@ async def handle_conversation_list(session: "WebSocketSession", data: dict[str, 
 
 
 async def handle_conversation_rename(session: "WebSocketSession", data: dict[str, Any]) -> bool:
+    from backend.agent.side_conversation import is_temporary_side_chat_record
     from backend.services.conversation_payload_service import parse_conversation_rename_request
 
     request = parse_conversation_rename_request(data)
+    existing = await to_thread_cancel_safe(
+        session.conversation_repo.get_conversation_summary, request.conversation_id
+    )
+    if is_temporary_side_chat_record(existing):
+        from backend.ws.command_results import emit_command_error
+
+        await emit_command_error(
+            session,
+            "conversation.rename",
+            "Temporary side conversations cannot be renamed.",
+            data={"conversation_id": request.conversation_id, "reason": "temporary_side_chat"},
+        )
+        return True
     try:
         updated = await to_thread_cancel_safe(
             session.conversation_repo.rename_conversation, request.conversation_id, request.title,
@@ -1590,7 +1724,7 @@ async def handle_conversation_archive(session: "WebSocketSession", data: dict[st
     if not scheduler_stopped or not all(runs_stopped) or not app_server_stopped:
         await session.emit_command_result(
             "conversation.archive",
-            "本会话的任务仍在退出，归档尚未完成，请稍后重试。",
+            t_api("ws.archive.tasks_exiting", locale=session_locale(session)),
             level="error",
             data={
                 "conversation_id": conversation_id,
@@ -1608,7 +1742,7 @@ async def handle_conversation_archive(session: "WebSocketSession", data: dict[st
     if mutation_claim is None:
         await session.emit_command_result(
             "conversation.archive",
-            "本会话仍有执行任务，归档尚未完成，请稍后重试。",
+            t_api("ws.archive.tasks_active", locale=session_locale(session)),
             level="error",
             data={
                 "conversation_id": conversation_id,
@@ -1647,7 +1781,7 @@ async def handle_conversation_archive(session: "WebSocketSession", data: dict[st
         if not resources_stopped or remaining_resources:
             await session.emit_command_result(
                 "conversation.archive",
-                "本会话的终端或关联进程仍在退出，归档尚未完成，请稍后重试。",
+                t_api("ws.archive.resources_exiting", locale=session_locale(session)),
                 level="error",
                 data={"conversation_id": conversation_id, "reason": "runtime_resource_active",
                       "resources": remaining_resources, "retryable": True},
@@ -1660,7 +1794,7 @@ async def handle_conversation_archive(session: "WebSocketSession", data: dict[st
                 response = await _request_conversation_resource_cleanup(owner, target, operation="archive")
                 if response.get("action") != "approve":
                     await session.emit_command_result(
-                        "conversation.archive", response.get("guidance") or "本地终端仍在退出，归档尚未完成。",
+                        "conversation.archive", response.get("guidance") or t_api("ws.archive.client_terminal_exiting", locale=session_locale(session)),
                         level="error", data={"conversation_id": conversation_id,
                                              "reason": response.get("reason") or "client_resource_active", "retryable": True},
                     )
@@ -1668,7 +1802,7 @@ async def handle_conversation_archive(session: "WebSocketSession", data: dict[st
         if not await _close_conversation_mcp_apps(session, conversation_id):
             await session.emit_command_result(
                 "conversation.archive",
-                "本会话的应用视图或请求仍在退出，归档尚未完成，请稍后重试。",
+                t_api("ws.archive.mcp_app_exiting", locale=session_locale(session)),
                 level="error",
                 data={
                     "conversation_id": conversation_id,
@@ -1728,9 +1862,9 @@ async def handle_conversation_archive(session: "WebSocketSession", data: dict[st
         await session.emit_command_result(
             "conversation.archive",
             (
-                "会话已归档，部分窗口需要重新同步。"
+                t_api("ws.archive.completed_resync_needed", locale=session_locale(session))
                 if projection_errors
-                else "会话已归档。"
+                else t_api("ws.archive.completed", locale=session_locale(session))
             ),
             level="warning" if projection_errors else "success",
             data={
@@ -1873,7 +2007,7 @@ async def _run_conversation_delete_background(
         if session.is_connected:
             await session.emit_command_result(
                 "conversation.delete",
-                "会话删除失败，原会话已保留，可稍后重试。",
+                t_api("ws.delete.failed_retained", locale=session_locale(session)),
                 level="error",
                 data={
                     "conversation_id": conversation_id,
@@ -2161,14 +2295,47 @@ async def _handle_conversation_delete_after_run_fence(
             )
             return True
     if request.client_resource_cleanup:
-        response = await _request_conversation_resource_cleanup(session, target)
-        if response.get("action") != "approve":
-            await session.emit_command_result(
-                "conversation.delete", response.get("guidance") or "Local resources could not be closed; the conversation was kept.",
-                level="error", data={"conversation_id": request.conversation_id,
-                                     "reason": response.get("reason") or "client_resource_active", "retryable": True},
+        target_roots = {
+            str(candidate).strip()
+            for candidate in (
+                getattr(target, "execution_cwd", ""),
+                getattr(target, "worktree_path", ""),
+                getattr(target, "workspace_root", ""),
             )
-            return True
+            if str(candidate or "").strip()
+        }
+
+        def _owner_cleanup_priority(owner: "WebSocketSession") -> tuple[int, int] | None:
+            if not getattr(owner, "is_connected", True):
+                return None
+            is_viewing_target = owner.active_conversation_id == target.id
+            owner_root = ""
+            lifecycle_obj = getattr(owner, "session_lifecycle", None)
+            if lifecycle_obj is not None and callable(getattr(lifecycle_obj, "current_workspace_root", None)):
+                raw_root = lifecycle_obj.current_workspace_root()
+                owner_root = str(raw_root) if raw_root is not None else ""
+            matches_workspace = bool(owner_root and owner_root in target_roots)
+            if not (owner is session or is_viewing_target or matches_workspace):
+                return None
+            # Check sessions actively viewing the target (and the initiating session) first
+            # so any window with unsaved editors rejects before teardown touches host resources.
+            return (0 if is_viewing_target else 1, 0 if owner is session else 1)
+
+        scoped_owners: list[tuple[tuple[int, int], "WebSocketSession"]] = []
+        for owner in owner_sessions:
+            priority = _owner_cleanup_priority(owner)
+            if priority is not None:
+                scoped_owners.append((priority, owner))
+        scoped_owners.sort(key=lambda pair: pair[0])
+        for _priority, owner in scoped_owners:
+            response = await _request_conversation_resource_cleanup(owner, target)
+            if response.get("action") != "approve":
+                await session.emit_command_result(
+                    "conversation.delete", response.get("guidance") or "Local resources could not be closed; the conversation was kept.",
+                    level="error", data={"conversation_id": request.conversation_id,
+                                         "reason": response.get("reason") or "client_resource_active", "retryable": True},
+                )
+                return True
     if not await _close_conversation_mcp_apps(session, request.conversation_id):
         await session.emit_command_result(
             "conversation.delete",
@@ -2327,7 +2494,7 @@ async def handle_conversation_worktree_cleanup(session: "WebSocketSession", data
         await emit_command_error(session, "conversation.worktree.cleanup", exc)
         return True
     conversation_id = str(data.get("conversation_id", "")).strip()
-    target = session.conversation_repo.get_conversation(conversation_id)
+    target = await to_thread_cancel_safe(session.conversation_repo.get_conversation, conversation_id)
     if target is None:
         await emit_conversation_not_found(session, conversation_id)
         return True
@@ -2373,7 +2540,7 @@ async def handle_conversation_worktree_cleanup(session: "WebSocketSession", data
         return True
 
     try:
-        target = session.conversation_repo.get_conversation(conversation_id)
+        target = await to_thread_cancel_safe(session.conversation_repo.get_conversation, conversation_id)
         if target is None:
             await emit_conversation_not_found(session, conversation_id)
             return True
@@ -2501,7 +2668,7 @@ async def handle_conversation_worktree_handoff_preflight(session: "WebSocketSess
     from backend.services.conversation_worktree_handoff_service import build_handoff_preflight
 
     conversation_id = str(data.get("conversation_id") or "").strip()
-    target = session.conversation_repo.get_conversation(conversation_id)
+    target = await to_thread_cancel_safe(session.conversation_repo.get_conversation, conversation_id)
     if target is None:
         await emit_conversation_not_found(session, conversation_id)
         return True
@@ -2514,6 +2681,8 @@ async def handle_conversation_worktree_handoff_preflight(session: "WebSocketSess
         has_running_turn=_conversation_has_active_run(session, conversation_id),
         dirty_action=str(data.get("dirty_action") or "block"),
         local_branch=str(data.get("local_branch") or ""),
+        branch_name=str(data.get("branch_name") or ""),
+        existing_worktree_path=str(data.get("existing_worktree_path") or ""),
     )
     preflight = _apply_handoff_runtime_blockers(
         preflight,
@@ -2534,7 +2703,7 @@ async def handle_conversation_worktree_handoff_execute(session: "WebSocketSessio
     )
 
     conversation_id = str(data.get("conversation_id") or "").strip()
-    conversation = session.conversation_repo.get_conversation(conversation_id)
+    conversation = await to_thread_cancel_safe(session.conversation_repo.get_conversation, conversation_id)
     if conversation is None:
         await emit_conversation_not_found(session, conversation_id)
         return True
@@ -2549,15 +2718,22 @@ async def handle_conversation_worktree_handoff_execute(session: "WebSocketSessio
         has_running_turn=_conversation_has_active_run(session, conversation_id),
         dirty_action=dirty_action,
         local_branch=str(data.get("local_branch") or ""),
+        branch_name=str(data.get("branch_name") or ""),
+        existing_worktree_path=str(data.get("existing_worktree_path") or ""),
     )
     preflight = _apply_handoff_runtime_blockers(
         preflight,
         _conversation_activity_blockers(session, conversation_id),
     )
-    if not preflight["allowed"] or str(data.get("fingerprint") or "") != preflight["fingerprint"]:
+    fingerprint_matches = str(data.get("fingerprint") or "") == preflight["fingerprint"]
+    if not preflight["allowed"] or not fingerprint_matches:
+        blocking_msg = next(
+            (str(check.get("message") or "").strip() for check in preflight.get("checks", []) if check.get("severity") == "blocking"),
+            "",
+        )
         await session.emit_command_result(
             "conversation.worktree.handoff.execute",
-            "Workspace changed after preflight; review the checks and try again.",
+            blocking_msg if (fingerprint_matches and blocking_msg) else "Workspace changed after preflight; review the checks and try again.",
             level="warning",
             data={**preflight, "stale": True},
         )
@@ -2617,6 +2793,7 @@ async def _handle_conversation_worktree_handoff_claimed(
     from backend.services.conversation_payload_service import create_isolated_worktree_binding
     from backend.services.conversation_worktree_handoff_service import (
         delete_local_branch,
+        drop_workspace_stash,
         restore_main_checkout,
         restore_workspace_stash,
         stash_workspace_changes,
@@ -2705,138 +2882,208 @@ async def _handle_conversation_worktree_handoff_claimed(
                         "recovery_required": bool(rollback_errors)},
                 )
                 return True
-        creation = await asyncio.to_thread(
-            create_isolated_worktree_binding,
-            conversation,
-            current_workspace_root=source_path,
-            main_worktree_root=session.main_worktree_root,
-            **({"branch": preflight["destination"]["branch"], "new_branch": False} if reuse_branch else {}),
-        )
-        if not creation.created:
-            rollback_errors: list[str] = []
-            checkout_restored = True
-            if reuse_branch:
-                checkout_restored, checkout_error = await to_thread_cancel_safe(
-                    restore_main_checkout, base_root, branch=previous_main_branch, head=previous_main_head,
-                )
-                if not checkout_restored:
-                    rollback_errors.append(f"restore_main_checkout:{checkout_error}")
-                projection_errors = await _switch_active_sessions_to_conversation_workspace(
-                    session, conversation, announce_initiator=False, source="conversation.worktree.handoff.rollback_create",
-                )
-                rollback_errors.extend(f"project_session:{session_id}" for session_id in projection_errors)
-            if stash_ref and checkout_restored:
-                restored, restore_error = await restore_stash_with_bytes(source_path)
-                if not restored:
-                    rollback_errors.append(f"restore_source_stash:{restore_error}")
-            creation_error = getattr(creation, "error_event", None)
-            creation_data = getattr(creation_error, "data", {})
-            creation_message = (
-                str(creation_data.get("message") or "").strip()
-                if isinstance(creation_data, dict)
-                else ""
+        if preflight.get("reuse_existing_worktree"):
+            dest_path = str(preflight["destination"]["path"])
+            dest_branch = str(preflight["destination"].get("branch") or "")
+            updated, binding_warning = await _persist_workspace_binding(
+                session,
+                conversation_id,
+                workspace_root=dest_path,
+                git_branch=dest_branch,
+                worktree_path=dest_path,
+                git_isolated=True,
             )
-            await session.emit_command_result(
-                "conversation.worktree.handoff.execute",
-                creation_message or "Failed to create protected workspace.",
-                level="error",
-                data={
-                    **preflight,
-                    "reason": "worktree_creation_failed",
-                    "stash_ref": stash_ref,
-                    "rollback_completed": not rollback_errors,
-                    "rollback_errors": rollback_errors,
-                    "recovery_required": bool(rollback_errors),
-                },
+            if updated is None:
+                rollback_errors: list[str] = []
+                if stash_ref:
+                    restored, restore_error = await restore_stash_with_bytes(source_path)
+                    if not restored:
+                        rollback_errors.append(f"restore_source_stash:{restore_error}")
+                await session.emit_command_result(
+                    "conversation.worktree.handoff.execute",
+                    binding_warning or "Could not bind conversation to the selected existing worktree.",
+                    level="error",
+                    data={
+                        **preflight,
+                        "reason": "workspace_binding_failed",
+                        "binding_error": binding_warning,
+                        "stash_ref": stash_ref,
+                        "rollback_completed": not rollback_errors,
+                        "rollback_errors": rollback_errors,
+                        "recovery_required": bool(rollback_errors),
+                    },
+                )
+                return True
+            destination_root = Path(dest_path)
+        else:
+            target_branch = str((preflight.get("destination") or {}).get("branch") or "").strip() or None
+            creation = await asyncio.to_thread(
+                create_isolated_worktree_binding,
+                conversation,
+                current_workspace_root=source_path,
+                main_worktree_root=session.main_worktree_root,
+                branch=target_branch,
+                new_branch=not reuse_branch,
             )
-            return True
-        updated, binding_warning = await _persist_workspace_binding(
-            session,
-            conversation_id,
-            workspace_root=creation.workspace_root,
-            git_branch=creation.git_branch,
-            worktree_path=creation.worktree_path,
-            git_isolated=True,
-        )
-        if updated is None:
-            rollback_errors: list[str] = []
-            manager = await to_thread_cancel_safe(WorktreeManager, base_root)
-            worktree_path = Path(creation.worktree_path or creation.workspace_root).resolve()
-            try:
-                removed = bool(await to_thread_cancel_safe(
-                    manager.remove_worktree,
-                    worktree_path,
-                    force=True,
-                    run_environment=False,
-                ))
-            except Exception as exc:
-                removed = False
-                rollback_errors.append(f"remove_created_worktree:{exc}")
-            if not removed and not any(
-                error.startswith("remove_created_worktree:") for error in rollback_errors
-            ):
-                rollback_errors.append("remove_created_worktree:failed")
-            if removed and not reuse_branch:
-                branch_deleted, branch_error = await to_thread_cancel_safe(
-                    delete_local_branch,
-                    base_root,
-                    creation.git_branch,
+            if not creation.created:
+                rollback_errors: list[str] = []
+                retained_removed = True
+                retained_path = str(getattr(creation, "worktree_path", "") or "").strip()
+                if retained_path:
+                    try:
+                        cleanup_manager = await to_thread_cancel_safe(WorktreeManager, base_root)
+                        retained_removed = bool(
+                            await to_thread_cancel_safe(
+                                cleanup_manager.remove_worktree,
+                                Path(retained_path).resolve(),
+                                force=True,
+                                run_environment=False,
+                            )
+                        )
+                    except Exception as exc:
+                        retained_removed = False
+                        rollback_errors.append(f"remove_retained_worktree:{exc}")
+                    if not retained_removed and not any(
+                        err.startswith("remove_retained_worktree:") for err in rollback_errors
+                    ):
+                        rollback_errors.append("remove_retained_worktree:failed")
+                    if retained_removed and not reuse_branch and getattr(creation, "git_branch", ""):
+                        branch_deleted, branch_error = await to_thread_cancel_safe(
+                            delete_local_branch,
+                            base_root,
+                            creation.git_branch,
+                        )
+                        if not branch_deleted:
+                            rollback_errors.append(f"delete_created_branch:{branch_error}")
+                checkout_restored = True
+                if reuse_branch:
+                    if retained_removed:
+                        checkout_restored, checkout_error = await to_thread_cancel_safe(
+                            restore_main_checkout, base_root, branch=previous_main_branch, head=previous_main_head,
+                        )
+                        if not checkout_restored:
+                            rollback_errors.append(f"restore_main_checkout:{checkout_error}")
+                    else:
+                        checkout_restored = False
+                    projection_errors = await _switch_active_sessions_to_conversation_workspace(
+                        session, conversation, announce_initiator=False, source="conversation.worktree.handoff.rollback_create",
+                    )
+                    rollback_errors.extend(f"project_session:{session_id}" for session_id in projection_errors)
+                if stash_ref and checkout_restored:
+                    restored, restore_error = await restore_stash_with_bytes(source_path)
+                    if not restored:
+                        rollback_errors.append(f"restore_source_stash:{restore_error}")
+                creation_error = getattr(creation, "error_event", None)
+                creation_data = getattr(creation_error, "data", {})
+                creation_message = (
+                    str(creation_data.get("message") or "").strip()
+                    if isinstance(creation_data, dict)
+                    else ""
                 )
-                if not branch_deleted:
-                    rollback_errors.append(f"delete_created_branch:{branch_error}")
-            checkout_restored = not reuse_branch
-            if reuse_branch and removed:
-                checkout_restored, checkout_error = await to_thread_cancel_safe(
-                    restore_main_checkout, base_root, branch=previous_main_branch, head=previous_main_head,
+                await session.emit_command_result(
+                    "conversation.worktree.handoff.execute",
+                    creation_message or "Failed to create protected workspace.",
+                    level="error",
+                    data={
+                        **preflight,
+                        "reason": "worktree_creation_failed",
+                        "stash_ref": stash_ref,
+                        "rollback_completed": not rollback_errors,
+                        "rollback_errors": rollback_errors,
+                        "recovery_required": bool(rollback_errors),
+                    },
                 )
-                if not checkout_restored:
-                    rollback_errors.append(f"restore_main_checkout:{checkout_error}")
-            if reuse_branch:
-                projection_errors = await _switch_active_sessions_to_conversation_workspace(
-                    session, conversation, announce_initiator=False, source="conversation.worktree.handoff.rollback_binding",
-                )
-                rollback_errors.extend(f"project_session:{session_id}" for session_id in projection_errors)
-            if stash_ref and checkout_restored:
-                restored, restore_error = await restore_stash_with_bytes(source_path)
-                if not restored:
-                    rollback_errors.append(f"restore_source_stash:{restore_error}")
-            await session.emit_command_result(
-                "conversation.worktree.handoff.execute",
-                (
-                    "The workspace binding could not be committed; the original local checkout was restored."
-                    if not rollback_errors
-                    else "The workspace binding failed and automatic rollback needs manual recovery."
-                ),
-                level="error",
-                data={
-                    **preflight,
-                    "reason": "workspace_binding_failed",
-                    "binding_error": binding_warning,
-                    "stash_ref": stash_ref,
-                    "rollback_completed": not rollback_errors,
-                    "rollback_errors": rollback_errors,
-                    "recovery_required": bool(rollback_errors),
-                },
+                return True
+            updated, binding_warning = await _persist_workspace_binding(
+                session,
+                conversation_id,
+                workspace_root=creation.workspace_root,
+                git_branch=creation.git_branch,
+                worktree_path=creation.worktree_path,
+                git_isolated=True,
             )
-            return True
+            if updated is None:
+                rollback_errors: list[str] = []
+                manager = await to_thread_cancel_safe(WorktreeManager, base_root)
+                worktree_path = Path(creation.worktree_path or creation.workspace_root).resolve()
+                try:
+                    removed = bool(await to_thread_cancel_safe(
+                        manager.remove_worktree,
+                        worktree_path,
+                        force=True,
+                        run_environment=False,
+                    ))
+                except Exception as exc:
+                    removed = False
+                    rollback_errors.append(f"remove_created_worktree:{exc}")
+                if not removed and not any(
+                    error.startswith("remove_created_worktree:") for error in rollback_errors
+                ):
+                    rollback_errors.append("remove_created_worktree:failed")
+                if removed and not reuse_branch:
+                    branch_deleted, branch_error = await to_thread_cancel_safe(
+                        delete_local_branch,
+                        base_root,
+                        creation.git_branch,
+                    )
+                    if not branch_deleted:
+                        rollback_errors.append(f"delete_created_branch:{branch_error}")
+                checkout_restored = not reuse_branch
+                if reuse_branch and removed:
+                    checkout_restored, checkout_error = await to_thread_cancel_safe(
+                        restore_main_checkout, base_root, branch=previous_main_branch, head=previous_main_head,
+                    )
+                    if not checkout_restored:
+                        rollback_errors.append(f"restore_main_checkout:{checkout_error}")
+                if reuse_branch:
+                    projection_errors = await _switch_active_sessions_to_conversation_workspace(
+                        session, conversation, announce_initiator=False, source="conversation.worktree.handoff.rollback_binding",
+                    )
+                    rollback_errors.extend(f"project_session:{session_id}" for session_id in projection_errors)
+                if stash_ref and checkout_restored:
+                    restored, restore_error = await restore_stash_with_bytes(source_path)
+                    if not restored:
+                        rollback_errors.append(f"restore_source_stash:{restore_error}")
+                await session.emit_command_result(
+                    "conversation.worktree.handoff.execute",
+                    (
+                        "The workspace binding could not be committed; the original local checkout was restored."
+                        if not rollback_errors
+                        else "The workspace binding failed and automatic rollback needs manual recovery."
+                    ),
+                    level="error",
+                    data={
+                        **preflight,
+                        "reason": "workspace_binding_failed",
+                        "binding_error": binding_warning,
+                        "stash_ref": stash_ref,
+                        "rollback_completed": not rollback_errors,
+                        "rollback_errors": rollback_errors,
+                        "recovery_required": bool(rollback_errors),
+                    },
+                )
+                return True
+            destination_root = Path(creation.workspace_root)
         if binding_warning:
             handoff_warnings.append(
                 "The workspace binding committed, but storage reported a recoverable warning."
             )
             preflight = {**preflight, "binding_warning": binding_warning}
         if stash_ref:
-            restored, error = await restore_stash_with_bytes(Path(creation.workspace_root))
+            restored, error = await restore_stash_with_bytes(destination_root)
             if not restored:
                 handoff_warnings.append(
-                    "The new worktree was created, but restoring stashed changes conflicted. "
+                    "The target worktree is ready, but restoring stashed changes conflicted. "
                     "The stash is retained for recovery."
                 )
                 preflight = {
                     **preflight,
                     "stash_ref": stash_ref,
                     "stash_error": error,
-                    "workspace_root": creation.workspace_root,
+                    "workspace_root": str(destination_root),
                 }
+            else:
+                await to_thread_cancel_safe(drop_workspace_stash, base_root, stash_ref)
     else:
         base_root = await to_thread_cancel_safe(session.main_worktree_root, source_path)
         branch = str(getattr(conversation, "git_branch", "") or "").strip()
@@ -3044,6 +3291,8 @@ async def _handle_conversation_worktree_handoff_claimed(
                     "stash_error": error,
                     "workspace_root": str(base_root),
                 }
+            else:
+                await to_thread_cancel_safe(drop_workspace_stash, base_root, stash_ref)
 
     projection_errors = await _switch_active_sessions_to_conversation_workspace(
         session,
@@ -3110,7 +3359,7 @@ async def _persist_workspace_binding(
             "Failed to persist workspace binding for %s",
             conversation_id,
         )
-        current = session.conversation_repo.get_conversation(conversation_id)
+        current = await to_thread_cancel_safe(session.conversation_repo.get_conversation, conversation_id)
         if current is not None and (
             str(getattr(current, "workspace_root", "") or "") == str(workspace_root or "")
             and str(getattr(current, "git_branch", "") or "") == str(git_branch or "")
@@ -3120,7 +3369,7 @@ async def _persist_workspace_binding(
             return current, str(exc)
         return None, str(exc)
     if updated is None:
-        current = session.conversation_repo.get_conversation(conversation_id)
+        current = await to_thread_cancel_safe(session.conversation_repo.get_conversation, conversation_id)
         if current is not None and (
             str(getattr(current, "workspace_root", "") or "") == str(workspace_root or "")
             and str(getattr(current, "git_branch", "") or "") == str(git_branch or "")
@@ -3216,7 +3465,7 @@ async def handle_conversation_clear(session: "WebSocketSession", data: dict[str,
             data={"reason": "no_active_conversation"},
         )
         return True
-    target = session.conversation_repo.get_conversation(request.conversation_id)
+    target = await to_thread_cancel_safe(session.conversation_repo.get_conversation, request.conversation_id)
     if target is None:
         await session.emit_command_result(
             "clear",
@@ -3398,7 +3647,10 @@ async def handle_conversation_clear(session: "WebSocketSession", data: dict[str,
             if not owner_session.is_connected or request.conversation_id != owner_session.active_conversation_id:
                 continue
             _clear_context_builder(owner_session, reason="conversation.clear")
-            current = owner_session.conversation_repo.get_conversation(request.conversation_id)
+            current = await to_thread_cancel_safe(
+                owner_session.conversation_repo.get_conversation,
+                request.conversation_id,
+            )
             if current is None:
                 cleanup_errors.append(f"{owner_session.session_id}:reload")
                 continue
@@ -3427,6 +3679,11 @@ async def handle_conversation_clear(session: "WebSocketSession", data: dict[str,
                     request.conversation_id,
                     owner_session.session_id,
                 )
+        _replay_counts, replay_errors = await _purge_conversation_replay_state(
+            session,
+            request.conversation_id,
+        )
+        cleanup_errors.extend(replay_errors)
         cleanup_errors.extend(
             f"{session_id}:conversation_list"
             for session_id in await _broadcast_conversation_lists(session)
@@ -3473,9 +3730,19 @@ async def handle_conversation_truncate(session: "WebSocketSession", data: dict[s
         )
         return True
 
-    target = session.conversation_repo.get_conversation(request.conversation_id)
+    target = await to_thread_cancel_safe(session.conversation_repo.get_conversation, request.conversation_id)
     if target is None:
         await emit_conversation_not_found(session, request.conversation_id)
+        return True
+    from backend.agent.side_conversation import is_temporary_side_chat_record
+
+    if is_temporary_side_chat_record(target):
+        await session.emit_command_result(
+            "conversation.truncate",
+            "Temporary side conversations cannot rewind or edit inherited history.",
+            level="error",
+            data={"conversation_id": request.conversation_id, "reason": "temporary_side_chat"},
+        )
         return True
     mutation_claim = _try_claim_conversation_mutation(
         session,
@@ -3511,6 +3778,21 @@ async def _handle_conversation_truncate_claimed(
         build_conversation_truncated_outcome,
     )
 
+    from backend.ws.conversation_activity import live_subagent_count
+
+    if live_subagent_count(request.conversation_id):
+        await session.emit_command_result(
+            "conversation.truncate",
+            "Stop the conversation's live subagents before rewinding this conversation.",
+            level="error",
+            data={
+                "conversation_id": request.conversation_id,
+                "reason": "subagent_active",
+                "retryable": True,
+            },
+        )
+        return True
+
     updated = session.conversation_runtime.rewind_to_user_turn(
         conversation=target,
         retry_from_message_id=request.message_id,
@@ -3528,16 +3810,82 @@ async def _handle_conversation_truncate_claimed(
         )
         return True
 
+    cancelled_queued_items: list[dict[str, Any]] = []
+    seen_queued_keys: set[tuple[str, str, str]] = set()
     for owner_session in _all_resource_sessions(session):
+        queued_snapshot = list(owner_session.run_manager.queued_user_message_snapshot(request.conversation_id))
+        owner_session.run_manager.clear_user_message_queue(request.conversation_id)
+        for queued_item in queued_snapshot:
+            dedupe_key = (
+                str(queued_item.get("message_id") or "").strip(),
+                str(queued_item.get("user_message_id") or "").strip(),
+                str(queued_item.get("client_command_id") or "").strip(),
+            )
+            if dedupe_key in seen_queued_keys:
+                continue
+            seen_queued_keys.add(dedupe_key)
+            cancelled_queued_items.append(queued_item)
         guardian = owner_session.__dict__.get("_conversation_guardian_hosts", {}).pop(request.conversation_id, None)
         if guardian is not None:
             with suppress(Exception):
                 await guardian.aclose()
 
+    if session.ws_manager is not None:
+        from backend.ws.passive_context import reset_passive_context_key
+
+        reset_targets: list[Any] = []
+        store_id = session.conversation_repo.store_instance_id()
+        thread_runtime = session.ws_manager.execution_contexts.thread_runtime_for(store_id, request.conversation_id)
+        if thread_runtime is not None:
+            reset_targets.append(thread_runtime)
+        exec_ctx = session.ws_manager.execution_contexts.context_for(request.conversation_id)
+        if exec_ctx is not None and getattr(exec_ctx, "thread_runtime", None) is not None:
+            if exec_ctx.thread_runtime not in reset_targets:
+                reset_targets.append(exec_ctx.thread_runtime)
+        for runtime_obj in reset_targets:
+            reset_passive_context_key(runtime_obj)
+
+    # Purge stale pre-truncation replay entries BEFORE emitting post-truncation
+    # queue cancellation and conversation.switched events so reconnects replay them.
+    await _purge_conversation_replay_state(session, request.conversation_id)
+
+    if cancelled_queued_items:
+        execution_owner = (
+            session.ws_manager.execution_session_for_conversation(request.conversation_id)
+            if session.ws_manager is not None
+            else None
+        )
+        for index, queued_item in enumerate(cancelled_queued_items):
+            user_msg_id = str(queued_item.get("user_message_id") or "").strip()
+            msg_id = str(
+                queued_item.get("message_id")
+                or user_msg_id
+                or queued_item.get("client_command_id")
+                or f"truncated:{index}"
+            ).strip()
+            event = AgentEvent.user_message_queue_updated(
+                status="cancelled",
+                conversation_id=request.conversation_id,
+                message_id=msg_id,
+                user_message_id=user_msg_id,
+                reason="conversation_truncated",
+            )
+            if execution_owner is not None and getattr(execution_owner, "is_connected", True):
+                await execution_owner.send_event(event)
+            else:
+                for live_session in _all_live_sessions(session):
+                    if not getattr(live_session, "is_connected", True):
+                        continue
+                    with suppress(Exception):
+                        await live_session.send_event(event)
+
     for owner_session in _all_live_sessions(session):
         if request.conversation_id != owner_session.active_conversation_id:
             continue
-        current = owner_session.conversation_repo.get_conversation(request.conversation_id)
+        current = await to_thread_cancel_safe(
+            owner_session.conversation_repo.get_conversation,
+            request.conversation_id,
+        )
         if current is None:
             continue
         owner_session.load_active_conversation_snapshot(current.id, current.context_snapshot, snapshot_revision=current.revision)
@@ -3564,7 +3912,35 @@ async def _handle_conversation_truncate_claimed(
             )
 
     # Truncation removes transcript content like delete/clear/archive do;
-    # forgetting follows the same unconditional scheduling they use.
+    # prune orphaned attachments no longer referenced in the rewound transcript
+    # and schedule forgetting.
+    from backend.services.chat_api_service import transcript_attachment_ids
+
+    dropped_attachment_ids = (
+        transcript_attachment_ids(getattr(target, "transcript", []))
+        - transcript_attachment_ids(getattr(updated, "transcript", []))
+    )
+    if dropped_attachment_ids and getattr(session, "attachment_store", None) is not None:
+        truncate_ws = str(
+            session.session_lifecycle.workspace_root_for_conversation(updated) or ""
+        )
+        truncate_art_store = getattr(session, "artifact_store", None)
+        for orphan_id in dropped_attachment_ids:
+            with suppress(Exception):
+                await asyncio.to_thread(
+                    session.attachment_store.delete_one,
+                    orphan_id,
+                    conversation_id=request.conversation_id,
+                    workspace_root=truncate_ws,
+                )
+            if truncate_art_store is not None and callable(getattr(truncate_art_store, "delete_one", None)):
+                with suppress(Exception):
+                    await asyncio.to_thread(
+                        truncate_art_store.delete_one,
+                        orphan_id,
+                        conversation_id=request.conversation_id,
+                        workspace_root=truncate_ws,
+                    )
     _schedule_long_term_memory_forgetting(session, updated)
 
     projection_errors = await _broadcast_conversation_lists(session)
@@ -3586,7 +3962,7 @@ async def handle_conversation_memory_mode_set(session: "WebSocketSession", data:
     from backend.services.conversation_payload_service import parse_conversation_memory_mode_request
 
     request = parse_conversation_memory_mode_request(data, active_conversation_id=str(session.active_conversation_id or ""))
-    existing = session.conversation_repo.get_conversation(request.conversation_id)
+    existing = await to_thread_cancel_safe(session.conversation_repo.get_conversation, request.conversation_id)
     if existing is None:
         await emit_conversation_not_found(session, request.conversation_id)
         from backend.ws.command_results import emit_command_error
@@ -3594,7 +3970,7 @@ async def handle_conversation_memory_mode_set(session: "WebSocketSession", data:
             session,
             "conversation.memory_mode.set",
             f"Conversation '{request.conversation_id}' not found",
-            data={"conversation_id": request.conversation_id},
+            data={"conversation_id": request.conversation_id, "applied": False},
         )
         return True
 
@@ -3606,6 +3982,7 @@ async def handle_conversation_memory_mode_set(session: "WebSocketSession", data:
             data={
                 "conversation_id": request.conversation_id,
                 "reason": "invalid_memory_mode",
+                "applied": False,
             },
         )
         return True
@@ -3615,7 +3992,11 @@ async def handle_conversation_memory_mode_set(session: "WebSocketSession", data:
             "conversation.memory_mode.set",
             "Stop the active agent run before changing long-term memory eligibility.",
             level="warning",
-            data={"conversation_id": request.conversation_id, "reason": "run_active"},
+            data={
+                "conversation_id": request.conversation_id,
+                "reason": "run_active",
+                "applied": False,
+            },
         )
         return True
     mutation_claim = _try_claim_conversation_mutation(
@@ -3632,6 +4013,7 @@ async def handle_conversation_memory_mode_set(session: "WebSocketSession", data:
                 "conversation_id": request.conversation_id,
                 "reason": "run_active",
                 "retryable": True,
+                "applied": False,
             },
         )
         return True
@@ -3642,6 +4024,13 @@ async def handle_conversation_memory_mode_set(session: "WebSocketSession", data:
         )
         if updated is None:
             await emit_conversation_not_found(session, request.conversation_id)
+            from backend.ws.command_results import emit_command_error
+            await emit_command_error(
+                session,
+                "conversation.memory_mode.set",
+                f"Conversation '{request.conversation_id}' not found",
+                data={"conversation_id": request.conversation_id, "applied": False},
+            )
             return True
         projection_errors = await _broadcast_conversation_lists(session)
         await session.emit_command_result(
@@ -3654,6 +4043,7 @@ async def handle_conversation_memory_mode_set(session: "WebSocketSession", data:
             level="warning" if projection_errors else "info",
             data={
                 "conversation_id": request.conversation_id,
+                "applied": True,
                 "memory_mode": updated.memory_mode,
                 "memory_polluted": bool(updated.memory_polluted),
                 "memory_pollution_sources": list(updated.memory_pollution_sources),
@@ -3701,6 +4091,7 @@ def _schedule_long_term_memory_forgetting(
                 getattr(getattr(session.config, "token_budget", None), "total", 0)
                 or 0
             ),
+            settings=config.memories,
         )
         from backend.ws.agent_runner import _lease_session_llm_for_task
 
@@ -3765,7 +4156,7 @@ async def _handle_memory_reset_impl(session: "WebSocketSession", data: dict[str,
         )
         return True
 
-    active_conversation_ids = _memory_reset_active_conversation_ids(session)
+    active_conversation_ids = await to_thread_cancel_safe(_memory_reset_active_conversation_ids, session)
     if active_conversation_ids:
         await session.emit_command_result(
             "memory.reset",
@@ -3818,7 +4209,7 @@ async def _handle_memory_reset_impl(session: "WebSocketSession", data: dict[str,
     for owner_session in _all_live_sessions(session):
         active_id = str(owner_session.active_conversation_id or "")
         if active_id:
-            refreshed = owner_session.conversation_repo.get_conversation(active_id)
+            refreshed = await to_thread_cancel_safe(owner_session.conversation_repo.get_conversation, active_id)
             if refreshed is not None:
                 owner_session.load_active_conversation_snapshot(
                     active_id,
@@ -3904,7 +4295,11 @@ async def handle_conversation_permission_mode_set(session: "WebSocketSession", d
         )
         return True
 
-    updated = session.conversation_repo.update_permission_mode(plan.conversation_id, plan.requested)
+    updated = await to_thread_cancel_safe(
+        session.conversation_repo.update_permission_mode,
+        plan.conversation_id,
+        plan.requested,
+    )
     if updated is None:
         await emit_conversation_not_found(session, plan.conversation_id)
         from backend.ws.command_results import emit_command_error
@@ -4025,7 +4420,10 @@ async def handle_conversation_goal_set(session: "WebSocketSession", data: dict[s
     # The permit also fences automatic admission. Validate before preparing
     # accounting, then read the actual owner and persist intent before writing.
     async with session._conversation_projection_lock(conversation_id):
-        target = session.conversation_repo.get_conversation_summary(conversation_id)
+        target = await to_thread_cancel_safe(
+            session.conversation_repo.get_conversation_summary,
+            conversation_id,
+        )
         if target is None:
             await session.emit_command_result("goal", f"Conversation '{conversation_id}' not found.", level="error")
             return True
@@ -4063,20 +4461,35 @@ async def handle_conversation_goal_set(session: "WebSocketSession", data: dict[s
             wall_clock = thread_runtime.goal_wall_clock
             accounting = None
             if run_context is not None:
-                from backend.services.goal_runtime import GoalTurnAccounting
+                from backend.ws.agent_runner import is_plan_collaboration_mode
+
+                stream_state = (getattr(session, "_conversation_streams", {}) or {}).get(conversation_id) or {}
+                plan_collaboration_mode = is_plan_collaboration_mode(
+                    stream_state,
+                    start_request=getattr(run_context, "start_request", None),
+                    conversation=target,
+                )
                 run_context.environment_thread_runtime = thread_runtime
-                if run_context.goal_accounting is None:
-                    run_context.goal_accounting = GoalTurnAccounting(session.conversation_repo, conversation_id,
-                        wall_clock=wall_clock)
-                accounting = run_context.goal_accounting
-                if request.action == "show":
-                    accounting.account()
+                if not plan_collaboration_mode:
+                    from backend.services.goal_runtime import GoalTurnAccounting
+                    if run_context.goal_accounting is None:
+                        run_context.goal_accounting = GoalTurnAccounting(session.conversation_repo, conversation_id,
+                            wall_clock=wall_clock)
+                    accounting = run_context.goal_accounting
+                    if request.action == "show":
+                        accounting.account()
+                    else:
+                        accounting.prepare_external_update()
                 else:
-                    accounting.prepare_external_update()
+                    wall_clock.clear_active(wall_clock.goal_id)
+                    run_context.goal_accounting = None
             else:
                 wall_clock.restore(target.goal)
-                wall_clock.account_idle(session.conversation_repo, conversation_id)
-            target = session.conversation_repo.get_conversation_summary(conversation_id)
+                await to_thread_cancel_safe(wall_clock.account_idle, session.conversation_repo, conversation_id)
+            target = await to_thread_cancel_safe(
+                session.conversation_repo.get_conversation_summary,
+                conversation_id,
+            )
             if target is None:
                 await session.emit_command_result("goal", f"Conversation '{conversation_id}' not found.", level="error")
                 return True
@@ -4130,8 +4543,21 @@ async def handle_conversation_goal_set(session: "WebSocketSession", data: dict[s
                     return True
                 if accounting is not None:
                     accounting.apply_external_update(updated.goal, previous_goal)
-                else:
+                elif run_context is None:
                     wall_clock.restore(updated.goal)
+                if request.action == "clear":
+                    try:
+                        from backend.services.goal_attachment_service import cleanup_goal_attachments_for_conversation
+
+                        ws_root = session.session_lifecycle.workspace_root_for_conversation(target)
+                        await to_thread_cancel_safe(
+                            cleanup_goal_attachments_for_conversation,
+                            conversation_id=conversation_id,
+                            workspace_root=ws_root,
+                            goal=previous_goal,
+                        )
+                    except Exception:
+                        logger.debug("Failed to clean goal attachment directory on WS clear", exc_info=True)
 
     projection_errors: list[str] = []
     if action.should_update and not getattr(updated, "archived", False):
@@ -4598,7 +5024,7 @@ async def handle_context_compact(session: "WebSocketSession", data: dict[str, An
     state = getattr(session, "last_agent_state", None) if shared_context else None
     if state is not None and state.conversation_id != conversation_id:
         state = None
-    current = session.conversation_repo.get_conversation(conversation_id)
+    current = await to_thread_cancel_safe(session.conversation_repo.get_conversation, conversation_id)
     if current is None:
         error_event = AgentEvent.error(
             "Conversation not found",
@@ -4800,7 +5226,7 @@ async def handle_context_compact(session: "WebSocketSession", data: dict[str, An
                 started = True
                 compaction_item["started_at"] = int(time.time() * 1_000)
                 await session.send_event(AgentEvent(type="conversation.compaction.updated", data={
-                    "conversation_id": conversation_id, "state": "compacting", "summary": "正在压缩上下文。",
+                    "conversation_id": conversation_id, "state": "compacting", "summary": t_api("ws.compaction.running", locale=session_locale(session)),
                     "compaction_item_id": compaction_item["id"],
                 }))
                 await publish_item(compaction_item, "item.started")
@@ -4837,17 +5263,17 @@ async def handle_context_compact(session: "WebSocketSession", data: dict[str, An
                     if started:
                         await publish_interrupted_item()
                     await session.send_event(AgentEvent(type="conversation.compaction.updated", data={
-                        "conversation_id": conversation_id, "state": "failed", "summary": "上下文压缩已取消。",
+                        "conversation_id": conversation_id, "state": "failed", "summary": t_api("ws.compaction.cancelled", locale=session_locale(session)),
                         "compaction_item_id": compaction_item["id"],
                     }))
-                    await emit_command_error(session, "context.compact", "上下文压缩已取消。",
+                    await emit_command_error(session, "context.compact", t_api("ws.compaction.cancelled", locale=session_locale(session)),
                         data={"conversation_id": conversation_id, "error_code": "context.compact_cancelled"})
                 raise
             except Exception as exc:
                 if started:
                     await publish_interrupted_item()
                     await session.send_event(AgentEvent(type="conversation.compaction.updated", data={
-                        "conversation_id": conversation_id, "state": "failed", "summary": f"上下文压缩失败：{exc}",
+                        "conversation_id": conversation_id, "state": "failed", "summary": t_api("ws.compaction.failed", locale=session_locale(session), error=exc),
                         "compaction_item_id": compaction_item["id"],
                     }))
                 return await publish_compaction_error(exc)
@@ -5351,9 +5777,10 @@ async def handle_context_fork(session: "WebSocketSession", data: dict[str, Any])
                     branch_snapshot,
                     branch_config_cwd or None,
                 )
-                branch = session.conversation_repo.create_conversation(
+                branch = await to_thread_cancel_safe(
+                    session.conversation_repo.create_conversation,
                     conversation_id=branch_id,
-                    title=f"{getattr(source_conversation, 'title', 'Conversation')} · 分支",
+                    title=t_api("ws.fork.branch_title", locale=session_locale(session), title=getattr(source_conversation, "title", "Conversation")),
                     memory_mode=branch_memory_mode,
                     memory_polluted=branch_memory_polluted,
                     memory_pollution_sources=branch_pollution_sources,
@@ -5404,7 +5831,7 @@ async def handle_context_fork(session: "WebSocketSession", data: dict[str, Any])
                         session.artifact_store.delete_for_conversation(branch.id)
                     with suppress(Exception):
                         session.diagnostic_store.delete_for_conversation(branch.id)
-                    session.conversation_repo.delete_conversation(branch.id)
+                    await to_thread_cancel_safe(session.conversation_repo.delete_conversation, branch.id)
                 cleanup_plan_file(copied_plan_path)
                 session.fork_registry.discard(fork_id)
                 raise
@@ -5425,7 +5852,7 @@ async def handle_context_fork(session: "WebSocketSession", data: dict[str, Any])
             elif activate_branch:
                 previous_active_id = str(session.active_conversation_id or "").strip()
                 previous_active = (
-                    session.conversation_repo.get_conversation(previous_active_id)
+                    await to_thread_cancel_safe(session.conversation_repo.get_conversation, previous_active_id)
                     if previous_active_id
                     else source_conversation
                 )
@@ -5449,6 +5876,10 @@ async def handle_context_fork(session: "WebSocketSession", data: dict[str, Any])
                             raise RuntimeError("branch workspace activation did not complete")
                         else:
                             session.active_conversation_id = branch.id
+                            if session.ws_manager is not None:
+                                if previous_active_id and previous_active_id != branch.id:
+                                    session.ws_manager.unobserve_conversation_stream(session, previous_active_id)
+                                await session.ws_manager.observe_conversation_stream(session, branch.id)
                             is_hydrating = bool(session.load_active_conversation_snapshot(
                                 branch.id, branch.context_snapshot, snapshot_revision=branch.revision, notify=True, defer_start=True,
                             ))
@@ -5464,7 +5895,17 @@ async def handle_context_fork(session: "WebSocketSession", data: dict[str, Any])
                 except Exception as exc:
                     logger.exception("Failed to activate fork branch %s", branch.id)
                     fork_data["activation_warning"] = str(exc)
-                    session.active_conversation_id = previous_active_id or source_conversation_id
+                    restored_active_id = previous_active_id or source_conversation_id
+                    session.active_conversation_id = restored_active_id
+                    if session.ws_manager is not None:
+                        session.ws_manager.unobserve_conversation_stream(session, branch.id)
+                        if restored_active_id and restored_active_id != branch.id:
+                            with suppress(Exception):
+                                await session.ws_manager.observe_conversation_stream(
+                                    session,
+                                    restored_active_id,
+                                    send_snapshot=False,
+                                )
                     try:
                         if previous_active is not None:
                             restored = await session.switch_workspace_for_conversation(
@@ -5485,7 +5926,9 @@ async def handle_context_fork(session: "WebSocketSession", data: dict[str, Any])
                         logger.exception("Failed to restore active conversation after fork activation", exc_info=rollback_exc)
                         fork_data["activation_recovery_required"] = True
             try:
-                await session.send_conversation_list()
+                list_errors = await _broadcast_conversation_lists(session)
+                if list_errors:
+                    fork_data["inventory_warning"] = "; ".join(list_errors)
             except Exception as exc:
                 logger.exception("Failed to publish conversation list after fork %s", branch.id)
                 fork_data["inventory_warning"] = str(exc)
@@ -5859,6 +6302,12 @@ async def _run_owner_scoped_side_query(
                 side_config,
                 memories=thread_runtime.capture_memory_settings(side_config.memories),
             )
+        from backend.memory.settings import apply_conversation_memory_overrides
+
+        side_config = replace(
+            side_config,
+            memories=apply_conversation_memory_overrides(side_config.memories, target),
+        )
         side_memory_policy = memory_policy_snapshot(side_config)
         side_memory_manager = (
             await to_thread_cancel_safe(

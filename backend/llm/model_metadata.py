@@ -26,7 +26,14 @@ def source_guardian_model_metadata(model_id: str) -> dict:
             value.update(context_window=272000, max_context_window=272000)
         if model_id.startswith(("global.", "us.")):
             value["supports_search_tool"] = False
-        if model_id in {"openai.gpt-6-astra", "global.openai.gpt-6-astra", "us.openai.gpt-6-astra"}:
+        if model_id in {
+            "openai.gpt-6-astra",
+            "global.openai.gpt-6-astra",
+            "us.openai.gpt-6-astra",
+            "openai.gpt-6.1-sol",
+            "global.openai.gpt-6.1-sol",
+            "us.openai.gpt-6.1-sol",
+        }:
             value["service_tiers"] = [{"id": "ultrafast", "name": "Ultrafast",
                 "description": "The fastest available responses for latency-sensitive work."}]
     return value

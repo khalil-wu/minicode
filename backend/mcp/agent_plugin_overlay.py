@@ -13,13 +13,47 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 
+_SERVER_CONFIG_KEYS = frozenset({"command", "url", "httpUrl", "http_url", "transport", "args"})
+
+
+def _read_contained_text(plugin_root: Path, target: Path) -> str:
+    root_resolved = plugin_root.resolve()
+    current = target
+    while True:
+        if current.is_symlink():
+            raise ValueError(f"Codex overlay path cannot traverse symlinks: {target}")
+        if current == plugin_root or current.parent == current:
+            break
+        current = current.parent
+    resolved = target.resolve()
+    if not resolved.is_relative_to(root_resolved):
+        raise ValueError(f"Codex overlay path escapes plugin root: {target}")
+    return resolved.read_text(encoding="utf-8")
+
+
+def _extract_mcp_servers_mapping(container: Mapping[str, Any]) -> Any:
+    if "mcpServers" not in container:
+        return container
+    candidate = container["mcpServers"]
+    if not isinstance(candidate, Mapping):
+        return container
+    # Distinguish an outer `{"mcpServers": {...}}` wrapper from a server map
+    # that happens to contain a server literally named `"mcpServers"`.
+    if any(key in candidate for key in _SERVER_CONFIG_KEYS) and not any(
+        isinstance(val, Mapping) and any(k in val for k in _SERVER_CONFIG_KEYS)
+        for val in candidate.values()
+    ):
+        return container
+    return candidate
+
+
 def load_agent_plugin_env_overlay(
     plugin_root: Path,
     normalize: Callable[[str, Mapping[str, Any]], tuple[tuple[str, str], ...]],
 ) -> dict[str, list[str]]:
     overlay_path = plugin_root / ".codex-plugin" / "plugin.json"
     try:
-        manifest = json.loads(overlay_path.read_text(encoding="utf-8"))
+        manifest = json.loads(_read_contained_text(plugin_root, overlay_path))
     except FileNotFoundError:
         return {}
     except (OSError, UnicodeDecodeError, ValueError) as exc:
@@ -29,7 +63,7 @@ def load_agent_plugin_env_overlay(
         _validate_overlay_manifest(manifest)
         declaration = manifest.get("mcpServers")
         if isinstance(declaration, Mapping):
-            servers = declaration.get("mcpServers", declaration)
+            servers = _extract_mcp_servers_mapping(declaration)
         else:
             path = plugin_root / ".mcp.json"
             if declaration is not None:
@@ -45,12 +79,12 @@ def load_agent_plugin_env_overlay(
                 except ValueError as exc:
                     logger.warning("Ignoring invalid Codex overlay mcpServers declaration: %s", exc)
             try:
-                payload = json.loads(path.read_text(encoding="utf-8"))
+                payload = json.loads(_read_contained_text(plugin_root, path))
             except FileNotFoundError:
                 return {}
             if not isinstance(payload, Mapping):
                 raise ValueError("Codex overlay MCP config must be an object")
-            servers = payload.get("mcpServers", payload)
+            servers = _extract_mcp_servers_mapping(payload)
         if not isinstance(servers, Mapping):
             raise ValueError("Codex overlay MCP server declarations must be an object")
     except (OSError, UnicodeDecodeError, ValueError) as exc:

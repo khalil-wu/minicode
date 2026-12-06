@@ -200,9 +200,13 @@ test("IPC derives the actual secondary owner for controls, dialogs, resources an
   assert.equal(terminalCalls[0][2], instance);
   handlers.get("minicode:update:activity")(sender, { requestIds: ["foreign-request"] });
   assert.equal(activityCalls[0][0], instance);
-  assert.throws(() => handlers.get("minicode:runtime:get")({ ...sender, senderFrame: {} }), { code: "ERR_UNTRUSTED_IPC_SENDER" });
+  const foreignRuntimeEvent = { ...sender, senderFrame: {} };
+  assert.doesNotThrow(() => handlers.get("minicode:runtime:get")(foreignRuntimeEvent));
+  assert.equal(foreignRuntimeEvent.returnValue, null);
   secondary.close();
-  assert.throws(() => handlers.get("minicode:runtime:get")(sender), { code: "ERR_UNTRUSTED_IPC_SENDER" });
+  const closedRuntimeEvent = { ...sender };
+  assert.doesNotThrow(() => handlers.get("minicode:runtime:get")(closedRuntimeEvent));
+  assert.equal(closedRuntimeEvent.returnValue, null);
 });
 
 test("opening an existing conversation creates a distinct window and consumes its initial route once", async (t) => {
@@ -345,7 +349,8 @@ test("fullscreen and real zoom project only to their window owner through the sa
   const popout = await manager.createNewWindow({ windowOwnerId: "popout", popout: true });
   if (process.platform === "darwin") {
     assert.equal(popout.options.titleBarStyle, "hiddenInset");
-    assert.deepEqual({ ...popout.options.trafficLightPosition }, { x: 16, y: 16 });
+    // NAT-13: detached popout windows use 44px header height -> Math.round((44 - 14) / 2) = 15
+    assert.deepEqual({ ...popout.options.trafficLightPosition }, { x: 16, y: 15 });
   }
 });
 
@@ -594,4 +599,226 @@ test("fullscreen and real zoom project only to their window owner through the sa
   manager.publishWindowState(secondary);
   assert.deepEqual({ ...publications(secondary).at(-1).payload }, { isMaximized: false, isFocused: false, isFullScreen: false, zoomFactor: 1.25 });
   assert.equal(publications(primary).length, primaryBefore);
+});
+
+test("DESKTOP-03 & W9FDR-05: detachTarget preserves initialWorkspaceRoot, remote POSIX/URI paths, detached mode, per-window deep links, and focusSource/restoreDetachedTarget", async (t) => {
+  const { manager } = windowFixture(t);
+  const primary = await manager.createMainWindow();
+  const primaryRecord = manager.getWindowRecord(primary);
+  const handlers = new Map();
+  const dispatched = [];
+  const transfers = [];
+  const ipc = load("ipc-handlers.js", { electron: { ipcMain: {
+    on: (channel, handler) => handlers.set(channel, handler),
+    handle: (channel, handler) => handlers.set(channel, handler),
+  } } });
+  ipc.init({
+    getWindowForSender: manager.getWindowForSender,
+    getWindowRecord: manager.getWindowRecord,
+    getWindowByInstanceId: manager.getWindowByInstanceId,
+    getMainWindows: manager.getMainWindows,
+    createNewWindow: manager.createNewWindow,
+    focusMainWindow: manager.focusMainWindow,
+    focusSourceWindow: manager.focusSourceWindow,
+    dispatchDeepLink: (target, win) => {
+      dispatched.push({ target, windowInstanceId: manager.getWindowRecord(win)?.windowInstanceId });
+      return true;
+    },
+    embeddedBrowserManager: {
+      findTransferableViewForUrl: ({ windowInstanceId, url }) => (
+        windowInstanceId === primaryRecord.windowInstanceId && url === "https://example.org/app"
+          ? { id: "tab-auto-1", url }
+          : null
+      ),
+      transferViewToWindow: (req) => {
+        transfers.push(req);
+        return { id: req.id, url: "https://example.org/app", awaitingHandoff: true };
+      },
+    },
+  });
+  ipc.registerIpcHandlers();
+  const sender = { sender: primary.webContents, senderFrame: primary.webContents.mainFrame };
+
+  // 1) Non-popout detached window preserves initialWorkspaceRoot, detached metadata & remote URI without host path.resolve mangling
+  const sshFile = await handlers.get("minicode:window:detachTarget")(sender, {
+    kind: "file",
+    path: "ssh://devbox/home/alice/repo/src/index.ts",
+    workspaceRoot: "ssh://devbox/home/alice/repo",
+  });
+  assert.equal(sshFile.detached, true);
+  assert.equal(sshFile.sourceWindowInstanceId, primaryRecord.windowInstanceId);
+  const sshWin = manager.getWindowByInstanceId(sshFile.windowInstanceId);
+  const sshRecord = manager.getWindowRecord(sshWin);
+  assert.equal(sshRecord.detached, true);
+  assert.equal(sshRecord.initialNavigation.detached, true);
+  assert.equal(sshRecord.initialNavigation.workspaceRoot, "ssh://devbox/home/alice/repo");
+  assert.ok(sshWin.options.webPreferences.additionalArguments.includes("--minicode-window-mode=detached"));
+  assert.deepEqual({ ...dispatched.at(-1).target }, {
+    kind: "file",
+    path: "ssh://devbox/home/alice/repo/src/index.ts",
+    isRemote: true,
+  });
+
+  // 2) WSL URI & remote POSIX paths are never mangled by host path.resolve
+  const wslFile = await handlers.get("minicode:window:detachTarget")(sender, {
+    kind: "file",
+    path: "wsl://Ubuntu/home/dev/project/main.py",
+    workspaceRoot: "/home/dev/project",
+  });
+  assert.deepEqual({ ...dispatched.at(-1).target }, {
+    kind: "file",
+    path: "wsl://Ubuntu/home/dev/project/main.py",
+    isRemote: true,
+  });
+  const remotePosix = await handlers.get("minicode:window:detachTarget")(sender, {
+    kind: "file",
+    path: "/home/dev/./nested/../app.rs",
+    isRemote: true,
+    remotePlatform: "linux",
+    workspaceRoot: "/home/dev",
+  });
+  assert.deepEqual({ ...dispatched.at(-1).target }, {
+    kind: "file",
+    path: "/home/dev/app.rs",
+    isRemote: true,
+  });
+  assert.notEqual(wslFile.windowInstanceId, remotePosix.windowInstanceId);
+
+  // 3) Browser detach auto-discovers matching active view when viewId is omitted and transfers it losslessly
+  const browserDetached = await handlers.get("minicode:window:detachTarget")(sender, {
+    kind: "browser",
+    url: "https://example.org/app",
+    workspaceRoot: "/tmp/ws",
+  });
+  assert.equal(browserDetached.transferred, true);
+  assert.equal(browserDetached.viewId, "tab-auto-1");
+  assert.equal(transfers.length, 1);
+  assert.equal(transfers[0].fromWindowInstanceId, primaryRecord.windowInstanceId);
+  assert.equal(transfers[0].toWindowInstanceId, browserDetached.windowInstanceId);
+  assert.deepEqual({ ...dispatched.at(-1).target }, {
+    kind: "browser",
+    url: "https://example.org/app",
+    viewId: "tab-auto-1",
+  });
+
+  // 4) focusSource and restoreDetachedTarget return focus and transfer the browser view back to source
+  const browserWin = manager.getWindowByInstanceId(browserDetached.windowInstanceId);
+  const detachedSender = { sender: browserWin.webContents, senderFrame: browserWin.webContents.mainFrame };
+  assert.equal(handlers.get("minicode:window:focusSource")(detachedSender), true);
+  assert.equal(manager.getFocusedMainWindow(), primary);
+
+  const restored = await handlers.get("minicode:window:restoreDetachedTarget")(detachedSender, {
+    viewId: "tab-auto-1",
+    url: "https://example.org/app",
+    closeWindow: true,
+  });
+  assert.equal(restored.restored, true);
+  assert.equal(restored.transferred, true);
+  assert.equal(restored.targetWindowInstanceId, primaryRecord.windowInstanceId);
+  assert.equal(transfers.length, 2);
+  assert.equal(transfers[1].toWindowInstanceId, primaryRecord.windowInstanceId);
+  assert.equal(browserWin.isDestroyed(), true);
+});
+
+test("W10DW7-02: restoreDetachedTarget and focusSourceWindow reject non-detached callers, isolate remoteHostId, validate browser URLs before transfer, and normalize remote paths", async (t) => {
+  const { manager } = windowFixture(t);
+  const dispatched = [];
+  const transfers = [];
+  const createWindowCalls = [];
+  const primaryLocal = await manager.createMainWindow();
+  const remoteRuntime = { remoteHost: { id: "ssh-prod", platform: "linux" } };
+  const otherRemoteWin = await manager.createNewWindow({ remoteHostId: "ssh-other", runtime: { remoteHost: { id: "ssh-other", platform: "linux" } } });
+  const remoteSource = await manager.createNewWindow({ remoteHostId: "ssh-prod", runtime: remoteRuntime });
+  const remoteDetached = await manager.createNewWindow({
+    detached: true,
+    detachedKind: "file",
+    sourceWindowInstanceId: manager.getWindowRecord(remoteSource).windowInstanceId,
+    remoteHostId: "ssh-prod",
+    runtime: remoteRuntime,
+  });
+  const localDetached = await manager.createNewWindow({
+    detached: true,
+    detachedKind: "browser",
+    sourceWindowInstanceId: manager.getWindowRecord(primaryLocal).windowInstanceId,
+  });
+
+  const handlers = new Map();
+  const ipc = load("ipc-handlers.js", {
+    electron: {
+      ipcMain: {
+        on: (ch, fn) => handlers.set(ch, fn),
+        handle: (ch, fn) => handlers.set(ch, fn),
+      },
+    },
+  });
+  ipc.init({
+    getWindowForSender: manager.getWindowForSender,
+    getWindowRecord: manager.getWindowRecord,
+    getWindowByInstanceId: manager.getWindowByInstanceId,
+    getMainWindows: manager.getMainWindows,
+    focusMainWindow: manager.focusMainWindow,
+    focusSourceWindow: manager.focusSourceWindow,
+    getRemoteDesktop: () => ({ invokes: () => false }),
+    createNewWindow: async (opts) => {
+      createWindowCalls.push(opts);
+      return manager.createNewWindow(opts);
+    },
+    dispatchDeepLink: (target, win) => dispatched.push({ target, win }),
+    embeddedBrowserManager: {
+      getTransferableViewInfo: ({ id }) => (id === "tab-detached-1"
+        ? { id, conversationId: "conv-1", url: "https://trusted.example/app", liveUrl: "https://trusted.example/app" }
+        : null),
+      transferViewToWindow: (req) => {
+        transfers.push(req);
+        return { id: req.id };
+      },
+    },
+  });
+  ipc.registerIpcHandlers();
+
+  const localPrimarySender = { sender: primaryLocal.webContents, senderFrame: primaryLocal.webContents.mainFrame };
+  const localDetachedSender = { sender: localDetached.webContents, senderFrame: localDetached.webContents.mainFrame };
+  const remoteDetachedSender = { sender: remoteDetached.webContents, senderFrame: remoteDetached.webContents.mainFrame };
+
+  // 1) Non-detached primary window is rejected from restoreDetachedTarget & focusSource returns false
+  await assert.rejects(
+    handlers.get("minicode:window:restoreDetachedTarget")(localPrimarySender, { url: "https://trusted.example/app" }),
+    /detached window/i,
+  );
+  assert.equal(handlers.get("minicode:window:focusSource")(localPrimarySender), false);
+
+  // 2) Malicious URL with credentials or mismatched URL rejects BEFORE calling transferViewToWindow (zero orphan view)
+  await assert.rejects(
+    handlers.get("minicode:window:restoreDetachedTarget")(localDetachedSender, {
+      viewId: "tab-detached-1",
+      url: "https://user:pass@evil.example/steal",
+    }),
+    /valid HTTP\(S\) URL without credentials/i,
+  );
+  await assert.rejects(
+    handlers.get("minicode:window:restoreDetachedTarget")(localDetachedSender, {
+      viewId: "tab-detached-1",
+      url: "https://spoofed.example/other",
+    }),
+    /does not match/i,
+  );
+  assert.equal(transfers.length, 0, "failed URL validation must NEVER transfer view and leak an orphan WebContentsView");
+
+  // 3) Remote detached window isolates remoteHostId when source window closes (never falls back to local or other remote host)
+  remoteSource.close();
+  assert.equal(manager.focusSourceWindow(remoteDetached), null, "focusSourceWindow must not jump to local or different remote host");
+  const restoredRemote = await handlers.get("minicode:window:restoreDetachedTarget")(remoteDetachedSender, {
+    path: "/srv/remote/./project/../index.ts",
+  });
+  assert.equal(restoredRemote.restored, true);
+  assert.notEqual(restoredRemote.targetWindowInstanceId, manager.getWindowRecord(primaryLocal).windowInstanceId);
+  assert.notEqual(restoredRemote.targetWindowInstanceId, manager.getWindowRecord(otherRemoteWin).windowInstanceId);
+  assert.equal(createWindowCalls.length, 1);
+  assert.equal(createWindowCalls[0].remoteHostId, "ssh-prod");
+  assert.equal(createWindowCalls[0].runtime, remoteRuntime);
+  assert.deepEqual({ ...dispatched.at(-1).target }, {
+    kind: "file",
+    path: "/srv/remote/index.ts",
+    isRemote: true,
+  });
 });

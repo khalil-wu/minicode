@@ -57,13 +57,13 @@ it("routes every global rail destination without borrowing the owner, expanding 
   expect(useAppStore.getState()).toMatchObject({ settingsOpen: false, modelsOpen: false, settingsTab: "general" });
   expect(getAutomationsPageState().open).toBe(true);
   expect(within(rail).getByRole("button", { name: "定时任务" }).getAttribute("aria-current")).toBe("page");
-  expect(within(rail).getByRole("button", { name: "定时任务" }).querySelector("svg")?.getAttribute("data-source-icon")).toBe("clock-fill-light-20");
+  expect(within(rail).getByRole("button", { name: "定时任务" }).querySelector("svg")?.getAttribute("data-source-icon")).toBe("calendar-check-fill-light-20");
   expect(within(rail).getByRole("button", { name: "首页" }).getAttribute("aria-current")).toBeNull();
   expect(within(rail).getByRole("button", { name: "首页" }).querySelector("svg")?.getAttribute("data-source-icon")).toBe("home-light-20");
   fireEvent.click(within(rail).getByRole("button", { name: "插件" }));
   expect(getAutomationsPageState().open).toBe(false);
   expect(useAppStore.getState()).toMatchObject({ settingsOpen: false, skillsMarketplaceOpen: true, skillsMarketplaceTab: "plugins" });
-  expect(within(rail).getByRole("button", { name: "定时任务" }).querySelector("svg")?.getAttribute("data-source-icon")).toBe("clock-light-20");
+  expect(within(rail).getByRole("button", { name: "定时任务" }).querySelector("svg")?.getAttribute("data-source-icon")).toBe("calendar-check-light-20");
   expect(within(rail).getByRole("button", { name: "插件" }).querySelector("svg")?.getAttribute("data-source-icon")).toBe("plugin-fill-light-20");
   act(() => useAppStore.setState({ skillsMarketplaceTab: "skills", skillsMarketplaceReturnTarget: "settings" }));
   fireEvent.click(within(rail).getByRole("button", { name: "插件" }));
@@ -108,10 +108,13 @@ it("keeps profile settings and the nested Help menu on the real source destinati
   help.focus(); fireEvent.keyDown(help, { key: "ArrowRight" });
   expect(screen.getByRole("menuitem", { name: "新增内容" })).toBe(document.activeElement);
   expect(screen.getByRole("menuitem", { name: "新增内容" }).querySelector('[data-menu-source-icon="whats-new"]')).toBeTruthy();
+  expect(screen.getByTestId("whats-new-timeline").querySelectorAll("[data-changelog-version]").length).toBe(3);
   expect(screen.getByRole("menuitem", { name: "键盘快捷键" }).querySelector('[data-menu-source-icon="shortcuts"]')).toBeTruthy();
   expect(screen.getByRole("menuitem", { name: "使用指南" }).querySelector('[data-menu-source-icon="guide"]')).toBeTruthy();
   fireEvent.click(screen.getByRole("menuitem", { name: "使用指南" }));
-  expect(fixture.openLink).toHaveBeenCalledExactlyOnceWith("https://learn.chatgpt.com/docs/quickstart");
+  expect(fixture.openLink).not.toHaveBeenCalled();
+  expect(screen.getByTestId("quickstart-guide-dialog")).toBeTruthy();
+  fireEvent.keyDown(document, { key: "Escape" });
   expect(useAppStore.getState().draft).toBe("Original chat draft");
 });
 
@@ -167,15 +170,21 @@ it("keeps activeRailDestinationId on settings or settings-entered plugins and on
   const rail = screen.getByRole("navigation", { name: "应用导航" });
   const home = within(rail).getByRole("button", { name: "首页" });
   const plugins = within(rail).getByRole("button", { name: "插件" });
+  const settings = within(rail).getByRole("button", { name: "打开个人资料菜单" });
   expect(home.getAttribute("aria-current")).toBe("page");
   expect(plugins.getAttribute("aria-current")).toBeNull();
+  expect(settings.querySelector('[data-menu-source-icon="settings"]')).toBeTruthy();
 
   act(() => useAppStore.setState({ settingsOpen: true }));
-  expect(home.getAttribute("aria-current")).toBe("page");
+  expect(home.getAttribute("aria-current")).toBeNull();
+  expect(home.querySelector("svg")?.getAttribute("data-source-icon")).toBe("home-light-20");
+  expect(settings.getAttribute("aria-current")).toBe("page");
+  expect(settings.getAttribute("data-active")).toBe("true");
   expect(plugins.getAttribute("aria-current")).toBeNull();
 
   act(() => useAppStore.setState({ settingsOpen: false, skillsMarketplaceOpen: true, skillsMarketplaceReturnTarget: "settings" }));
   expect(home.getAttribute("aria-current")).toBe("page");
+  expect(settings.getAttribute("aria-current")).toBeNull();
   expect(plugins.getAttribute("aria-current")).toBeNull();
 
   fireEvent.click(plugins);
@@ -439,5 +448,182 @@ describe("ProfileAccountMenu env credential IME composition guard", () => {
     expect(onClose).toHaveBeenCalledOnce();
     expect(screen.queryByRole("menu")).toBeNull();
     expect(document.activeElement).toBe(trigger);
+  });
+
+  it("W4FE2-02: keeps env form and verify action unlocked (without cancelLogin trap) when operation status is requires_action", async () => {
+    const requiresActionConnection = {
+      ...baseConnection,
+      operation: {
+        id: "refresh-action-1",
+        type: "refresh" as const,
+        status: "requires_action" as const,
+        message: "请配置环境变量后验证连接。",
+      },
+    };
+    const { input, fetchMock } = await mountEnvDetail("zh-CN", async (url, init) => {
+      if (init?.method === "POST" && url.pathname.endsWith("/refresh")) {
+        return Response.json({ connection: requiresActionConnection });
+      }
+      return Response.json({ providers: [provider], connections: [requiresActionConnection] });
+    });
+
+    expect(screen.getByText("请配置环境变量后验证连接。")).toBeTruthy();
+    expect(screen.queryByRole("menuitem", { name: "取消登录" })).toBeNull();
+    expect(input).toBeTruthy();
+    const verifyBtn = screen.getByRole("menuitem", { name: "验证连接" }) as HTMLButtonElement;
+    expect(verifyBtn.disabled).toBe(false);
+    fireEvent.click(verifyBtn);
+    await waitFor(() => expect(writeCalls(fetchMock).some(([u]) => String(u).endsWith("/refresh"))).toBe(true));
+  });
+});
+
+describe("W10ICO-06: Automations unread dot and HeaderBar 3-state sidebar collapse icon", () => {
+  it("shows Automations unread dot and clears it via right-click Mark all as read", async () => {
+    const { setAutomationsUnreadCount, markAllAutomationsRead } = await import("../lib/automations-navigation");
+    markAllAutomationsRead(0);
+    setAutomationsUnreadCount(2);
+    useAppStore.setState({
+      scheduledTasks: [{
+        id: "sched-1",
+        name: "Nightly audit",
+        prompt: "Run audit",
+        cron: "0 2 * * *",
+        enabled: true,
+        last_run_at: new Date(Date.now() + 60_000).toISOString(),
+      } as never],
+    });
+
+    render(<NavigationRail />);
+    const automationsBtn = screen.getByRole("button", { name: "定时任务" });
+    expect(automationsBtn.getAttribute("data-unread")).toBe("true");
+    expect(automationsBtn.querySelector(".mc-rail-unread-dot")).toBeTruthy();
+
+    fireEvent.contextMenu(automationsBtn);
+    const markRead = await screen.findByRole("menuitem", { name: "全部标为已读" });
+    fireEvent.click(markRead);
+
+    await waitFor(() => expect(automationsBtn.getAttribute("data-unread")).toBeNull());
+    expect(automationsBtn.querySelector(".mc-rail-unread-dot")).toBeNull();
+  });
+
+  it("renders 3-state sidebar toggle icon in HeaderBar (open / hidden / hidden with unread badge)", async () => {
+    const { HeaderBar } = await import("./HeaderBar");
+    useAppStore.setState({
+      conversationId: "conv-current",
+      conversations: [
+        { id: "conv-current", title: "Current", workspaceRoot: "/repo" },
+        { id: "conv-unread", title: "Background", workspaceRoot: "/repo", hasUnreadTurn: true },
+      ],
+    });
+
+    const view = render(
+      <HeaderBar
+        leftPanelAvailable
+        leftPanelOpen
+        rightPanelAvailable={false}
+        rightPanelOpen={false}
+        onToggleLeftPanel={() => {}}
+        onToggleRightPanel={() => {}}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "收起左侧栏" }).querySelector("svg")?.getAttribute("data-source-icon")).toBe("sidebar-light-16");
+
+    view.rerender(
+      <HeaderBar
+        leftPanelAvailable
+        leftPanelOpen={false}
+        rightPanelAvailable={false}
+        rightPanelOpen={false}
+        onToggleLeftPanel={() => {}}
+        onToggleRightPanel={() => {}}
+      />,
+    );
+    expect(
+      screen.getByRole("button", { name: "打开左侧栏（有未读活动）" }).querySelector("svg")?.getAttribute("data-source-icon"),
+    ).toBe("sidebar-hidden-badge-light-16");
+
+    act(() => {
+      useAppStore.setState({
+        conversations: [
+          { id: "conv-current", title: "Current", workspaceRoot: "/repo" },
+          { id: "conv-unread", title: "Background", workspaceRoot: "/repo", hasUnreadTurn: false },
+        ],
+      });
+    });
+    expect(
+      screen.getByRole("button", { name: "打开左侧栏" }).querySelector("svg")?.getAttribute("data-source-icon"),
+    ).toBe("sidebar-hidden-light-16");
+  });
+
+  it("W4FE2-08: useOfficialAccounts isolates per-connection refresh, preserves in-flight loginIntent, and does not falsely delete on aborted DELETE", async () => {
+    const { useOfficialAccounts } = await import("../hooks/useOfficialAccounts");
+    let resolveConnA!: (res: Response) => void;
+    let resolveLogin!: (res: Response) => void;
+    let rejectDelete!: (err: unknown) => void;
+    const requestedPaths: string[] = [];
+    const baseConnections = [
+      { id: "conn-a", provider: "codex", name: "Codex A", enabled: true, can_run: true, state: "ready", auth: { status: "authenticated" }, models: [] },
+      { id: "conn-b", provider: "codex", name: "Codex B", enabled: true, can_run: true, state: "ready", auth: { status: "authenticated" }, models: [] },
+    ];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), window.location.origin);
+      requestedPaths.push(`${init?.method || "GET"} ${url.pathname}`);
+      if (url.pathname === "/api/official-agents" && (!init?.method || init.method === "GET")) {
+        return Response.json({ providers: [], connections: baseConnections });
+      }
+      if (url.pathname === "/api/official-agents/conn-a" && (!init?.method || init.method === "GET")) {
+        return new Promise<Response>((resolve) => { resolveConnA = resolve; });
+      }
+      if (url.pathname === "/api/official-agents/conn-b" && (!init?.method || init.method === "GET")) {
+        return Response.json({ connection: { ...baseConnections[1], name: "Codex B Refreshed" } });
+      }
+      if (url.pathname === "/api/official-agents/conn-a/login") {
+        return new Promise<Response>((resolve) => { resolveLogin = resolve; });
+      }
+      if (url.pathname === "/api/official-agents/conn-b" && init?.method === "DELETE") {
+        return new Promise<Response>((_resolve, reject) => {
+          rejectDelete = reject;
+          init.signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")));
+        });
+      }
+      return Response.json({ providers: [], connections: baseConnections });
+    }));
+
+    let api!: ReturnType<typeof useOfficialAccounts>;
+    function Probe() {
+      api = useOfficialAccounts(true);
+      return null;
+    }
+    const view = render(<Probe />);
+    await waitFor(() => expect(api.connections).toHaveLength(2));
+
+    // Concurrent refresh(conn-b) must NOT be dropped behind in-flight refresh(conn-a).
+    const pA = api.refresh("conn-a");
+    const pB = api.refresh("conn-b");
+    await pB;
+    expect(requestedPaths).toContain("GET /api/official-agents/conn-b");
+    await act(async () => {
+      resolveConnA(Response.json({ connection: baseConnections[0] }));
+      await pA;
+    });
+
+    // Repeated loginConnection while in-flight must NOT overwrite loginIntent.id.
+    const login1 = api.loginConnection("conn-a");
+    const firstIntentId = api.loginIntent?.id;
+    expect(firstIntentId).toBeTypeOf("number");
+    const login2 = api.loginConnection("conn-a");
+    expect(api.loginIntent?.id).toBe(firstIntentId);
+    await act(async () => {
+      resolveLogin(Response.json({ connection: baseConnections[0] }));
+      await Promise.all([login1, login2]);
+    });
+
+    // Aborted DELETE must NOT return true or drop conn-b from connections.
+    const removePromise = api.remove("conn-b");
+    await waitFor(() => expect(typeof rejectDelete).toBe("function"));
+    view.unmount();
+    const removed = await removePromise;
+    expect(removed).toBe(false);
+    expect(api.connections.some((c) => c.id === "conn-b")).toBe(true);
   });
 });

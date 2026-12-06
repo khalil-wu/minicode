@@ -421,3 +421,60 @@ def cleanup_goal_attachment_directory(
         return False
     shutil.rmtree(resolved, ignore_errors=True)
     return True
+
+
+def cleanup_goal_attachments_for_conversation(
+    *,
+    conversation_id: str,
+    workspace_root: str | Path | None = None,
+    goal: dict[str, Any] | None = None,
+    base_dir: Path | None = None,
+) -> int:
+    """Remove all owner-bound materialized goal attachment directories for a conversation."""
+    clean_conv = str(conversation_id or "").strip()
+    if not clean_conv:
+        return 0
+    ws_str = str(workspace_root or "")
+    removed_dirs: set[Path] = set()
+    removed = 0
+
+    if isinstance(goal, dict):
+        obj_path = extract_goal_objective_file_path(str(goal.get("text") or ""))
+        if obj_path:
+            candidate_dir = Path(obj_path).expanduser().parent
+            if cleanup_goal_attachment_directory(
+                conversation_id=clean_conv,
+                workspace_root=ws_str,
+                attachment_directory=str(candidate_dir),
+                base_dir=base_dir,
+            ):
+                removed += 1
+                removed_dirs.add(candidate_dir.resolve(strict=False))
+
+    root = _goal_root(base_dir)
+    if not root.is_dir():
+        return removed
+    try:
+        entries = list(root.iterdir())
+    except OSError:
+        return removed
+    for entry in entries:
+        if entry.is_symlink() or not entry.is_dir() or not _UUID_RE.fullmatch(entry.name):
+            continue
+        resolved_entry = entry.resolve(strict=False)
+        if resolved_entry in removed_dirs:
+            continue
+        manifest = _read_owner_manifest(resolved_entry)
+        if manifest is None:
+            continue
+        if manifest["conversation_id"] != clean_conv:
+            continue
+        if ws_str and not _owner_matches(
+            manifest,
+            conversation_id=clean_conv,
+            workspace_root=ws_str,
+        ):
+            continue
+        shutil.rmtree(resolved_entry, ignore_errors=True)
+        removed += 1
+    return removed

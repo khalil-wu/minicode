@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import logging
 from contextlib import asynccontextmanager
-from typing import Awaitable, Callable
+from typing import Any, Awaitable, Callable
 
 import anyio
 from mcp import types
@@ -23,6 +23,7 @@ class CuaHostRequestCancellation:
         self._scope = scope
         self._finished = anyio.Event()
         self._failure: BaseException | None = None
+        self._done_callbacks: list[Any] = []
 
     def cancel(self) -> None:
         if not self._finished.is_set():
@@ -33,9 +34,19 @@ class CuaHostRequestCancellation:
         if self._failure is not None:
             raise self._failure
 
+    def add_done_callback(self, callback: Any) -> None:
+        if self._finished.is_set():
+            callback(self._failure)
+            return
+        self._done_callbacks.append(callback)
+
     def _complete(self, failure: BaseException | None) -> None:
         self._failure = failure
         self._finished.set()
+        callbacks = self._done_callbacks
+        self._done_callbacks = []
+        for callback in callbacks:
+            callback(failure)
 
 
 class _Lines:
@@ -43,16 +54,31 @@ class _Lines:
         self.maximum = maximum
         self.buffer = bytearray()
         self.pending = 0
+        self.oversized = False
 
-    def feed(self, chunk: bytes) -> None:
+    def discard_pending_line(self) -> None:
+        """Drop only the incomplete trailing line while keeping complete lines intact."""
+        last_newline = self.buffer.rfind(b"\n")
+        if last_newline >= 0:
+            del self.buffer[last_newline + 1 :]
+        else:
+            self.buffer.clear()
+        self.pending = 0
+
+    def feed(self, chunk: bytes) -> bool:
+        if self.oversized:
+            return False
         for index, segment in enumerate(chunk.split(b"\n")):
             if index:
                 self.buffer.extend(b"\n")
                 self.pending = 0
             if self.pending + len(segment) > self.maximum:
-                raise ExecutorProtocolError(f"remote MCP line exceeds {self.maximum} bytes")
+                self.discard_pending_line()
+                self.oversized = True
+                return False
             self.buffer.extend(segment)
             self.pending += len(segment)
+        return True
 
     def take(self, *, partial: bool = False) -> bytes | None:
         at = self.buffer.find(b"\n")
@@ -83,37 +109,59 @@ class _ProcessReader:
             return
         self.last_seq = seq
         if stream in {"stdout", "pty"}:
-            self.stdout.feed(chunk)
+            if not self.stdout.feed(chunk):
+                logger.warning(
+                    "Closing remote MCP stdout (%s) after line exceeded %d bytes",
+                    self.program,
+                    self.stdout.maximum,
+                )
+                self.closed = True
         elif stream == "stderr":
-            self.stderr.feed(chunk)
+            if not self.stderr.feed(chunk):
+                logger.warning(
+                    "Remote MCP stderr line exceeded %d bytes (%s); discarding oversized fragment",
+                    self.stderr.maximum,
+                    self.program,
+                )
             while (line := self.stderr.take()) is not None:
                 logger.info("MCP server stderr (%s): %s", self.program, line.decode("utf-8", errors="replace"))
 
     async def recover(self) -> None:
-        response = await self.process.read(after_seq=self.last_seq, max_bytes=None, wait_ms=0)
-        for chunk in response.chunks:
-            if chunk.seq > self.last_seq + 1:
+        try:
+            response = await self.process.read(after_seq=self.last_seq, max_bytes=None, wait_ms=0)
+            for chunk in response.chunks:
+                if chunk.seq > self.last_seq + 1:
+                    raise ExecutorProtocolError(
+                        f"remote MCP server output stream lost process events: expected sequence {self.last_seq + 1}, received {chunk.seq}"
+                    )
+                self.output(chunk.seq, chunk.stream, chunk.chunk)
+                if self.closed:
+                    return
+            next_output_seq = response.next_seq - int(response.exited) - int(response.closed)
+            if next_output_seq > self.last_seq + 1:
                 raise ExecutorProtocolError(
-                    f"remote MCP server output stream lost process events: expected sequence {self.last_seq + 1}, received {chunk.seq}")
-            self.output(chunk.seq, chunk.stream, chunk.chunk)
-        next_output_seq = response.next_seq - int(response.exited) - int(response.closed)
-        if next_output_seq > self.last_seq + 1:
-            raise ExecutorProtocolError(
-                f"remote MCP server output stream lost process events: expected sequence {self.last_seq + 1}, received {next_output_seq}")
-        self.last_seq = max(self.last_seq, response.next_seq - 1)
-        if response.failure is not None:
-            logger.warning("Remote MCP server process failed (%s): %s", self.program, response.failure)
-        self.closed = response.closed or response.failure is not None
+                    f"remote MCP server output stream lost process events: expected sequence {self.last_seq + 1}, received {next_output_seq}"
+                )
+            self.last_seq = max(self.last_seq, response.next_seq - 1)
+            if response.failure is not None:
+                logger.warning("Remote MCP server process failed (%s): %s", self.program, response.failure)
+            self.closed = response.closed or response.failure is not None
+        except Exception as exc:
+            logger.warning("Failed to recover lagged remote MCP output (%s): %s", self.program, exc)
+            self.stdout.discard_pending_line()
+            self.stderr.discard_pending_line()
+            self.closed = True
 
     async def messages(self):
         while True:
             line = self.stdout.take(partial=self.closed)
             if line is not None:
+                if not line.strip():
+                    continue
                 try:
                     message = types.JSONRPCMessage.model_validate_json(line)
-                except ValueError as error:
-                    logger.exception("Failed to parse remote MCP server message (%s)", self.program)
-                    yield error
+                except ValueError:
+                    logger.debug("Ignoring non-JSON line from remote MCP server (%s)", self.program)
                     continue
                 yield SessionMessage(message)
                 continue
@@ -163,9 +211,18 @@ async def executor_stdio_client(lease, argv: list[str], cwd_uri: str, *, env: di
                 raise ExecutorProtocolError(f"remote MCP process stdin write was {status}")
 
         async def dispatch_cua(request, *, task_status=anyio.TASK_STATUS_IGNORED):
+            if request.id in cua_requests:
+                task_status.started()
+                dup_error = types.JSONRPCError(
+                    jsonrpc="2.0",
+                    id=request.id,
+                    error=types.ErrorData(code=-32600, message="Duplicate in-flight CUA host request id"),
+                )
+                await write_message(dup_error)
+                return
             scope = anyio.CancelScope()
             cancellation = CuaHostRequestCancellation(scope)
-            cua_requests[request.id] = (request.params, cancellation)
+            cua_requests[request.id] = (request.params if isinstance(request.params, dict) else {}, cancellation)
             response = None
             failure = None
             try:
@@ -192,7 +249,9 @@ async def executor_stdio_client(lease, argv: list[str], cwd_uri: str, *, env: di
                 failure = error
                 raise
             finally:
-                cua_requests.pop(request.id, None)
+                existing = cua_requests.get(request.id)
+                if existing is not None and existing[1] is cancellation:
+                    cua_requests.pop(request.id, None)
                 cancellation._complete(failure)
 
         async def receive():
@@ -204,12 +263,25 @@ async def executor_stdio_client(lease, argv: list[str], cwd_uri: str, *, env: di
                             await group.start(dispatch_cua, rpc)
                             continue
                         if isinstance(rpc, types.JSONRPCNotification) and rpc.method == "minicode/cua/host_cancel":
-                            original = cua_requests.get(rpc.params["requestId"])
+                            cancel_params = rpc.params if isinstance(rpc.params, dict) else None
+                            if cancel_params is None or "requestId" not in cancel_params:
+                                logger.warning("Ignoring malformed CUA host_cancel notification (%s)", argv[0])
+                                continue
+                            original = cua_requests.get(cancel_params.get("requestId"))
                             if original is not None:
                                 params, cancellation = original
-                                if any(type(rpc.params[key]) is not type(params[key]) or rpc.params[key] != params[key]
-                                        for key in ("relatedRequestId", "executionId", "kernelId")):
-                                    raise ExecutorProtocolError("CUA cancellation does not match its original host request")
+                                if not isinstance(params, dict) or any(
+                                    key not in cancel_params
+                                    or key not in params
+                                    or type(cancel_params[key]) is not type(params[key])
+                                    or cancel_params[key] != params[key]
+                                    for key in ("relatedRequestId", "executionId", "kernelId")
+                                ):
+                                    logger.warning(
+                                        "Ignoring mismatched CUA host_cancel notification for requestId=%r",
+                                        cancel_params.get("requestId"),
+                                    )
+                                    continue
                                 cancellation.cancel()
                             continue
                     await read_writer.send(message)

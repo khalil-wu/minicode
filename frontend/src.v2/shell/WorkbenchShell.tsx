@@ -8,18 +8,19 @@ import { HeaderBar } from "./HeaderBar";
 import { SidebarLeft } from "./SidebarLeft";
 import { NavigationRail } from "./NavigationRail";
 import { SidebarRight } from "./SidebarRight";
-import { BottomDock } from "./BottomDock";
 import { MainSlots } from "./MainSlots";
 import { ChatPane } from "../chat/ChatPane";
 import { OrdinaryVisualizationProvider } from "../chat/visualizations/OrdinaryVisualizationSurface";
 import { useAppStore } from "../stores";
 import { selectPreviewSurface } from "../lib/preview-projection";
-import { isCompactWorkbenchViewport, LEFT_SIDEBAR_RAIL_MIN_WIDTH, visibleLeftSidebarWidth } from "../stores/shared-helpers";
+import { isCompactWorkbenchViewport, LEFT_SIDEBAR_RAIL_MIN_WIDTH } from "../stores/shared-helpers";
+import { effectiveLeftSidebarWidth } from "./useLeftSidebarResize";
 import { SafeBoundary } from "./ChunkErrorBoundary";
 import { ChatErrorFallback } from "../components/ChatErrorFallback";
 import { isDesktop, runtime } from "../desktop/runtime";
 import { isMacDesktop } from "../desktop/platform";
 import { useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
+import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
 import { getConnectionPresentation } from "./connectionPresentation";
 import { toggleAutomationsSidebar, useAutomationsPageState } from "../lib/automations-navigation";
 import { PanelVisibilityContext } from "./panelVisibility";
@@ -28,6 +29,8 @@ import { setCodeMainChatVisible, type CodeMainChatVisibility } from "./code-main
 const SkillsMarketplace = lazy(() => import("../overlays/SkillsMarketplace").then((m) => ({ default: m.SkillsMarketplace })));
 const ProjectsPage = lazy(() => import("./ProjectsPage").then((m) => ({ default: m.ProjectsPage })));
 const ScheduledTasksPage = lazy(() => import("../overlays/ScheduledTasksPage").then(module => ({ default: module.ScheduledTasksPage })));
+const LazyBottomDock = lazy(() => import("./BottomDock").then((m) => ({ default: m.BottomDock })));
+const LazyWorkbenchStatusBar = lazy(() => import("./WorkbenchStatusBar").then((m) => ({ default: m.WorkbenchStatusBar })));
 
 const useWorkbenchWidth = () => {
   const [width, setWidth] = useState(() => window.innerWidth);
@@ -57,12 +60,13 @@ const currentConnectionPresentation = (state: {
 }, tr);
 
 const ConnectionBanner = () => {
-  const { t: tr } = useI18n();
+  const { t: tr, locale } = useI18n();
   const isConnected = useAppStore((s) => s.isConnected);
   const connectionPhase = useAppStore((s) => s.connectionPhase);
   const reconnectAttempt = useAppStore((s) => s.reconnectAttempt);
   const reconnectMaxAttempts = useAppStore((s) => s.reconnectMaxAttempts);
   const connectionError = useAppStore((s) => s.connectionError);
+  const remoteHostName = runtime()?.remoteHost?.displayName?.trim() || "";
   const connectionState = {
     isConnected,
     connectionPhase,
@@ -71,6 +75,10 @@ const ConnectionBanner = () => {
     connectionError,
   };
   const presentation = currentConnectionPresentation(connectionState, tr);
+  const baseBannerMessage = presentation.bannerMessage ?? "";
+  const bannerMessage = remoteHostName && baseBannerMessage && !baseBannerMessage.includes(remoteHostName)
+    ? `${remoteHostName} · ${baseBannerMessage}`
+    : presentation.bannerMessage;
   const previousAnnouncementRef = useRef(presentation.accessibleLabel);
   const [announcement, setAnnouncement] = useState(
     presentation.accessibleLabel,
@@ -80,6 +88,9 @@ const ConnectionBanner = () => {
     previousAnnouncementRef.current = presentation.accessibleLabel;
     setAnnouncement(presentation.accessibleLabel);
   }, [presentation.accessibleLabel]);
+  const retryLabel = connectionPhase === "failed"
+    ? tr("重新连接")
+    : (locale === "en-US" ? "Retry" : tr("重试"));
   return (
     <>
       <span role="status" aria-live="polite" aria-atomic="true" className="sr-only">
@@ -89,14 +100,19 @@ const ConnectionBanner = () => {
         <div
           className="mc-connection-banner"
           data-kind={presentation.kind}
+          data-phase={connectionPhase}
         >
           <span className="mc-connection-banner-dot" aria-hidden="true" />
-          <span>{presentation.bannerMessage}</span>
-          {connectionPhase === "failed" && (
-            <button type="button" className="mc-connection-retry" onClick={() => getWebSocket()?.reconnect()}>
-              <RefreshCw size={13} aria-hidden="true" />
-              {tr("重新连接")}</button>
-          )}
+          <span>{bannerMessage}</span>
+          <button
+            type="button"
+            className="mc-connection-retry"
+            data-testid="connection-banner-retry"
+            onClick={() => getWebSocket()?.reconnect()}
+          >
+            <RefreshCw size={13} aria-hidden="true" />
+            {retryLabel}
+          </button>
         </div>
       )}
     </>
@@ -246,7 +262,12 @@ export const WorkbenchShell = memo(function WorkbenchShell() {
   useEffect(() => { if (automationsOpen) setAutomationsVisited(true); }, [automationsOpen]);
   const projectsOpen = useAppStore((s) => s.projectsOpen);
   const leftSidebarWidth = useAppStore((s) => s.leftSidebarWidth);
+  const editorExplorerOpen = useAppStore((s) => s.editorExplorerOpen);
+  const setEditorExplorerOpen = useAppStore((s) => s.setEditorExplorerOpen);
   const panelSlots = useAppStore((s) => s.panelSlots);
+  const bottomDockOpen = useAppStore((s) => !s.dockCollapsed);
+  const [bottomDockVisited, setBottomDockVisited] = useState(bottomDockOpen);
+  useEffect(() => { if (bottomDockOpen) setBottomDockVisited(true); }, [bottomDockOpen]);
   const rightPanelOpen = useAppStore((s) => s.rightPanelOpen);
   const rightPanelExpanded = useAppStore((s) => s.rightPanelExpanded);
   const setRightPanelExpanded = useAppStore((s) => s.setRightPanelExpanded);
@@ -279,12 +300,22 @@ export const WorkbenchShell = memo(function WorkbenchShell() {
     setCodeChatVisibility(current => current.visible === next.visible && current.auxiliarySlotId === next.auxiliarySlotId ? current : next);
   }, []);
   const codePrimaryChatOpen = appMode === "code" && !rightPanelOpen && codeChatVisibility.visible;
-  const bottomVisible = !automationsOpen && !codePanelMaximized && !settingsOpen && !projectsOpen && !skillsMarketplaceOpen && !expandedRight;
+  const codeIdeShell = appMode === "code" && !compact && !settingsOpen && !automationsOpen && !projectsOpen && !skillsMarketplaceOpen;
+  const { preferences: desktopPreferences } = useDesktopPreferences();
+  const showBottomPanel = useAppStore((s) => s.showBottomPanel);
+  useEffect(() => {
+    if (typeof desktopPreferences?.showBottomPanel === "boolean"
+      && useAppStore.getState().showBottomPanel !== desktopPreferences.showBottomPanel) {
+      useAppStore.getState().setShowBottomPanel(desktopPreferences.showBottomPanel);
+    }
+  }, [desktopPreferences?.showBottomPanel]);
+  const bottomPanelAllowed = showBottomPanel && (desktopPreferences?.showBottomPanel !== false);
+  const bottomVisible = bottomPanelAllowed && !automationsOpen && !codePanelMaximized && !settingsOpen && !projectsOpen && !skillsMarketplaceOpen && !expandedRight;
   const showConversationTitle = !automationsOpen && !settingsOpen && !projectsOpen && !skillsMarketplaceOpen && appMode !== "chat";
-  const compactPageGutter = !settingsOpen && !compact && leftPanelAvailable && !automationsOpen && !projectsOpen && leftSidebarWidth > 0;
+  const compactPageGutter = !codeIdeShell && !settingsOpen && !compact && leftPanelAvailable && !automationsOpen && !projectsOpen && leftSidebarWidth > 0;
   const [rightTabsTitlebar, setRightTabsTitlebar] = useState<HTMLDivElement | null>(null);
-  const headerLeadingWidth = !compact && leftPanelAvailable && !automationsOpen && !projectsOpen && !settingsOpen
-    ? visibleLeftSidebarWidth(leftSidebarWidth, shellWidth, LEFT_SIDEBAR_RAIL_MIN_WIDTH) : 0;
+  const headerLeadingWidth = !compact && !codeIdeShell && leftPanelAvailable && !automationsOpen && !projectsOpen && !settingsOpen
+    ? effectiveLeftSidebarWidth(leftSidebarWidth, shellWidth, LEFT_SIDEBAR_RAIL_MIN_WIDTH, { rightPanelOpen, rightPanelExpanded }) : 0;
 
   useEffect(() => {
     if (!compact) setCompactPanel(null);
@@ -327,6 +358,10 @@ export const WorkbenchShell = memo(function WorkbenchShell() {
 
   const toggleLeftPanel = () => {
     if (automationsOpen) { toggleAutomationsSidebar(); return; }
+    if (codeIdeShell) {
+      setEditorExplorerOpen(!editorExplorerOpen);
+      return;
+    }
     if (compact) {
       setCompactPanel(compactPanel === "left" ? null : "left");
       return;
@@ -335,7 +370,13 @@ export const WorkbenchShell = memo(function WorkbenchShell() {
   };
 
   const leftPanelControlsAvailable = !settingsOpen && (automationsOpen || leftPanelAvailable && !projectsOpen);
-  const leftPanelIsOpen = automationsOpen ? automationsSidebarOpen : compact ? compactPanel === "left" : leftSidebarWidth > 0;
+  const leftPanelIsOpen = automationsOpen
+    ? automationsSidebarOpen
+    : codeIdeShell
+      ? editorExplorerOpen
+      : compact
+        ? compactPanel === "left"
+        : leftSidebarWidth > 0;
 
   const toggleWorkbenchRightPanel = () => {
     if (expandedRight) { toggleRightPanel(); return; }
@@ -367,6 +408,8 @@ export const WorkbenchShell = memo(function WorkbenchShell() {
     <OrdinaryVisualizationProvider active={!settingsOpen && !projectsOpen && !skillsMarketplaceOpen && !automationsOpen}>
     <div
       className="mc-desktop-shell"
+      data-app-mode={appMode}
+      data-workbench={appMode === "code" ? "code" : undefined}
       data-native-titlebar={nativeTitlebar || undefined}
       data-app-shell-page-surface={nativeTitlebar || undefined}
       data-app-shell-application-menu-header={isDesktop() ? "true" : undefined}
@@ -400,13 +443,15 @@ export const WorkbenchShell = memo(function WorkbenchShell() {
       <ConnectionBanner />
 
       <div className="mc-desktop-body">
-        <NavigationRail onExpandSidebar={leftPanelControlsAvailable && !leftPanelIsOpen ? toggleLeftPanel : undefined} />
+        <div hidden={codeIdeShell} style={{ display: codeIdeShell ? "none" : "contents" }}>
+          <NavigationRail onExpandSidebar={leftPanelControlsAvailable && !leftPanelIsOpen ? toggleLeftPanel : undefined} />
+        </div>
         <div className="workbench-mode-body mc-desktop-workspace" data-app-shell-compact-page-gutter={compactPageGutter ? "true" : undefined} hidden={settingsOpen} style={{ flex: 1, minHeight: 0, display: settingsOpen ? "none" : "flex", overflow: "hidden" }}>
           <div hidden={automationsOpen} style={{ display: automationsOpen ? "none" : "flex", flex: 1, minWidth: 0, minHeight: 0 }}>
-          <div hidden={projectsOpen} style={{ display: projectsOpen ? "none" : "contents" }}>
+          <div hidden={projectsOpen || codeIdeShell} style={{ display: projectsOpen || codeIdeShell ? "none" : "contents" }}>
             {!compact && leftPanelAvailable && <SidebarLeft withGlobalRail />}
           </div>
-          <div className="workbench-stage" data-app-shell-main-divider={!compact && leftPanelAvailable && !projectsOpen && leftSidebarWidth > 0 || undefined} style={{ position: "relative", flex: 1, minWidth: 0, minHeight: 0, display: "flex", overflow: "hidden" }}>
+          <div className="workbench-stage" data-app-shell-main-divider={!codeIdeShell && !compact && leftPanelAvailable && !projectsOpen && leftSidebarWidth > 0 || undefined} style={{ position: "relative", flex: 1, minWidth: 0, minHeight: 0, display: "flex", overflow: "hidden" }}>
             <div className="workbench-primary" data-floating={expandedRight ? "true" : "false"} hidden={skillsMarketplaceOpen || projectsOpen} style={{ flex: 1, minWidth: 0, minHeight: 0, display: skillsMarketplaceOpen || projectsOpen ? "none" : "flex", flexDirection: "column", overflow: "hidden" }} onFocusCapture={() => { if (compact) setCompactPanel(null); }}>
               <PanelVisibilityContext.Provider value={!settingsOpen && !automationsOpen && !skillsMarketplaceOpen && !projectsOpen}>
                 <div className="workbench-content" style={{ flex: 1, minWidth: 0, minHeight: 0, display: "flex", overflow: "hidden" }}>
@@ -417,7 +462,11 @@ export const WorkbenchShell = memo(function WorkbenchShell() {
                 </div>
               </PanelVisibilityContext.Provider>
               <div hidden={!bottomVisible} style={{ display: bottomVisible ? "contents" : "none" }}>
-                <BottomDock visible={bottomVisible} />
+                {(bottomDockVisited || bottomDockOpen) && (
+                  <Suspense fallback={null}>
+                    <LazyBottomDock visible={bottomVisible} />
+                  </Suspense>
+                )}
               </div>
             </div>
             {projectsOpen && <Suspense fallback={null}><ProjectsPage /></Suspense>}
@@ -442,6 +491,12 @@ export const WorkbenchShell = memo(function WorkbenchShell() {
           </div>
         </div>
       </div>
+
+      {appMode === "code" && !settingsOpen && (
+        <Suspense fallback={null}>
+          <LazyWorkbenchStatusBar />
+        </Suspense>
+      )}
 
       {compact && !automationsOpen && !projectsOpen && leftPanelAvailable && compactPanel === "left" && (
         <NarrowSidebarDrawer id="left-sidebar-drawer" label={tr("左侧栏")} side="left" open={!settingsOpen} onClose={() => setCompactPanel(null)}>

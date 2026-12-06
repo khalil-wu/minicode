@@ -56,6 +56,8 @@ class TurnBudgetRuntime:
         snapshot = self.rollout_budget.snapshot(
             excluding_reservation=self._reservation_id(),
         )
+        if not snapshot.enforce_limit:
+            return None
         observed = snapshot.tokens_used + snapshot.reserved_tokens
         if snapshot.token_limit <= 0 or observed < snapshot.token_limit:
             return None

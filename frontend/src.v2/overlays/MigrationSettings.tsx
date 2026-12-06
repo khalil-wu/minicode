@@ -1,12 +1,25 @@
-import { useI18n, type Translate } from "../i18n";
+import { useI18n, withLocaleHeader, type Translate } from "../i18n";
 import { useRef, useState } from "react";
 import { Download, Upload } from "../lib/icons";
 import { useAppStore } from "../stores";
 import { apiBase, authHeaders, errorMessageFromResponseText, fetchWithTimeout } from "../protocol/api";
 import { getWebSocket } from "../hooks/useWebSocket";
 import { sendClientCommand } from "../protocol/ws-outbox";
-import { defaultWorkbenchPreferences, type WorkbenchPreferences } from "../lib/workbench-preferences";
+import { defaultWorkbenchPreferences, usesDesktopDictationPreferences, type DictationPreferences, type WorkbenchPreferences } from "../lib/workbench-preferences";
+import { saveDictationPreferences } from "../lib/dictation-preferences";
+import { desktop } from "../desktop/runtime";
 import { saveBlobFile } from "../lib/save-blob";
+
+const AUTO_SAVE_MODES = new Set<WorkbenchPreferences["autoSave"]>(["off", "afterDelay", "onFocusChange"]);
+const RENDER_WHITESPACE_MODES = new Set<WorkbenchPreferences["renderWhitespace"]>(["none", "boundary", "selection", "trailing", "all"]);
+const DICTATION_KEYS = new Set<keyof DictationPreferences>([
+  "speechEnabled",
+  "speechProvider",
+  "speechModel",
+  "speechLanguage",
+  "microphoneId",
+  "dictationDictionary",
+]);
 
 function parsePreferences(tr: Translate, value: unknown): Partial<WorkbenchPreferences> {
   if (value == null || typeof value !== "object" || Array.isArray(value)) throw new Error(tr("偏好配置格式无效。"));
@@ -16,12 +29,47 @@ function parsePreferences(tr: Translate, value: unknown): Partial<WorkbenchPrefe
     if (!(key in source)) continue;
     const item = source[key];
     if (key === "snippets") {
-      if (!Array.isArray(item) || item.some((snippet) => !snippet || ["id", "language", "prefix", "body", "description"].some((field) => typeof snippet[field] !== "string"))) throw new Error(tr("代码模板格式无效。"));
-    } else if (typeof item !== typeof expected) throw new Error(tr("偏好字段类型无效：") + key);
+      if (
+        !Array.isArray(item)
+        || item.some((snippet) => (
+          !snippet
+          || typeof snippet !== "object"
+          || Array.isArray(snippet)
+          || ["id", "language", "prefix", "body", "description"].some((field) => typeof (snippet as Record<string, unknown>)[field] !== "string")
+        ))
+      ) throw new Error(tr("代码模板格式无效。"));
+    } else if (key === "rulers") {
+      if (
+        !Array.isArray(item)
+        || item.some((column) => typeof column !== "number" || !Number.isInteger(column) || column < 1 || column > 500)
+      ) throw new Error(tr("偏好字段类型无效：") + key);
+    } else if (key === "dictationDictionary") {
+      if (!Array.isArray(item) || item.some((entry) => typeof entry !== "string")) {
+        throw new Error(tr("偏好字段类型无效：") + key);
+      }
+    } else if (key === "autoSave") {
+      if (typeof item !== "string" || !AUTO_SAVE_MODES.has(item as WorkbenchPreferences["autoSave"])) {
+        throw new Error(tr("偏好字段类型无效：") + key);
+      }
+    } else if (key === "renderWhitespace") {
+      if (typeof item !== "string" || !RENDER_WHITESPACE_MODES.has(item as WorkbenchPreferences["renderWhitespace"])) {
+        throw new Error(tr("偏好字段类型无效：") + key);
+      }
+    } else if (typeof item !== typeof expected || (typeof expected === "number" && !Number.isFinite(item))) {
+      throw new Error(tr("偏好字段类型无效：") + key);
+    }
     result[key] = item;
   }
-  for (const [key, min, max] of [["proseSize", 12, 24], ["tabSize", 1, 8], ["aiMaxTokens", 32, 4096]] as const) {
-    if (result[key] != null && (!Number.isFinite(result[key]) || Number(result[key]) < min || Number(result[key]) > max)) throw new Error(key + " 超出可用范围。");
+  for (const [key, min, max] of [
+    ["proseSize", 12, 24],
+    ["tabSize", 1, 8],
+    ["aiMaxTokens", 32, 4096],
+    ["lineHeightRatio", 1.0, 3.0],
+    ["autoSaveDelay", 100, 60000],
+  ] as const) {
+    if (result[key] != null && (!Number.isFinite(result[key]) || Number(result[key]) < min || Number(result[key]) > max)) {
+      throw new Error(tr("{key} 超出可用范围。", { key }));
+    }
   }
   return result as Partial<WorkbenchPreferences>;
 }
@@ -55,18 +103,39 @@ export function MigrationSettings() {
     setBusy(true); setError("");
     try {
       if (pending!.preferences) {
-        useAppStore.getState().setWorkbenchPreferences(pending!.preferences);
+        const allPrefs = pending!.preferences;
+        const dictationPatch: Partial<DictationPreferences> = {};
+        const editorPatch: Partial<WorkbenchPreferences> = {};
+        for (const [key, value] of Object.entries(allPrefs)) {
+          if (DICTATION_KEYS.has(key as keyof DictationPreferences)) {
+            (dictationPatch as Record<string, unknown>)[key] = value;
+          } else {
+            (editorPatch as Record<string, unknown>)[key] = value;
+          }
+        }
+        const hasDictation = Object.keys(dictationPatch).length > 0;
+        const persistDictationToDesktop = hasDictation && Boolean(desktop()?.dictation || usesDesktopDictationPreferences());
+        const storePatch = persistDictationToDesktop ? editorPatch : allPrefs;
+        if (Object.keys(storePatch).length > 0) {
+          const saved = useAppStore.getState().setWorkbenchPreferences(storePatch);
+          if (saved === false) {
+            throw new Error(tr("无法保存编辑器设置，请检查存储空间后重试。"));
+          }
+        }
+        if (persistDictationToDesktop) {
+          await saveDictationPreferences(dictationPatch);
+        }
         setResult(tr("偏好配置已导入。"));
       } else {
         const session = getWebSocket()?.sessionId;
         if (!session) throw new Error(tr("连接后端后才能导入会话。"));
         const url = new URL("/api/conversations/import", apiBase()); url.searchParams.set("session_id", session); url.searchParams.set("workspace_root", workspace);
         const form = new FormData(); form.append("file", pending!.file);
-        const response = await fetchWithTimeout(url, { method: "POST", headers: authHeaders(), body: form });
+        const response = await fetchWithTimeout(url, { method: "POST", headers: withLocaleHeader(authHeaders()), body: form });
         if (!response.ok) throw new Error(errorMessageFromResponseText(await response.text(), response.statusText));
         const imported = await response.json() as { count: number; unavailable_artifacts: { conversation_id: string; artifact_id: string; reason: string }[] };
         sendClientCommand({ type: "conversation.list" }, { silent: true });
-        setResult("已导入 " + imported.count + " 个新会话，可在会话列表继续。"
+        setResult(tr("已导入 {count} 个新会话，可在会话列表继续。", { count: imported.count })
           + (imported.unavailable_artifacts.length ? tr("有 {v0} 个附件或文件引用无法读取原文件，请重新上传。", { v0: imported.unavailable_artifacts.length }) : ""));
       }
       setPending(null);

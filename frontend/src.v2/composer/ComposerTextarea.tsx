@@ -29,6 +29,7 @@ interface Props {
   isResponseInProgress?: boolean;
   menuOpen?: boolean;
   onDropFiles?: (files: File[]) => void;
+  onPasteText?: (text: string) => boolean;
   minimal?: boolean;
   commandMode?: boolean;
   commandLabel?: string | null;
@@ -46,6 +47,9 @@ interface Props {
   onEscape?: () => boolean;
   conversationId?: string;
   ariaLabel?: string;
+  ghostPrediction?: string;
+  onAcceptGhostPrediction?: () => void;
+  onDismissGhostPrediction?: () => void;
 }
 
 export const ComposerTextarea = ({
@@ -58,6 +62,7 @@ export const ComposerTextarea = ({
   isResponseInProgress = false,
   menuOpen,
   onDropFiles,
+  onPasteText,
   minimal = false,
   commandMode = false,
   commandLabel,
@@ -71,6 +76,9 @@ export const ComposerTextarea = ({
   onEscape,
   conversationId,
   ariaLabel,
+  ghostPrediction,
+  onAcceptGhostPrediction,
+  onDismissGhostPrediction,
   rich = false,
   richDocument,
   documentKey,
@@ -121,6 +129,28 @@ export const ComposerTextarea = ({
           textarea.focus({ preventScroll: true });
         }
       },
+      insertTextAtCursor: text => {
+        if (!text) return false;
+        if (rich) {
+          return (ref.current as RichComposerInputHandle | null)?.insertTextAtCursor?.(text) ?? false;
+        }
+        const textarea = input as HTMLTextAreaElement;
+        const start = Number.isFinite(textarea.selectionStart) ? textarea.selectionStart : selectionMemory.current.start;
+        const end = Number.isFinite(textarea.selectionEnd) ? textarea.selectionEnd : selectionMemory.current.end;
+        const safeStart = Math.max(0, Math.min(start, textarea.value.length));
+        const safeEnd = Math.max(safeStart, Math.min(end, textarea.value.length));
+        const beforeChar = safeStart > 0 ? textarea.value[safeStart - 1] : "";
+        const afterChar = safeEnd < textarea.value.length ? textarea.value[safeEnd] : "";
+        const needsLeadingSpace = Boolean(beforeChar && !/\s/.test(beforeChar) && !/^[\s.,!?;:，。！？；：)]/.test(text));
+        const needsTrailingSpace = Boolean(afterChar && !/\s/.test(afterChar) && !/\s$/.test(text) && !/^[.,!?;:，。！？；：)]/.test(afterChar));
+        const inserted = `${needsLeadingSpace ? " " : ""}${text}${needsTrailingSpace ? " " : ""}`;
+        textarea.setRangeText(inserted, safeStart, safeEnd, "end");
+        const selection = { start: textarea.selectionStart, end: textarea.selectionEnd };
+        selectionMemory.current = selection;
+        latestChange.current(textarea.value, selection);
+        textarea.focus({ preventScroll: true });
+        return true;
+      },
     });
   }, [conversationId, documentKey, rich, workspaceRoot]);
   useLayoutEffect(notifyComposerPromptInputActivity, [visible, draftsReady]);
@@ -161,10 +191,16 @@ export const ComposerTextarea = ({
       return;
     }
 
+    const pastedText = e.clipboardData!.getData("text");
+    if (pastedText && onPasteText?.(pastedText)) {
+      e.preventDefault();
+      return;
+    }
+
     // Keep ordinary long-form text editable. Only divert a paste when the
     // resulting draft would exceed the composer's safe editing budget.
     if (onDropFiles) {
-      const text = e.clipboardData!.getData("text");
+      const text = pastedText;
       const target = ref.current!;
       const selectionStart = target.selectionStart;
       const selectionEnd = target.selectionEnd;
@@ -204,6 +240,20 @@ export const ComposerTextarea = ({
       return;
     }
     if (menuOpen && e.key !== "Enter") return;
+    if (ghostPrediction && !menuOpen && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (e.key === "Tab" && onAcceptGhostPrediction) {
+        e.preventDefault();
+        e.stopPropagation();
+        onAcceptGhostPrediction();
+        return;
+      }
+      if (e.key === "Escape" && onDismissGhostPrediction) {
+        e.preventDefault();
+        e.stopPropagation();
+        onDismissGhostPrediction();
+        return;
+      }
+    }
     // Escape interrupts the running turn even while the composer is focused
     // (Escape is a global interrupt). Only acts when the turn is live;
     // otherwise fall through so normal Escape handling still applies.
@@ -213,26 +263,26 @@ export const ComposerTextarea = ({
         return;
       }
     }
-    // ArrowUp/ArrowDown prompt-history recall. Only when the caret is on the
-    // first/last line without modifier keys or active IME composition.
+    // ArrowUp/ArrowDown prompt-history recall. Only when the collapsed caret is
+    // at the document end without modifier keys or active IME composition.
     if (
       (e.key === "ArrowUp" || e.key === "ArrowDown")
       && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey
       && onRecallHistory
     ) {
       const el = ref.current!;
-      const caret = el.selectionStart;
-      const collapsed = caret === el.selectionEnd;
-      const firstNewline = value.indexOf("\n");
-      const onFirstLine = firstNewline === -1 || caret <= firstNewline;
-      const onLastLine = caret >= value.lastIndexOf("\n") + 1;
-      const eligible = e.key === "ArrowUp" ? onFirstLine : onLastLine;
-      if (collapsed && eligible) {
+      const richEl = el as Partial<RichComposerInputHandle>;
+      const isAtEnd = typeof richEl.isCursorAtEnd === "function"
+        ? richEl.isCursorAtEnd()
+        : (el.selectionStart === el.selectionEnd && el.selectionStart === value.length);
+      if (isAtEnd) {
         const recalled = onRecallHistory(e.key === "ArrowUp" ? "up" : "down");
         if (recalled !== null) {
           e.preventDefault();
-              const text = typeof recalled === "string" ? recalled : recalled.value;
-              onChange(text, { start: text.length, end: text.length }, typeof recalled === "string" ? undefined : recalled.document);
+          const text = typeof recalled === "string" ? recalled : recalled.value;
+          const doc = typeof recalled === "string" ? undefined : recalled.document;
+          const nextSelection = { start: text.length, end: text.length };
+          onChange(text, nextSelection, doc ? { ...doc, selection: nextSelection } : undefined);
           return;
         }
       }
@@ -356,6 +406,31 @@ export const ComposerTextarea = ({
           composingRef.current = composing;
           onSelectionChange?.(value, { start: ref.current!.selectionStart, end: ref.current!.selectionEnd, composing });
         }} /> : textarea}
+      {ghostPrediction && !menuOpen && (
+        <div
+          data-testid="composer-ghost-prediction"
+          role="status"
+          aria-live="polite"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 8,
+            padding: "2px 4px 0",
+            fontSize: "var(--text-xs)",
+            color: "var(--text-muted)",
+            opacity: 0.78,
+            userSelect: "none",
+          }}
+        >
+          <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontStyle: "italic" }}>
+            {ghostPrediction}
+          </span>
+          <span style={{ flexShrink: 0, fontSize: 10 }}>
+            Tab 采纳 · Esc 忽略
+          </span>
+        </div>
+      )}
     </div>
   );
 };

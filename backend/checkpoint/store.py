@@ -261,6 +261,69 @@ class CheckpointStore:
             self.scan_status = CheckpointScanStatus(tuple(corrupt_files))
         return removed
 
+    @staticmethod
+    def _parse_iso_utc(raw: str | None) -> datetime | None:
+        text = str(raw or "").strip()
+        if not text:
+            return None
+        try:
+            parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        if parsed.tzinfo is None:
+            return parsed.replace(tzinfo=UTC)
+        return parsed.astimezone(UTC)
+
+    def delete_matching_for_conversation(
+        self,
+        conversation_id: str,
+        *,
+        tool_call_ids: set[str] | None = None,
+        after_timestamp: str | None = None,
+    ) -> int:
+        """Delete rolled-back checkpoints matching dropped tool_call_ids or created after cutoff."""
+        owner = str(conversation_id or "").strip()
+        if not owner:
+            return 0
+        target_tool_ids = {str(tid).strip() for tid in (tool_call_ids or ()) if str(tid).strip()}
+        cutoff_dt = self._parse_iso_utc(after_timestamp)
+        if not target_tool_ids and cutoff_dt is None:
+            return 0
+        removed = 0
+        with self._locked():
+            owner_dir = self._owner_dir(checkpoint_owner_key(owner))
+            owner_paths = list(owner_dir.glob("*.json")) if owner_dir.exists() else []
+            legacy_paths = list(self._root.glob("*.json"))
+            for path in [*owner_paths, *legacy_paths]:
+                try:
+                    record = self._read_record(path)
+                except (OSError, json.JSONDecodeError, TypeError, ValueError):
+                    continue
+                if record.conversation_id != owner:
+                    continue
+                matched = False
+                if target_tool_ids and str(record.tool_call_id or "").strip() in target_tool_ids:
+                    matched = True
+                elif cutoff_dt is not None and record.created_at:
+                    rec_dt = self._parse_iso_utc(record.created_at)
+                    if rec_dt is not None and rec_dt > cutoff_dt:
+                        matched = True
+                if matched:
+                    self._delete_record_unlocked(path, record)
+                    removed += 1
+            if owner_dir.exists() and not any(owner_dir.iterdir()):
+                owner_dir.rmdir()
+        return removed
+
+    def blob_exists(self, blob: str | None) -> bool:
+        if not blob:
+            return False
+        try:
+            path = self._blob_path(blob)
+            return path.is_file()
+        except Exception:
+            return False
+
     def write_blob(self, name: str, data: bytes) -> None:
         """Store a byte-exact snapshot payload (cc createBackup copyFile)."""
         atomic_write_bytes(self._blob_path(name), data)

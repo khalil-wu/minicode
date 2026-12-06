@@ -1,5 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 import type { SlashCommand } from "../stores/types";
+
+const handoffMocks = vi.hoisted(() => ({
+  handoffConversationWorktree: vi.fn(async () => true),
+}));
+
+vi.mock("./handoff-worktree", () => ({
+  handoffConversationWorktree: handoffMocks.handoffConversationWorktree,
+}));
 import {
   buildRuntimeSlashArgMenuItems,
   buildRuntimeSlashMenuItems,
@@ -579,5 +587,63 @@ describe("resolveRuntimeSlashMenuSelection", () => {
         { name: "usage", command: "usage", label: "/usage", description: "Usage", type: "protocol" },
       ],
     })).toEqual({ kind: "execute", commandLine: "/usage" });
+  });
+
+  it("W10UX-07: merges frontend context slash commands (/local /worktree /project /chat /ide) without polluting empty backend catalog", async () => {
+    const { mergeFrontendContextSlashCommands } = await import("./runtime-commands");
+    expect(buildRuntimeSlashMenuItems([])).toEqual([]);
+    const merged = mergeFrontendContextSlashCommands([]);
+    expect(merged.map((cmd) => cmd.command)).toEqual(
+      expect.arrayContaining(["local", "worktree", "project", "chat", "ide"]),
+    );
+    expect(resolveRuntimeSlashMenuSelection("/chat", { slashCommands: merged })).toEqual({
+      kind: "execute",
+      commandLine: "/chat",
+    });
+    expect(resolveRuntimeSlashMenuSelection("/ide", { slashCommands: merged })).toEqual({
+      kind: "execute",
+      commandLine: "/ide",
+    });
+    expect(resolveRuntimeSlashMenuSelection("/worktree", { slashCommands: merged })).toEqual({
+      kind: "execute",
+      commandLine: "/worktree",
+    });
+  });
+
+  it("W10FW11A-01: /worktree and /local trigger real handoff using actual store Git fields without fictional conv.isGitRepo", async () => {
+    handoffMocks.handoffConversationWorktree.mockClear();
+
+    const localGitDeps = makeDeps({
+      conversationId: "conv-git-1",
+      gitChanges: { isGitRepo: true },
+      conversations: [
+        { id: "conv-git-1", title: "Repo Chat", gitBranch: "main", gitIsolated: false, archived: false },
+      ],
+    });
+    await expect(executeRuntimeSlashCommand("/worktree", localGitDeps)).resolves.toEqual({ sent: true, reset: "input" });
+    expect(handoffMocks.handoffConversationWorktree).toHaveBeenCalledExactlyOnceWith("conv-git-1", "Repo Chat", "worktree");
+
+    handoffMocks.handoffConversationWorktree.mockClear();
+    const worktreeDeps = makeDeps({
+      conversationId: "conv-wt-1",
+      conversations: [
+        { id: "conv-wt-1", title: "Isolated Chat", worktreePath: "/repo/.worktrees/wt-1", gitIsolated: true, archived: false },
+      ],
+    });
+    await expect(executeRuntimeSlashCommand("/local", worktreeDeps)).resolves.toEqual({ sent: true, reset: "input" });
+    expect(handoffMocks.handoffConversationWorktree).toHaveBeenCalledExactlyOnceWith("conv-wt-1", "Isolated Chat", "local");
+
+    // Non-Git repository must NOT invoke handoffConversationWorktree
+    handoffMocks.handoffConversationWorktree.mockClear();
+    const nonGitDeps = makeDeps({
+      conversationId: "conv-plain-1",
+      gitChanges: { isGitRepo: false },
+      workspaceGit: null,
+      conversations: [
+        { id: "conv-plain-1", title: "Plain Folder Chat", gitIsolated: false, archived: false },
+      ],
+    });
+    await expect(executeRuntimeSlashCommand("/worktree", nonGitDeps)).resolves.toEqual({ sent: true, reset: "input" });
+    expect(handoffMocks.handoffConversationWorktree).not.toHaveBeenCalled();
   });
 });

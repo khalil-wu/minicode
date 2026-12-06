@@ -193,7 +193,7 @@ it("serializes two captured workspace edits and refreshes the actual User versio
     { workspace_root: "C:/A", scope_id: "user", expected_version: "user-v1", model_verbosity: "high" },
     { workspace_root: "C:/A", scope_id: "user", expected_version: "user-v2", model_reasoning_summary: "detailed" },
   ]);
-  expect(button("推理摘要").textContent).toBe("自动");
+  await waitFor(() => expect(button("推理摘要").textContent).toBe("详细"));
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
@@ -233,7 +233,7 @@ it("defaults to the actual current project, groups every discovered layer, and u
   expect(button("配置范围").title).toBe(`${workspace}/.minicode/config.toml`);
   expect(button("沙箱设置").textContent).toBe("只读");
   expect(button("网页搜索").textContent).toBe("实时");
-  expect(screen.queryByRole("switch")).toBeNull();
+  expect(screen.queryByRole("switch", { name: "允许网络访问" })).toBeNull();
   fireEvent.click(button("配置范围"));
   const menu = screen.getByRole("listbox");
   expect(within(menu).getAllByRole("option").map(option => option.textContent)).toEqual(["Projects", "App", "用户配置"]);
@@ -549,4 +549,114 @@ it("renders separate Agent configuration scope/file rows above Agent defaults", 
   choose("配置范围", "管理员配置");
   expect(screen.getByText("此管理员配置没有可单独打开的本地配置文件。")).toBeTruthy();
   expect(screen.getByRole("button", { name: "打开" })).toHaveProperty("disabled", true);
+});
+
+it("SETTINGS-09 & W8FE1-13: surfaces structured config diagnostics with sandbox table guidance, persists real feature flags & workbenchPreferences with zero orphan events", async () => {
+  const orphanSpy = vi.fn();
+  window.addEventListener("settings:agent-local-prefs-changed", orphanSpy);
+  const featureFlagWrites: Array<Record<string, unknown>> = [];
+  const config = {
+    ...snapshot(),
+    diagnostics: [
+      {
+        path: "C:/user/.codex/config.toml",
+        line: 14,
+        column: 1,
+        summary: "sandbox_workspace_write must be a table",
+        key: "sandbox_workspace_write",
+        severity: "error" as const,
+      },
+    ],
+  };
+  useAppStore.getState().setWorkbenchPreferences({
+    showCustomPermissions: false,
+    agentContextWindowOverride: null,
+    agentAutoCompactLimitOverride: null,
+  });
+  mocks.fetch.mockImplementation(async (input, init) => {
+    const url = String(input);
+    if (url.includes("/api/settings/feature-flags") && init?.method === "PUT") {
+      const body = JSON.parse(String(init.body)) as { flags: Record<string, boolean> };
+      featureFlagWrites.push(body.flags);
+      const effective = Object.fromEntries(
+        Object.entries(body.flags).map(([k, v]) => [k, { enabled: v }]),
+      );
+      return Response.json({ flags: [], overrides: body.flags, effective });
+    }
+    if (url.includes("/api/doctor/report")) return Response.json({ checks: [{ name: "git", status: "ok" }] });
+    if (url.includes("/api/plugins/runtime/refresh")) return Response.json({ runtime_refresh: { ok: true } });
+    return Response.json(config);
+  });
+  try {
+    render(<ConfigTab active />);
+    await ready();
+
+    const diagList = screen.getByTestId("config-diagnostics-list");
+    expect(diagList.textContent).toContain("C:/user/.codex/config.toml");
+    expect(diagList.textContent).toContain("14");
+    expect(screen.getByTestId("config-sandbox-table-guidance")).toBeTruthy();
+
+    const customPermToggle = screen.getByTestId("config-custom-permissions-toggle");
+    const questionsToggle = screen.getByTestId("config-questions-outside-plan-toggle");
+    const toolsToggle = screen.getByTestId("config-workspace-tools-toggle");
+    expect(customPermToggle.getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(customPermToggle);
+    expect(customPermToggle.getAttribute("aria-checked")).toBe("true");
+    expect(useAppStore.getState().workbenchPreferences.showCustomPermissions).toBe(true);
+
+    // default_mode_request_user_input defaults to false (backend/feature_flags.py:34) and writes to PUT /api/settings/feature-flags
+    expect(questionsToggle.getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(questionsToggle);
+    await waitFor(() => expect(featureFlagWrites).toContainEqual({ default_mode_request_user_input: true }));
+    expect(questionsToggle.getAttribute("aria-checked")).toBe("true");
+
+    // stable_environment_tools writes to PUT /api/settings/feature-flags
+    fireEvent.click(toolsToggle);
+    await waitFor(() => expect(featureFlagWrites).toContainEqual({ stable_environment_tools: true }));
+
+    // Token limits persist to workbenchPreferences
+    const windowInput = screen.getByLabelText("模型上下文窗口上限");
+    fireEvent.change(windowInput, { target: { value: "65536" } });
+    fireEvent.blur(windowInput);
+    expect(useAppStore.getState().workbenchPreferences.agentContextWindowOverride).toBe(65536);
+
+    expect(screen.getByTestId("config-workspace-tools")).toBeTruthy();
+    expect(screen.getByTestId("config-token-limits")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("config-check-tools-btn"));
+    await waitFor(() => expect(mocks.fetch.mock.calls.some(([url]) => String(url).includes("/api/doctor/report"))).toBe(true));
+
+    expect(orphanSpy).not.toHaveBeenCalled();
+  } finally {
+    window.removeEventListener("settings:agent-local-prefs-changed", orphanSpy);
+    useAppStore.getState().setWorkbenchPreferences({
+      showCustomPermissions: false,
+      agentContextWindowOverride: null,
+      agentAutoCompactLimitOverride: null,
+    });
+  }
+});
+
+it("W15A-HOLD-01: matches backend 409 inline_sandbox_table error message and renders sandbox guidance", async () => {
+  const cfg = snapshot({ sandbox_mode: "workspace-write", network_access: false });
+  mocks.fetch.mockImplementation(async (_input, init) => {
+    if (init?.method === "PUT") {
+      return new Response(
+        JSON.stringify({
+          detail: {
+            message: "This project uses an inline sandbox table. Edit config.toml directly to change network access.",
+            code: "inline_sandbox_table",
+            path: "C:/user/.codex/config.toml",
+          },
+        }),
+        { status: 409, headers: { "Content-Type": "application/json", "X-MiniCode-Error-Code": "inline_sandbox_table" } },
+      );
+    }
+    return Response.json(cfg);
+  });
+  render(<ConfigTab active />);
+  await ready();
+  expect(screen.queryByTestId("config-sandbox-table-guidance")).toBeNull();
+  fireEvent.click(screen.getByRole("switch", { name: "允许网络访问" }));
+  await waitFor(() => expect(screen.getByTestId("config-sandbox-table-guidance")).toBeTruthy());
+  expect(screen.getByText(/inline sandbox table/i)).toBeTruthy();
 });

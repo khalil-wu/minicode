@@ -229,6 +229,7 @@ class TurnIterationAdmission:
             self.tool_context.metadata["_agent_wait_cursor"] = self.runtime.agent_activity_cursor()
         for notice in self.tool_context.run_context.turn_input_queue.take_message_board_notifications():
             self.context.append_message_board_notification(notice)
+        self._maybe_inject_rollout_budget_reminder()
         await inject_subagent_mailbox_updates(
             ctx=self.context,
             state=self.state,
@@ -364,6 +365,39 @@ class TurnIterationAdmission:
             )
             for warning in warnings
         )
+
+    def _maybe_inject_rollout_budget_reminder(self) -> None:
+        from backend.agent.rollout_budget import (
+            ROLLOUT_BUDGET_CONTENT_KIND,
+            render_rollout_budget_reminder,
+        )
+
+        rollout_budget = getattr(self.budget_runtime, "rollout_budget", None)
+        if rollout_budget is None:
+            return
+        thread_id = str(
+            getattr(self.run_record, "conversation_id", "")
+            or self.metadata.get("conversation_id")
+            or getattr(self.tool_context, "conversation_id", "")
+            or ""
+        ).strip()
+        if not thread_id:
+            return
+        compaction_gen = getattr(self.context, "compaction_count", None)
+        if compaction_gen is None:
+            compaction_gen = getattr(self.context, "_compaction_count", 0)
+        window_id = str(
+            self.metadata.get("_rollout_window_id")
+            or f"window:{int(compaction_gen or 0)}"
+        )
+        reminder = rollout_budget.pending_reminder(thread_id, window_id)
+        if reminder is None:
+            return
+        self.context.append_developer_context(
+            render_rollout_budget_reminder(reminder.remaining_tokens),
+            content_kind=ROLLOUT_BUDGET_CONTENT_KIND,
+        )
+        rollout_budget.mark_reminder_delivered(thread_id, window_id, reminder)
 
     @staticmethod
     def _result(

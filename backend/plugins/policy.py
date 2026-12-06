@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from collections.abc import Mapping
@@ -22,6 +22,155 @@ class PluginSettingsError(ValueError):
     def __init__(self, message: str, *, status_code: int = 400) -> None:
         super().__init__(message)
         self.status_code = status_code
+
+@dataclass(frozen=True)
+class PluginConfig:
+    """1:1 Codex `PluginConfig` metadata (codex-rs/config/src/types.rs:1150-1183)."""
+
+    enabled: bool | None = None
+    remote_plugin_id: str | None = None
+    release_id: str | None = None
+    auto_provision: bool | None = None
+    mcp_servers: dict[str, Any] = field(default_factory=dict)
+    apps: dict[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def from_mapping(cls, raw: Any, *, key: str = "") -> "PluginConfig":
+        if raw is None:
+            return cls()
+        if isinstance(raw, bool):
+            return cls(enabled=raw)
+        if not isinstance(raw, Mapping):
+            raise ValueError(f"plugins.{key} must be a table/object or boolean")
+        enabled = raw.get("enabled")
+        if enabled is not None and type(enabled) is not bool:
+            raise ValueError(f"plugins.{key}.enabled must be a boolean")
+        remote_plugin_id = raw.get("remote_plugin_id")
+        if remote_plugin_id is not None and not isinstance(remote_plugin_id, str):
+            raise ValueError(f"plugins.{key}.remote_plugin_id must be a string")
+        release_id = raw.get("release_id")
+        if release_id is not None and not isinstance(release_id, str):
+            raise ValueError(f"plugins.{key}.release_id must be a string")
+        auto_provision = raw.get("auto_provision")
+        if auto_provision is not None and type(auto_provision) is not bool:
+            raise ValueError(f"plugins.{key}.auto_provision must be a boolean")
+        mcp_servers = raw.get("mcp_servers")
+        if mcp_servers is not None and not isinstance(mcp_servers, Mapping):
+            raise ValueError(f"plugins.{key}.mcp_servers must be a table/object")
+        apps = raw.get("apps")
+        if apps is not None and not isinstance(apps, Mapping):
+            raise ValueError(f"plugins.{key}.apps must be a table/object")
+        return cls(
+            enabled=enabled,
+            remote_plugin_id=remote_plugin_id.strip() or None if isinstance(remote_plugin_id, str) else None,
+            release_id=release_id.strip() or None if isinstance(release_id, str) else None,
+            auto_provision=auto_provision,
+            mcp_servers=dict(mcp_servers) if isinstance(mcp_servers, Mapping) else {},
+            apps=dict(apps) if isinstance(apps, Mapping) else {},
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {}
+        if self.enabled is not None:
+            payload["enabled"] = self.enabled
+        if self.remote_plugin_id is not None:
+            payload["remote_plugin_id"] = self.remote_plugin_id
+        if self.release_id is not None:
+            payload["release_id"] = self.release_id
+        if self.auto_provision is not None:
+            payload["auto_provision"] = self.auto_provision
+        if self.mcp_servers:
+            payload["mcp_servers"] = dict(self.mcp_servers)
+        if self.apps:
+            payload["apps"] = dict(self.apps)
+        return payload
+
+
+@dataclass(frozen=True)
+class MarketplaceConfig:
+    """1:1 Codex `MarketplaceConfig` metadata (codex-rs/config/src/types.rs:1245-1264)."""
+
+    last_updated: str | None = None
+    last_revision: str | None = None
+    source_type: str | None = None
+    source: str | None = None
+    ref: str | None = None
+    sparse_paths: tuple[str, ...] | None = None
+
+    @classmethod
+    def from_mapping(cls, raw: Any, *, key: str = "") -> "MarketplaceConfig":
+        if raw is None:
+            return cls()
+        if not isinstance(raw, Mapping):
+            raise ValueError(f"marketplaces.{key} must be a table/object")
+
+        def _opt_str(field_name: str) -> str | None:
+            val = raw.get(field_name)
+            if val is None:
+                return None
+            if not isinstance(val, str):
+                raise ValueError(f"marketplaces.{key}.{field_name} must be a string")
+            cleaned = val.strip()
+            return cleaned or None
+
+        sparse = raw.get("sparse_paths")
+        parsed_sparse: tuple[str, ...] | None = None
+        if sparse is not None:
+            if not isinstance(sparse, (list, tuple)) or any(not isinstance(item, str) for item in sparse):
+                raise ValueError(f"marketplaces.{key}.sparse_paths must be an array of strings")
+            parsed_sparse = tuple(item for item in sparse if item.strip())
+
+        return cls(
+            last_updated=_opt_str("last_updated"),
+            last_revision=_opt_str("last_revision"),
+            source_type=_opt_str("source_type"),
+            source=_opt_str("source"),
+            ref=_opt_str("ref"),
+            sparse_paths=parsed_sparse,
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {}
+        if self.last_updated is not None:
+            payload["last_updated"] = self.last_updated
+        if self.last_revision is not None:
+            payload["last_revision"] = self.last_revision
+        if self.source_type is not None:
+            payload["source_type"] = self.source_type
+        if self.source is not None:
+            payload["source"] = self.source
+        if self.ref is not None:
+            payload["ref"] = self.ref
+        if self.sparse_paths is not None:
+            payload["sparse_paths"] = list(self.sparse_paths)
+        return payload
+
+
+def parse_plugin_configs(raw: Any) -> dict[str, PluginConfig]:
+    """Parse `[plugins.<id>]` config table entries."""
+    if not isinstance(raw, Mapping):
+        return {}
+    result: dict[str, PluginConfig] = {}
+    for plugin_id, entry in raw.items():
+        if not isinstance(plugin_id, str) or not plugin_id.strip():
+            continue
+        if isinstance(entry, (Mapping, bool)):
+            result[plugin_id.strip()] = PluginConfig.from_mapping(entry, key=plugin_id.strip())
+    return result
+
+
+def parse_marketplace_configs(raw: Any) -> dict[str, MarketplaceConfig]:
+    """Parse `[marketplaces.<id>]` config table entries."""
+    if not isinstance(raw, Mapping):
+        return {}
+    result: dict[str, MarketplaceConfig] = {}
+    for market_id, entry in raw.items():
+        if not isinstance(market_id, str) or not market_id.strip():
+            continue
+        if isinstance(entry, Mapping):
+            result[market_id.strip()] = MarketplaceConfig.from_mapping(entry, key=market_id.strip())
+    return result
+
 
 @dataclass(frozen=True)
 class ManagedPluginPolicy:
@@ -51,7 +200,7 @@ class ManagedPluginPolicy:
                 error = _marketplace_policy_rule_error(rule)
                 if error:
                     errors.append(f"{field_name}[{index}] {error}")
-        object.__setattr__(self, "policy_errors", tuple(dict.fromkeys(errors)))
+        object.__setattr__(self, "policy_errors", tuple(dict.fromkeys([*errors, *_marketplace_requirements_errors(self.marketplace_requirements)])))
 
     def assert_policy_valid(self) -> None:
         if not self.policy_errors:
@@ -245,6 +394,37 @@ def _marketplace_policy_rule_error(rule: Any) -> str:
             re.compile(value)
         except re.error as exc:
             return f"invalid regular expression: {exc}"
+    elif kind in {"url", "github", "git", "npm", "file", "directory"}:
+        stripped = value.strip()
+        if "\x00" in stripped:
+            return f"invalid {kind} source: contains NUL byte"
+        try:
+            from backend.plugins.materializer import (
+                _looks_like_github_shorthand,
+                _looks_like_npm_package,
+                parse_marketplace_source,
+            )
+
+            parse_marketplace_source(rule)
+        except Exception as exc:
+            return f"invalid {kind} source: {exc}"
+        if kind == "url":
+            parsed = urlsplit(stripped)
+            if parsed.scheme.casefold() not in {"http", "https"} or not parsed.hostname:
+                return f"invalid url: {stripped!r}"
+        elif kind == "git":
+            if _canonical_git_repository(stripped) is None:
+                return f"invalid git url: {stripped!r}"
+        elif kind == "github":
+            cleaned_repo = stripped.rstrip("/")
+            canon = _canonical_git_repository(stripped)
+            if not _looks_like_github_shorthand(cleaned_repo) and (
+                canon is None or canon[0] != "github.com"
+            ):
+                return f"invalid github repository: {stripped!r}"
+        elif kind == "npm":
+            if not _looks_like_npm_package(stripped):
+                return f"invalid npm package: {stripped!r}"
     return ""
 
 def _plugin_policy_from_stack(config_stack: Any | None = None) -> ManagedPluginPolicy:
@@ -407,11 +587,98 @@ def _github_repo_from_git_url(value: str) -> str:
     path = path.removesuffix(".git")
     return path.casefold() if re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", path) else ""
 
+def _canonical_git_repository(value: str) -> tuple[str, str] | None:
+    """Canonicalize any Git repository URL (HTTPS/HTTP/SSH/SCP) to (host, normalized_path)."""
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    scp = re.fullmatch(r"(?:[^@/\s]+@)?([A-Za-z0-9_.-]+):(.+)", raw)
+    if scp and "://" not in raw:
+        host = scp.group(1).casefold().rstrip(".")
+        path = unquote(scp.group(2)).strip("/")
+    else:
+        try:
+            parsed = urlsplit(raw)
+        except ValueError:
+            return None
+        if parsed.scheme.casefold() not in {"http", "https", "ssh"} or not parsed.hostname:
+            return None
+        host = parsed.hostname.casefold().rstrip(".")
+        path = unquote(parsed.path).strip("/")
+    if not host or not path:
+        return None
+    if path.casefold().endswith(".git"):
+        path = path[:-4]
+    path = path.rstrip("/")
+    if not path:
+        return None
+    if host == "github.com":
+        path = path.casefold()
+    return (host, path)
+
+
 def _git_repositories_equal(left: str, right: str) -> bool:
     if left == right:
         return True
+    canon_left = _canonical_git_repository(left)
+    canon_right = _canonical_git_repository(right)
+    if canon_left is not None and canon_right is not None:
+        return canon_left == canon_right
     repository = _github_repo_from_git_url(left)
     return bool(repository) and repository == _github_repo_from_git_url(right)
+
+
+def _marketplace_requirements_errors(requirements: Any) -> list[str]:
+    """Eagerly validate marketplace_requirements so any invalid rule fails closed regardless of dict order."""
+    if not requirements:
+        return []
+    if not isinstance(requirements, Mapping):
+        return ["marketplace_requirements must be an object"]
+    if requirements.get("restrict_to_allowed_sources") is not True:
+        return []
+    allowed_sources = requirements.get("allowed_sources")
+    if not isinstance(allowed_sources, Mapping):
+        return ["marketplace_requirements.allowed_sources must be an object when restrict_to_allowed_sources is true"]
+    errors: list[str] = []
+    for key, rule in allowed_sources.items():
+        if not isinstance(rule, Mapping):
+            errors.append(f"marketplace_requirements.allowed_sources[{key!r}] must be an object")
+            continue
+        kind = str(rule.get("source") or "")
+        if kind == "host_pattern":
+            pattern = rule.get("host_pattern")
+            if not isinstance(pattern, str) or not pattern.strip():
+                errors.append(f"marketplace_requirements.allowed_sources[{key!r}] requires non-empty host_pattern")
+                continue
+            try:
+                re.compile(pattern)
+            except re.error as exc:
+                errors.append(f"marketplace_requirements.allowed_sources[{key!r}] invalid regex: {exc}")
+        elif kind == "local":
+            path = rule.get("path")
+            if not isinstance(path, str) or not path.strip() or not Path(path).expanduser().is_absolute():
+                errors.append(f"marketplace_requirements.allowed_sources[{key!r}] requires absolute local path")
+        elif kind == "git":
+            url = rule.get("url")
+            if not isinstance(url, str) or not url.strip():
+                errors.append(f"marketplace_requirements.allowed_sources[{key!r}] requires non-empty git url")
+                continue
+            ref = rule.get("ref")
+            if ref is not None and (not isinstance(ref, str) or not ref.strip()):
+                errors.append(f"marketplace_requirements.allowed_sources[{key!r}] ref must be a non-empty string")
+                continue
+            try:
+                from backend.plugins.materializer import parse_marketplace_source
+
+                parse_marketplace_source({"source": "git", "url": url, **({"ref": ref} if ref is not None else {})})
+            except Exception as exc:
+                errors.append(f"marketplace_requirements.allowed_sources[{key!r}] invalid git source: {exc}")
+                continue
+            if _canonical_git_repository(url) is None:
+                errors.append(f"marketplace_requirements.allowed_sources[{key!r}] invalid git url: {url!r}")
+        else:
+            errors.append(f"marketplace_requirements.allowed_sources[{key!r}] unsupported source type: {kind or '<missing>'}")
+    return errors
 
 def _source_allowed_by_marketplace_requirements(
     source: Mapping[str, Any], requirements: Mapping[str, Any]
@@ -459,7 +726,7 @@ def _source_allowed_by_marketplace_requirements(
                 )}).to_dict()
             except Exception:
                 return False
-            if actual.get("source") != "git" or actual.get("url") != expected.get("url"):
+            if actual.get("source") != "git" or not _git_repositories_equal(str(actual.get("url") or ""), str(expected.get("url") or "")):
                 continue
             if ref is not None and actual.get("ref") != expected.get("ref"):
                 continue
@@ -481,6 +748,12 @@ def _canonical_source_descriptor(source: Mapping[str, Any]) -> dict[str, Any]:
     try:
         from backend.plugins.materializer import parse_marketplace_source
 
+        if str(source.get("source") or "").strip().lower() == "settings":
+            name = source.get("name")
+            plugins = source.get("plugins")
+            if not isinstance(name, str) or not name.strip() or not isinstance(plugins, list):
+                raise ValueError("settings marketplace source requires non-empty name and plugins list")
+            return {"source": "settings", "name": name.strip(), "plugins": list(plugins)}
         return parse_marketplace_source(source).to_dict()
     except Exception as exc:
         raise PluginSettingsError(

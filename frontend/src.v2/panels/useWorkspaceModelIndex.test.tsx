@@ -220,13 +220,13 @@ describe("workspace index request lifecycle", () => {
     expect(screen.getByText("src/generated.ts: 该文件包含 20,001 行，超过编辑器限制。")).toBeTruthy();
   });
 
-  it("keeps permission and server failures visible instead of treating them as absent configs", async () => {
+  it("keeps permission and server failures visible as partial indexing without destroying loaded workspace sources", async () => {
     runtime.configurationRequests.mockResolvedValue(["file:///project/base.json"]);
     vi.mocked(readWorkspaceFile).mockRejectedValue(new ApiError(403, "Workspace access denied"));
     render(<Fixture />);
     fireEvent.click(screen.getByText("初始化"));
-    await screen.findByText("error:1");
-    expect(screen.getByText("/project: Workspace access denied")).toBeTruthy();
+    await screen.findByText("partial:1");
+    expect(screen.getByText("/project/base.json: Workspace access denied")).toBeTruthy();
   });
 
   it("disposes the previous workspace and ignores its late response", async () => {

@@ -19,8 +19,9 @@ DEFAULT_MCP_CONFIG = {"servers": {}}
 _MCP_CONFIG_WRITE_LOCK = threading.RLock()
 _SERVER_FIELDS = frozenset({
     "transport", "command", "args", "env", "env_vars", "cwd", "url",
-    "headers", "headers_helper", "oauth", "oauth_resource", "scopes", "auto_start", "startup_timeout_sec",
-    "tool_timeout_sec", "required", "startup_readiness", "supports_parallel_tool_calls",
+    "headers", "headers_helper", "oauth", "oauth_resource", "scopes", "auto_start",
+    "startup_timeout_sec", "startup_timeout_ms", "tool_timeout_sec", "tool_input_schema_max_bytes",
+    "required", "startup_readiness", "supports_parallel_tool_calls",
     "enabled_tools", "disabled_tools", "default_tools_approval_mode", "tools", "omit_tools_from",
     "requires_user_action", "setup_hint", "docs_url",
     "environment_id", "enabled", "bearer_token_env_var", "env_http_headers", "http_headers", "http_headers_helper",
@@ -299,7 +300,7 @@ def _validate_server(name: str, server: dict[str, Any]) -> dict[str, Any]:
     if "auto_start" in normalized and not isinstance(normalized["auto_start"], bool):
         raise ValueError(f"MCP server '{name}' auto_start must be a boolean.")
 
-    for field in ("startup_timeout_sec", "tool_timeout_sec"):
+    for field in ("startup_timeout_sec", "startup_timeout_ms", "tool_timeout_sec"):
         if field not in normalized:
             continue
         value = normalized[field]
@@ -311,6 +312,13 @@ def _validate_server(name: str, server: dict[str, Any]) -> dict[str, Any]:
         ):
             raise ValueError(f"MCP server '{name}' {field} must be a positive number.")
         normalized[field] = float(value)
+    if "startup_timeout_sec" not in normalized and "startup_timeout_ms" in normalized:
+        normalized["startup_timeout_sec"] = normalized["startup_timeout_ms"] / 1000.0
+    if "tool_input_schema_max_bytes" in normalized:
+        max_bytes = normalized["tool_input_schema_max_bytes"]
+        if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes <= 0:
+            raise ValueError(f"MCP server '{name}' tool_input_schema_max_bytes must be a positive integer.")
+        normalized["tool_input_schema_max_bytes"] = int(max_bytes)
 
     for field in ("required", "supports_parallel_tool_calls"):
         if field in normalized and not isinstance(normalized[field], bool):

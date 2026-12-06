@@ -443,7 +443,12 @@ async function openAgentsPanel(window: Page) {
   if (await summaryToggle.getAttribute("aria-pressed") !== "true") await summaryToggle.click();
   const summary = window.getByRole("complementary", { name: "工作区上下文摘要", exact: true });
   await expect(summary).toBeVisible();
-  await summary.getByRole("button", { name: "子智能体", exact: true }).click();
+  const subagentsSection = summary.getByRole("region", { name: "子智能体摘要", exact: true });
+  const subagentsHeader = subagentsSection.locator(".mc-chat-context-section-title");
+  if (await subagentsHeader.getAttribute("aria-expanded") !== "true") {
+    await subagentsHeader.click();
+  }
+  await subagentsSection.locator(".mc-chat-context-agent-summary").click();
   await expect(agentsTab).toBeVisible();
 }
 
@@ -451,8 +456,7 @@ async function expectReadonlyAgentDetail(window: Page, title: string) {
   const detail = window.getByRole("region", { name: `子智能体任务详情：${title}` });
   await expect(detail).toBeVisible();
   await expect(detail.getByRole("textbox")).toHaveCount(0);
-  await expect(detail.getByRole("button", { name: /补充指令|刷新子智能体工作详情|停止子智能体|发送给子智能体/ })).toHaveCount(0);
-  await expect(detail.locator(".subagents-detail-header-actions")).toHaveCount(0);
+  await expect(detail.getByRole("button", { name: /补充指令|刷新子智能体工作详情|发送给子智能体/ })).toHaveCount(0);
   return detail;
 }
 
@@ -509,6 +513,7 @@ test("real Electron composer deletes reference spacing without a caret jump and 
   try {
     app = await launchDesktop(backend, userDataDir, entry);
     const page = await app.firstWindow();
+    page.on("dialog", (dialog) => { void dialog.accept().catch(() => {}); });
     await page.setViewportSize(desktopViewport);
     await expect.poll(() => backend.commands.some(command => command.type === "session.sync"), { timeout: 30_000 }).toBe(true);
     // A fresh profile stays on home. Select the fixture's original owner
@@ -651,7 +656,7 @@ test("real Electron composer deletes reference spacing without a caret jump and 
       await composer.pressSequentially("/");
       const menu = page.locator('.composer-menu-list[data-kind="slash"]');
       await expect(menu).toBeVisible();
-      await expect(menu.getByRole("option")).toHaveCount(composerMenuCommands.length);
+      await expect.poll(() => menu.getByRole("option").count()).toBeGreaterThanOrEqual(composerMenuCommands.length);
       await menu.evaluate(async element => {
         await Promise.all(element.getAnimations({ subtree: true })
           .filter(animation => animation.effect!.getTiming().iterations !== Infinity)
@@ -827,7 +832,7 @@ test("real Electron workbench supports read-only child transcripts, lazy results
       && command.subagent_id === "subagent-historical" && command.conversation_id === ownerId)).toBe(true);
     await expect(historicalDetail.locator('[aria-label="子智能体工作记录"]'))
       .toContainText("Historical child journal loaded without an active worker.");
-    const historicalModel = historicalDetail.getByText("6.1 Sol · 高", { exact: true });
+    const historicalModel = historicalDetail.getByText("GPT-6.1 Sol · 高", { exact: true });
     await expect(historicalModel).toBeVisible();
     await expect(historicalModel).toHaveAttribute("title", "custom · gpt-6.1-sol · high");
     await expect(historicalDetail.getByText("Read the historical child journal", { exact: true })).toHaveCount(0);

@@ -119,8 +119,28 @@ async def handle_provider_stream_exception(
         return
 
     await close_stream()
+    for abandoned in abandoned_tool_announcement_events(
+        stream_state,
+        iteration_id=iteration_id_value,
+    ):
+        yield abandoned
+    for cancelled in cancelled_pending_tool_events(
+        stream_state,
+        tool_tracker,
+        iteration_id=iteration_id_value,
+        reason="provider_truncated",
+    ):
+        yield cancelled
     tool_tracker.cancel_remaining()
     if isinstance(exc, PhaseDeadlineExceeded):
+        if getattr(stream_text, "agent_message_started", False):
+            completed = stream_text.complete_active_agent_message(
+                getattr(stream_text, "active_agent_message_text", ""),
+                source=getattr(stream_text, "active_agent_message_source", "") or "partial",
+                status="partial",
+            )
+            if completed is not None:
+                yield completed
         boundary = budget_runtime.phase_deadline_boundary()
         logger.warning("%s: %s", boundary.label, boundary.detail)
         await turn_kernel.close_provider_attempt(
@@ -173,6 +193,14 @@ async def handle_provider_stream_exception(
 
     if not isinstance(exc, Exception):
         raise exc
+    if getattr(stream_text, "agent_message_started", False):
+        completed = stream_text.complete_active_agent_message(
+            getattr(stream_text, "active_agent_message_text", ""),
+            source=getattr(stream_text, "active_agent_message_source", "") or "partial",
+            status="partial",
+        )
+        if completed is not None:
+            yield completed
     async for failure_event in fail_provider_runtime(
         exc,
         turn_kernel=turn_kernel,
@@ -343,9 +371,9 @@ async def run_stream_exception_branch(
         reported=provider_attempt is not None and provider_attempt.usage_reported,
     ):
         yield hook_event
+    if tool_stream is not None:
+        await tool_stream.abort_deferred()
     if isinstance(exc, asyncio.CancelledError):
-        if tool_stream is not None:
-            await tool_stream.abort_deferred()
         async for projected in finish_provider_text_item(
             stream_state=stream_state, stream_text=stream_text,
             visible_text_sanitizer=visible_text_sanitizer,
@@ -372,3 +400,40 @@ async def run_stream_exception_branch(
     if isinstance(exc, asyncio.CancelledError):
         raise
     yield ProviderExceptionBranchResult(retry_budget_boundary=exception_result.retry_budget_boundary)
+
+
+async def finalize_provider_stream_attempt(
+    *,
+    end_llm_span: Callable[[], None] | None,
+    model_hooks: Any,
+    request_completed: bool,
+    usage: UsageInfo,
+    provider_attempt: Any,
+    tool_stream: Any | None,
+    settle_attempt_usage: Callable[..., None],
+    close_stream: Callable[[], Awaitable[None]],
+    turn_kernel: Any,
+) -> None:
+    """Release tracing spans, hooks, tool streams, and attempt state on exit."""
+    if end_llm_span is not None:
+        end_llm_span()
+    model_hooks.abandon(
+        completed=request_completed,
+        usage=usage,
+        reported=provider_attempt is not None and provider_attempt.usage_reported,
+    )
+    if tool_stream is not None:
+        await tool_stream.abort_deferred()
+    settle_attempt_usage()
+    await finish_provider_stream(close_stream, turn_kernel, provider_attempt)
+
+
+def build_timeout_recovery_error(cause: BaseException) -> Any:
+    """Build synthetic ERROR event when streaming times out after committed tools."""
+    from backend.llm.base import StreamEvent, StreamEventType
+
+    return StreamEvent(
+        type=StreamEventType.ERROR,
+        content=str(cause) or "Provider request timed out",
+        raw=llm_error_raw(cause, provider=""),
+    )

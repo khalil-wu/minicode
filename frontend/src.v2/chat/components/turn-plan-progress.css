@@ -1,6 +1,5 @@
 .turn-plan-progress {
   position: relative;
-  z-index: var(--z-content, 1);
   display: flex;
   justify-content: center;
   width: fit-content;
@@ -74,7 +73,7 @@
   position: absolute;
   left: 50%;
   bottom: calc(100% + 10px);
-  z-index: 3;
+  z-index: var(--z-popover, 550);
   width: min(520px, calc(100vw - 32px));
   max-height: min(430px, 52vh);
   overflow: auto;
@@ -145,4 +144,11 @@
   html:not([data-reduced-motion="false"]) .turn-plan-spinner,
   html:not([data-reduced-motion="false"]) .turn-plan-step-spinner,
   html:not([data-reduced-motion="false"]) .turn-plan-popover { animation: none; }
+  html:not([data-reduced-motion="false"]) .turn-plan-pill { transition: none; }
 }
+
+html[data-reduced-motion="true"] .turn-plan-spinner,
+html[data-reduced-motion="true"] .turn-plan-step-spinner,
+html[data-reduced-motion="true"] .turn-plan-popover { animation: none; }
+
+html[data-reduced-motion="true"] .turn-plan-pill { transition: none; }

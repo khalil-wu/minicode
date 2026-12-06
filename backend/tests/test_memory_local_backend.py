@@ -237,7 +237,9 @@ def test_v2_oai_mem_citation_is_hidden_across_chunks_and_increments_usage_count(
     invalid = "<oai-mem-citation>plain prose example</oai-mem-citation> "
     mismatched = "<oai-mem-citation><rollout_ids>x</rollout_ids></minicode-memory-citation>"
 
-    # Chunk splits at single-character and mid-tag boundaries must strip valid V2 citations cleanly.
+    # Chunk splits at single-character and mid-tag boundaries must strip complete
+    # citation tags regardless of body parseability, while preserving fenced/inline
+    # code examples and extracting only valid citations (Codex citation.rs).
     full = f"{fence}{inline}{invalid}Visible answer{citation} end"
     for split_size in (1, 3, 7, len(full)):
         sanitizer = ThinkingStreamSanitizer()
@@ -245,7 +247,7 @@ def test_v2_oai_mem_citation_is_hidden_across_chunks_and_increments_usage_count(
             sanitizer.feed(full[index : index + split_size])
             for index in range(0, len(full), split_size)
         ) + sanitizer.finish()
-        assert visible == f"{fence}{inline}{invalid}Visible answer end"
+        assert visible == f"{fence}{inline} Visible answer end"
         assert sanitizer.citations == [body]
         parsed = parse_memory_citation(sanitizer.citations)
         assert parsed == {
@@ -260,13 +262,21 @@ def test_v2_oai_mem_citation_is_hidden_across_chunks_and_increments_usage_count(
             "rollout_ids": [rollout_id, "rollout-second"],
         }
 
-    # Unclosed or cross-matched citation tags must never swallow text or match the wrong closing tag.
+    # Complete citation openers auto-close at EOF and hide control markup even when
+    # body is unparseable or has a mismatched closing tag; incomplete opener
+    # prefixes remain visible verbatim (Codex inline_hidden_tag.rs / citation.rs).
     unclosed = ThinkingStreamSanitizer()
-    assert unclosed.feed("Before <oai-mem-citation>unterminated") + unclosed.finish() == "Before <oai-mem-citation>unterminated"
+    assert unclosed.feed("Before <oai-mem-citation>unterminated") + unclosed.finish() == "Before "
     assert unclosed.citations == []
+    partial_open = ThinkingStreamSanitizer()
+    assert partial_open.feed("Before <oai-mem-") + partial_open.finish() == "Before <oai-mem-"
+    assert partial_open.citations == []
     mismatch_sanitizer = ThinkingStreamSanitizer()
-    assert mismatch_sanitizer.feed(mismatched) + mismatch_sanitizer.finish() == mismatched
-    assert mismatch_sanitizer.citations == []
+    assert mismatch_sanitizer.feed(f"{mismatched}After") + mismatch_sanitizer.finish() == ""
+    assert parse_memory_citation(mismatch_sanitizer.citations) == {"entries": [], "rollout_ids": ["x"]}
+    mismatch_unparseable = ThinkingStreamSanitizer()
+    assert mismatch_unparseable.feed("<oai-mem-citation>plain</minicode-memory-citation>After") + mismatch_unparseable.finish() == ""
+    assert mismatch_unparseable.citations == []
     assert scrub_thinking_tags(f"X{citation}Y<minicode-memory-citation>{body}</minicode-memory-citation>Z") == "XYZ"
 
     # Parsed V2 citation rollout_ids drive real SQLite usage_count incrementing once per unique ID.

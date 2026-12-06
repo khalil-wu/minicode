@@ -39,7 +39,6 @@ it("opens the Source Create modal before choosing folders and creates a named mu
   fireEvent.change(within(dialog).getByRole("textbox", { name: "项目名称" }), { target: { value: "Research folders" } });
   for (const folder of ["C:/A", "C:/B"]) {
     fireEvent.click(within(dialog).getByRole("button", { name: "添加此电脑上的文件夹" }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "添加此电脑上的文件夹" }));
     await within(dialog).findByText(folder);
   }
   fireEvent.click(within(dialog).getByRole("button", { name: "创建", exact: true }));
@@ -74,7 +73,7 @@ it("persists project pin and marker changes and the sidebar consumes the named m
   page.unmount();
   const sidebar = render(<ConversationsTab conversationId="" onSetConfirmDialog={vi.fn()} />);
   expect(screen.getByRole("button", { name: "My named project", exact: true })).toBeTruthy();
-  expect(sidebar.container.querySelector(".lucide-book")).toBeTruthy();
+  expect(sidebar.container.querySelector('svg[data-source-icon="book-light-16"], .lucide-book')).toBeTruthy();
   sidebar.unmount(); render(<><ProjectsPage /><ProjectDialogHost /></>);
   fireEvent.click(screen.getByRole("button", { name: "取消置顶项目" }));
   await waitFor(() => expect(useAppStore.getState().recentWorkspaces[0].pinned).toBe(false));
@@ -90,7 +89,6 @@ it("keeps the modal and entered folders when persistence is rejected", async () 
   const dialog = await screen.findByRole("dialog", { name: "创建项目" });
   fireEvent.change(within(dialog).getByRole("textbox", { name: "项目名称" }), { target: { value: "Unfinished project" } });
   fireEvent.click(within(dialog).getByRole("button", { name: "添加此电脑上的文件夹" }));
-  fireEvent.click(screen.getByRole("menuitem", { name: "添加此电脑上的文件夹" }));
   await within(dialog).findByText("C:/A");
   fireEvent.click(within(dialog).getByRole("button", { name: "创建", exact: true }));
   await within(dialog).findByRole("alert");
@@ -381,7 +379,6 @@ it.each([
   const createNameInput = within(createDialog).getByRole("textbox", { name: nameLabel }) as HTMLInputElement;
   fireEvent.change(createNameInput, { target: { value: "项目草稿中" } });
   fireEvent.click(within(createDialog).getByRole("button", { name: addFolderLabel }));
-  fireEvent.click(screen.getByRole("menuitem", { name: addFolderLabel }));
   await within(createDialog).findByText("C:/Added");
 
   createNameInput.focus();
@@ -396,10 +393,11 @@ it.each([
   }
 
   // Nested source menu & marker picker consume composing/plain Escape without closing ProjectDialog.
-  fireEvent.click(within(createDialog).getByRole("button", { name: addFolderLabel }));
-  expect(screen.getByRole("menuitem", { name: addFolderLabel })).toBeTruthy();
+  const nestedMenuItemLabel = locale === "en-US" ? "Start from scratch (blank project)" : "从零开始创建空白项目";
+  fireEvent.click(within(createDialog).getByTestId("project-folder-more-options"));
+  expect(screen.getByRole("menuitem", { name: nestedMenuItemLabel })).toBeTruthy();
   fireEvent.keyDown(createNameInput, { key: "Escape" });
-  expect(screen.queryByRole("menuitem", { name: addFolderLabel })).toBeNull();
+  expect(screen.queryByRole("menuitem", { name: nestedMenuItemLabel })).toBeNull();
   expect(screen.getByRole("dialog", { name: createTitle })).toBe(createDialog);
 
   const markerBtn = within(createDialog).getByRole("button", { name: new RegExp(`^${markerBtnPrefix}`) });
@@ -438,7 +436,6 @@ it.each([
   const editNameInput = within(editDialog).getByRole("textbox", { name: nameLabel }) as HTMLInputElement;
   fireEvent.change(editNameInput, { target: { value: "编辑中项目" } });
   fireEvent.click(within(editDialog).getByRole("button", { name: addFolderLabel }));
-  fireEvent.click(screen.getByRole("menuitem", { name: addFolderLabel }));
   await within(editDialog).findByText("C:/Added");
 
   editNameInput.focus();
@@ -637,4 +634,114 @@ it("FE-PROJECTS-HEADER-SCROLLS-AWAY: keeps title, search, create action, and col
   fireEvent.click(sortNameBtn);
   expect(sortNameBtn.getAttribute("aria-pressed")).toBe("true");
   expect(useAppStore.getState().draft).toBe("keep sticky draft");
+});
+
+it("supports start-from-scratch blank project creation with empty source_folders and remote host device picker (W11UI-17)", async () => {
+  const prevRuntime = window.__MINICODE_RUNTIME__;
+  const openConn = vi.fn().mockResolvedValue(undefined);
+  window.__MINICODE_RUNTIME__ = {
+    desktop: {
+      platformInfo: { isDesktop: true },
+      connections: {
+        list: vi.fn().mockResolvedValue([
+          { id: "ssh:prod", displayName: "Prod SSH", kind: "ssh", target: "dev@prod", status: "connected" },
+        ]),
+        connect: vi.fn().mockResolvedValue(undefined),
+        open: openConn,
+        onChanged: vi.fn(() => () => {}),
+      },
+    } as never,
+  };
+  try {
+    mocks.fetch.mockImplementationOnce(async (_url, init) => {
+      const body = JSON.parse(String(init.body));
+      expect(body).toEqual({ name: "Blank Starter", source_folders: [], appearance: null });
+      return new Response(
+        JSON.stringify({
+          projects: [{ path: "/managed/projects/uuid/workspace", name: "Blank Starter", project_type: "project", last_opened: 2, source_folders: [], pinned: true, named: true }],
+          project: { path: "/managed/projects/uuid/workspace", name: "Blank Starter", project_type: "project", last_opened: 2, source_folders: [], pinned: true, named: true },
+        }),
+        { status: 200 },
+      );
+    });
+    render(<><ProjectsPage /><ProjectDialogHost /></>);
+    fireEvent.click(screen.getByRole("button", { name: "创建" }));
+    const dialog = screen.getByRole("dialog", { name: "创建项目" });
+
+    // Remote host pill appears from desktop connections
+    const sshPill = await within(dialog).findByRole("radio", { name: /Prod SSH/ });
+    fireEvent.click(sshPill);
+    expect(within(dialog).getByRole("button", { name: "在远程窗口中打开" })).toBeTruthy();
+
+    // Switch back to local computer & Start from scratch
+    fireEvent.click(within(dialog).getByRole("radio", { name: "本机" }));
+    fireEvent.click(within(dialog).getByRole("tab", { name: "从零开始创建" }));
+    expect(within(dialog).getByText(/初始化 Git 仓库/)).toBeTruthy();
+    fireEvent.change(within(dialog).getByRole("textbox", { name: "项目名称" }), { target: { value: "Blank Starter" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "创建", exact: true }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "创建项目" })).toBeNull());
+    expect(useAppStore.getState().recentWorkspaces).toMatchObject([{ name: "Blank Starter" }]);
+  } finally {
+    window.__MINICODE_RUNTIME__ = prevRuntime;
+  }
+});
+
+it("AUDIT261204-W7CSS-08: ProjectMarker color swatches follow resolvedTheme dark/light palette", async () => {
+  const { ProjectMarker } = await import("../components/ProjectMarker");
+  const { PROJECT_COLORS } = await import("../lib/project-appearance");
+
+  act(() => useAppStore.setState({ resolvedTheme: "dark" }));
+  const { unmount } = render(<ProjectMarker name="Demo" appearance={null} onChange={() => {}} />);
+  fireEvent.click(screen.getByRole("button", { name: "更改 Demo 的标记" }));
+  const darkBlue = screen.getByRole("button", { name: "blue" });
+  expect((darkBlue as HTMLElement).style.background).not.toBe("");
+  const probeDark = document.createElement("div");
+  probeDark.style.background = PROJECT_COLORS.blue[1];
+  expect((darkBlue as HTMLElement).style.background).toBe(probeDark.style.background);
+  unmount();
+
+  act(() => useAppStore.setState({ resolvedTheme: "light" }));
+  render(<ProjectMarker name="Demo" appearance={null} onChange={() => {}} />);
+  fireEvent.click(screen.getByRole("button", { name: "更改 Demo 的标记" }));
+  const lightBlue = screen.getByRole("button", { name: "blue" });
+  const probeLight = document.createElement("div");
+  probeLight.style.background = PROJECT_COLORS.blue[0];
+  expect((lightBlue as HTMLElement).style.background).toBe(probeLight.style.background);
+  expect(probeLight.style.background).not.toBe(probeDark.style.background);
+});
+
+it("FE8-09: resets pageNavigation.activeRoot to home on closing ProjectsPage without polluting projects root history", async () => {
+  const { visitNavigationRoot } = await import("../lib/page-navigation");
+  useAppStore.setState({
+    isConnected: true,
+    recentWorkspacesStatus: "loaded",
+    recentWorkspaces: [
+      { path: "C:/alpha", name: "Alpha", projectType: "project", lastOpened: 10, sourceFolders: ["C:/alpha"], pinned: true, named: true },
+    ],
+    conversations: [
+      { id: "chat-alpha-nav", title: "Alpha nav chat", workspaceRoot: "C:/alpha", projectId: "C:/alpha", updatedAt: "2026-11-25T00:00:00Z" },
+    ],
+    pageNavigation: { activeRoot: "home", roots: {}, pending: null },
+  });
+
+  act(() => visitNavigationRoot("projects"));
+  expect(useAppStore.getState().projectsOpen).toBe(true);
+  expect(useAppStore.getState().pageNavigation.activeRoot).toBe("projects");
+
+  render(<ProjectsPage />);
+  fireEvent.click(screen.getByRole("button", { name: "展开/折叠项目" }));
+  fireEvent.click(screen.getByRole("button", { name: "Alpha nav chat" }));
+
+  const afterClick = useAppStore.getState();
+  expect(afterClick.projectsOpen).toBe(false);
+  expect(afterClick.pageNavigation.activeRoot).toBe("home");
+  expect(afterClick.pageNavigation.roots.projects).toEqual({ entries: [{ kind: "projects" }], index: 0 });
+
+  // Re-visiting projects root still opens ProjectsPage instead of jumping back to a polluted chat entry.
+  act(() => {
+    useAppStore.setState({ pendingConversationSwitchId: null });
+    visitNavigationRoot("projects");
+  });
+  expect(useAppStore.getState().projectsOpen).toBe(true);
+  expect(useAppStore.getState().pageNavigation.activeRoot).toBe("projects");
 });

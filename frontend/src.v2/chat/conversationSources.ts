@@ -142,7 +142,14 @@ export function collectConversationResourceProvenance(
         const target = entry.byTurn.get(turn) ?? new Set<Activity>();
         for (const fact of facts) target.add(fact); entry.byTurn.set(turn, target);
       }
-      entry.item.references.push(...other.item.references);
+      for (const ref of other.item.references) {
+        if (!entry.item.references.some(existingRef =>
+          existingRef.messageId === ref.messageId
+          && existingRef.turnId === ref.turnId
+          && existingRef.toolCallId === ref.toolCallId)) {
+          entry.item.references.push(ref);
+        }
+      }
       if (other.labelPriority > entry.labelPriority) {
         entry.item = { ...entry.item, ...other.item, references: entry.item.references };
         entry.labelPriority = other.labelPriority;
@@ -247,7 +254,9 @@ export function collectConversationResourceProvenance(
     // citations alone never create a source row.
     for (const citation of message.citations ?? []) {
       const rawUrl = citation.url || citation.source; const url = mcpResourceUrl(rawUrl); if (!url) continue;
-      const existing = aliases.get(`source:${canonicalUrl(url)}`); if (!existing) continue;
+      const knownKey = knownUrlIdentity(url);
+      const existing = aliases.get(`source:${canonicalUrl(url)}`) ?? (knownKey ? aliases.get(knownKey) : undefined);
+      if (!existing) continue;
       const label = citation.title || labels.get(rawUrl) || citation.label;
       if (label) { existing.item.label = label; existing.labelPriority = 2; }
     }

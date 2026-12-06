@@ -422,8 +422,8 @@ class ExtensionLoader:
         *,
         project_root: Path | str | None = None,
         user_config_dir: Path | str | None = None,
+        include_project: bool = True,
     ) -> list[Path]:
-        project = Path(project_root or self.cwd).expanduser().resolve()
         if user_config_dir is None:
             user_config = get_minicode_config_home_dir()
         else:
@@ -431,9 +431,16 @@ class ExtensionLoader:
         candidates: list[Path] = []
 
         # Project discovery remains separate so trust is checked before import.
-        candidates.extend(
-            discover_extensions_in_dir(project / ".minicode" / "extensions")
-        )
+        if include_project and project_root is not None:
+            project = Path(project_root).expanduser().resolve()
+            candidates.extend(
+                discover_extensions_in_dir(project / ".minicode" / "extensions")
+            )
+        elif include_project and project_root is None and self.cwd is not None:
+            project = Path(self.cwd).expanduser().resolve()
+            candidates.extend(
+                discover_extensions_in_dir(project / ".minicode" / "extensions")
+            )
         candidates.extend(discover_extensions_in_dir(user_config / "extensions"))
 
         for raw in configured_paths:

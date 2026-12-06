@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { Sparkles, X } from "../lib/icons";
 import { useI18n } from "../i18n";
+import { useAppStore } from "../stores";
 
 export interface InlineEditRange {
   startLineNumber: number;
@@ -92,6 +93,7 @@ export function EditorInlineEditBar({
   prefix,
   suffix,
   lineLabel,
+  anchorTop,
   onApply,
   onClose,
 }: {
@@ -101,10 +103,12 @@ export function EditorInlineEditBar({
   prefix: string;
   suffix: string;
   lineLabel: string;
+  anchorTop?: number;
   onApply: (replacement: string) => void;
   onClose: () => void;
 }) {
   const { t: tr } = useI18n();
+  const currentModel = useAppStore((s) => s.currentModel);
   const [instruction, setInstruction] = useState("");
   const [generating, setGenerating] = useState(false);
   const [error, setError] = useState("");
@@ -117,6 +121,13 @@ export function EditorInlineEditBar({
   };
 
   useEffect(() => () => abortInFlight(), []);
+  useEffect(() => {
+    abortInFlight();
+    setInstruction("");
+    setGenerating(false);
+    setError("");
+    setProposal(null);
+  }, [filePath, selectedText, lineLabel]);
 
   const handleClose = () => {
     abortInFlight();
@@ -131,6 +142,7 @@ export function EditorInlineEditBar({
     controllerRef.current = controller;
     setGenerating(true);
     setError("");
+    setProposal(null);
     try {
       const { generateEditorCode } = await import("./editorInlineCompletion");
       const result = await generateEditorCode(
@@ -145,47 +157,51 @@ export function EditorInlineEditBar({
         },
         controller.signal,
       );
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || controllerRef.current !== controller) return;
       setProposal(result.text);
     } catch (err) {
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || controllerRef.current !== controller) return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       if (controllerRef.current === controller) {
         controllerRef.current = null;
-      }
-      if (!controller.signal.aborted) {
-        setGenerating(false);
-      } else {
         setGenerating(false);
       }
     }
   };
 
+  const safeAnchorTop = typeof anchorTop === "number" && Number.isFinite(anchorTop)
+    ? Math.max(8, Math.round(anchorTop))
+    : undefined;
+
   return (
     <div
       role="region"
       aria-label={tr("行内 AI 编辑")}
-      className="border-b px-3 py-2 flex flex-col gap-2"
-      style={{
-        borderColor: "var(--border-subtle)",
-        background: "var(--surface-soft)",
-        fontSize: "var(--text-xs)",
-        zIndex: 15,
-      }}
+      className="mc-inline-edit-bar"
+      style={safeAnchorTop !== undefined ? ({ "--mc-inline-edit-top": `${safeAnchorTop}px` } as CSSProperties) : undefined}
       onKeyDown={(event) => {
         if (event.key === "Escape") {
           event.preventDefault();
           event.stopPropagation();
           handleClose();
+        } else if ((event.metaKey || event.ctrlKey) && event.key === "Backspace" && proposal !== null && !generating) {
+          event.preventDefault();
+          event.stopPropagation();
+          handleClose();
+        } else if ((event.metaKey || event.ctrlKey) && event.key === "Enter" && proposal !== null && !generating) {
+          event.preventDefault();
+          event.stopPropagation();
+          onApply(proposal);
         }
       }}
     >
-      <div className="flex items-center gap-2">
-        <span className="inline-flex items-center gap-1 shrink-0 font-medium" style={{ color: "var(--text-secondary)" }}>
+      <div className="mc-inline-edit-row">
+        <span className="mc-inline-edit-tag">
           <Sparkles size={13} />
           <span>{tr("行内 AI 编辑")}</span>
-          <span style={{ color: "var(--text-muted)", fontFamily: "var(--font-mono)" }}>{lineLabel}</span>
+          <span className="mc-inline-edit-lines">{lineLabel}</span>
+          {currentModel && <span className="mc-inline-edit-lines" title={currentModel}>{currentModel}</span>}
         </span>
         <input
           type="text"
@@ -193,7 +209,10 @@ export function EditorInlineEditBar({
           value={instruction}
           onChange={(event) => setInstruction(event.target.value)}
           onKeyDown={(event) => {
-            if (event.key === "Enter") {
+            if (event.nativeEvent.isComposing || event.keyCode === 229 || event.key === "Process") {
+              return;
+            }
+            if (event.key === "Enter" && !event.metaKey && !event.ctrlKey) {
               event.preventDefault();
               event.stopPropagation();
               void handleGenerate();
@@ -201,19 +220,12 @@ export function EditorInlineEditBar({
           }}
           placeholder={tr("输入改写指令（Enter 生成，Esc 关闭）...")}
           aria-label={tr("行内 AI 编辑")}
-          className="flex-1 min-w-0 px-2 py-1 border rounded-[4px]"
-          style={{
-            borderColor: "var(--border-subtle)",
-            background: "var(--surface-base)",
-            color: "var(--text-primary)",
-            fontSize: "var(--text-xs)",
-          }}
+          className="mc-inline-edit-input"
         />
         {generating ? (
           <button
             type="button"
-            className="px-2 py-1 border rounded-[4px] cursor-pointer shrink-0"
-            style={{ borderColor: "var(--border-subtle)", background: "var(--surface-raised)", color: "var(--text-primary)" }}
+            className="mc-inline-edit-btn"
             onClick={() => {
               abortInFlight();
               setGenerating(false);
@@ -225,17 +237,17 @@ export function EditorInlineEditBar({
           <button
             type="button"
             disabled={!instruction.trim()}
-            className="px-2.5 py-1 border rounded-[4px] cursor-pointer shrink-0 disabled:opacity-50"
-            style={{ borderColor: "var(--border-subtle)", background: "var(--accent-primary)", color: "var(--accent-contrast, #fff)" }}
+            className="mc-inline-edit-btn mc-inline-edit-btn-primary"
             onClick={() => void handleGenerate()}
           >
-            {tr("生成")}
+            <span>{tr("生成")}</span>
+            <span className="mc-inline-edit-kbd" aria-hidden="true">⏎</span>
           </button>
         )}
         <button
           type="button"
           aria-label={tr("放弃")}
-          title={tr("放弃")}
+          title={`${tr("放弃")} (Esc)`}
           className="mc-icon-button mc-icon-button-compact shrink-0"
           onClick={handleClose}
         >
@@ -250,44 +262,43 @@ export function EditorInlineEditBar({
       )}
       {proposal !== null && (
         <div className="flex flex-col gap-2">
-          <div className="grid grid-cols-2 gap-2" style={{ maxHeight: 180, overflow: "auto" }}>
-            <div className="border rounded-[4px] p-2" style={{ borderColor: "var(--border-subtle)", background: "var(--surface-base)" }}>
-              <div className="mb-1 font-medium" style={{ color: "var(--text-muted)" }}>{tr("改写前")}</div>
-              <pre style={{ margin: 0, whiteSpace: "pre-wrap", wordBreak: "break-word", fontFamily: "var(--font-mono)", fontSize: "var(--text-xxs)", color: "var(--text-secondary)" }}>
+          <div className="mc-inline-edit-diff">
+            <div className="mc-inline-edit-diff-block mc-inline-edit-diff-del">
+              <div className="mc-inline-edit-diff-heading">{tr("改写前")}</div>
+              <pre style={{ margin: 0, whiteSpace: "pre-wrap", wordBreak: "break-word", font: "inherit" }}>
                 {selectedText}
               </pre>
             </div>
-            <div className="border rounded-[4px] p-2" style={{ borderColor: "var(--border-subtle)", background: "var(--surface-base)" }}>
-              <div className="mb-1 font-medium" style={{ color: "var(--text-muted)" }}>{tr("改写后")}</div>
-              <pre style={{ margin: 0, whiteSpace: "pre-wrap", wordBreak: "break-word", fontFamily: "var(--font-mono)", fontSize: "var(--text-xxs)", color: "var(--text-primary)" }}>
+            <div className="mc-inline-edit-diff-block mc-inline-edit-diff-add">
+              <div className="mc-inline-edit-diff-heading">{tr("改写后")}</div>
+              <pre style={{ margin: 0, whiteSpace: "pre-wrap", wordBreak: "break-word", font: "inherit" }}>
                 {proposal}
               </pre>
             </div>
           </div>
-          <div className="flex items-center justify-end gap-2">
+          <div className="mc-inline-edit-actions">
             <button
               type="button"
-              className="px-2.5 py-1 border rounded-[4px] cursor-pointer"
-              style={{ borderColor: "var(--border-subtle)", background: "var(--surface-raised)", color: "var(--text-primary)" }}
+              className="mc-inline-edit-btn"
               onClick={handleClose}
             >
-              {tr("放弃")}
+              <span>{tr("放弃")}</span>
+              <span className="mc-inline-edit-kbd" aria-hidden="true">⌘⌫</span>
             </button>
             <button
               type="button"
-              className="px-2.5 py-1 border rounded-[4px] cursor-pointer"
-              style={{ borderColor: "var(--border-subtle)", background: "var(--surface-raised)", color: "var(--text-primary)" }}
+              className="mc-inline-edit-btn"
               onClick={() => void handleGenerate()}
             >
               {tr("重新生成")}
             </button>
             <button
               type="button"
-              className="px-2.5 py-1 border rounded-[4px] cursor-pointer"
-              style={{ borderColor: "var(--border-subtle)", background: "var(--accent-primary)", color: "var(--accent-contrast, #fff)" }}
+              className="mc-inline-edit-btn mc-inline-edit-btn-primary"
               onClick={() => onApply(proposal)}
             >
-              {tr("接受改写")}
+              <span>{tr("接受改写")}</span>
+              <span className="mc-inline-edit-kbd" aria-hidden="true">⌘⏎</span>
             </button>
           </div>
         </div>

@@ -140,4 +140,25 @@ test("packaged worker resources and native insertion keep the required provenanc
   assert.match(native, /if \(value\) \{ Unregister\(Shortcuts\); Suspended=true/);
   assert.match(native, /IgnoreUntilUp/);
   assert.doesNotMatch(native, /SetForegroundWindow|Clipboard|WriteAllText|ReadAllText/);
+
+  // Side-specific Windows modifier parsing (incl. LeftWin vs generic Win) and non-swallowing bare-modifier hook contract
+  assert.deepEqual(parseDictationShortcut("RightControl", "win32"), { vk: 163, modifiers: 0, bare: true, sideSpecific: true });
+  assert.deepEqual(parseDictationShortcut("LeftControl", "win32"), { vk: 162, modifiers: 0, bare: true, sideSpecific: true });
+  assert.deepEqual(parseDictationShortcut("RightAlt", "win32"), { vk: 165, modifiers: 0, bare: true, sideSpecific: true });
+  assert.deepEqual(parseDictationShortcut("RightShift", "win32"), { vk: 161, modifiers: 0, bare: true, sideSpecific: true });
+  assert.deepEqual(parseDictationShortcut("LeftWin", "win32"), { vk: 91, modifiers: 0, bare: true, sideSpecific: true });
+  assert.deepEqual(parseDictationShortcut("RightWin", "win32"), { vk: 92, modifiers: 0, bare: true, sideSpecific: true });
+  assert.deepEqual(parseDictationShortcut("Win", "win32"), { vk: 91, modifiers: 0, bare: true });
+  assert.throws(() => parseDictationShortcut("Ctrl+RightControl", "win32"));
+
+  assert.match(native, /public bool SideSpecific/);
+  assert.match(native, /value\.ContainsKey\("sideSpecific"\)/);
+  assert.match(native, /IsSideSpecificModifierVk/);
+  assert.match(native, /MatchesShortcutVk\(uint rawVk, Shortcut shortcut\)/);
+  assert.match(native, /shortcut\.SideSpecific \|\| IsSideSpecificModifierVk\(shortcut\.Vk\)/);
+  assert.match(native, /CancelActiveBareShortcuts/);
+  assert.match(native, /phase="cancel"/);
+  const bareBranch = native.match(/if \(shortcut\.Bare\) \{[\s\S]*?return CallNextHookEx\(Hook, code, message, pointer\);[\s\S]*?\}/);
+  assert.ok(bareBranch, "bare modifier hook branch must exist and return CallNextHookEx");
+  assert.equal(bareBranch[0].includes("new IntPtr(1)"), false, "bare modifier branch must never swallow keys");
 });

@@ -49,4 +49,12 @@ describe("readableToolLabel", () => {
     expect(readableToolLabel("view_image", true)).toBe("正在查看图像");
     expect(readableToolLabel("View image")).toBe("查看图像");
   });
+
+  it("W6FE1-13: localizes multi-agent/async user tools and composite websearch identifiers", () => {
+    expect(readableToolLabel("spawn_agent")).toBe("启动子智能体");
+    expect(readableToolLabel("wait_agent", true)).toBe("正在等待子智能体");
+    expect(readableToolLabel("interrupt_agent")).toBe("中断子智能体");
+    expect(readableToolLabel("send_message_to_user_async")).toBe("向你发送消息");
+    expect(readableToolLabel("webfetch websearch")).toBe("读取网页 · 搜索");
+  });
 });

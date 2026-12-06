@@ -41,17 +41,30 @@ def mark_read_state(record, unread: bool, *, expected_revision: str) -> None:
 
 
 def publish_turn_attention(record, message: dict) -> bool:
-    notification = message.get("metadata", {}).get("completion_notification")
-    if notification is None:
+    from backend.services.turn_notifications import heartbeat_assistant_message
+
+    metadata = message.get("metadata") if isinstance(message, dict) else None
+    notification = metadata.get("completion_notification") if isinstance(metadata, dict) else None
+    if not isinstance(notification, dict):
         return False
     status = message.get("terminal_status")
-    text = message.get("content", "")
+    text = str(message.get("content") or "")
+    goal = record.goal if isinstance(getattr(record, "goal", None), dict) else {}
     if record.thread_source == "user" and record.conversation_type == "main":
         has_error = status == "failed" or bool(message.get("failure_message"))
-        if not has_error and (not notification["should_mark_unread"] or not text.strip() or "<decision>DONT_NOTIFY</decision>" in text
-                              or record.goal.get("status") == "active"):
+        parsed_hb = heartbeat_assistant_message(text, heartbeat=False) if text.strip() else None
+        is_silent_heartbeat = (
+            (parsed_hb is not None and parsed_hb.get("decision") == "DONT_NOTIFY")
+            or "<decision>DONT_NOTIFY</decision>" in text
+        )
+        if not has_error and (
+            not notification.get("should_mark_unread", False)
+            or not text.strip()
+            or is_silent_heartbeat
+            or goal.get("status") == "active"
+        ):
             return False
-    elif not notification["should_mark_unread"]:
+    elif not notification.get("should_mark_unread", False):
         return False
     turn_id = str(message.get("turn_id") or message["id"])
     if turn_id == record.last_published_turn:

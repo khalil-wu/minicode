@@ -173,7 +173,7 @@ async def test_cancelling_a_started_exec_drains_the_handler_without_an_execution
     accounting, context = _turn(repository, conversation_id, wall_clock, automatic=True)
     started, stopped, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
     class Runtime:
-        async def execute(self, _code, _context, *, yield_time_ms):
+        async def execute(self, _code, _context, *, yield_time_ms, max_output_tokens=10000):
             started.set()
             try:
                 await release.wait()

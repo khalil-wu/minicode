@@ -406,6 +406,26 @@ def project_public_tool_call(value: Any) -> dict[str, Any]:
              for key, value in action.items() if key in {"type", "command", "name", "path", "query"}}
             for action in command_actions
         ]
+    raw_interactions = source.get("terminalInteractions", source.get("terminal_interactions"))
+    if isinstance(raw_interactions, list):
+        interactions: list[dict[str, Any]] = []
+        for entry in raw_interactions[:256]:
+            if not isinstance(entry, Mapping):
+                continue
+            stdin_val = entry.get("stdin")
+            if not isinstance(stdin_val, str) or not stdin_val:
+                continue
+            item: dict[str, Any] = {"stdin": public_text(stdin_val, max_chars=12_000)}
+            pid = public_text(entry.get("processId", entry.get("process_id")), max_chars=1_024, single_line=True)
+            if pid:
+                item["processId"] = pid
+                item["process_id"] = pid
+            ts = _nonnegative_int(entry.get("timestamp"))
+            if ts is not None:
+                item["timestamp"] = ts
+            interactions.append(item)
+        if interactions:
+            projected["terminalInteractions"] = interactions
     if isinstance(source.get("delegations"), list):
         projected["delegations"] = [
             _project_delegation_item(item)
@@ -439,7 +459,7 @@ def project_public_tool_call(value: Any) -> dict[str, Any]:
         projected["mcpSource"] = {
             "server": mcp_source["server"], "tool": mcp_source["tool"],
             "result_meta": {key: deepcopy(mcp_source["result_meta"][key]) for key in
-                ("openai/resourceActivities", "openai/toolSource", "codex/toolSurface") if key in mcp_source["result_meta"]},
+                ("openai/resourceActivities", "openai/toolSource", "codex/toolSurface", "browser_use") if key in mcp_source["result_meta"]},
         }
         if isinstance(mcp_source.get("plugin_id"), str):
             projected["mcpSource"]["plugin_id"] = mcp_source["plugin_id"]
@@ -584,6 +604,67 @@ def _project_block(value: Any) -> dict[str, Any] | None:
             if text and target_key not in block:
                 block[target_key] = text
         return block
+    if block_type == "thread_item":
+        raw_item = value.get("item")
+        if not isinstance(raw_item, Mapping):
+            return None
+        item_type = public_text(raw_item.get("type"), max_chars=64, single_line=True)
+        item_id = public_text(raw_item.get("id"), max_chars=1_024, single_line=True)
+        if not item_id:
+            return None
+        if item_type == "hookPrompt":
+            frags: list[dict[str, str]] = []
+            for frag in (raw_item.get("fragments") if isinstance(raw_item.get("fragments"), list) else ()):
+                if isinstance(frag, Mapping):
+                    frags.append({
+                        "text": public_text(frag.get("text"), max_chars=262_144),
+                        "hookRunId": public_text(frag.get("hookRunId"), max_chars=256, single_line=True),
+                    })
+            return {"type": "thread_item", "item": {"id": item_id, "type": "hookPrompt", "fragments": frags}}
+        if item_type == "functionCallOutput":
+            raw_out = raw_item.get("output")
+            safe_out: Any = (
+                public_text(raw_out, max_chars=262_144)
+                if isinstance(raw_out, str)
+                else _public_json(raw_out) if isinstance(raw_out, list) else public_text(raw_out, max_chars=262_144)
+            )
+            ns_val = raw_item.get("namespace")
+            safe_ns = public_text(ns_val, max_chars=256, single_line=True) if isinstance(ns_val, str) and ns_val.strip() else None
+            return {
+                "type": "thread_item",
+                "item": {
+                    "id": item_id,
+                    "type": "functionCallOutput",
+                    "name": public_text(raw_item.get("name"), max_chars=256, single_line=True),
+                    "namespace": safe_ns,
+                    "output": safe_out,
+                },
+            }
+        if item_type == "subAgentActivity":
+            model_val = raw_item.get("model")
+            effort_val = raw_item.get("reasoningEffort")
+            return {
+                "type": "thread_item",
+                "item": {
+                    "id": item_id,
+                    "type": "subAgentActivity",
+                    "kind": public_text(raw_item.get("kind"), max_chars=64, single_line=True) or "started",
+                    "agentThreadId": public_text(raw_item.get("agentThreadId"), max_chars=256, single_line=True),
+                    "agentPath": public_text(raw_item.get("agentPath"), max_chars=1_024, single_line=True),
+                    "model": public_text(model_val, max_chars=256, single_line=True) if isinstance(model_val, str) and model_val.strip() else None,
+                    "reasoningEffort": public_text(effort_val, max_chars=64, single_line=True) if isinstance(effort_val, str) and effort_val.strip() else None,
+                },
+            }
+        if item_type in {"enteredReviewMode", "exitedReviewMode"}:
+            return {
+                "type": "thread_item",
+                "item": {
+                    "id": item_id,
+                    "type": item_type,
+                    "review": public_text(raw_item.get("review"), max_chars=262_144),
+                },
+            }
+        return None
     if block_type == "thinking":
         visibility = public_text(value.get("visibility"), max_chars=64, single_line=True).lower()
         source = public_text(value.get("source"), max_chars=128, single_line=True).lower()
@@ -955,6 +1036,61 @@ def turn_diff_file_summaries(diff: str) -> list[dict[str, Any]]:
     return files
 
 
+def build_structured_turn_error(
+    message: str,
+    *,
+    error_type: str = "",
+    provider_error_type: str = "",
+    error_code: str = "",
+    provider_error_code: str = "",
+    status_code: int | None = None,
+    request_id: str = "",
+    cf_ray: str = "",
+    additional_details: str | None = None,
+    turn_kind: str = "",
+    codex_error_info: Any = None,
+) -> dict[str, Any]:
+    """Build a Codex v2 ``TurnError`` dict (`{message, codexErrorInfo, additionalDetails}`)."""
+    from backend.app_server.protocol import classify_codex_error_info
+
+    clean_message = public_text(message, max_chars=12_000) or "Turn failed"
+    code = str(provider_error_code or error_code or "").strip().lower()
+    http_status: int | None = None
+    if isinstance(status_code, int) and not isinstance(status_code, bool) and 100 <= status_code <= 599:
+        http_status = status_code
+
+    resolved_codex_error_info = classify_codex_error_info(
+        clean_message,
+        error_type=error_type,
+        provider_error_type=provider_error_type,
+        error_code=error_code,
+        provider_error_code=provider_error_code,
+        status_code=http_status,
+        turn_kind=turn_kind,
+        explicit_codex_error_info=codex_error_info,
+    )
+
+    detail_parts: list[str] = []
+    if additional_details and str(additional_details).strip():
+        detail_parts.append(str(additional_details).strip())
+    if code:
+        detail_parts.append(f"code={code}")
+    if http_status is not None:
+        detail_parts.append(f"status={http_status}")
+    if str(request_id or "").strip():
+        detail_parts.append(f"request_id={str(request_id).strip()}")
+    if str(cf_ray or "").strip():
+        detail_parts.append(f"cf_ray={str(cf_ray).strip()}")
+
+    turn_error: dict[str, Any] = {
+        "message": clean_message,
+        "codexErrorInfo": resolved_codex_error_info,
+    }
+    if detail_parts:
+        turn_error["additionalDetails"] = public_text("; ".join(detail_parts), max_chars=4_096)
+    return turn_error
+
+
 def project_public_transcript_message(value: Any, *, defer_turn_diff: bool = False) -> dict[str, Any]:
     source = _with_tool_artifact_ownership(value) if isinstance(value, Mapping) else {}
     data_url_budget = [_MAX_PUBLIC_DATA_URL_CHARS]
@@ -983,6 +1119,14 @@ def project_public_transcript_message(value: Any, *, defer_turn_diff: bool = Fal
         projected["user_message_format"] = source["user_message_format"]
     if role == "user" and isinstance(source.get("submitted_content"), str):
         projected["submitted_content"] = public_text(source["submitted_content"], max_chars=4_194_304)
+    if role == "user" and isinstance(source.get("responsesapi_client_metadata"), Mapping):
+        clean_meta: dict[str, str] = {}
+        for k, v in list(source["responsesapi_client_metadata"].items())[:64]:
+            ck = public_text(k, max_chars=256, single_line=True)
+            if ck:
+                clean_meta[ck] = public_text(v, max_chars=4_096)
+        if clean_meta:
+            projected["responsesapi_client_metadata"] = clean_meta
     if isinstance(timestamp, str):
         projected["timestamp"] = public_text(timestamp, max_chars=128, single_line=True)
     else:
@@ -1087,6 +1231,18 @@ def project_public_transcript_message(value: Any, *, defer_turn_diff: bool = Fal
                 blocks.append(block)
         if blocks:
             projected["blocks"] = blocks
+    raw_mem_citation = source.get("memory_citation")
+    if not isinstance(raw_mem_citation, Mapping) and isinstance(projected.get("blocks"), list):
+        for blk in reversed(projected["blocks"]):
+            if isinstance(blk, Mapping) and isinstance(blk.get("providerRaw"), Mapping):
+                candidate = blk["providerRaw"].get("memory_citation")
+                if isinstance(candidate, Mapping):
+                    raw_mem_citation = candidate
+                    break
+    if isinstance(raw_mem_citation, Mapping):
+        safe_mem = provider_raw_for_projection({"memory_citation": dict(raw_mem_citation)}).get("memory_citation")
+        if safe_mem:
+            projected["memory_citation"] = safe_mem
     tool_page = source.get("tool_page")
     if isinstance(tool_page, Mapping):
         page = {key: _nonnegative_int(tool_page.get(key)) for key in ("before", "remaining", "total")}
@@ -1305,6 +1461,7 @@ def project_public_conversation(
         ("git_sha", 128),
         ("git_origin_url", 4_096),
         ("worktree_path", 4_096),
+        ("worktree_repo_root", 4_096),
         ("parent_conversation_id", 1_024),
         ("attached_to_thread_id", 1_024),
         ("fork_id", 1_024),
@@ -1315,6 +1472,18 @@ def project_public_conversation(
         text = public_text(source.get(key), max_chars=maximum, single_line=maximum <= 1_024)
         if text or key in {"summary", "compaction_summary", "archived_at", "workspace_root", "git_branch", "worktree_path"}:
             projected[key] = text
+    if projected.get("worktree_path") and not projected.get("worktree_repo_root"):
+        try:
+            from backend.services.worktree_settings_service import resolve_managed_worktree_repo_root
+
+            derived_repo_root = resolve_managed_worktree_repo_root(
+                projected["worktree_path"],
+                workspace_root=projected.get("workspace_root", ""),
+            )
+            if derived_repo_root:
+                projected["worktree_repo_root"] = public_text(derived_repo_root, max_chars=4_096, single_line=False)
+        except Exception:
+            pass
     for key in ("revision", "message_count"):
         count = _nonnegative_int(source.get(key))
         if count is not None:
@@ -1324,6 +1493,8 @@ def project_public_conversation(
     for key in ("memory_polluted", "archived", "git_isolated", "pinned", "has_unread_turn"):
         if isinstance(source.get(key), bool):
             projected[key] = bool(source.get(key))
+    if bool(source.get("ephemeral")):
+        projected["ephemeral"] = True
     from backend.conversations.read_state import initial_read_state
     if source.get("id"):
         projected["read_state"] = deepcopy(source.get("read_state") or initial_read_state(

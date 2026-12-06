@@ -2,7 +2,7 @@ import { ProcessShimmer } from "../../components/ProcessShimmer";
 import { GuardianReviewGlyph, GuardianToolReviews } from "./GuardianReviewCell";
 import { GuardianPatchCell } from "./GuardianPatchCell";
 import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type SyntheticEvent } from "react";
-import { Blocks, Check, Circle, ImageView } from "../../lib/icons";
+import { Check, Circle, Globe, ImageView, Skills } from "../../lib/icons";
 import { ProcessDisclosureChevron } from "../../components/ProcessDisclosureChevron";
 import type { ActivityCellState } from "./cellTypes";
 import type { ArtifactPreview } from "../../stores/types";
@@ -26,6 +26,7 @@ import {
   type PlanUpdateStep,
   isWebFetchActivity,
   isWebFetchRecord,
+  extractWebSearchSources,
   recordPresentationStatus,
   isBrowserRecord,
   isCodeModeRecord,
@@ -75,6 +76,33 @@ import { useProcessDisclosure } from "../../agent-loop/components/useProcessDisc
 import { useI18n } from "../../i18n";
 import { activityKindFromToolRecord } from "../../lib/turn-projection";
 import { McpToolCallCell } from "./McpToolCallCell";
+
+const isPublicFaviconHost = (host: string): boolean => {
+  const clean = host.trim().toLowerCase();
+  if (!clean || clean === "localhost" || clean.endsWith(".local")) return false;
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(clean) || clean.includes(":")) return false;
+  return clean.includes(".");
+};
+
+function WebSourceFavicon({ host }: { host: string }) {
+  const [failed, setFailed] = useState(false);
+  if (failed || !isPublicFaviconHost(host)) {
+    return <Globe size={12} aria-hidden="true" />;
+  }
+  return (
+    <img
+      src={`https://www.google.com/s2/favicons?domain=${encodeURIComponent(host)}&sz=32`}
+      alt=""
+      aria-hidden="true"
+      width={12}
+      height={12}
+      loading="lazy"
+      referrerPolicy="no-referrer"
+      onError={() => setFailed(true)}
+      style={{ width: 12, height: 12, borderRadius: 2, flexShrink: 0 }}
+    />
+  );
+}
 
 type ActivityCellProps = { cell: ActivityCellState; conversationId?: string; workspaceRoot?: string };
 
@@ -216,7 +244,7 @@ const GenericActivityCell = memo(function GenericActivityCell({
   const canonicalQuestions = records.length > 0 && records.every(record => record.name === "request_user_input");
   const questionCount = canonicalQuestions ? records.reduce((count, record) => count + (Array.isArray(record.args.questions) ? record.args.questions.length : 0), 0) : 0;
   const name = canonicalQuestions ? isRunning || presentationStatus === "pending" ? t("正在提问")
-    : records.some(record => ["failed", "blocked", "timeout"].includes(record.status)) ? t("提问")
+    : records.some(record => ["failed", "blocked", "timeout"].includes(record.status)) ? t("activity.questions")
     : t("已询问 {v0} 个问题", { v0: questionCount }) : readableTimelineTitle(cell, t, locale);
   const concreteToolTarget = records.length === 1
     ? recordInputTarget(records[0])
@@ -376,9 +404,14 @@ const GenericActivityCell = memo(function GenericActivityCell({
           0,
         ) || undefined,
   );
+  const webSearchSources = useMemo(
+    () => (isWebAction ? extractWebSearchSources(records) : []),
+    [isWebAction, records],
+  );
   const canToggleEvidence = !isImageView && (
     Boolean(cell.automaticApprovalReviews?.length) || hasInlineEvidence || hasArtifactEvidence
     || hasGenericEvidence || hasErrorEvidence || hasSkillEvidence || hasHookEvidence
+    || webSearchSources.length > 0
     || fetchBodyRecords.length > 0 || browserDetails.length > 0
     || fullOutputRecords.length > 0
     || Boolean(hasRecords && !isFileChange && settledDuration)
@@ -455,7 +488,7 @@ const GenericActivityCell = memo(function GenericActivityCell({
           className="activity-cell-main-button"
           onClick={toggleDetails}
         >
-          {cell.activityKind === "skill" ? <Blocks size={15} className="activity-cell-tool-icon" aria-hidden="true" /> : isImageView ? <ImageView size={16} className="activity-cell-tool-icon" aria-hidden="true" />
+          {cell.activityKind === "skill" ? <Skills size={16} className="activity-cell-tool-icon" aria-hidden="true" /> : isImageView ? <ImageView size={16} className="activity-cell-tool-icon" aria-hidden="true" />
             : <ToolGlyph kind={glyphKind} size={16} className="activity-cell-tool-icon" />}
 
           <ProcessShimmer active={isRunning && !isProviderRequest} className="process-line-summary">
@@ -544,6 +577,42 @@ const GenericActivityCell = memo(function GenericActivityCell({
               </div>
             );
           })}
+
+          {webSearchSources.length > 0 && (
+            <div
+              className="activity-cell-web-sources"
+              data-testid="web-search-source-chips"
+              style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 6 }}
+            >
+              {webSearchSources.map((source) => (
+                <button
+                  key={source.url}
+                  type="button"
+                  className="assistant-cell-source-chip"
+                  title={source.url}
+                  onClick={() => openWebTarget(source.url, { conversationId: ownerConversationId })}
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 5,
+                    padding: "2px 8px",
+                    borderRadius: "var(--radius-full, 999px)",
+                    border: "1px solid var(--border-subtle)",
+                    background: "var(--surface-soft)",
+                    color: "var(--text-secondary)",
+                    fontSize: "var(--text-xs)",
+                    cursor: "pointer",
+                    maxWidth: 240,
+                  }}
+                >
+                  <WebSourceFavicon host={source.host} />
+                  <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {source.title !== source.host ? `${source.title} · ${source.host}` : source.host}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
 
           {hasArtifactEvidence && imageArtifacts.map((artifact) => (
             <ToolArtifactImage

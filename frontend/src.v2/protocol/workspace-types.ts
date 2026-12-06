@@ -61,6 +61,7 @@ export type WorkspaceClientCommandType =
   | "diff.git_review_options"
   | "diff.git_review_patch"
   | "diff.git_revert_patch"
+  | "diff.git_reapply_patch"
   | "workspace.import"
   | "workspace.switch"
   | "workspace.recent"

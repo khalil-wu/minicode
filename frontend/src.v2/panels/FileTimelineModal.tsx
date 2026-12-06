@@ -1,6 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Clock3, GitCompare, RotateCcw, X } from "../lib/icons";
 import { formatBytes } from "../lib/format-bytes";
+import { useEscapeKey, useFocusTrap } from "../hooks/useFocusTrap";
 import { apiBase, authHeaders, errorMessageFromResponseText, fetchWithTimeout } from "../protocol/api";
 import { appendWorkspaceOwner, workspaceRequestPath, type WorkspaceRequestOwner } from "../protocol/workspace-owner";
 import { useI18n } from "../i18n";
@@ -37,12 +39,20 @@ export function FileTimelineModal({
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [previewContent, setPreviewContent] = useState<string | null>(null);
   const [contentLoading, setContentLoading] = useState(false);
+  const contentControllerRef = useRef<AbortController | null>(null);
+  const contentReqSeqRef = useRef(0);
+  const dialogRef = useFocusTrap(true);
+  useEscapeKey(onClose, true, dialogRef);
 
   const relPath = workspaceRequestPath(filePath, workingDirectory);
 
   useEffect(() => {
     const controller = new AbortController();
+    contentControllerRef.current?.abort();
+    contentControllerRef.current = null;
+    contentReqSeqRef.current += 1;
     setLoading(true);
+    setContentLoading(false);
     setError("");
     setSnapshots([]);
     setSelectedId(null);
@@ -73,11 +83,22 @@ export function FileTimelineModal({
         if (!controller.signal.aborted) setLoading(false);
       });
 
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      contentControllerRef.current?.abort();
+      contentControllerRef.current = null;
+      contentReqSeqRef.current += 1;
+    };
   }, [workingDirectory, relPath, owner?.session_id, owner?.conversation_id]);
 
   const loadSnapshotContent = (id: string) => {
+    contentControllerRef.current?.abort();
+    const controller = new AbortController();
+    contentControllerRef.current = controller;
+    const reqSeq = ++contentReqSeqRef.current;
+
     setSelectedId(id);
+    setPreviewContent(null);
     setContentLoading(true);
     setError("");
 
@@ -87,7 +108,7 @@ export function FileTimelineModal({
     url.searchParams.set("snapshot_id", id);
     appendWorkspaceOwner(url, owner);
 
-    void fetchWithTimeout(url, { headers: authHeaders() })
+    void fetchWithTimeout(url, { signal: controller.signal, headers: authHeaders() })
       .then(async (response) => {
         if (!response.ok) {
           throw new Error(errorMessageFromResponseText(await response.text(), response.statusText));
@@ -95,18 +116,26 @@ export function FileTimelineModal({
         return response.json() as Promise<{ content?: string }>;
       })
       .then((payload) => {
+        if (controller.signal.aborted || contentReqSeqRef.current !== reqSeq) return;
         setPreviewContent(typeof payload.content === "string" ? payload.content : "");
       })
       .catch((reason) => {
+        if (controller.signal.aborted || contentReqSeqRef.current !== reqSeq) return;
         setError(reason instanceof Error ? reason.message : String(reason));
         setPreviewContent(null);
       })
       .finally(() => {
-        setContentLoading(false);
+        if (contentControllerRef.current === controller) {
+          contentControllerRef.current = null;
+        }
+        if (!controller.signal.aborted && contentReqSeqRef.current === reqSeq) {
+          setContentLoading(false);
+        }
       });
   };
 
   const selectedSnapshot = snapshots.find((item) => item.id === selectedId) ?? null;
+  const actionsDisabled = contentLoading || previewContent === null;
   const formatLabel = (item: TimelineSnapshotSummary) => {
     const timeText = Number.isNaN(Date.parse(item.timestamp))
       ? item.timestamp
@@ -115,9 +144,10 @@ export function FileTimelineModal({
     return `${timeText} (${srcLabel})`;
   };
 
-  return (
+  return createPortal(
     <div
       role="presentation"
+      className="mc-editor-portal-scope"
       onClick={onClose}
       onKeyDown={(event) => {
         if (event.key === "Escape") {
@@ -129,15 +159,17 @@ export function FileTimelineModal({
       style={{
         position: "fixed",
         inset: 0,
-        zIndex: 60,
+        zIndex: "var(--z-modal)",
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
-        background: "rgba(0, 0, 0, 0.45)",
+        background: "var(--backdrop-subtle, rgba(0, 0, 0, 0.36))",
         padding: 16,
       }}
     >
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-label={tr("本地时间线")}
@@ -147,12 +179,13 @@ export function FileTimelineModal({
           maxHeight: "80vh",
           display: "flex",
           flexDirection: "column",
-          background: "var(--surface-page)",
-          border: "1px solid var(--border-subtle)",
-          borderRadius: 10,
+          background: "var(--mc-code-widget-bg, var(--surface-page))",
+          border: "1px solid var(--mc-code-border-strong, var(--border-subtle))",
+          borderRadius: "var(--mc-code-radius-overlay, 8px)",
           overflow: "hidden",
-          boxShadow: "0 16px 40px rgba(0,0,0,0.3)",
+          boxShadow: "0 12px 32px rgba(0, 0, 0, 0.28)",
           fontSize: "var(--text-xs)",
+          outline: "none",
         }}
       >
         <div
@@ -167,7 +200,7 @@ export function FileTimelineModal({
           <button
             type="button"
             className="mc-icon-button mc-icon-button-compact"
-            aria-label={tr("放弃")}
+            aria-label={tr("关闭")}
             onClick={onClose}
           >
             <X size={14} />
@@ -209,7 +242,7 @@ export function FileTimelineModal({
 
           <div className="col-span-3 flex flex-col min-h-0 overflow-hidden">
             {error && <div role="alert" className="p-2" style={{ color: "var(--state-danger)" }}>{error}</div>}
-            {selectedSnapshot && previewContent !== null ? (
+            {selectedSnapshot && !actionsDisabled ? (
               <>
                 <div
                   className="flex items-center justify-end gap-2 px-3 py-1.5 border-b"
@@ -217,9 +250,13 @@ export function FileTimelineModal({
                 >
                   <button
                     type="button"
+                    disabled={actionsDisabled}
                     className="inline-flex items-center gap-1 px-2 py-0.5 border rounded-[4px] cursor-pointer"
                     style={{ borderColor: "var(--border-subtle)", background: "var(--surface-raised)", color: "var(--text-primary)" }}
-                    onClick={() => onCompareWithCurrent(previewContent, formatLabel(selectedSnapshot))}
+                    onClick={() => {
+                      if (contentLoading || previewContent === null) return;
+                      onCompareWithCurrent(previewContent, formatLabel(selectedSnapshot));
+                    }}
                   >
                     <GitCompare size={12} />
                     {tr("与当前内容对比")}
@@ -227,9 +264,13 @@ export function FileTimelineModal({
                   {!readOnly && (
                     <button
                       type="button"
+                      disabled={actionsDisabled}
                       className="inline-flex items-center gap-1 px-2 py-0.5 border rounded-[4px] cursor-pointer"
                       style={{ borderColor: "var(--border-subtle)", background: "var(--accent-primary)", color: "var(--accent-contrast, #fff)" }}
-                      onClick={() => onRestoreSnapshot(previewContent)}
+                      onClick={() => {
+                        if (contentLoading || previewContent === null) return;
+                        onRestoreSnapshot(previewContent);
+                      }}
                     >
                       <RotateCcw size={12} />
                       {tr("恢复到此快照")}
@@ -257,6 +298,7 @@ export function FileTimelineModal({
           </div>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

@@ -252,10 +252,22 @@ def _annotate_user_config_writable(payload: dict[str, Any], stack: Any) -> dict[
 
 
 @router.get("/api/plugins")
-def list_plugins_api(response: Response, workspace_root: str | None = None) -> dict[str, Any]:
+def list_plugins_api(
+    response: Response,
+    workspace_root: str | None = None,
+    include_hidden: bool = False,
+) -> dict[str, Any]:
     response.headers["Cache-Control"] = "no-store"
     stack, _ = _plugin_scope(workspace_root)
-    payload = get_plugin_settings(config_stack=stack)
+    payload = dict(get_plugin_settings(config_stack=stack))
+    from backend.plugins.bundled_policy import filter_plugins_for_surface
+
+    raw_plugins = payload.get("plugins")
+    if isinstance(raw_plugins, list):
+        payload["plugins"] = filter_plugins_for_surface(
+            raw_plugins,
+            surface="executor" if include_hidden else "ui",
+        )
     return _annotate_user_config_writable(payload, stack)
 
 
@@ -297,7 +309,11 @@ async def get_catalog_plugin_skill_detail_api(
 
 
 @router.get("/api/plugins/marketplaces")
-def list_plugin_marketplaces_api(response: Response, workspace_root: str | None = None) -> dict[str, Any]:
+def list_plugin_marketplaces_api(
+    response: Response,
+    workspace_root: str | None = None,
+    include_hidden: bool = False,
+) -> dict[str, Any]:
     """List registered marketplace sources and their materialized metadata."""
     response.headers["Cache-Control"] = "no-store"
     stack, root = _plugin_scope(workspace_root)
@@ -306,7 +322,7 @@ def list_plugin_marketplaces_api(response: Response, workspace_root: str | None 
 
         policy = _plugin_policy_from_stack(stack)
         registry = MarketplaceRegistry(config_stack=stack, workspace_root=root, include_bundled=True)
-        return {"marketplaces": registry.list(policy=policy)}
+        return {"marketplaces": registry.list(policy=policy, surface="executor" if include_hidden else "ui")}
     except PluginSettingsError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
     except Exception as exc:
@@ -579,6 +595,189 @@ async def remove_plugin_api(plugin_name: str, response: Response, workspace_root
     return result
 
 
+class PluginFileWriteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    path: str = Field(min_length=1)
+    content: str
+    expected_etag: str | None = None
+    expected_hash: str | None = None
+    workspace_root: str | None = None
+
+
+class PluginFileMkdirRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    path: str = Field(min_length=1)
+    workspace_root: str | None = None
+
+
+class PluginFileRenameRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    from_path: str = Field(min_length=1)
+    to_path: str = Field(min_length=1)
+    workspace_root: str | None = None
+
+
+@router.get("/api/plugins/{plugin_id}/files/tree")
+async def list_plugin_files_tree_api(
+    plugin_id: str,
+    response: Response,
+    workspace_root: str | None = None,
+) -> dict[str, Any]:
+    """List files inside an installed/local plugin directory without weakening workspace trust."""
+    from backend.services.plugin_editor_service import list_plugin_files_tree
+
+    response.headers["Cache-Control"] = "no-store"
+    stack, root = await to_thread_cancel_safe(_plugin_scope, workspace_root)
+    try:
+        return await to_thread_cancel_safe(
+            list_plugin_files_tree,
+            plugin_id,
+            config_stack=stack,
+            workspace_root=root,
+        )
+    except PluginSettingsError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@router.get("/api/plugins/{plugin_id}/files/content")
+async def read_plugin_file_api(
+    plugin_id: str,
+    response: Response,
+    path: str = Query(..., min_length=1),
+    workspace_root: str | None = None,
+) -> dict[str, Any]:
+    """Read a single UTF-8 file inside an installed/local plugin directory."""
+    from backend.services.plugin_editor_service import read_plugin_file
+
+    response.headers["Cache-Control"] = "no-store"
+    stack, root = await to_thread_cancel_safe(_plugin_scope, workspace_root)
+    try:
+        return await to_thread_cancel_safe(
+            read_plugin_file,
+            plugin_id,
+            path,
+            config_stack=stack,
+            workspace_root=root,
+        )
+    except PluginSettingsError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@router.put("/api/plugins/{plugin_id}/files/content")
+async def write_plugin_file_api(
+    plugin_id: str,
+    request: PluginFileWriteRequest,
+    response: Response,
+    workspace_root: str | None = None,
+) -> dict[str, Any]:
+    """Atomically write a UTF-8 file inside an editable installed/local plugin directory."""
+    from backend.services.plugin_editor_service import write_plugin_file
+
+    response.headers["Cache-Control"] = "no-store"
+    effective_ws = request.workspace_root if request.workspace_root is not None else workspace_root
+    stack, root = await to_thread_cancel_safe(_plugin_scope, effective_ws)
+    expected = request.expected_etag if request.expected_etag is not None else request.expected_hash
+    try:
+        result = await to_thread_cancel_safe(
+            write_plugin_file,
+            plugin_id,
+            request.path,
+            request.content,
+            expected_etag=expected,
+            config_stack=stack,
+            workspace_root=root,
+        )
+    except PluginSettingsError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    if _state.bootstrap is not None:
+        result["runtime_refresh"] = await _refresh_plugin_runtime_state()
+    _state.invalidate_status_cache()
+    return result
+
+
+@router.post("/api/plugins/{plugin_id}/files/mkdir")
+async def mkdir_plugin_path_api(
+    plugin_id: str,
+    request: PluginFileMkdirRequest,
+    response: Response,
+    workspace_root: str | None = None,
+) -> dict[str, Any]:
+    """Create a directory inside an editable installed/local plugin."""
+    from backend.services.plugin_editor_service import mkdir_plugin_path
+
+    response.headers["Cache-Control"] = "no-store"
+    effective_ws = request.workspace_root if request.workspace_root is not None else workspace_root
+    stack, root = await to_thread_cancel_safe(_plugin_scope, effective_ws)
+    try:
+        return await to_thread_cancel_safe(
+            mkdir_plugin_path,
+            plugin_id,
+            request.path,
+            config_stack=stack,
+            workspace_root=root,
+        )
+    except PluginSettingsError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@router.post("/api/plugins/{plugin_id}/files/rename")
+async def rename_plugin_path_api(
+    plugin_id: str,
+    request: PluginFileRenameRequest,
+    response: Response,
+    workspace_root: str | None = None,
+) -> dict[str, Any]:
+    """Rename or move a file/directory within an editable installed/local plugin."""
+    from backend.services.plugin_editor_service import rename_plugin_path
+
+    response.headers["Cache-Control"] = "no-store"
+    effective_ws = request.workspace_root if request.workspace_root is not None else workspace_root
+    stack, root = await to_thread_cancel_safe(_plugin_scope, effective_ws)
+    try:
+        result = await to_thread_cancel_safe(
+            rename_plugin_path,
+            plugin_id,
+            request.from_path,
+            request.to_path,
+            config_stack=stack,
+            workspace_root=root,
+        )
+    except PluginSettingsError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    if _state.bootstrap is not None:
+        result["runtime_refresh"] = await _refresh_plugin_runtime_state()
+    _state.invalidate_status_cache()
+    return result
+
+
+@router.delete("/api/plugins/{plugin_id}/files")
+async def delete_plugin_path_api(
+    plugin_id: str,
+    response: Response,
+    path: str = Query(..., min_length=1),
+    workspace_root: str | None = None,
+) -> dict[str, Any]:
+    """Delete a file or subdirectory inside an editable installed/local plugin."""
+    from backend.services.plugin_editor_service import delete_plugin_path
+
+    response.headers["Cache-Control"] = "no-store"
+    stack, root = await to_thread_cancel_safe(_plugin_scope, workspace_root)
+    try:
+        result = await to_thread_cancel_safe(
+            delete_plugin_path,
+            plugin_id,
+            path,
+            config_stack=stack,
+            workspace_root=root,
+        )
+    except PluginSettingsError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    if _state.bootstrap is not None:
+        result["runtime_refresh"] = await _refresh_plugin_runtime_state()
+    _state.invalidate_status_cache()
+    return result
+
+
 @router.post("/api/plugins/validate")
 async def validate_plugin_api(request: PluginValidateRequest, response: Response) -> dict[str, Any]:
     response.headers["Cache-Control"] = "no-store"
@@ -596,6 +795,7 @@ async def package_plugin_api(request: PluginPackageRequest, response: Response) 
             package_plugin_directory,
             request.source_path,
             request.output_dir,
+            restrict_output_to_trusted=True,
         )
     except PluginSettingsError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc

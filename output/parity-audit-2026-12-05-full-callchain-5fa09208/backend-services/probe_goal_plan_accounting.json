@@ -1,0 +1,87 @@
+{
+  "scope": "Audit only: real WS setup/capture and goal accounting, in-memory owners.\n\nThe full model loop is replaced at _run_agent_locked. Actual prompt population\nand the exact loop registration/settlement blocks run with synthetic UsageInfo.\nNo provider, user files, persistence, sockets, tools, or application UI runs.\n",
+  "loop_ast_ranges": [
+    [
+      211,
+      212
+    ],
+    [
+      411,
+      418
+    ]
+  ],
+  "reference_boundary": "Rust actual start_turn/extension and existing ignores_plan_mode test read, not executed. AppServer gate independently verified by source; this probe exercises WS only.",
+  "source_sha256": {
+    "backend/ws/agent_runner.py": "696cedbb8b8fcc03c1f40c2c4b609efd7619b7ea3cbe03c38016447c362ac9da",
+    "backend/services/goal_runtime.py": "cf0d0ad0f4fe2aec80152ae10fc75a07618fb86fc574e310de11d7cf09eb7652",
+    "backend/agent/loop.py": "6cac9953f518154898b4be6eae04e5cd45d563535747cebb5bcdd45f27980604",
+    "backend/agent/loop_session.py": "53f7da05d4f28d20fb5dd3cd5e95fd593f98ce2f7a1f4f0eba12b7bd7be5d779",
+    "backend/app_server/turn_bridge.py": "e0477a2ec08ab9744736b8385223d295496474ad2cc98b559be530cd532197b4",
+    ".tmp/codex-src/codex-rs/ext/goal/src/accounting.rs": "a922b5682f5704f4549c024a14340a35e12025c53b4fe5a53f1850e63462bd87",
+    ".tmp/codex-src/codex-rs/ext/goal/src/extension.rs": "fa48bd2ccbcdcb7aeae9b069fc696c6e455145eb4630d67029b91e75ca17801c",
+    "frontend/src.v2/composer/FooterRow.tsx": "ca3aa621b85e97f502c36824d74cc2c75c4e8f75640e934846f20172037ec1c6",
+    "frontend/src.v2/composer/ComposerTipsBanner.tsx": "229152cfdd8b52271ccf73cb4408a6d35adf8a7dbb0fc9ad79946b1f027cb91a"
+  },
+  "cases": [
+    {
+      "mode": "plan",
+      "goals_enabled": true,
+      "has_goal": true,
+      "captured_mode": "plan",
+      "permission_mode": "confirm",
+      "actual_collaboration_mode": "plan",
+      "accounting_created": true,
+      "synthetic_billable_tokens": 60,
+      "goal_tokens_used": 60,
+      "goal_status": "budget_limited",
+      "terminal_reason": "goal_budget_exhausted",
+      "events": [
+        "goal.updated"
+      ]
+    },
+    {
+      "mode": "build",
+      "goals_enabled": true,
+      "has_goal": true,
+      "captured_mode": "build",
+      "permission_mode": "confirm",
+      "actual_collaboration_mode": "default",
+      "accounting_created": true,
+      "synthetic_billable_tokens": 60,
+      "goal_tokens_used": 60,
+      "goal_status": "budget_limited",
+      "terminal_reason": "goal_budget_exhausted",
+      "events": [
+        "goal.updated"
+      ]
+    },
+    {
+      "mode": "plan",
+      "goals_enabled": false,
+      "has_goal": true,
+      "captured_mode": "plan",
+      "permission_mode": "confirm",
+      "actual_collaboration_mode": "plan",
+      "accounting_created": false,
+      "synthetic_billable_tokens": 60,
+      "goal_tokens_used": 0,
+      "goal_status": "active",
+      "terminal_reason": null,
+      "events": []
+    },
+    {
+      "mode": "plan",
+      "goals_enabled": true,
+      "has_goal": false,
+      "captured_mode": "plan",
+      "permission_mode": "confirm",
+      "actual_collaboration_mode": "plan",
+      "accounting_created": true,
+      "synthetic_billable_tokens": 60,
+      "goal_tokens_used": null,
+      "goal_status": null,
+      "terminal_reason": null,
+      "events": []
+    }
+  ]
+}

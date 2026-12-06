@@ -232,21 +232,65 @@ async def executor_edit_file(tool, args: dict, context) -> ToolResult:
 
 async def generate_executor_tool_diff(tool_name: str, args: dict, context) -> dict | None:
     """The caller supplies its detached args copy; review never records a read hash."""
-    if tool_name not in {"write_file", "edit_file", "apply_patch"}:
+    if tool_name not in {"write_file", "edit_file", "apply_patch", "run_command", "notebook_edit"}:
         return None
+    rebased_shell_patch: str | None = None
+    if tool_name == "run_command":
+        command = str(args.get("command") or "")
+        if not command:
+            return None
+        from backend.tools.apply_patch_parser import ApplyPatchError, extract_intercepted_apply_patch
+        from backend.tools.command_tool import _rebase_intercepted_patch_for_context
+
+        try:
+            intercepted = extract_intercepted_apply_patch(command)
+        except ApplyPatchError:
+            return None
+        if intercepted is None:
+            return None
+        patch_text, cd_dir = intercepted
+        native = getattr(context, "exec_policy_decision", None)
+        effective_cwd = str(
+            native.command.cwd
+            if native is not None
+            else (args.get("cwd") or getattr(context, "workspace_root", None) or ".")
+        )
+        try:
+            rebased_shell_patch = _rebase_intercepted_patch_for_context(
+                patch_text,
+                cd_dir=cd_dir,
+                effective_cwd=effective_cwd,
+                context=context,
+            )
+        except (ApplyPatchError, ValueError):
+            return None
     async with ExecutorWorkspaceService(context) as service:
         try:
-            if tool_name == "apply_patch":
-                plans, expected = await plan_executor_patch(service, args["patch"])
+            if tool_name == "apply_patch" or rebased_shell_patch is not None:
+                patch_source = rebased_shell_patch if rebased_shell_patch is not None else args["patch"]
+                plans, expected = await plan_executor_patch(service, patch_source)
                 args["_expected_hashes"] = expected
                 return executor_changes_diff(service, plans)
-            path = service.resolve(args.get("file_path") or args.get("path") or "")
+            path = service.resolve(
+                args.get("notebook_path")
+                if tool_name == "notebook_edit"
+                else (args.get("file_path") or args.get("path") or "")
+            )
             previous = await _current_text(service, path)
             # Preserve the actual read-time guard. Reading for approval does not
             # silently bless a file the model has not read or a stale earlier read.
             args["expected_hash"] = executor_read_hash(context, path.uri) or ""
             if tool_name == "write_file":
                 updated = args["content"]
+            elif tool_name == "notebook_edit":
+                from backend.tools.notebook_tool import NotebookEditTool
+
+                if previous is None or path.suffix.lower() != ".ipynb":
+                    return None
+                prepared = NotebookEditTool()._edit_content(args, previous)
+                if isinstance(prepared, ToolResult):
+                    return None
+                updated, _action, _count = prepared
             else:
                 from backend.tools.edit_file import prepare_edit_content
 
@@ -275,13 +319,28 @@ async def executor_list_files(tool, args, context):
     try:
         async with ExecutorWorkspaceService(context) as service:
             root = service.resolve(args.get("path") or args.get("directory") or ".")
-            limit = int(args.get("limit") or LIST_FILES_MAX_ENTRIES)
-            if limit < 1:
+            raw_limit = args.get("limit")
+            if raw_limit is None:
+                limit = LIST_FILES_MAX_ENTRIES
+            elif isinstance(raw_limit, bool):
                 return tool._error_result("limit must be a positive integer")
+            else:
+                try:
+                    limit = int(raw_limit)
+                except (TypeError, ValueError):
+                    return tool._error_result("limit must be a positive integer")
+                if limit < 1:
+                    return tool._error_result("limit must be a positive integer")
             pending, output = [root], []
             while pending and len(output) < limit:
                 directory = pending.pop()
-                for entry in await _directory_entries(service, directory):
+                try:
+                    dir_entries = await _directory_entries(service, directory)
+                except (OSError, ExecutorError):
+                    if directory == root:
+                        raise
+                    continue
+                for entry in dir_entries:
                     path = service.resolve(entry["path"])
                     if not service.scope.resolve_access(path).can_read:
                         continue
@@ -444,6 +503,17 @@ async def executor_fuzzy_search(tool, args, context):
     from backend.tools.search_support import SearchResourceLimitError
 
     try:
+        raw_query = args.get("query")
+        if not isinstance(raw_query, str) or not raw_query.strip():
+            return tool._error_result("缺少 query 参数")
+        query = raw_query.strip()
+        raw_max_results = args.get("max_results", 20)
+        if raw_max_results is None:
+            max_results = 20
+        elif isinstance(raw_max_results, bool) or not isinstance(raw_max_results, int) or raw_max_results < 1:
+            return tool._error_result("max_results must be a positive integer")
+        else:
+            max_results = raw_max_results
         async with ExecutorWorkspaceService(context) as service:
             # Scoring is pure. Only executor URIs enter the file enumeration.
             scorer = object.__new__(FuzzySearchEngine)
@@ -454,13 +524,13 @@ async def executor_fuzzy_search(tool, args, context):
                 pure = PurePosixPath("/") / name
                 if not args.get("include_tests", False) and scorer._is_test_file(pure):
                     continue
-                match = scorer._score_match(pure, args["query"].lower(), path_str=name)
+                match = scorer._score_match(pure, query.lower(), path_str=name)
                 if match is not None:
                     matches.append((match.score, name))
             matches.sort(key=lambda item: (-item[0], item[1]))
-            output = matches[:args.get("max_results", 20)]
+            output = matches[:max_results]
             return tool._success_result("\n".join(f"{index}. {name} (score: {score:.1f})" for index, (score, name) in enumerate(output, 1))
-                or f"未找到匹配 '{args['query']}' 的文件")
+                or f"未找到匹配 '{query}' 的文件")
     except (OSError, ValueError, ExecutorError, SearchResourceLimitError) as error:
         return tool._error_result(str(error))
 

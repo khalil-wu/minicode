@@ -1,25 +1,47 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, Copy, Download, Info, MoreHorizontal, Play, Plus, Square, Trash2 } from "../lib/icons";
 import { useI18n } from "../i18n";
 import { useAppStore } from "../stores";
 import { DictationPreferencesPersistError, saveDictationPreferences } from "../lib/dictation-preferences";
 import type { DictationPreferences } from "../lib/workbench-preferences";
+import { buildVoiceLanguageOptions, createVoiceLanguageMatcher, normalizeVoiceLanguageSelection, voiceLanguageToPreferenceValue } from "../lib/voice-languages";
 import { SelectMenu } from "../components/SelectMenu";
 import { ContextMenu } from "../components/ContextMenu";
-import { desktop, type DictationHotkeyState } from "../desktop/runtime";
+import { desktop, isDesktop, type DictationHotkeyState, type DictationSetupState } from "../desktop/runtime";
+import { shortcutFromEvent } from "../lib/keyboard-shortcuts";
+import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
 import { isMacDesktop } from "../desktop/platform";
 import { fetchVoiceService, fetchDictationRecordingAudio, listDictationRecordings, deleteDictationRecording, downloadDictationRecording, transcribeDictationRecording, type DictationRecording } from "../protocol/voice";
 import { useVoiceService } from "../hooks/useVoiceService";
 import { pushToast } from "./ToastContainer";
 import { SettingsSourceIcon } from "./SettingsSourceIcon";
 import { SettingsHotkeySourceIcon } from "./SettingsHotkeySourceIcon";
+import { currentSettingsHost } from "../protocol/settings-host";
+import { useSettingsHost } from "../hooks/useSettingsHost";
+import { RemoteHostMismatchCard } from "./settingsShared";
 import "./VoiceSettings.css";
 
 const dictionaryPlaceholders = ["Jane Doe", "Acme Widget", "checkout-form.tsx", "useCartState"];
 
 export function VoiceSettings({ active = true, recordingId, onShowAllRecordings, searchTarget }: { active?: boolean; recordingId?: string | null; onShowAllRecordings?: () => void; searchTarget?: string }) {
   const { t: tr, locale } = useI18n();
+  const { hostId, selectedHost, selectHost } = useSettingsHost(active);
+  const windowHost = currentSettingsHost();
+  const hostMismatch = hostId !== windowHost.id;
+  const effectiveActive = active && !hostMismatch;
   const settings = useAppStore((state) => state.workbenchPreferences);
+  const setWorkbenchPreferences = useAppStore((state) => state.setWorkbenchPreferences);
+  const voiceLanguages = useMemo(() => buildVoiceLanguageOptions(locale), [locale]);
+  const voiceLanguageSearch = useMemo(() => ({
+    placeholder: tr("搜索语言"),
+    actionValue: "auto",
+    matches: createVoiceLanguageMatcher(voiceLanguages),
+  }), [tr, voiceLanguages]);
+  const selectedVoiceLanguage = normalizeVoiceLanguageSelection(settings.speechLanguage);
+  const hasSelectedVoiceLanguage = voiceLanguages.some((option) => option.code === selectedVoiceLanguage);
+  const { preferences: desktopPrefs, update: updateDesktopPrefs } = useDesktopPreferences();
+  const screenContextEnabled = desktopPrefs?.screenContextEnabled ?? true;
+  const [savingScreenContext, setSavingScreenContext] = useState(false);
   const realtime = useAppStore((state) => state.runtimeCapabilities?.realtime);
   const update = (patch: Partial<DictationPreferences>) => {
     void saveDictationPreferences(patch).catch(reason => {
@@ -29,11 +51,31 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
     });
   };
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
+  const [speakers, setSpeakers] = useState<MediaDeviceInfo[]>([]);
+  const [dictationSetup, setDictationSetup] = useState<DictationSetupState | null>(null);
+  const [requestingInputMonitoring, setRequestingInputMonitoring] = useState(false);
+  const [chimesMutedOverride, setChimesMutedOverride] = useState<boolean | null>(() => {
+    try {
+      const stored = window.localStorage.getItem("minicode.dictation.soundsMuted");
+      return stored === "1" ? true : stored === "0" ? false : null;
+    } catch {
+      return null;
+    }
+  });
+  const [duckingOverride, setDuckingOverride] = useState<boolean | null>(() => {
+    try {
+      const stored = window.localStorage.getItem("minicode.dictation.playbackDucking");
+      return stored === "1" ? true : stored === "0" ? false : null;
+    } catch {
+      return null;
+    }
+  });
+  const [capturingRealtimeHotkey, setCapturingRealtimeHotkey] = useState(false);
   const [deviceError, setDeviceError] = useState("");
   const [devicesLoading, setDevicesLoading] = useState(true);
   const [microphoneAccessPending, setMicrophoneAccessPending] = useState(false);
   const [microphoneAccessError, setMicrophoneAccessError] = useState("");
-  const { service, error: serviceError, refresh: refreshService } = useVoiceService(active);
+  const { service, error: serviceError, refresh: refreshService } = useVoiceService(effectiveActive);
   const [history, setHistory] = useState<DictationRecording[]>([]);
   const [historyError, setHistoryError] = useState("");
   const [playback, setPlayback] = useState<{ id: string; loading: boolean } | null>(null);
@@ -105,6 +147,7 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
     try {
       const items = await navigator.mediaDevices.enumerateDevices();
       setDevices(items.filter(device => device.kind === "audioinput" && device.deviceId.length > 0));
+      setSpeakers(items.filter(device => device.kind === "audiooutput" && device.deviceId.length > 0));
     } catch (reason) { setDeviceError(reason instanceof Error ? reason.message : String(reason)); }
     finally { setDevicesLoading(false); }
   }, []);
@@ -121,9 +164,9 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
     }
   };
 
-  useEffect(() => { if (!active) setMenu(null); }, [active]);
+  useEffect(() => { if (!effectiveActive) setMenu(null); }, [effectiveActive]);
   useEffect(() => {
-    if (!active) return;
+    if (!effectiveActive) return;
     const native = desktop()?.dictation;
     if (!native) return;
     let cancelled = false;
@@ -131,10 +174,13 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
     void native.get().then(value => { if (!cancelled) setNative(value); }).catch(reason => {
       if (!cancelled) setNative({ available: false, holdHotkey: "", toggleHotkey: "", error: reason instanceof Error ? reason.message : String(reason) });
     });
+    if (typeof native.getSetup === "function") {
+      void native.getSetup().then(setup => { if (!cancelled) setDictationSetup(setup); }).catch(() => {});
+    }
     return () => { cancelled = true; stop(); };
-  }, [active]);
+  }, [effectiveActive]);
   useEffect(() => {
-    if (!active) return;
+    if (!effectiveActive) return;
     const controller = new AbortController();
     setHistoryError("");
     void listDictationRecordings(controller.signal).then(value => { if (!controller.signal.aborted) setHistory(value); })
@@ -142,13 +188,13 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
     window.addEventListener("dictation:history-changed", changed);
     window.addEventListener("focus", changed);
     return () => { controller.abort(); window.removeEventListener("dictation:history-changed", changed); window.removeEventListener("focus", changed); };
-  }, [active, revision]);
+  }, [effectiveActive, revision]);
   useEffect(() => {
-    if (!active || !microphoneSupported) return;
+    if (!effectiveActive || !microphoneSupported) return;
     const refresh = () => { void refreshMicrophones(); };
     refresh(); navigator.mediaDevices.addEventListener("devicechange", refresh);
     return () => navigator.mediaDevices.removeEventListener("devicechange", refresh);
-  }, [active, microphoneSupported, refreshMicrophones]);
+  }, [effectiveActive, microphoneSupported, refreshMicrophones]);
 
   const runAction = async (record: DictationRecording, action: "copy" | "download" | "retry" | "delete") => {
     setBusy(record.id);
@@ -183,6 +229,53 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
     const next = [...dictionary.slice(0, index), "", ...dictionary.slice(index)];
     setDictionaryDraft(next); requestAnimationFrame(() => entryRefs.current[index]?.focus());
   };
+  if (hostMismatch && selectedHost) {
+    return (
+      <RemoteHostMismatchCard
+        selectedHost={selectedHost}
+        windowHost={windowHost}
+        locale={locale}
+        sectionLabel={locale === "en-US" ? "voice settings" : "语音设置"}
+        onSelectHost={selectHost}
+      />
+    );
+  }
+  const defaultSpeaker = speakers.find(device => device.deviceId === "default");
+  const speakerOptions = speakers.filter(device => device.deviceId !== "default");
+  const speakerDescription = !settings.voiceOutputDeviceId && defaultSpeaker?.label?.trim()
+    ? defaultSpeaker.label.replace(/^(?:Default|默认)\s*[-—]\s*/i, "").trim()
+    : undefined;
+  const playbackDuckingEnabled = duckingOverride ?? settings.voicePlaybackDucking;
+  const dictationChimesEnabled = chimesMutedOverride !== null ? !chimesMutedOverride : settings.voiceDictationChimes;
+  const togglePlaybackDucking = () => {
+    const next = !playbackDuckingEnabled;
+    setDuckingOverride(next);
+    setWorkbenchPreferences({ voicePlaybackDucking: next });
+    try { window.localStorage.setItem("minicode.dictation.playbackDucking", next ? "1" : "0"); } catch {}
+  };
+  const toggleDictationChimes = () => {
+    const next = !dictationChimesEnabled;
+    setChimesMutedOverride(!next);
+    setWorkbenchPreferences({ voiceDictationChimes: next });
+    try { window.localStorage.setItem("minicode.dictation.soundsMuted", next ? "0" : "1"); } catch {}
+    window.dispatchEvent(new CustomEvent("dictation:sounds-muted-changed", { detail: { muted: !next } }));
+  };
+  const requestInputMonitoringPermission = async () => {
+    const api = desktop()?.dictation;
+    if (!api) return;
+    setRequestingInputMonitoring(true);
+    try {
+      await api.requestPermission("inputMonitoring");
+      if (typeof api.getSetup === "function") {
+        setDictationSetup(await api.getSetup());
+      }
+    } catch (reason) {
+      pushToast(reason instanceof Error ? reason.message : String(reason), "error");
+    } finally {
+      setRequestingInputMonitoring(false);
+    }
+  };
+
   return <><div className="voice-settings-page">
     <section className="settings-group"><h3 className="settings-group-title">{tr("常规")}</h3><div className="settings-card">
       <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{tr("麦克风")}</div><div className="settings-row-description">{tr(microphoneSupported ? "选择用于听写的输入设备。" : "当前设备不支持选择麦克风。")}</div></div>
@@ -195,6 +288,95 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
           {microphones.length > 0 && <hr />}
           {microphones.map((device, index) => <option key={device.deviceId} value={device.deviceId}>{device.label || tr("麦克风 {v0}", { v0: index + 1 })}</option>)}
         </SelectMenu></div></div>
+      <div className="settings-row">
+        <div className="settings-row-copy">
+          <div className="settings-row-title">{locale === "en-US" ? "Output speaker" : "输出扬声器"}</div>
+          <div className="settings-row-description">{locale === "en-US" ? "Choose the audio output device for voice playback." : "选择用于语音播报与实时语音的输出设备。"}</div>
+        </div>
+        <div className="settings-row-control voice-settings-device">
+          <SelectMenu
+            ariaLabel={locale === "en-US" ? "Output speaker" : "输出扬声器"}
+            className="settings-select"
+            align="end"
+            menuWidth={240}
+            value={settings.voiceOutputDeviceId}
+            selectedDescription={speakerDescription}
+            disabled={!microphoneSupported || !active}
+            onValueChange={value => setWorkbenchPreferences({ voiceOutputDeviceId: value })}
+          >
+            <option value="">{tr("系统默认")}</option>
+            {speakerOptions.length > 0 && <hr />}
+            {speakerOptions.map((device, index) => (
+              <option key={device.deviceId} value={device.deviceId}>
+                {device.label || (locale === "en-US" ? `Speaker ${index + 1}` : `扬声器 ${index + 1}`)}
+              </option>
+            ))}
+          </SelectMenu>
+        </div>
+      </div>
+      <div className="settings-row">
+        <div className="settings-row-copy">
+          <div className="settings-row-title">{locale === "en-US" ? "Lower playback volume" : "听写时降低媒体音量"}</div>
+          <div className="settings-row-description">{locale === "en-US" ? "Temporarily lower background media volume while recording dictation." : "开始语音听写时自动降低系统/媒体播放音量。"}</div>
+        </div>
+        <div className="settings-row-control">
+          <button
+            type="button"
+            className="settings-toggle"
+            role="switch"
+            aria-label={locale === "en-US" ? "Lower playback volume" : "听写时降低媒体音量"}
+            aria-checked={playbackDuckingEnabled}
+            data-active={playbackDuckingEnabled}
+            data-testid="voice-playback-ducking-toggle"
+            disabled={!active}
+            onClick={togglePlaybackDucking}
+          >
+            <span />
+          </button>
+        </div>
+      </div>
+      <div className="settings-row">
+        <div className="settings-row-copy">
+          <div className="settings-row-title">{locale === "en-US" ? "Dictation notification chimes" : "听写提示音"}</div>
+          <div className="settings-row-description">{locale === "en-US" ? "Play subtle audio chimes when dictation starts and completes." : "在听写开始与完成时播放提示音。"}</div>
+        </div>
+        <div className="settings-row-control">
+          <button
+            type="button"
+            className="settings-toggle"
+            role="switch"
+            aria-label={locale === "en-US" ? "Dictation notification chimes" : "听写提示音"}
+            aria-checked={dictationChimesEnabled}
+            data-active={dictationChimesEnabled}
+            data-testid="voice-dictation-chimes-toggle"
+            disabled={!active}
+            onClick={toggleDictationChimes}
+          >
+            <span />
+          </button>
+        </div>
+      </div>
+      <div className="settings-row">
+        <div className="settings-row-copy">
+          <div className="settings-row-title">{locale === "en-US" ? "Always live transcribe" : "始终实时转写"}</div>
+          <div className="settings-row-description">{locale === "en-US" ? "Stream partial dictation transcripts into the composer while speaking." : "说话时持续流式输出部分听写文本到输入框。"}</div>
+        </div>
+        <div className="settings-row-control">
+          <button
+            type="button"
+            className="settings-toggle"
+            role="switch"
+            aria-label={locale === "en-US" ? "Always live transcribe" : "始终实时转写"}
+            aria-checked={settings.voiceAlwaysLiveTranscribe}
+            data-active={settings.voiceAlwaysLiveTranscribe}
+            data-testid="voice-always-live-transcribe-toggle"
+            disabled={!active}
+            onClick={() => setWorkbenchPreferences({ voiceAlwaysLiveTranscribe: !settings.voiceAlwaysLiveTranscribe })}
+          >
+            <span />
+          </button>
+        </div>
+      </div>
     </div></section>
     <section className="settings-group" aria-label={locale === "en-US" ? "Voice chat" : "语音聊天"}>
       <h3 className="settings-group-title">{locale === "en-US" ? "Voice chat" : "语音聊天"}</h3>
@@ -220,6 +402,94 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
             </div>
           </div>
         )}
+        {isDesktop() && (
+          <div className="settings-row" data-voice-screen-context="true">
+            <div className="settings-row-copy">
+              <div className="settings-row-title">{locale === "en-US" ? "Share screen context" : "共享屏幕上下文"}</div>
+              <div className="settings-row-description">
+                {locale === "en-US"
+                  ? "Allow voice sessions to read active screen context when responding."
+                  : "允许实时语音会话在回复时读取当前页面上下文。"}
+              </div>
+            </div>
+            <div className="settings-row-control">
+              <button
+                type="button"
+                className="settings-toggle"
+                role="switch"
+                aria-label={locale === "en-US" ? "Share screen context" : "共享屏幕上下文"}
+                aria-checked={screenContextEnabled}
+                data-active={screenContextEnabled}
+                disabled={!active || savingScreenContext}
+                onClick={async () => {
+                  setSavingScreenContext(true);
+                  try {
+                    const next = !screenContextEnabled;
+                    await updateDesktopPrefs({ screenContextEnabled: next });
+                    setWorkbenchPreferences({ voiceRealtimeScreenContext: next });
+                  } catch (reason) {
+                    pushToast(reason instanceof Error ? reason.message : String(reason), "error");
+                  } finally {
+                    setSavingScreenContext(false);
+                  }
+                }}
+              >
+                <span />
+              </button>
+            </div>
+          </div>
+        )}
+        <div className="settings-row" data-voice-realtime-hotkey="true">
+          <div className="settings-row-copy">
+            <div className="settings-row-title">{locale === "en-US" ? "Realtime voice hotkey" : "实时语音快捷键"}</div>
+            <div className="settings-row-description">{locale === "en-US" ? "Shortcut to start or toggle realtime voice chat." : "设置启动或切换实时语音聊天的快捷键。"}</div>
+          </div>
+          <div className="settings-row-control" style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            <input
+              type="text"
+              readOnly
+              data-testid="voice-realtime-hotkey-input"
+              aria-label={locale === "en-US" ? "Realtime voice hotkey" : "实时语音快捷键"}
+              className="voice-shortcut-capture-input"
+              value={capturingRealtimeHotkey ? tr("按下快捷键") : (settings.voiceRealtimeHotkey || tr("未分配"))}
+              disabled={!active}
+              onFocus={() => setCapturingRealtimeHotkey(true)}
+              onBlur={() => setCapturingRealtimeHotkey(false)}
+              onKeyDown={(event) => {
+                if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                event.preventDefault();
+                event.stopPropagation();
+                if (event.key === "Escape") {
+                  setCapturingRealtimeHotkey(false);
+                  event.currentTarget.blur();
+                  return;
+                }
+                if ((event.key === "Backspace" || event.key === "Delete") && !event.ctrlKey && !event.metaKey && !event.altKey) {
+                  setWorkbenchPreferences({ voiceRealtimeHotkey: "" });
+                  setCapturingRealtimeHotkey(false);
+                  return;
+                }
+                const combo = shortcutFromEvent(event.nativeEvent);
+                if (combo) {
+                  setWorkbenchPreferences({ voiceRealtimeHotkey: combo });
+                  setCapturingRealtimeHotkey(false);
+                }
+              }}
+            />
+            {settings.voiceRealtimeHotkey && (
+              <button
+                type="button"
+                className="settings-icon-button"
+                data-testid="voice-realtime-hotkey-clear"
+                aria-label={tr("清除快捷键")}
+                disabled={!active}
+                onClick={() => setWorkbenchPreferences({ voiceRealtimeHotkey: "" })}
+              >
+                <SettingsHotkeySourceIcon icon="trash" />
+              </button>
+            )}
+          </div>
+        </div>
       </div>
     </section>
     <section className="settings-group"><h3 className="settings-group-title">{tr("听写")}</h3><div className="voice-settings-content"><div className="settings-card">
@@ -245,8 +515,58 @@ export function VoiceSettings({ active = true, recordingId, onShowAllRecordings,
         </div>
       </>}
       {native?.error && <p className="voice-settings-error" role="alert">{native.error}</p>}
+      {dictationSetup?.supported && dictationSetup.inputMonitoring !== "granted" && (
+        <div className="voice-realtime-card" data-testid="voice-input-monitoring-card" role="status">
+          <Info size={16} aria-hidden="true" />
+          <div className="voice-realtime-copy" style={{ flex: 1 }}>
+            <div className="settings-row-title">{locale === "en-US" ? "Input Monitoring permission required" : "需要输入监控权限"}</div>
+            <div className="settings-row-description">
+              {locale === "en-US"
+                ? `Status: ${dictationSetup.inputMonitoring}. Grant Input Monitoring so global dictation hotkeys work in every app.`
+                : `当前状态：${dictationSetup.inputMonitoring}。授予输入监控权限后，全局听写快捷键可在任意应用中触发。`}
+            </div>
+          </div>
+          <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
+            <button
+              type="button"
+              className="settings-action-button"
+              data-testid="voice-request-input-monitoring"
+              disabled={!active || requestingInputMonitoring}
+              onClick={() => void requestInputMonitoringPermission()}
+            >
+              {locale === "en-US" ? "Grant access" : "授予权限"}
+            </button>
+            <button
+              type="button"
+              className="settings-action-button"
+              data-testid="voice-open-setup"
+              disabled={!active}
+              onClick={() => void desktop()?.dictation?.openSetup().catch(reason => pushToast(reason instanceof Error ? reason.message : String(reason), "error"))}
+            >
+              {locale === "en-US" ? "Open setup" : "打开设置向导"}
+            </button>
+          </div>
+        </div>
+      )}
       <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{tr("听写语言")}</div><div className="settings-row-description">{tr("按录音语言识别，也可以指定常用语言。")}</div></div>
-        <SelectMenu ariaLabel={tr("语音语言")} className="settings-select" align="end" disabled={!active} value={settings.speechLanguage} onValueChange={value => update({ speechLanguage: value })}><option value="">{tr("自动识别")}</option><option value="zh">{tr("中文")}</option><option value="en">English</option><option value="ja">{tr("日本語")}</option></SelectMenu></div>
+        <SelectMenu
+          ariaLabel={tr("语音语言")}
+          className="settings-select"
+          align="end"
+          menuWidth={240}
+          menuMaxHeight={280}
+          search={voiceLanguageSearch}
+          disabled={!active}
+          value={selectedVoiceLanguage}
+          onValueChange={value => update({ speechLanguage: voiceLanguageToPreferenceValue(value) })}
+        >
+          {voiceLanguages.map((option) => (
+            <option key={option.code} value={option.code}>{option.label}</option>
+          ))}
+          {!hasSelectedVoiceLanguage && (
+            <option value={selectedVoiceLanguage}>{selectedVoiceLanguage}</option>
+          )}
+        </SelectMenu></div>
     </div><div className="settings-card">
       <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{tr("最近录音")}</div><div className="settings-row-description">{history.length === 0 ? (locale === "en-US" ? "No recordings yet" : "还没有录音") : tr("最近 20 段录音保存在这台设备上。")}</div></div></div>
       {historyError && <div className="voice-settings-observation"><p role="alert">{historyError}</p><button type="button" className="settings-action-button" onClick={changed}>{tr("重试")}</button></div>}

@@ -143,6 +143,10 @@ const ACTION_CHROME: Record<string, [string, string]> = {
   "Run code": ["操作结果", "操作结果"], "Running code": ["操作结果", "操作结果"],
   Wait: ["等待", "等待中"], "Read command output": ["读取命令输出", "正在读取命令输出"],
   "Update plan": ["更新计划", "正在更新计划"], "Start subagent": ["启动子智能体", "正在启动子智能体"],
+  "Start agent": ["启动子智能体", "正在启动子智能体"],
+  "Wait for agents": ["等待子智能体", "正在等待子智能体"],
+  "Interrupt agent": ["中断子智能体", "正在中断子智能体"],
+  "Message user": ["向你发送消息", "正在向你发送消息"],
   "Check agents": ["查看子智能体", "正在查看子智能体"], "Ask user": ["向你提问", "等待你回复"],
   "Create task": ["创建任务", "正在创建任务"], "Read task": ["读取任务", "正在读取任务"],
   "List tasks": ["查看任务", "正在查看任务"], "Update task": ["更新任务", "正在更新任务"],
@@ -166,9 +170,9 @@ export function readableToolLabel(value: string | undefined, isRunning = false):
 
   const mcpName = text.match(/^mcp__([A-Za-z0-9_.-]+?)__([A-Za-z0-9_.-]+)(?=$|[\s,:·(])/);
   if (mcpName) return `${mcpName[1]}.${mcpName[2]}${text.slice(mcpName[0].length)}`;
-  const joinedWebNames = text.match(/^(?:(?:webfetch|web_fetch|web_search)[\s,·]*)+$/i)?.[0];
+  const joinedWebNames = text.match(/^(?:(?:webfetch|web_fetch|web_search|websearch)[\s,·]*)+$/i)?.[0];
   if (joinedWebNames) {
-    const actions = [...new Set(joinedWebNames.match(/webfetch|web_fetch|web_search/gi)!.map(name => BUILTIN_TOOL_LABELS[name.toLowerCase()]))];
+    const actions = [...new Set(joinedWebNames.match(/webfetch|web_fetch|web_search|websearch/gi)!.map(name => BUILTIN_TOOL_LABELS[name.toLowerCase()]))];
     return `${actions.map((action) => actionChrome(action, isRunning)).join(" · ")}${text.slice(joinedWebNames.length)}`;
   }
 

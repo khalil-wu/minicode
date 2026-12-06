@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react"
 import { createPortal } from "react-dom";
 import type * as Monaco from "monaco-editor/editor/editor.api.js";
 import { isCancellationError } from "monaco-editor/base/common/errors.js";
-import { Braces, Search, X } from "../lib/icons";
+import { Search, X } from "../lib/icons";
 import { useAppStore } from "../stores";
 import { EditorLanguageDisabledError, editorLanguageDisabledMessage } from "./editorLanguageDisabled";
 import { openSettings } from "../lib/settings-navigation";
@@ -12,8 +12,17 @@ import { isDependencyIndexPath } from "./workspaceModelIndex";
 import { documentSymbols } from "./editorNativeServices";
 import { editorLanguageServerFamily, isEditorLanguageServerSupported, requestWorkspaceSymbols } from "./editorLanguageClient";
 import { useFocusTrap } from "../hooks/useFocusTrap";
+import { SymbolKindIcon } from "./EditorBreadcrumbs";
 
-interface SymbolRow { name: string; detail: string; path: string; line: number; column: number; depth: number }
+interface SymbolRow {
+  name: string;
+  detail: string;
+  path: string;
+  line: number;
+  column: number;
+  depth: number;
+  kind?: number;
+}
 
 const isImeComposing = (event: KeyboardEvent<HTMLElement>): boolean =>
   Boolean(event.nativeEvent?.isComposing)
@@ -59,7 +68,7 @@ export function EditorSymbols({ monaco, workspaceRoot, path, project, sourceFile
         const model = existing ?? monaco.editor.createModel(file.content,
           /\.[cm]?tsx?$/i.test(file.uri.path) ? "typescript" : "javascript", file.uri);
         const flatten = (symbols: Monaco.languages.DocumentSymbol[], depth = 0): SymbolRow[] => symbols.flatMap((symbol) => [
-          { name: symbol.name, detail: symbol.detail, path: model.uri.fsPath, line: symbol.selectionRange.startLineNumber, column: symbol.selectionRange.startColumn, depth },
+          { name: symbol.name, detail: symbol.detail, path: model.uri.fsPath, line: symbol.selectionRange.startLineNumber, column: symbol.selectionRange.startColumn, depth, kind: symbol.kind },
           ...flatten(symbol.children ?? [], depth + 1),
         ]);
         try { result.push(...flatten(await documentSymbols(model, cancellation.token))); }
@@ -162,8 +171,8 @@ export function EditorSymbols({ monaco, workspaceRoot, path, project, sourceFile
     }}>
       <div className="mc-symbol-search"><Search size={16} /><input ref={search} autoFocus value={query} onChange={(event) => { setQuery(event.target.value); setSelected(0); }} aria-label={tr("搜索符号")} placeholder={project ? tr("搜索项目符号…") : tr("跳转到符号…")} /><button type="button" aria-label={tr("关闭大纲")} onClick={onClose}><X size={16} /></button></div>
       <div className="mc-symbol-results" ref={list} role="listbox" aria-label={tr("符号")}>
-        {matches.map((row, index) => <button type="button" role="option" aria-selected={index === selected} key={row.path + ":" + row.line + ":" + index} onClick={() => open(row)} style={{ paddingLeft: 14 + (project ? 0 : row.depth * 14) }}>
-          <Braces size={14} /><span><strong>{row.name}</strong><small>{project ? row.path.slice(workspacePrefixLength) : row.detail}</small></span><small>{row.line}</small></button>)}
+        {matches.map((row, index) => <button type="button" role="option" aria-selected={index === selected} key={row.path + ":" + row.line + ":" + index} onClick={() => open(row)} style={{ paddingLeft: 10 + (project ? 0 : row.depth * 14) }}>
+          <SymbolKindIcon kind={row.kind} size={14} /><span className="mc-symbol-row-copy"><strong>{row.name}</strong><small>{project ? row.path.slice(workspacePrefixLength) : row.detail}</small></span><small>{row.line}</small></button>)}
         {isLoading && <p role="status">{tr("读取语言服务符号…")}</p>}
         {displayError instanceof EditorLanguageDisabledError ? <div role="status">
           <p>{editorLanguageDisabledMessage(displayError, tr)}</p>

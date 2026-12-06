@@ -93,3 +93,24 @@ it.each([
   expect(summary.textContent).toContain(expected);
   if (expected === "Reconnecting") expect(summary.textContent).not.toContain("Server is busy");
 });
+
+it("W11UI-02: renders countdown progress bar when retry_after_ms is provided on overload recovery", () => {
+  const cell = projected([retry(1, { status_code: 429, provider_error_code: "server_is_overloaded", retry_after_ms: 4000 })]);
+  const rendered = render(view(cell));
+  const countdown = rendered.container.querySelector('[data-stream-retry-countdown="true"]');
+  expect(countdown).toBeTruthy();
+  expect(countdown?.textContent).toContain("Retrying in 4s");
+  expect(screen.getByRole("progressbar")).toBeTruthy();
+});
+
+it("W7FE2-08: treats policy_capacity_unavailable as busy and renders non-interactive row when errorMessage is empty", () => {
+  const busyCell = projected([retry(1, { provider_error_code: "policy_capacity_unavailable" })]);
+  const first = render(view(busyCell));
+  expect(first.container.textContent).toContain("Server is busy");
+  first.unmount();
+
+  const emptyDetailCell = { ...busyCell, progress: { ...busyCell.progress, errorMessage: "" } };
+  const second = render(view(emptyDetailCell));
+  expect(second.queryByRole("button")).toBeNull();
+  expect(second.container.querySelector(".stream-error-summary")).toBeTruthy();
+});

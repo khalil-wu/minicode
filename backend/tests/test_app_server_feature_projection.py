@@ -57,7 +57,19 @@ async def test_experimental_feature_rpc_reports_effective_enabled_value(monkeypa
         features = {item["name"]: item["enabled"] for item in result["data"]}
         assert features["global_search"] is expected
         assert features["agent_editor"] is True
-        assert features["agent_trace_export_v1"] is False
+        assert "agent_trace_export_v1" not in features
+        assert features["guardian_denial_reconsideration"] is False
+        assert features["mcp_connection_sharing"] is True
+        for key in (
+            "app_server_websocket_compression",
+            "external_agent_memory_import",
+            "local_thread_store_compression",
+            "apps_early_resource_discovery",
+            "executor_capability_discovery_v2",
+            "skip_host_skill_discovery",
+            "guardian_native_multi_agent_history",
+        ):
+            assert key in features
         assert result["nextCursor"] is None
     finally:
         await transport.incoming.put(None)

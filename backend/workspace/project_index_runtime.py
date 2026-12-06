@@ -62,6 +62,7 @@ class ProjectIndexRuntime:
 
     def __init__(self) -> None:
         self._workspaces: dict[str, _WorkspaceIndex] = {}
+        self._remote_inflight: dict[tuple, asyncio.Task[WorkspaceProjectIndexResponse]] = {}
         # Watcher callbacks and synchronous editor/tool writes share this
         # metadata with HTTP consumers. Disk reads never hold the lock.
         self._lock = threading.RLock()
@@ -73,8 +74,10 @@ class ProjectIndexRuntime:
 
     def release_workspace(self, root: Path) -> None:
         with self._lock:
-            entry = self._workspaces[_root_key(root)]
-            entry.owners -= 1
+            entry = self._workspaces.get(_root_key(root))
+            if entry is None:
+                return
+            entry.owners = max(0, entry.owners - 1)
             self._forget_idle(entry)
 
     def _forget_idle(self, entry: _WorkspaceIndex) -> None:
@@ -92,12 +95,13 @@ class ProjectIndexRuntime:
 
     def subscribe_invalidation(self, root: Path, listener: Callable[[str, int], None]) -> Callable[[], None]:
         with self._lock:
-            entry = self._workspaces[_root_key(root)]
+            entry = self._workspaces.setdefault(_root_key(root), _WorkspaceIndex(root))
             entry.listeners.add(listener)
 
         def unsubscribe() -> None:
             with self._lock:
-                entry.listeners.remove(listener)
+                entry.listeners.discard(listener)
+                self._forget_idle(entry)
 
         return unsubscribe
 
@@ -105,13 +109,15 @@ class ProjectIndexRuntime:
     def _notify_invalidated(entry: _WorkspaceIndex) -> None:
         # Subscribers enqueue onto their mounted owner loop while this lock
         # prevents an unmount from closing the loop before enqueue completes.
-        for listener in entry.listeners:
+        for listener in tuple(entry.listeners):
             listener(entry.instance_id, entry.revision)
 
     def invalidate_path(self, root: Path, path: Path) -> None:
         with self._lock:
             mounted = self._workspaces.get(_root_key(root))
             if mounted is not None:
+                if not path.is_relative_to(root):
+                    return
                 relative = path.relative_to(root).as_posix()
                 for entry in (mounted, *mounted.scopes.values()):
                     entry.revision += 1
@@ -177,12 +183,16 @@ class ProjectIndexRuntime:
                     result = result.model_copy(update={"revision": entry.generation, "index_instance_id": entry.instance_id})
                     if include_dependencies:
                         entry.files = updated
+                        consumed_dirty = dirty
                     else:
                         entry.files = {**{path: file for path, file in entry.files.items() if _is_dependency(path)}, **updated}
+                        # Keep unconsumed dependency dirty paths intact so the next
+                        # include_dependencies=True scan refreshes updated node_modules.
+                        consumed_dirty = frozenset(path for path in dirty if not _is_dependency(path))
                     if result.dependency_paths is not None:
                         entry.dependency_paths = tuple(result.dependency_paths)
                     entry.complete = result.complete
-                    entry.dirty.difference_update(dirty)
+                    entry.dirty.difference_update(consumed_dirty)
             return result
         except ProjectIndexScanCancelled:
             raise asyncio.CancelledError() from None
@@ -196,9 +206,37 @@ class ProjectIndexRuntime:
 
         executor = isinstance(service, ExecutorEditorService)
         if executor and service.context.turn_environment.is_remote:
-            # Source exposes no filesystem watch subscription. A remote request
-            # remains a fresh scan of its captured executor, without a local watcher.
-            return await service.project_index(include_dependencies=include_dependencies, include_dependency_paths=include_dependency_paths)
+            # Source exposes no filesystem watch subscription, so remote scans
+            # are not cached across calls, but concurrent in-flight scans for
+            # the same remote workspace/options coalesce via single-flight dedup.
+            remote_key = (
+                service.environment,
+                service.scope,
+                service.cwd,
+                bool(include_dependencies),
+                bool(include_dependency_paths),
+            )
+            with self._lock:
+                inflight = self._remote_inflight.get(remote_key)
+                if inflight is None or inflight.done():
+                    async def _run_remote() -> WorkspaceProjectIndexResponse:
+                        scanner = copy(service)
+                        scanner.lease = service.lease.clone()
+                        try:
+                            async with scanner:
+                                return await scanner.project_index(
+                                    include_dependencies=include_dependencies,
+                                    include_dependency_paths=include_dependency_paths,
+                                )
+                        finally:
+                            with self._lock:
+                                if self._remote_inflight.get(remote_key) is task_ref:
+                                    self._remote_inflight.pop(remote_key, None)
+
+                    task_ref = asyncio.create_task(_run_remote())
+                    self._remote_inflight[remote_key] = task_ref
+                    inflight = task_ref
+            return await asyncio.shield(inflight)
         root = service.cwd.to_local_path() if executor else service.workspace_root_path()
         reader = asyncio.current_task()
         with self._lock:
@@ -221,10 +259,15 @@ class ProjectIndexRuntime:
                     if scan is None:
                         stop = threading.Event()
                         cached = entry.files.copy()
+                        relevant_dirty = (
+                            frozenset(entry.dirty)
+                            if include_dependencies
+                            else frozenset(path for path in entry.dirty if not _is_dependency(path))
+                        )
                         task = asyncio.create_task(self._scan(entry, service, include_dependencies, include_dependency_paths, stop,
-                            entry.revision, cached, frozenset(entry.dirty),
-                            entry.complete and bool(entry.dirty) and not include_dependency_paths and all(path in entry.files and not path.endswith(".gitignore")
-                                for path in entry.dirty) and (not include_dependencies or all(path in entry.files for path in entry.dependency_paths)),
+                            entry.revision, cached, relevant_dirty,
+                            entry.complete and bool(relevant_dirty) and not include_dependency_paths and all(path in entry.files and not path.endswith(".gitignore")
+                                for path in relevant_dirty) and (not include_dependencies or all(path in entry.files for path in entry.dependency_paths)),
                             entry.dependency_paths, entry.generation))
                         scan = _Scan(task, stop, include_dependencies, include_dependency_paths, entry.revision, entry.generation, cached,
                             cancel_async=executor)
@@ -240,7 +283,7 @@ class ProjectIndexRuntime:
                     raise
                 finally:
                     with self._lock:
-                        scan.readers.remove(reader)
+                        scan.readers.discard(reader)
                         stop_scan = not scan.readers and not scan.task.done()
                         if stop_scan:
                             already_stopping = scan.stop.is_set()
@@ -250,11 +293,15 @@ class ProjectIndexRuntime:
                     if stop_scan:
                         # Cancellation is not complete until the bounded file
                         # workers observe it and their thread actually exits.
+                        # Never let a scan exception overwrite the caller's own
+                        # cancellation or return path inside finally.
                         while not scan.task.done():
                             try:
                                 await asyncio.shield(scan.task)
-                            except asyncio.CancelledError:
-                                pass
+                            except BaseException:
+                                if not scan.task.done():
+                                    continue
+                                break
                     with self._lock:
                         # A task cancelled before its first step never enters
                         # _scan's finally block. Retire that exact scan here too.

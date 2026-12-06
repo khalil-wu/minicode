@@ -87,14 +87,26 @@ async def dispatch_provider_event(
     observed_calls = [*stream_state.tool_calls, *event.tool_calls]
     if event.tool_call_start is not None:
         observed_calls.append(event.tool_call_start)
-    stream_state.private_tool_call_ids.update(
-        call.id for call in observed_calls
-        if (tool := tool_registry.get_tool(call.name)) is not None and tool.private_model_only
-    )
+    private_tool_names: set[str] = set()
+    for tool in tool_registry.get_tools() if hasattr(tool_registry, "get_tools") else ():
+        if getattr(tool, "private_model_only", False):
+            private_tool_names.add(tool.name)
+            leaf = getattr(tool, "model_tool_name", None)
+            if isinstance(leaf, str) and leaf:
+                private_tool_names.add(leaf)
+    for call in observed_calls:
+        tool = tool_registry.get_tool(call.name)
+        if tool is not None and tool.private_model_only:
+            stream_state.private_tool_call_ids.add(call.id)
+            private_tool_names.add(call.name)
     if raw_event and isinstance(raw_event, dict):
         from backend.agent.provider_event_projection import bound_stream_event_data
 
-        raw_event = public_provider_trace(raw_event, stream_state.private_tool_call_ids)
+        raw_event = public_provider_trace(
+            raw_event,
+            stream_state.private_tool_call_ids,
+            private_tool_names=private_tool_names,
+        )
         provider_name = type(llm).__name__.replace("Adapter", "").lower()
         yield AgentEvent.stream_event(
             provider=provider_name,
@@ -146,7 +158,11 @@ async def dispatch_provider_event(
                 process_event_factory=model_process_text_event,
             ):
                 yield projected
-            turn_kernel.observe_completed_assistant_item(event.provider_items[0])
+            mark_completed = getattr(stream_text, "mark_provider_item_completed", None)
+            if callable(mark_completed):
+                mark_completed(item_id=event.item_id)
+            if event.provider_items:
+                turn_kernel.observe_completed_assistant_item(event.provider_items[0])
         steer_result = None
         async for steer_update in apply_provider_chunk_steer(
             steer_eligible=bool(

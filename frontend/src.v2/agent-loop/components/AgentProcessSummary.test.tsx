@@ -3,11 +3,13 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AgentProcessSummary } from "./AgentProcessSummary";
+import { projectChatTurnToAgentLoop } from "../projection/project-turn";
 import { projectMessagesToTurns } from "../../chat/chatSurfaceState";
+import { clearLocallyInterruptedTurnsForTests, markTurnLocallyInterrupted } from "../../chat/localInterruptedTurns";
 import type { ChatMessage } from "../../stores/types";
 import { LanguageProvider } from "../../i18n";
 
-afterEach(() => { cleanup(); vi.useRealTimers(); });
+afterEach(() => { cleanup(); vi.useRealTimers(); clearLocallyInterruptedTurnsForTests(); });
 
 describe("AgentProcessSummary", () => {
   it("updates real elapsed time while running and switches to settled worked copy at completion", () => {
@@ -44,7 +46,7 @@ describe("AgentProcessSummary", () => {
     (status) => {
       const props = { status, processExpanded: false, hasTimelineItems: false, onToggle: () => undefined };
       const view = render(<AgentProcessSummary {...props} durationMs={null} />);
-      const noDurationLabel = status === "stopped" ? "你已停止" : "已完成";
+      const noDurationLabel = status === "stopped" ? "你已停止" : status === "failed" ? "处理失败" : "已完成";
       expect(screen.getByRole("status", { name: noDurationLabel })).toBeTruthy();
 
       for (const [durationMs, seconds] of [[0, 0], [196, 0], [950, 0], [1000, 1], [1950, 1]]) {
@@ -227,8 +229,22 @@ describe("AgentProcessSummary", () => {
 
     view.rerender(<AgentProcessSummary status="failed" processExpanded={false} hasTimelineItems={false}
       durationMs={null} onToggle={() => undefined} />);
-    expect(screen.getByRole("status", { name: "已完成" })).toBeTruthy();
-    expect(screen.queryByText(/处理失败|0秒|你已停止/)).toBeNull();
+    expect(screen.getByRole("status", { name: "处理失败" })).toBeTruthy();
+    expect(screen.queryByText(/已完成|0秒|你已停止/)).toBeNull();
+
+    view.rerender(<AgentProcessSummary status="failed" processExpanded={false} hasTimelineItems={false}
+      durationMs={null} failureMessage="Network disconnected" onToggle={() => undefined} />);
+    expect(screen.getByRole("status", { name: "Network disconnected" })).toBeTruthy();
+
+    view.rerender(<AgentProcessSummary status="paused" processExpanded={false} hasTimelineItems
+      durationMs={null} onToggle={() => undefined} />);
+    const pausedBtn = screen.getByRole("button", { name: "展开处理步骤" });
+    expect(pausedBtn.getAttribute("aria-describedby")).toBeTruthy();
+    expect(screen.getByText("已暂停")).toBeTruthy();
+
+    view.rerender(<AgentProcessSummary status="unknown" processExpanded={false} hasTimelineItems={false}
+      durationMs={null} onToggle={() => undefined} />);
+    expect(screen.getByRole("status", { name: "处理步骤" })).toBeTruthy();
 
     view.rerender(
       <AgentProcessSummary
@@ -298,12 +314,25 @@ describe("AgentProcessSummary", () => {
       },
     ];
     const [interruptedCrashTurn] = projectMessagesToTurns(runtimeInterruptedMessages, false, "/repo");
-    expect(interruptedCrashTurn.status).toBe("partial");
+    expect(interruptedCrashTurn.status).toBe("interrupted");
+    expect(interruptedCrashTurn.interruptedByThisClient).toBe(false);
+    expect(projectChatTurnToAgentLoop(interruptedCrashTurn).status).toBe("interrupted");
 
+    const [remoteCancelTurn] = projectMessagesToTurns([
+      { id: "u-stop", role: "user", content: "Manual stop", artifacts: [], timestamp: 500 },
+      { id: "a-stop", role: "assistant", turnId: "turn-stop", content: "", artifacts: [], timestamp: 600, terminalStatus: "interrupted", terminationReason: "user_cancelled", blocks: [] },
+    ], false, "/repo");
+    expect(remoteCancelTurn.status).toBe("interrupted");
+    expect(remoteCancelTurn.interruptedByThisClient).toBe(false);
+    expect(projectChatTurnToAgentLoop(remoteCancelTurn).status).toBe("interrupted");
+
+    markTurnLocallyInterrupted("turn-stop", "a-stop");
     const [manualStopTurn] = projectMessagesToTurns([
       { id: "u-stop", role: "user", content: "Manual stop", artifacts: [], timestamp: 500 },
-      { id: "a-stop", role: "assistant", content: "", artifacts: [], timestamp: 600, terminalStatus: "interrupted", terminationReason: "user_cancelled", blocks: [] },
+      { id: "a-stop", role: "assistant", turnId: "turn-stop", content: "", artifacts: [], timestamp: 600, terminalStatus: "interrupted", terminationReason: "user_cancelled", blocks: [] },
     ], false, "/repo");
     expect(manualStopTurn.status).toBe("interrupted");
+    expect(manualStopTurn.interruptedByThisClient).toBe(true);
+    expect(projectChatTurnToAgentLoop(manualStopTurn).status).toBe("stopped");
   });
 });

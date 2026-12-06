@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import AsyncIterator
 from typing import Any
 from uuid import uuid4
@@ -91,12 +92,80 @@ async def manage_context_budget(
         yield event
 
 
+async def run_post_turn_compaction(
+    ctx: ContextBuilder,
+    state: AgentState,
+    tool_schemas: list[dict[str, Any]],
+    *,
+    request_metadata: dict[str, Any] | None = None,
+    turn_kernel: Any = None,
+    cancel_event: Any = None,
+) -> AsyncIterator[AgentEvent]:
+    """Consume ``model_post_turn_compact_threshold_percent`` after a completed answer.
+
+    Mirrors ``codex-rs/core/src/session/turn.rs:866-912``:
+    - Applies only to summarizing compaction (TokenBudget keeps its rollover policy).
+    - Requires a positive ``model_post_turn_compact_threshold_percent``, no pending
+      follow-up input, and no cancellation.
+    - Runs foreground compaction or adopts a ready async candidate when the turn-end
+      threshold is reached (or a ready candidate exists).
+    - Preserves the already-completed answer if post-turn compaction fails.
+    """
+    if ctx.token_budget_enabled or ctx.auto_compaction_disabled:
+        return
+    if getattr(ctx._model_context_window_config, "model_post_turn_compact_threshold_percent", 0) <= 0:
+        return
+    if cancel_event is not None and callable(getattr(cancel_event, "is_set", None)) and cancel_event.is_set():
+        return
+    if getattr(state, "stopped_reason", None):
+        return
+    if turn_kernel is not None:
+        has_pending = getattr(turn_kernel, "has_pending_input", None)
+        if callable(has_pending):
+            if has_pending():
+                return
+        else:
+            queue = getattr(turn_kernel, "_turn_input_queue", None)
+            if queue is not None and (
+                (callable(getattr(queue, "pending_count", None)) and queue.pending_count() > 0)
+                or (
+                    callable(getattr(queue, "has_message_board_notifications", None))
+                    and queue.has_message_board_notifications()
+                )
+            ):
+                return
+    status = ctx.context_window_status(state, tool_schemas=tool_schemas)
+    foreground_due = bool(status.get("turn_end_compaction_threshold_reached"))
+    ready_candidate = (
+        ctx._async_compaction is not None
+        and ctx._async_compaction.ready(ctx, ctx._async_compaction_execution)
+    )
+    if not foreground_due and not ready_candidate:
+        return
+    MAX_CONSECUTIVE_FAILURES = 3
+    if ctx.consecutive_autocompact_failures >= MAX_CONSECUTIVE_FAILURES:
+        logger.warning(
+            "Post-turn auto-compact skipped: circuit breaker open (%d consecutive failures); preserving completed turn.",
+            ctx.consecutive_autocompact_failures,
+        )
+        return
+    async for event in _run_normal_compaction(
+        ctx,
+        state,
+        tool_schemas,
+        request_metadata=request_metadata,
+        preserve_completed_turn=True,
+    ):
+        yield event
+
+
 async def _run_normal_compaction(
     ctx: ContextBuilder,
     state: AgentState,
     tool_schemas: list[dict[str, Any]],
     *,
     request_metadata: dict[str, Any] | None = None,
+    preserve_completed_turn: bool = False,
 ) -> AsyncIterator[AgentEvent]:
     before_ledger = context_ledger_snapshot(ctx)
     pre_compact_result = await run_context_compaction_hook(ctx, HookEvent.PRE_COMPACT, trigger="auto")
@@ -106,6 +175,7 @@ async def _run_normal_compaction(
         stop_context_compaction(state)
         return
     compaction_id = f"compact_{uuid4().hex[:8]}"
+    started_at = int(time.time() * 1_000)
     yield AgentEvent(
         "item.started",
         {
@@ -114,6 +184,7 @@ async def _run_normal_compaction(
                 "type": "context_compaction",
                 "source": "automatic",
                 "status": "in_progress",
+                "started_at": started_at,
             }
         },
     )
@@ -127,17 +198,60 @@ async def _run_normal_compaction(
     except CompactionNoopError as exc:
         # No eligible history was removed and no summarizer request failed.
         logger.info("Automatic compaction made no change: %s", exc)
+        yield AgentEvent(
+            "item.completed",
+            {
+                "item": {
+                    "id": compaction_id,
+                    "type": "context_compaction",
+                    "source": "automatic",
+                    "status": "completed",
+                    "started_at": started_at,
+                    "finished_at": int(time.time() * 1_000),
+                }
+            },
+        )
         return
     except Exception as exc:
-        logger.warning("Compaction failed: %s", exc)
+        logger.warning(
+            "Post-turn compaction failed; preserving the completed turn: %s"
+            if preserve_completed_turn
+            else "Compaction failed: %s",
+            exc,
+        )
         # Feed the circuit breaker in manage_context_budget.
         ctx.record_autocompact_failure()
-        state.stopped_reason = "budget_exceeded"
-        yield AgentEvent.error(
-            message="上下文压缩失败。请重试或使用 /clear。",
-            recoverable=True,
-            error_type="budget",
+        if not preserve_completed_turn:
+            state.stopped_reason = "budget_exceeded"
+        yield AgentEvent(
+            "item.completed",
+            {
+                "item": {
+                    "id": compaction_id,
+                    "type": "context_compaction",
+                    "source": "automatic",
+                    "status": "failed",
+                    "started_at": started_at,
+                    "finished_at": int(time.time() * 1_000),
+                }
+            },
         )
+        if not preserve_completed_turn:
+            yield AgentEvent.error(
+                message="上下文压缩失败。请重试或使用 /clear。",
+                recoverable=True,
+                error_type="budget",
+            )
+        else:
+            err_code = str(getattr(exc, "code", "") or getattr(exc, "error_code", "") or "").lower()
+            err_text = str(exc).lower()
+            if "usage_limit" in err_code or "usage_limit_exceeded" in err_text or "usage limit" in err_text:
+                yield AgentEvent.error(
+                    message=str(exc) or "Usage limit exceeded during post-turn compaction.",
+                    recoverable=False,
+                    error_type="rate_limit",
+                    error_code="usage_limit_exceeded",
+                )
         return
     # Successful compaction resets the breaker.
     ctx.reset_autocompact_failures()
@@ -157,6 +271,8 @@ async def _run_normal_compaction(
                 "type": "context_compaction",
                 "source": "automatic",
                 "status": "completed",
+                "started_at": started_at,
+                "finished_at": int(time.time() * 1_000),
             }
         },
     )

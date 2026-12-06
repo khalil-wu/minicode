@@ -75,7 +75,10 @@ class StreamTextState:
     process_text_emitted: bool = False
     process_text_streamed: bool = False
     process_text_source: str = "model_preamble"
-    sanitizer_owner: StreamEvent | None = None
+    _sanitizer_owner: StreamEvent | None = field(default=None, repr=False)
+    _completed_provider_item_ids: set[str] = field(default_factory=set, repr=False)
+    _completed_unphased_boundary: bool = False
+    _close_active_before_next_delta: bool = False
     _ordered_text: list[str] = field(default_factory=list, repr=False)
     _final_item: ProviderTextItem | None = field(default=None, repr=False)
     _current_final_item: ProviderTextItem | None = field(default=None, repr=False)
@@ -158,7 +161,60 @@ class StreamTextState:
         self._current_final_item = self._final_item
         self._current_final_item_id = self.final_candidate_item_id
 
+    @property
+    def sanitizer_owner(self) -> StreamEvent | None:
+        return self._sanitizer_owner
+
+    @sanitizer_owner.setter
+    def sanitizer_owner(self, value: StreamEvent | None) -> None:
+        previous = self._sanitizer_owner
+        self._sanitizer_owner = value
+        if (
+            value is None
+            and previous is not None
+            and getattr(previous, "lifecycle", "") == "item_completed"
+        ):
+            self.mark_provider_item_completed(
+                item_id=str(getattr(previous, "item_id", "") or "")
+            )
+
+    def mark_provider_item_completed(self, *, item_id: str = "") -> None:
+        """Record an authoritative provider ``item_completed`` boundary.
+
+        Once a native assistant message has completed, subsequent unphased
+        messages must start a fresh item and text slot instead of appending
+        into the previous provisional item.
+        """
+        clean_id = str(item_id or "").strip()
+        if clean_id:
+            self._completed_provider_item_ids.add(clean_id)
+        if self._unphased_item is not None and (
+            not clean_id
+            or not self.pending_unphased_item_id
+            or clean_id == self.pending_unphased_item_id
+        ):
+            self._completed_unphased_boundary = True
+
+    def _should_start_new_unphased_item(self) -> bool:
+        if self._unphased_item is None or not self._completed_unphased_boundary:
+            return False
+        # While finish_provider_text_item() is flushing a completed item's held
+        # sanitizer tail, sanitizer_owner is cleared to None; those trailing
+        # characters still belong to that completed item.
+        owner = self._sanitizer_owner
+        if owner is None:
+            return False
+        owner_id = str(getattr(owner, "item_id", "") or "").strip()
+        if owner_id and self.pending_unphased_item_id and owner_id == self.pending_unphased_item_id:
+            return False
+        return True
+
     def append_unphased_text(self, delta: str) -> ProviderTextItem:
+        if self._should_start_new_unphased_item():
+            self.accept_unphased_answer(item_id=self.pending_unphased_item_id)
+            self._completed_unphased_boundary = False
+            if self.agent_message_started:
+                self._close_active_before_next_delta = True
         if self._unphased_item is None:
             self._unphased_item = ProviderTextItem()
         self._unphased_item.chunks.append(delta)
@@ -171,7 +227,16 @@ class StreamTextState:
         return self._process_item
 
     def append_agent_text(self, delta: str, *, source: str = "", item_id: str = "") -> ProviderTextItem:
-        preserve = self.has_live_provisional_item and source in {"", "pending", "model_final"}
+        active_item_completed = bool(
+            self.active_agent_message_id
+            and self.active_agent_message_id in self._completed_provider_item_ids
+        )
+        preserve = (
+            self.has_live_provisional_item
+            and source in {"", "pending", "model_final"}
+            and not active_item_completed
+            and not self._close_active_before_next_delta
+        )
         same_item = not item_id or item_id == self.active_agent_message_id or preserve
         item = self._active_item if self.agent_message_started and same_item else None
         if item is None:
@@ -238,19 +303,34 @@ class StreamTextState:
         # therefore a logical item, not a new public item for every provider
         # id.  Preserve that id while the text is still being classified; the
         # tool boundary or DONE event will complete it with its final source.
+        active_item_completed = bool(
+            self.active_agent_message_id
+            and self.active_agent_message_id in self._completed_provider_item_ids
+        )
+        force_close_active = bool(self._close_active_before_next_delta)
+        self._close_active_before_next_delta = False
         preserve_provisional_item = (
             self.has_live_provisional_item
             and source in {"", "pending", "model_final"}
+            and not active_item_completed
+            and not force_close_active
         )
-        if (
-            item_id
-            and self.agent_message_started
-            and self.active_agent_message_id != item_id
-            and not preserve_provisional_item
+        if self.agent_message_started and (
+            force_close_active
+            or (
+                item_id
+                and self.active_agent_message_id != item_id
+                and not preserve_provisional_item
+            )
         ):
+            completed_source = (
+                "model_final"
+                if self.active_agent_message_source in {"", "pending"}
+                else self.active_agent_message_source
+            )
             completed = self.complete_active_agent_message(
                 self.active_agent_message_text,
-                source=self.active_agent_message_source or source or "model_final",
+                source=completed_source,
                 status="completed",
             )
             if completed is not None:
@@ -319,6 +399,8 @@ class StreamTextState:
             return scrub(self.final_candidate_text)
         if self.pending_unphased_text.strip():
             return scrub(self.pending_unphased_text)
+        if self.final_candidate_text.strip():
+            return scrub(self.final_candidate_text)
         return ""
 
     def accepted_answer_text(self, scrub: TextScrubber) -> str:
@@ -330,6 +412,8 @@ class StreamTextState:
         self._process_item = None
         self._unphased_item = None
         self.pending_unphased_item_id = ""
+        self._completed_unphased_boundary = False
+        self._close_active_before_next_delta = False
         self._process_generation += 1
 
     def clear_pending_process_text(self) -> None:
@@ -355,6 +439,8 @@ class StreamTextState:
             self._process_generation += 1
         self._unphased_item = None
         self.pending_unphased_item_id = ""
+        self._completed_unphased_boundary = False
+        self._close_active_before_next_delta = False
 
     def maybe_stream_process_text(
         self,
@@ -428,6 +514,7 @@ class StreamTextState:
             self.final_candidate_item_id = self._current_final_item_id
         self._unphased_item = None
         self.pending_unphased_item_id = ""
+        self._completed_unphased_boundary = False
 
     def flush_pending_process_text(
         self,
@@ -438,9 +525,10 @@ class StreamTextState:
     ) -> AgentEvent | None:
         text = self.process_buffer()
         self.clear_pending()
-        if not text or (self.process_text_emitted and not self.process_text_streamed):
+        if not text:
             return None
         self.process_text_emitted = True
+        self.process_text_streamed = False
         resolved_source = source or self.process_text_source
         self.process_text_source = resolved_source
         return event_factory(
@@ -452,7 +540,10 @@ class StreamTextState:
         )
 
     def reset_for_retry(self) -> None:
-        self.sanitizer_owner = None
+        self._sanitizer_owner = None
+        self._completed_provider_item_ids.clear()
+        self._completed_unphased_boundary = False
+        self._close_active_before_next_delta = False
         self._ordered_text.clear()
         self._final_item = None
         self._current_final_item = None
@@ -514,10 +605,12 @@ class StreamAttemptState:
     saw_visible_output: bool = False
     saw_provider_activity: bool = False
     final_tool_batch_received: bool = False
+    tool_assistant_bridged: bool = False
     committed_tool_ids: set[str] = field(default_factory=set)
     private_tool_call_ids: set[str] = field(default_factory=set)
     partial_tool_names: dict[str, str] = field(default_factory=dict)
     partial_tool_previews: dict[str, StreamedInputPreviewConsumer | None] = field(default_factory=dict)
+    partial_patch_consumers: dict[str, Any] = field(default_factory=dict)
     provider_activities: dict[str, ProviderActivityEvent] = field(
         default_factory=dict
     )
@@ -640,6 +733,7 @@ class StreamAttemptState:
         for tool_id, _ in abandoned:
             self.partial_tool_names.pop(tool_id, None)
             self.partial_tool_previews.pop(tool_id, None)
+            self.partial_patch_consumers.pop(tool_id, None)
         return abandoned
 
     def reset_provider_payload(self) -> None:
@@ -657,9 +751,11 @@ class StreamAttemptState:
         self.saw_provider_activity = False
         self.saw_partial_tool_call = False
         self.final_tool_batch_received = False
+        self.tool_assistant_bridged = False
         self.partial_tool_names.clear()
         self.private_tool_call_ids.clear()
         self.partial_tool_previews.clear()
+        self.partial_patch_consumers.clear()
         self.provider_activities.clear()
 
     @property

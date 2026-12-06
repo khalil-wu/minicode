@@ -92,12 +92,18 @@ def test_verification_result_is_bound_to_the_original_process_instance(
                 assert event.data["workspace_root"] == str(tmp_path)
                 assert event.data["request_id"] == "verify-request"
                 if completion == "live":
+                    events = [call.args[0] for call in session.send_event.await_args_list]
                     if command == "preview.verify":
                         assert event.type == "command.result" and event.data["level"] == "success"
                         assert event.data["data"]["verification"]["ok"] is True
                     else:
-                        assert event.type == "preview.verified"
-                        assert event.data["ok"] is True
+                        verified = next(item for item in events if item.type == "preview.verified")
+                        assert verified.data["ok"] is True
+                        assert verified.data["conversation_id"] == launched.conversation_id
+                        assert verified.data["workspace_root"] == str(tmp_path)
+                        assert verified.data["request_id"] == "verify-request"
+                        assert event.type == "command.result" and event.data["level"] == "success"
+                        assert event.data["data"]["verification"]["ok"] is True
                 else:
                     assert event.type == "command.result"
                     assert event.data["command"] == command

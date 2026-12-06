@@ -431,4 +431,268 @@ describe("useKeyboardShortcuts modal routing", () => {
       window.__MINICODE_RUNTIME__ = undefined;
     }
   });
+
+  it("A11Y-02: blocks non-modal desktop native menu shortcuts and Escape interrupts while any top-level modal or aria-modal dialog is open", async () => {
+    const { sendClientCommand } = await import("../protocol/ws-outbox");
+    const sendMock = vi.mocked(sendClientCommand);
+    sendMock.mockClear();
+    const execute = vi.fn(async () => true);
+    window.__MINICODE_RUNTIME__ = { desktop: { menu: { execute } } } as never;
+    useAppStore.setState({
+      appMode: "cowork",
+      settingsOpen: false,
+      modelsOpen: false,
+      shortcutsHelpOpen: false,
+      skillsMarketplaceOpen: false,
+      liveArtifactsOpen: false,
+      commandPaletteOpen: false,
+      quickOpenVisible: false,
+      agentEditorOpen: false,
+      projectsOpen: false,
+      projectEditTarget: null,
+      taskRunnerOpen: false,
+      testExplorerOpen: false,
+      pullRequestsOpen: true,
+      isStreaming: true,
+      conversationId: "conv-stream-guard",
+      shortcutBindings: { ...DEFAULT_SHORTCUT_BINDINGS, terminal: ["Mod+Shift+Y"] },
+    });
+    const view = render(<ShortcutHarness />);
+    fireEvent.keyDown(window, { key: "Y", code: "KeyY", ctrlKey: true, shiftKey: true });
+    expect(execute).not.toHaveBeenCalled();
+    fireEvent.keyDown(window, { key: "Escape", code: "Escape" });
+    expect(sendMock).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(window, { key: ",", code: "Comma", ctrlKey: true });
+    expect(execute).toHaveBeenCalledWith("settings");
+    execute.mockClear();
+
+    useAppStore.setState({ pullRequestsOpen: false });
+    const modal = document.createElement("div");
+    modal.setAttribute("role", "dialog");
+    modal.setAttribute("aria-modal", "true");
+    document.body.appendChild(modal);
+    fireEvent.keyDown(window, { key: "Escape", code: "Escape" });
+    expect(sendMock).not.toHaveBeenCalled();
+    fireEvent.keyDown(window, { key: "Y", code: "KeyY", ctrlKey: true, shiftKey: true });
+    expect(execute).not.toHaveBeenCalled();
+    modal.remove();
+    view.unmount();
+  });
+
+  it("W10FW2-01 (A11Y-02): does not swallow native-menu chord sequence prefixes while a modal is open", () => {
+    useAppStore.setState({
+      commandPaletteOpen: true,
+      shortcutBindings: { ...DEFAULT_SHORTCUT_BINDINGS, newConversation: ["Mod+G Mod+N"] },
+    });
+    const view = render(<ShortcutHarness />);
+    const event = new KeyboardEvent("keydown", { key: "g", code: "KeyG", ctrlKey: true, bubbles: true, cancelable: true });
+    window.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(false);
+    view.unmount();
+  });
+
+  it("W10FW9A-05: routes Mod+L to editor:goto-line / file-viewer:goto-line in code mode while preserving browserAddress in browser focus", () => {
+    useAppStore.setState({
+      appMode: "code",
+      commandPaletteOpen: false,
+      settingsOpen: false,
+      modelsOpen: false,
+      shortcutBindings: { ...DEFAULT_SHORTCUT_BINDINGS },
+    });
+    const editorGotoSpy = vi.fn();
+    const viewerGotoSpy = vi.fn();
+    window.addEventListener("editor:goto-line", editorGotoSpy);
+    window.addEventListener("file-viewer:goto-line", viewerGotoSpy);
+
+    const view = render(<ShortcutHarness />);
+    const editorHost = document.createElement("div");
+    editorHost.className = "monaco-editor";
+    const editorInput = document.createElement("textarea");
+    editorHost.appendChild(editorInput);
+    document.body.appendChild(editorHost);
+
+    const viewerHost = document.createElement("div");
+    viewerHost.className = "mc-file-viewer";
+    viewerHost.tabIndex = 0;
+    document.body.appendChild(viewerHost);
+
+    const isMac = navigator.platform.startsWith("Mac");
+    const modEvent = isMac ? { key: "l", code: "KeyL", metaKey: true } : { key: "l", code: "KeyL", ctrlKey: true };
+    try {
+      editorInput.focus();
+      fireEvent.keyDown(editorInput, modEvent);
+      expect(editorGotoSpy).toHaveBeenCalledTimes(1);
+      expect(viewerGotoSpy).toHaveBeenCalledTimes(0);
+
+      viewerHost.focus();
+      fireEvent.keyDown(viewerHost, modEvent);
+      expect(viewerGotoSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener("editor:goto-line", editorGotoSpy);
+      window.removeEventListener("file-viewer:goto-line", viewerGotoSpy);
+      editorHost.remove();
+      viewerHost.remove();
+      view.unmount();
+    }
+  });
+
+  it("W10CHK-09: dispatches all 15 non-desktop shortcut actions to their window events in Web mode", () => {
+    window.__MINICODE_RUNTIME__ = undefined;
+    useAppStore.setState({
+      appMode: "code",
+      commandPaletteOpen: false,
+      settingsOpen: false,
+      shortcutsHelpOpen: false,
+      skillsMarketplaceOpen: false,
+      liveArtifactsOpen: false,
+      modelsOpen: false,
+      agentEditorOpen: false,
+      quickOpenVisible: false,
+      pullRequestsOpen: false,
+      taskRunnerOpen: false,
+      testExplorerOpen: false,
+      projectsOpen: false,
+      automationsOpen: false,
+      projectEditTarget: null,
+      shortcutBindings: {
+        ...DEFAULT_SHORTCUT_BINDINGS,
+        newProject: ["Alt+Shift+N"],
+        pinnedSummary: ["Alt+Shift+P"],
+        navigateForward: ["Mod+BracketRight"],
+      },
+    });
+    const isMac = navigator.platform.startsWith("Mac");
+    const mod = isMac ? { metaKey: true } : { ctrlKey: true };
+    const cases: Array<{ eventName: string; keyInit: KeyboardEventInit }> = [
+      { eventName: "new-project", keyInit: { key: "N", code: "KeyN", altKey: true, shiftKey: true } },
+      { eventName: "open-import-modal", keyInit: { key: "o", code: "KeyO", ...mod } },
+      { eventName: "close-tab", keyInit: { key: "w", code: "KeyW", ...mod } },
+      { eventName: "toggle-bottom-panel", keyInit: { key: "j", code: "KeyJ", ...mod } },
+      { eventName: "toggle-pinned-summary", keyInit: { key: "P", code: "KeyP", altKey: true, shiftKey: true } },
+      { eventName: "toggle-file-tree", keyInit: { key: "E", code: "KeyE", ...mod, shiftKey: true } },
+      { eventName: "open-browser-tab", keyInit: { key: "t", code: "KeyT", ...mod } },
+      { eventName: "find-in-thread", keyInit: { key: "f", code: "KeyF", ...mod } },
+      { eventName: "find-next-in-thread", keyInit: { key: "g", code: "KeyG", ...mod } },
+      { eventName: "find-previous-in-thread", keyInit: isMac ? { key: "G", code: "KeyG", metaKey: true, shiftKey: true } : { key: "F3", code: "F3", shiftKey: true } },
+      { eventName: "navigate-back", keyInit: { key: "[", code: "BracketLeft", ...mod } },
+      { eventName: "navigate-forward", keyInit: { key: "]", code: "BracketRight", ...mod } },
+      { eventName: "previous-thread", keyInit: { key: "[", code: "BracketLeft", ...mod, altKey: true } },
+      { eventName: "previous-tab", keyInit: { key: "[", code: "BracketLeft", ...mod, shiftKey: true } },
+      { eventName: "next-tab", keyInit: { key: "]", code: "BracketRight", ...mod, shiftKey: true } },
+    ];
+    const counts = new Map<string, number>();
+    const listeners = cases.map(({ eventName }) => {
+      const fn = () => counts.set(eventName, (counts.get(eventName) ?? 0) + 1);
+      window.addEventListener(eventName, fn);
+      return [eventName, fn] as const;
+    });
+    const view = render(<ShortcutHarness />);
+    try {
+      for (const item of cases) {
+        const event = new KeyboardEvent("keydown", { ...item.keyInit, bubbles: true, cancelable: true });
+        window.dispatchEvent(event);
+        expect(event.defaultPrevented, `expected ${item.eventName} to be handled`).toBe(true);
+        expect(counts.get(item.eventName), `expected ${item.eventName} to dispatch once`).toBe(1);
+      }
+    } finally {
+      for (const [eventName, fn] of listeners) window.removeEventListener(eventName, fn);
+      view.unmount();
+    }
+  });
+
+  it("W14A-HOLD-01/02/03: routes temporaryChat, environmentAction1..9, gitToggleBlame, openSkills, openAvatarOverlay, gitCreateDraftPullRequest, and toggleTraceRecording to real APIs", async () => {
+    const { runExtendedShortcutAction, isTraceRecordingActive } = await import("./extendedShortcutActions");
+    const { getDraftExtendedOptions } = await import("../stores/conversation-drafts");
+    const { consumePendingPullRequestCreate, consumePendingPullRequestCreateDraft } = await import("../lib/changes-panel");
+    const wsOutbox = await import("../protocol/ws-outbox");
+    const sendSpy = vi.mocked(wsOutbox.sendClientCommand);
+    sendSpy.mockClear();
+
+    const toggleMiniMock = vi.fn(async () => ({ visible: true }));
+    const exportDiagMock = vi.fn(async () => ({ archivePath: "/tmp/trace.zip" }));
+    window.__MINICODE_RUNTIME__ = {
+      desktop: {
+        pets: { toggleMini: toggleMiniMock },
+        diagnostics: { export: exportDiagMock },
+      },
+    } as unknown as typeof window.__MINICODE_RUNTIME__;
+
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({
+      config_path: "/repo/.codex/environments/default.toml",
+      revision: "rev-1",
+      actions: [{ name: "Build", command: "npm run build", index: 0 }],
+    }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const openTerminalMock = vi.fn();
+    const prevOpenTerminal = useAppStore.getState().openTerminal;
+    useAppStore.setState({
+      conversationId: "conv-shortcut-1",
+      workingDirectory: "/repo",
+      pullRequestsOpen: false,
+      skillsMarketplaceOpen: false,
+      openTerminal: openTerminalMock,
+      workbenchPreferences: { ...useAppStore.getState().workbenchPreferences, gitBlameInline: false },
+    });
+
+    try {
+      // 1. temporaryChat sets ephemeral + memoryMode: disabled on draft metadata
+      runExtendedShortcutAction("temporaryChat", () => []);
+      const tempDraftId = useAppStore.getState().activeConversationDraftId;
+      expect(tempDraftId).toBeTruthy();
+      expect(getDraftExtendedOptions(tempDraftId)).toMatchObject({
+        ephemeral: true,
+        memoryMode: "disabled",
+        useMemories: false,
+      });
+
+      // 2. environmentAction1 fetches /api/workspace/local-environment and runs terminal.exec
+      useAppStore.setState({ conversationId: "conv-shortcut-1", workingDirectory: "/repo" });
+      runExtendedShortcutAction("environmentAction1", () => []);
+      await waitFor(() => expect(sendSpy).toHaveBeenCalledWith(expect.objectContaining({
+        type: "terminal.exec",
+        command: "npm run build",
+        cwd: "/repo",
+        workspace_root: "/repo",
+        local_environment_action: { config_path: "/repo/.codex/environments/default.toml", revision: "rev-1", index: 0 },
+      })));
+      expect(openTerminalMock).toHaveBeenCalled();
+
+      // 3. gitToggleBlame toggles real workbenchPreferences.gitBlameInline
+      runExtendedShortcutAction("gitToggleBlame", () => []);
+      expect(useAppStore.getState().workbenchPreferences.gitBlameInline).toBe(true);
+
+      // 4. openSkills opens real skillsMarketplaceOpen ("skills" tab)
+      runExtendedShortcutAction("openSkills", () => []);
+      expect(useAppStore.getState().skillsMarketplaceOpen).toBe(true);
+      expect(useAppStore.getState().skillsMarketplaceTab).toBe("skills");
+
+      // 5. openAvatarOverlay invokes real desktop().pets.toggleMini()
+      runExtendedShortcutAction("openAvatarOverlay", () => []);
+      expect(toggleMiniMock).toHaveBeenCalledTimes(1);
+
+      // 6. gitCreateDraftPullRequest opens PullRequestsModal in draft create mode
+      runExtendedShortcutAction("gitCreateDraftPullRequest", () => []);
+      expect(useAppStore.getState().pullRequestsOpen).toBe(true);
+      expect(consumePendingPullRequestCreate()).toBe(true);
+      expect(consumePendingPullRequestCreateDraft()).toBe(true);
+
+      // 7. toggleTraceRecording records real store trace and exports via desktop().diagnostics.export
+      expect(isTraceRecordingActive()).toBe(false);
+      runExtendedShortcutAction("toggleTraceRecording", () => []);
+      expect(isTraceRecordingActive()).toBe(true);
+      useAppStore.setState({ isConnected: false });
+      runExtendedShortcutAction("toggleTraceRecording", () => []);
+      expect(isTraceRecordingActive()).toBe(false);
+      await waitFor(() => expect(exportDiagMock).toHaveBeenCalledWith(expect.objectContaining({
+        extraAttachments: [expect.objectContaining({ name: expect.stringMatching(/^frontend-trace-\d+\.json$/) })],
+      })));
+      expect(useAppStore.getState().rightStackTab).toBe("diagnostics");
+    } finally {
+      useAppStore.setState({ openTerminal: prevOpenTerminal });
+      delete window.__MINICODE_RUNTIME__;
+      vi.unstubAllGlobals();
+    }
+  });
 });

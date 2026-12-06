@@ -22,7 +22,11 @@ from backend.workspace.executor_paths import ExecutorPath
 
 
 _filename = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*\.html$")
+_local_visualization_dir_re = re.compile(
+    r"(?:^|/)visualizations/\d{4}/\d{2}/\d{2}/[A-Za-z0-9_.-]+/?$"
+)
 _file_bytes_limit = 5_000_000
+_max_ancestor_depth = 64
 
 
 class InvalidVisualizationRequest(ValueError):
@@ -46,11 +50,24 @@ def _local_roots(conversation, attachment) -> tuple[_Root, ...]:
         uris.insert(0, conversation.visualization_directory_uri)
     roots = []
     for uri in dict.fromkeys(uris):
-        directory = ExecutorPath.parse(uri, platform_os=attachment.peer_info.get("platformOs"))
+        try:
+            directory = ExecutorPath.parse(uri, platform_os=attachment.peer_info.get("platformOs"))
+        except ValueError:
+            continue
+        normalized_uri = directory.uri.rstrip("/")
+        if _local_visualization_dir_re.search(normalized_uri) is None:
+            continue
         boundary = directory
         # URI producer: <host root>/visualizations/YYYY/MM/DD/<thread id>.
+        valid_depth = True
         for _ in range(5):
-            boundary = boundary.parent
+            parent = boundary.parent
+            if parent == boundary:
+                valid_depth = False
+                break
+            boundary = parent
+        if not valid_depth or boundary == boundary.parent:
+            continue
         roots.append(_Root(directory, boundary))
     return tuple(roots)
 
@@ -77,10 +94,14 @@ async def _resolve_root(path: ExecutorPath, roots: tuple[_Root, ...], filesystem
             root = queue.pop(0)
             try:
                 canonical = await _canonical_root(filesystem, root, sandbox)
-            except Exception as error:
-                if is_visualization_not_found(error):
-                    continue
+            except asyncio.CancelledError:
                 raise
+            except Exception as error:
+                if is_visualization_not_found(error) or isinstance(error, (PermissionError, OSError)):
+                    continue
+                # An inaccessible extra writable_root must not abort matching
+                # sibling roots; skip it and continue scanning remaining roots.
+                continue
             if path.is_relative_to(canonical.directory):
                 return path, canonical.boundary
         raise InvalidVisualizationRequest()
@@ -105,10 +126,15 @@ async def _metadata(filesystem, path: ExecutorPath, boundary: ExecutorPath, sand
     ancestors = []
     current = path.parent
     while True:
+        if len(ancestors) >= _max_ancestor_depth:
+            raise InvalidVisualizationRequest()
         ancestors.append(current)
         if current == boundary:
             break
-        current = current.parent
+        parent = current.parent
+        if parent == current:
+            raise InvalidVisualizationRequest()
+        current = parent
     file, *parents = await asyncio.gather(*(filesystem.get_metadata(item.uri,
         sandbox=sandbox, follow_symlinks=False) for item in (path, *ancestors)))
     if (not file["isFile"] or file["isSymlink"]
@@ -137,7 +163,10 @@ async def _fork_file(session, conversation, path, roots, attachment, filesystem,
     while current is not None and current.id not in visited:
         visited.add(current.id)
         assert_current()
-        date = datetime.fromisoformat(current.created_at).astimezone(UTC).strftime("%Y/%m/%d")
+        created_dt = datetime.fromisoformat(current.created_at)
+        if created_dt.tzinfo is None:
+            created_dt = created_dt.replace(tzinfo=UTC)
+        date = created_dt.astimezone(UTC).strftime("%Y/%m/%d")
         candidate = boundary.joinpath("visualizations/" + date + "/" + current.id + "/" + resolved.name)
         if candidate == resolved:
             assert_current()

@@ -116,7 +116,7 @@ it("omits the effort visibility row until a real model catalog declares actual l
   const http = bindHttp();
   useAppStore.setState({ availableModelOptions: [] });
   renderGeneral();
-  await screen.findByRole("button", { name: "语言，当前：简体中文" });
+  await screen.findByRole("button", { name: "应用语言，当前：简体中文" });
   expect(screen.queryByRole("button", { name: /^可用推理强度，当前：/ })).toBeNull();
   expect(native.set).not.toHaveBeenCalled();
   expect(http).not.toHaveBeenCalled();
@@ -253,4 +253,20 @@ it("surfaces the actual unsupported global provider contract before any preferen
   expect(effortTrigger(9)).toBe(trigger);
   expect(trigger).toHaveProperty("disabled", false);
   native.assertDraftsRetained();
+});
+
+it("SKL-06: places canonical 'none' first with localized label and matches legacy 'off' preference", async () => {
+  bindEffortBoundary(["off", "low", "high"]);
+  useAppStore.setState({
+    availableModelOptions: [{
+      model: "responses-model",
+      reasoningEffortLevels: ["high", "none", "low", "medium"],
+      defaultReasoningEffort: "medium",
+    }],
+  });
+  renderGeneral();
+  const trigger = await screen.findByRole("button", { name: "可用推理强度，当前：已选择 3 个" });
+  fireEvent.click(trigger);
+  expect(screen.getAllByRole("menuitemcheckbox").map(item => item.textContent)).toEqual(["无", "轻度", "中", "高"]);
+  expect(screen.getByRole("menuitemcheckbox", { name: "无" }).getAttribute("aria-checked")).toBe("true");
 });

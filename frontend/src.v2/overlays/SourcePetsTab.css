@@ -22,6 +22,19 @@
 .settings-pet-card-artwork { display: grid; place-items: center; align-self: stretch; height: 96px; margin-bottom: 12px; }
 .settings-pet-card-name { font-size: var(--text-sm); font-weight: var(--fw-medium); }
 .settings-pet-card-description { margin-top: 4px; color: var(--text-secondary); font-size: var(--text-sm); line-height: calc(1.25 / .875); }
+.settings-pet-card-shell { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.settings-pet-card-shell > .settings-pet-card { flex: 1; width: 100%; }
+.settings-pet-card-upgrade { align-self: center; min-height: 28px; padding-inline: 12px; font-size: var(--text-xs); }
+.settings-pets-behavior-card { display: flex; flex-direction: column; gap: 12px; padding: 14px 16px; margin-bottom: 16px; }
+.settings-pets-behavior-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.settings-pets-shortcut-row { padding-top: 12px; border-top: 1px solid var(--border-subtle); }
+.settings-pets-behavior-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 220px; }
+.settings-pets-behavior-copy > strong { font-size: var(--text-sm); font-weight: var(--fw-medium); color: var(--text-primary); }
+.settings-pets-behavior-copy > span { font-size: var(--text-xs); color: var(--text-secondary); }
+.settings-pets-shortcut-status { font-style: normal; font-weight: var(--fw-medium); }
+.settings-pets-shortcut-status[data-active="true"] { color: var(--text-success, var(--accent-primary)); }
+.settings-pets-visibility-toggle, .settings-pets-shortcut-controls { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.settings-pets-visibility-toggle > button[data-active="true"] { border-color: var(--border-strong); background: var(--surface-soft); font-weight: var(--fw-medium); }
 .settings-pets-group .settings-action-button { border-color: transparent; font-weight: var(--fw-regular); }
 .settings-pets-actions .settings-icon-button { border-color: transparent; background: transparent; }
 .settings-pets-folder { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-top: 16px; }
@@ -31,6 +44,9 @@
 .settings-pet-customize-backdrop { position: fixed; inset: 0; z-index: var(--z-dialog); display: grid; place-items: center; padding: 24px; background: var(--dialog-overlay); }
 .settings-pet-customize-dialog { width: min(420px, 100%); box-sizing: border-box; padding: 20px; border: 1px solid var(--border-subtle); border-radius: var(--radius-xl); background: var(--surface-raised); color: var(--text-primary); box-shadow: var(--shadow-strong-overlay); font-family: var(--font-ui); }
 .settings-pet-customize-dialog header { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.settings-pet-customize-dialog .mc-icon-btn { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; width: 28px; height: 28px; padding: 0; border: 0; border-radius: var(--mc-control-radius, 8px); background: transparent; color: var(--text-secondary); cursor: pointer; }
+.settings-pet-customize-dialog .mc-icon-btn:hover:not(:disabled) { background: var(--surface-hover); color: var(--text-primary); }
+.settings-pet-customize-dialog .mc-icon-btn:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
 .settings-pet-customize-dialog h3 { margin: 0; font-size: var(--text-lg); font-weight: var(--fw-semibold); }
 .settings-pet-size-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-top: 12px; }
 .settings-pet-size-copy { display: flex; flex-direction: column; gap: 4px; font-size: var(--text-sm); }
@@ -48,3 +64,4 @@
 @media (max-width: 1023px) { .settings-pets-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 639px) { .settings-pets-grid { grid-template-columns: 1fr; } .settings-pets-heading, .settings-pets-intro { flex-wrap: wrap; } }
 @media (prefers-reduced-motion: reduce) { html:not([data-reduced-motion="false"]) .settings-pet-preview-scene { transition: none; } }
+html[data-reduced-motion="true"] .settings-pet-preview-scene { transition: none; }

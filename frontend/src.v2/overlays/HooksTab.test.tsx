@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { HooksTab } from "./HooksTab";
+import { ComposerHooksReviewBanner } from "../composer/ComposerHooksReviewBanner";
 import { useAppStore } from "../stores";
 
 const mocks = vi.hoisted(() => ({ fetch: vi.fn(), openTarget: vi.fn() }));
@@ -196,7 +197,7 @@ it("keeps per-event expansion and opens only the registered hook target", async 
   expect(within(firstEvent).getByText(hook.command)).toBeTruthy();
   expect(within(secondEvent).getByText("echo after")).toBeTruthy();
   fireEvent.click(within(firstEvent).getByRole("button", { name: "打开配置文件" }));
-  expect(mocks.openTarget).toHaveBeenCalledWith({ kind: "hook", hookKey: hook.key });
+  expect(mocks.openTarget).toHaveBeenCalledWith({ kind: "hook", hookKey: hook.key, hostId: "local" });
   expect(mocks.fetch.mock.calls.some(([, init]) => init?.method === "PUT")).toBe(false);
 });
 
@@ -284,5 +285,147 @@ it("scopes hook load warnings and errors into source rows, collapsible detail ba
   fireEvent.click(refresh());
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(await screen.findByText("未找到钩子")).toBeTruthy();
+});
+
+it("clears stale host snapshot on host switch, blocks cross-host late writes, and passes hostId when opening hook config", async () => {
+  const { useSettingsHostStore } = await import("../hooks/useSettingsHost");
+  const remoteHost = { id: "ssh:dev-box", displayName: "Dev Box", kind: "ssh" as const };
+  const localHost = { id: "local", displayName: "Local", kind: "local" as const };
+  const remoteHook = { ...hook, key: "remote:pre_tool_use:0", command: "python remote_hook.py", source_path: "/srv/remote/hooks.json" };
+  let resolveLocalWrite!: (value: unknown) => void;
+  let resolveRemoteRead!: (value: unknown) => void;
+  const settingsReq = vi.fn((hostId: string, action: string) => {
+    if (hostId === "local" && action === "read-hooks") return Promise.resolve(snapshot(true));
+    if (hostId === "local" && action === "update-hooks") return new Promise(resolve => { resolveLocalWrite = resolve; });
+    if (hostId === "ssh:dev-box" && action === "read-hooks") return new Promise(resolve => { resolveRemoteRead = resolve; });
+    return Promise.resolve({ hooks: [], warnings: [] });
+  });
+  const prevRuntime = window.__MINICODE_RUNTIME__;
+  window.__MINICODE_RUNTIME__ = {
+    desktop: {
+      settings: {
+        listHosts: async () => [localHost, remoteHost],
+        request: settingsReq,
+        openTarget: mocks.openTarget,
+      },
+    } as never,
+  };
+  useSettingsHostStore.setState({ hosts: [localHost, remoteHost], selectedHostId: "local", error: "" });
+  try {
+    render(<HooksTab />);
+    await openSource();
+    // Trigger an in-flight write on local host, then switch to remote host before it settles.
+    fireEvent.click(toggle());
+    expect(settingsReq).toHaveBeenCalledWith("local", "update-hooks", expect.any(Object));
+
+    act(() => useSettingsHostStore.getState().selectHost("ssh:dev-box"));
+    // Old local dialog and source rows disappear immediately while remote is loading.
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("button", { name: "用户配置", exact: true })).toBeNull();
+    expect(screen.getByTestId("hooks-remote-host-banner")).toBeTruthy();
+
+    // Settling the obsolete local write must NOT pollute the remote host view.
+    await act(async () => resolveLocalWrite(snapshot(false)));
+    expect(screen.queryByRole("button", { name: "用户配置", exact: true })).toBeNull();
+
+    // Settling the remote read displays only the remote hook and passes hostId when opening config.
+    await act(async () => resolveRemoteRead({ hooks: [remoteHook], warnings: [] }));
+    const remoteDialog = await openSource("用户配置");
+    mocks.openTarget.mockRejectedValueOnce(new Error("Remote settings paths cannot be opened by the local file manager."));
+    fireEvent.click(within(remoteDialog).getByRole("button", { name: "打开配置文件" }));
+    expect(mocks.openTarget).toHaveBeenCalledWith({ kind: "hook", hookKey: remoteHook.key, hostId: "ssh:dev-box" });
+    expect((await within(remoteDialog).findByRole("alert")).textContent).toContain("远程主机");
+  } finally {
+    cleanup();
+    window.__MINICODE_RUNTIME__ = prevRuntime;
+    useSettingsHostStore.setState({ hosts: [localHost], selectedHostId: "local", error: "" });
+  }
+});
+
+it("renders ComposerHooksReviewBanner with pending count, config-layer warning, single/all allow, and settings navigation (W11UI-10)", async () => {
+  const pendingHooks = [
+    {
+      ...hook,
+      key: "project:pre_tool_use:0",
+      event: "pre_tool_use",
+      command: "npm run lint",
+      source: "project",
+      source_path: "C:/project-A/.minicode/hooks.json",
+      current_hash: "hash-a",
+      trust_status: "untrusted",
+      enabled: false,
+    },
+    {
+      ...hook,
+      key: "project:session_start:1",
+      event: "session_start",
+      command: "echo hello",
+      source: "project",
+      source_path: "C:/project-A/.minicode/hooks.json",
+      current_hash: "hash-b",
+      trust_status: "modified",
+      enabled: false,
+    },
+  ];
+  mocks.fetch.mockImplementation(async (url, init) => {
+    if (init?.method === "PUT") {
+      const body = JSON.parse(String(init.body));
+      const approvedKeys = new Set(body.updates.map((u: { key: string }) => u.key));
+      return response({
+        hooks: pendingHooks.map((item) =>
+          approvedKeys.has(item.key) ? { ...item, trust_status: "trusted", enabled: true } : item,
+        ),
+        warnings: ["Managed config layer overrides workspace hooks"],
+      });
+    }
+    expect(String(url)).toContain("workspace_root=C%3A%2Fproject-A");
+    return response({ hooks: pendingHooks, warnings: ["Managed config layer overrides workspace hooks"] });
+  });
+
+  useAppStore.setState({ isConnected: true, workingDirectory: "C:/project-A", settingsOpen: false, settingsTab: "general" });
+  render(<ComposerHooksReviewBanner />);
+  expect((await screen.findByTestId("composer-hooks-pending-count")).textContent).toBe("2 个待批准");
+
+  fireEvent.click(screen.getByRole("button", { name: "审查" }));
+  const popover = screen.getByRole("dialog", { name: "项目钩子审查详情" });
+  expect(popover.getAttribute("data-composer-overlay")).toBe("true");
+  expect(within(popover).getByTestId("composer-hooks-override-warning").textContent).toContain("Managed config layer");
+  expect(within(popover).getByText("npm run lint")).toBeTruthy();
+
+  // Navigate to Settings -> Hooks
+  fireEvent.click(within(popover).getByRole("button", { name: "在设置中管理" }));
+  expect(useAppStore.getState().settingsOpen).toBe(true);
+  expect(useAppStore.getState().settingsTab).toBe("hooks");
+
+  // Reopen popover and allow all pending hooks
+  fireEvent.click(screen.getByRole("button", { name: "审查" }));
+  fireEvent.click(screen.getByRole("button", { name: "全部允许" }));
+  await waitFor(() => expect(screen.queryByTestId("composer-hooks-pending-count")).toBeNull());
+  const putCall = mocks.fetch.mock.calls.find(([, init]) => init?.method === "PUT");
+  expect(JSON.parse(String(putCall?.[1]?.body))).toEqual({
+    workspace_root: "C:/project-A",
+    updates: [
+      { key: "project:pre_tool_use:0", enabled: true, trusted_hash: "hash-a" },
+      { key: "project:session_start:1", enabled: true, trusted_hash: "hash-b" },
+    ],
+  });
+});
+
+it("W11SET-09: surfaces trust.overridden warning when another configuration layer overrides a hook", async () => {
+  const untrustedHook = {
+    ...hook,
+    key: "project:pre_tool_use:0",
+    source: "project",
+    source_path: "/repo/my-project/.minicode/hooks.json",
+    trust_status: "untrusted",
+  };
+  mocks.fetch
+    .mockResolvedValueOnce(response({ hooks: [untrustedHook], warnings: [], errors: [] }))
+    .mockResolvedValueOnce(response({ hooks: [untrustedHook], warnings: [], errors: [], trust_overridden: true }));
+  render(<HooksTab />);
+  fireEvent.click(await screen.findByRole("button", { name: "my-project", exact: true }));
+  const dialog = await screen.findByRole("dialog");
+  fireEvent.click(within(dialog).getByRole("button", { name: "信任", exact: true }));
+  expect((await within(dialog).findByTestId("hooks-trust-overridden-banner")).textContent).toContain("另一配置层覆盖");
 });
 

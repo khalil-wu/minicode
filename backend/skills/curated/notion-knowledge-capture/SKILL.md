@@ -7,6 +7,8 @@ metadata:
 
 # Knowledge Capture
 
+> **Offline preview note:** Companion files under `scripts/`, `references/`, and `assets/` are bundled when the full skill package is installed into MiniCode.
+
 Convert conversations and notes into structured, linkable Notion pages for easy reuse.
 
 ## Quick start

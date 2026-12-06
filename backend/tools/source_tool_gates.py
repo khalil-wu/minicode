@@ -17,6 +17,17 @@ def context_unified_exec_enabled(context: Any) -> bool:
     return execution is None or execution.config.feature_flags.enabled("unified_exec", True)
 
 
+def context_unified_exec_tty_enabled(context: Any) -> bool:
+    """Return whether Feature::UnifiedExecTty permits PTY allocation for this step."""
+    from backend.tools.toolsets import ACTIVE_TOOLSET_POLICY_METADATA_KEY, ToolsetPolicy
+
+    policy = (getattr(context, "metadata", None) or {}).get(ACTIVE_TOOLSET_POLICY_METADATA_KEY)
+    if isinstance(policy, ToolsetPolicy):
+        return policy.unified_exec_tty_enabled
+    execution = getattr(context, "model_execution", None)
+    return execution is None or execution.config.feature_flags.enabled("unified_exec_tty", True)
+
+
 def source_execution_tool_denials(config: Any, registry: Any, *, model: str = "",
                                   definition: Any = None) -> set[str]:
     """Apply source model/config gates to every receiving step's tool surface.
@@ -54,14 +65,29 @@ def source_utility_tool_gates(config: Any, *, model: str = "", definition: Any =
         raise ValueError("features.sleep_tool.mode must be model_driven or always_on")
     reminder_config = features.get("current_time_reminder", {})
     reminder_sleep = reminder_config.get("sleep_tool", False) if isinstance(reminder_config, dict) else False
+    tools_cfg = effective.get("tools", {})
+    tools_cfg = tools_cfg if isinstance(tools_cfg, dict) else {}
+    user_input_cfg = tools_cfg.get("experimental_request_user_input", {})
+    user_input_enabled = (
+        bool(user_input_cfg.get("enabled", True))
+        if isinstance(user_input_cfg, dict)
+        else True
+    )
+    update_plan_cfg = tools_cfg.get("update_plan", {})
+    update_plan_enabled = (
+        bool(update_plan_cfg.get("enabled", False))
+        if isinstance(update_plan_cfg, dict)
+        else False
+    )
     return {
-        "update_plan": effective.get("tools", {}).get("update_plan", {}).get("enabled", False),
-        "request_user_input_async": not is_subagent and any(name in supported for name in
+        "update_plan": update_plan_enabled,
+        "request_user_input": user_input_enabled,
+        "request_user_input_async": user_input_enabled and not is_subagent and any(name in supported for name in
             ("request_user_input_async", "send_user_message_async")),
         "send_message_to_user_async": not is_subagent and (
             config.feature_flags.enabled("send_message_to_user_async") or "send_message_to_user_async" in supported),
         "clock__curr_time": reminder or clock,
-        "sleep": config.feature_flags.enabled("sleep_tool") and (
+        "clock__sleep": config.feature_flags.enabled("sleep_tool") and (
             sleep_mode == "always_on" or (reminder_sleep if reminder else clock)),
         **{name: config.feature_flags.enabled("goals") for name in ("create_goal", "get_goal", "update_goal")},
     }

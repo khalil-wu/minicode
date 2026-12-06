@@ -1,0 +1,2050 @@
+import {
+  desktop,
+  type ArtifactChartType,
+  type ArtifactSessionApplyOpsResult,
+  type ArtifactSessionCreatePayload,
+  type ArtifactSessionEvent,
+  type ArtifactSessionExportResult,
+  type ArtifactSessionSnapshot,
+  type ArtifactSessionType,
+  type ArtifactSlideshowState,
+  type PresentationArtifactState,
+  type PresentationSlideRecord,
+  type SlideElementCrop,
+  type SlideElementRecord,
+  type SpreadsheetArtifactState,
+  type SpreadsheetCellRecord,
+  type SpreadsheetChartRecord,
+  type SpreadsheetObjectRecord,
+  type SpreadsheetSheetRecord,
+} from "../desktop/runtime";
+import { parseDelimitedRecords } from "../panels/file-viewer-extras";
+import type { ArtifactSourceFormat } from "./artifact-editor-navigation";
+
+export {
+  closeArtifactEditor,
+  detectArtifactTypeForPath,
+  getArtifactEditorRoute,
+  openArtifactEditor,
+  subscribeArtifactEditorRoute,
+  useArtifactEditorRoute,
+  type ArtifactEditorRoute,
+  type ArtifactSourceFormat,
+} from "./artifact-editor-navigation";
+
+export const SUPPORTED_ARTIFACT_CHART_TYPES: readonly ArtifactChartType[] = [
+  "bar",
+  "line",
+  "pie",
+  "area",
+  "scatter",
+  "histogram",
+  "waterfall",
+  "funnel",
+  "treemap",
+  "combo",
+] as const;
+
+export const MAX_FORMULA_LENGTH = 8_192;
+export const MAX_FORMULA_DEPTH = 64;
+
+const SAFE_CSS_HEX_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
+const SAFE_CSS_NAMED_RE = /^[a-zA-Z]{3,24}$/;
+const SAFE_CSS_COLOR_FN_RE = /^(?:rgb|rgba|hsl|hsla)\(\s*[0-9.%\s,/+-]+(?:deg|rad|turn)?[0-9.%\s,/+-]*\)$/i;
+const SAFE_CSS_GRADIENT_RE = /^(?:linear|radial)-gradient\(\s*[a-zA-Z0-9#%,.\s/+-]+\)$/i;
+const UNSAFE_CSS_TOKEN_RE = /[;{}<>'"\\]|url\s*\(|expression\s*\(|javascript:|data:|@import/i;
+
+/** Mirrors `desktop/artifact-session-host.js:sanitizeCssBackground` byte-for-byte. */
+export function sanitizeCssBackground(raw: unknown): string {
+  if (typeof raw !== "string") return "#ffffff";
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 256) return "#ffffff";
+  if (UNSAFE_CSS_TOKEN_RE.test(trimmed)) return "#ffffff";
+  if (
+    SAFE_CSS_HEX_RE.test(trimmed)
+    || SAFE_CSS_NAMED_RE.test(trimmed)
+    || SAFE_CSS_COLOR_FN_RE.test(trimmed)
+    || SAFE_CSS_GRADIENT_RE.test(trimmed)
+  ) {
+    return trimmed;
+  }
+  return "#ffffff";
+}
+
+/**
+ * Normalizes a single crop edge value into host protocol range `0..1`.
+ * Accepts legacy `> 1` percentage values gracefully when reading old snapshots.
+ */
+export function normalizeCropRatio(value: unknown, maxRatio = 1): number {
+  const num = Number(value);
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  const ratio = num > 1 ? num / 100 : num;
+  return Math.max(0, Math.min(maxRatio, Math.round(ratio * 10_000) / 10_000));
+}
+
+export function cropRatioToPercent(value: unknown): number {
+  return Math.round(normalizeCropRatio(value, 1) * 100);
+}
+
+export function normalizeSlideCropForHost(crop: Partial<SlideElementCrop> | null | undefined): SlideElementCrop | null {
+  if (!crop || typeof crop !== "object") return null;
+  return {
+    top: normalizeCropRatio(crop.top, 0.45),
+    right: normalizeCropRatio(crop.right, 0.45),
+    bottom: normalizeCropRatio(crop.bottom, 0.45),
+    left: normalizeCropRatio(crop.left, 0.45),
+  };
+}
+
+/**
+ * Authoritative slideshow open check compatible with both:
+ * - Electron `desktop/window-manager.js:768-798`: `{ type, stageWindowOpen, notesWindowOpen }`
+ * - Local fallback / legacy `{ open: boolean }`
+ */
+export function isSlideshowOpen(state: ArtifactSlideshowState | null | undefined): boolean {
+  if (!state) return false;
+  if (state.type === "closed" || state.ended === true) return false;
+  return state.open === true || state.stageWindowOpen === true;
+}
+
+// ---------------------------------------------------------------------------
+// Deterministic Safe Formula Evaluator (zero eval / Function; bounded depth & length)
+// ---------------------------------------------------------------------------
+
+export function columnIndexToLetters(index: number): string {
+  let n = index + 1;
+  let result = "";
+  while (n > 0) {
+    const rem = (n - 1) % 26;
+    result = String.fromCharCode(65 + rem) + result;
+    n = Math.floor((n - 1) / 26);
+  }
+  return result;
+}
+
+export function columnLettersToIndex(letters: string): number {
+  let index = 0;
+  const upper = letters.toUpperCase();
+  for (let i = 0; i < upper.length; i += 1) {
+    index = index * 26 + (upper.charCodeAt(i) - 64);
+  }
+  return index - 1;
+}
+
+export function parseCellRef(ref: string): { col: number; row: number; canonical: string } | null {
+  const match = /^\s*\$?([A-Za-z]{1,3})\$?([1-9]\d{0,4})\s*$/.exec(ref);
+  if (!match) return null;
+  const colLetters = match[1].toUpperCase();
+  const row = Number(match[2]);
+  if (!Number.isInteger(row) || row < 1) return null;
+  return {
+    col: columnLettersToIndex(colLetters),
+    row: row - 1,
+    canonical: `${colLetters}${row}`,
+  };
+}
+
+export function expandCellRange(rangeExpr: string): string[] {
+  const trimmed = rangeExpr.trim();
+  const parts = trimmed.split(":");
+  if (parts.length === 1) {
+    const single = parseCellRef(parts[0]);
+    return single ? [single.canonical] : [];
+  }
+  if (parts.length !== 2) return [];
+  const start = parseCellRef(parts[0]);
+  const end = parseCellRef(parts[1]);
+  if (!start || !end) return [];
+  const minCol = Math.min(start.col, end.col);
+  const maxCol = Math.max(start.col, end.col);
+  const minRow = Math.min(start.row, end.row);
+  const maxRow = Math.max(start.row, end.row);
+  const refs: string[] = [];
+  const MAX_CELLS = 5000;
+  for (let r = minRow; r <= maxRow; r += 1) {
+    for (let c = minCol; c <= maxCol; c += 1) {
+      refs.push(`${columnIndexToLetters(c)}${r + 1}`);
+      if (refs.length >= MAX_CELLS) return refs;
+    }
+  }
+  return refs;
+}
+
+type FormulaValue = string | number | boolean | null;
+
+function toNumericValue(raw: unknown): number | null {
+  if (typeof raw === "number" && Number.isFinite(raw)) return raw;
+  if (typeof raw === "boolean") return raw ? 1 : 0;
+  if (typeof raw === "string" && raw.trim() !== "") {
+    const n = Number(raw.trim());
+    if (Number.isFinite(n)) return n;
+  }
+  return null;
+}
+
+function isTruthyFormulaValue(raw: FormulaValue): boolean {
+  if (typeof raw === "boolean") return raw;
+  if (typeof raw === "number") return raw !== 0;
+  if (typeof raw === "string") {
+    const upper = raw.trim().toUpperCase();
+    if (!upper || upper === "FALSE" || upper === "0") return false;
+    return true;
+  }
+  return false;
+}
+
+type FormulaToken =
+  | { type: "num"; value: number }
+  | { type: "str"; value: string }
+  | { type: "ident"; value: string }
+  | { type: "sheet"; value: string }
+  | { type: "op"; value: string };
+
+function tokenizeFormula(body: string): FormulaToken[] {
+  const tokens: FormulaToken[] = [];
+  let i = 0;
+  while (i < body.length) {
+    const ch = body[i];
+    if (/\s/.test(ch)) {
+      i += 1;
+      continue;
+    }
+    if (ch === '"') {
+      let end = i + 1;
+      let str = "";
+      while (end < body.length) {
+        if (body[end] === '"') {
+          if (body[end + 1] === '"') {
+            str += '"';
+            end += 2;
+            continue;
+          }
+          break;
+        }
+        str += body[end];
+        end += 1;
+      }
+      if (end >= body.length) throw new Error("#ERROR!");
+      tokens.push({ type: "str", value: str });
+      i = end + 1;
+      continue;
+    }
+    if (ch === "'") {
+      let end = i + 1;
+      let name = "";
+      while (end < body.length && body[end] !== "'") {
+        name += body[end];
+        end += 1;
+      }
+      if (end >= body.length || body[end + 1] !== "!") throw new Error("#ERROR!");
+      tokens.push({ type: "sheet", value: name });
+      i = end + 2;
+      continue;
+    }
+    if (/[0-9]/.test(ch) || (ch === "." && /[0-9]/.test(body[i + 1] || ""))) {
+      let end = i + 1;
+      while (end < body.length && /[0-9.]/.test(body[end])) end += 1;
+      const num = Number(body.slice(i, end));
+      if (!Number.isFinite(num)) throw new Error("#ERROR!");
+      tokens.push({ type: "num", value: num });
+      i = end;
+      continue;
+    }
+    if (/[A-Za-z_$]/.test(ch)) {
+      let end = i + 1;
+      while (end < body.length && /[A-Za-z0-9_$]/.test(body[end])) end += 1;
+      const word = body.slice(i, end);
+      if (body[end] === "!") {
+        tokens.push({ type: "sheet", value: word });
+        i = end + 1;
+      } else {
+        tokens.push({ type: "ident", value: word });
+        i = end;
+      }
+      continue;
+    }
+    const two = body.slice(i, i + 2);
+    if (two === "<=" || two === ">=" || two === "<>" || two === "!=") {
+      tokens.push({ type: "op", value: two });
+      i += 2;
+      continue;
+    }
+    if ("+-*/(),:=<>".includes(ch)) {
+      tokens.push({ type: "op", value: ch });
+      i += 1;
+      continue;
+    }
+    throw new Error("#ERROR!");
+  }
+  return tokens;
+}
+
+export function evaluateWorkbookFormulas(workbook: SpreadsheetArtifactState): void {
+  const sheetsByName = new Map<string, SpreadsheetSheetRecord>();
+  for (const s of workbook.sheets) {
+    sheetsByName.set(s.name.toLowerCase(), s);
+    sheetsByName.set(s.id.toLowerCase(), s);
+  }
+  const visiting = new Set<string>();
+  const cache = new Map<string, FormulaValue>();
+
+  const resolveCell = (
+    targetSheet: SpreadsheetSheetRecord,
+    canonical: string,
+    depth: number,
+  ): FormulaValue => {
+    if (depth > MAX_FORMULA_DEPTH) return "#ERROR!";
+    const cacheKey = `${targetSheet.id}!${canonical}`;
+    if (cache.has(cacheKey)) return cache.get(cacheKey) ?? null;
+    const cell = targetSheet.cells[canonical];
+    if (!cell) return null;
+    if (!cell.formula) {
+      const val = cell.value ?? null;
+      cell.computed = val;
+      cache.set(cacheKey, val);
+      return val;
+    }
+    if (visiting.has(cacheKey)) {
+      cell.computed = "#CYCLE!";
+      return "#CYCLE!";
+    }
+    if (cell.formula.length > MAX_FORMULA_LENGTH) {
+      cell.computed = "#ERROR!";
+      cache.set(cacheKey, "#ERROR!");
+      return "#ERROR!";
+    }
+    visiting.add(cacheKey);
+    try {
+      const raw = cell.formula.trim();
+      const body = raw.startsWith("=") ? raw.slice(1).trim() : raw;
+      if (body.length > MAX_FORMULA_LENGTH) {
+        throw new Error("#ERROR!");
+      }
+      const tokens = tokenizeFormula(body);
+      let pos = 0;
+
+      const resolveRangeValues = (sheetForRange: SpreadsheetSheetRecord, startRef: string, endRef: string, d: number): FormulaValue[] => {
+        const refs = expandCellRange(`${startRef}:${endRef}`);
+        return refs.map((ref) => resolveCell(sheetForRange, ref, d + 1));
+      };
+
+      const parseComparison = (d: number): FormulaValue => {
+        if (d > MAX_FORMULA_DEPTH) throw new Error("#ERROR!");
+        let left = parseAddSub(d + 1);
+        while (pos < tokens.length) {
+          const cur = tokens[pos];
+          if (cur.type !== "op" || !["=", "<>", "!=", "<", "<=", ">", ">="].includes(cur.value)) break;
+          const op = cur.value;
+          pos += 1;
+          const right = parseAddSub(d + 1);
+          const ln = toNumericValue(left);
+          const rn = toNumericValue(right);
+          const cmp = (ln !== null && rn !== null)
+            ? ln - rn
+            : String(left ?? "").localeCompare(String(right ?? ""));
+          if (op === "=") left = cmp === 0;
+          else if (op === "<>" || op === "!=") left = cmp !== 0;
+          else if (op === "<") left = cmp < 0;
+          else if (op === "<=") left = cmp <= 0;
+          else if (op === ">") left = cmp > 0;
+          else if (op === ">=") left = cmp >= 0;
+        }
+        return left;
+      };
+
+      const parseAddSub = (d: number): FormulaValue => {
+        if (d > MAX_FORMULA_DEPTH) throw new Error("#ERROR!");
+        let left = parseMulDiv(d + 1);
+        while (pos < tokens.length && tokens[pos].type === "op" && (tokens[pos].value === "+" || tokens[pos].value === "-")) {
+          const op = tokens[pos].value;
+          pos += 1;
+          const right = parseMulDiv(d + 1);
+          const ln = toNumericValue(left) ?? 0;
+          const rn = toNumericValue(right) ?? 0;
+          left = op === "+" ? ln + rn : ln - rn;
+        }
+        return left;
+      };
+
+      const parseMulDiv = (d: number): FormulaValue => {
+        if (d > MAX_FORMULA_DEPTH) throw new Error("#ERROR!");
+        let left = parseUnary(d + 1);
+        while (pos < tokens.length && tokens[pos].type === "op" && (tokens[pos].value === "*" || tokens[pos].value === "/")) {
+          const op = tokens[pos].value;
+          pos += 1;
+          const right = parseUnary(d + 1);
+          const ln = toNumericValue(left) ?? 0;
+          const rn = toNumericValue(right) ?? 0;
+          if (op === "/" && rn === 0) throw new Error("#DIV/0!");
+          left = op === "*" ? ln * rn : ln / rn;
+        }
+        return left;
+      };
+
+      const parseUnary = (d: number): FormulaValue => {
+        if (d > MAX_FORMULA_DEPTH) throw new Error("#ERROR!");
+        if (pos < tokens.length && tokens[pos].type === "op" && (tokens[pos].value === "+" || tokens[pos].value === "-")) {
+          const op = tokens[pos].value;
+          pos += 1;
+          const val = toNumericValue(parseUnary(d + 1)) ?? 0;
+          return op === "-" ? -val : val;
+        }
+        return parsePrimary(d + 1);
+      };
+
+      const parseFunctionArgList = (fnName: string, d: number): FormulaValue => {
+        if (d > MAX_FORMULA_DEPTH) throw new Error("#ERROR!");
+        if (fnName === "IF") {
+          const cond = parseComparison(d + 1);
+          if (tokens[pos]?.type !== "op" || tokens[pos].value !== ",") throw new Error("#ERROR!");
+          pos += 1;
+          const trueVal = parseComparison(d + 1);
+          let falseVal: FormulaValue = false;
+          if (tokens[pos]?.type === "op" && tokens[pos].value === ",") {
+            pos += 1;
+            falseVal = parseComparison(d + 1);
+          }
+          if (tokens[pos]?.type !== "op" || tokens[pos].value !== ")") throw new Error("#ERROR!");
+          pos += 1;
+          return isTruthyFormulaValue(cond) ? trueVal : falseVal;
+        }
+
+        const values: FormulaValue[] = [];
+        while (pos < tokens.length && !(tokens[pos].type === "op" && tokens[pos].value === ")")) {
+          // Check range argument: [Sheet!]A1:B2
+          const savePos = pos;
+          let rangeSheet = targetSheet;
+          const sheetTok = tokens[pos];
+          if (sheetTok?.type === "sheet") {
+            const found = sheetsByName.get(sheetTok.value.toLowerCase());
+            if (!found) throw new Error("#REF!");
+            rangeSheet = found;
+            pos += 1;
+          }
+          const startNode = tokens[pos];
+          const colonNode = tokens[pos + 1];
+          const endNode = tokens[pos + 2];
+          if (
+            startNode?.type === "ident"
+            && colonNode?.type === "op"
+            && colonNode.value === ":"
+            && endNode?.type === "ident"
+          ) {
+            const startTok = startNode.value;
+            const endTok = endNode.value;
+            if (parseCellRef(startTok) && parseCellRef(endTok)) {
+              pos += 3;
+              values.push(...resolveRangeValues(rangeSheet, startTok, endTok, d + 1));
+            } else {
+              pos = savePos;
+              values.push(parseComparison(d + 1));
+            }
+          } else {
+            pos = savePos;
+            values.push(parseComparison(d + 1));
+          }
+          if (tokens[pos]?.type === "op" && tokens[pos].value === ",") {
+            pos += 1;
+          } else {
+            break;
+          }
+        }
+        if (tokens[pos]?.type !== "op" || tokens[pos].value !== ")") throw new Error("#ERROR!");
+        pos += 1;
+
+        const nums = values.map(toNumericValue).filter((v): v is number => v !== null);
+        if (fnName === "SUM") return nums.reduce((a, b) => a + b, 0);
+        if (fnName === "AVERAGE" || fnName === "AVG") return nums.length ? nums.reduce((a, b) => a + b, 0) / nums.length : 0;
+        if (fnName === "MIN") return nums.length ? Math.min(...nums) : 0;
+        if (fnName === "MAX") return nums.length ? Math.max(...nums) : 0;
+        if (fnName === "COUNT") return nums.length;
+        if (fnName === "ABS") return nums.length ? Math.abs(nums[0]) : 0;
+        if (fnName === "ROUND") {
+          const val = nums[0] ?? 0;
+          const digits = Math.max(0, Math.min(10, Math.trunc(nums[1] ?? 0)));
+          const factor = 10 ** digits;
+          return Math.round(val * factor) / factor;
+        }
+        throw new Error("#NAME?");
+      };
+
+      const parsePrimary = (d: number): FormulaValue => {
+        if (d > MAX_FORMULA_DEPTH) throw new Error("#ERROR!");
+        const tok = tokens[pos];
+        if (!tok) throw new Error("#ERROR!");
+        if (tok.type === "num") {
+          pos += 1;
+          return tok.value;
+        }
+        if (tok.type === "str") {
+          pos += 1;
+          return tok.value;
+        }
+        if (tok.type === "op" && tok.value === "(") {
+          pos += 1;
+          const val = parseComparison(d + 1);
+          if (tokens[pos]?.type !== "op" || tokens[pos].value !== ")") throw new Error("#ERROR!");
+          pos += 1;
+          return val;
+        }
+        if (tok.type === "sheet") {
+          const sheetRef = sheetsByName.get(tok.value.toLowerCase());
+          pos += 1;
+          if (!sheetRef) throw new Error("#REF!");
+          const cellTok = tokens[pos];
+          if (!cellTok || cellTok.type !== "ident") throw new Error("#REF!");
+          const parsed = parseCellRef(cellTok.value);
+          if (!parsed) throw new Error("#REF!");
+          pos += 1;
+          return resolveCell(sheetRef, parsed.canonical, d + 1);
+        }
+        if (tok.type === "ident") {
+          const upper = tok.value.toUpperCase();
+          pos += 1;
+          if (tokens[pos]?.type === "op" && tokens[pos].value === "(") {
+            pos += 1;
+            return parseFunctionArgList(upper, d + 1);
+          }
+          if (upper === "TRUE") return true;
+          if (upper === "FALSE") return false;
+          const parsed = parseCellRef(tok.value);
+          if (parsed) {
+            return resolveCell(targetSheet, parsed.canonical, d + 1);
+          }
+          throw new Error("#NAME?");
+        }
+        throw new Error("#ERROR!");
+      };
+
+      let out = parseComparison(depth + 1);
+      if (pos !== tokens.length) throw new Error("#ERROR!");
+      if (typeof out === "number" && Number.isFinite(out)) {
+        out = Math.round(out * 1e10) / 1e10;
+      }
+      cell.computed = out;
+      cache.set(cacheKey, out);
+      return out;
+    } catch (err) {
+      const msg = err instanceof Error && err.message.startsWith("#") ? err.message : "#ERROR!";
+      cell.computed = msg;
+      cache.set(cacheKey, msg);
+      return msg;
+    } finally {
+      visiting.delete(cacheKey);
+    }
+  };
+
+  for (const sheet of workbook.sheets) {
+    for (const key of Object.keys(sheet.cells)) {
+      resolveCell(sheet, key, 0);
+    }
+  }
+}
+
+export function evaluateSheetFormulas(sheet: SpreadsheetSheetRecord): void {
+  evaluateWorkbookFormulas({ activeSheetId: sheet.id, sheets: [sheet] });
+}
+
+export const MAX_CSV_IMPORT_COLS = 500;
+export const MAX_CSV_IMPORT_CELLS = 100_000;
+
+export function buildInitialSpreadsheetFromCsv(
+  csvText: string,
+  sheetName = "Sheet1",
+  options?: { delimiter?: "," | "\t"; maxCols?: number; maxCells?: number },
+): SpreadsheetArtifactState {
+  const delimiter = options?.delimiter ?? ",";
+  const maxColsLimit = options?.maxCols ?? MAX_CSV_IMPORT_COLS;
+  const maxCellsLimit = options?.maxCells ?? MAX_CSV_IMPORT_CELLS;
+  const records = parseDelimitedRecords(csvText, delimiter);
+  const detectedCols = records.reduce((max, rec) => Math.max(max, rec.length), 0);
+  if (detectedCols > maxColsLimit) {
+    throw new Error(`Delimited file exceeds maximum supported column limit (${detectedCols} > ${maxColsLimit}).`);
+  }
+
+  const cells: Record<string, SpreadsheetCellRecord> = {};
+  let importedCellCount = 0;
+  for (let r = 0; r < records.length; r += 1) {
+    const row = records[r];
+    for (let c = 0; c < row.length; c += 1) {
+      const raw = row[c];
+      if (raw === "") continue;
+      importedCellCount += 1;
+      if (importedCellCount > maxCellsLimit) {
+        throw new Error(`Delimited file exceeds maximum supported cell limit (${maxCellsLimit} cells).`);
+      }
+      const canonical = `${columnIndexToLetters(c)}${r + 1}`;
+      const trimmed = raw.trim();
+      const isFormula = trimmed.startsWith("=");
+      const isNumericLiteral = !isFormula && trimmed !== "" && trimmed === raw && Number.isFinite(Number(trimmed));
+      const parsedValue = isFormula ? null : (isNumericLiteral ? Number(trimmed) : raw);
+      cells[canonical] = {
+        value: parsedValue,
+        formula: isFormula ? trimmed : null,
+        computed: isFormula ? null : parsedValue,
+        style: r === 0 ? { bold: true } : null,
+      };
+    }
+  }
+  const sheet: SpreadsheetSheetRecord = {
+    id: "sheet-1",
+    name: sheetName,
+    cells,
+    charts: [],
+    objects: [],
+  };
+  const workbook: SpreadsheetArtifactState = { activeSheetId: sheet.id, sheets: [sheet] };
+  evaluateWorkbookFormulas(workbook);
+  return workbook;
+}
+
+export function exportSheetToCsv(sheet: SpreadsheetSheetRecord, delimiter: "," | "\t" = ","): string {
+  let maxRow = 0;
+  let maxCol = 0;
+  let hasAny = false;
+  for (const key of Object.keys(sheet.cells)) {
+    const parsed = parseCellRef(key);
+    if (!parsed) continue;
+    hasAny = true;
+    if (parsed.row > maxRow) maxRow = parsed.row;
+    if (parsed.col > maxCol) maxCol = parsed.col;
+  }
+  if (!hasAny) return "";
+  const rows: string[] = [];
+  for (let r = 0; r <= maxRow; r += 1) {
+    const cols: string[] = [];
+    for (let c = 0; c <= maxCol; c += 1) {
+      const ref = `${columnIndexToLetters(c)}${r + 1}`;
+      const cell = sheet.cells[ref];
+      const raw = cell ? String(cell.computed ?? cell.value ?? "") : "";
+      const needsQuote = raw.includes(delimiter) || raw.includes('"') || raw.includes("\n") || raw.includes("\r");
+      const escaped = needsQuote ? `"${raw.replace(/"/g, '""')}"` : raw;
+      cols.push(escaped);
+    }
+    rows.push(cols.join(delimiter));
+  }
+  return `${rows.join("\n")}\n`;
+}
+
+// ---------------------------------------------------------------------------
+// Isomorphic Browser OOXML (.xlsx / .pptx) ZIP Codec & Parsers (FE-004)
+// ---------------------------------------------------------------------------
+
+export function bytesToBase64(bytes: Uint8Array): string {
+  let binary = "";
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const sub = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode(...sub);
+  }
+  return btoa(binary);
+}
+
+export function base64ToBytes(base64: string): Uint8Array {
+  const binary = atob(base64.replace(/\s+/g, ""));
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) out[i] = binary.charCodeAt(i);
+  return out;
+}
+
+const CRC32_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i += 1) {
+    let c = i;
+    for (let k = 0; k < 8; k += 1) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    table[i] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32Bytes(data: Uint8Array): number {
+  let crc = 0xffffffff;
+  for (let i = 0; i < data.length; i += 1) {
+    crc = CRC32_TABLE[(crc ^ data[i]) & 0xff] ^ (crc >>> 8);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function escapeXmlText(text: unknown): string {
+  return String(text ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+}
+
+function decodeXmlText(text: string): string {
+  return String(text ?? "")
+    .replace(/&#x([0-9a-fA-F]+);/g, (_m, hex) => {
+      const code = Number.parseInt(hex, 16);
+      return Number.isFinite(code) ? String.fromCodePoint(code) : "";
+    })
+    .replace(/&#(\d+);/g, (_m, dec) => {
+      const code = Number.parseInt(dec, 10);
+      return Number.isFinite(code) ? String.fromCodePoint(code) : "";
+    })
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&amp;/g, "&");
+}
+
+function parseXmlAttributes(attrSource: string): Record<string, string> {
+  const attrs: Record<string, string> = {};
+  const re = /([A-Za-z0-9_:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(attrSource || "")) !== null) {
+    attrs[m[1]] = decodeXmlText(m[2] !== undefined ? m[2] : m[3]);
+  }
+  return attrs;
+}
+
+function resolveZipPath(basePart: string, target: string): string {
+  const clean = String(target || "").replace(/\\/g, "/");
+  if (!clean) return "";
+  if (clean.startsWith("/")) return clean.replace(/^\/+/, "");
+  const baseDir = basePart.includes("/") ? basePart.slice(0, basePart.lastIndexOf("/") + 1) : "";
+  const out: string[] = [];
+  for (const seg of `${baseDir}${clean}`.split("/")) {
+    if (!seg || seg === ".") continue;
+    if (seg === "..") out.pop();
+    else out.push(seg);
+  }
+  return out.join("/");
+}
+
+function parseZipRelationships(xml: string): Map<string, { target: string; type: string }> {
+  const map = new Map<string, { target: string; type: string }>();
+  const re = /<Relationship\b([^>]*)\/?>/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(xml || "")) !== null) {
+    const attrs = parseXmlAttributes(m[1]);
+    if (attrs.Id && attrs.Target) {
+      map.set(attrs.Id, { target: attrs.Target, type: attrs.Type || "" });
+    }
+  }
+  return map;
+}
+
+async function inflateRawBytes(compressed: Uint8Array): Promise<Uint8Array> {
+  if (typeof DecompressionStream !== "undefined") {
+    const ds = new DecompressionStream("deflate-raw");
+    const writer = ds.writable.getWriter();
+    await writer.write(compressed as unknown as BufferSource);
+    await writer.close();
+    const reader = ds.readable.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (value) {
+        chunks.push(value);
+        total += value.byteLength;
+      }
+    }
+    const merged = new Uint8Array(total);
+    let pos = 0;
+    for (const chunk of chunks) {
+      merged.set(chunk, pos);
+      pos += chunk.byteLength;
+    }
+    return merged;
+  }
+  throw new Error("Deflate decompression is unavailable in this environment.");
+}
+
+export async function readZipEntriesBrowser(bytes: Uint8Array): Promise<Map<string, Uint8Array>> {
+  if (bytes.byteLength < 22) {
+    throw new Error("Invalid Office archive: file is too small to be a ZIP package.");
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const searchStart = Math.max(0, bytes.byteLength - 65557);
+  let eocdOffset = -1;
+  for (let i = bytes.byteLength - 22; i >= searchStart; i -= 1) {
+    if (view.getUint32(i, true) === 0x06054b50) {
+      eocdOffset = i;
+      break;
+    }
+  }
+  if (eocdOffset < 0) {
+    throw new Error("Invalid Office archive: missing ZIP central directory.");
+  }
+  const totalEntries = view.getUint16(eocdOffset + 10, true);
+  const cdSize = view.getUint32(eocdOffset + 12, true);
+  const cdOffset = view.getUint32(eocdOffset + 16, true);
+  if (totalEntries > 2048 || cdOffset + cdSize > bytes.byteLength) {
+    throw new Error("Corrupted or oversized ZIP central directory.");
+  }
+
+  const decoder = new TextDecoder("utf-8");
+  const entries = new Map<string, Uint8Array>();
+  let offset = cdOffset;
+  let totalUncompressed = 0;
+
+  for (let i = 0; i < totalEntries; i += 1) {
+    if (offset + 46 > bytes.byteLength || view.getUint32(offset, true) !== 0x02014b50) {
+      throw new Error("Corrupted ZIP central directory entry.");
+    }
+    const method = view.getUint16(offset + 10, true);
+    const compressedSize = view.getUint32(offset + 20, true);
+    const uncompressedSize = view.getUint32(offset + 24, true);
+    const nameLen = view.getUint16(offset + 28, true);
+    const extraLen = view.getUint16(offset + 30, true);
+    const commentLen = view.getUint16(offset + 32, true);
+    const localOffset = view.getUint32(offset + 42, true);
+    const rawName = decoder.decode(bytes.subarray(offset + 46, offset + 46 + nameLen));
+    const normName = rawName.replace(/\\/g, "/").replace(/^\/+/, "");
+    offset += 46 + nameLen + extraLen + commentLen;
+
+    if (!normName || normName.endsWith("/") || normName.includes("..")) continue;
+    if (uncompressedSize > 16 * 1024 * 1024) {
+      throw new Error(`Archive entry '${normName}' exceeds size limit.`);
+    }
+    if (localOffset + 30 > bytes.byteLength || view.getUint32(localOffset, true) !== 0x04034b50) {
+      throw new Error(`Corrupted ZIP local header for '${normName}'.`);
+    }
+    const localNameLen = view.getUint16(localOffset + 26, true);
+    const localExtraLen = view.getUint16(localOffset + 28, true);
+    const dataStart = localOffset + 30 + localNameLen + localExtraLen;
+    const dataEnd = dataStart + compressedSize;
+    if (dataEnd > bytes.byteLength) {
+      throw new Error(`Truncated ZIP entry '${normName}'.`);
+    }
+    const slice = bytes.subarray(dataStart, dataEnd);
+    const payload = method === 0
+      ? slice.slice()
+      : method === 8
+        ? await inflateRawBytes(slice)
+        : (() => { throw new Error(`Unsupported ZIP compression method ${method}.`); })();
+    totalUncompressed += payload.byteLength;
+    if (totalUncompressed > 64 * 1024 * 1024) {
+      throw new Error("Archive uncompressed size exceeds safety budget.");
+    }
+    entries.set(normName, payload);
+  }
+  return entries;
+}
+
+export function buildStoredZipBytes(entries: Array<{ name: string; data: Uint8Array }>): Uint8Array {
+  const encoder = new TextEncoder();
+  const localParts: Uint8Array[] = [];
+  const centralParts: Uint8Array[] = [];
+  let offset = 0;
+
+  for (const entry of entries) {
+    const nameBytes = encoder.encode(entry.name);
+    const data = entry.data;
+    const crc = crc32Bytes(data);
+
+    const localHeader = new Uint8Array(30 + nameBytes.length);
+    const lv = new DataView(localHeader.buffer);
+    lv.setUint32(0, 0x04034b50, true);
+    lv.setUint16(4, 20, true);
+    lv.setUint16(6, 0x0800, true);
+    lv.setUint16(8, 0, true);
+    lv.setUint32(14, crc, true);
+    lv.setUint32(18, data.length, true);
+    lv.setUint32(22, data.length, true);
+    lv.setUint16(26, nameBytes.length, true);
+    localHeader.set(nameBytes, 30);
+    localParts.push(localHeader, data);
+
+    const centralHeader = new Uint8Array(46 + nameBytes.length);
+    const cv = new DataView(centralHeader.buffer);
+    cv.setUint32(0, 0x02014b50, true);
+    cv.setUint16(4, 20, true);
+    cv.setUint16(6, 20, true);
+    cv.setUint16(8, 0x0800, true);
+    cv.setUint16(10, 0, true);
+    cv.setUint32(16, crc, true);
+    cv.setUint32(20, data.length, true);
+    cv.setUint32(24, data.length, true);
+    cv.setUint16(28, nameBytes.length, true);
+    cv.setUint32(42, offset, true);
+    centralHeader.set(nameBytes, 46);
+    centralParts.push(centralHeader);
+
+    offset += localHeader.length + data.length;
+  }
+
+  const centralSize = centralParts.reduce((sum, p) => sum + p.length, 0);
+  const eocd = new Uint8Array(22);
+  const ev = new DataView(eocd.buffer);
+  ev.setUint32(0, 0x06054b50, true);
+  ev.setUint16(8, entries.length, true);
+  ev.setUint16(10, entries.length, true);
+  ev.setUint32(12, centralSize, true);
+  ev.setUint32(16, offset, true);
+
+  const totalLen = offset + centralSize + eocd.length;
+  const out = new Uint8Array(totalLen);
+  let cursor = 0;
+  for (const part of [...localParts, ...centralParts, eocd]) {
+    out.set(part, cursor);
+    cursor += part.length;
+  }
+  return out;
+}
+
+function guessMimeFromMediaPath(entryPath: string): string {
+  const lower = entryPath.toLowerCase();
+  if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
+  if (lower.endsWith(".gif")) return "image/gif";
+  if (lower.endsWith(".webp")) return "image/webp";
+  if (lower.endsWith(".svg")) return "image/svg+xml";
+  return "image/png";
+}
+
+function parseBrowserChartXml(xml: string, fallbackId: string): {
+  id: string;
+  type: ArtifactChartType;
+  title: string;
+  series: Array<{ label: string; value: number }>;
+} {
+  let type: ArtifactChartType = "bar";
+  if (/<c:barChart\b/i.test(xml) && /<c:lineChart\b/i.test(xml)) type = "combo";
+  else if (/<c:pieChart\b/i.test(xml)) type = "pie";
+  else if (/<c:scatterChart\b/i.test(xml)) type = "scatter";
+  else if (/<c:lineChart\b/i.test(xml)) type = "line";
+  else if (/<c:areaChart\b/i.test(xml)) type = "area";
+  else if (/<c:barDir\b[^>]*val="bar"/i.test(xml)) type = "funnel";
+  else if (/<c:gapWidth\b[^>]*val="0"/i.test(xml)) type = "histogram";
+
+  let title = "";
+  const titleBlock = (xml.match(/<c:title\b[\s\S]*?<\/c:title>/i) || [])[0] || "";
+  if (titleBlock) {
+    const parts: string[] = [];
+    const tRe = /<a:t>([\s\S]*?)<\/a:t>/g;
+    let tm: RegExpExecArray | null;
+    while ((tm = tRe.exec(titleBlock)) !== null) parts.push(decodeXmlText(tm[1]));
+    title = parts.join("").trim();
+  }
+
+  const readPts = (block: string): string[] => {
+    const pts: Array<{ idx: number; val: string }> = [];
+    const re = /<c:pt\b[^>]*idx="(\d+)"[^>]*>[\s\S]*?<c:v>([\s\S]*?)<\/c:v>[\s\S]*?<\/c:pt>/g;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(block)) !== null) {
+      pts.push({ idx: Number.parseInt(m[1], 10), val: decodeXmlText(m[2]) });
+    }
+    pts.sort((a, b) => a.idx - b.idx);
+    return pts.map((p) => p.val);
+  };
+
+  const firstSer = (xml.match(/<c:ser\b[\s\S]*?<\/c:ser>/) || [])[0] || "";
+  const cats = readPts((firstSer.match(/<c:cat\b[\s\S]*?<\/c:cat>/) || [])[0] || "");
+  const vals = readPts((firstSer.match(/<c:val\b[\s\S]*?<\/c:val>/) || [])[0] || "");
+  const len = Math.max(cats.length, vals.length);
+  const series: Array<{ label: string; value: number }> = [];
+  for (let i = 0; i < len; i += 1) {
+    series.push({ label: cats[i] || `Item ${i + 1}`, value: Number(vals[i]) || 0 });
+  }
+  return { id: fallbackId, type, title, series };
+}
+
+export async function parseXlsxBytesToState(bytes: Uint8Array): Promise<SpreadsheetArtifactState> {
+  const entries = await readZipEntriesBrowser(bytes);
+  const decoder = new TextDecoder("utf-8");
+  const workbookBytes = entries.get("xl/workbook.xml");
+  if (!workbookBytes) throw new Error("Invalid XLSX file: missing xl/workbook.xml.");
+  const workbookXml = decoder.decode(workbookBytes);
+  const wbRels = parseZipRelationships(entries.get("xl/_rels/workbook.xml.rels") ? decoder.decode(entries.get("xl/_rels/workbook.xml.rels")!) : "");
+
+  const sharedStrings: string[] = [];
+  const sstBytes = entries.get("xl/sharedStrings.xml");
+  if (sstBytes) {
+    const sstXml = decoder.decode(sstBytes);
+    const siRe = /<si\b[^>]*>([\s\S]*?)<\/si>/g;
+    let sm: RegExpExecArray | null;
+    while ((sm = siRe.exec(sstXml)) !== null) {
+      const parts: string[] = [];
+      const tRe = /<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/g;
+      let tm: RegExpExecArray | null;
+      while ((tm = tRe.exec(sm[1])) !== null) parts.push(decodeXmlText(tm[1]));
+      sharedStrings.push(parts.join(""));
+    }
+  }
+
+  // Minimal styles mapping
+  const styleByIdx: Array<Record<string, unknown> | null> = [];
+  const stylesBytes = entries.get("xl/styles.xml");
+  if (stylesBytes) {
+    const sXml = decoder.decode(stylesBytes);
+    const numFmts = new Map<number, string>([[9, "percent"], [10, "percent"], [44, "currency"]]);
+    let m: RegExpExecArray | null;
+    const nfRe = /<numFmt\b([^>]*)\/?>/g;
+    while ((m = nfRe.exec(sXml)) !== null) {
+      const a = parseXmlAttributes(m[1]);
+      const id = Number.parseInt(a.numFmtId, 10);
+      if (Number.isInteger(id) && a.formatCode) {
+        if (a.formatCode.includes("%")) numFmts.set(id, "percent");
+        else if (a.formatCode.includes("$")) numFmts.set(id, "currency");
+      }
+    }
+    const fonts: Array<Record<string, unknown>> = [];
+    const fontsBlock = (sXml.match(/<fonts\b[^>]*>([\s\S]*?)<\/fonts>/) || [])[1] || "";
+    const fontRe = /<font\b[^>]*>([\s\S]*?)<\/font>/g;
+    while ((m = fontRe.exec(fontsBlock)) !== null) {
+      const inner = m[1];
+      const f: Record<string, unknown> = {};
+      if (/<b(?:\s*\/|\s+val="(?:1|true)"\s*\/)?>/i.test(inner)) f.bold = true;
+      if (/<i(?:\s*\/|\s+val="(?:1|true)"\s*\/)?>/i.test(inner)) f.italic = true;
+      const cMatch = inner.match(/<color\b[^>]*rgb="([0-9A-Fa-f]{6,8})"/);
+      if (cMatch) f.color = `#${cMatch[1].slice(-6).toUpperCase()}`;
+      fonts.push(f);
+    }
+    const fills: Array<Record<string, unknown>> = [];
+    const fillsBlock = (sXml.match(/<fills\b[^>]*>([\s\S]*?)<\/fills>/) || [])[1] || "";
+    const fillRe = /<fill\b[^>]*>([\s\S]*?)<\/fill>/g;
+    while ((m = fillRe.exec(fillsBlock)) !== null) {
+      const fgMatch = /patternType="solid"/i.test(m[1]) ? m[1].match(/<fgColor\b[^>]*rgb="([0-9A-Fa-f]{6,8})"/) : null;
+      fills.push(fgMatch ? { background: `#${fgMatch[1].slice(-6).toUpperCase()}` } : {});
+    }
+    const xfsBlock = (sXml.match(/<cellXfs\b[^>]*>([\s\S]*?)<\/cellXfs>/) || [])[1] || "";
+    const xfRe = /<xf\b([^>]*)(?:\/>|>([\s\S]*?)<\/xf>)/g;
+    while ((m = xfRe.exec(xfsBlock)) !== null) {
+      const a = parseXmlAttributes(m[1]);
+      const st: Record<string, unknown> = {};
+      const nfId = Number.parseInt(a.numFmtId || "0", 10);
+      if (numFmts.has(nfId)) st.numberFormat = numFmts.get(nfId);
+      Object.assign(st, fonts[Number.parseInt(a.fontId || "0", 10)] || {});
+      Object.assign(st, fills[Number.parseInt(a.fillId || "0", 10)] || {});
+      const alignMatch = (m[2] || "").match(/<alignment\b([^>]*)\/?>/);
+      if (alignMatch) {
+        const aa = parseXmlAttributes(alignMatch[1]);
+        if (aa.horizontal) st.align = aa.horizontal;
+      }
+      styleByIdx.push(Object.keys(st).length > 0 ? st : null);
+    }
+  }
+
+  const sheets: SpreadsheetSheetRecord[] = [];
+  const sheetRe = /<sheet\b([^>]*)\/?>/g;
+  let sm: RegExpExecArray | null;
+  let idx = 0;
+  while ((sm = sheetRe.exec(workbookXml)) !== null) {
+    idx += 1;
+    const attrs = parseXmlAttributes(sm[1]);
+    const sheetName = attrs.name || `Sheet${idx}`;
+    const rel = wbRels.get(attrs["r:id"] || attrs.id || "");
+    const sheetPath = rel ? resolveZipPath("xl/workbook.xml", rel.target) : `xl/worksheets/sheet${idx}.xml`;
+    const sheetBytes = entries.get(sheetPath);
+    const cells: Record<string, SpreadsheetCellRecord> = {};
+    const charts: SpreadsheetChartRecord[] = [];
+    const objects: SpreadsheetObjectRecord[] = [];
+
+    if (sheetBytes) {
+      const sheetXml = decoder.decode(sheetBytes);
+      const cellRe = /<c\b([^>]*)(?:\/>|>([\s\S]*?)<\/c>)/g;
+      let cm: RegExpExecArray | null;
+      while ((cm = cellRe.exec(sheetXml)) !== null) {
+        const ca = parseXmlAttributes(cm[1]);
+        const ref = parseCellRef(ca.r || "")?.canonical;
+        if (!ref) continue;
+        const body = cm[2] || "";
+        const styleIdx = ca.s !== undefined ? Number.parseInt(ca.s, 10) : 0;
+        const style = styleIdx > 0 && styleIdx < styleByIdx.length ? (styleByIdx[styleIdx] as SpreadsheetCellRecord["style"]) : null;
+        const fMatch = body.match(/<f(?:\s[^>]*)?>([\s\S]*?)<\/f>/);
+        const rawFormula = fMatch ? decodeXmlText(fMatch[1]).trim() : "";
+        const formula = rawFormula ? (rawFormula.startsWith("=") ? rawFormula : `=${rawFormula}`) : null;
+        const vMatch = body.match(/<v(?:\s[^>]*)?>([\s\S]*?)<\/v>/);
+        const rawV = vMatch ? decodeXmlText(vMatch[1]) : null;
+        let value: string | number | boolean | null = null;
+        if (ca.t === "s" && rawV !== null) {
+          value = sharedStrings[Number.parseInt(rawV, 10)] ?? "";
+        } else if (ca.t === "inlineStr") {
+          const parts: string[] = [];
+          const tRe = /<t(?:\s[^>]*)?>([\s\S]*?)<\/t>/g;
+          let tm: RegExpExecArray | null;
+          while ((tm = tRe.exec(body)) !== null) parts.push(decodeXmlText(tm[1]));
+          value = parts.join("");
+        } else if (ca.t === "b" && rawV !== null) {
+          value = rawV === "1" || rawV.toLowerCase() === "true";
+        } else if (ca.t === "str" || ca.t === "e") {
+          value = rawV ?? "";
+        } else if (rawV !== null && rawV !== "") {
+          const n = Number(rawV);
+          value = Number.isFinite(n) ? n : rawV;
+        }
+        if (formula || value !== null || style) {
+          cells[ref] = { value: formula ? null : value, formula, computed: value, style };
+        }
+      }
+
+      const sheetRelsPath = sheetPath.replace(/\/([^/]+)$/, "/_rels/$1.rels");
+      const sheetRels = parseZipRelationships(entries.get(sheetRelsPath) ? decoder.decode(entries.get(sheetRelsPath)!) : "");
+      for (const sRel of sheetRels.values()) {
+        if (!sRel.type.includes("/drawing")) continue;
+        const drawingPath = resolveZipPath(sheetPath, sRel.target);
+        const drawingBytes = entries.get(drawingPath);
+        if (!drawingBytes) continue;
+        const drawingXml = decoder.decode(drawingBytes);
+        const dRelsPath = drawingPath.replace(/\/([^/]+)$/, "/_rels/$1.rels");
+        const dRels = parseZipRelationships(entries.get(dRelsPath) ? decoder.decode(entries.get(dRelsPath)!) : "");
+        const chartRefRe = /<c:chart\b[^>]*r:id="([^"]+)"/g;
+        let crm: RegExpExecArray | null;
+        let cSeq = 0;
+        while ((crm = chartRefRe.exec(drawingXml)) !== null) {
+          cSeq += 1;
+          const cRel = dRels.get(crm[1]);
+          if (!cRel) continue;
+          const cPath = resolveZipPath(drawingPath, cRel.target);
+          const cBytes = entries.get(cPath);
+          if (!cBytes) continue;
+          const parsed = parseBrowserChartXml(decoder.decode(cBytes), `chart-${idx}-${cSeq}`);
+          charts.push({
+            id: parsed.id,
+            type: parsed.type,
+            title: parsed.title,
+            dataRange: "",
+            series: parsed.series,
+            position: { x: 0, y: 0, width: 420, height: 240 },
+            options: {},
+          });
+        }
+      }
+    }
+    sheets.push({ id: `sheet-${idx}`, name: sheetName, cells, charts, objects });
+  }
+
+  if (sheets.length === 0) throw new Error("Invalid XLSX file: workbook contains no sheets.");
+  const state: SpreadsheetArtifactState = { activeSheetId: sheets[0].id, sheets };
+  evaluateWorkbookFormulas(state);
+  return state;
+}
+
+export async function parsePptxBytesToState(bytes: Uint8Array): Promise<PresentationArtifactState> {
+  const entries = await readZipEntriesBrowser(bytes);
+  const decoder = new TextDecoder("utf-8");
+  const presBytes = entries.get("ppt/presentation.xml");
+  if (!presBytes) throw new Error("Invalid PPTX file: missing ppt/presentation.xml.");
+  const presXml = decoder.decode(presBytes);
+  const presRels = parseZipRelationships(entries.get("ppt/_rels/presentation.xml.rels") ? decoder.decode(entries.get("ppt/_rels/presentation.xml.rels")!) : "");
+
+  const EMU_PER_PX = 9525;
+  let emuScale = 1 / EMU_PER_PX;
+  const sldSzMatch = presXml.match(/<p:sldSz\b([^>]*)\/?>/);
+  if (sldSzMatch) {
+    const sz = parseXmlAttributes(sldSzMatch[1]);
+    const cx = Number(sz.cx || 9144000);
+    if (cx > 9_600_000) emuScale = 800 / cx;
+  }
+
+  const slideTargets: string[] = [];
+  const sldIdRe = /<p:sldId\b([^>]*)\/?>/g;
+  let sidm: RegExpExecArray | null;
+  while ((sidm = sldIdRe.exec(presXml)) !== null) {
+    const a = parseXmlAttributes(sidm[1]);
+    const rel = presRels.get(a["r:id"] || a.id || "");
+    if (rel) slideTargets.push(resolveZipPath("ppt/presentation.xml", rel.target));
+  }
+
+  const slides: PresentationSlideRecord[] = [];
+  slideTargets.forEach((slidePath, idx) => {
+    const sBytes = entries.get(slidePath);
+    if (!sBytes) return;
+    const sXml = decoder.decode(sBytes);
+    const sRelsPath = slidePath.replace(/\/([^/]+)$/, "/_rels/$1.rels");
+    const sRels = parseZipRelationships(entries.get(sRelsPath) ? decoder.decode(entries.get(sRelsPath)!) : "");
+
+    let background = "#ffffff";
+    const bgMatch = sXml.match(/<p:bg\b[\s\S]*?<\/p:bg>/);
+    if (bgMatch) {
+      const solid = bgMatch[0].match(/<a:solidFill>[\s\S]*?<a:srgbClr\b[^>]*val="([0-9A-Fa-f]{6})"/);
+      if (solid) background = `#${solid[1].toLowerCase()}`;
+    }
+
+    let speakerNotes = "";
+    for (const rel of sRels.values()) {
+      if (!rel.type.includes("/notesSlide")) continue;
+      const nPath = resolveZipPath(slidePath, rel.target);
+      const nBytes = entries.get(nPath);
+      if (nBytes) {
+        const nXml = decoder.decode(nBytes);
+        const tParts: string[] = [];
+        const tRe = /<a:t>([\s\S]*?)<\/a:t>/g;
+        let tm: RegExpExecArray | null;
+        while ((tm = tRe.exec(nXml)) !== null) tParts.push(decodeXmlText(tm[1]));
+        speakerNotes = tParts.join("\n").trim();
+      }
+      break;
+    }
+
+    const elements: SlideElementRecord[] = [];
+    const spTree = (sXml.match(/<p:spTree\b[\s\S]*?<\/p:spTree>/) || [])[0] || sXml;
+    const elRe = /<(p:sp|p:pic|p:graphicFrame)\b[\s\S]*?<\/\1>/g;
+    let em: RegExpExecArray | null;
+    let seq = 0;
+    while ((em = elRe.exec(spTree)) !== null) {
+      seq += 1;
+      const tag = em[1];
+      const block = em[0];
+      const xfrmBody = (block.match(/<(?:a|p):xfrm\b[^>]*>([\s\S]*?)<\/(?:a|p):xfrm>/) || [])[1] || "";
+      const off = parseXmlAttributes((xfrmBody.match(/<a:off\b([^>]*)\/?>/) || [])[1] || "");
+      const ext = parseXmlAttributes((xfrmBody.match(/<a:ext\b([^>]*)\/?>/) || [])[1] || "");
+      const x = Math.round((Number(off.x) || 0) * emuScale);
+      const y = Math.round((Number(off.y) || 0) * emuScale);
+      const width = Math.max(20, Math.round((Number(ext.cx) || 320 * EMU_PER_PX) * emuScale));
+      const height = Math.max(20, Math.round((Number(ext.cy) || 120 * EMU_PER_PX) * emuScale));
+      const cNv = parseXmlAttributes((block.match(/<p:cNvPr\b([^>]*)\/?>/) || [])[1] || "");
+      const elId = cNv.name || `el-${idx + 1}-${seq}`;
+
+      if (tag === "p:pic") {
+        const blip = parseXmlAttributes((block.match(/<a:blip\b([^>]*)\/?>/) || [])[1] || "");
+        let src = "";
+        if (blip["r:embed"]) {
+          const rel = sRels.get(blip["r:embed"]);
+          if (rel) {
+            const mPath = resolveZipPath(slidePath, rel.target);
+            const mBytes = entries.get(mPath);
+            if (mBytes) src = `data:${guessMimeFromMediaPath(mPath)};base64,${bytesToBase64(mBytes)}`;
+          }
+        } else if (blip["r:link"]) {
+          const rel = sRels.get(blip["r:link"]);
+          if (rel) src = rel.target;
+        }
+        const srMatch = block.match(/<a:srcRect\b([^>]*)\/?>/);
+        const crop = srMatch
+          ? (() => {
+              const cr = parseXmlAttributes(srMatch[1]);
+              return {
+                left: Math.max(0, Math.min(1, (Number(cr.l) || 0) / 100000)),
+                top: Math.max(0, Math.min(1, (Number(cr.t) || 0) / 100000)),
+                right: Math.max(0, Math.min(1, (Number(cr.r) || 0) / 100000)),
+                bottom: Math.max(0, Math.min(1, (Number(cr.b) || 0) / 100000)),
+              };
+            })()
+          : undefined;
+        elements.push({ id: elId, kind: "image", x, y, width, height, src, alt: cNv.descr || "", ...(crop ? { crop } : {}) });
+        continue;
+      }
+
+      if (tag === "p:graphicFrame") {
+        const cMatch = block.match(/<c:chart\b[^>]*r:id="([^"]+)"/);
+        if (cMatch) {
+          const rel = sRels.get(cMatch[1]);
+          if (rel) {
+            const cPath = resolveZipPath(slidePath, rel.target);
+            const cBytes = entries.get(cPath);
+            if (cBytes) {
+              const parsed = parseBrowserChartXml(decoder.decode(cBytes), elId);
+              elements.push({
+                id: elId,
+                kind: "chart",
+                chartType: parsed.type,
+                title: parsed.title || cNv.name || "",
+                series: parsed.series,
+                x,
+                y,
+                width,
+                height,
+              });
+            }
+          }
+        }
+        continue;
+      }
+
+      const spPr = (block.match(/<p:spPr\b[\s\S]*?<\/p:spPr>/) || [])[0] || "";
+      const isTxBox = /<p:cNvSpPr\b[^>]*txBox="(?:1|true)"/i.test(block);
+      const geom = (spPr.match(/<a:prstGeom\b[^>]*prst="([^"]+)"/) || [])[1] || "rect";
+      const spPrNoLn = spPr.replace(/<a:ln\b[\s\S]*?<\/a:ln>/g, "");
+      const fillMatch = spPrNoLn.match(/<a:solidFill>[\s\S]*?<a:srgbClr\b[^>]*val="([0-9A-Fa-f]{6})"/);
+      const fill = fillMatch ? `#${fillMatch[1].toLowerCase()}` : undefined;
+      const txBody = (block.match(/<p:txBody\b[\s\S]*?<\/p:txBody>/) || [])[0] || "";
+      const paragraphs: string[] = [];
+      let fontSize: number | undefined;
+      let color: string | undefined;
+      const pRe = /<a:p\b[\s\S]*?<\/a:p>/g;
+      let pm: RegExpExecArray | null;
+      while ((pm = pRe.exec(txBody)) !== null) {
+        const rPr = pm[0].match(/<a:rPr\b([^>]*)(?:\/>|>([\s\S]*?)<\/a:rPr>)/);
+        if (rPr) {
+          const ra = parseXmlAttributes(rPr[1]);
+          if (fontSize === undefined && ra.sz) fontSize = Number(ra.sz) / 100;
+          if (!color) {
+            const cm = (rPr[2] || "").match(/<a:srgbClr\b[^>]*val="([0-9A-Fa-f]{6})"/);
+            if (cm) color = `#${cm[1].toLowerCase()}`;
+          }
+        }
+        const runs: string[] = [];
+        const tRe = /<a:t>([\s\S]*?)<\/a:t>/g;
+        let tm: RegExpExecArray | null;
+        while ((tm = tRe.exec(pm[0])) !== null) runs.push(decodeXmlText(tm[1]));
+        paragraphs.push(runs.join(""));
+      }
+      const text = paragraphs.join("\n");
+      const kind: SlideElementRecord["kind"] = isTxBox || (!fill && geom === "rect" && text.length > 0) ? "text" : "shape";
+      elements.push({
+        id: elId,
+        kind,
+        x,
+        y,
+        width,
+        height,
+        ...(kind === "shape" ? { shape: geom.toLowerCase() === "ellipse" ? "ellipse" : geom.toLowerCase() === "roundrect" ? "rounded" : "rect" } : {}),
+        ...(fill ? { fill } : {}),
+        ...(text || kind === "text" ? { text } : {}),
+        ...(fontSize ? { fontSize } : {}),
+        ...(color ? { color } : {}),
+      });
+    }
+
+    slides.push({ id: `slide-${idx + 1}`, background, elements, speakerNotes });
+  });
+
+  if (slides.length === 0) throw new Error("Invalid PPTX file: presentation contains no slides.");
+  return { activeSlideId: slides[0].id, slides };
+}
+
+export function buildXlsxBytesFromState(wb: SpreadsheetArtifactState): Uint8Array {
+  evaluateWorkbookFormulas(wb);
+  const encoder = new TextEncoder();
+  const sheetsXml: string[] = [];
+  const relsXml: string[] = [];
+  const overridesXml: string[] = [];
+  const extra: Array<{ name: string; data: Uint8Array }> = [];
+
+  wb.sheets.forEach((sheet, idx) => {
+    const n = idx + 1;
+    sheetsXml.push(`<sheet name="${escapeXmlText(sheet.name)}" sheetId="${n}" r:id="rId${n}"/>`);
+    relsXml.push(`<Relationship Id="rId${n}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${n}.xml"/>`);
+    overridesXml.push(`<Override PartName="/xl/worksheets/sheet${n}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`);
+
+    const byRow = new Map<number, Array<{ col: number; ref: string; cell: SpreadsheetCellRecord }>>();
+    for (const [ref, cell] of Object.entries(sheet.cells || {})) {
+      const p = parseCellRef(ref);
+      if (!p) continue;
+      const list = byRow.get(p.row + 1) ?? [];
+      list.push({ col: p.col, ref: p.canonical, cell });
+      byRow.set(p.row + 1, list);
+    }
+    const rowXml = [...byRow.keys()].sort((a, b) => a - b).map((rowNum) => {
+      const rowCells = byRow.get(rowNum)!.sort((a, b) => a.col - b.col).map(({ ref, cell }) => {
+        const val = cell.computed !== undefined && cell.computed !== null ? cell.computed : cell.value;
+        const fTag = typeof cell.formula === "string" && cell.formula.startsWith("=") ? `<f>${escapeXmlText(cell.formula.slice(1))}</f>` : "";
+        if (typeof val === "number" && Number.isFinite(val)) return `<c r="${ref}">${fTag}<v>${val}</v></c>`;
+        if (typeof val === "boolean") return `<c r="${ref}" t="b">${fTag}<v>${val ? 1 : 0}</v></c>`;
+        if (val === null || val === undefined) return fTag ? `<c r="${ref}">${fTag}</c>` : "";
+        if (fTag) return `<c r="${ref}" t="str">${fTag}<v>${escapeXmlText(String(val))}</v></c>`;
+        return `<c r="${ref}" t="inlineStr"><is><t>${escapeXmlText(String(val))}</t></is></c>`;
+      }).join("");
+      return `<row r="${rowNum}">${rowCells}</row>`;
+    }).join("");
+    extra.push({
+      name: `xl/worksheets/sheet${n}.xml`,
+      data: encoder.encode(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${rowXml}</sheetData></worksheet>`),
+    });
+  });
+
+  return buildStoredZipBytes([
+    {
+      name: "[Content_Types].xml",
+      data: encoder.encode(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>${overridesXml.join("")}</Types>`),
+    },
+    {
+      name: "_rels/.rels",
+      data: encoder.encode(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`),
+    },
+    {
+      name: "xl/workbook.xml",
+      data: encoder.encode(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${sheetsXml.join("")}</sheets></workbook>`),
+    },
+    {
+      name: "xl/_rels/workbook.xml.rels",
+      data: encoder.encode(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${relsXml.join("")}</Relationships>`),
+    },
+    ...extra,
+  ]);
+}
+
+export function buildPptxBytesFromState(deck: PresentationArtifactState): Uint8Array {
+  const encoder = new TextEncoder();
+  const EMU = 9525;
+  const sldIds: string[] = [];
+  const presRels: string[] = [];
+  const overrides: string[] = [];
+  const extra: Array<{ name: string; data: Uint8Array }> = [];
+
+  deck.slides.forEach((slide, idx) => {
+    const n = idx + 1;
+    sldIds.push(`<p:sldId id="${255 + n}" r:id="rId${n}"/>`);
+    presRels.push(`<Relationship Id="rId${n}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide${n}.xml"/>`);
+    overrides.push(`<Override PartName="/ppt/slides/slide${n}.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>`);
+    const slideRels: string[] = [];
+    const bgHex = /^#([0-9a-f]{6})$/i.exec((slide.background || "").trim())?.[1]?.toUpperCase();
+    const bgXml = bgHex ? `<p:bg><p:bgPr><a:solidFill><a:srgbClr val="${bgHex}"/></a:solidFill><a:effectLst/></p:bgPr></p:bg>` : "";
+
+    const elsXml = (slide.elements || []).map((el, ei) => {
+      const idNum = ei + 2;
+      const xfrm = `<a:xfrm><a:off x="${Math.max(0, Math.round((el.x || 0) * EMU))}" y="${Math.max(0, Math.round((el.y || 0) * EMU))}"/><a:ext cx="${Math.max(EMU, Math.round((el.width || 280) * EMU))}" cy="${Math.max(EMU, Math.round((el.height || 100) * EMU))}"/></a:xfrm>`;
+      if (el.kind === "shape") {
+        const prst = el.shape === "ellipse" ? "ellipse" : el.shape === "rounded" ? "roundRect" : "rect";
+        const fillHex = /^#([0-9a-f]{6})$/i.exec((el.fill || "").trim())?.[1]?.toUpperCase();
+        const fillXml = fillHex ? `<a:solidFill><a:srgbClr val="${fillHex}"/></a:solidFill>` : `<a:noFill/>`;
+        const tx = el.text ? `<p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>${escapeXmlText(el.text)}</a:t></a:r></a:p></p:txBody>` : "";
+        return `<p:sp><p:nvSpPr><p:cNvPr id="${idNum}" name="${escapeXmlText(el.id)}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr>${xfrm}<a:prstGeom prst="${prst}"><a:avLst/></a:prstGeom>${fillXml}</p:spPr>${tx}</p:sp>`;
+      }
+      const colorHex = /^#([0-9a-f]{6})$/i.exec((el.color || "").trim())?.[1]?.toUpperCase() || "111827";
+      const sz = Math.round((el.fontSize || 18) * 100);
+      const paras = String(el.text || el.title || el.alt || "").split(/\r?\n/).map((line) => (
+        `<a:p><a:r><a:rPr lang="en-US" sz="${sz}"><a:solidFill><a:srgbClr val="${colorHex}"/></a:solidFill></a:rPr><a:t>${escapeXmlText(line)}</a:t></a:r></a:p>`
+      )).join("");
+      return `<p:sp><p:nvSpPr><p:cNvPr id="${idNum}" name="${escapeXmlText(el.id)}"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr>${xfrm}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/>${paras}</p:txBody></p:sp>`;
+    }).join("");
+
+    extra.push({
+      name: `ppt/slides/slide${n}.xml`,
+      data: encoder.encode(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld>${bgXml}<p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>${elsXml}</p:spTree></p:cSld></p:sld>`),
+    });
+
+    if (slide.speakerNotes) {
+      overrides.push(`<Override PartName="/ppt/notesSlides/notesSlide${n}.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml"/>`);
+      slideRels.push(`<Relationship Id="rIdNotes" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide${n}.xml"/>`);
+      extra.push({
+        name: `ppt/notesSlides/notesSlide${n}.xml`,
+        data: encoder.encode(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:notes xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/><p:sp><p:nvSpPr><p:cNvPr id="2" name="Notes"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>${escapeXmlText(slide.speakerNotes)}</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:notes>`),
+      });
+    }
+    extra.push({
+      name: `ppt/slides/_rels/slide${n}.xml.rels`,
+      data: encoder.encode(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${slideRels.join("")}</Relationships>`),
+    });
+  });
+
+  return buildStoredZipBytes([
+    {
+      name: "[Content_Types].xml",
+      data: encoder.encode(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>${overrides.join("")}</Types>`),
+    },
+    {
+      name: "_rels/.rels",
+      data: encoder.encode(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/></Relationships>`),
+    },
+    {
+      name: "ppt/presentation.xml",
+      data: encoder.encode(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst>${sldIds.join("")}</p:sldIdLst><p:sldSz cx="9144000" cy="5143500" type="screen16x9"/></p:presentation>`),
+    },
+    {
+      name: "ppt/_rels/presentation.xml.rels",
+      data: encoder.encode(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${presRels.join("")}</Relationships>`),
+    },
+    ...extra,
+  ]);
+}
+
+// ---------------------------------------------------------------------------
+// Local Fallback Engine (used strictly when Electron artifactSession IPC is absent)
+// ---------------------------------------------------------------------------
+
+const localSessions = new Map<string, ArtifactSessionSnapshot>();
+const localEventListeners = new Set<(event: ArtifactSessionEvent) => void>();
+const localPersistedFiles = new Map<string, { format: ArtifactSourceFormat; bytesBase64: string; updatedAt: number }>();
+
+export function getPersistedArtifactFile(filePath: string): { format: ArtifactSourceFormat; bytesBase64: string; updatedAt: number } | null {
+  const key = filePath.trim();
+  if (!key) return null;
+  return localPersistedFiles.get(key) ?? null;
+}
+
+export function clearPersistedArtifactFilesForTests(): void {
+  localPersistedFiles.clear();
+}
+
+export type ArtifactSessionCreateOptions = ArtifactSessionCreatePayload & {
+  sourceBytesBase64?: string;
+  sourceFormat?: ArtifactSourceFormat;
+  delimiter?: "," | "\t";
+};
+
+function inferClientSourceFormat(
+  artifactType: ArtifactSessionType,
+  sourceFormat?: ArtifactSourceFormat,
+  filePath?: string | null,
+  delimiter?: "," | "\t",
+): ArtifactSourceFormat {
+  if (sourceFormat) return sourceFormat;
+  if (delimiter === "\t") return "tsv";
+  const lower = (filePath ?? "").trim().toLowerCase();
+  if (lower.endsWith(".tsv")) return "tsv";
+  if (lower.endsWith(".csv")) return "csv";
+  if (lower.endsWith(".pptx")) return "pptx";
+  if (lower.endsWith(".xlsx") || lower.endsWith(".xlsm")) return "xlsx";
+  return artifactType === "presentation" ? "pptx" : "xlsx";
+}
+
+function createDefaultState(artifactType: ArtifactSessionType): unknown {
+  if (artifactType === "spreadsheet") {
+    return {
+      activeSheetId: "sheet-1",
+      sheets: [
+        {
+          id: "sheet-1",
+          name: "Sheet1",
+          cells: {},
+          charts: [],
+          objects: [],
+        },
+      ],
+    } satisfies SpreadsheetArtifactState;
+  }
+  if (artifactType === "presentation") {
+    return {
+      activeSlideId: "slide-1",
+      slides: [
+        {
+          id: "slide-1",
+          background: "#ffffff",
+          elements: [
+            {
+              id: "el-title-1",
+              kind: "text",
+              x: 64,
+              y: 72,
+              width: 680,
+              height: 96,
+              text: "Untitled Presentation",
+              fontSize: 32,
+              color: "#111827",
+            },
+          ],
+          speakerNotes: "",
+        },
+      ],
+    } satisfies PresentationArtifactState;
+  }
+  return { blocks: [] };
+}
+
+function validateStrictHostCrop(crop: unknown): SlideElementCrop | null {
+  if (crop === null || crop === undefined) return null;
+  if (typeof crop !== "object") throw new Error("Invalid presentation crop payload.");
+  const src = crop as Record<string, unknown>;
+  const out: SlideElementCrop = { top: 0, right: 0, bottom: 0, left: 0 };
+  for (const key of ["top", "right", "bottom", "left"] as const) {
+    if (src[key] !== undefined) {
+      const n = Number(src[key]);
+      if (!Number.isFinite(n) || n < 0 || n > 1) {
+        throw new Error(`Invalid presentation crop.${key} value (expected 0..1).`);
+      }
+      out[key] = n;
+    }
+  }
+  return out;
+}
+
+function applyLocalOp(session: ArtifactSessionSnapshot, op: Record<string, unknown> & { type: string }): Record<string, unknown> {
+  if (session.artifactType === "spreadsheet") {
+    const wb = session.state as SpreadsheetArtifactState;
+    const findSheet = (id?: unknown) => wb.sheets.find((s) => s.id === id) || wb.sheets[0];
+    switch (op.type) {
+      case "sheet.add": {
+        const id = typeof op.sheetId === "string" && op.sheetId.trim() ? op.sheetId.trim() : `sheet-${wb.sheets.length + 1}-${Date.now().toString(36)}`;
+        const name = typeof op.name === "string" && op.name.trim() ? op.name.trim() : `Sheet${wb.sheets.length + 1}`;
+        wb.sheets.push({ id, name, cells: {}, charts: [], objects: [] });
+        wb.activeSheetId = id;
+        return { applied: true, sheetId: id };
+      }
+      case "sheet.rename": {
+        const s = findSheet(op.sheetId);
+        if (!s || typeof op.name !== "string" || !op.name.trim()) return { applied: false };
+        s.name = op.name.trim();
+        return { applied: true, sheetId: s.id };
+      }
+      case "sheet.delete": {
+        if (wb.sheets.length <= 1) throw new Error("Workbook must retain at least one sheet.");
+        wb.sheets = wb.sheets.filter((s) => s.id !== op.sheetId);
+        if (wb.activeSheetId === op.sheetId) wb.activeSheetId = wb.sheets[0].id;
+        return { applied: true };
+      }
+      case "cell.set": {
+        const s = findSheet(op.sheetId);
+        const parsed = parseCellRef(String(op.cell || ""));
+        if (!s || !parsed) throw new Error(`Invalid cell ref: ${String(op.cell || "")}`);
+        const formula = typeof op.formula === "string" && op.formula.trim()
+          ? op.formula.trim()
+          : (typeof op.value === "string" && op.value.trim().startsWith("=") ? op.value.trim() : null);
+        const existing = s.cells[parsed.canonical];
+        s.cells[parsed.canonical] = {
+          value: formula ? null : ((op.value as string | number | boolean | null) ?? null),
+          formula,
+          computed: null,
+          style: op.style && typeof op.style === "object"
+            ? { ...(existing?.style || {}), ...(op.style as Record<string, unknown>) }
+            : (existing?.style || null),
+        };
+        evaluateWorkbookFormulas(wb);
+        return { applied: true, cell: parsed.canonical, computed: s.cells[parsed.canonical].computed };
+      }
+      case "cell.clear": {
+        const s = findSheet(op.sheetId);
+        const parsed = parseCellRef(String(op.cell || ""));
+        if (!s || !parsed) return { applied: false };
+        delete s.cells[parsed.canonical];
+        evaluateWorkbookFormulas(wb);
+        return { applied: true };
+      }
+      case "cell.style": {
+        const s = findSheet(op.sheetId);
+        const parsed = parseCellRef(String(op.cell || ""));
+        if (!s || !parsed || !op.style || typeof op.style !== "object") return { applied: false };
+        const existing = s.cells[parsed.canonical] ?? { value: null, formula: null, computed: null, style: null };
+        existing.style = { ...(existing.style || {}), ...(op.style as Record<string, unknown>) };
+        s.cells[parsed.canonical] = existing;
+        return { applied: true };
+      }
+      case "chart.upsert": {
+        const s = findSheet(op.sheetId);
+        const chart = op.chart as Partial<SpreadsheetChartRecord> | undefined;
+        if (!s || !chart) return { applied: false };
+        const id = chart.id?.trim() || `chart-${Date.now().toString(36)}`;
+        const record: SpreadsheetChartRecord = {
+          id,
+          type: (SUPPORTED_ARTIFACT_CHART_TYPES.includes(chart.type as ArtifactChartType) ? chart.type : "bar") as ArtifactChartType,
+          title: chart.title || "",
+          dataRange: chart.dataRange || "",
+          series: Array.isArray(chart.series) ? chart.series : [],
+          position: chart.position ?? { x: 0, y: 0, width: 420, height: 240 },
+          options: chart.options ?? {},
+        };
+        const idx = s.charts.findIndex((c) => c.id === id);
+        if (idx >= 0) s.charts[idx] = record;
+        else s.charts.push(record);
+        return { applied: true, chartId: id };
+      }
+      case "chart.delete": {
+        const s = findSheet(op.sheetId);
+        if (!s) return { applied: false };
+        s.charts = s.charts.filter((c) => c.id !== op.chartId);
+        return { applied: true };
+      }
+      case "object.upsert": {
+        const s = findSheet(op.sheetId);
+        const obj = op.object as Partial<SpreadsheetObjectRecord> | undefined;
+        if (!s || !obj || !obj.kind) return { applied: false };
+        const id = obj.id?.trim() || `obj-${Date.now().toString(36)}`;
+        const record: SpreadsheetObjectRecord = {
+          id,
+          kind: obj.kind,
+          src: obj.src,
+          alt: obj.alt,
+          text: obj.text,
+          label: obj.label,
+          checked: obj.checked,
+          linkedCell: obj.linkedCell,
+          position: obj.position ?? { x: 0, y: 0, width: 160, height: 48 },
+        };
+        const idx = s.objects.findIndex((o) => o.id === id);
+        if (idx >= 0) s.objects[idx] = record;
+        else s.objects.push(record);
+        return { applied: true, objectId: id };
+      }
+      case "object.delete": {
+        const s = findSheet(op.sheetId);
+        if (!s) return { applied: false };
+        s.objects = s.objects.filter((o) => o.id !== op.objectId);
+        return { applied: true };
+      }
+      default:
+        throw new Error(`Unsupported spreadsheet op: ${op.type}`);
+    }
+  }
+
+  if (session.artifactType === "presentation") {
+    const deck = session.state as PresentationArtifactState;
+    const findSlide = (id?: unknown) => deck.slides.find((s) => s.id === id) || deck.slides[0];
+    switch (op.type) {
+      case "slide.add": {
+        const id = typeof op.slideId === "string" && op.slideId.trim()
+          ? op.slideId.trim()
+          : `slide-${deck.slides.length + 1}-${Date.now().toString(36)}`;
+        const slide: PresentationSlideRecord = {
+          id,
+          background: sanitizeCssBackground(op.background),
+          elements: [],
+          speakerNotes: typeof op.speakerNotes === "string" ? op.speakerNotes : "",
+        };
+        const idx = typeof op.index === "number" && op.index >= 0 && op.index <= deck.slides.length
+          ? op.index
+          : deck.slides.length;
+        deck.slides.splice(idx, 0, slide);
+        deck.activeSlideId = id;
+        return { applied: true, slideId: id, index: idx };
+      }
+      case "slide.delete": {
+        if (deck.slides.length <= 1) throw new Error("Presentation must retain at least one slide.");
+        deck.slides = deck.slides.filter((s) => s.id !== op.slideId);
+        if (deck.activeSlideId === op.slideId) deck.activeSlideId = deck.slides[0].id;
+        return { applied: true };
+      }
+      case "slide.reorder": {
+        if (!Array.isArray(op.order)) return { applied: false };
+        const map = new Map(deck.slides.map((s) => [s.id, s]));
+        const next: PresentationSlideRecord[] = [];
+        for (const id of op.order) {
+          const s = map.get(String(id));
+          if (s) {
+            next.push(s);
+            map.delete(String(id));
+          }
+        }
+        for (const rem of map.values()) next.push(rem);
+        deck.slides = next;
+        return { applied: true };
+      }
+      case "slide.setSpeakerNotes": {
+        const slide = findSlide(op.slideId);
+        if (!slide) return { applied: false };
+        slide.speakerNotes = typeof op.speakerNotes === "string" ? op.speakerNotes : "";
+        return { applied: true };
+      }
+      case "slide.updateBackground": {
+        const slide = findSlide(op.slideId);
+        if (!slide) return { applied: false };
+        slide.background = sanitizeCssBackground(op.background);
+        return { applied: true };
+      }
+      case "element.upsert": {
+        const slide = findSlide(op.slideId);
+        const el = op.element as Partial<SlideElementRecord> | undefined;
+        if (!slide || !el || !el.kind) return { applied: false };
+        const id = el.id?.trim() || `el-${Date.now().toString(36)}`;
+        const idx = slide.elements.findIndex((item) => item.id === id);
+        const existing = idx >= 0 ? slide.elements[idx] : undefined;
+        const validatedCrop = el.crop !== undefined ? validateStrictHostCrop(el.crop) : (existing?.crop ?? null);
+        const merged: SlideElementRecord = {
+          ...(existing || {}),
+          ...el,
+          id,
+          kind: el.kind,
+          x: Number.isFinite(Number(el.x)) ? Number(el.x) : (existing?.x ?? 60),
+          y: Number.isFinite(Number(el.y)) ? Number(el.y) : (existing?.y ?? 60),
+          width: Number.isFinite(Number(el.width)) ? Number(el.width) : (existing?.width ?? 280),
+          height: Number.isFinite(Number(el.height)) ? Number(el.height) : (existing?.height ?? 140),
+          ...(validatedCrop ? { crop: validatedCrop } : {}),
+        };
+        if (idx >= 0) slide.elements[idx] = merged;
+        else slide.elements.push(merged);
+        return { applied: true, elementId: id };
+      }
+      case "element.delete": {
+        const slide = findSlide(op.slideId);
+        if (!slide) return { applied: false };
+        slide.elements = slide.elements.filter((e) => e.id !== op.elementId);
+        return { applied: true };
+      }
+      default:
+        throw new Error(`Unsupported presentation op: ${op.type}`);
+    }
+  }
+  return { applied: false };
+}
+
+export interface ArtifactSessionHandle<TState> {
+  mode: "desktop-host" | "local-browser";
+  snapshot: ArtifactSessionSnapshot<TState>;
+}
+
+export const artifactSessionClient = {
+  hasDesktopHost(): boolean {
+    return typeof desktop()?.artifactSession?.create === "function";
+  },
+
+  async create<TState>(payload: ArtifactSessionCreateOptions): Promise<ArtifactSessionHandle<TState>> {
+    const api = desktop()?.artifactSession;
+    if (api && typeof api.create === "function") {
+      if (typeof api.ensureHost === "function") {
+        await api.ensureHost();
+      }
+      const snapshot = await api.create<TState>(payload as ArtifactSessionCreatePayload);
+      return { mode: "desktop-host", snapshot };
+    }
+    const id = payload.sessionId?.trim() || `local-art-${Date.now().toString(36)}`;
+    const now = Date.now();
+    let resolvedState: unknown = payload.initialState;
+    const normalizedPath = payload.filePath?.trim() || null;
+
+    if (!resolvedState) {
+      const persisted = normalizedPath ? localPersistedFiles.get(normalizedPath) : undefined;
+      const effectiveBase64 = persisted?.bytesBase64 ?? payload.sourceBytesBase64;
+      const effectiveFormat = persisted?.format ?? inferClientSourceFormat(
+        payload.artifactType,
+        payload.sourceFormat,
+        normalizedPath,
+        payload.delimiter,
+      );
+      if (effectiveBase64 && effectiveBase64.trim()) {
+        const bytes = base64ToBytes(effectiveBase64);
+        if (payload.artifactType === "spreadsheet") {
+          if (effectiveFormat === "csv" || effectiveFormat === "tsv") {
+            const text = new TextDecoder("utf-8").decode(bytes);
+            resolvedState = buildInitialSpreadsheetFromCsv(text, "Sheet1", {
+              delimiter: effectiveFormat === "tsv" || payload.delimiter === "\t" ? "\t" : ",",
+            });
+          } else {
+            resolvedState = await parseXlsxBytesToState(bytes);
+          }
+        } else if (payload.artifactType === "presentation") {
+          resolvedState = await parsePptxBytesToState(bytes);
+        }
+      }
+    }
+
+    const state = (resolvedState ?? createDefaultState(payload.artifactType)) as TState;
+    const snapshot: ArtifactSessionSnapshot<TState> = {
+      sessionId: id,
+      artifactType: payload.artifactType,
+      title: payload.title?.trim() || (payload.artifactType === "spreadsheet" ? "Untitled Workbook" : "Untitled Presentation"),
+      filePath: normalizedPath,
+      revision: 0,
+      lamportClock: 0,
+      dirty: false,
+      paused: false,
+      pauseReason: null,
+      syncState: "synced",
+      lastSavedRevision: 0,
+      limits: { maxOps: 2000, maxBytes: 4 * 1024 * 1024, opCount: 0, estimatedBytes: 0 },
+      annotations: [],
+      createdAt: now,
+      updatedAt: now,
+      state: JSON.parse(JSON.stringify(state)) as TState,
+    };
+    localSessions.set(id, snapshot as ArtifactSessionSnapshot);
+    return { mode: "local-browser", snapshot };
+  },
+
+  async get<TState>(sessionId: string): Promise<ArtifactSessionSnapshot<TState> | null> {
+    const api = desktop()?.artifactSession;
+    if (api && typeof api.get === "function") {
+      return api.get<TState>(sessionId);
+    }
+    const local = localSessions.get(sessionId);
+    return local ? (JSON.parse(JSON.stringify(local)) as ArtifactSessionSnapshot<TState>) : null;
+  },
+
+  async applyOps<TState>(
+    sessionId: string,
+    ops: Array<Record<string, unknown> & { type: string }>,
+    actorId = "viewer:renderer",
+  ): Promise<ArtifactSessionApplyOpsResult<TState>> {
+    const api = desktop()?.artifactSession;
+    if (api && typeof api.applyOps === "function") {
+      return api.applyOps<TState>({ sessionId, ops, actorId });
+    }
+    const session = localSessions.get(sessionId);
+    if (!session) throw new Error(`Artifact session not found: ${sessionId}`);
+    const results = ops.map((op) => applyLocalOp(session, op));
+    session.revision += 1;
+    session.lamportClock += ops.length;
+    session.dirty = true;
+    session.syncState = "dirty";
+    session.updatedAt = Date.now();
+    session.limits.opCount += ops.length;
+    const snapshot = JSON.parse(JSON.stringify(session)) as ArtifactSessionSnapshot<TState>;
+    for (const listener of localEventListeners) {
+      listener({ event: "session.patched", sessionId, revision: session.revision, dirty: true, snapshot });
+    }
+    return {
+      sessionId,
+      revision: session.revision,
+      lamportClock: session.lamportClock,
+      dirty: session.dirty,
+      results,
+      snapshot,
+    };
+  },
+
+  async markSaved(
+    sessionId: string,
+    options?: {
+      persistLocalBytes?: (payload: { filePath: string; format: ArtifactSourceFormat; bytes: Uint8Array; bytesBase64: string }) => Promise<void>;
+    },
+  ): Promise<ArtifactSessionSnapshot> {
+    const api = desktop()?.artifactSession;
+    if (api && typeof api.markSaved === "function") {
+      return api.markSaved(sessionId);
+    }
+    const session = localSessions.get(sessionId);
+    if (!session) throw new Error(`Artifact session not found: ${sessionId}`);
+
+    if (session.filePath) {
+      const fmt = inferClientSourceFormat(session.artifactType, undefined, session.filePath);
+      let bytes: Uint8Array;
+      if (session.artifactType === "spreadsheet") {
+        const wb = session.state as SpreadsheetArtifactState;
+        if (fmt === "csv" || fmt === "tsv") {
+          const sheet = wb.sheets.find((s) => s.id === wb.activeSheetId) || wb.sheets[0];
+          const text = sheet ? exportSheetToCsv(sheet, fmt === "tsv" ? "\t" : ",") : "";
+          bytes = new TextEncoder().encode(text);
+        } else {
+          bytes = buildXlsxBytesFromState(wb);
+        }
+      } else if (session.artifactType === "presentation") {
+        bytes = buildPptxBytesFromState(session.state as PresentationArtifactState);
+      } else {
+        bytes = new TextEncoder().encode(JSON.stringify(session, null, 2));
+      }
+      const bytesBase64 = bytesToBase64(bytes);
+      if (options?.persistLocalBytes) {
+        await options.persistLocalBytes({ filePath: session.filePath, format: fmt, bytes, bytesBase64 });
+      }
+      localPersistedFiles.set(session.filePath, { format: fmt, bytesBase64, updatedAt: Date.now() });
+    }
+
+    session.dirty = false;
+    session.lastSavedRevision = session.revision;
+    session.syncState = "synced";
+    session.updatedAt = Date.now();
+    const savedSnapshot = JSON.parse(JSON.stringify(session)) as ArtifactSessionSnapshot;
+    for (const listener of localEventListeners) {
+      listener({ event: "session.saved", sessionId, revision: session.revision, dirty: false, snapshot: savedSnapshot });
+    }
+    return savedSnapshot;
+  },
+
+  async retrySync<TState>(sessionId: string): Promise<ArtifactSessionSnapshot<TState>> {
+    const api = desktop()?.artifactSession;
+    if (api && typeof api.retrySync === "function") {
+      return api.retrySync<TState>(sessionId);
+    }
+    const session = localSessions.get(sessionId);
+    if (!session) throw new Error(`Artifact session not found: ${sessionId}`);
+    session.syncState = session.dirty ? "dirty" : "synced";
+    return JSON.parse(JSON.stringify(session)) as ArtifactSessionSnapshot<TState>;
+  },
+
+  async exportSession(
+    sessionId: string,
+    format: "xlsx" | "pptx" | "html" | "json",
+  ): Promise<ArtifactSessionExportResult> {
+    const api = desktop()?.artifactSession;
+    if (api && typeof api.export === "function") {
+      return api.export({ sessionId, format });
+    }
+    const session = localSessions.get(sessionId);
+    if (!session) throw new Error(`Artifact session not found: ${sessionId}`);
+    if (format === "xlsx" && session.artifactType === "spreadsheet") {
+      const bytes = buildXlsxBytesFromState(session.state as SpreadsheetArtifactState);
+      return {
+        sessionId,
+        artifactType: session.artifactType,
+        format: "xlsx",
+        mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        revision: session.revision,
+        sizeBytes: bytes.byteLength,
+        dataBase64: bytesToBase64(bytes),
+      };
+    }
+    if (format === "pptx" && session.artifactType === "presentation") {
+      const bytes = buildPptxBytesFromState(session.state as PresentationArtifactState);
+      return {
+        sessionId,
+        artifactType: session.artifactType,
+        format: "pptx",
+        mimeType: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        revision: session.revision,
+        sizeBytes: bytes.byteLength,
+        dataBase64: bytesToBase64(bytes),
+      };
+    }
+    const content = JSON.stringify(session, null, 2);
+    const bytes = new TextEncoder().encode(content);
+    return {
+      sessionId,
+      artifactType: session.artifactType,
+      format: "json",
+      mimeType: "application/json",
+      revision: session.revision,
+      sizeBytes: bytes.byteLength,
+      dataBase64: bytesToBase64(bytes),
+    };
+  },
+
+  async close(sessionId: string): Promise<void> {
+    const api = desktop()?.artifactSession;
+    if (api && typeof api.close === "function") {
+      await api.close(sessionId);
+      return;
+    }
+    localSessions.delete(sessionId);
+  },
+
+  async openSlideshow(payload: {
+    sessionId: string;
+    title?: string;
+    slides: PresentationSlideRecord[];
+    currentSlideIndex?: number;
+    withNotes?: boolean;
+    fullscreen?: boolean;
+  }): Promise<ArtifactSlideshowState> {
+    const api = desktop()?.artifactSession;
+    if (api && typeof api.openSlideshow === "function") {
+      return api.openSlideshow(payload);
+    }
+    return {
+      sessionId: payload.sessionId,
+      type: "opened",
+      open: true,
+      stageWindowOpen: true,
+      notesWindowOpen: Boolean(payload.withNotes),
+      title: payload.title,
+      currentSlideIndex: payload.currentSlideIndex ?? 0,
+      totalSlides: payload.slides.length,
+      withNotes: Boolean(payload.withNotes),
+      fullscreen: Boolean(payload.fullscreen),
+    };
+  },
+
+  async syncSlideshow(payload: {
+    sessionId: string;
+    slides?: PresentationSlideRecord[];
+    currentSlideIndex?: number;
+    withNotes?: boolean;
+    fullscreen?: boolean;
+  }): Promise<ArtifactSlideshowState | null> {
+    const api = desktop()?.artifactSession;
+    if (api && typeof api.syncSlideshow === "function") {
+      return api.syncSlideshow(payload);
+    }
+    return {
+      sessionId: payload.sessionId,
+      type: "synced",
+      open: true,
+      stageWindowOpen: true,
+      notesWindowOpen: Boolean(payload.withNotes),
+      currentSlideIndex: payload.currentSlideIndex ?? 0,
+      totalSlides: payload.slides?.length ?? 1,
+      withNotes: payload.withNotes,
+      fullscreen: payload.fullscreen,
+    };
+  },
+
+  async closeSlideshow(sessionId: string): Promise<void> {
+    const api = desktop()?.artifactSession;
+    if (api && typeof api.closeSlideshow === "function") {
+      await api.closeSlideshow(sessionId);
+    }
+  },
+
+  onEvent(callback: (event: ArtifactSessionEvent) => void): () => void {
+    const api = desktop()?.artifactSession;
+    if (api && typeof api.onEvent === "function") {
+      return api.onEvent(callback);
+    }
+    localEventListeners.add(callback);
+    return () => {
+      localEventListeners.delete(callback);
+    };
+  },
+
+  onSlideshowState(callback: (state: ArtifactSlideshowState) => void): () => void {
+    const api = desktop()?.artifactSession;
+    if (api && typeof api.onSlideshowState === "function") {
+      return api.onSlideshowState(callback);
+    }
+    return () => {};
+  },
+};

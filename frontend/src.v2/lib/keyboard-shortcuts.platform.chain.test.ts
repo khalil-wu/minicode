@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_SHORTCUT_BINDINGS,
+  getDefaultShortcutBindings,
   findShortcutConflict,
   findShortcutConflicts,
   formatShortcut,
@@ -157,5 +158,17 @@ describe("platform modifiers and the native shortcut contract", () => {
     const bindings = { ...DEFAULT_SHORTCUT_BINDINGS, clearComposer: ["Ctrl+Digit2"] };
     expect(hasNumberShortcutConflicts(bindings, "tabs", false)).toBe(false);
     expect(hasNumberShortcutConflicts(bindings, "tabs", true)).toBe(true);
+  });
+
+  it("A11Y-01: defaults browserBack/browserForward to Mod+ArrowLeft/Right on macOS and Alt+ArrowLeft/Right on Win/Linux", () => {
+    platform("MacIntel");
+    expect(getDefaultShortcutBindings().browserBack).toEqual(["Mod+ArrowLeft"]);
+    expect(getDefaultShortcutBindings().browserForward).toEqual(["Mod+ArrowRight"]);
+    platform("Win32");
+    expect(getDefaultShortcutBindings().browserBack).toEqual(["Alt+ArrowLeft"]);
+    expect(getDefaultShortcutBindings().browserForward).toEqual(["Alt+ArrowRight"]);
+    platform("Linux x86_64");
+    expect(getDefaultShortcutBindings().browserBack).toEqual(["Alt+ArrowLeft"]);
+    expect(getDefaultShortcutBindings().browserForward).toEqual(["Alt+ArrowRight"]);
   });
 });

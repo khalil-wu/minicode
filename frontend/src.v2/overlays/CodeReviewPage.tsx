@@ -1,0 +1,2621 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  AlertTriangle,
+  Check,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ExternalLink,
+  GitBranch,
+  GitMerge,
+  GitPullRequest,
+  LoaderCircle,
+  MessageSquare,
+  MessageSquarePlus,
+  Pencil,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Send,
+  Sparkles,
+  Trash2,
+  X,
+} from "../lib/icons";
+import { desktop, isDesktop, openExternal } from "../desktop/runtime";
+import { useI18n } from "../i18n";
+import {
+  closeCodeReview,
+  isSafeHttpUrl,
+  parsePullRequestUrl,
+  readViewedFiles,
+  writeViewedFiles,
+  type CodeReviewProvider,
+  type CodeReviewRouteState,
+  type PullRequestRouteRef,
+} from "../lib/code-review-navigation";
+import {
+  addWorkspacePullRequestPendingComment,
+  buildPullRequestIdentityKey,
+  checkoutWorkspacePullRequest,
+  clearPendingReviewState,
+  deleteWorkspacePullRequestComment,
+  deleteWorkspacePullRequestPendingComment,
+  discardWorkspacePullRequestPendingReview,
+  fetchConversationTranscriptPage,
+  fetchWorkspacePullRequestDetail,
+  fetchWorkspacePullRequestPendingReview,
+  fetchWorkspacePullRequests,
+  mergeWorkspacePullRequest,
+  parseUnifiedDiffPatch,
+  postWorkspacePullRequestComment,
+  readLinkedReviewThreadId,
+  readPendingReviewState,
+  resolveWorkspacePullRequestThread,
+  setWorkspacePullRequestAutoMerge,
+  submitWorkspacePullRequestReview,
+  updateWorkspacePullRequestComment,
+  updateWorkspacePullRequestDescription,
+  updateWorkspacePullRequestLabels,
+  updateWorkspacePullRequestPendingComment,
+  updateWorkspacePullRequestReviewers,
+  updateWorkspacePullRequestState,
+  writeLinkedReviewThreadId,
+  writePendingReviewState,
+  type PullRequestCommentSubjectType,
+  type PullRequestDiffSide,
+  type PullRequestFilterState,
+  type PullRequestMutationResult,
+  type PullRequestTargetIdentity,
+  type WorkspacePullRequestCheck,
+  type WorkspacePullRequestComment,
+  type WorkspacePullRequestDetail,
+  type WorkspacePullRequestItem,
+} from "../protocol/workspace-prs";
+import { getWebSocket } from "../hooks/useWebSocket";
+import { sendChatMessage } from "../chat/sendChatMessage";
+import { hydrateMessages, type BackendTranscriptMessage } from "../chat/transcriptHydration";
+import { sendClientCommand } from "../protocol/ws-outbox";
+import { threadMetadataRequest } from "../protocol/thread-metadata";
+import { useAppStore } from "../stores";
+import type { ChatMessage } from "../stores/types";
+import { showConfirm } from "./DialogService";
+import { pushToast } from "./ToastContainer";
+import {
+  PullRequestMergeModal,
+  PullRequestSidePanel,
+  PullRequestSubmitReviewModal,
+} from "./PullRequestWorkflowWidgets";
+import "./CodeReviewPage.css";
+
+const REACTION_EMOJIS = ["👍", "🚀", "❤️", "👀"] as const;
+const EMPTY_MESSAGES: ChatMessage[] = [];
+
+function createReviewConversationId(): string {
+  const randomPart = typeof globalThis.crypto?.randomUUID === "function"
+    ? globalThis.crypto.randomUUID().replace(/-/g, "").slice(0, 12)
+    : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+  return `conv_${randomPart}`;
+}
+
+function toggleTaskCheckbox(body: string, checkboxIndex: number): string {
+  let seen = 0;
+  return body.replace(/^(\s*[-*]\s+\[)([ xX])(\])/gm, (full, pre: string, state: string, post: string) => {
+    const idx = seen++;
+    if (idx !== checkboxIndex) return full;
+    return `${pre}${state === " " ? "x" : " "}${post}`;
+  });
+}
+
+function renderTaskChecklist(body: string, onToggle: (index: number) => void, disabled = false) {
+  const lines = body.split("\n");
+  let checkboxIndex = 0;
+  return (
+    <div style={{ display: "grid", gap: 4 }}>
+      {lines.map((line, i) => {
+        const match = line.match(/^(\s*[-*]\s+)\[([ xX])\]\s*(.*)$/);
+        if (match) {
+          const currentIdx = checkboxIndex++;
+          const checked = match[2].toLowerCase() === "x";
+          return (
+            <label key={i} style={{ display: "inline-flex", alignItems: "center", gap: 6, cursor: disabled ? "not-allowed" : "pointer" }}>
+              <input type="checkbox" checked={checked} disabled={disabled} onChange={() => onToggle(currentIdx)} />
+              <span style={{ textDecoration: checked ? "line-through" : undefined }}>{match[3]}</span>
+            </label>
+          );
+        }
+        return <span key={i}>{line}</span>;
+      })}
+    </div>
+  );
+}
+
+function formatCommentAnchorLabel(comment: WorkspacePullRequestComment, isEn: boolean): string {
+  if (!comment.path) return "";
+  if (typeof comment.line === "number" && comment.line >= 1) {
+    const lineRange = typeof comment.startLine === "number" && comment.startLine < comment.line
+      ? `${comment.startLine}-${comment.line}`
+      : `${comment.line}`;
+    const sideLabel = comment.side ? ` (${comment.side})` : "";
+    return `${comment.path}:${lineRange}${sideLabel}`;
+  }
+  return `${comment.path} (${isEn ? "file" : "文件级"})`;
+}
+
+function mergeCommentsWithPending(
+  remoteComments: WorkspacePullRequestComment[],
+  remotePendingComments: WorkspacePullRequestComment[],
+  localPendingComments: WorkspacePullRequestComment[],
+): WorkspacePullRequestComment[] {
+  const seenRemote = new Set<string>();
+  const merged: WorkspacePullRequestComment[] = [];
+
+  for (const item of remoteComments) {
+    merged.push(item);
+    seenRemote.add(item.id);
+    if (item.databaseId) seenRemote.add(item.databaseId);
+    if (item.nodeId) seenRemote.add(item.nodeId);
+  }
+
+  for (const item of remotePendingComments) {
+    const keys = [item.id, item.databaseId, item.nodeId].filter((v): v is string => Boolean(v));
+    if (keys.some((k) => seenRemote.has(k))) continue;
+    merged.push({ ...item, pending: true, remotePending: true });
+    for (const k of keys) seenRemote.add(k);
+  }
+
+  for (const item of localPendingComments) {
+    const keys = [item.id, item.databaseId, item.nodeId].filter((v): v is string => Boolean(v));
+    if (keys.some((k) => seenRemote.has(k))) continue;
+    merged.push({ ...item, pending: true });
+    for (const k of keys) seenRemote.add(k);
+  }
+
+  return merged;
+}
+
+function buildPullRequestResourceIdentity(
+  target: PullRequestTargetIdentity,
+  number: number,
+  workingDirectory: string,
+): string {
+  const host = (target.host || (target.provider === "gitlab" ? "gitlab.com" : "github.com")).toLowerCase();
+  if (target.owner && target.repo) {
+    return `${target.provider}:${host}:${target.owner.toLowerCase()}/${target.repo.toLowerCase()}#${number}`;
+  }
+  return `${target.provider}:${host}:${workingDirectory}#${number}`;
+}
+
+export function CodeReviewPage({
+  route,
+  onClose,
+}: {
+  route: CodeReviewRouteState;
+  onClose?: () => void;
+}) {
+  const { t: tr, locale } = useI18n();
+  const isEn = locale === "en-US";
+  const workingDirectory = useAppStore((s) => s.workingDirectory);
+  const conversations = useAppStore((s) => s.conversations);
+
+  const [provider, setProvider] = useState<CodeReviewProvider>(route.prRef?.provider ?? "github");
+  const [gitlabHost, setGitlabHost] = useState(route.prRef?.provider === "gitlab" ? route.prRef.host : "gitlab.com");
+  const [urlInput, setUrlInput] = useState(route.prRef?.url ?? "");
+  const [navigationPrRef, setNavigationPrRef] = useState<PullRequestRouteRef | null>(route.prRef);
+  const [activePrRef, setActivePrRef] = useState<PullRequestRouteRef | null>(route.prRef);
+
+  const [stateFilter, setStateFilter] = useState<PullRequestFilterState>("open");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [items, setItems] = useState<WorkspacePullRequestItem[]>([]);
+  const [listLoading, setListLoading] = useState(false);
+  const [listError, setListError] = useState("");
+  const [emptyReason, setEmptyReason] = useState("");
+
+  const [selectedNumber, setSelectedNumber] = useState<number | null>(
+    route.initialNumber ?? route.prRef?.number ?? null,
+  );
+  const [detail, setDetail] = useState<WorkspacePullRequestDetail | null>(null);
+  const [observedHeadSha, setObservedHeadSha] = useState<string | undefined>(undefined);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState("");
+
+  const [rightMode, setRightMode] = useState<"panel" | "chat">("panel");
+  const [mergeOpen, setMergeOpen] = useState(false);
+  const [reviewOpen, setReviewOpen] = useState(false);
+  const [busyAction, setBusyAction] = useState("");
+
+  const [editingDescription, setEditingDescription] = useState(false);
+  const [descriptionDraft, setDescriptionDraft] = useState("");
+
+  const [viewedFiles, setViewedFiles] = useState<string[]>([]);
+  const [expandedDiffFiles, setExpandedDiffFiles] = useState<Record<string, boolean>>({});
+  const [comments, setComments] = useState<WorkspacePullRequestComment[]>([]);
+  const [commentErrors, setCommentErrors] = useState<Record<string, string>>({});
+  const [focusedCommentIdx, setFocusedCommentIdx] = useState(0);
+
+  // New comment composer state (FE-021: file + line + side + subjectType)
+  const [newCommentBody, setNewCommentBody] = useState("");
+  const [newCommentFile, setNewCommentFile] = useState<string>("");
+  const [newCommentLine, setNewCommentLine] = useState<string>("");
+  const [newCommentSide, setNewCommentSide] = useState<PullRequestDiffSide>("RIGHT");
+  const [newCommentSubjectType, setNewCommentSubjectType] = useState<PullRequestCommentSubjectType>("line");
+  const [newCommentAsPending, setNewCommentAsPending] = useState(true);
+  const [newCommentError, setNewCommentError] = useState("");
+
+  // Comment edit / reply state (FE-018)
+  const [editingCommentId, setEditingCommentId] = useState<string | null>(null);
+  const [editingCommentBody, setEditingCommentBody] = useState("");
+  const [replyingToId, setReplyingToId] = useState<string | null>(null);
+  const [replyBody, setReplyBody] = useState("");
+
+  // Pending review identity & summary persistence (FE-022)
+  const [pendingReviewId, setPendingReviewId] = useState<string | null>(null);
+  const [pendingReviewNodeId, setPendingReviewNodeId] = useState<string | null>(null);
+  const [reviewSummary, setReviewSummary] = useState("");
+
+  // Linked review chat state (FE-023)
+  const [chatInput, setChatInput] = useState("");
+  const [chatSubmitting, setChatSubmitting] = useState(false);
+  const [chatError, setChatError] = useState("");
+  const [lastFailedPrompt, setLastFailedPrompt] = useState<string | null>(null);
+  const [linkedThreadId, setLinkedThreadId] = useState<string | null>(null);
+  const [loadingLinkedTranscript, setLoadingLinkedTranscript] = useState(false);
+
+  const listAbortRef = useRef<AbortController | null>(null);
+  const listSeqRef = useRef(0);
+  const detailAbortRef = useRef<AbortController | null>(null);
+  const detailSeqRef = useRef(0);
+  const activePrKeyRef = useRef<string>("");
+  const lastRouteSigRef = useRef<string>("");
+  const commentTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  // Sync incoming route updates (essential when CodeReviewPage stays mounted across open/close in App.tsx)
+  useEffect(() => {
+    const sig = `${route.open}:${route.prRef?.provider ?? ""}:${route.prRef?.host ?? ""}:${route.prRef?.owner ?? ""}:${route.prRef?.repo ?? ""}:${route.prRef?.number ?? ""}:${route.initialNumber ?? ""}`;
+    if (sig === lastRouteSigRef.current) return;
+    lastRouteSigRef.current = sig;
+    if (!route.open) return;
+    if (route.prRef) {
+      setProvider(route.prRef.provider);
+      if (route.prRef.provider === "gitlab") setGitlabHost(route.prRef.host);
+      setUrlInput(route.prRef.url ?? "");
+      setNavigationPrRef(route.prRef);
+      setActivePrRef(route.prRef);
+      setSelectedNumber(route.prRef.number);
+    } else if (route.initialNumber != null) {
+      setSelectedNumber(route.initialNumber);
+    }
+  }, [route]);
+
+  const handleClose = useCallback(() => {
+    if (onClose) onClose();
+    else closeCodeReview();
+  }, [onClose]);
+
+  // Active target identity strictly scoped to the current provider (FE-019)
+  const matchingNavigationRef = navigationPrRef && navigationPrRef.provider === provider ? navigationPrRef : null;
+  const matchingPrRef = activePrRef && activePrRef.provider === provider ? activePrRef : matchingNavigationRef;
+
+  const listTarget = useMemo<PullRequestTargetIdentity | undefined>(() => {
+    if (provider === "gitlab") {
+      return {
+        provider: "gitlab",
+        host: matchingNavigationRef?.host || gitlabHost,
+        ...(matchingNavigationRef?.owner && matchingNavigationRef?.repo
+          ? { owner: matchingNavigationRef.owner, repo: matchingNavigationRef.repo }
+          : {}),
+      };
+    }
+    if (matchingNavigationRef?.owner && matchingNavigationRef?.repo) {
+      return {
+        provider: "github",
+        host: matchingNavigationRef.host,
+        owner: matchingNavigationRef.owner,
+        repo: matchingNavigationRef.repo,
+        url: matchingNavigationRef.url,
+      };
+    }
+    return undefined;
+  }, [provider, gitlabHost, matchingNavigationRef]);
+
+  const requestDetailTarget = useMemo<PullRequestTargetIdentity | undefined>(() => {
+    if (provider === "gitlab") {
+      return {
+        provider: "gitlab",
+        host: matchingNavigationRef?.host || gitlabHost,
+        ...(matchingNavigationRef?.owner && matchingNavigationRef?.repo
+          ? { owner: matchingNavigationRef.owner, repo: matchingNavigationRef.repo }
+          : {}),
+        ...(matchingNavigationRef?.url ? { url: matchingNavigationRef.url } : {}),
+      };
+    }
+    if (matchingNavigationRef && (selectedNumber == null || matchingNavigationRef.number === selectedNumber)) {
+      return {
+        provider: "github",
+        host: matchingNavigationRef.host,
+        owner: matchingNavigationRef.owner,
+        repo: matchingNavigationRef.repo,
+        url: matchingNavigationRef.url,
+      };
+    }
+    return undefined;
+  }, [provider, gitlabHost, matchingNavigationRef, selectedNumber]);
+
+  // Locked target identity derived from the verified loaded detail (used for ALL write mutations)
+  const lockedDetailTarget = useMemo<PullRequestTargetIdentity | undefined>(() => {
+    if (!detail || detail.verifiedRemote === false) return undefined;
+    const detailProvider: CodeReviewProvider = detail.provider === "gitlab" ? "gitlab" : "github";
+    if (detailProvider !== provider) return undefined;
+    const parsedFromDetailUrl = detail.url ? parsePullRequestUrl(detail.url) : null;
+    const refForDetail = parsedFromDetailUrl && parsedFromDetailUrl.provider === detailProvider
+      ? parsedFromDetailUrl
+      : matchingPrRef && matchingPrRef.number === detail.number
+        ? matchingPrRef
+        : null;
+    const host = detail.host || refForDetail?.host || (detailProvider === "gitlab" ? gitlabHost : undefined);
+    const owner = detail.owner || refForDetail?.owner;
+    const repo = detail.repo || refForDetail?.repo;
+    if (detailProvider === "gitlab" || (owner && repo) || host) {
+      return {
+        provider: detailProvider,
+        ...(host ? { host } : {}),
+        ...(owner ? { owner } : {}),
+        ...(repo ? { repo } : {}),
+        ...(detail.url ? { url: detail.url } : {}),
+      };
+    }
+    return undefined;
+  }, [detail, provider, matchingPrRef, gitlabHost]);
+
+  const effectiveTargetForKey = useMemo<PullRequestTargetIdentity>(() => {
+    if (lockedDetailTarget) return lockedDetailTarget;
+    if (requestDetailTarget) return requestDetailTarget;
+    return { provider };
+  }, [lockedDetailTarget, requestDetailTarget, provider]);
+
+  const prKey = useMemo(() => {
+    if (!detail) return "";
+    return buildPullRequestIdentityKey(effectiveTargetForKey, detail.number, workingDirectory);
+  }, [detail, effectiveTargetForKey, workingDirectory]);
+
+  useEffect(() => {
+    activePrKeyRef.current = prKey;
+  }, [prKey]);
+
+  const targetSummary = useMemo(() => {
+    if (!detail) return "";
+    const prefix = effectiveTargetForKey.provider === "gitlab" ? "!" : "#";
+    const host = effectiveTargetForKey.host || (effectiveTargetForKey.provider === "gitlab" ? gitlabHost : "github.com");
+    if (effectiveTargetForKey.owner && effectiveTargetForKey.repo) {
+      return `${host}/${effectiveTargetForKey.owner}/${effectiveTargetForKey.repo} ${prefix}${detail.number}`;
+    }
+    return `${host} ${prefix}${detail.number}`;
+  }, [detail, effectiveTargetForKey, gitlabHost]);
+
+  const persistPendingReview = useCallback(
+    (
+      targetKey: string,
+      nextComments: WorkspacePullRequestComment[],
+      options?: {
+        summary?: string;
+        pendingReviewId?: string | null;
+        nodeId?: string | null;
+        headRefOid?: string;
+        number?: number;
+        target?: PullRequestTargetIdentity;
+      },
+    ) => {
+      if (!targetKey) return;
+      const pendingList = nextComments.filter((c) => c.pending);
+      const effectiveSummary = options?.summary ?? reviewSummary;
+      const effectivePendingId = options?.pendingReviewId !== undefined ? options.pendingReviewId : pendingReviewId;
+      const effectiveNodeId = options?.nodeId !== undefined ? options.nodeId : pendingReviewNodeId;
+      const targetInfo = options?.target ?? effectiveTargetForKey;
+      writePendingReviewState(targetKey, {
+        prKey: targetKey,
+        provider: targetInfo.provider,
+        host: targetInfo.host,
+        owner: targetInfo.owner,
+        repo: targetInfo.repo,
+        number: options?.number ?? detail?.number ?? 0,
+        headRefOid: options?.headRefOid ?? observedHeadSha ?? detail?.headRefOid,
+        pendingReviewId: effectivePendingId,
+        nodeId: effectiveNodeId,
+        summary: effectiveSummary,
+        comments: pendingList,
+        updatedAt: Date.now(),
+      });
+    },
+    [reviewSummary, pendingReviewId, pendingReviewNodeId, effectiveTargetForKey, detail?.number, detail?.headRefOid, observedHeadSha],
+  );
+
+  const loadList = useCallback(async () => {
+    listAbortRef.current?.abort();
+    const requestSeq = ++listSeqRef.current;
+    const hasExplicitTarget = Boolean(listTarget?.owner && listTarget?.repo);
+    if (!workingDirectory && !hasExplicitTarget) {
+      setItems([]);
+      setListError("");
+      setEmptyReason(tr("请先选择或打开一个工作区目录"));
+      return;
+    }
+    const controller = new AbortController();
+    listAbortRef.current = controller;
+    setListLoading(true);
+    setListError("");
+    setEmptyReason("");
+    try {
+      const res = await fetchWorkspacePullRequests(workingDirectory, stateFilter, 30, controller.signal, listTarget);
+      if (controller.signal.aborted || requestSeq !== listSeqRef.current) return;
+      setItems(res.items);
+      if (res.items.length === 0) {
+        setEmptyReason(
+          res.message || (
+            provider === "gitlab"
+              ? (isEn
+                  ? `No GitLab Merge Requests listed. Paste a GitLab MR URL (https://${gitlabHost}/group/repo/-/merge_requests/123) above or configure glab CLI.`
+                  : `当前未读取到 GitLab Merge Request。可在上方粘贴 GitLab MR 链接（https://${gitlabHost}/group/repo/-/merge_requests/123）或配置 glab CLI。`)
+              : tr("当前筛选条件下暂无 Pull Request")
+          ),
+        );
+      } else {
+        setSelectedNumber((prev) =>
+          prev != null && res.items.some((item) => item.number === prev)
+            ? prev
+            : (route.initialNumber && res.items.some((item) => item.number === route.initialNumber)
+                ? route.initialNumber
+                : res.items[0].number),
+        );
+      }
+    } catch (error) {
+      if (controller.signal.aborted || requestSeq !== listSeqRef.current) return;
+      setItems([]);
+      setListError(error instanceof Error ? error.message : String(error));
+    } finally {
+      if (requestSeq === listSeqRef.current) {
+        setListLoading(false);
+      }
+    }
+  }, [workingDirectory, stateFilter, listTarget, provider, gitlabHost, isEn, tr, route.initialNumber]);
+
+  useEffect(() => {
+    void loadList();
+    return () => { listAbortRef.current?.abort(); };
+  }, [loadList]);
+
+  const loadDetail = useCallback(
+    async (options?: { preserveObservedHead?: boolean; resetCurrent?: boolean }) => {
+      detailAbortRef.current?.abort();
+      const requestSeq = ++detailSeqRef.current;
+      const hasExplicitTarget = Boolean(requestDetailTarget?.owner && requestDetailTarget?.repo);
+      if (selectedNumber == null || (!workingDirectory && !hasExplicitTarget)) {
+        setDetail(null);
+        setDetailError("");
+        setDetailLoading(false);
+        return;
+      }
+      const controller = new AbortController();
+      detailAbortRef.current = controller;
+      if (options?.resetCurrent) {
+        setDetail(null);
+        setComments([]);
+        setCommentErrors({});
+        setPendingReviewId(null);
+        setPendingReviewNodeId(null);
+        setReviewSummary("");
+        setEditingDescription(false);
+        setEditingCommentId(null);
+        setReplyingToId(null);
+        setExpandedDiffFiles({});
+        setNewCommentFile("");
+        setNewCommentLine("");
+        setNewCommentError("");
+      }
+      setDetailLoading(true);
+      setDetailError("");
+      const capturedProvider = provider;
+      const capturedNumber = selectedNumber;
+      const capturedTarget = requestDetailTarget;
+
+      try {
+        const res = await fetchWorkspacePullRequestDetail(
+          workingDirectory,
+          capturedNumber,
+          controller.signal,
+          capturedTarget,
+        );
+        if (controller.signal.aborted || requestSeq !== detailSeqRef.current) return;
+        const resolvedProvider: CodeReviewProvider = res.provider === "gitlab" ? "gitlab" : "github";
+        if (resolvedProvider !== capturedProvider) {
+          setDetail(null);
+          setDetailError(
+            isEn
+              ? `Target provider mismatch: expected ${capturedProvider}, received ${resolvedProvider}.`
+              : `目标平台不匹配：期望 ${capturedProvider}，实际返回 ${resolvedProvider}。`,
+          );
+          setDetailLoading(false);
+          return;
+        }
+        const parsed = res.url ? parsePullRequestUrl(res.url) : null;
+        if (parsed && parsed.provider === capturedProvider) {
+          setActivePrRef((prev) => (prev?.url === parsed.url ? prev : parsed));
+        }
+        const resolvedTarget: PullRequestTargetIdentity = {
+          provider: resolvedProvider,
+          host: res.host || parsed?.host || capturedTarget?.host,
+          owner: res.owner || parsed?.owner || capturedTarget?.owner,
+          repo: res.repo || parsed?.repo || capturedTarget?.repo,
+          url: res.url || capturedTarget?.url,
+        };
+        const resolvedKey = buildPullRequestIdentityKey(resolvedTarget, res.number, workingDirectory);
+
+        // Fetch durable remote pending review alongside local identity-keyed persistence (FE-022)
+        const remotePending = await fetchWorkspacePullRequestPendingReview(
+          workingDirectory,
+          capturedNumber,
+          controller.signal,
+          resolvedTarget,
+        ).catch(() => null);
+        if (controller.signal.aborted || requestSeq !== detailSeqRef.current) return;
+
+        const storedPending = readPendingReviewState(resolvedKey);
+        const remoteDetailComments = Array.isArray(res.comments) ? res.comments : [];
+        const remotePendingComments = Array.isArray(remotePending?.comments) ? remotePending.comments : [];
+        const localPendingComments = (storedPending?.comments ?? []).filter((c) => !c.remotePending);
+        const mergedComments = mergeCommentsWithPending(
+          remoteDetailComments,
+          remotePendingComments,
+          localPendingComments,
+        );
+        const effectivePendingReviewId = remotePending?.pendingReviewId ?? storedPending?.pendingReviewId ?? null;
+        const effectivePendingNodeId = remotePending?.nodeId ?? storedPending?.nodeId ?? null;
+        const effectiveSummary = storedPending?.summary || remotePending?.body || "";
+
+        setDetail(res);
+        setObservedHeadSha((prev) => {
+          if (options?.preserveObservedHead && prev) return prev;
+          return res.headRefOid;
+        });
+        if (!editingDescription) {
+          setDescriptionDraft(res.body ?? "");
+        }
+        setComments(mergedComments);
+        setPendingReviewId(effectivePendingReviewId);
+        setPendingReviewNodeId(effectivePendingNodeId);
+        setReviewSummary(effectiveSummary);
+        setDetailLoading(false);
+      } catch (error) {
+        if (controller.signal.aborted || requestSeq !== detailSeqRef.current) return;
+        // FE-019: Never synthesize a fake OPEN detail when real remote lookup fails.
+        setDetail(null);
+        setDetailError(error instanceof Error ? error.message : String(error));
+        setDetailLoading(false);
+      }
+    },
+    [workingDirectory, selectedNumber, provider, requestDetailTarget, isEn, editingDescription],
+  );
+
+  // Reload detail whenever target identity changes
+  const detailIdentitySig = `${provider}:${requestDetailTarget?.host ?? ""}:${requestDetailTarget?.owner ?? ""}:${requestDetailTarget?.repo ?? ""}:${workingDirectory}:${selectedNumber ?? ""}`;
+  useEffect(() => {
+    void loadDetail({ preserveObservedHead: false, resetCurrent: true });
+    return () => { detailAbortRef.current?.abort(); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [detailIdentitySig]);
+
+  const handleRefreshAll = useCallback(async () => {
+    await Promise.all([
+      loadList(),
+      loadDetail({ preserveObservedHead: true, resetCurrent: false }),
+    ]);
+  }, [loadList, loadDetail]);
+
+  useEffect(() => {
+    if (!prKey) {
+      setViewedFiles([]);
+      return;
+    }
+    setViewedFiles(readViewedFiles(prKey));
+  }, [prKey]);
+
+  const handleToggleViewed = (filePath: string) => {
+    if (!prKey) return;
+    setViewedFiles((prev) => {
+      const next = prev.includes(filePath)
+        ? prev.filter((item) => item !== filePath)
+        : [...prev, filePath];
+      writeViewedFiles(prKey, next);
+      return next;
+    });
+  };
+
+  const handleOpenExternalUrl = (url: string) => {
+    if (!url) return;
+    if (!isSafeHttpUrl(url)) {
+      pushToast(
+        isEn
+          ? "Blocked unsafe external URL (only http:// and https:// links are allowed)."
+          : "已拦截不安全的外部链接（仅允许打开 http:// 或 https:// 协议链接）。",
+        "error",
+        4000,
+      );
+      return;
+    }
+    if (isDesktop() && desktop()?.openExternal) {
+      void openExternal(url);
+      return;
+    }
+    window.open(url, "_blank", "noopener");
+  };
+
+  const prContextHeader = useMemo(() => {
+    const numPrefix = provider === "gitlab" ? "!" : "#";
+    if (matchingPrRef) {
+      return isEn
+        ? `Reviewing ${matchingPrRef.owner}/${matchingPrRef.repo} ${numPrefix}${matchingPrRef.number}`
+        : `正在审查 ${matchingPrRef.owner}/${matchingPrRef.repo} ${numPrefix}${matchingPrRef.number}`;
+    }
+    if (detail) {
+      return isEn
+        ? `Reviewing ${numPrefix}${detail.number} ${detail.title}`
+        : `正在审查 ${numPrefix}${detail.number} ${detail.title}`;
+    }
+    return isEn ? "Linked review chat" : "关联审查对话";
+  }, [provider, matchingPrRef, detail, isEn]);
+
+  // Resolve persisted linked review thread per PR identity (FE-023)
+  const associatedThreads = useMemo(() => {
+    if (!detail) return [];
+    const numPrefix = provider === "gitlab" ? "!" : "#";
+    const numToken = `${numPrefix}${detail.number}`;
+    const resourceIdentity = buildPullRequestResourceIdentity(effectiveTargetForKey, detail.number, workingDirectory);
+    const matched = conversations
+      .filter((c) => {
+        if (c.archived) return false;
+        const hasResourceMatch = (c.resourceReferences ?? []).some((ref) => {
+          if (ref.attachment_type !== "pull_request") return false;
+          if (ref.identity_key === resourceIdentity) return true;
+          const payload = ref.payload as Record<string, unknown> | undefined;
+          return Boolean(detail.url && payload && payload.url === detail.url);
+        });
+        if (hasResourceMatch) return true;
+        if (linkedThreadId && c.id === linkedThreadId) return true;
+        return Boolean(c.title?.includes(numToken) || (detail.headRefName && c.title?.includes(detail.headRefName)));
+      })
+      .slice(0, 8)
+      .map((c) => ({ id: c.id, title: c.title || c.id }));
+    return matched;
+  }, [conversations, detail, provider, effectiveTargetForKey, workingDirectory, linkedThreadId]);
+
+  useEffect(() => {
+    if (!prKey || !detail) {
+      setLinkedThreadId(null);
+      return;
+    }
+    const resourceIdentity = buildPullRequestResourceIdentity(effectiveTargetForKey, detail.number, workingDirectory);
+    const byResource = conversations.find((c) => !c.archived && (c.resourceReferences ?? []).some((ref) => {
+      if (ref.attachment_type !== "pull_request") return false;
+      if (ref.identity_key === resourceIdentity) return true;
+      const payload = ref.payload as Record<string, unknown> | undefined;
+      return Boolean(detail.url && payload && payload.url === detail.url);
+    }));
+    if (byResource) {
+      setLinkedThreadId(byResource.id);
+      writeLinkedReviewThreadId(prKey, byResource.id);
+      return;
+    }
+    const stored = readLinkedReviewThreadId(prKey);
+    if (stored) {
+      const archived = conversations.some((c) => c.id === stored && c.archived);
+      if (!archived) {
+        setLinkedThreadId(stored);
+        return;
+      }
+    }
+    setLinkedThreadId(null);
+  }, [prKey, detail, conversations, effectiveTargetForKey, workingDirectory]);
+
+  // Live subscription to the real linked conversation transcript & streaming status (FE-023)
+  const linkedThreadMessages: ChatMessage[] = useAppStore((s) => {
+    if (!linkedThreadId) return EMPTY_MESSAGES;
+    return s.conversationId === linkedThreadId
+      ? s.messages
+      : (s.conversationMessages[linkedThreadId] ?? EMPTY_MESSAGES);
+  });
+  const linkedThreadStreaming = useAppStore((s) => {
+    if (!linkedThreadId) return false;
+    return s.conversationId === linkedThreadId
+      ? s.isStreaming
+      : Boolean(s.conversationStreaming[linkedThreadId]);
+  });
+  const linkedThreadMeta = useMemo(
+    () => (linkedThreadId ? conversations.find((c) => c.id === linkedThreadId) ?? null : null),
+    [conversations, linkedThreadId],
+  );
+
+  // Hydrate existing linked thread messages when switching back to a previously bound PR thread
+  useEffect(() => {
+    if (!linkedThreadId) return;
+    const state = useAppStore.getState();
+    const existing = state.conversationId === linkedThreadId
+      ? state.messages
+      : state.conversationMessages[linkedThreadId];
+    if (existing && existing.length > 0) return;
+    const sessionId = getWebSocket()?.sessionId;
+    if (!sessionId) return;
+    const controller = new AbortController();
+    setLoadingLinkedTranscript(true);
+    void fetchConversationTranscriptPage(linkedThreadId, sessionId, controller.signal)
+      .then((page) => {
+        if (controller.signal.aborted || !page) return;
+        const hydrated = hydrateMessages(page.transcript as BackendTranscriptMessage[]);
+        useAppStore.getState().hydrateConversationMessages(linkedThreadId, hydrated, { activate: false });
+      })
+      .catch(() => {
+        // Non-fatal; user can still send new messages or open the thread.
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoadingLinkedTranscript(false);
+      });
+    return () => { controller.abort(); };
+  }, [linkedThreadId]);
+
+  const buildLinkedChatBackendPrompt = useCallback((trimmedPrompt: string): string => {
+    const numPrefix = effectiveTargetForKey.provider === "gitlab" ? "!" : "#";
+    const lines = [
+      `[${prContextHeader}]${detail?.url ? ` (${detail.url})` : ""}`,
+      `Provider: ${effectiveTargetForKey.provider}`,
+      ...(effectiveTargetForKey.host ? [`Host: ${effectiveTargetForKey.host}`] : []),
+      ...(effectiveTargetForKey.owner && effectiveTargetForKey.repo
+        ? [`Repository: ${effectiveTargetForKey.owner}/${effectiveTargetForKey.repo}`]
+        : []),
+      ...(detail ? [`Target: ${numPrefix}${detail.number} ${detail.title}`] : []),
+      ...(detail?.headRefName ? [`Branches: ${detail.headRefName} -> ${detail.baseRefName}`] : []),
+      ...(detail?.headRefOid ? [`Head SHA: ${detail.headRefOid}`] : []),
+      ...(workingDirectory ? [`Workspace: ${workingDirectory}`] : []),
+      "",
+      trimmedPrompt,
+    ];
+    return lines.join("\n");
+  }, [effectiveTargetForKey, prContextHeader, detail, workingDirectory]);
+
+  const sendToLinkedChat = useCallback(async (promptText: string): Promise<boolean> => {
+    const trimmed = promptText.trim();
+    if (!trimmed) return false;
+    setRightMode("chat");
+    setChatError("");
+    const backendContent = buildLinkedChatBackendPrompt(trimmed);
+    const ws = getWebSocket();
+
+    // When offline / disconnected from Agent WS, honestly report connection state and stage into draft for retry.
+    if (!ws) {
+      const store = useAppStore.getState();
+      const contextPrefix = `[${prContextHeader}]${detail?.url ? ` (${detail.url})` : ""}\n`;
+      const existing = store.draft?.trim() || "";
+      store.setDraft(existing ? `${existing}\n\n${contextPrefix}${trimmed}` : `${contextPrefix}${trimmed}`);
+      setLastFailedPrompt(trimmed);
+      const offlineMsg = isEn
+        ? "Not connected to the Agent runtime. Prompt was saved to the main composer draft; reconnect to send."
+        : "尚未连接到智能体运行服务，已将内容暂存至主输入框草稿，连接后可点击重试发送。";
+      setChatError(offlineMsg);
+      pushToast(offlineMsg, "warning", 4000);
+      return false;
+    }
+
+    setChatSubmitting(true);
+    try {
+      let targetThreadId = linkedThreadId;
+      const store = useAppStore.getState();
+
+      if (!targetThreadId) {
+        const newId = createReviewConversationId();
+        const created = await store.createConversation({
+          conversationId: newId,
+          activate: false,
+          workspaceRoot: workingDirectory || undefined,
+          bindWorkspace: Boolean(workingDirectory),
+          agentMode: "review",
+          initialPrompt: trimmed,
+        });
+        if (!created) {
+          const errMsg = isEn ? "Failed to create a linked review conversation." : "创建关联审查对话失败，请重试。";
+          setChatError(errMsg);
+          setLastFailedPrompt(trimmed);
+          return false;
+        }
+        targetThreadId = newId;
+        setLinkedThreadId(newId);
+        if (prKey) {
+          writeLinkedReviewThreadId(prKey, newId);
+        }
+        const numPrefix = effectiveTargetForKey.provider === "gitlab" ? "!" : "#";
+        const threadTitle = detail
+          ? `Review ${numPrefix}${detail.number}: ${detail.title}`.slice(0, 96)
+          : prContextHeader;
+        sendClientCommand(
+          { type: "conversation.rename", conversation_id: newId, title: threadTitle },
+          { silent: true },
+        );
+        if (detail && ws.sessionId) {
+          const identityKey = buildPullRequestResourceIdentity(effectiveTargetForKey, detail.number, workingDirectory);
+          void threadMetadataRequest(
+            `/${encodeURIComponent(newId)}/resources`,
+            {
+              method: "POST",
+              body: JSON.stringify({
+                attachment_type: "pull_request",
+                identity_key: identityKey,
+                payload: {
+                  provider: effectiveTargetForKey.provider,
+                  host: effectiveTargetForKey.host || (effectiveTargetForKey.provider === "gitlab" ? gitlabHost : "github.com"),
+                  owner: effectiveTargetForKey.owner || "",
+                  repo: effectiveTargetForKey.repo || "",
+                  number: detail.number,
+                  url: detail.url || "",
+                  root: workingDirectory,
+                  head_branch: detail.headRefName || "",
+                  title: detail.title || "",
+                },
+              }),
+            },
+            ws.sessionId,
+          ).catch(() => {
+            // Local linked-thread index already persists the association even if metadata endpoint is unavailable.
+          });
+        }
+      }
+
+      const accepted = await Promise.resolve(
+        sendChatMessage({
+          transport: ws,
+          conversationId: targetThreadId,
+          displayContent: trimmed,
+          backendContent,
+          agentMode: "review",
+          allowWhileStreaming: true,
+          awaitAdmission: true,
+        }),
+      );
+      if (!accepted) {
+        const errMsg = isEn ? "Failed to submit message to the linked review thread." : "消息提交到关联审查对话失败，请重试。";
+        setChatError(errMsg);
+        setLastFailedPrompt(trimmed);
+        return false;
+      }
+      setLastFailedPrompt(null);
+      pushToast(
+        isEn ? "Submitted to linked review conversation." : "已提交到关联审查对话并开始执行。",
+        "success",
+        3000,
+      );
+      return true;
+    } catch (error) {
+      const errMsg = error instanceof Error ? error.message : String(error);
+      setChatError(errMsg);
+      setLastFailedPrompt(trimmed);
+      pushToast(errMsg, "error", 4500);
+      return false;
+    } finally {
+      setChatSubmitting(false);
+    }
+  }, [
+    buildLinkedChatBackendPrompt,
+    prContextHeader,
+    detail,
+    isEn,
+    linkedThreadId,
+    workingDirectory,
+    prKey,
+    effectiveTargetForKey,
+    gitlabHost,
+  ]);
+
+  const handleMutationOutcome = (result: PullRequestMutationResult, successMessage: string) => {
+    if (result.ok) {
+      pushToast(successMessage, "success", 3500);
+      return true;
+    }
+    if (result.unsupportedEndpoint && result.suggestedCliCommand) {
+      pushToast(
+        isEn
+          ? `${result.message} Use "Run via Agent" or open in browser.`
+          : `${result.message}（可交由智能体执行或前往浏览器操作）`,
+        "warning",
+        5000,
+      );
+    } else {
+      pushToast(result.message, "error", 5000);
+    }
+    return false;
+  };
+
+  const handleProviderSwitch = (nextProvider: CodeReviewProvider) => {
+    if (nextProvider === provider) return;
+    setProvider(nextProvider);
+    setItems([]);
+    setDetail(null);
+    setDetailError("");
+    setSelectedNumber(null);
+    setObservedHeadSha(undefined);
+    setComments([]);
+    setCommentErrors({});
+    setPendingReviewId(null);
+    setPendingReviewNodeId(null);
+    setReviewSummary("");
+    setMergeOpen(false);
+    setReviewOpen(false);
+    if (navigationPrRef && navigationPrRef.provider !== nextProvider) {
+      setNavigationPrRef(null);
+    }
+    if (activePrRef && activePrRef.provider !== nextProvider) {
+      setActivePrRef(null);
+    }
+  };
+
+  const handleUrlSubmit = (event: React.FormEvent) => {
+    event.preventDefault();
+    const parsed = parsePullRequestUrl(urlInput);
+    if (!parsed) {
+      const numMatch = urlInput.trim().match(/^[#!]?(\d+)$/);
+      if (numMatch) {
+        setSelectedNumber(Number(numMatch[1]));
+        return;
+      }
+      pushToast(
+        isEn
+          ? "Enter a valid GitHub PR URL, GitLab MR URL, or PR number."
+          : "请输入有效的 GitHub PR 链接、GitLab MR 链接或编号。",
+        "warning",
+        4000,
+      );
+      return;
+    }
+    setProvider(parsed.provider);
+    if (parsed.provider === "gitlab") setGitlabHost(parsed.host);
+    setNavigationPrRef(parsed);
+    setActivePrRef(parsed);
+    setSelectedNumber(parsed.number);
+    setObservedHeadSha(undefined);
+  };
+
+  const handleCheckout = async () => {
+    if (!workingDirectory || !detail || detail.verifiedRemote === false || busyAction) return;
+    setBusyAction("checkout");
+    try {
+      await checkoutWorkspacePullRequest(workingDirectory, detail.number, lockedDetailTarget);
+      pushToast(
+        provider === "gitlab"
+          ? (isEn ? `Checked out MR !${detail.number}` : `已检出 MR !${detail.number} 分支`)
+          : tr("已检出 PR #{v0} 分支", { v0: detail.number }),
+        "success",
+        3500,
+      );
+    } catch (error) {
+      pushToast(error instanceof Error ? error.message : String(error), "error", 5000);
+    } finally {
+      setBusyAction("");
+    }
+  };
+
+  const handleFixCheck = (check: WorkspacePullRequestCheck) => {
+    const name = check.name || check.context || "CI Check";
+    const numPrefix = provider === "gitlab" ? "!" : "#";
+    void sendToLinkedChat(
+      isEn
+        ? `Please investigate and fix failing CI check "${name}" on ${provider === "gitlab" ? "MR" : "PR"} ${numPrefix}${detail?.number ?? ""} (${detail?.headRefName ?? ""}).${check.detailsUrl ? `\nLogs: ${check.detailsUrl}` : ""}`
+        : `请排查并修复 ${provider === "gitlab" ? "MR" : "PR"} ${numPrefix}${detail?.number ?? ""}（分支 ${detail?.headRefName ?? ""}）的失败检查项 “${name}”。${check.detailsUrl ? `\n日志链接：${check.detailsUrl}` : ""}`,
+    );
+  };
+
+  const handleFixAllChecks = (failed: WorkspacePullRequestCheck[]) => {
+    const names = failed.map((c) => `- ${c.name || c.context || "Check"}${c.detailsUrl ? ` (${c.detailsUrl})` : ""}`).join("\n");
+    const numPrefix = provider === "gitlab" ? "!" : "#";
+    void sendToLinkedChat(
+      isEn
+        ? `Please investigate and fix all ${failed.length} failing CI checks on ${provider === "gitlab" ? "MR" : "PR"} ${numPrefix}${detail?.number ?? ""}:\n${names}`
+        : `请排查并一次性修复 ${provider === "gitlab" ? "MR" : "PR"} ${numPrefix}${detail?.number ?? ""} 的全部 ${failed.length} 项失败检查：\n${names}`,
+    );
+  };
+
+  const handleSelectFileForComment = (
+    filePath: string,
+    options?: { line?: number; side?: PullRequestDiffSide; subjectType?: PullRequestCommentSubjectType },
+  ) => {
+    setNewCommentFile(filePath);
+    setNewCommentError("");
+    if (options?.line != null) {
+      setNewCommentLine(String(options.line));
+      setNewCommentSide(options.side ?? "RIGHT");
+      setNewCommentSubjectType("line");
+    } else if (options?.subjectType === "file") {
+      setNewCommentLine("");
+      setNewCommentSubjectType("file");
+    } else {
+      const targetFile = (detail?.files ?? []).find((f) => f.path === filePath);
+      const hunks = parseUnifiedDiffPatch(targetFile?.patch);
+      const firstChangedLine = hunks
+        .flatMap((h) => h.lines)
+        .find((l) => l.kind === "add" || l.kind === "del")
+        ?? hunks[0]?.lines[0];
+      if (firstChangedLine) {
+        setExpandedDiffFiles((prev) => ({ ...prev, [filePath]: true }));
+        setNewCommentLine(String(firstChangedLine.line));
+        setNewCommentSide(firstChangedLine.side);
+        setNewCommentSubjectType("line");
+      } else {
+        setNewCommentLine("");
+        setNewCommentSubjectType("file");
+      }
+    }
+    commentTextareaRef.current?.focus();
+  };
+
+  const handleAddComment = async (event: React.FormEvent) => {
+    event.preventDefault();
+    const body = newCommentBody.trim();
+    if (!body || !detail || detail.verifiedRemote === false) return;
+    setNewCommentError("");
+
+    const trimmedFile = newCommentFile.trim();
+    const parsedLine = newCommentLine.trim() ? Number(newCommentLine.trim()) : undefined;
+    if (trimmedFile && newCommentSubjectType === "line") {
+      if (parsedLine == null || !Number.isInteger(parsedLine) || parsedLine < 1) {
+        setNewCommentError(
+          isEn
+            ? "Select a diff line number (positive integer) or switch anchor mode to File comment."
+            : "请填写有效的正整数 Diff 行号，或在右侧切换为“文件级评论”。",
+        );
+        return;
+      }
+    }
+    const effectiveLine = trimmedFile && newCommentSubjectType === "line" ? parsedLine : undefined;
+    const effectiveSide: PullRequestDiffSide | undefined = effectiveLine != null ? newCommentSide : undefined;
+    const effectiveSubjectType: PullRequestCommentSubjectType | undefined = trimmedFile
+      ? (effectiveLine != null ? "line" : "file")
+      : undefined;
+
+    const capturedKey = prKey;
+    const capturedTarget = lockedDetailTarget;
+
+    if (newCommentAsPending) {
+      setBusyAction("pending-comment");
+      try {
+        let createdComment: WorkspacePullRequestComment | null = null;
+        let nextPendingReviewId = pendingReviewId;
+        let nextPendingNodeId = pendingReviewNodeId;
+
+        if (trimmedFile || provider === "gitlab") {
+          const remoteRes = await addWorkspacePullRequestPendingComment(
+            workingDirectory,
+            detail.number,
+            {
+              body,
+              ...(trimmedFile ? { path: trimmedFile } : {}),
+              ...(effectiveLine != null ? { line: effectiveLine, side: effectiveSide } : {}),
+              ...(effectiveSubjectType ? { subjectType: effectiveSubjectType } : {}),
+              headSha: observedHeadSha ?? detail.headRefOid,
+              pendingReviewId: pendingReviewNodeId ?? pendingReviewId,
+            },
+            capturedTarget,
+          );
+          if (activePrKeyRef.current !== capturedKey) return;
+          if (remoteRes.ok) {
+            const remoteData = remoteRes.data ?? {};
+            const remoteObj = remoteData.comment as Partial<WorkspacePullRequestComment> | undefined;
+            if (typeof remoteData.pendingReviewId === "string" && remoteData.pendingReviewId) {
+              nextPendingReviewId = remoteData.pendingReviewId;
+            }
+            if (typeof remoteData.nodeId === "string" && remoteData.nodeId) {
+              nextPendingNodeId = remoteData.nodeId;
+            }
+            createdComment = {
+              id: String(remoteObj?.id ?? `remote-pending-${Date.now()}`),
+              databaseId: remoteObj?.databaseId ? String(remoteObj.databaseId) : undefined,
+              nodeId: remoteObj?.nodeId ? String(remoteObj.nodeId) : undefined,
+              threadId: remoteObj?.threadId ? String(remoteObj.threadId) : undefined,
+              author: String(remoteObj?.author ?? "you"),
+              body,
+              createdAt: String(remoteObj?.createdAt ?? new Date().toISOString()),
+              ...(trimmedFile ? { path: trimmedFile } : {}),
+              ...(effectiveLine != null ? { line: effectiveLine, side: effectiveSide } : {}),
+              ...(effectiveSubjectType ? { subjectType: effectiveSubjectType } : {}),
+              commitOid: observedHeadSha ?? detail.headRefOid,
+              source: provider,
+              commentType: provider === "gitlab" ? "discussion" : "review",
+              pending: true,
+              remotePending: true,
+              pendingReviewId: nextPendingReviewId,
+              pendingReviewNodeId: nextPendingNodeId,
+              reactions: {},
+              replies: [],
+            };
+          } else if (!remoteRes.unsupportedEndpoint) {
+            // Real remote persistence failure (e.g., head changed, invalid diff line, permission denied):
+            // keep composer content intact and report error.
+            setNewCommentError(remoteRes.message);
+            pushToast(remoteRes.message, "error", 5000);
+            return;
+          }
+        }
+
+        if (!createdComment) {
+          createdComment = {
+            id: `local-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            author: "you",
+            body,
+            createdAt: new Date().toISOString(),
+            ...(trimmedFile ? { path: trimmedFile } : {}),
+            ...(effectiveLine != null ? { line: effectiveLine, side: effectiveSide } : {}),
+            ...(effectiveSubjectType ? { subjectType: effectiveSubjectType } : {}),
+            commitOid: observedHeadSha ?? detail.headRefOid,
+            source: "local",
+            pending: true,
+            remotePending: false,
+            reactions: {},
+            replies: [],
+          };
+        }
+
+        const nextComments = [...comments, createdComment];
+        setComments(nextComments);
+        setPendingReviewId(nextPendingReviewId);
+        setPendingReviewNodeId(nextPendingNodeId);
+        persistPendingReview(capturedKey, nextComments, {
+          pendingReviewId: nextPendingReviewId,
+          nodeId: nextPendingNodeId,
+        });
+        setNewCommentBody("");
+        pushToast(
+          createdComment.remotePending
+            ? (isEn ? "Added pending review comment on remote PR." : "已将待提交评论同步保存到远端审查草稿。")
+            : (isEn ? "Saved pending review comment for this PR." : "已持久化保存为当前 PR 的待提交审查评论。"),
+          "success",
+          2800,
+        );
+      } finally {
+        setBusyAction("");
+      }
+      return;
+    }
+
+    setBusyAction("comment");
+    try {
+      const res = await postWorkspacePullRequestComment(
+        workingDirectory,
+        detail.number,
+        {
+          body,
+          ...(trimmedFile ? { path: trimmedFile } : {}),
+          ...(effectiveLine != null ? { line: effectiveLine, side: effectiveSide } : {}),
+          ...(effectiveSubjectType ? { subjectType: effectiveSubjectType } : {}),
+          headSha: observedHeadSha ?? detail.headRefOid,
+        },
+        capturedTarget,
+      );
+      if (activePrKeyRef.current !== capturedKey) return;
+      if (handleMutationOutcome(res, isEn ? "Comment posted." : "评论已发布。") && res.ok) {
+        const resData = res.data ?? {};
+        const createdId = String(resData.id ?? `remote-${Date.now()}`);
+        setComments((prev) => [
+          ...prev,
+          {
+            id: createdId,
+            databaseId: typeof resData.databaseId === "string" ? resData.databaseId : undefined,
+            nodeId: typeof resData.nodeId === "string" ? resData.nodeId : undefined,
+            discussionId: typeof resData.discussionId === "string" ? resData.discussionId : undefined,
+            author: typeof resData.author === "string" && resData.author ? resData.author : "you",
+            body,
+            createdAt: typeof resData.createdAt === "string" && resData.createdAt ? resData.createdAt : new Date().toISOString(),
+            ...(trimmedFile ? { path: trimmedFile } : {}),
+            ...(effectiveLine != null ? { line: effectiveLine, side: effectiveSide } : {}),
+            ...(effectiveSubjectType ? { subjectType: effectiveSubjectType } : {}),
+            commitOid: observedHeadSha ?? detail.headRefOid,
+            source: provider,
+            commentType: (resData.commentType as WorkspacePullRequestComment["commentType"]) ?? (trimmedFile ? "review" : "issue"),
+            pending: false,
+            reactions: {},
+            replies: [],
+          },
+        ]);
+        setNewCommentBody("");
+      } else if (!res.ok) {
+        setNewCommentError(res.message);
+      }
+    } finally {
+      setBusyAction("");
+    }
+  };
+
+  const handleToggleResolve = async (comment: WorkspacePullRequestComment) => {
+    const nextResolved = !comment.resolved;
+    if (comment.source === "local") {
+      const nextComments = comments.map((item) => (item.id === comment.id ? { ...item, resolved: nextResolved } : item));
+      setComments(nextComments);
+      if (comment.pending) persistPendingReview(prKey, nextComments);
+      return;
+    }
+    if (!detail || detail.verifiedRemote === false) return;
+    const capturedKey = prKey;
+    const threadTargetId = provider === "gitlab"
+      ? (comment.discussionId || comment.id)
+      : (comment.threadId || comment.nodeId || comment.id);
+    const res = await resolveWorkspacePullRequestThread(
+      workingDirectory,
+      detail.number,
+      threadTargetId,
+      nextResolved,
+      lockedDetailTarget,
+      comment.discussionId,
+    );
+    if (activePrKeyRef.current !== capturedKey) return;
+    if (handleMutationOutcome(res, nextResolved ? (isEn ? "Thread resolved." : "评论线程已解决。") : (isEn ? "Thread reopened." : "评论线程已重新打开。"))) {
+      setCommentErrors((prev) => {
+        const next = { ...prev };
+        delete next[comment.id];
+        return next;
+      });
+      setComments((prev) => prev.map((item) => (item.id === comment.id ? { ...item, resolved: nextResolved } : item)));
+    } else if (!res.ok) {
+      setCommentErrors((prev) => ({ ...prev, [comment.id]: res.message }));
+    }
+  };
+
+  const handleSaveCommentEdit = async (comment: WorkspacePullRequestComment, nextBodyRaw: string) => {
+    const nextBody = nextBodyRaw.trim();
+    if (!nextBody || !detail || detail.verifiedRemote === false) return;
+    const capturedKey = prKey;
+    const remoteId = comment.databaseId || comment.nodeId || comment.id;
+
+    if (comment.pending && !comment.remotePending) {
+      const nextComments = comments.map((c) => (c.id === comment.id ? { ...c, body: nextBody, updatedAt: new Date().toISOString() } : c));
+      setComments(nextComments);
+      persistPendingReview(capturedKey, nextComments);
+      setEditingCommentId(null);
+      setCommentErrors((prev) => {
+        const copy = { ...prev };
+        delete copy[comment.id];
+        return copy;
+      });
+      return;
+    }
+
+    setBusyAction(`edit:${comment.id}`);
+    try {
+      const res = comment.remotePending
+        ? await updateWorkspacePullRequestPendingComment(workingDirectory, detail.number, remoteId, nextBody, lockedDetailTarget)
+        : await updateWorkspacePullRequestComment(
+            workingDirectory,
+            detail.number,
+            remoteId,
+            {
+              body: nextBody,
+              commentType: comment.commentType,
+              discussionId: comment.discussionId,
+            },
+            lockedDetailTarget,
+          );
+      if (activePrKeyRef.current !== capturedKey) return;
+      if (res.ok) {
+        const updatedAt = typeof res.data?.updatedAt === "string" && res.data.updatedAt
+          ? res.data.updatedAt
+          : new Date().toISOString();
+        const nextComments = comments.map((c) => (c.id === comment.id ? { ...c, body: nextBody, updatedAt } : c));
+        setComments(nextComments);
+        if (comment.pending) persistPendingReview(capturedKey, nextComments);
+        setEditingCommentId(null);
+        setCommentErrors((prev) => {
+          const copy = { ...prev };
+          delete copy[comment.id];
+          return copy;
+        });
+        pushToast(isEn ? "Comment updated." : "评论已更新。", "success", 2800);
+      } else {
+        // Keep editing draft open and preserve original comment body on failure (FE-018)
+        setCommentErrors((prev) => ({ ...prev, [comment.id]: res.message }));
+        pushToast(res.message, "error", 5000);
+      }
+    } finally {
+      setBusyAction("");
+    }
+  };
+
+  const handleDeleteComment = async (comment: WorkspacePullRequestComment) => {
+    if (!detail || detail.verifiedRemote === false) return;
+    const confirmed = await showConfirm({
+      title: isEn ? "Delete comment?" : "删除此评论？",
+      message: isEn ? "This action cannot be undone." : "删除后无法撤销。",
+      confirmLabel: tr("删除"),
+      danger: true,
+    });
+    if (!confirmed) return;
+    const capturedKey = prKey;
+
+    if (comment.pending && !comment.remotePending) {
+      const nextComments = comments.filter((item) => item.id !== comment.id);
+      setComments(nextComments);
+      persistPendingReview(capturedKey, nextComments);
+      return;
+    }
+
+    setBusyAction(`delete:${comment.id}`);
+    try {
+      const remoteId = comment.databaseId || comment.nodeId || comment.id;
+      const res = comment.remotePending
+        ? await deleteWorkspacePullRequestPendingComment(workingDirectory, detail.number, remoteId, lockedDetailTarget)
+        : await deleteWorkspacePullRequestComment(
+            workingDirectory,
+            detail.number,
+            remoteId,
+            { commentType: comment.commentType, discussionId: comment.discussionId },
+            lockedDetailTarget,
+          );
+      if (activePrKeyRef.current !== capturedKey) return;
+      if (res.ok) {
+        const nextComments = comments.filter((item) => item.id !== comment.id);
+        setComments(nextComments);
+        if (comment.pending) persistPendingReview(capturedKey, nextComments);
+        setCommentErrors((prev) => {
+          const copy = { ...prev };
+          delete copy[comment.id];
+          return copy;
+        });
+        pushToast(isEn ? "Comment deleted." : "评论已删除。", "success", 2800);
+      } else {
+        const errMsg = res.message || (isEn ? "Could not delete this comment." : "无法删除此评论。");
+        setCommentErrors((prev) => ({ ...prev, [comment.id]: errMsg }));
+        pushToast(errMsg, "error", 5000);
+      }
+    } finally {
+      setBusyAction("");
+    }
+  };
+
+  const handleReplySubmit = async (comment: WorkspacePullRequestComment, rawReply: string) => {
+    const trimmed = rawReply.trim();
+    if (!trimmed || !detail || detail.verifiedRemote === false) return;
+    const capturedKey = prKey;
+
+    if (comment.source === "local") {
+      const nextComments = comments.map((c) => (
+        c.id === comment.id
+          ? {
+              ...c,
+              replies: [
+                ...(c.replies ?? []),
+                {
+                  id: `rep-${Date.now()}`,
+                  author: "you",
+                  body: trimmed,
+                  createdAt: new Date().toISOString(),
+                  source: "local" as const,
+                },
+              ],
+            }
+          : c
+      ));
+      setComments(nextComments);
+      if (comment.pending) persistPendingReview(capturedKey, nextComments);
+      setReplyingToId(null);
+      setReplyBody("");
+      return;
+    }
+
+    setBusyAction(`reply:${comment.id}`);
+    try {
+      const replyTargetId = comment.databaseId || comment.id;
+      const res = await postWorkspacePullRequestComment(
+        workingDirectory,
+        detail.number,
+        {
+          body: trimmed,
+          inReplyTo: replyTargetId,
+          threadId: comment.threadId,
+          discussionId: comment.discussionId,
+          commentType: comment.commentType,
+        },
+        lockedDetailTarget,
+      );
+      if (activePrKeyRef.current !== capturedKey) return;
+      if (res.ok) {
+        const data = res.data ?? {};
+        const createdReply = {
+          id: String(data.id ?? `remote-rep-${Date.now()}`),
+          databaseId: typeof data.databaseId === "string" ? data.databaseId : undefined,
+          nodeId: typeof data.nodeId === "string" ? data.nodeId : undefined,
+          discussionId: typeof data.discussionId === "string" ? data.discussionId : comment.discussionId,
+          author: typeof data.author === "string" && data.author ? data.author : "you",
+          body: trimmed,
+          createdAt: typeof data.createdAt === "string" && data.createdAt ? data.createdAt : new Date().toISOString(),
+          source: provider,
+        };
+        setComments((prev) => prev.map((c) => (
+          c.id === comment.id
+            ? { ...c, replies: [...(c.replies ?? []), createdReply] }
+            : c
+        )));
+        setCommentErrors((prev) => {
+          const copy = { ...prev };
+          delete copy[comment.id];
+          return copy;
+        });
+        setReplyingToId(null);
+        setReplyBody("");
+        pushToast(isEn ? "Reply posted." : "回复已发布。", "success", 2800);
+      } else {
+        // Keep reply box open with user's draft text intact on failure (FE-018)
+        setCommentErrors((prev) => ({ ...prev, [comment.id]: res.message }));
+        pushToast(res.message, "error", 5000);
+      }
+    } finally {
+      setBusyAction("");
+    }
+  };
+
+  const handleDiscardPending = async (): Promise<boolean> => {
+    if (!detail) return false;
+    const capturedKey = prKey;
+    const hasRemotePending = Boolean(pendingReviewId || pendingReviewNodeId || comments.some((c) => c.pending && c.remotePending));
+    if (hasRemotePending) {
+      const res = await discardWorkspacePullRequestPendingReview(
+        workingDirectory,
+        detail.number,
+        { pendingReviewId: pendingReviewId || pendingReviewNodeId },
+        lockedDetailTarget,
+      );
+      if (activePrKeyRef.current !== capturedKey) return false;
+      if (!res.ok && !res.unsupportedEndpoint) {
+        pushToast(res.message, "error", 5000);
+        return false;
+      }
+    }
+    setComments((prev) => prev.filter((item) => !item.pending));
+    setPendingReviewId(null);
+    setPendingReviewNodeId(null);
+    setReviewSummary("");
+    clearPendingReviewState(capturedKey);
+    pushToast(isEn ? "Pending review discarded." : "已丢弃待提交审阅草稿。", "success", 2800);
+    return true;
+  };
+
+  const handleSummaryChange = (nextSummary: string) => {
+    setReviewSummary(nextSummary);
+    if (prKey) {
+      persistPendingReview(prKey, comments, { summary: nextSummary });
+    }
+  };
+
+  const mentionCandidates = useMemo(() => {
+    const handles = new Set<string>();
+    if (detail?.author?.login) handles.add(detail.author.login);
+    for (const r of detail?.reviews ?? []) if (r.author?.login) handles.add(r.author.login);
+    for (const r of detail?.reviewRequests ?? []) if (r.login) handles.add(r.login);
+    for (const c of comments) if (c.author && c.author !== "you") handles.add(c.author);
+    return Array.from(handles);
+  }, [detail, comments]);
+
+  const activeMentionQuery = useMemo(() => {
+    const m = newCommentBody.match(/(?:^|\s)@([A-Za-z0-9_-]*)$/);
+    return m ? m[1].toLowerCase() : null;
+  }, [newCommentBody]);
+
+  const filteredMentions = useMemo(() => {
+    if (activeMentionQuery === null) return [];
+    return mentionCandidates.filter((handle) => handle.toLowerCase().includes(activeMentionQuery));
+  }, [activeMentionQuery, mentionCandidates]);
+
+  const pendingComments = useMemo(() => comments.filter((c) => c.pending), [comments]);
+
+  const filteredItems = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return items;
+    return items.filter((item) =>
+      String(item.number).includes(q)
+      || item.title.toLowerCase().includes(q)
+      || item.headRefName.toLowerCase().includes(q)
+      || (item.author?.login ?? "").toLowerCase().includes(q),
+    );
+  }, [items, searchQuery]);
+
+  const files = detail?.files ?? [];
+  const viewedCount = files.filter((f) => viewedFiles.includes(f.path)).length;
+  const isDetailActionable = Boolean(detail && detail.verifiedRemote !== false && (detail.provider ?? "github") === provider);
+
+  return (
+    <section
+      className="mc-cr-page"
+      role="region"
+      aria-label={isEn ? "Code Review Workspace" : "代码审查工作区"}
+      data-testid="code-review-page"
+    >
+      <header className="mc-cr-topbar">
+        <div className="mc-cr-brand">
+          <GitPullRequest size={16} aria-hidden="true" />
+          <span>{isEn ? "Code Review" : "代码审查"}</span>
+        </div>
+
+        <div className="mc-cr-provider-tabs" role="tablist" aria-label={isEn ? "Code host" : "代码托管平台"}>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={provider === "github"}
+            className="mc-cr-provider-tab"
+            onClick={() => handleProviderSwitch("github")}
+          >
+            GitHub
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={provider === "gitlab"}
+            className="mc-cr-provider-tab"
+            onClick={() => handleProviderSwitch("gitlab")}
+          >
+            GitLab (Beta)
+          </button>
+        </div>
+
+        <form className="mc-cr-url-form" onSubmit={handleUrlSubmit}>
+          <input
+            type="text"
+            aria-label={isEn ? "Open GitHub PR or GitLab MR URL" : "输入 GitHub PR 或 GitLab MR 链接"}
+            placeholder={provider === "gitlab"
+              ? "https://gitlab.com/group/repo/-/merge_requests/12"
+              : (isEn ? "Paste PR/MR URL or #number…" : "粘贴 GitHub PR / GitLab MR 链接或 #编号…")}
+            value={urlInput}
+            onChange={(event) => setUrlInput(event.target.value)}
+          />
+          <button type="submit" className="mc-cr-btn">{isEn ? "Open" : "打开"}</button>
+        </form>
+
+        <div className="mc-cr-topbar-actions">
+          {isDetailActionable && detail && (
+            <>
+              <button type="button" className="mc-cr-btn" disabled={Boolean(busyAction)} onClick={() => { void handleCheckout(); }}>
+                <GitBranch size={13} aria-hidden="true" />
+                <span>{tr("检出分支")}</span>
+              </button>
+              <button type="button" className="mc-cr-btn" data-testid="cr-open-review-modal" onClick={() => setReviewOpen(true)}>
+                <Check size={13} aria-hidden="true" />
+                <span>
+                  {isEn ? "Submit review" : "提交审查"}
+                  {pendingComments.length > 0 ? ` (${pendingComments.length})` : ""}
+                </span>
+              </button>
+              <button type="button" className="mc-cr-btn" data-primary="true" data-testid="cr-open-merge-modal" onClick={() => setMergeOpen(true)}>
+                <GitMerge size={13} aria-hidden="true" />
+                <span>{isEn ? "Merge" : "合并"}</span>
+              </button>
+            </>
+          )}
+          <button
+            type="button"
+            className="mc-icon-btn"
+            aria-label={tr("刷新")}
+            data-testid="cr-refresh-btn"
+            onClick={() => { void handleRefreshAll(); }}
+          >
+            <RefreshCw size={14} className={listLoading || detailLoading ? "animate-spin" : undefined} aria-hidden="true" />
+          </button>
+          <button type="button" className="mc-icon-btn" aria-label={tr("关闭")} onClick={handleClose}>
+            <X size={15} aria-hidden="true" />
+          </button>
+        </div>
+      </header>
+
+      <div className="mc-cr-body">
+        {/* Left pane: PR / MR list */}
+        <aside className="mc-cr-list-pane" aria-label={isEn ? "Pull requests list" : "Pull Requests 列表"}>
+          <div className="mc-cr-list-controls">
+            <input
+              type="search"
+              className="mc-cr-mini-input"
+              aria-label={isEn ? "Filter pull requests" : "筛选 Pull Requests"}
+              placeholder={tr("筛选编号、标题、分支或作者...")}
+              value={searchQuery}
+              onChange={(event) => setSearchQuery(event.target.value)}
+            />
+            <div className="mc-cr-filter-row" role="tablist" aria-label={tr("PR 状态筛选")}>
+              {(
+                [
+                  ["open", tr("开放")],
+                  ["closed", tr("已关闭")],
+                  ["merged", tr("已合并")],
+                  ["all", tr("全部")],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  role="tab"
+                  aria-selected={stateFilter === key}
+                  className="mc-cr-filter-chip"
+                  onClick={() => setStateFilter(key)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="mc-cr-list-scroll" role="listbox" aria-label={tr("Pull Request 列表")}>
+            {listLoading ? (
+              <p className="mc-cr-muted" role="status">{tr("正在读取 Pull Requests...")}</p>
+            ) : listError ? (
+              <p className="mc-cr-reason" data-severity="blocking" role="alert">{listError}</p>
+            ) : filteredItems.length === 0 ? (
+              <p className="mc-cr-muted">{emptyReason || tr("暂无匹配的 Pull Request")}</p>
+            ) : (
+              filteredItems.map((item) => (
+                <button
+                  key={`${item.provider ?? provider}:${item.number}`}
+                  type="button"
+                  role="option"
+                  aria-selected={item.number === selectedNumber}
+                  className="mc-cr-pr-row"
+                  data-active={item.number === selectedNumber ? "true" : "false"}
+                  onClick={() => {
+                    const parsedItem = item.url ? parsePullRequestUrl(item.url) : null;
+                    if (parsedItem && parsedItem.provider === provider) {
+                      setNavigationPrRef(parsedItem);
+                      setActivePrRef(parsedItem);
+                    } else {
+                      if (navigationPrRef && navigationPrRef.number !== item.number) setNavigationPrRef(null);
+                      if (activePrRef && activePrRef.number !== item.number) setActivePrRef(null);
+                    }
+                    setSelectedNumber(item.number);
+                    setObservedHeadSha(undefined);
+                  }}
+                >
+                  <div className="mc-cr-pr-row-title">
+                    <span>{provider === "gitlab" ? "!" : "#"}{item.number}</span>
+                    <span>{item.title}</span>
+                  </div>
+                  <div className="mc-cr-pr-row-meta">
+                    <span>{item.headRefName} → {item.baseRefName}</span>
+                    <span>+{item.additions ?? 0}/-{item.deletions ?? 0}</span>
+                  </div>
+                </button>
+              ))
+            )}
+          </div>
+        </aside>
+
+        {/* Main pane: Description + Changed Files + Comment Threads */}
+        <main className="mc-cr-main-pane">
+          {detailLoading ? (
+            <p className="mc-cr-muted" role="status">{tr("正在加载 PR 详情...")}</p>
+          ) : detailError ? (
+            <div className="mc-cr-card" data-testid="cr-detail-error">
+              <div className="mc-cr-reason" data-severity="blocking" role="alert">
+                <AlertTriangle size={14} aria-hidden="true" />
+                <span>{detailError}</span>
+              </div>
+              <div className="mc-cr-inline-actions">
+                <button type="button" className="mc-cr-btn" onClick={() => { void loadDetail({ preserveObservedHead: true, resetCurrent: false }); }}>
+                  <RotateCcw size={12} aria-hidden="true" />
+                  <span>{isEn ? "Retry" : "重试加载"}</span>
+                </button>
+                {matchingPrRef?.url && (
+                  <button type="button" className="mc-cr-link-btn" onClick={() => handleOpenExternalUrl(matchingPrRef.url!)}>
+                    <ExternalLink size={12} aria-hidden="true" /> {tr("在浏览器中打开")}
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : !detail ? (
+            <div className="mc-cr-card">
+              <h3>{isEn ? "Select a Pull Request or paste a PR/MR URL" : "选择 Pull Request 或粘贴 PR / MR 链接开始审查"}</h3>
+              <p className="mc-cr-muted">
+                {isEn
+                  ? "Supports GitHub Pull Requests and GitLab Merge Requests with side-by-side Linked Chat."
+                  : "支持 GitHub Pull Request 与 GitLab Merge Request，右侧可开启关联审查对话实时协同修复。"}
+              </p>
+            </div>
+          ) : (
+            <>
+              <div className="mc-cr-detail-head">
+                <h2>
+                  {provider === "gitlab" ? "!" : "#"}
+                  {detail.number} {detail.title}
+                </h2>
+                <div className="mc-cr-detail-meta">
+                  {targetSummary && <span className="mc-cr-badge" data-testid="cr-detail-target-badge">{targetSummary}</span>}
+                  <span>{detail.headRefName} → {detail.baseRefName}</span>
+                  {detail.author?.login && <span>@{detail.author.login}</span>}
+                  {detail.headRefOid && <code data-testid="cr-detail-head-sha">{detail.headRefOid.slice(0, 7)}</code>}
+                  {observedHeadSha && detail.headRefOid && observedHeadSha !== detail.headRefOid && (
+                    <span className="mc-cr-badge" data-tone="danger" data-testid="cr-head-changed-banner">
+                      {isEn
+                        ? `Head updated (${observedHeadSha.slice(0, 7)} → ${detail.headRefOid.slice(0, 7)})`
+                        : `提交已更新（${observedHeadSha.slice(0, 7)} → ${detail.headRefOid.slice(0, 7)}）`}
+                    </span>
+                  )}
+                  {detail.url && (
+                    <button type="button" className="mc-cr-link-btn" onClick={() => handleOpenExternalUrl(detail.url)}>
+                      <ExternalLink size={12} aria-hidden="true" /> {tr("在浏览器中打开")}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Description with inline edit */}
+              <section className="mc-cr-card">
+                <div className="mc-cr-section-head">
+                  <h3>{tr("变更说明")}</h3>
+                  {!editingDescription ? (
+                    <button
+                      type="button"
+                      className="mc-cr-btn"
+                      onClick={() => { setDescriptionDraft(detail.body ?? ""); setEditingDescription(true); }}
+                    >
+                      <Pencil size={12} aria-hidden="true" />
+                      <span>{isEn ? "Edit description" : "编辑描述"}</span>
+                    </button>
+                  ) : null}
+                </div>
+                {editingDescription ? (
+                  <div style={{ display: "grid", gap: 8 }}>
+                    <textarea
+                      rows={5}
+                      className="mc-cr-mini-input"
+                      style={{ height: "auto", padding: 8 }}
+                      aria-label={isEn ? "Edit PR description" : "编辑 PR 描述"}
+                      value={descriptionDraft}
+                      onChange={(event) => setDescriptionDraft(event.target.value)}
+                    />
+                    <div className="mc-cr-inline-actions">
+                      <button
+                        type="button"
+                        className="mc-cr-btn"
+                        data-primary="true"
+                        disabled={Boolean(busyAction)}
+                        onClick={async () => {
+                          const capturedKey = prKey;
+                          setBusyAction("description");
+                          try {
+                            const res = await updateWorkspacePullRequestDescription(
+                              workingDirectory,
+                              detail.number,
+                              descriptionDraft,
+                              lockedDetailTarget,
+                            );
+                            if (activePrKeyRef.current !== capturedKey) return;
+                            if (handleMutationOutcome(res, isEn ? "Description updated." : "描述已更新。")) {
+                              setDetail((prev) => (prev ? { ...prev, body: descriptionDraft } : prev));
+                              setEditingDescription(false);
+                            }
+                          } finally {
+                            setBusyAction("");
+                          }
+                        }}
+                      >
+                        {tr("保存")}
+                      </button>
+                      <button type="button" className="mc-cr-btn" onClick={() => setEditingDescription(false)}>{tr("取消")}</button>
+                    </div>
+                  </div>
+                ) : (
+                  <pre className="mc-cr-description-body">{detail.body?.trim() || tr("无描述内容")}</pre>
+                )}
+              </section>
+
+              {/* Changed files with Viewed checkboxes, expandable Diff line picker (FE-021), and comment count badges */}
+              <section className="mc-cr-card" data-testid="pr-files-section">
+                <div className="mc-cr-section-head">
+                  <h3>{tr("变更文件")} ({files.length})</h3>
+                  {files.length > 0 && (
+                    <span className="mc-cr-badge" data-testid="pr-viewed-progress">
+                      {viewedCount} / {files.length} {isEn ? "viewed" : "已审阅"}
+                    </span>
+                  )}
+                </div>
+                {files.length === 0 ? (
+                  <p className="mc-cr-muted">{isEn ? "No changed files listed." : "暂无变更文件列表。"}</p>
+                ) : (
+                  <div className="mc-cr-list-stack">
+                    {files.map((file) => {
+                      const isViewed = viewedFiles.includes(file.path);
+                      const fileCommentCount = comments.filter((c) => c.path === file.path).length;
+                      const hunks = parseUnifiedDiffPatch(file.patch);
+                      const isExpanded = Boolean(expandedDiffFiles[file.path]);
+                      return (
+                        <div key={file.path} style={{ display: "grid", gap: 6 }}>
+                          <div className="mc-cr-file-row">
+                            <label style={{ display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
+                              <input
+                                type="checkbox"
+                                checked={isViewed}
+                                aria-label={isEn ? `Mark ${file.path} viewed` : `标记 ${file.path} 已审阅`}
+                                onChange={() => handleToggleViewed(file.path)}
+                              />
+                              <span>{isEn ? "Viewed" : "已看"}</span>
+                            </label>
+                            {hunks.length > 0 && (
+                              <button
+                                type="button"
+                                className="mc-icon-btn"
+                                aria-label={isExpanded ? (isEn ? `Hide diff for ${file.path}` : `收起 ${file.path} 差异`) : (isEn ? `Show diff for ${file.path}` : `展开 ${file.path} 差异`)}
+                                data-testid={`pr-file-toggle-diff:${file.path}`}
+                                onClick={() => setExpandedDiffFiles((prev) => ({ ...prev, [file.path]: !prev[file.path] }))}
+                              >
+                                {isExpanded ? <ChevronDown size={13} aria-hidden="true" /> : <ChevronRight size={13} aria-hidden="true" />}
+                              </button>
+                            )}
+                            <span className="mc-cr-file-path" title={file.path}>{file.path}</span>
+                            <code>+{file.additions ?? 0} / -{file.deletions ?? 0}</code>
+                            {fileCommentCount > 0 && (
+                              <span className="mc-cr-badge" data-tone="info">{fileCommentCount}</span>
+                            )}
+                            <button
+                              type="button"
+                              className="mc-cr-link-btn"
+                              data-testid={`pr-file-comment:${file.path}`}
+                              onClick={() => handleSelectFileForComment(file.path)}
+                            >
+                              {isEn ? "Comment" : "评论"}
+                            </button>
+                          </div>
+
+                          {isExpanded && hunks.length > 0 && (
+                            <div
+                              data-testid={`pr-file-diff:${file.path}`}
+                              style={{
+                                border: "1px solid var(--border-subtle)",
+                                borderRadius: 8,
+                                overflow: "auto",
+                                background: "var(--surface-base)",
+                                fontFamily: "var(--font-mono)",
+                                fontSize: 11,
+                              }}
+                            >
+                              {hunks.map((hunk, hunkIdx) => (
+                                <div key={`${file.path}:hunk:${hunkIdx}`}>
+                                  <div style={{ padding: "3px 8px", background: "var(--surface-soft)", color: "var(--text-muted)" }}>
+                                    {hunk.header}
+                                  </div>
+                                  {hunk.lines.map((diffLine, lineIdx) => {
+                                    const selected = newCommentFile === file.path
+                                      && newCommentSubjectType === "line"
+                                      && Number(newCommentLine) === diffLine.line
+                                      && newCommentSide === diffLine.side;
+                                    const rowBg = selected
+                                      ? "var(--accent-soft)"
+                                      : diffLine.kind === "add"
+                                        ? "rgba(46, 160, 67, 0.12)"
+                                        : diffLine.kind === "del"
+                                          ? "rgba(248, 81, 73, 0.12)"
+                                          : "transparent";
+                                    return (
+                                      <div
+                                        key={`${file.path}:${hunkIdx}:${lineIdx}`}
+                                        style={{
+                                          display: "grid",
+                                          gridTemplateColumns: "40px 40px 24px minmax(0, 1fr)",
+                                          alignItems: "center",
+                                          gap: 4,
+                                          padding: "1px 6px",
+                                          background: rowBg,
+                                        }}
+                                      >
+                                        <span style={{ color: "var(--text-muted)", textAlign: "right" }}>{diffLine.oldLine ?? ""}</span>
+                                        <span style={{ color: "var(--text-muted)", textAlign: "right" }}>{diffLine.newLine ?? ""}</span>
+                                        <button
+                                          type="button"
+                                          className="mc-icon-btn"
+                                          data-testid={`pr-diff-line-comment:${file.path}:${diffLine.side}:${diffLine.line}`}
+                                          aria-label={isEn ? `Comment on ${file.path} line ${diffLine.line} (${diffLine.side})` : `在 ${file.path} 第 ${diffLine.line} 行（${diffLine.side}）评论`}
+                                          onClick={() => handleSelectFileForComment(file.path, { line: diffLine.line, side: diffLine.side, subjectType: "line" })}
+                                        >
+                                          <Plus size={11} aria-hidden="true" />
+                                        </button>
+                                        <span style={{ whiteSpace: "pre", overflow: "hidden", textOverflow: "ellipsis" }}>
+                                          {diffLine.kind === "add" ? "+" : diffLine.kind === "del" ? "-" : " "}
+                                          {diffLine.text}
+                                        </span>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+
+              {/* Comments collaboration */}
+              <section className="mc-cr-card" data-testid="pr-comments-section">
+                <div className="mc-cr-section-head">
+                  <h3>{isEn ? `Comments (${comments.length})` : `审查评论 (${comments.length})`}</h3>
+                  {comments.length > 0 && (
+                    <div className="mc-cr-comment-actions">
+                      <span className="mc-cr-muted" data-testid="pr-comment-nav-counter">
+                        {Math.min(focusedCommentIdx + 1, comments.length)} / {comments.length}
+                      </span>
+                      <button
+                        type="button"
+                        className="mc-icon-btn"
+                        aria-label={isEn ? "Previous comment" : "上一条评论"}
+                        onClick={() => setFocusedCommentIdx((idx) => (idx - 1 + comments.length) % comments.length)}
+                      >
+                        <ChevronLeft size={13} aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        className="mc-icon-btn"
+                        aria-label={isEn ? "Next comment" : "下一条评论"}
+                        onClick={() => setFocusedCommentIdx((idx) => (idx + 1) % comments.length)}
+                      >
+                        <ChevronRight size={13} aria-hidden="true" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {comments.map((comment, idx) => {
+                  const anchorLabel = formatCommentAnchorLabel(comment, isEn);
+                  const commentBusy = busyAction === `edit:${comment.id}` || busyAction === `delete:${comment.id}` || busyAction === `reply:${comment.id}`;
+                  const commentError = commentErrors[comment.id];
+                  return (
+                    <article
+                      key={comment.id}
+                      className="mc-cr-comment-card"
+                      data-testid={`pr-comment-card:${comment.id}`}
+                      data-resolved={comment.resolved ? "true" : "false"}
+                      data-focused={idx === focusedCommentIdx ? "true" : "false"}
+                    >
+                      <div className="mc-cr-comment-head">
+                        <div className="mc-cr-comment-actions">
+                          <strong>@{comment.author}</strong>
+                          <span className="mc-cr-badge" data-tone={comment.pending ? "info" : "muted"}>
+                            {comment.pending
+                              ? (comment.remotePending
+                                  ? (isEn ? "Pending review (Synced)" : "待提交审查（远端已同步）")
+                                  : (isEn ? "Pending draft (Saved)" : "待提交审查草稿（已持久化）"))
+                              : comment.source === "gitlab" ? "GitLab" : "GitHub"}
+                          </span>
+                          {anchorLabel && <code data-testid={`pr-comment-anchor:${comment.id}`}>{anchorLabel}</code>}
+                          {comment.resolved && <span className="mc-cr-badge" data-tone="success">{isEn ? "Resolved" : "已解决"}</span>}
+                        </div>
+                        <div className="mc-cr-comment-actions">
+                          <button type="button" className="mc-cr-link-btn" disabled={commentBusy} onClick={() => { void handleToggleResolve(comment); }}>
+                            {comment.resolved ? (isEn ? "Unresolve" : "重新打开") : (isEn ? "Resolve" : "标记已解决")}
+                          </button>
+                          <button
+                            type="button"
+                            className="mc-cr-link-btn"
+                            onClick={() => {
+                              void sendToLinkedChat(
+                                `${isEn ? "Address review comment" : "请处理以下审查评论"}${anchorLabel ? ` (${anchorLabel})` : ""}:\n${comment.body}`,
+                              );
+                            }}
+                          >
+                            {isEn ? "Fix in chat" : "在对话中修复"}
+                          </button>
+                          <button type="button" className="mc-cr-link-btn" disabled={commentBusy} onClick={() => { setReplyingToId(comment.id); setReplyBody(""); }}>
+                            {isEn ? "Reply" : "回复"}
+                          </button>
+                          <button
+                            type="button"
+                            className="mc-icon-btn"
+                            aria-label={isEn ? "Edit comment" : "编辑评论"}
+                            disabled={commentBusy}
+                            onClick={() => { setEditingCommentId(comment.id); setEditingCommentBody(comment.body); }}
+                          >
+                            <Pencil size={12} aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            className="mc-icon-btn"
+                            aria-label={isEn ? "Delete comment" : "删除评论"}
+                            disabled={commentBusy}
+                            onClick={() => { void handleDeleteComment(comment); }}
+                          >
+                            <Trash2 size={12} aria-hidden="true" />
+                          </button>
+                        </div>
+                      </div>
+
+                      {editingCommentId === comment.id ? (
+                        <div style={{ display: "grid", gap: 6 }}>
+                          <textarea
+                            rows={3}
+                            className="mc-cr-mini-input"
+                            style={{ height: "auto", padding: 6 }}
+                            aria-label={isEn ? "Edit comment body" : "编辑评论正文"}
+                            value={editingCommentBody}
+                            onChange={(event) => setEditingCommentBody(event.target.value)}
+                          />
+                          <div className="mc-cr-inline-actions">
+                            <button
+                              type="button"
+                              className="mc-cr-btn"
+                              data-primary="true"
+                              disabled={!editingCommentBody.trim() || commentBusy}
+                              onClick={() => { void handleSaveCommentEdit(comment, editingCommentBody); }}
+                            >
+                              {commentBusy ? <LoaderCircle size={12} className="animate-spin" aria-hidden="true" /> : null}
+                              <span>{tr("保存")}</span>
+                            </button>
+                            <button
+                              type="button"
+                              className="mc-cr-btn"
+                              disabled={commentBusy}
+                              onClick={() => {
+                                setEditingCommentId(null);
+                                setCommentErrors((prev) => {
+                                  const copy = { ...prev };
+                                  delete copy[comment.id];
+                                  return copy;
+                                });
+                              }}
+                            >
+                              {tr("取消")}
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        renderTaskChecklist(
+                          comment.body,
+                          (cbIdx) => {
+                            const updatedBody = toggleTaskCheckbox(comment.body, cbIdx);
+                            void handleSaveCommentEdit(comment, updatedBody);
+                          },
+                          commentBusy,
+                        )
+                      )}
+
+                      {commentError && (
+                        <div className="mc-cr-reason" data-severity="blocking" role="alert" data-testid={`pr-comment-error:${comment.id}`}>
+                          <AlertTriangle size={12} aria-hidden="true" />
+                          <span>{commentError}</span>
+                        </div>
+                      )}
+
+                      <div className="mc-cr-reactions">
+                        {REACTION_EMOJIS.map((emoji) => {
+                          const count = comment.reactions?.[emoji] ?? 0;
+                          return (
+                            <button
+                              key={emoji}
+                              type="button"
+                              className="mc-cr-reaction-chip"
+                              onClick={() => {
+                                setComments((prev) => prev.map((c) => {
+                                  if (c.id !== comment.id) return c;
+                                  const next = { ...(c.reactions ?? {}) };
+                                  next[emoji] = (next[emoji] ?? 0) + 1;
+                                  return { ...c, reactions: next };
+                                }));
+                              }}
+                            >
+                              {emoji}{count > 0 ? ` ${count}` : ""}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      {(comment.replies ?? []).length > 0 && (
+                        <div style={{ display: "grid", gap: 6, paddingLeft: 12, borderLeft: "2px solid var(--border-subtle)" }}>
+                          {comment.replies!.map((reply) => (
+                            <div key={reply.id} data-testid={`pr-comment-reply:${reply.id}`}>
+                              <strong>@{reply.author}</strong>: {reply.body}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {replyingToId === comment.id && (
+                        <form
+                          className="mc-cr-mini-form"
+                          onSubmit={(event) => {
+                            event.preventDefault();
+                            void handleReplySubmit(comment, replyBody);
+                          }}
+                        >
+                          <input
+                            type="text"
+                            autoFocus
+                            aria-label={isEn ? "Reply to comment" : "回复评论"}
+                            placeholder={isEn ? "Write a reply…" : "输入回复内容…"}
+                            value={replyBody}
+                            onChange={(event) => setReplyBody(event.target.value)}
+                          />
+                          <button type="submit" className="mc-cr-btn" data-primary="true" disabled={!replyBody.trim() || commentBusy}>
+                            {commentBusy ? <LoaderCircle size={12} className="animate-spin" aria-hidden="true" /> : null}
+                            <span>{isEn ? "Reply" : "回复"}</span>
+                          </button>
+                          <button type="button" className="mc-cr-btn" disabled={commentBusy} onClick={() => { setReplyingToId(null); setReplyBody(""); }}>
+                            {tr("取消")}
+                          </button>
+                        </form>
+                      )}
+                    </article>
+                  );
+                })}
+
+                {/* New comment composer with real file/line/side/subjectType anchor controls (FE-021) + @mention suggestions */}
+                <form style={{ display: "grid", gap: 8 }} onSubmit={(event) => { void handleAddComment(event); }}>
+                  {newCommentFile && (
+                    <div className="mc-cr-inline-actions" data-testid="cr-comment-anchor-bar" style={{ flexWrap: "wrap" }}>
+                      <span className="mc-cr-badge" data-tone="info">{isEn ? "File:" : "针对文件："} {newCommentFile}</span>
+                      <select
+                        aria-label={isEn ? "Comment anchor level" : "评论锚点类型"}
+                        data-testid="cr-comment-subject-select"
+                        className="mc-cr-mini-input"
+                        style={{ width: "auto" }}
+                        value={newCommentSubjectType}
+                        onChange={(event) => {
+                          const next = event.target.value as PullRequestCommentSubjectType;
+                          setNewCommentSubjectType(next);
+                          setNewCommentError("");
+                        }}
+                      >
+                        <option value="line">{isEn ? "Line comment" : "行内评论"}</option>
+                        <option value="file">{isEn ? "File comment" : "文件级评论"}</option>
+                      </select>
+                      {newCommentSubjectType === "line" && (
+                        <>
+                          <input
+                            type="number"
+                            min={1}
+                            step={1}
+                            className="mc-cr-mini-input"
+                            style={{ width: 88 }}
+                            aria-label={isEn ? "Diff line number" : "Diff 行号"}
+                            data-testid="cr-comment-line-input"
+                            placeholder={isEn ? "Line #" : "行号"}
+                            value={newCommentLine}
+                            onChange={(event) => {
+                              setNewCommentLine(event.target.value);
+                              setNewCommentError("");
+                            }}
+                          />
+                          <select
+                            aria-label={isEn ? "Diff side" : "Diff 侧"}
+                            data-testid="cr-comment-side-select"
+                            className="mc-cr-mini-input"
+                            style={{ width: "auto" }}
+                            value={newCommentSide}
+                            onChange={(event) => setNewCommentSide(event.target.value as PullRequestDiffSide)}
+                          >
+                            <option value="RIGHT">{isEn ? "RIGHT (new)" : "RIGHT（新代码）"}</option>
+                            <option value="LEFT">{isEn ? "LEFT (old)" : "LEFT（旧代码）"}</option>
+                          </select>
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        className="mc-cr-link-btn"
+                        onClick={() => {
+                          setNewCommentFile("");
+                          setNewCommentLine("");
+                          setNewCommentError("");
+                        }}
+                      >
+                        {tr("清除")}
+                      </button>
+                    </div>
+                  )}
+                  <textarea
+                    ref={commentTextareaRef}
+                    rows={3}
+                    className="mc-cr-mini-input"
+                    style={{ height: "auto", padding: 8 }}
+                    aria-label={isEn ? "Add review comment" : "添加审查评论"}
+                    placeholder={isEn ? "Write a review comment… Use @ to mention reviewers or - [ ] for tasks" : "输入审查评论… 支持 @提及审阅人 或 - [ ] 任务清单"}
+                    value={newCommentBody}
+                    onChange={(event) => {
+                      setNewCommentBody(event.target.value);
+                      setNewCommentError("");
+                    }}
+                  />
+                  {newCommentError && (
+                    <div className="mc-cr-reason" data-severity="blocking" role="alert" data-testid="cr-new-comment-error">
+                      <AlertTriangle size={12} aria-hidden="true" />
+                      <span>{newCommentError}</span>
+                    </div>
+                  )}
+                  {filteredMentions.length > 0 && (
+                    <div className="mc-cr-mention-popover" role="listbox" aria-label={isEn ? "Mention user" : "提及用户"}>
+                      {filteredMentions.map((handle) => (
+                        <button
+                          key={handle}
+                          type="button"
+                          role="option"
+                          className="mc-cr-btn"
+                          onClick={() => {
+                            setNewCommentBody((prev) => prev.replace(/@([A-Za-z0-9_-]*)$/, `@${handle} `));
+                          }}
+                        >
+                          @{handle}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  <div className="mc-cr-inline-actions">
+                    <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: "var(--text-xs)", marginRight: "auto" }}>
+                      <input
+                        type="checkbox"
+                        checked={newCommentAsPending}
+                        onChange={(event) => setNewCommentAsPending(event.target.checked)}
+                      />
+                      <span>{isEn ? "Add as pending review comment (Persisted)" : "加入待提交批量审查（持久化保存）"}</span>
+                    </label>
+                    <button type="submit" className="mc-cr-btn" data-primary="true" disabled={!newCommentBody.trim() || Boolean(busyAction)}>
+                      <MessageSquarePlus size={13} aria-hidden="true" />
+                      <span>{newCommentAsPending ? (isEn ? "Add to review" : "添加到审查草稿") : (isEn ? "Post comment" : "直接发表评论")}</span>
+                    </button>
+                  </div>
+                </form>
+              </section>
+            </>
+          )}
+        </main>
+
+        {/* Right pane: PullRequestSidePanel OR Real Linked Review Chat */}
+        <div className="mc-cr-right-pane">
+          <div className="mc-cr-right-tabs" role="tablist" aria-label={isEn ? "Review assistant panel" : "审查右侧面板"}>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={rightMode === "panel"}
+              className="mc-cr-filter-chip"
+              onClick={() => setRightMode("panel")}
+            >
+              {isEn ? "Details & Checks" : "详情与检查"}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={rightMode === "chat"}
+              className="mc-cr-filter-chip"
+              data-testid="cr-linked-chat-tab"
+              onClick={() => setRightMode("chat")}
+            >
+              <MessageSquare size={12} aria-hidden="true" /> {isEn ? "Linked chat" : "关联对话"}
+            </button>
+          </div>
+
+          {rightMode === "panel" && isDetailActionable && detail ? (
+            <PullRequestSidePanel
+              detail={detail}
+              associatedThreads={associatedThreads}
+              busyAction={busyAction}
+              onFixCheck={handleFixCheck}
+              onFixAllChecks={handleFixAllChecks}
+              onOpenCheckUrl={handleOpenExternalUrl}
+              onOpenThread={(conversationId) => {
+                setLinkedThreadId(conversationId);
+                if (prKey) writeLinkedReviewThreadId(prKey, conversationId);
+                void useAppStore.getState().requestConversationSwitch(conversationId);
+                handleClose();
+              }}
+              onUpdateState={async (action) => {
+                const capturedKey = prKey;
+                setBusyAction("state");
+                try {
+                  const res = await updateWorkspacePullRequestState(workingDirectory, detail.number, action, lockedDetailTarget);
+                  if (activePrKeyRef.current !== capturedKey) return;
+                  if (handleMutationOutcome(res, isEn ? "Status updated." : "状态已更新。")) {
+                    setDetail((prev) => prev ? {
+                      ...prev,
+                      isDraft: action === "draft" ? true : action === "ready" ? false : prev.isDraft,
+                      state: action === "close" ? "CLOSED" : action === "reopen" ? "OPEN" : prev.state,
+                    } : prev);
+                  }
+                } finally {
+                  setBusyAction("");
+                }
+              }}
+              onAddReviewer={async (login) => {
+                const capturedKey = prKey;
+                setBusyAction("reviewers");
+                try {
+                  const res = await updateWorkspacePullRequestReviewers(workingDirectory, detail.number, { add: [login] }, lockedDetailTarget);
+                  if (activePrKeyRef.current !== capturedKey) return;
+                  if (handleMutationOutcome(res, isEn ? `Requested review from @${login}` : `已请求 @${login} 审阅`)) {
+                    setDetail((prev) => prev ? {
+                      ...prev,
+                      reviewRequests: [...(prev.reviewRequests ?? []), { login }],
+                    } : prev);
+                  }
+                } finally {
+                  setBusyAction("");
+                }
+              }}
+              onRemoveReviewer={async (login) => {
+                const capturedKey = prKey;
+                setBusyAction("reviewers");
+                try {
+                  const res = await updateWorkspacePullRequestReviewers(workingDirectory, detail.number, { remove: [login] }, lockedDetailTarget);
+                  if (activePrKeyRef.current !== capturedKey) return;
+                  if (handleMutationOutcome(res, isEn ? `Removed reviewer @${login}` : `已移除审阅人 @${login}`)) {
+                    setDetail((prev) => prev ? {
+                      ...prev,
+                      reviewRequests: (prev.reviewRequests ?? []).filter((r) => (r.login || r.name) !== login),
+                    } : prev);
+                  }
+                } finally {
+                  setBusyAction("");
+                }
+              }}
+              onAddLabel={async (label) => {
+                const capturedKey = prKey;
+                setBusyAction("labels");
+                try {
+                  const res = await updateWorkspacePullRequestLabels(workingDirectory, detail.number, { add: [label] }, lockedDetailTarget);
+                  if (activePrKeyRef.current !== capturedKey) return;
+                  if (handleMutationOutcome(res, isEn ? `Added label "${label}"` : `已添加标签 “${label}”`)) {
+                    setDetail((prev) => prev ? {
+                      ...prev,
+                      labels: [...(prev.labels ?? []), { name: label }],
+                    } : prev);
+                  }
+                } finally {
+                  setBusyAction("");
+                }
+              }}
+              onRemoveLabel={async (label) => {
+                const capturedKey = prKey;
+                setBusyAction("labels");
+                try {
+                  const res = await updateWorkspacePullRequestLabels(workingDirectory, detail.number, { remove: [label] }, lockedDetailTarget);
+                  if (activePrKeyRef.current !== capturedKey) return;
+                  if (handleMutationOutcome(res, isEn ? `Removed label "${label}"` : `已移除标签 “${label}”`)) {
+                    setDetail((prev) => prev ? {
+                      ...prev,
+                      labels: (prev.labels ?? []).filter((item) => item.name !== label),
+                    } : prev);
+                  }
+                } finally {
+                  setBusyAction("");
+                }
+              }}
+            />
+          ) : (
+            <section className="mc-cr-linked-chat" data-testid="cr-linked-chat-panel" aria-label={isEn ? "Linked review chat" : "关联审查对话"}>
+              <div className="mc-cr-section-head">
+                <strong style={{ fontSize: "var(--text-xs)" }}>{prContextHeader}</strong>
+                {linkedThreadStreaming && (
+                  <span className="mc-cr-badge" data-tone="info" data-testid="cr-linked-chat-streaming">
+                    <LoaderCircle size={11} className="animate-spin" aria-hidden="true" />
+                    <span>{isEn ? "Running" : "执行中"}</span>
+                  </span>
+                )}
+              </div>
+
+              <div className="mc-cr-inline-actions" style={{ flexWrap: "wrap" }}>
+                {linkedThreadId ? (
+                  <>
+                    <span className="mc-cr-badge" data-testid="cr-linked-thread-badge" title={linkedThreadId}>
+                      {linkedThreadMeta?.title || linkedThreadId}
+                    </span>
+                    <button
+                      type="button"
+                      className="mc-cr-link-btn"
+                      data-testid="cr-linked-thread-open-main"
+                      onClick={() => {
+                        void useAppStore.getState().requestConversationSwitch(linkedThreadId);
+                        handleClose();
+                      }}
+                    >
+                      {isEn ? "Open full thread" : "进入完整对话"}
+                    </button>
+                  </>
+                ) : (
+                  <span className="mc-cr-muted" style={{ fontSize: "var(--text-xs)" }}>
+                    {isEn ? "Sending will start a dedicated review thread." : "发送后将自动创建并绑定专属审查对话。"}
+                  </span>
+                )}
+              </div>
+
+              <div className="mc-cr-inline-actions">
+                <button
+                  type="button"
+                  className="mc-cr-btn"
+                  disabled={chatSubmitting}
+                  onClick={() => {
+                    void sendToLinkedChat(
+                      isEn
+                        ? "Summarize the key risks, edge cases, and test gaps in this pull request."
+                        : "总结此 Pull Request 的主要风险、边界条件与测试缺口。",
+                    );
+                  }}
+                >
+                  <Sparkles size={12} aria-hidden="true" />
+                  <span>{isEn ? "Summarize risks" : "总结风险"}</span>
+                </button>
+              </div>
+
+              {chatError && (
+                <div className="mc-cr-reason" data-severity="blocking" role="alert" data-testid="cr-linked-chat-error">
+                  <div style={{ display: "grid", gap: 6 }}>
+                    <span>{chatError}</span>
+                    {lastFailedPrompt && (
+                      <button
+                        type="button"
+                        className="mc-cr-btn"
+                        data-testid="cr-linked-chat-retry"
+                        disabled={chatSubmitting}
+                        onClick={() => { void sendToLinkedChat(lastFailedPrompt); }}
+                      >
+                        <RotateCcw size={12} aria-hidden="true" />
+                        <span>{isEn ? "Retry send" : "重试发送"}</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              <div className="mc-cr-chat-feed" data-testid="cr-linked-chat-feed">
+                {loadingLinkedTranscript ? (
+                  <p className="mc-cr-muted" role="status">{isEn ? "Loading linked thread history…" : "正在加载关联对话历史…"}</p>
+                ) : linkedThreadMessages.length === 0 ? (
+                  <p className="mc-cr-muted">
+                    {isEn ? "Ask about this pull request or click Fix on any CI check / comment." : "向智能体询问此 PR 的改动细节，或点击任意失败检查/评论的“修复”按钮一键带入对话。"}
+                  </p>
+                ) : (
+                  linkedThreadMessages.map((msg) => (
+                    <div
+                      key={msg.id}
+                      className="mc-cr-chat-item"
+                      data-role={msg.role}
+                      data-testid={`cr-linked-msg:${msg.role}`}
+                    >
+                      <div style={{ fontSize: 11, color: "var(--text-muted)", marginBottom: 4, display: "flex", justifyContent: "space-between", gap: 6 }}>
+                        <strong>
+                          {msg.role === "user"
+                            ? (isEn ? "You" : "你")
+                            : msg.role === "assistant"
+                              ? "Agent"
+                              : (isEn ? "System" : "系统")}
+                        </strong>
+                        {msg.isStreaming && <span>{isEn ? "Streaming…" : "生成中…"}</span>}
+                        {msg.deliveryStatus === "failed" && <span style={{ color: "var(--color-text-danger-soft-alpha)" }}>{isEn ? "Failed" : "发送失败"}</span>}
+                      </div>
+                      <div style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
+                        {msg.content || (msg.isStreaming ? (isEn ? "Thinking…" : "正在思考…") : "")}
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              <form
+                className="mc-cr-chat-composer"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  const currentPrompt = chatInput.trim();
+                  if (!currentPrompt || chatSubmitting) return;
+                  void sendToLinkedChat(currentPrompt).then((ok) => {
+                    if (ok) setChatInput("");
+                  });
+                }}
+              >
+                <textarea
+                  rows={3}
+                  aria-label={isEn ? "Ask about this pull request" : "询问此 Pull Request"}
+                  placeholder={isEn ? "Ask about this pull request…" : "询问此 Pull Request 的相关问题…"}
+                  value={chatInput}
+                  onChange={(event) => setChatInput(event.target.value)}
+                />
+                <div className="mc-cr-inline-actions" style={{ justifyContent: "flex-end" }}>
+                  <button type="submit" className="mc-cr-btn" data-primary="true" disabled={!chatInput.trim() || chatSubmitting}>
+                    {chatSubmitting ? <LoaderCircle size={12} className="animate-spin" aria-hidden="true" /> : <Send size={12} aria-hidden="true" />}
+                    <span>{isEn ? "Send to chat" : "发送到对话"}</span>
+                  </button>
+                </div>
+              </form>
+            </section>
+          )}
+        </div>
+      </div>
+
+      {isDetailActionable && detail && (
+        <>
+          <PullRequestMergeModal
+            open={mergeOpen}
+            detail={detail}
+            targetSummary={targetSummary}
+            onClose={() => setMergeOpen(false)}
+            onMerge={async (options) => {
+              const capturedKey = prKey;
+              const res = await mergeWorkspacePullRequest(workingDirectory, detail.number, options, lockedDetailTarget);
+              if (res.ok && activePrKeyRef.current === capturedKey) {
+                setDetail((prev) => (prev ? { ...prev, state: "MERGED" } : prev));
+                const numPrefix = provider === "gitlab" ? "!" : "#";
+                pushToast(
+                  isEn
+                    ? `${provider === "gitlab" ? "Merge request" : "Pull request"} ${numPrefix}${detail.number} merged.`
+                    : `${provider === "gitlab" ? "Merge Request" : "Pull Request"} ${numPrefix}${detail.number} 已合并。`,
+                  "success",
+                  4000,
+                );
+              }
+              return res;
+            }}
+            onToggleAutoMerge={async (options) => {
+              const capturedKey = prKey;
+              const res = await setWorkspacePullRequestAutoMerge(workingDirectory, detail.number, options, lockedDetailTarget);
+              if (res.ok && activePrKeyRef.current === capturedKey) {
+                setDetail((prev) => (prev ? { ...prev, autoMergeRequest: { enabled: options.enabled, mergeMethod: options.method } } : prev));
+                pushToast(options.enabled ? (isEn ? "Auto-merge enabled." : "已开启自动合并。") : (isEn ? "Auto-merge disabled." : "已关闭自动合并。"), "success", 3500);
+              }
+              return res;
+            }}
+            onSendCliToChat={(command, reason) => {
+              void sendToLinkedChat(
+                `${isEn ? "Backend PR write endpoint is unavailable" : "后端 PR 写入端点暂不可用"} (${reason}).\n${isEn ? "Please execute" : "请在工作区执行"}:\n\`\`\`bash\n${command}\n\`\`\``,
+              );
+            }}
+          />
+
+          <PullRequestSubmitReviewModal
+            open={reviewOpen}
+            detail={detail}
+            targetSummary={targetSummary}
+            observedHeadSha={observedHeadSha}
+            pendingCommentsCount={pendingComments.length}
+            pendingComments={pendingComments}
+            summary={reviewSummary}
+            onSummaryChange={handleSummaryChange}
+            onClose={() => setReviewOpen(false)}
+            onDiscardPending={handleDiscardPending}
+            onRefreshDetail={async () => {
+              await loadDetail({ preserveObservedHead: true, resetCurrent: false });
+            }}
+            onAcknowledgeHead={(headSha) => {
+              setObservedHeadSha(headSha);
+            }}
+            onSubmit={async ({ event, body }) => {
+              const capturedKey = prKey;
+              const unsyncedPendingComments = pendingComments.filter((c) => !c.remotePending);
+              const hasRemotePending = Boolean(pendingReviewId || pendingComments.some((c) => c.remotePending));
+              const res = await submitWorkspacePullRequestReview(
+                workingDirectory,
+                detail.number,
+                {
+                  event,
+                  body,
+                  headSha: observedHeadSha ?? detail.headRefOid,
+                  pendingReviewId: hasRemotePending ? (pendingReviewId ?? pendingReviewNodeId) : undefined,
+                  publishDraftNotes: provider === "gitlab" && hasRemotePending,
+                  comments: unsyncedPendingComments.map((c) => ({
+                    body: c.body,
+                    ...(c.path ? { path: c.path } : {}),
+                    ...(typeof c.line === "number" ? { line: c.line } : {}),
+                    ...(c.side ? { side: c.side } : {}),
+                    ...(typeof c.startLine === "number" ? { startLine: c.startLine } : {}),
+                    ...(c.startSide ? { startSide: c.startSide } : {}),
+                    ...(c.subjectType ? { subjectType: c.subjectType } : {}),
+                  })),
+                },
+                lockedDetailTarget,
+              );
+              if (res.ok && activePrKeyRef.current === capturedKey) {
+                clearPendingReviewState(capturedKey);
+                setPendingReviewId(null);
+                setPendingReviewNodeId(null);
+                setReviewSummary("");
+                pushToast(isEn ? "Review submitted." : "审查已提交。", "success", 4000);
+                // Re-read authoritative remote detail so published anchors/reviews match remote truth.
+                void loadDetail({ preserveObservedHead: false, resetCurrent: false });
+              }
+              return res;
+            }}
+            onSendCliToChat={(command, reason) => {
+              void sendToLinkedChat(
+                `${isEn ? "Backend PR review submit endpoint is unavailable" : "后端 PR 审查提交端点暂不可用"} (${reason}).\n${isEn ? "Please execute" : "请在工作区执行"}:\n\`\`\`bash\n${command}\n\`\`\``,
+              );
+            }}
+          />
+        </>
+      )}
+    </section>
+  );
+}
+
+export default CodeReviewPage;

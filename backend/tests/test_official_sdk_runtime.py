@@ -25,10 +25,13 @@ async def test_cursor_official_sdk_probe_isolated_and_does_not_send_prompt(tmp_p
     assert not (tmp_path / "instance/cursor-sessions").exists()
 
 
-def test_bridge_uses_packaged_electron_node_without_reinjecting_removed_env(monkeypatch):
+def test_bridge_uses_packaged_electron_node_without_reinjecting_removed_env(monkeypatch, tmp_path):
     monkeypatch.setenv("META_API_KEY", "do-not-reinject")
-    spec = sdk_runtime._bridge_spec({"env": {"MINICODE_EDITOR_NODE": "/app/MiniCode", "PATH": "/bin"}})
-    assert spec["command"] == "/app/MiniCode"
+    packaged = tmp_path / "MiniCode"
+    packaged.write_text("#!/bin/sh\n", encoding="utf-8")
+    packaged.chmod(0o755)
+    spec = sdk_runtime._bridge_spec({"env": {"MINICODE_EDITOR_NODE": str(packaged), "PATH": "/bin"}})
+    assert spec["command"] == str(packaged)
     assert spec["env"]["ELECTRON_RUN_AS_NODE"] == "1"
     assert "META_API_KEY" not in spec["env"]
 

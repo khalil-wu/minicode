@@ -48,8 +48,12 @@ def main() -> None:
     host_suffix = ".exe" if sys.platform == "win32" else ""
     rustc = cargo.parent / ("rustc" + host_suffix)
     compiler = run([str(rustc), "-Vv"], environment=environment, capture=True).stdout.decode("utf-8")
-    if not compiler.startswith("rustc " + source_manifest["rust_toolchain"] + " "):
-        raise RuntimeError("The exec-policy runtime requires the pinned Source Rust toolchain")
+    expected_toolchain = source_manifest["rust_toolchain"]
+    if not compiler.startswith("rustc " + expected_toolchain + " "):
+        actual = compiler.splitlines()[0] if compiler.splitlines() else compiler.strip()
+        raise RuntimeError(
+            f"The exec-policy runtime requires the pinned Source Rust toolchain {expected_toolchain} (got: {actual})"
+        )
     host_target = next(line.removeprefix("host: ") for line in compiler.splitlines() if line.startswith("host: "))
     target = args.target or host_target
     cargo_args = [str(cargo), "build", "--release", "--locked", "--offline", "-p", "minicode-execpolicy", "-j", "2"]

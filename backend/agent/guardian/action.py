@@ -40,7 +40,10 @@ class GuardianAction:
         if kind == "exec_command":
             return {"type": "command", "source": "unified_exec", "command": shlex.join(payload["command"]), "cwd": payload["cwd"]}
         if kind == "write_stdin":
-            return {"type": "write_stdin", "approval_id": self.approval_id, "process_id": str(payload["session_id"]), "stdin": payload["chars"], "cwd": payload["cwd"]}
+            result = {"type": "write_stdin", "approval_id": self.approval_id, "process_id": str(payload["session_id"]), "stdin": payload["chars"], "cwd": payload["cwd"]}
+            if payload.get("original_command"):
+                result["original_command"] = payload["original_command"]
+            return result
         if kind == "apply_patch":
             return {"type": kind, "cwd": payload["cwd"], "files": payload["files"]}
         if kind == "request_permissions":
@@ -49,6 +52,8 @@ class GuardianAction:
             return {"type": kind, **{key: payload[key] for key in ("target", "host", "protocol", "port")}}
         if kind == "mcp_tool_call":
             return {"type": kind, "server": payload["server"], "tool_name": payload["tool_name"], **{key: payload.get(key) for key in ("connector_id", "connector_name", "tool_title")}}
+        if kind == "native_tool_call":
+            return {"type": kind, "name": payload["name"], "arguments": payload.get("arguments")}
         raise ValueError(f"Unknown Source Guardian assessment action: {kind}")
 
     @classmethod
@@ -68,13 +73,13 @@ class GuardianAction:
     def from_tool_request(cls, request, context, *, mcp_metadata: dict[str, Any] | None = None):
         args = _canonical_json_value(request.arguments)
         workspace = Path(context.workspace_root)
-        raw_cwd = args.get("cwd") or context.metadata.get("cwd") or workspace
+        raw_cwd = args.get("cwd") or args.get("workdir") or context.metadata.get("cwd") or workspace
         cwd = Path(raw_cwd).expanduser()
         cwd = cwd if cwd.is_absolute() else workspace / cwd
         cwd = Path(os.path.abspath(cwd))
         name = request.tool_name
         computer_use = False
-        if name == "run_command":
+        if name in {"run_command", "exec_command"}:
             # Guardian reviews the frozen executable command: the executor's
             # argv, cwd and captured sandbox permissions. Source's
             # approval_request.rs keeps executor cwd/argv the same way; a
@@ -99,6 +104,46 @@ class GuardianAction:
                 payload["justification"] = args["justification"]
         elif name == "apply_patch":
             payload = {"tool": "apply_patch", "cwd": str(cwd), "files": [str(Path(path) if Path(path).is_absolute() else cwd / path) for path in patch_target_paths(args["patch"])], "patch": args["patch"]}
+        elif name in {"write_file", "edit_file"}:
+            import difflib
+
+            raw_target = str(args.get("file_path") or args.get("path") or "").strip()
+            target_path = Path(raw_target).expanduser() if raw_target else cwd
+            resolved_target = str(target_path if target_path.is_absolute() else cwd / target_path)
+            if name == "write_file":
+                new_content = str(args.get("content") or "")
+                old_lines: list[str] = []
+                try:
+                    p_obj = Path(resolved_target)
+                    if p_obj.is_file():
+                        old_lines = p_obj.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
+                except OSError:
+                    old_lines = []
+                diff_text = "".join(
+                    difflib.unified_diff(
+                        old_lines,
+                        new_content.splitlines(keepends=True),
+                        fromfile=f"a/{raw_target or target_path.name}",
+                        tofile=f"b/{raw_target or target_path.name}",
+                    )
+                ) or f"*** Write File: {raw_target}\n{new_content}"
+            else:
+                old_str = str(args.get("old_string") or "")
+                new_str = str(args.get("new_string") or "")
+                diff_text = "".join(
+                    difflib.unified_diff(
+                        old_str.splitlines(keepends=True),
+                        new_str.splitlines(keepends=True),
+                        fromfile=f"a/{raw_target or target_path.name}",
+                        tofile=f"b/{raw_target or target_path.name}",
+                    )
+                ) or f"*** Edit File: {raw_target}\n-{old_str}\n+{new_str}"
+            payload = {
+                "tool": "apply_patch",
+                "cwd": str(cwd),
+                "files": [resolved_target],
+                "patch": diff_text,
+            }
         elif name == "request_permissions":
             payload = {"tool": "request_permissions", "turn_id": context.turn_id, "permissions": args["permissions"]}
             if args.get("reason") is not None:
@@ -121,10 +166,31 @@ class GuardianAction:
             computer_use=computer_use)
 
     @classmethod
+    def from_native_tool_call(cls, request, context) -> GuardianAction:
+        """Build a GuardianApprovalRequest::NativeToolCall matching `native_tool_review.rs`."""
+        args = _canonical_json_value(request.arguments)
+        payload: dict[str, Any] = {
+            "tool": "native_tool_call",
+            "name": str(request.tool_name),
+            "arguments": args,
+        }
+        return cls.freeze(
+            payload,
+            call_id=request.tool_call_id,
+            turn_id=context.turn_id,
+            request_digest=request.digest,
+            policy_identity=request.policy_identity,
+            environment_id=context.environment_id,
+            computer_use=False,
+        )
+
+    @classmethod
     def from_terminal_input(cls, terminal_action, context):
         payload = {"tool": "write_stdin", "session_id": terminal_action.process_id,
             "chars": terminal_action.input, "cwd": terminal_action.cwd, "tty": terminal_action.tty,
             "sandbox_permissions": terminal_action.sandbox_permissions}
+        if getattr(terminal_action, "original_command", ""):
+            payload["original_command"] = terminal_action.original_command
         if terminal_action.additional_permissions is not None:
             payload["additional_permissions"] = permission_profile_payload(terminal_action.additional_permissions)
         return cls.freeze(payload, call_id=terminal_action.id, approval_id=terminal_action.approval_id, turn_id=context.turn_id,

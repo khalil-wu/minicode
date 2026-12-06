@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { useAppStore } from "../stores";
-import { wsProtocols, wsUrl } from "../protocol/api";
+import { applyRuntimeConfigUpdate, runtimeToken, wsBase, wsProtocols, wsUrl } from "../protocol/api";
+import { subscribeRuntimeUpdates } from "../desktop/runtime";
 import { bindWorkspaceOwnerRuntime } from "../protocol/workspace-owner";
 import {
   SERVER_EVENT_TYPES,
@@ -22,7 +23,8 @@ import {
 } from "../protocol/ws-outbox";
 export { commandWithClientCommandId } from "../protocol/ws-outbox";
 import { dismissToast, pushToast } from "../overlays/ToastContainer";
-import { handleChatStreamEvent, resetStreamResumePages } from "../chat/chatStreamEvents";
+import { getAppLocale, subscribeAppLocale, translateApp } from "../i18n";
+import { createToolOutputStreamBuffer, handleChatStreamEvent, resetStreamResumePages } from "../chat/chatStreamEvents";
 import { normalizeAgentErrorMessage } from "../chat/errorMessages";
 import { updateMessagesForConversation } from "../stores/shared-helpers";
 import { handleGuardianEvent } from "../chat/guardianEvents";
@@ -66,6 +68,18 @@ const PING_INTERVAL_MS = 10_000;
 const PONG_TIMEOUT_MS = 60_000;
 const MAX_BUFFERED_CLIENT_COMMANDS = 1_000;
 const PERMANENT_CLOSE_CODES = new Set([1002, 1008, 4001, 4003]);
+// Non-cursor live streaming events emitted concurrently while session.restore /
+// session.sync is still hydrating must wait until finishSessionRecovery() so
+// deltas are neither dropped against an unhydrated transcript nor overwritten
+// by the incoming conversation.switched snapshot.
+const LIVE_STREAM_RECOVERY_BUFFERED_TYPES = new Set<string>([
+  "agent_message.delta",
+  "agent.item.delta",
+  "tool_output_delta",
+  "command_output_chunk",
+  "thinking_delta",
+  "stream_resume",
+]);
 // Browsers reject server-only close code 1012 from WebSocket.close(). Use a
 // private client code so replay/protocol recovery can still reconnect normally.
 export const CLIENT_RESYNC_CLOSE_CODE = 4002;
@@ -353,7 +367,7 @@ export const skipUndeliverableInboundEvent = (rawEvent: unknown, seq: number): b
   if (type && !reportedUnknownServerEventTypes.has(type)) {
     reportedUnknownServerEventTypes.add(type);
     console.error("[ws] Server sent an event this client cannot represent:", type);
-    pushToast(`收到无法处理的服务端事件 “${type}”，已忽略。前后端协议版本可能不一致。`, "error", 8000);
+    pushToast(translateApp("收到无法处理的服务端事件 “{type}”，已忽略。前后端协议版本可能不一致。", { type }), "error", 8000);
   }
   // Wire sequence also numbers live-only frames. Only a staged durable frame
   // carries this link; advancing on an unknown transient creates a replay hole.
@@ -592,7 +606,7 @@ export const acknowledgeClientCommand = (event: ServerEvent): boolean => {
     if (command?.type === "conversation.switch"
       && command.conversation_id === useAppStore.getState().pendingConversationSwitchId) {
       useAppStore.setState({ pendingConversationSwitchId: null });
-      pushToast(`打开会话失败：${reason}`, "error", 6000);
+      pushToast(translateApp("打开会话失败：{reason}", { reason }), "error", 6000);
     }
     if (command?.type === "user_message" && command.assistant_message_id) {
       const state = useAppStore.getState();
@@ -662,7 +676,7 @@ export const useWebSocketConnection = () => {
     };
 
     const withdrawUnconfirmedPromptResponses = () => {
-      rejectPendingConnectionResults("连接已断开，本次请求尚未确认，请重新连接后重试。");
+      rejectPendingConnectionResults(translateApp("连接已断开，本次请求尚未确认，请重新连接后重试。"));
       const belongsToConnection = (command: ClientCommand) => command.type === "control_response"
         || command.type === "control_cancel_request" || isLiveThreadCommandType(command.type);
       // A result waiter may already have timed out. Its old transport entry
@@ -687,7 +701,7 @@ export const useWebSocketConnection = () => {
       // one place that knows reconnection is over. Losing the transport does
       // not establish the backend turn's outcome; a later restore can still
       // supply its authoritative result.
-      clearStreamingState({ textStreamBuffer, thinkingStreamBuffer }, {
+      clearStreamingState({ textStreamBuffer, thinkingStreamBuffer, toolOutputBuffer }, {
         clearAllConversations: true,
         terminalStatus: "partial",
         failureMessage: message,
@@ -812,6 +826,10 @@ export const useWebSocketConnection = () => {
       }
     };
 
+    let connectedEndpointKey = "";
+    let lastSyncedLocale = getAppLocale();
+    const currentEndpointKey = () => [wsBase(), runtimeToken(), (wsProtocols() ?? []).join(",")].join("\0");
+
     const connect = () => {
       resetStreamResumePages();
       if (!alive || reconnectExhausted) return;
@@ -819,12 +837,14 @@ export const useWebSocketConnection = () => {
       const url = wsUrl("/ws", {
         session_id: browserSessionId,
         protocol: "control_v1",
+        locale: getAppLocale(),
         ...(window.__MINICODE_RUNTIME__?.windowInstanceId ? {
           window_instance_id: window.__MINICODE_RUNTIME__.windowInstanceId,
           window_owner_id: window.__MINICODE_RUNTIME__.windowOwnerId,
         } : {}),
       });
       const protocols = wsProtocols();
+      connectedEndpointKey = currentEndpointKey();
       const ws = protocols ? new WebSocket(url, protocols) : new WebSocket(url);
       ref.current = ws;
       let pingInterval: number | null = null;
@@ -872,7 +892,7 @@ export const useWebSocketConnection = () => {
         if (activeConversationId) rendererObserver.observe(activeConversationId);
         else rendererObserver.refresh();
         if (announceReconnectAfterRecovery) {
-          pushToast("已重新连接", "success", 2000);
+          pushToast(translateApp("已重新连接"), "success", 2000);
         }
       };
 
@@ -896,10 +916,14 @@ export const useWebSocketConnection = () => {
         recoverySwitchWillRefreshCatalog = false;
         bufferedRecoveryEvents = [];
         rendererObserver.start();
+        toolOutputBuffer.destroy();
         textStreamBuffer.destroy();
         thinkingStreamBuffer.destroy();
+        const nextLocale = getAppLocale();
+        lastSyncedLocale = nextLocale;
         sendOrCoalesceCommand({
           type: shouldRestoreSession ? "session.restore" : "session.sync",
+          locale: nextLocale,
           ...(lastReceivedServerSeq > 0 ? { last_seq: lastReceivedServerSeq } : {}),
           ...(restoreConversationId ? { last_conversation_id: restoreConversationId } : {}),
           ...(restoreWorkspaceRoot ? { last_workspace_root: restoreWorkspaceRoot } : {}),
@@ -934,22 +958,22 @@ export const useWebSocketConnection = () => {
         if (PERMANENT_CLOSE_CODES.has(closeCode)) {
           const terminal = closeCode === 1008
             ? {
-                reason: "连接被服务拒绝，操作未完成",
-                message: "连接被服务拒绝，请检查登录、来源或 Provider 配置后重试。",
+                reason: translateApp("连接被服务拒绝，操作未完成"),
+                message: translateApp("连接被服务拒绝，请检查登录、来源或 Provider 配置后重试。"),
               }
             : closeCode === 4001
             ? {
-                reason: "连接认证已失效，操作未完成",
-                message: "连接认证已失效，请重新登录或刷新应用。",
+                reason: translateApp("连接认证已失效，操作未完成"),
+                message: translateApp("连接认证已失效，请重新登录或刷新应用。"),
               }
             : closeCode === 4003
               ? {
-                  reason: "连接授权被拒绝，操作未完成",
-                  message: "当前连接没有访问权限，请检查授权后重试。",
+                  reason: translateApp("连接授权被拒绝，操作未完成"),
+                  message: translateApp("当前连接没有访问权限，请检查授权后重试。"),
                 }
               : {
-                  reason: "连接协议错误，操作未完成",
-                  message: "连接协议错误，无法继续。请刷新应用后重试。",
+                  reason: translateApp("连接协议错误，操作未完成"),
+                  message: translateApp("连接协议错误，无法继续。请刷新应用后重试。"),
                 };
           stopReconnecting(terminal.reason, terminal.message);
           return;
@@ -957,8 +981,11 @@ export const useWebSocketConnection = () => {
         const now = Date.now();
         if (reconnectAttempt.current >= MAX_RECONNECT_ATTEMPTS) {
           stopReconnecting(
-            "无法重新连接，操作未完成",
-            `无法重新连接到 MiniCode（已重试 ${reconnectAttempt.current}/${MAX_RECONNECT_ATTEMPTS} 次）。请检查服务状态或网络后重新连接。`,
+            translateApp("无法重新连接，操作未完成"),
+            translateApp("无法重新连接到 MiniCode（已重试 {attempt}/{max} 次）。请检查服务状态或网络后重新连接。", {
+              attempt: reconnectAttempt.current,
+              max: MAX_RECONNECT_ATTEMPTS,
+            }),
           );
           return;
         }
@@ -966,8 +993,8 @@ export const useWebSocketConnection = () => {
         const remainingBudget = RECONNECT_BUDGET_MS - (now - reconnectStartedAt);
         if (remainingBudget <= 0) {
           stopReconnecting(
-            "无法重新连接，操作未完成",
-            "无法重新连接到 MiniCode。请检查服务状态或网络后重新连接。",
+            translateApp("无法重新连接，操作未完成"),
+            translateApp("无法重新连接到 MiniCode。请检查服务状态或网络后重新连接。"),
           );
           return;
         }
@@ -1169,7 +1196,7 @@ export const useWebSocketConnection = () => {
           bufferedRecoveryEvents = [];
           discardBufferedCommandType("session.restore");
           discardBufferedCommandType("session.sync");
-          const message = `会话恢复失败：${normalizeAgentErrorMessage(parsed.message)}`;
+          const message = translateApp("会话恢复失败：{message}", { message: normalizeAgentErrorMessage(parsed.message) });
           useAppStore.getState().setConnectionState("failed", {
             attempt: reconnectAttempt.current,
             maxAttempts: null,
@@ -1178,7 +1205,7 @@ export const useWebSocketConnection = () => {
           // Recovery has stopped, so this renderer cannot confirm more live
           // progress. Preserve the partial evidence without deciding the
           // backend outcome; a later authoritative restore can replace it.
-          clearStreamingState({ textStreamBuffer, thinkingStreamBuffer }, {
+          clearStreamingState({ textStreamBuffer, thinkingStreamBuffer, toolOutputBuffer }, {
             clearAllConversations: true,
             terminalStatus: "partial",
             failureMessage: message,
@@ -1191,7 +1218,10 @@ export const useWebSocketConnection = () => {
           ws.close();
           return;
         }
-        if (awaitingSessionRestore && shouldAdvanceReplayCursor(parsed)) {
+        if (
+          awaitingSessionRestore
+          && (shouldAdvanceReplayCursor(parsed) || LIVE_STREAM_RECOVERY_BUFFERED_TYPES.has(parsed.type))
+        ) {
           if (bufferedRecoveryEvents.length >= MAX_RECOVERY_BUFFERED_EVENTS) {
               closeWebSocketForResync(ws, "session recovery buffer exceeded");
             return;
@@ -1199,6 +1229,7 @@ export const useWebSocketConnection = () => {
           bufferedRecoveryEvents.push(parsed);
           return;
         }
+        const previousConversationId = useAppStore.getState().conversationId;
         const handled = deliverInboundEvent(parsed);
         if (!handled) return;
         if (parsed.type === "session.restored" || parsed.type === "session.synced") {
@@ -1213,6 +1244,7 @@ export const useWebSocketConnection = () => {
           recoverySwitchPending = parsed.type === "session.restored"
             && parsed.conversation_switched_follows === true;
           recoverySwitchWillRefreshCatalog = recoverySwitchPending;
+          const cursorReset = (parsed as { cursor_reset?: boolean }).cursor_reset === true;
           if (recoveryReplayPending || recoverySwitchPending) awaitingSessionRestore = true;
           if (awaitingSessionRestore) {
             finishSessionRecovery();
@@ -1221,7 +1253,27 @@ export const useWebSocketConnection = () => {
             if (snapshot.conversationId && snapshot.conversationHistoryPages[snapshot.conversationId]) {
               rendererObserver.observe(snapshot.conversationId);
             }
-            refreshAfterSessionProjection(false);
+            const ownerChanged = snapshot.conversationId !== previousConversationId;
+            // Live-state session.synced without replay must never replay
+            // in-flight commands or trigger redundant full catalog refreshes.
+            if (cursorReset) {
+              const inventory = useAppStore.getState();
+              sendOrCoalesceCommand({
+                type: "conversation.list",
+                known_conversation_ids: inventory.conversations.map(item => item.id),
+                known_inventory_revision: inventory.conversationInventoryRevision,
+                known_inventory_instance_id: inventory.conversationInventoryInstanceId,
+              });
+              sendOrCoalesceCommand({ type: "commands.list" });
+              sendOrCoalesceCommand({ type: "skills.list" });
+            } else if (ownerChanged || parsed.type === "session.restored") {
+              const draftId = snapshot.activeConversationDraftId;
+              if (draftId) {
+                void snapshot.refreshConversationDraftSelection(draftId);
+              } else {
+                sendOrCoalesceCommand({ type: "commands.list" });
+              }
+            }
           }
           return;
         }
@@ -1291,16 +1343,39 @@ export const useWebSocketConnection = () => {
     };
     registerWebSocketSender(singleton.send, () =>
       awaitingSessionRestore && ref.current?.readyState === WebSocket.OPEN
-        ? "会话正在恢复，请恢复完成后重试"
-        : "连接已断开",
+        ? translateApp("会话正在恢复，请恢复完成后重试")
+        : translateApp("连接已断开"),
     );
 
+    const unsubscribeRuntimeUpdates = subscribeRuntimeUpdates((snapshot) => {
+      if (!alive) return;
+      applyRuntimeConfigUpdate(snapshot);
+      const nextEndpointKey = currentEndpointKey();
+      if (snapshot.reattach === true || (connectedEndpointKey && nextEndpointKey !== connectedEndpointKey)) {
+        singleton?.reconnect();
+      }
+    });
+    const unsubscribeLocaleUpdates = subscribeAppLocale(() => {
+      const nextLocale = getAppLocale();
+      if (!alive || nextLocale === lastSyncedLocale) return;
+      const ws = ref.current;
+      if (!ws || ws.readyState !== WebSocket.OPEN || awaitingSessionRestore) return;
+      lastSyncedLocale = nextLocale;
+      sendOrCoalesceCommand({
+        type: "session.sync",
+        locale: nextLocale,
+        ...(lastReceivedServerSeq > 0 ? { last_seq: lastReceivedServerSeq } : {}),
+      });
+    });
+
     return () => {
+      unsubscribeLocaleUpdates();
+      unsubscribeRuntimeUpdates();
       realtimeController.onTransportClosed();
       alive = false;
       if (timer !== null) window.clearTimeout(timer);
       heartbeatCleanup();
-      clearUndeliverableCommands("连接已关闭，操作未完成");
+      clearUndeliverableCommands(translateApp("连接已关闭，操作未完成"));
       const ownedSocket = ref.current;
       ref.current = null;
       ownedSocket?.close();
@@ -1323,6 +1398,8 @@ const textStreamBuffer = createStreamBuffer((buffered, conversationId, itemId, m
 const thinkingStreamBuffer = createStreamBuffer((buffered, conversationId, _source, metadata, messageId) => {
   useAppStore.getState().appendThinkingChunk(buffered, conversationId, metadata, messageId);
 });
+
+const toolOutputBuffer = createToolOutputStreamBuffer();
 
 const conversationIdFor = (e: ServerEvent): string | undefined => {
   const cid = (e as unknown as { conversation_id?: string }).conversation_id;
@@ -1405,17 +1482,27 @@ const DIFF_EVENT_TYPES = new Set<string>([
   "diff.git_stage_all", "diff.git_unstage_all", "diff.git_revert_file", "diff.git_revert_hunk",
   "diff.git_revert_all",
 ]);
+// App-server / lifecycle bridge events that are valid on the wire and
+// acknowledged without mutating a renderer UI store (primary UI transitions
+// arrive via approval.cancelled, tool_call, or guardian_assessment, while
+// subscribers can still observe these events directly).
+const BRIDGE_PASSTHROUGH_EVENT_TYPES = new Set<string>([
+  "network_approval_resolved",
+  "elicitation_abandoned",
+  "patch_apply_updated",
+  "private_session_event",
+]);
 
 const EVENT_DISPATCHERS: ReadonlyArray<{
   types: ReadonlySet<string>;
   dispatch: ServerEventDispatcher;
 }> = [
   { types: new Set(REALTIME_EVENT_TYPES), dispatch: (e) => handleRealtimeEvent(e) },
-  { types: CHAT_STREAM_EVENT_TYPES, dispatch: (e, cid) => handleChatStreamEvent(e, cid, { textStreamBuffer, thinkingStreamBuffer }) },
+  { types: CHAT_STREAM_EVENT_TYPES, dispatch: (e, cid) => handleChatStreamEvent(e, cid, { textStreamBuffer, thinkingStreamBuffer, toolOutputBuffer }) },
   { types: GUARDIAN_EVENT_TYPES, dispatch: e => handleGuardianEvent(e as import("../protocol/guardian-types").GuardianAssessmentEvent | import("../protocol/guardian-types").GuardianWarningEvent) },
   { types: RUNTIME_EVENT_TYPES, dispatch: (e, cid) => handleRuntimeEvent(e, cid) },
   { types: CONTROL_EVENT_TYPES, dispatch: (e) => handleControlEvent(e) },
-  { types: SESSION_EVENT_TYPES, dispatch: (e, _cid) => handleSessionEvent(e, { textStreamBuffer, thinkingStreamBuffer }) },
+  { types: SESSION_EVENT_TYPES, dispatch: (e, _cid) => handleSessionEvent(e, { textStreamBuffer, thinkingStreamBuffer, toolOutputBuffer }) },
   { types: ARTIFACT_EVENT_TYPES, dispatch: (e, cid) => handleArtifactEvent(e, cid) },
   { types: COMMAND_CATALOG_EVENT_TYPES, dispatch: (e) => handleCommandCatalogEvent(e) },
   { types: PERIPHERAL_EVENT_TYPES, dispatch: (e) => handlePeripheralEvent(e) },
@@ -1424,6 +1511,7 @@ const EVENT_DISPATCHERS: ReadonlyArray<{
   { types: CONTROL_PLANE_EVENT_TYPES, dispatch: (e) => handleControlPlaneProjectionEvent(e) },
   { types: NOTICE_EVENT_TYPES, dispatch: (e, cid) => handleNoticeEvent(e, cid) },
   { types: DIFF_EVENT_TYPES, dispatch: (e) => handleDiffEvent(e) },
+  { types: BRIDGE_PASSTHROUGH_EVENT_TYPES, dispatch: () => true },
 ];
 
 // Transport and replay envelopes are owned by the websocket layer itself.

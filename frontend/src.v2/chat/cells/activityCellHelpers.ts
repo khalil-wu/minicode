@@ -3,7 +3,7 @@ import { purifyToolErrorText } from "../errorMessages";
 import { readableToolLabel } from "../toolDisplayName";
 import { safeJsonParse } from "../../lib/safe-parse";
 import { isCommandToolRecord, isImageViewToolRecord, isToolCallExecuting } from "../../lib/tool-call-reducer";
-import type { Locale, Translate } from "../../i18n";
+import { translateApp, type Locale, type Translate } from "../../i18n";
 import { mcpToolSurface } from "../../protocol/mcp-tool-source";
 import { mcpCallLabel } from "./mcp-call-presentation";
 
@@ -263,12 +263,22 @@ export function readableTimelineTitle(cell: ActivityCellState, t: Translate = ke
   if (cell.activityKind === "planning") return t("更新计划");
   if (cell.activityKind === "skill") return `${t(running ? "正在读取技能" : completed ? "已读取技能" : "读取技能")}${cell.skill?.name ? ` ${cell.skill.name}` : ""}`;
   if (cell.activityKind === "hook") return cell.hook?.title || cell.title || "Hook";
-  if (cell.activityKind === "webSearch") return t(isWebFetchActivity(cell) ? running ? "正在读取网页" : completed ? "已读取网页" : "读取网页" : running ? "正在搜索网页" : completed ? "已搜索网页" : "搜索网页");
+  if (cell.activityKind === "webSearch") {
+    const webAction = records.length > 0 ? parseWebSearchAction(records[0]) : null;
+    if (webAction?.kind === "find_in_page") {
+      if (locale === "en-US") return running ? "Finding in page" : completed ? "Found in page" : "Find in page";
+      return running ? "正在页内查找" : completed ? "已页内查找" : "页内查找";
+    }
+    if (webAction?.kind === "open_page" || isWebFetchActivity(cell)) {
+      return t(running ? "正在读取网页" : completed ? "已读取网页" : "读取网页");
+    }
+    return t(running ? "正在搜索网页" : completed ? "已搜索网页" : "搜索网页");
+  }
   if (records.length > 0) return [...new Set(records.map(record => readableRecordLabel(record, t)))].join(" · ");
   return readableToolLabel(cell.title, running);
 }
 
-export function readableRecordLabel(record: ActivityToolRecord, t: Translate = key => key): string {
+export function readableRecordLabel(record: ActivityToolRecord, t: Translate = translateApp): string {
   if (record.mcpSource && !record.streamingAnnouncement) return mcpCallLabel(record);
   if (record.name === "task" || record.name === "spawn_agent") return t("启动子智能体");
   if (record.name === "send_message") return t("发送消息");
@@ -279,23 +289,23 @@ export function readableRecordLabel(record: ActivityToolRecord, t: Translate = k
     const targets = imageViewTargets(record);
     const count = Math.max(targets.length, record.artifactId ? 1 : 0, 1);
     if (isToolCallExecuting(record)) {
-      return count > 1 ? `正在查看 ${count} 张图像` : "正在查看图像";
+      return count > 1 ? t("正在查看 {count} 张图像", { count }) : t("正在查看图像");
     }
     if (["failed", "blocked", "timeout", "cancelled"].includes(recordPresentationStatus(record))) {
-      return "查看图像";
+      return t("查看图像");
     }
-    return `已查看 ${count} 张图像`;
+    return count === 1 ? t("toolCard.viewedOneImage") : t("已查看 {count} 张图像", { count });
   }
   const singleChange = singleFileChangeMeta([record]);
   if (singleChange && (singleChange.changeKind === "added" || singleChange.changeKind === "deleted")) {
     const running = isToolCallExecuting(record);
     const completed = recordPresentationStatus(record) === "success";
     if (singleChange.changeKind === "added") {
-      if (running) return "正在创建";
-      if (completed) return "已创建";
+      if (running) return t("正在创建");
+      if (completed) return t("已创建");
     } else {
-      if (running) return "正在删除";
-      if (completed) return "已删除";
+      if (running) return t("正在删除");
+      if (completed) return t("已删除");
     }
   }
   if (isBrowserRecord(record)) {
@@ -386,7 +396,9 @@ export function recordInputTarget(record: ActivityToolRecord): string {
       record.inputSummary,
     ]);
   }
-  if (activityKind === "websearch" || ["web_fetch", "webfetch", "web_search", "websearch"].includes(name)) {
+  if (activityKind === "websearch" || ["web_fetch", "webfetch", "web_search", "websearch", "open_page", "find_in_page"].includes(name)) {
+    const parsed = parseWebSearchAction(record);
+    if (parsed.target) return parsed.target;
     const isFetch = isWebFetchRecord(record);
     return (isFetch ? url : [query, url].filter(Boolean).join(" · ")) || firstString([
       record.inputSummary,
@@ -418,6 +430,156 @@ export function firstHttpUrl(value?: string): string {
 
 export function stringArg(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
+}
+
+export interface ParsedWebSearchAction {
+  kind: "search" | "open_page" | "find_in_page";
+  target: string;
+  queries: string[];
+  domains: string[];
+  url?: string;
+  pattern?: string;
+}
+
+export interface WebSearchSourceChip {
+  url: string;
+  title: string;
+  host: string;
+}
+
+const SITE_FILTER_RE = /\bsite:([^\s]+)/gi;
+
+function formatWebSearchQueries(rawQueries: string[]): { summary: string; domains: string[] } {
+  const domains: string[] = [];
+  const cleanedQueries: string[] = [];
+  for (const raw of rawQueries) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    let match: RegExpExecArray | null;
+    SITE_FILTER_RE.lastIndex = 0;
+    while ((match = SITE_FILTER_RE.exec(trimmed)) !== null) {
+      const domain = match[1].replace(/^https?:\/\//i, "").replace(/\/.*$/, "").trim();
+      if (domain && !domains.includes(domain)) domains.push(domain);
+    }
+    const stripped = trimmed.replace(SITE_FILTER_RE, "").replace(/\s+/g, " ").trim();
+    const entry = stripped || trimmed;
+    if (!cleanedQueries.includes(entry)) cleanedQueries.push(entry);
+  }
+  const queryText = cleanedQueries.join(" · ");
+  if (domains.length > 0) {
+    return {
+      summary: queryText ? `${queryText} | ${domains.join(" · ")}` : domains.join(" · "),
+      domains,
+    };
+  }
+  return { summary: queryText, domains };
+}
+
+export function parseWebSearchAction(record: ActivityToolRecord): ParsedWebSearchAction {
+  const args = record.args && typeof record.args === "object"
+    ? record.args as Record<string, unknown>
+    : {};
+  const nestedAction = args.action && typeof args.action === "object"
+    ? args.action as Record<string, unknown>
+    : null;
+  const rawType = stringArg(nestedAction?.type ?? args.action_type ?? args.action ?? args.type).toLowerCase();
+  const name = String(record.name || "").trim().toLowerCase();
+  const url = stringArg(nestedAction?.url ?? args.url ?? record.sourceUrl);
+  const pattern = stringArg(nestedAction?.pattern ?? args.pattern);
+  const rawQueries: string[] = [];
+  const candidates = nestedAction?.queries ?? args.queries;
+  if (Array.isArray(candidates)) {
+    for (const item of candidates) {
+      const value = stringArg(item);
+      if (value) rawQueries.push(value);
+    }
+  }
+  const singleQuery = stringArg(nestedAction?.query ?? args.query);
+  if (singleQuery && !rawQueries.includes(singleQuery)) {
+    rawQueries.unshift(singleQuery);
+  }
+
+  if (rawType === "find_in_page" || rawType === "findinpage" || name === "find_in_page" || (pattern && url)) {
+    const target = pattern && url ? `'${pattern}' in ${url}` : (pattern || url);
+    return { kind: "find_in_page", target, queries: [], domains: [], url: url || undefined, pattern: pattern || undefined };
+  }
+  if (rawType === "open_page" || rawType === "openpage" || name === "open_page" || isWebFetchRecord(record)) {
+    return { kind: "open_page", target: url, queries: [], domains: [], url: url || undefined };
+  }
+  const { summary, domains } = formatWebSearchQueries(rawQueries);
+  const target = summary || [singleQuery, url].filter(Boolean).join(" · ");
+  return { kind: "search", target, queries: rawQueries, domains, url: url || undefined };
+}
+
+function hostForUrl(rawUrl: string): string {
+  try {
+    return new URL(rawUrl).hostname.replace(/^www\./i, "");
+  } catch {
+    return rawUrl;
+  }
+}
+
+export function extractWebSearchSources(records: readonly ActivityToolRecord[]): WebSearchSourceChip[] {
+  const seen = new Set<string>();
+  const chips: WebSearchSourceChip[] = [];
+  const pushUrl = (rawUrl: unknown, rawTitle?: unknown) => {
+    const url = stringArg(rawUrl);
+    if (!url || !isHttpUrl(url) || seen.has(url)) return;
+    seen.add(url);
+    const host = hostForUrl(url);
+    const title = stringArg(rawTitle) || host;
+    chips.push({ url, title, host });
+  };
+
+  for (const record of records) {
+    const args = record.args && typeof record.args === "object" ? record.args as Record<string, unknown> : {};
+    const recordExtra = record as ActivityToolRecord & {
+      sources?: unknown;
+      metadata?: Record<string, unknown>;
+      result?: Record<string, unknown>;
+    };
+    const sourceArrays = [
+      recordExtra.sources,
+      recordExtra.metadata?.sources,
+      recordExtra.result?.sources,
+      args.sources,
+    ];
+    for (const candidate of sourceArrays) {
+      if (!Array.isArray(candidate)) continue;
+      for (const item of candidate) {
+        if (typeof item === "string") {
+          pushUrl(item);
+        } else if (item && typeof item === "object") {
+          const obj = item as Record<string, unknown>;
+          pushUrl(obj.url ?? obj.href ?? obj.link, obj.title ?? obj.label ?? obj.name);
+        }
+      }
+    }
+    if (!isWebFetchRecord(record)) {
+      const parsedAction = parseWebSearchAction(record);
+      if ((parsedAction.kind === "open_page" || parsedAction.kind === "find_in_page") && parsedAction.url) {
+        pushUrl(parsedAction.url);
+      }
+      if (record.sourceUrl) pushUrl(record.sourceUrl);
+      const text = [record.outputPreview, record.contentPreview].filter(Boolean).join("\n");
+      if (text) {
+        const mdLinkRe = /\[([^\]]{1,120})\]\((https?:\/\/[^\s)]+)\)/gi;
+        let match: RegExpExecArray | null;
+        while ((match = mdLinkRe.exec(text)) !== null) {
+          pushUrl(match[2], match[1]);
+          if (chips.length >= 16) break;
+        }
+        if (chips.length < 16) {
+          const bareUrlRe = /https?:\/\/[^\s<>()[\]"'`]+/gi;
+          while ((match = bareUrlRe.exec(text)) !== null) {
+            pushUrl(match[0].replace(/[.,;:!?]+$/, ""));
+            if (chips.length >= 16) break;
+          }
+        }
+      }
+    }
+  }
+  return chips;
 }
 
 export function fileLabel(path: string): string {
@@ -592,7 +754,7 @@ function getRecordOutputTextUncached(record: ActivityToolRecord, includeNestedTo
       if (resultStart < 0) return presentedHeader;
       const statsStart = section.lastIndexOf("\nStats:");
       const result = section.slice(resultStart + "\nResult:\n".length, statsStart > resultStart ? statsStart : undefined)
-        .replace(/\nFull result artifact: [^\n]+\.?$/, "\n完整结果已保存。");
+        .replace(/\nFull result artifact: [^\n]+\.?$/, `\n${translateApp("完整结果已保存。")}`);
       return `${presentedHeader}\nResult:\n${result}`;
     }).join("\n\n");
   }
@@ -659,35 +821,37 @@ const resultLines = (value: string): string[] => value
   .filter((line) => line && !/^\[(?:content_hash|range_hash|results? (?:truncated|incomplete))/i.test(line));
 
 /** Build compact result metadata from the canonical typed tool result. */
-export function recordOutcomeMeta(record: ActivityToolRecord): string {
+export function recordOutcomeMeta(record: ActivityToolRecord, t: Translate = translateApp): string {
   if (record.status !== "success") return "";
   const output = getRecordOutputText(record);
   if (!output) return "";
 
   if (record.name === "list_files") {
     const count = output.match(/\((\d+) entries\)/i)?.[1];
-    return count ? `${count} 项` : "";
+    return count ? t("{count} 项", { count }) : "";
   }
   if (record.name === "read_file") {
     const declared = output.match(/\((\d+) lines\b/i)?.[1];
-    if (declared) return `${declared} 行`;
+    if (declared) return t("{count} 行", { count: declared });
     const body = output.split(/\r?\n\r?\n\[(?:content_hash|range_hash):/i)[0];
     const count = body ? body.split(/\r?\n/).length : 0;
-    return count > 0 ? `${count} 行` : "";
+    return count > 0 ? t("{count} 行", { count }) : "";
   }
   if (record.name === "glob_files") {
     const count = output.match(/Found (\d+) matching files/i)?.[1];
-    if (count) return `${count} 个文件`;
-    if (/No files matched/i.test(output)) return "0 个文件";
+    if (count) return t("{count} 个文件", { count });
+    if (/No files matched/i.test(output)) return t("{count} 个文件", { count: 0 });
   }
   if (record.name === "grep_files") {
     const declared = output.match(/(?:找到|Found)\s*(\d+)\s*(?:条结果|matches?)/i)?.[1];
-    if (declared) return `${declared} 条结果`;
-    if (/^\(no matches\)$/i.test(output.trim())) return "0 条结果";
+    if (declared) return t("{count} 条结果", { count: declared });
+    if (/^\(no matches\)$/i.test(output.trim())) return t("{count} 条结果", { count: 0 });
     const count = resultLines(output).length;
     if (count > 0) {
       const mode = String(record.args?.output_mode || "files_with_matches");
-      return `${count} ${mode === "files_with_matches" ? "个文件" : "条结果"}`;
+      return mode === "files_with_matches"
+        ? t("{count} 个文件", { count })
+        : t("{count} 条结果", { count });
     }
   }
   return "";

@@ -1,0 +1,36 @@
+{
+  "scope": "Full production exporters; ZIP boundary captures XML in memory, not an Office round-trip test",
+  "workbook": {
+    "entries": [
+      "[Content_Types].xml",
+      "_rels/.rels",
+      "xl/workbook.xml",
+      "xl/_rels/workbook.xml.rels",
+      "xl/styles.xml",
+      "xl/worksheets/sheet1.xml"
+    ],
+    "hasCellText": true,
+    "hasBold": false,
+    "hasCellFillColor": false,
+    "hasChartOrDrawing": false,
+    "hasChartTitle": false
+  },
+  "presentation": {
+    "entries": [
+      "[Content_Types].xml",
+      "_rels/.rels",
+      "ppt/presentation.xml",
+      "ppt/_rels/presentation.xml.rels",
+      "ppt/slides/slide1.xml",
+      "ppt/notesSlides/notesSlide1.xml",
+      "ppt/slides/_rels/slide1.xml.rels"
+    ],
+    "hasImageOrChartPart": false,
+    "hasPictureElement": false,
+    "hasPosition": false,
+    "hasBackground": false,
+    "hasImageAltAsText": true,
+    "hasShapePlaceholderText": true
+  },
+  "sourceSha256": "03016890b7298ed7c63af0ea8e103371045448e0aa70061d193bfee1baaa74a2"
+}

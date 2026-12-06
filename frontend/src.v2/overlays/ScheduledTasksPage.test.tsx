@@ -1,5 +1,5 @@
 /* @vitest-environment jsdom */
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LanguageProvider } from "../i18n";
 import { useAppStore } from "../stores";
@@ -791,5 +791,93 @@ describe("ScheduledTasksPage local navigation and editor chain", () => {
       fireEvent.click(within(reopened).getByRole("button", { name: cancelLabel }));
       expect(screen.queryByRole("dialog", { name: dialogTitle })).toBeNull();
     });
+  });
+
+  it("W11UI-26: renders conversational create, empty suggestions & plugin templates, date-grouped inbox actions, and disabled source-plugin recovery banner", async () => {
+    const enabledPluginCalls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/api/plugins" && (!init?.method || init.method === "GET")) {
+        return new Response(JSON.stringify({
+          plugins: [
+            { id: "linear@team", name: "linear", displayName: "Linear Sync", enabled: true, defaultPrompt: ["Sync open Linear issues"] },
+            { id: "disabled-bot@team", name: "disabled-bot", displayName: "Disabled Bot", enabled: false, description: "Auto triage" },
+          ],
+        }), { status: 200 });
+      }
+      if (url.pathname.includes("/api/plugins/") && url.pathname.endsWith("/state") && init?.method === "PUT") {
+        enabledPluginCalls.push(url.pathname);
+        return new Response(JSON.stringify({ plugins: [] }), { status: 200 });
+      }
+      return new Response("{}", { status: 200 });
+    }));
+    const pluginTask: ScheduledTaskEntry = {
+      ...task("P1", "C:/A", "chat-A"),
+      name: "Plugin Triage",
+      prompt: "plugin://disabled-bot@team\nRun daily triage",
+    };
+    const todayRun: ScheduledTaskRunEntry = {
+      ...runA,
+      id: "run-today",
+      task_id: "P1",
+      scheduled_at: new Date().toISOString(),
+      started_at: new Date().toISOString(),
+      result_summary: "Today triage succeeded",
+    };
+    mocks.send.mockImplementation(async (command: { type: string }) =>
+      command.type === "scheduler.list"
+        ? ack("scheduler.list", { tasks: [pluginTask], runs: [todayRun] })
+        : ack(command.type, { ok: true }),
+    );
+
+    await renderPage();
+    expect(screen.getByTestId("scheduled-create-with-ai")).toBeTruthy();
+    expect(screen.getByTestId("scheduled-empty-suggestions")).toBeTruthy();
+    expect(await screen.findByTestId("scheduled-plugin-templates")).toBeTruthy();
+
+    // Clicking empty suggestion opens create dialog prefilled with template
+    fireEvent.click(screen.getByTestId("scheduled-suggestion-daily-brief"));
+    const dialog = createDialog();
+    expect((within(dialog).getByRole("textbox", { name: "说明…" }) as HTMLTextAreaElement).value).toContain("每日简报");
+    fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
+
+    // Open task referencing disabled plugin -> recovery banner & date-grouped history toolbar
+    fireEvent.click(screen.getByRole("button", { name: /Plugin Triage/ }));
+    expect(await screen.findByTestId("automation-plugin-unavailable-banner")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("automation-enable-source-plugin"));
+    await waitFor(() => expect(enabledPluginCalls).toHaveLength(1));
+
+    expect(screen.getByTestId("scheduled-history-toolbar")).toBeTruthy();
+    expect(screen.getByTestId("scheduled-history-date-group-today")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("scheduled-history-archive-all"));
+    await waitFor(() => expect(screen.getByTestId("scheduled-history-toggle-archived").textContent).toContain("1"));
+  });
+
+  it("W10APP-14: gates archive-all behind confirmation and copies task deeplink via detail button and context menu", async () => {
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    await renderPage();
+
+    // Select A task and trigger Copy task link in detail view
+    fireEvent.click(screen.getByRole("button", { name: /A task/ }));
+    fireEvent.click(await screen.findByTestId("scheduled-copy-task-link"));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith("minicode://automations/A"));
+
+    // Context menu also offers Copy task link
+    const actionsBtn = document.querySelector(".scheduled-task-actions") as HTMLButtonElement;
+    fireEvent.click(actionsBtn);
+    fireEvent.click(screen.getByRole("menuitem", { name: "复制任务链接" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(2));
+
+    // Reject confirmation -> archive-all must not archive
+    mocks.confirm.mockResolvedValueOnce(false);
+    fireEvent.click(screen.getByTestId("scheduled-history-archive-all"));
+    await waitFor(() => expect(mocks.confirm).toHaveBeenCalledOnce());
+    expect(screen.queryByTestId("scheduled-history-toggle-archived")).toBeNull();
+
+    // Accept confirmation -> archive-all completes
+    mocks.confirm.mockResolvedValueOnce(true);
+    fireEvent.click(screen.getByTestId("scheduled-history-archive-all"));
+    await waitFor(() => expect(screen.getByTestId("scheduled-history-toggle-archived").textContent).toContain("1"));
   });
 });

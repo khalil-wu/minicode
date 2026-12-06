@@ -22,7 +22,9 @@ export const selectableModelsForProvider = (
 ): string[] => {
   const current = String(currentModel || "").trim();
   const source = modelsSource === "live" || modelsSource === "settings" || modelsSource === "models_json"
-    || modelsSource === "configured" || modelsSource === "extension" || isKnownProviderModelList(provider)
+    || modelsSource === "configured" || modelsSource === "extension"
+    || modelsSource === "source_bedrock_catalog" || modelsSource === "bundled"
+    || isKnownProviderModelList(provider)
     ? models
     : current
       ? [current]

@@ -1,5 +1,6 @@
 """Local named projects and their explicitly selected source folders."""
 from __future__ import annotations
+import shutil
 from pathlib import Path
 from uuid import uuid4
 from typing import Any, Literal
@@ -7,14 +8,20 @@ from fastapi import APIRouter, HTTPException, Response
 from pydantic import BaseModel, Field, model_validator
 from backend.async_cleanup import to_thread_cancel_safe
 from backend.workspace.recent_projects import RecentProjectStore
-from backend.workspace.trust import is_workspace_trusted
-from backend.workspace.trust import trust_created_task_directory
+from backend.workspace.trust import (
+    is_workspace_trusted,
+    trust_created_task_directory,
+    untrust_created_task_directory,
+)
 from backend.workspace.delivery import run_delivery_command
 from backend.atomic_io import canonical_file_path_key
 from backend.services.thread_metadata_service import publish_project_metadata as _publish
 from . import _state
 
 router = APIRouter()
+
+_MAX_SOURCE_FOLDERS = 64
+_MAX_PATH_LENGTH = 4096
 
 
 class IconProjectMarker(BaseModel):
@@ -24,7 +31,7 @@ class IconProjectMarker(BaseModel):
 
 class EmojiProjectMarker(BaseModel):
     kind: Literal["emoji"]
-    emoji: str = Field(min_length=1)
+    emoji: str = Field(min_length=1, max_length=32)
 
 
 class ProjectAppearance(BaseModel):
@@ -33,15 +40,15 @@ class ProjectAppearance(BaseModel):
 
 
 class ProjectCreate(BaseModel):
-    name: str = Field(min_length=1)
-    source_folders: list[str] = Field(default_factory=list)
+    name: str = Field(min_length=1, max_length=120)
+    source_folders: list[str] = Field(default_factory=list, max_length=_MAX_SOURCE_FOLDERS)
     appearance: ProjectAppearance | None = None
 
 
 class ProjectUpdate(BaseModel):
-    path: str
-    name: str | None = Field(default=None, min_length=1)
-    source_folders: list[str] | None = None
+    path: str = Field(min_length=1, max_length=_MAX_PATH_LENGTH)
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    source_folders: list[str] | None = Field(default=None, max_length=_MAX_SOURCE_FOLDERS)
     pinned: bool | None = None
     appearance: ProjectAppearance | None = None
 
@@ -55,6 +62,8 @@ class ProjectUpdate(BaseModel):
 def _accepted_folders(folders: list[str]) -> list[str]:
     accepted = []
     for folder in folders:
+        if not isinstance(folder, str) or len(folder) > _MAX_PATH_LENGTH:
+            raise HTTPException(422, "Source folder path is invalid or too long.")
         path = Path(folder).expanduser().resolve()
         if not path.is_dir(): raise HTTPException(409, f"Source folder does not exist: {path}")
         if not is_workspace_trusted(path): raise HTTPException(403, f"Source folder is not trusted: {path}")
@@ -62,12 +71,39 @@ def _accepted_folders(folders: list[str]) -> list[str]:
     return accepted
 
 
+def _cleanup_managed_workspace(root_path: str | Path) -> None:
+    root = Path(root_path)
+    try:
+        untrust_created_task_directory(root)
+    except Exception:
+        pass
+    container = root.parent
+    if container.exists():
+        shutil.rmtree(container, ignore_errors=True)
+
+
 async def _create_managed_workspace(store: RecentProjectStore) -> str:
     root = store._store_path.parent / "projects" / str(uuid4()) / "workspace"
-    await to_thread_cancel_safe(lambda: root.mkdir(parents=True))
-    await run_delivery_command(root, ["git", "init", "-b", "main"])
-    await to_thread_cancel_safe(trust_created_task_directory, root)
-    return str(root.resolve())
+    created_dir = False
+    try:
+        await to_thread_cancel_safe(lambda: root.mkdir(parents=True))
+        created_dir = True
+        await run_delivery_command(root, ["git", "init", "-b", "main"])
+        await to_thread_cancel_safe(trust_created_task_directory, root)
+        return str(root.resolve())
+    except BaseException:
+        if created_dir:
+            await to_thread_cancel_safe(_cleanup_managed_workspace, root)
+        raise
+
+
+def _update_error_status_code(error: ValueError) -> int:
+    message = str(error).lower()
+    if any(token in message for token in ("already belongs", "already exists", "conflict", "duplicate")):
+        return 409
+    if any(token in message for token in ("not found", "does not exist", "unknown project")):
+        return 404
+    return 400
 
 
 @router.get("/api/projects")
@@ -80,13 +116,25 @@ def list_projects(response: Response) -> dict[str, Any]:
 async def create_project(request: ProjectCreate) -> dict[str, Any]:
     name = request.name.strip()
     if not name: raise HTTPException(422, "Project name is required.")
-    folders = _accepted_folders(request.source_folders)
+    folders = await to_thread_cancel_safe(_accepted_folders, request.source_folders)
     store = RecentProjectStore()
     managed_root = await _create_managed_workspace(store) if not folders else None
     try:
-        project = await to_thread_cancel_safe(store.create, name, folders, request.appearance.model_dump(exclude_none=True) if request.appearance else None,
-            managed_workspace_root=managed_root)
-    except ValueError as error: raise HTTPException(409, str(error)) from error
+        project = await to_thread_cancel_safe(
+            store.create,
+            name,
+            folders,
+            request.appearance.model_dump(exclude_none=True) if request.appearance else None,
+            managed_workspace_root=managed_root,
+        )
+    except ValueError as error:
+        if managed_root is not None:
+            await to_thread_cancel_safe(_cleanup_managed_workspace, managed_root)
+        raise HTTPException(409, str(error)) from error
+    except BaseException:
+        if managed_root is not None:
+            await to_thread_cancel_safe(_cleanup_managed_workspace, managed_root)
+        raise
     return {"project": project.to_dict(), **await _publish()}
 
 
@@ -97,11 +145,24 @@ async def update_project(request: ProjectUpdate) -> dict[str, Any]:
     if "name" in updates:
         updates["name"] = updates["name"].strip()
         if not updates["name"]: raise HTTPException(422, "Project name is required.")
-    if "source_folders" in updates: updates["source_folders"] = _accepted_folders(updates["source_folders"])
+    if "source_folders" in updates:
+        updates["source_folders"] = await to_thread_cancel_safe(_accepted_folders, updates["source_folders"])
+    created_managed_root: str | None = None
     if updates.get("source_folders") == []:
-        project = next((project for project in store.list() if canonical_file_path_key(project.path) == canonical_file_path_key(request.path)), None)
+        projects = await to_thread_cancel_safe(store.list)
+        project = next((project for project in projects if canonical_file_path_key(project.path) == canonical_file_path_key(request.path)), None)
         if project is None: raise HTTPException(404, "Project not found.")
-        if project.managed_workspace_root is None: updates["managed_workspace_root"] = await _create_managed_workspace(store)
-    try: project = await to_thread_cancel_safe(store.update, request.path, updates)
-    except ValueError as error: raise HTTPException(404, str(error)) from error
+        if project.managed_workspace_root is None:
+            created_managed_root = await _create_managed_workspace(store)
+            updates["managed_workspace_root"] = created_managed_root
+    try:
+        project = await to_thread_cancel_safe(store.update, request.path, updates)
+    except ValueError as error:
+        if created_managed_root is not None:
+            await to_thread_cancel_safe(_cleanup_managed_workspace, created_managed_root)
+        raise HTTPException(_update_error_status_code(error), str(error)) from error
+    except BaseException:
+        if created_managed_root is not None:
+            await to_thread_cancel_safe(_cleanup_managed_workspace, created_managed_root)
+        raise
     return {"project": project.to_dict(), **await _publish()}

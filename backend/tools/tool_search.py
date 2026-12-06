@@ -1,11 +1,12 @@
 """Codex's deferred BM25 discovery and native tool-search result contract."""
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, OrderedDict
 from copy import deepcopy
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field, fields, is_dataclass
 import json
 import math
+from pathlib import Path
 from typing import Any
 
 from backend.tools.base import BaseTool, PermissionLevel, ToolResult, ToolSchema
@@ -16,6 +17,79 @@ from backend.tools.source_search_tokenizer import tokenize as _tokenize
 TOOL_SEARCH_DEFAULT_LIMIT = 8
 MAX_TOOL_SEARCH_SOURCE_DESCRIPTION_BYTES = 512 * 1024
 DEFAULT_DEFERRED_CATALOG_SCOPE = "default"
+_CATALOG_CACHE_MAX_ENTRIES = 32
+
+
+def _freeze_cache_value(value: Any) -> Any:
+    if value is None or isinstance(value, (bool, int, float, str, bytes)):
+        return value
+    if isinstance(value, Path):
+        return str(value)
+    if isinstance(value, dict):
+        return tuple(sorted((str(k), _freeze_cache_value(v)) for k, v in value.items()))
+    if isinstance(value, (list, tuple)):
+        return tuple(_freeze_cache_value(item) for item in value)
+    if isinstance(value, (set, frozenset)):
+        return tuple(sorted(repr(_freeze_cache_value(item)) for item in value))
+    if is_dataclass(value) and not isinstance(value, type):
+        return tuple(
+            (f.name, _freeze_cache_value(getattr(value, f.name)))
+            for f in fields(value)
+        )
+    return repr(value)
+
+
+def _permission_cache_key(permission: Any) -> Any:
+    if permission is None:
+        return None
+    if is_dataclass(permission) and not isinstance(permission, type):
+        return tuple(
+            (f.name, _freeze_cache_value(getattr(permission, f.name)))
+            for f in fields(permission)
+        )
+    return _freeze_cache_value(permission)
+
+
+def _parse_search_limit(raw_limit: Any) -> tuple[int | None, str | None]:
+    if isinstance(raw_limit, bool):
+        return None, "failed to parse tool_search arguments: limit must be a nonnegative integer"
+    if isinstance(raw_limit, int):
+        limit = raw_limit
+    elif isinstance(raw_limit, float) and math.isfinite(raw_limit) and raw_limit.is_integer():
+        limit = int(raw_limit)
+    else:
+        return None, "failed to parse tool_search arguments: limit must be a nonnegative integer"
+    if limit < 0:
+        return None, "failed to parse tool_search arguments: limit must be a nonnegative integer"
+    if limit == 0:
+        return None, "limit must be greater than zero"
+    return limit, None
+
+
+def _source_description_for_runtime(runtime: Any, spec: Any, source: str) -> str | None:
+    for attr in ("connector_description", "server_description", "model_namespace_description"):
+        val = getattr(runtime, attr, None)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    spec_desc = getattr(spec, "namespace_description", None)
+    if isinstance(spec_desc, str) and spec_desc.strip():
+        return spec_desc.strip()
+    manager = getattr(runtime, "_manager", None)
+    server_name = getattr(runtime, "server_name", None)
+    if manager is not None and isinstance(server_name, str) and server_name:
+        get_config = getattr(manager, "get_server_config", None)
+        if callable(get_config):
+            cfg = get_config(server_name)
+            cfg_desc = getattr(cfg, "description", None) if cfg is not None else None
+            if isinstance(cfg_desc, str) and cfg_desc.strip():
+                return cfg_desc.strip()
+        get_instructions = getattr(manager, "get_server_instructions", None)
+        if callable(get_instructions):
+            instructions = get_instructions() or {}
+            inst = instructions.get(server_name)
+            if isinstance(inst, str) and inst.strip():
+                return inst.strip().splitlines()[0].strip()
+    return None
 
 
 @dataclass
@@ -106,18 +180,56 @@ def _toolset_policy_for_context(permission_context: Any | None, metadata: dict[s
 
 def _loadable_tools(registry: Any, entries: list[DeferredToolEntry], *, policy: Any,
                     checker: Any, permission: Any) -> list[dict[str, Any]]:
+    from backend.mcp.registry import MCPToolProxy
+
     namespaces: dict[str, dict[str, Any]] = {}
     for entry in entries:
         schema = registry.get_tool_schema(entry.name, toolset_policy=policy,
             permission_checker=checker, permission_context=permission)
+        if not isinstance(schema, dict) or not isinstance(schema.get("function"), dict):
+            continue
         function = schema["function"]
         runtime = registry.get_tool(entry.name)
-        from backend.mcp.registry import MCPToolProxy
-
-        namespace_name = runtime.model_namespace if isinstance(runtime, MCPToolProxy) else "functions"
-        name = runtime.model_tool_name if isinstance(runtime, MCPToolProxy) else entry.name
-        namespace = namespaces.setdefault(namespace_name, {"type": "namespace", "name": namespace_name,
-            "description": f"Tools in the {namespace_name} namespace.", "tools": []})
+        ns_meta = schema.get("_minicode_namespace")
+        if isinstance(ns_meta, dict) and isinstance(ns_meta.get("name"), str) and ns_meta["name"].strip():
+            namespace_name = ns_meta["name"].strip()
+            raw_ns_tool = ns_meta.get("tool_name")
+            custom_leaf = getattr(runtime, "model_tool_name", None)
+            name = (
+                raw_ns_tool.strip()
+                if isinstance(raw_ns_tool, str) and raw_ns_tool.strip()
+                else custom_leaf.strip()
+                if isinstance(custom_leaf, str) and custom_leaf.strip()
+                else entry.name
+            )
+            ns_description = str(ns_meta.get("description") or "").strip() or f"Tools in the {namespace_name} namespace."
+        elif isinstance(runtime, MCPToolProxy):
+            namespace_name = runtime.model_namespace
+            name = runtime.model_tool_name
+            ns_description = f"Tools in the {namespace_name} namespace."
+        else:
+            custom_ns = getattr(runtime, "model_namespace", None)
+            if not (isinstance(custom_ns, str) and custom_ns.strip()):
+                spec = registry.get_tool_spec(entry.name) if hasattr(registry, "get_tool_spec") else None
+                custom_ns = getattr(spec, "namespace", None)
+            if isinstance(custom_ns, str) and custom_ns.strip():
+                namespace_name = custom_ns.strip()
+                custom_leaf = getattr(runtime, "model_tool_name", None)
+                name = custom_leaf.strip() if isinstance(custom_leaf, str) and custom_leaf.strip() else entry.name
+                raw_ns_desc = getattr(runtime, "model_namespace_description", None)
+                ns_description = (
+                    raw_ns_desc.strip()
+                    if isinstance(raw_ns_desc, str) and raw_ns_desc.strip()
+                    else f"Tools in the {namespace_name} namespace."
+                )
+            else:
+                namespace_name = "functions"
+                name = entry.name
+                ns_description = f"Tools in the {namespace_name} namespace."
+        namespace = namespaces.setdefault(
+            namespace_name,
+            {"type": "namespace", "name": namespace_name, "description": ns_description, "tools": []},
+        )
         if "_minicode_freeform" in schema:
             native = schema["_minicode_freeform"]
             tool = {"type": "custom", "name": name, "description": native["description"],
@@ -142,8 +254,7 @@ class ToolSearchTool(BaseTool):
 
     def __init__(self, registry: Any | None = None) -> None:
         self._registry = registry
-        self._catalog_key: Any = None
-        self._catalog: DeferredToolCatalog | None = None
+        self._catalogs: OrderedDict[Any, DeferredToolCatalog] = OrderedDict()
 
     def model_description(self) -> str:
         return self._description({})
@@ -156,9 +267,17 @@ class ToolSearchTool(BaseTool):
                 spec = policy.project_tool_spec(tool_specs[runtime.name] if tool_specs is not None else registry.get_tool_spec(runtime.name))
                 if spec.exposure not in {"deferred", "deferred_model_only"} or not policy.is_available(spec):
                     continue
-                source = getattr(runtime, "connector_name", None) or getattr(runtime, "server_name", None)
-                if source is not None:
-                    sources.setdefault(source, None)
+                source = (
+                    getattr(runtime, "connector_name", None)
+                    or getattr(runtime, "server_name", None)
+                    or getattr(runtime, "model_namespace", None)
+                    or getattr(spec, "namespace", None)
+                )
+                if isinstance(source, str) and source.strip() and source.strip() != "functions":
+                    clean_source = source.strip()
+                    desc = _source_description_for_runtime(runtime, spec, clean_source)
+                    if clean_source not in sources or (sources[clean_source] is None and desc is not None):
+                        sources[clean_source] = desc
         return self._description(sources)
 
     @staticmethod
@@ -197,24 +316,43 @@ class ToolSearchTool(BaseTool):
 
     async def execute(self, args: dict[str, Any], context: Any = None) -> ToolResult:
         registry = context.tool_registry if context is not None and context.tool_registry is not None else self._registry
-        query = args["query"].strip()
+        if registry is None:
+            return self._error_result("tool_search requires an active tool registry")
+        raw_query = args.get("query") if isinstance(args, dict) else None
+        if not isinstance(raw_query, str):
+            return self._error_result("failed to parse tool_search arguments: query must be a string")
+        query = raw_query.strip()
         if not query:
             return self._error_result("query must not be empty")
-        limit = args.get("limit", TOOL_SEARCH_DEFAULT_LIMIT)
-        if type(limit) is not int or limit < 0:
-            return self._error_result("failed to parse tool_search arguments: limit must be a nonnegative integer")
-        if limit == 0:
-            return self._error_result("limit must be greater than zero")
+        raw_limit = args.get("limit", TOOL_SEARCH_DEFAULT_LIMIT)
+        limit, limit_error = _parse_search_limit(raw_limit)
+        if limit_error is not None or limit is None:
+            return self._error_result(limit_error or "limit must be greater than zero")
         permission = context.permission if context is not None else None
         checker = context.permission_checker if context is not None else None
         policy = _toolset_policy_for_context(permission, context.metadata if context is not None else None)
-        key = (id(registry), registry.version, policy.cache_key(), asdict(permission) if permission is not None else None,
-               checker.policy_snapshot() if checker is not None else None)
-        if self._catalog is None or key != self._catalog_key:
-            self._catalog = DeferredToolCatalog(registry, toolset_policy=policy, permission_checker=checker, permission_context=permission)
-            self._catalog_key = key
+        key = (
+            id(registry),
+            getattr(registry, "version", 0),
+            policy.cache_key(),
+            _permission_cache_key(permission),
+            _freeze_cache_value(checker.policy_snapshot()) if checker is not None else None,
+        )
+        catalog = self._catalogs.get(key)
+        if catalog is None:
+            catalog = DeferredToolCatalog(
+                registry,
+                toolset_policy=policy,
+                permission_checker=checker,
+                permission_context=permission,
+            )
+            self._catalogs[key] = catalog
+            if len(self._catalogs) > _CATALOG_CACHE_MAX_ENTRIES:
+                self._catalogs.popitem(last=False)
+        else:
+            self._catalogs.move_to_end(key)
         nested = context is not None and context.source_for_call(context.tool_call_id).kind == "code_mode"
-        entries = self._catalog.search(query, limit, nested=nested)
+        entries = catalog.search(query, limit, nested=nested)
         if nested:
             from backend.tools.schema import code_mode_parameters, code_mode_tool_description, code_mode_tool_name
             tools = []
@@ -223,13 +361,19 @@ class ToolSearchTool(BaseTool):
             for entry in entries:
                 schema = registry.get_tool_schema(entry.name, toolset_policy=policy,
                     permission_checker=checker, permission_context=permission)
+                if not isinstance(schema, dict) or not isinstance(schema.get("function"), dict):
+                    continue
                 function = schema["function"]
-                parameters = code_mode_parameters(function["parameters"])
+                if schema.get("_minicode_freeform"):
+                    parameters = "input: string"
+                else:
+                    parameters = code_mode_parameters(function["parameters"])
                 output_schema = schema.get("_minicode_output_schema")
                 output = f" -> Promise<{code_mode_parameters(output_schema)}>" if output_schema is not None else ""
                 public_name = code_mode_tool_name(schema)
+                accessor = f"tools.{public_name}" if public_name.isidentifier() else f"tools[{json.dumps(public_name)}]"
                 description = code_mode_tool_description(schema, tool_description_first=description_first)
-                description += f"\n\nDeclaration: tools.{public_name}({parameters}){output}"
+                description += f"\n\nDeclaration: {accessor}({parameters}){output}"
                 tools.append({"name": public_name, "description": description})
             payload = {"tools": tools}
             return ToolResult(json.dumps(payload, ensure_ascii=False), runtime_metadata={"code_mode_result": payload})

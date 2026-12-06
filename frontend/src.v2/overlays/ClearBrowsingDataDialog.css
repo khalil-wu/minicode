@@ -73,6 +73,29 @@
   cursor: pointer;
 }
 
+.mc-clear-data-row + .mc-clear-data-row {
+  border-top: 1px solid var(--border-subtle);
+}
+
+.mc-clear-data-dialog .settings-row-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.mc-clear-data-dialog .settings-row-title {
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  font-weight: var(--fw-medium);
+  line-height: 1.4;
+}
+
+.mc-clear-data-dialog .settings-row-description {
+  color: var(--text-secondary);
+  font-size: var(--text-2xs);
+  line-height: 1.4;
+}
+
 .mc-clear-data-row[data-disabled="true"] {
   opacity: 0.55;
   cursor: default;

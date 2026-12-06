@@ -381,6 +381,11 @@ def test_unavailable_restricted_sandbox_fails_before_process_creation(
         "_bubblewrap_capability",
         lambda: (False, "test bubblewrap unavailable"),
     )
+    monkeypatch.setattr(
+        runner_module,
+        "_macos_seatbelt_available",
+        lambda: False,
+    )
     original_which = runner_module.shutil.which
     monkeypatch.setattr(
         runner_module.shutil,

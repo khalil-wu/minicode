@@ -27,6 +27,19 @@ class DesktopHost:
         self.server = None
         self.stop_event = asyncio.Event()
         self.native = None
+        self._bridge_port: int | None = None
+        self._control_port: int | None = None
+
+    def _is_allowed_preview_port(self, port: int) -> bool:
+        backend_port = self.runtime.get("backend_port") if isinstance(getattr(self, "runtime", None), dict) else None
+        if port in {self._control_port, self._bridge_port, backend_port}:
+            return False
+        from backend.preview.launcher import all_running_preview_processes
+
+        return any(
+            proc.is_active and proc.effective_port == port
+            for proc in all_running_preview_processes()
+        )
 
     async def _bridge(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         relay = self.relay
@@ -67,8 +80,13 @@ class DesktopHost:
             return
         writer.write(b'{"attached":true}\n')
         await writer.drain()
-        relay = Relay(reader, writer, backend_port=self.runtime["backend_port"],
-                      on_closed=lambda: self._detached(relay))
+        relay = Relay(
+            reader,
+            writer,
+            backend_port=self.runtime["backend_port"],
+            on_closed=lambda: self._detached(relay),
+            preview_port_validator=self._is_allowed_preview_port,
+        )
         self.relay = relay
         await relay.run(self.runtime)
 
@@ -81,6 +99,7 @@ class DesktopHost:
 
         bridge = await asyncio.start_server(self._bridge, "127.0.0.1", 0)
         bridge_port = bridge.sockets[0].getsockname()[1]
+        self._bridge_port = bridge_port
         bridge_endpoint = f"http://127.0.0.1:{bridge_port}"
         os.environ["MINICODE_STATE_ROOT"] = str(self.state_root)
         os.environ["MINICODE_RUNTIME_TOKEN"] = self.runtime_token
@@ -91,7 +110,13 @@ class DesktopHost:
         from backend.version import __version__
         from .native import RemoteNative
 
-        self.native = RemoteNative(self.emit_native, bridge_endpoint, self.bridge_token)
+        self.native = RemoteNative(
+            self.emit_native,
+            bridge_endpoint,
+            self.bridge_token,
+            daemon_dir=self.daemon_dir,
+            state_root=self.state_root,
+        )
         app.include_router(self.native.router)
         self.server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=0,
                                                   access_log=False, log_level="warning", ws_max_size=1024 * 1024,
@@ -114,11 +139,27 @@ class DesktopHost:
                 "home": str(Path.home()), "state_root": str(self.state_root),
             }
             control = await asyncio.start_server(self._control, "127.0.0.1", 0, limit=4096)
+            self._control_port = control.sockets[0].getsockname()[1]
             state = {"pid": os.getpid(), "generation": self.generation,
-                     "port": control.sockets[0].getsockname()[1], "token": self.control_token}
+                     "port": self._control_port, "token": self.control_token}
             temporary = self.daemon_dir / f"daemon-{self.generation}.json"
-            temporary.write_text(json.dumps(state), encoding="utf-8")
-            temporary.chmod(0o600)
+            flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+            if hasattr(os, "O_NOFOLLOW"):
+                flags |= os.O_NOFOLLOW
+            fd = os.open(temporary, flags, 0o600)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    handle.write(json.dumps(state))
+            except Exception:
+                try:
+                    temporary.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                raise
+            try:
+                os.chmod(temporary, 0o600)
+            except OSError:
+                pass
             temporary.replace(state_file)
             stop_task = asyncio.create_task(self.stop_event.wait(), name="remote-host-stop")
             try:
@@ -144,6 +185,9 @@ class DesktopHost:
 
 
 async def serve(daemon_dir: Path, state_root: Path) -> None:
+    from backend.security.process_hardening import pre_main_hardening
+
+    pre_main_hardening()
     host = DesktopHost(daemon_dir, state_root)
     loop = asyncio.get_running_loop()
     if os.name != "nt":

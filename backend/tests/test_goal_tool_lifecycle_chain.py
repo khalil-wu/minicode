@@ -68,7 +68,8 @@ async def test_update_goal_accounts_the_requested_source_mode_and_releases_the_t
     assert len(events) == 1 and events[0][0] == "goal.updated"
     assert events[0][1]["goal"] == record.goal and events[0][1]["revision"] == record.revision
     if requested_status == "complete":
-        assert response["completion_budget_report"] == {"tokens_used": expected_tokens, "token_budget": 10}
+        assert isinstance(response["completion_budget_report"], str)
+        assert "Goal achieved." in response["completion_budget_report"]
     usage.output_tokens += 50
     monkeypatch.setattr("backend.services.goal_runtime.monotonic", lambda: 140.0)
     assert accounting.account() is None

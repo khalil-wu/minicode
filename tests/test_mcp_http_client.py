@@ -83,7 +83,9 @@ def test_call_tool_forwards_meta_through_official_session() -> None:
 
     assert result.text == "ok"
     assert session.call["request"] == {"method": "tools/call", "params": {
-        "name": "search", "arguments": {"query": "MCP"}, "_meta": {"trace": "turn-1"},
+        "name": "search",
+        "arguments": {"query": "MCP"},
+        "_meta": {"trace": "turn-1", "progressToken": "mcp:remote:1"},
     }}
     assert session.call["timeout"] == 300.0
 

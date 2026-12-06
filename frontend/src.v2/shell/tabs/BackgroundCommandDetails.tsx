@@ -1,4 +1,4 @@
-import { ArrowLeft, RefreshCw, Square } from 'lucide-react'
+import { ArrowLeft, RefreshCw, Square } from '../../lib/icons'
 import { useEffect, useRef, useState } from 'react'
 import { useI18n } from '../../i18n'
 import { fetchBackgroundCommand, stopBackgroundCommand, type BackgroundCommandDetail } from '../../protocol/conversation-resources'
@@ -23,21 +23,115 @@ const notifyStopListeners = (key: string, event: StopLifecycleEvent) => {
   }
 }
 
+export const MAX_BACKGROUND_OUTPUT_CHARS = 20_000
+
+const appendCappedOutput = (
+  current: string,
+  chunk: string,
+  wasTruncated: boolean,
+): { output: string; truncated: boolean } => {
+  if (!chunk) return { output: current, truncated: wasTruncated }
+  const combined = `${current}${chunk}`
+  if (combined.length <= MAX_BACKGROUND_OUTPUT_CHARS) {
+    return { output: combined, truncated: wasTruncated }
+  }
+  return {
+    output: combined.slice(combined.length - MAX_BACKGROUND_OUTPUT_CHARS),
+    truncated: true,
+  }
+}
+
 export const BackgroundCommandDetails = ({ conversationId, commandId, onBack }: { conversationId: string; commandId: string; onBack: () => void }) => {
   const { t, locale } = useI18n()
   const isConnected = useAppStore((state) => state.isConnected)
   const commandKey = commandScopeKey(conversationId, commandId)
   const [detail, setDetail] = useState<BackgroundCommandDetail | null>(null)
+  const [outputTruncated, setOutputTruncated] = useState(false)
   const [error, setError] = useState('')
   const [stopping, setStopping] = useState(() => inFlightStops.has(commandKey))
   const [refreshVersion, setRefreshVersion] = useState(0)
+  const cursorRef = useRef(0)
+  const outputTruncatedRef = useRef(false)
   const isConnectedRef = useRef(isConnected)
   isConnectedRef.current = isConnected
   const commandKeyRef = useRef(commandKey)
   commandKeyRef.current = commandKey
+  const pollStateRef = useRef<{ controller: AbortController | null; timer: number | undefined; generation: number }>({
+    controller: null,
+    timer: undefined,
+    generation: 0,
+  })
+
+  const stopPolling = () => {
+    pollStateRef.current.generation += 1
+    pollStateRef.current.controller?.abort()
+    pollStateRef.current.controller = null
+    if (pollStateRef.current.timer !== undefined) {
+      window.clearTimeout(pollStateRef.current.timer)
+      pollStateRef.current.timer = undefined
+    }
+  }
+
+  // Single serialized poller: cancels any in-flight request or timer before starting,
+  // preventing duplicate reads, doubled output, or timer leaks across stop/command switches.
+  const startPolling = (reset: boolean) => {
+    stopPolling()
+    if (!isConnectedRef.current) return
+    const generation = pollStateRef.current.generation
+    const targetConversationId = conversationId
+    const targetCommandId = commandId
+    const targetKey = commandKey
+    if (reset) {
+      cursorRef.current = 0
+      outputTruncatedRef.current = false
+      setDetail(null)
+      setOutputTruncated(false)
+      setError('')
+    }
+    const readNext = async () => {
+      if (pollStateRef.current.generation !== generation || commandKeyRef.current !== targetKey || !isConnectedRef.current) {
+        return
+      }
+      const controller = new AbortController()
+      pollStateRef.current.controller = controller
+      pollStateRef.current.timer = undefined
+      try {
+        const next = await fetchBackgroundCommand(targetConversationId, targetCommandId, cursorRef.current, controller.signal)
+        if (controller.signal.aborted || pollStateRef.current.generation !== generation || commandKeyRef.current !== targetKey) {
+          return
+        }
+        cursorRef.current = next.next_cursor
+        let nextTruncated = outputTruncatedRef.current
+        setDetail((current) => {
+          const merged = appendCappedOutput(current?.output ?? '', next.output, outputTruncatedRef.current)
+          nextTruncated = merged.truncated
+          outputTruncatedRef.current = merged.truncated
+          return { ...next, output: merged.output }
+        })
+        setOutputTruncated(nextTruncated)
+        setError('')
+        if (next.has_more || (next.managed && (next.status === 'running' || next.status === 'stalled' || next.cleanup_pending))) {
+          pollStateRef.current.timer = window.setTimeout(() => void readNext(), next.has_more ? 0 : 1500)
+        }
+      } catch (failure) {
+        if (!controller.signal.aborted && pollStateRef.current.generation === generation && commandKeyRef.current === targetKey) {
+          setError(failure instanceof Error ? failure.message : String(failure))
+        }
+      } finally {
+        if (pollStateRef.current.controller === controller) {
+          pollStateRef.current.controller = null
+        }
+      }
+    }
+    void readNext()
+  }
 
   useEffect(() => {
+    stopPolling()
+    cursorRef.current = 0
+    outputTruncatedRef.current = false
     setDetail(null)
+    setOutputTruncated(false)
     setError('')
     setStopping(inFlightStops.has(commandKey))
     const handleStopEvent = (event: StopLifecycleEvent) => {
@@ -51,8 +145,24 @@ export const BackgroundCommandDetails = ({ conversationId, commandId, onBack }: 
         setError('')
       } else if (event.type === 'succeeded') {
         setStopping(false)
-        setDetail((current) => ({ ...event.detail, output: current?.output ?? event.detail.output }))
-        setRefreshVersion((value) => value + 1)
+        // Cancel any active pre-stop poll timer/request so stop receipt never races with it.
+        stopPolling()
+        if (typeof event.detail.next_cursor === 'number' && event.detail.next_cursor > cursorRef.current) {
+          cursorRef.current = event.detail.next_cursor
+        }
+        // Preserve already-loaded logs in place instead of resetting detail/cursor to zero.
+        setDetail((current) => {
+          const retained = current?.output ?? ''
+          const merged = retained
+            ? { output: retained, truncated: outputTruncatedRef.current }
+            : appendCappedOutput('', event.detail.output ?? '', false)
+          outputTruncatedRef.current = merged.truncated
+          return { ...event.detail, output: merged.output }
+        })
+        setOutputTruncated(outputTruncatedRef.current)
+        if (event.detail.has_more || event.detail.cleanup_pending) {
+          startPolling(false)
+        }
       } else {
         setStopping(false)
         setError(event.message)
@@ -74,27 +184,13 @@ export const BackgroundCommandDetails = ({ conversationId, commandId, onBack }: 
 
   useEffect(() => {
     if (!isConnected) {
+      stopPolling()
       setStopping(false)
       return
     }
     setStopping(inFlightStops.has(commandKey))
-    const controller = new AbortController()
-    let cursor = 0
-    let timer: number | undefined
-    const read = async () => {
-      try {
-        const next = await fetchBackgroundCommand(conversationId, commandId, cursor, controller.signal)
-        cursor = next.next_cursor
-        setDetail((current) => ({ ...next, output: `${current?.output ?? ''}${next.output}` }))
-        setError('')
-        if (next.has_more || next.managed && (next.status === 'running' || next.status === 'stalled' || next.cleanup_pending)) timer = window.setTimeout(() => void read(), next.has_more ? 0 : 1500)
-      } catch (failure) {
-        if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : String(failure))
-      }
-    }
-    setDetail(null); setError('')
-    void read()
-    return () => { controller.abort(); window.clearTimeout(timer) }
+    startPolling(true)
+    return () => { stopPolling() }
   }, [conversationId, commandId, commandKey, isConnected, refreshVersion])
   const stop = () => {
     if (!isConnectedRef.current || inFlightStops.has(commandKey)) return
@@ -139,6 +235,7 @@ export const BackgroundCommandDetails = ({ conversationId, commandId, onBack }: 
       <InfoCard><InfoRow label={t('目录')} value={detail.cwd || t('未指定')} mono /><InfoRow label={t('状态')} value={status} /><InfoRow label={t('开始')} value={new Date(detail.started_at * 1000).toLocaleString(locale)} /><InfoRow label={t('运行时间')} value={!detail.managed && detail.completed_at == null ? t('无法确认') : t('{seconds} 秒', { seconds })} /><InfoRow label={t('退出码')} value={detail.exit_code == null ? detail.status === 'running' || detail.status === 'stalled' ? t('尚未退出') : t('未知') : String(detail.exit_code)} /></InfoCard>
       {canStop && <button type="button" className="btn-ghost" disabled={stopping || !isConnected} onClick={() => void stop()} style={{ display: 'inline-flex', justifySelf: 'start', alignItems: 'center', gap: 6 }}><Square size={13} />{stopping ? t('正在停止…') : detail.cleanup_pending ? t('继续停止并清理') : t('停止进程')}</button>}
       {detail.cleanup_pending && <p role="status" style={{ margin: 0, fontSize: 'var(--mc-font-secondary)', color: 'var(--state-warning)' }}>{cleanupDetailText ? t('进程清理尚未完成。{detail}', { detail: cleanupDetailText }) : t('进程清理尚未完成。')}</p>}
+      {outputTruncated && <p role="status" style={{ margin: 0, fontSize: 'var(--mc-font-caption)', color: 'var(--text-muted)' }}>{t('已截断更早的输出（仅保留末尾 {limit} 字符）', { limit: MAX_BACKGROUND_OUTPUT_CHARS.toLocaleString(locale) })}</p>}
       <pre aria-label={t('后台进程日志')} style={{ margin: 0, maxHeight: '50vh', overflow: 'auto', padding: 12, border: '1px solid var(--border-subtle)', borderRadius: 'var(--radius-lg)', background: 'var(--surface-soft)', color: 'var(--text-secondary)', fontSize: 'var(--mc-font-caption)', lineHeight: 1.6, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{detail.output || t('暂无输出')}</pre>
     </>}
     {!isConnected && <p role="status">{t('连接已中断，恢复后将读取进程实际状态。')}</p>}

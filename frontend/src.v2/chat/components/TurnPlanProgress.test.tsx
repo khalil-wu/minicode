@@ -1,5 +1,7 @@
 /* @vitest-environment jsdom */
 
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Profiler } from "react";
@@ -132,5 +134,28 @@ describe("TurnPlanProgress", () => {
     const { container } = render(<TurnPlanProgress />);
 
     expect(container.firstChild).toBeNull();
+  });
+
+  it("marks expanded plan popover as a composer overlay and uses semantic z-index tokens across chat overlays (W6CSS-01)", () => {
+    useAppStore.setState({
+      conversationId: "conv-z",
+      isStreaming: true,
+      messages: [{ id: "m1", turnId: "turn-z", role: "assistant", content: "", timestamp: 1, isStreaming: true }],
+      plan: { threadId: "conv-z", turnId: "turn-z", plan: [{ step: "Check z-index", status: "in_progress" }] },
+    });
+    render(<TurnPlanProgress />);
+    fireEvent.click(screen.getByRole("button", { name: "已完成 0 / 1 项 · Check z-index" }));
+    const popover = screen.getByRole("dialog", { name: "当前计划" });
+    expect(popover.getAttribute("data-composer-overlay")).toBe("true");
+
+    const turnPlanCss = readFileSync(resolve(process.cwd(), "src.v2/chat/components/turn-plan-progress.css"), "utf8");
+    expect(turnPlanCss).not.toMatch(/\.turn-plan-progress\s*\{[^}]*z-index:\s*var\(--z-content/);
+    expect(turnPlanCss).toMatch(/\.turn-plan-popover\s*\{[^}]*z-index:\s*var\(--z-popover/);
+
+    const threadNavCss = readFileSync(resolve(process.cwd(), "src.v2/chat/thread-navigation.css"), "utf8");
+    expect(threadNavCss).toMatch(/\.thread-navigation-preview\s*\{[^}]*z-index:\s*var\(--z-popover/);
+
+    const visPromptCss = readFileSync(resolve(process.cwd(), "src.v2/chat/visualizations/visualization-prompt.css"), "utf8");
+    expect(visPromptCss).toMatch(/\.mc-visualization-link-popup\s*\{[^}]*z-index:\s*var\(--z-context-menu/);
   });
 });

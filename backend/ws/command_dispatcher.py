@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from backend.agent.message import AgentEvent, UserCommand
+from backend.api.i18n import bind_locale, session_locale, t_api
 from backend.agent.execution_journal import execution_journal_owner, turn_user_prompt_id, turn_input_consumption_id, turn_input_rejection_id
 from backend.services.misc_command_service import is_conversation_effort_command
 from backend.ws.client_command_log import ClientCommandDedupStore, RECENT_CLIENT_COMMAND_IDS_MAX, _clean_command_id
@@ -861,7 +862,10 @@ class SessionCommandDispatcher:
         conversation_id = str(command.data.get("conversation_id") or self._session.active_conversation_id or "").strip()
         if not conversation_id:
             return True
-        conversation = self._session.conversation_repo.get_conversation_summary(conversation_id)
+        conversation = await to_thread_cancel_safe(
+            self._session.conversation_repo.get_conversation_summary,
+            conversation_id,
+        )
         if conversation is None or not conversation_execution_path(conversation).startswith("file:"):
             return True
         manager = self._session.ws_manager
@@ -874,7 +878,10 @@ class SessionCommandDispatcher:
                     await scope.enter_async_context(manager.conversation_resource_scope((conversation_id,)))
             if self._session.session_lifecycle.workspace_activation_failed(conversation_id):
                 return False
-            conversation = self._session.conversation_repo.get_conversation_summary(conversation_id)
+            conversation = await to_thread_cancel_safe(
+                self._session.conversation_repo.get_conversation_summary,
+                conversation_id,
+            )
             if conversation is None:
                 return True
             workspace = conversation_execution_path(conversation)
@@ -965,7 +972,10 @@ class SessionCommandDispatcher:
                 if "workspace_root" in command.data:
                     workspace_root = command.data["workspace_root"]
                 elif conversation_id and conversation_id != self._session.active_conversation_id:
-                    conversation = self._session.conversation_repo.get_conversation_summary(conversation_id)
+                    conversation = await to_thread_cancel_safe(
+                        self._session.conversation_repo.get_conversation_summary,
+                        conversation_id,
+                    )
                     workspace_root = (
                         self._session.session_lifecycle.workspace_root_for_conversation(conversation)
                         if conversation is not None else ""
@@ -1226,12 +1236,16 @@ class SessionCommandDispatcher:
         connection_generation: int | None = None,
     ) -> bool:
         _normalize_command_owner(command)
+        if isinstance(command.data, dict) and command.data.get("locale"):
+            setter = getattr(self._session, "set_ui_locale", None)
+            if callable(setter):
+                setter(command.data.get("locale"))
         generation = (
             self._session.connection_generation
             if connection_generation is None
             else connection_generation
         )
-        with self._session.event_outbox.bind_connection_generation(generation):
+        with self._session.event_outbox.bind_connection_generation(generation), bind_locale(session_locale(self._session)):
           try:
             recovering_workspace = False
             if _is_conversation_lifecycle_command(command.type):
@@ -1456,7 +1470,10 @@ class SessionCommandDispatcher:
                                      permission_mode: str | None, metadata: dict[str, Any]) -> PreparedTurnSettings:
         from backend.services.workspace_service import conversation_execution_path, create_workspace_context
 
-        conversation = self._session.conversation_repo.get_conversation_summary(conversation_id)
+        conversation = await to_thread_cancel_safe(
+            self._session.conversation_repo.get_conversation_summary,
+            conversation_id,
+        )
         if conversation is None:
             raise ValueError(f"Conversation '{conversation_id}' was not found")
         binding = None
@@ -1677,7 +1694,7 @@ class SessionCommandDispatcher:
             "conversation_id": conversation_id,
             "level": outcome["level"] if outcome is not None else "warning",
             "message": outcome["message"] if negative is not None else (
-                "本地命令完成结果尚未确认，输入已保留。" if completion == "unknown" else ""
+                t_api("ws.native_command.unconfirmed", locale=session_locale(self._session)) if completion == "unknown" else ""
             ),
             "data": {
                 "admitted": False, "native_completion": completion,
@@ -1693,10 +1710,19 @@ class SessionCommandDispatcher:
         owner = manager.execution_session_for_conversation(conversation_id) if manager is not None else None
         if owner is None or owner is self._session:
             return False
+        if command.type == "control_response":
+            req_key = self._session._normalize_control_response(command.data)[0]
+            if req_key:
+                owner.__dict__.setdefault("_multi_window_control_requests", set()).add(req_key)
         command.data["conversation_id"] = conversation_id
         workspace = self._session.session_lifecycle.workspace_root_for_conversation(
-            self._session.conversation_repo.get_conversation_summary(conversation_id))
+            await to_thread_cancel_safe(
+                self._session.conversation_repo.get_conversation_summary,
+                conversation_id,
+            )
+        )
         with (bind_response_origin(self._session.session_id, self._client_command_id(command)),
+              bind_locale(session_locale(self._session)),
               bind_execution_command_scope(owner.session_id, CommandScope(conversation_id, str(workspace or ""), self._client_command_id(command))),
               owner.event_outbox.bind_connection_generation(None),
               owner.event_outbox.bind_client_command(self._client_command_id(command), command.type,
@@ -1748,7 +1774,10 @@ class SessionCommandDispatcher:
             ).strip()
             target_conversation_id = requested_conversation_id or self._session.active_conversation_id or ""
             if requested_conversation_id:
-                target = self._session.conversation_repo.get_conversation_summary(requested_conversation_id)
+                target = await to_thread_cancel_safe(
+                    self._session.conversation_repo.get_conversation_summary,
+                    requested_conversation_id,
+                )
                 implicit_new = command.data.get("_implicit_new_conversation_id") == requested_conversation_id
                 if target is None and not implicit_new:
                     if command.data.get("retry_from_message_id"):
@@ -1863,10 +1892,13 @@ class SessionCommandDispatcher:
 
             if (command.data.get("_implicit_new_conversation_id") == target_conversation_id
                     and (content or attachments)
-                    and self._session.conversation_repo.get_conversation_summary(target_conversation_id) is None):
-                self._session.conversation_repo.create_conversation(conversation_id=target_conversation_id,
+                    and await to_thread_cancel_safe(self._session.conversation_repo.get_conversation_summary, target_conversation_id) is None):
+                await to_thread_cancel_safe(
+                    self._session.conversation_repo.create_conversation,
+                    conversation_id=target_conversation_id,
                     creation_command_id=(f"{self._session.run_manager.durable_client_commands.path.stem}:{self._client_command_id(command)}"
-                                         if self._client_command_id(command) else ""))
+                                         if self._client_command_id(command) else ""),
+                )
                 lifecycle = self._session.session_lifecycle
                 if (not self._session.active_conversation_id and lifecycle.foreground_navigation_is_current()
                         and (not lifecycle._foreground_navigation_pending
@@ -1879,7 +1911,10 @@ class SessionCommandDispatcher:
                 # The sending window admits only references granted to this
                 # actual conversation/cwd. No attachment bytes, permission
                 # cache, browser identity or session runtime is transferred.
-                target = self._session.conversation_repo.get_conversation_summary(target_conversation_id)
+                target = await to_thread_cancel_safe(
+                    self._session.conversation_repo.get_conversation_summary,
+                    target_conversation_id,
+                )
                 attachment_workspace = requested_workspace_root or str(
                     self._session.session_lifecycle.workspace_root_for_conversation(target) or "")
                 unavailable = [item for item in attachments if self._session.attachment_store.get_payload(
@@ -2124,6 +2159,7 @@ class SessionCommandDispatcher:
                 registry = self._session.command_registry
                 handler = registry.get_extension_slash(cmd_name, scope_id=target_conversation_id)
                 builtin_review = False
+                entry: dict[str, Any] | None = None
                 if handler is None:
                     from backend.commands.catalog import get_composer_command_catalog
                     from backend.commands.slash_commands import build_slash_command_handler
@@ -2151,15 +2187,84 @@ class SessionCommandDispatcher:
                             return
                         command_root = request.project_path
                     else:
-                        owner = self._session.conversation_repo.get_conversation_summary(target_conversation_id) if target_conversation_id else None
+                        owner = (
+                            await to_thread_cancel_safe(
+                                self._session.conversation_repo.get_conversation_summary,
+                                target_conversation_id,
+                            )
+                            if target_conversation_id
+                            else None
+                        )
                         command_root = self._session.session_lifecycle.workspace_root_for_conversation(owner) if owner is not None else None
                     catalog = await to_thread_cancel_safe(get_composer_command_catalog,
                         command_root, resolve_active_workspace=False)
-                    entry = next((entry for entry in catalog
-                                  if f"/{entry['command']}".casefold() == cmd_name.casefold()), None)
+                    entry = next((item for item in catalog
+                                  if f"/{item['command']}".casefold() == cmd_name.casefold()), None)
                     builtin_review = entry is not None and cmd_name == "/review" and entry.get("source") == "builtin"
                     handler = build_slash_command_handler(entry) if entry is not None else None
                 if handler is not None:
+                    from backend.agent.side_conversation import (
+                        is_side_chat_record,
+                        is_slash_command_allowed_in_side_chat,
+                    )
+                    from backend.commands.catalog import get_slash_command_policy
+
+                    slash_policy = get_slash_command_policy(cmd_name, entry)
+                    target_summary = (
+                        await to_thread_cancel_safe(
+                            self._session.conversation_repo.get_conversation_summary,
+                            target_conversation_id,
+                        )
+                        if target_conversation_id
+                        else None
+                    )
+                    if is_side_chat_record(target_summary) and not (
+                        slash_policy["available_in_side_conversation"]
+                        and is_slash_command_allowed_in_side_chat(cmd_name)
+                    ):
+                        await self._session.emit_command_result(
+                            cmd_name.lstrip("/"),
+                            f"Command '{cmd_name}' is not available in a side conversation.",
+                            level="error",
+                            data={"conversation_id": target_conversation_id, "reason": "side_chat_restricted"},
+                        )
+                        await self._seal_unstarted_user_message(
+                            target_conversation_id,
+                            reason="side_chat_restricted",
+                            message_id=assistant_message_id,
+                        )
+                        return
+                    task_running = False
+                    if target_conversation_id:
+                        running_fn = getattr(self._session, "running_agent_task_for", None)
+                        if callable(running_fn) and running_fn(target_conversation_id) is not None:
+                            task_running = True
+                        elif getattr(self._session, "run_manager", None) is not None:
+                            active_ctxs = getattr(self._session.run_manager, "active_run_contexts", None)
+                            if callable(active_ctxs):
+                                task_running = any(
+                                    cid == target_conversation_id for cid, _ in active_ctxs()
+                                )
+                    if task_running and not slash_policy["available_during_task"]:
+                        with self._session.event_outbox.capture_command_results(include_data=True) as guard_results:
+                            await self._session.emit_command_result(
+                                cmd_name.lstrip("/"),
+                                f"Command '{cmd_name}' cannot run while a task is in progress.",
+                                level="error",
+                                data={
+                                    "conversation_id": target_conversation_id,
+                                    "reason": "command_unavailable_during_task",
+                                    "available_during_task": False,
+                                    "requires_dispatch_validation": slash_policy["requires_dispatch_validation"],
+                                },
+                            )
+                        await self._emit_native_user_message_completion(command, cmd_name, guard_results.results)
+                        await self._seal_unstarted_user_message(
+                            target_conversation_id,
+                            reason="command_unavailable_during_task",
+                            message_id=assistant_message_id,
+                        )
+                        return
                     with self._session.event_outbox.capture_command_results(include_data=builtin_review) as command_results:
                         handled, content_override = await self._session.command_registry.dispatch_slash(
                             self._session,
@@ -2209,7 +2314,10 @@ class SessionCommandDispatcher:
                 if not target_conversation_id:
                     self._session._ensure_active_conversation()
                     target_conversation_id = self._session.active_conversation_id or ""
-                    created = self._session.conversation_repo.get_conversation(target_conversation_id)
+                    created = await to_thread_cancel_safe(
+                        self._session.conversation_repo.get_conversation,
+                        target_conversation_id,
+                    )
                     if requested_agent_mode is not None:
                         message_metadata["_agent_mode_selection_revision"] = created.agent_mode_revision
                     message_metadata["_permission_mode_selection_revision"] = created.permission_mode_revision
@@ -2223,7 +2331,10 @@ class SessionCommandDispatcher:
                     # Editing requires an idle owner; regeneration can drain its
                     # own query. Both reserve rewind and replacement admission
                     # without changing accepted history before the commit.
-                    current = self._session.conversation_repo.get_conversation(target_conversation_id)
+                    current = await to_thread_cancel_safe(
+                        self._session.conversation_repo.get_conversation,
+                        target_conversation_id,
+                    )
                     if current is None:
                         await self._reject_user_message(command, target_conversation_id,
                             "Conversation state not found." if editing_user_message else
@@ -2259,7 +2370,10 @@ class SessionCommandDispatcher:
                             conversation_id=target_conversation_id,
                             reason="user_regenerated",
                         )
-                    current = self._session.conversation_repo.get_conversation(target_conversation_id)
+                    current = await to_thread_cancel_safe(
+                        self._session.conversation_repo.get_conversation,
+                        target_conversation_id,
+                    )
                     if current is None:
                         await self._reject_user_message(command, target_conversation_id,
                             "Conversation state not found." if editing_user_message else
@@ -2434,8 +2548,12 @@ class SessionCommandDispatcher:
                             and not str(message_metadata.get("agent_role") or "main").startswith("subagent:")):
                         # This durable input is accepted now. Replaying it later
                         # controls its own turn, never newer conversation defaults.
-                        self._session.conversation_repo.update_agent_mode(target_conversation_id, requested_agent_mode,
-                            expected_agent_mode_revision=message_metadata["_agent_mode_selection_revision"])
+                        await to_thread_cancel_safe(
+                            self._session.conversation_repo.update_agent_mode,
+                            target_conversation_id,
+                            requested_agent_mode,
+                            expected_agent_mode_revision=message_metadata["_agent_mode_selection_revision"],
+                        )
                     await self._session.send_event(
                         AgentEvent.user_message_queue_updated(
                             status="queued",

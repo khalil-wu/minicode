@@ -56,11 +56,13 @@ class MockWebSocket {
   static instances: MockWebSocket[] = [];
 
   readonly url: string;
+  readonly protocols?: string | string[];
   readyState = MockWebSocket.CONNECTING;
   private listeners = new Map<string, Set<SocketListener>>();
 
-  constructor(url: string) {
+  constructor(url: string, protocols?: string | string[]) {
     this.url = url;
+    this.protocols = protocols;
     MockWebSocket.instances.push(this);
   }
 
@@ -1540,6 +1542,192 @@ describe("useWebSocketConnection socket ownership", () => {
     expect(getLastReceivedServerSeqForTests()).toBe(0);
     expect(useAppStore.getState().availableSkills).toEqual([]);
     expect(socket.close).toHaveBeenCalledWith(4002, "event replay required");
+  });
+
+  it("W10SELF-01: reconnects losslessly with updated wsBaseUrl and runtimeToken on minicode:runtime-updated", async () => {
+    const { resetRuntimeConfigOverrideForTests } = await import("../protocol/api");
+    window.__MINICODE_RUNTIME__ = {
+      apiBaseUrl: "http://127.0.0.1:8110",
+      wsBaseUrl: "ws://127.0.0.1:8110",
+      runtimeToken: "token-v1",
+    };
+    try {
+      render(<Harness />);
+      act(() => vi.advanceTimersByTime(0));
+      const first = MockWebSocket.instances[0];
+      expect(first.url).toContain("ws://127.0.0.1:8110");
+
+      act(() => first.emit("open"));
+      await flushQueuedCommands();
+      const sync = sentCommands(first).find(command => command.type === "session.sync" || command.type === "session.restore")!;
+      act(() => first.emitMessage({
+        type: sync.type === "session.sync" ? "session.synced" : "session.restored",
+        client_command_id: sync.client_command_id,
+        client_command_type: sync.type,
+        active_conversation_id: null,
+        conversation_switched_follows: false,
+        current_seq: 0,
+        last_seq: 0,
+        requested_last_seq: 0,
+        replayed_events: 0,
+        session: { active_conversation_id: null, workspace_root: "", selected_model: "fixture-model" },
+      }));
+
+      act(() => {
+        window.dispatchEvent(new CustomEvent("minicode:runtime-updated", {
+          detail: {
+            revision: 2,
+            reattach: true,
+            apiBaseUrl: "http://127.0.0.1:8220",
+            wsBaseUrl: "ws://127.0.0.1:8220",
+            runtimeToken: "token-v2",
+            windowBindingToken: "win-v2",
+          },
+        }));
+      });
+
+      expect(first.close).toHaveBeenCalled();
+      const reattached = MockWebSocket.instances[1];
+      expect(reattached).toBeTruthy();
+      expect(reattached.url).toContain("ws://127.0.0.1:8220");
+      expect(reattached.protocols).toContain("minicode-window.win-v2");
+    } finally {
+      window.__MINICODE_RUNTIME__ = undefined;
+      resetRuntimeConfigOverrideForTests();
+    }
+  });
+
+  it("WSSTREAM-03: buffers live agent_message.delta arriving during awaitingSessionRestore until finishSessionRecovery", async () => {
+    const owner = "conv-buffer-live";
+    useAppStore.setState({
+      conversationId: owner,
+      workingDirectory: "/repo",
+      conversations: [{ id: owner, title: "Streaming", workspaceRoot: "/repo", updatedAt: "" }],
+      messages: [{
+        id: "assistant-live",
+        turnId: "turn-live",
+        role: "assistant",
+        content: "",
+        blocks: [{ type: "text", itemId: "agent-message", content: "Hello", status: "in_progress", isStreaming: true }],
+        artifacts: [],
+        timestamp: 1,
+        isStreaming: true,
+      }],
+      isStreaming: true,
+      conversationStreaming: { [owner]: true },
+    });
+
+    render(<Harness />);
+    act(() => vi.advanceTimersByTime(0));
+    const socket = MockWebSocket.instances[0];
+    act(() => socket.emit("open"));
+    await flushQueuedCommands();
+    const restore = sentCommands(socket).find(command => command.type === "session.restore")!;
+
+    // Non-cursor live delta arrives BEFORE session.restored finishes!
+    act(() => {
+      socket.emitMessage({
+        type: "agent_message.delta",
+        conversation_id: owner,
+        message_id: "assistant-live",
+        turn_id: "turn-live",
+        item_id: "agent-message",
+        delta: " world!",
+        source_event_seq: 5,
+      });
+    });
+
+    // Must still be buffered, not applied or dropped prematurely.
+    expect(useAppStore.getState().messages[0]?.blocks?.[0]).toMatchObject({ content: "Hello" });
+
+    // Completing session.restored flushes buffered live delta in order.
+    act(() => {
+      socket.emitMessage({
+        type: "session.restored",
+        client_command_id: restore.client_command_id,
+        client_command_type: "session.restore",
+        active_conversation_id: owner,
+        conversation_switched_follows: false,
+        current_seq: 0,
+        last_seq: 0,
+        requested_last_seq: 0,
+        replayed_events: 0,
+        session: { active_conversation_id: owner, workspace_root: "/repo", selected_model: "fixture-model" },
+      });
+    });
+    act(() => vi.advanceTimersByTime(100));
+
+    expect(useAppStore.getState().messages[0]?.blocks?.[0]).toMatchObject({ content: "Hello world!" });
+  });
+
+  it("W10SF2-02: does not replay in-flight commands or trigger redundant catalog refreshes on routine live session.synced", async () => {
+    render(<Harness />);
+    act(() => vi.advanceTimersByTime(0));
+    const socket = MockWebSocket.instances[0];
+    act(() => openWithInitialSync(socket));
+    await flushQueuedCommands();
+
+    const commandsBefore = sentCommandCount(socket, "commands.list");
+    const convListBefore = sentCommandCount(socket, "conversation.list");
+    const skillsBefore = sentCommandCount(socket, "skills.list");
+
+    // Send an in-flight command that has not been ACKed yet.
+    act(() => {
+      getWebSocket()?.send({ type: "skills.list", client_command_id: "live-inflight-cmd" });
+    });
+    const inflightCountBefore = sentCommands(socket).filter((c) => c.client_command_id === "live-inflight-cmd").length;
+    expect(inflightCountBefore).toBe(1);
+
+    // Receive routine live session.synced with same owner and no replay / no cursor reset.
+    act(() => socket.emitMessage({
+      type: "session.synced",
+      active_conversation_id: null,
+      replayed_events: 0,
+      session: { active_conversation_id: null },
+    }));
+    await flushQueuedCommands();
+
+    // Must not replay the in-flight command or refire the 3-way catalog refresh.
+    expect(sentCommands(socket).filter((c) => c.client_command_id === "live-inflight-cmd")).toHaveLength(1);
+    expect(sentCommandCount(socket, "commands.list")).toBe(commandsBefore);
+    expect(sentCommandCount(socket, "conversation.list")).toBe(convListBefore);
+    expect(sentCommandCount(socket, "skills.list")).toBe(skillsBefore + 1);
+  });
+
+  it("W10SF2-06: reconnects on minicode:runtime-updated even without reattach=true by comparing against connected endpoint signature", async () => {
+    const { resetRuntimeConfigOverrideForTests } = await import("../protocol/api");
+    window.__MINICODE_RUNTIME__ = {
+      apiBaseUrl: "http://127.0.0.1:8310",
+      wsBaseUrl: "ws://127.0.0.1:8310",
+      runtimeToken: "tok-a",
+    };
+    try {
+      render(<Harness />);
+      act(() => vi.advanceTimersByTime(0));
+      const first = MockWebSocket.instances[0];
+      expect(first.url).toContain("ws://127.0.0.1:8310");
+      act(() => openWithInitialSync(first));
+      await flushQueuedCommands();
+
+      // Dispatch without reattach: true — api.ts top-level listener runs first,
+      // yet useWebSocket must still detect the endpoint change against its connected socket.
+      act(() => {
+        window.dispatchEvent(new CustomEvent("minicode:runtime-updated", {
+          detail: {
+            revision: 3,
+            apiBaseUrl: "http://127.0.0.1:8399",
+            wsBaseUrl: "ws://127.0.0.1:8399",
+            runtimeToken: "tok-b",
+          },
+        }));
+      });
+
+      expect(first.close).toHaveBeenCalled();
+      expect(MockWebSocket.instances[1]?.url).toContain("ws://127.0.0.1:8399");
+    } finally {
+      window.__MINICODE_RUNTIME__ = undefined;
+      resetRuntimeConfigOverrideForTests();
+    }
   });
 
 });

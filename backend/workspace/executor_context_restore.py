@@ -3,9 +3,13 @@ from __future__ import annotations
 
 import codecs
 from io import IncrementalNewlineDecoder
+import logging
 
 from backend.agent.environment_selection import bind_tool_execution_environment, close_tool_execution_environment
+from backend.environments.errors import ExecutorError
 from backend.workspace.executor_service import ExecutorWorkspaceService, executor_registration_id
+
+logger = logging.getLogger(__name__)
 
 
 async def _text_prefix(service, path, character_limit):
@@ -21,6 +25,16 @@ async def _text_prefix(service, path, character_limit):
             if eof:
                 break
     return "".join(parts)
+
+
+def _format_excerpt_block(raw: str, *, prefix: str, suffix: str, character_limit: int, maximum: int) -> str:
+    source_truncated = len(raw) > character_limit
+    numbered = "\n".join(f"{index}: {line}" for index, line in enumerate(raw[:character_limit].splitlines(), 1))
+    if source_truncated or len(numbered) > character_limit:
+        marker = f"... [file view truncated at {maximum:,} tokens] ..."
+        body = numbered[:max(0, character_limit - len(marker) - 1)].rstrip()
+        numbered = f"{body}\n{marker}" if body else marker[:character_limit]
+    return prefix + numbered + suffix
 
 
 async def restored_executor_file_blocks(context, state, *, available_tokens, max_files,
@@ -45,40 +59,67 @@ async def restored_executor_file_blocks(context, state, *, available_tokens, max
                 candidates = [item["path_uri"] for item in reversed(observed)
                     if item["environment_id"] == captured.environment_id and item["registration_id"] == registration]
                 for value in candidates:
-                    path = service.resolve(value)
+                    if available_tokens <= 0:
+                        return output
+                    try:
+                        path = service.resolve(value)
+                    except (ValueError, ExecutorError) as exc:
+                        logger.debug("Skipping unresolvable observed path %r during compaction restore: %s", value, exc)
+                        continue
                     key = registration, path
                     if key in seen or not path.is_relative_to(service.cwd) or not service.scope.resolve_access(path.uri).can_read:
                         continue
                     seen.add(key)
-                    metadata = await service.metadata(path)
-                    if metadata is None or not metadata["isFile"]:
+                    try:
+                        metadata = await service.metadata(path)
+                    except (OSError, ValueError, ExecutorError) as exc:
+                        logger.debug("Skipping unreadable observed metadata %s during compaction restore: %s", path.uri, exc)
+                        continue
+                    if metadata is None or not metadata.get("isFile"):
                         continue
                     maximum = min(available_tokens, per_file_tokens)
                     display = service.display(path)
                     if len(attachments) > 1:
                         display = f"{captured.environment_id}/{display}"
                     prefix, suffix = f"### {display}\n```text\n", "\n```"
-                    character_limit = (maximum - estimate_tokens(prefix + suffix)) * 4
+                    overhead = estimate_tokens(prefix + suffix)
+                    character_limit = (maximum - overhead) * 4
                     if character_limit <= 0:
-                        return output
+                        continue
                     try:
                         raw = await _text_prefix(service, path, character_limit)
-                    except UnicodeDecodeError:
-                        continue  # The existing restore surface contains only UTF-8 text excerpts.
-                    source_truncated = len(raw) > character_limit
-                    numbered = "\n".join(f"{index}: {line}" for index, line in enumerate(raw[:character_limit].splitlines(), 1))
-                    if source_truncated or len(numbered) > character_limit:
-                        marker = f"... [file view truncated at {maximum:,} tokens] ..."
-                        body = numbered[:max(0, character_limit - len(marker) - 1)].rstrip()
-                        numbered = f"{body}\n{marker}" if body else marker[:character_limit]
-                    block = prefix + numbered + suffix
+                    except (UnicodeDecodeError, OSError, ValueError, ExecutorError) as exc:
+                        logger.debug("Skipping unreadable observed file %s during compaction restore: %s", path.uri, exc)
+                        continue
+                    limit = character_limit
+                    block = _format_excerpt_block(
+                        raw, prefix=prefix, suffix=suffix, character_limit=limit, maximum=maximum
+                    )
                     cost = estimate_tokens(block)
-                    if cost > available_tokens:
-                        return output
+                    # Dense CJK/symbol content can exceed the 4-chars/token estimate; shrink
+                    # iteratively to fit within maximum=min(available_tokens, per_file_tokens)
+                    # rather than exceeding per_file_tokens or aborting remaining small files.
+                    for _ in range(6):
+                        if cost <= maximum or limit <= 0:
+                            break
+                        ratio = max(0.1, (maximum - overhead) / max(1, cost - overhead))
+                        next_limit = min(limit - 1, int(limit * ratio * 0.9))
+                        if next_limit <= 0:
+                            limit = 0
+                            break
+                        limit = next_limit
+                        block = _format_excerpt_block(
+                            raw, prefix=prefix, suffix=suffix, character_limit=limit, maximum=maximum
+                        )
+                        cost = estimate_tokens(block)
+                    if limit <= 0 or cost > available_tokens or cost > maximum:
+                        continue
                     output.append(block)
                     available_tokens -= cost
                     if len(output) == max_files:
                         return output
+        except (OSError, ExecutorError) as exc:
+            logger.warning("Skipping executor environment %s during compaction restore: %s", captured.environment_id, exc)
         finally:
             await close_tool_execution_environment(captured)
     return output

@@ -205,3 +205,82 @@ it("projects live QuickChat gate changes into the Mini row and Automatic destina
   expect(screen.queryByText(description)).toBeNull();
   expect(screen.getByText("如果最近使用过当前聊天，则使用该聊天，否则开始新聊天。")).toBeTruthy();
 });
+
+it("AUDIT261204-SETTINGS-12: dynamically renders Windows/Linux DoubleAlt & DoubleShift catalog without hardcoded macOS glyphs", async () => {
+  const f = bindNative();
+  mocks.requirements.mockResolvedValue({ requirements: {} });
+  (window.__MINICODE_RUNTIME__!.desktop as unknown as Record<string, unknown>).platformInfo = { platform: "win32", isDesktop: true, arch: "x64" };
+  f.api.get.mockResolvedValue({
+    ...state,
+    platform: "win32",
+    supportedHotkeys: ["DoubleAlt", "DoubleShift"],
+    hotkeyCatalog: [
+      { id: "DoubleAlt", label: "Alt + Alt", description: "Press both Alt keys simultaneously", recommended: true },
+      { id: "DoubleShift", label: "Shift + Shift", description: "Press both Shift keys simultaneously", recommended: false },
+    ],
+    configuredHotkey: "DoubleAlt",
+  } as unknown as AppshotState);
+  f.api.setHotkey.mockResolvedValue({ success: true, state });
+  render(<AppshotsTab />);
+  const trigger = await screen.findByRole("button", { name: "应用快照快捷键，当前：Alt + Alt" });
+  expect(screen.getByText("同时按下两个 Alt 键")).toBeTruthy();
+  fireEvent.click(trigger);
+  const menu = screen.getByRole("listbox", { name: "应用快照快捷键" });
+  const optionLabels = within(menu).getAllByRole("option").map(option => option.textContent);
+  expect(optionLabels).toEqual(["Alt + Alt", "Shift + Shift", "无"]);
+  expect(optionLabels.join(" ")).not.toMatch(/[⌘⌥⇧]/);
+  fireEvent.click(within(menu).getByRole("option", { name: "Shift + Shift" }));
+  await waitFor(() => expect(f.api.setHotkey).toHaveBeenCalledWith("DoubleShift"));
+});
+
+it("AUDIT261204-W7FE4-03: blocks hidden Composer from publishing canAccept=true across models/projects/skills/automations pages and handles minicode:capture-appshot", async () => {
+  const { openAutomations, closeAutomations } = await import("../lib/automations-navigation");
+  const f = bindNative();
+  mocks.requirements.mockResolvedValue({ requirements: {} });
+  f.api.capture.mockRejectedValue(new Error("Triggered via custom event"));
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  render(<><AppshotsBridge /><CapturableComposer /></>);
+  await waitFor(() => expect(f.api.publishRoute).toHaveBeenLastCalledWith(expect.objectContaining({ allowed: true, canAccept: true })));
+
+  // Each fullscreen page that hides ChatPane via CSS must flip canAccept to false
+  act(() => useAppStore.setState({ modelsOpen: true }));
+  await waitFor(() => expect(f.api.publishRoute).toHaveBeenLastCalledWith(expect.objectContaining({ canAccept: false })));
+  act(() => useAppStore.setState({ modelsOpen: false }));
+  await waitFor(() => expect(f.api.publishRoute).toHaveBeenLastCalledWith(expect.objectContaining({ canAccept: true })));
+
+  act(() => useAppStore.setState({ projectsOpen: true }));
+  await waitFor(() => expect(f.api.publishRoute).toHaveBeenLastCalledWith(expect.objectContaining({ canAccept: false })));
+  act(() => useAppStore.setState({ projectsOpen: false }));
+  await waitFor(() => expect(f.api.publishRoute).toHaveBeenLastCalledWith(expect.objectContaining({ canAccept: true })));
+
+  act(() => useAppStore.setState({ skillsMarketplaceOpen: true }));
+  await waitFor(() => expect(f.api.publishRoute).toHaveBeenLastCalledWith(expect.objectContaining({ canAccept: false })));
+  act(() => useAppStore.setState({ skillsMarketplaceOpen: false }));
+  await waitFor(() => expect(f.api.publishRoute).toHaveBeenLastCalledWith(expect.objectContaining({ canAccept: true })));
+
+  act(() => openAutomations());
+  await waitFor(() => expect(f.api.publishRoute).toHaveBeenLastCalledWith(expect.objectContaining({ canAccept: false })));
+  act(() => closeAutomations());
+  await waitFor(() => expect(f.api.publishRoute).toHaveBeenLastCalledWith(expect.objectContaining({ canAccept: true })));
+
+  // Wave 8 full-page surfaces (plugin-editor-page / code-review-page) also gate canAccept via DOM guard
+  const pluginPage = document.createElement("div");
+  pluginPage.setAttribute("data-testid", "plugin-editor-page");
+  document.body.appendChild(pluginPage);
+  act(() => useAppStore.setState({ workingDirectory: "/workspace/trigger-route-check" }));
+  await waitFor(() => expect(f.api.publishRoute).toHaveBeenLastCalledWith(expect.objectContaining({ canAccept: false })));
+  pluginPage.remove();
+  act(() => useAppStore.setState({ workingDirectory: "/workspace/trigger-route-check-2" }));
+  await waitFor(() => expect(f.api.publishRoute).toHaveBeenLastCalledWith(expect.objectContaining({ canAccept: true })));
+
+  act(() => openAutomations());
+  await waitFor(() => expect(f.api.publishRoute).toHaveBeenLastCalledWith(expect.objectContaining({ canAccept: false })));
+
+  // Dispatching custom minicode:capture-appshot while on automations dismisses it and routes to a fresh composer
+  act(() => {
+    window.dispatchEvent(new CustomEvent("minicode:capture-appshot", { detail: { target: context } }));
+  });
+  await waitFor(() => expect(f.api.capture).toHaveBeenCalledOnce());
+  closeAutomations();
+  expect(formatAppshotContext({ ...context, imageName: "" })).not.toContain('image="');
+});

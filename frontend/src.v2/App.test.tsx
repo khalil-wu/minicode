@@ -2,6 +2,8 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { closeCodeReview, getCodeReviewRoute } from "./lib/code-review-navigation";
+import { closePluginEditor, getPluginEditorRoute } from "./lib/plugin-editor-navigation";
 
 const lifecycle = vi.hoisted(() => ({ close: vi.fn(), failSettings: false, failQuickOpen: false, pendingSettings: null as Promise<void> | null }));
 vi.mock("./hooks/useWebSocket", () => ({ useWebSocketConnection: () => {} }));
@@ -29,6 +31,9 @@ vi.mock("./overlays/AgentEditor", () => ({ AgentEditor: () => {
   return <textarea aria-label="agent draft" value={draft} onChange={(event) => setDraft(event.target.value)} />;
 } }));
 vi.mock("./overlays/CommandPalette", () => ({ CommandPalette: () => <main>Command palette page</main> }));
+vi.mock("./overlays/CodeReviewPage", () => ({ CodeReviewPage: () => <main>Code review route</main> }));
+vi.mock("./overlays/PluginEditorPage", () => ({ PluginEditorPage: () => <main>Plugin editor route</main> }));
+vi.mock("./overlays/FeedbackDiagnosticsModal", () => ({ FeedbackDiagnosticsModal: ({ onClose }: { onClose: () => void }) => <div role="dialog">Feedback modal<button type="button" onClick={onClose}>close-feedback</button></div> }));
 vi.mock("./shell/WorkbenchShell", () => ({ WorkbenchShell: () => {
   const [draft, setDraft] = useState("");
   const draftRef = useRef<HTMLTextAreaElement>(null);
@@ -203,4 +208,218 @@ it("retains visited settings and Agent drafts through closing and another overla
   act(() => useAppStore.setState({ settingsOpen: false, agentEditorOpen: true }));
   expect(screen.getByRole("textbox", { name: "agent draft" })).toBe(agent);
   expect((agent as HTMLTextAreaElement).value).toBe("unfinished agent");
+});
+
+it("W10FW8-08: closes CodeReviewPage and PluginEditorPage when popstate navigates back to / and ignores malformed percent URLs", async () => {
+  window.history.replaceState(null, "", "/code-review");
+  render(<App />);
+  expect(await screen.findByText("Code review route")).toBeTruthy();
+  expect(getCodeReviewRoute().open).toBe(true);
+
+  act(() => {
+    window.history.replaceState(null, "", "/");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  });
+  expect(getCodeReviewRoute().open).toBe(false);
+  expect(screen.queryByRole("main")).toBeNull();
+  expect(screen.getByText("Code review route").closest("[hidden]")).toBeTruthy();
+
+  act(() => {
+    window.history.replaceState(null, "", "/plugins/demo%40local/edit");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  });
+  expect(await screen.findByText("Plugin editor route")).toBeTruthy();
+  expect(getPluginEditorRoute()?.pluginId).toBe("demo@local");
+
+  act(() => {
+    window.history.replaceState(null, "", "/plugins/%E0%A4%A/edit");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  });
+  expect(getPluginEditorRoute()).toBeNull();
+  closeCodeReview();
+  closePluginEditor();
+  window.history.replaceState(null, "", "/");
+});
+
+it("W11SET-10 + W10FW9A-02: renders lazy FeedbackDiagnosticsModal via navigation state without registering duplicate send-feedback listener in App", async () => {
+  const { closeFeedbackDiagnosticsModal, openFeedbackDiagnosticsModal } = await import("./lib/feedback-diagnostics-navigation");
+  closeFeedbackDiagnosticsModal();
+  render(<App />);
+  // App.tsx itself does NOT register a duplicate send-feedback listener (useDesktopEvents is mocked here)
+  act(() => {
+    window.dispatchEvent(new Event("send-feedback"));
+  });
+  expect(screen.queryByText("Feedback modal")).toBeNull();
+
+  act(() => {
+    openFeedbackDiagnosticsModal({ category: "performance" });
+  });
+  expect(await screen.findByText("Feedback modal")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "close-feedback" }));
+  expect(screen.queryByText("Feedback modal")).toBeNull();
+});
+
+it("W11DESK-10 + W10FW9A-07: deduplicates focus-tab/focus-tab-N, aligns 1..9 overview order with focusTab, uses honest PR/gitChanges/automations", async () => {
+  const { closeWorkspaceTabsOverview, listFocusableWorkspaceTabs } = await import("./desktop/workspaceTabsBridge");
+  const { closeAutomations, getAutomationsPageState } = await import("./lib/automations-navigation");
+  closeWorkspaceTabsOverview();
+  closeAutomations();
+  useAppStore.setState({
+    appMode: "cowork",
+    rightPanelOpen: false,
+    rightStackTab: "tasks",
+    workingDirectory: "/repo/demo",
+    conversationId: "conv-wt-1",
+    conversations: [
+      { id: "conv-wt-1", title: "Active Sprint", workspaceRoot: "/repo/demo", updatedAt: Date.now() } as never,
+    ],
+    editorTabs: [
+      { id: "ed-1", path: "/repo/demo/src/app.ts", content: "const a = 1;\nconst b = 2;", original: "const a = 1;", loading: false },
+    ],
+    activeTabPath: "/repo/demo/src/app.ts",
+    gitChanges: {
+      workingTree: [{ path: "src/app.ts", status: "M" } as never, { path: "src/extra.ts", status: "M" } as never],
+      staged: [],
+      untracked: ["src/new.ts"],
+      loading: false,
+    },
+    messages: [
+      {
+        id: "m-1",
+        role: "assistant",
+        content: "done",
+        artifacts: [],
+        timestamp: Date.now(),
+        blocks: [
+          { type: "tool_call", record: { id: "t1", name: "read_file", args: {}, status: "success" } as never },
+          { type: "tool_call", record: { id: "t2", name: "grep_search", args: {}, status: "success" } as never },
+        ],
+      },
+    ],
+  });
+
+  render(<App />);
+
+  // open-review-tab works in cowork mode (non-codeOnly)
+  act(() => {
+    window.dispatchEvent(new Event("open-review-tab"));
+  });
+  expect(useAppStore.getState().rightStackTab).toBe("diff");
+  expect(useAppStore.getState().rightPanelOpen).toBe(true);
+
+  // toggle-workspace-tabs opens lazy WorkspaceTabsOverview with all 6 card kinds
+  act(() => {
+    window.dispatchEvent(new Event("toggle-workspace-tabs"));
+  });
+  const overview = await screen.findByTestId("workspace-tabs-overview");
+  for (const kind of ["file", "review", "pullRequest", "conversation", "localSources", "automation"]) {
+    expect(overview.querySelector(`[data-tab-thumbnail-kind="${kind}"]`)).toBeTruthy();
+  }
+  // Card order & 1..9 badges match listFocusableWorkspaceTabs 100%
+  const renderedCards = Array.from(overview.querySelectorAll<HTMLElement>("[data-tab-thumbnail-kind]"));
+  const descriptors = listFocusableWorkspaceTabs();
+  expect(renderedCards.map((el) => el.getAttribute("data-tab-thumbnail-kind"))).toEqual(descriptors.map((d) => d.kind));
+
+  // Unsaved dot, gitChanges review count (3 files), honest PR pending state (not approved when no PR)
+  expect(overview.querySelector('[data-testid="tab-thumbnail-unsaved"]')).toBeTruthy();
+  expect(overview.querySelector('[data-tab-thumbnail-kind="review"]')?.textContent).toContain("3");
+  expect(overview.querySelector('[data-pr-review="pending"]')).toBeTruthy();
+  expect(overview.querySelector('[data-pr-review="approved"]')).toBeNull();
+  expect(overview.querySelector('[data-testid="local-sources-metrics"]')).toBeTruthy();
+
+  // Clicking Automation card opens Automations page (not Settings -> Hooks)
+  fireEvent.click(overview.querySelector('[data-tab-thumbnail-kind="automation"]')!);
+  expect(getAutomationsPageState().open).toBe(true);
+  closeAutomations();
+
+  // Simultaneous desktop focus-tab + focus-tab-1 is deduplicated to a single select-numbered-tab dispatch
+  const numberedSpy = vi.fn();
+  window.addEventListener("select-numbered-tab", numberedSpy);
+  try {
+    act(() => {
+      window.dispatchEvent(new CustomEvent("focus-tab", { detail: { index: 1 } }));
+      window.dispatchEvent(new Event("focus-tab-1"));
+    });
+    expect(numberedSpy).toHaveBeenCalledTimes(1);
+  } finally {
+    window.removeEventListener("select-numbered-tab", numberedSpy);
+  }
+  closeWorkspaceTabsOverview();
+});
+
+it("W10APP-01: attaches desktop appTools renderer relay, validates args, guards unknown tools and re-entrancy", async () => {
+  const { closeArtifactEditor, getArtifactEditorRoute } = await import("./lib/artifact-editor-navigation");
+  const { dispatchAppToolRelayRequest } = await import("./desktop/appToolsRelay");
+  closeArtifactEditor();
+
+  const requestSwitch = vi.fn();
+  const originalSwitch = useAppStore.getState().requestConversationSwitch;
+  useAppStore.setState({
+    conversationId: "conv-a",
+    conversations: [
+      { id: "conv-a", title: "Thread A", workspaceRoot: "/repo", updatedAt: 100 } as never,
+      { id: "conv-b", title: "Thread B", workspaceRoot: "/repo", pinned: true, updatedAt: 200 } as never,
+    ],
+    workingDirectory: "/repo",
+    requestConversationSwitch: requestSwitch,
+  });
+
+  let onRequestCb: ((req: { requestId: string; tool: string; args: Record<string, unknown> }) => void) | null = null;
+  const responses: Array<{ requestId: string; ok: boolean; result?: unknown; error?: { code?: string; message: string } }> = [];
+  const prevRuntime = window.__MINICODE_RUNTIME__;
+  window.__MINICODE_RUNTIME__ = {
+    ...(prevRuntime ?? {}),
+    desktop: {
+      ...(prevRuntime?.desktop ?? {}),
+      appTools: {
+        getStatus: vi.fn(async () => ({ running: true, toolCount: 16, relaySupported: true, pendingRelays: 0 })),
+        onRequest: (cb: typeof onRequestCb) => { onRequestCb = cb; return () => { onRequestCb = null; }; },
+        respond: vi.fn(async (payload: typeof responses[number]) => { responses.push(payload); return true; }),
+      },
+    } as never,
+  };
+
+  try {
+    render(<App />);
+    expect(onRequestCb).toBeTruthy();
+
+    await act(async () => {
+      onRequestCb!({ requestId: "req-1", tool: "list_threads", args: {} });
+      onRequestCb!({ requestId: "req-2", tool: "switch_thread", args: { threadId: "conv-b" } });
+      onRequestCb!({ requestId: "req-3", tool: "open_artifact_editor", args: { artifactType: "spreadsheet", title: "Budget" } });
+      onRequestCb!({ requestId: "req-4", tool: "switch_thread", args: {} });
+      onRequestCb!({ requestId: "req-5", tool: "nonexistent_tool", args: {} });
+      await new Promise((r) => setTimeout(r, 10));
+    });
+
+    const byId = new Map(responses.map((r) => [r.requestId, r]));
+    expect(byId.get("req-1")?.ok).toBe(true);
+    expect((byId.get("req-1")?.result as { count: number }).count).toBe(2);
+    expect(byId.get("req-2")?.ok).toBe(true);
+    expect(requestSwitch).toHaveBeenCalledWith("conv-b");
+    expect(byId.get("req-3")?.ok).toBe(true);
+    expect(getArtifactEditorRoute()).toMatchObject({ open: true, artifactType: "spreadsheet", title: "Budget" });
+    expect(byId.get("req-4")).toMatchObject({ ok: false, error: { code: "ERR_INVALID_ARGS" } });
+    expect(byId.get("req-5")).toMatchObject({ ok: false, error: { code: "ERR_UNSUPPORTED_TOOL" } });
+
+    // Re-entrancy guard rejects duplicate in-flight requestId
+    let releaseFirst!: () => void;
+    const firstBarrier = new Promise<boolean>((resolve) => { releaseFirst = () => resolve(true); });
+    const reentrantResponses: Array<{ requestId: string; ok: boolean; error?: { code?: string } }> = [];
+    const p1 = dispatchAppToolRelayRequest(
+      { requestId: "dup-1", tool: "get_workspace_state", args: {} },
+      () => firstBarrier,
+    );
+    await dispatchAppToolRelayRequest(
+      { requestId: "dup-1", tool: "get_workspace_state", args: {} },
+      (payload) => { reentrantResponses.push(payload); return true; },
+    );
+    releaseFirst();
+    await p1;
+    expect(reentrantResponses[0]).toMatchObject({ requestId: "dup-1", ok: false, error: { code: "ERR_REENTRANT_RELAY" } });
+  } finally {
+    closeArtifactEditor();
+    useAppStore.setState({ requestConversationSwitch: originalSwitch });
+    window.__MINICODE_RUNTIME__ = prevRuntime;
+  }
 });

@@ -12,14 +12,23 @@ from typing import Any, Callable
 from uuid import uuid4
 
 from backend.agent.guardian.action import GuardianAction
-from backend.agent.guardian.config import (build_reviewer_config, reviewer_sandbox_policy, review_model_for_execution,
-    parent_has_full_access, parent_permission_profile, parent_environment_identity, reviewer_permission_profile)
+from backend.agent.guardian.config import (
+    build_reviewer_config,
+    parent_environment_identity,
+    parent_has_full_access,
+    parent_permission_profile,
+    resolve_auto_review_config,
+    review_model_for_execution,
+    reviewer_permission_profile,
+    reviewer_sandbox_policy,
+)
 from backend.agent.guardian.contract import (
-    GUARDIAN_MAX_ATTEMPTS, GUARDIAN_REVIEW_TIMEOUT, INPUT_BUDGET_MESSAGE,
+    GUARDIAN_MAX_ATTEMPTS, INPUT_BUDGET_MESSAGE,
     REVIEW_FAILURE_INSTRUCTIONS, GuardianReceipt, GuardianReviewError, parse_guardian_assessment,
 )
 from backend.agent.guardian.pool import GuardianReviewerPool
 from backend.agent.guardian.prompt import (
+    DEFAULT_CONVERSATION_HISTORY_TOOLS_PROMPT,
     GuardianPermissionEvidence,
     build_guardian_node_repl_policy,
     build_guardian_policy,
@@ -47,7 +56,7 @@ REJECTION_INSTRUCTIONS = (
 )
 
 
-def _should_reconsider_denial(parent: Any, assessment: Any, *, deadline: float, cancel_event: asyncio.Event | None) -> bool:
+def _should_reconsider_denial(parent: Any, assessment: Any, *, deadline: float | None, cancel_event: asyncio.Event | None) -> bool:
     """Return True when opt-in single-pass denial reconsideration may run."""
     enabled = bool(getattr(parent.config, "guardian_denial_reconsideration", False))
     if not enabled and getattr(parent.config, "feature_flags", None) is not None:
@@ -58,6 +67,8 @@ def _should_reconsider_denial(parent: Any, assessment: Any, *, deadline: float, 
         return False
     if cancel_event is not None and cancel_event.is_set():
         return False
+    if deadline is None:
+        return True
     return time.monotonic() < deadline
 
 
@@ -113,7 +124,7 @@ class GuardianReviewService:
             required = required or model_requires_review or not requirements.can_select_user_reviewer()
         reviewer = approvals_reviewer or settings.get("approvals_reviewer", "user")
         policy = context.permission.approval_policy
-        routed = policy in {"on-request", "granular"} and reviewer == "auto_review"
+        routed = policy in {"on-request", "on-failure", "granular"} and reviewer == "auto_review"
         if not (required or strict_auto_review or model_requires_review or routed):
             return None
         require_fresh_review = (require_synchronous_review or model_requires_review and not parent.config.feature_flags.enabled("guardianv2")
@@ -139,9 +150,17 @@ class GuardianReviewService:
             if cached is not None:
                 return cached
         await self._emit(context, "guardian_assessment", event)
-        deadline = time.monotonic() + GUARDIAN_REVIEW_TIMEOUT
+        auto_review_cfg = resolve_auto_review_config(parent.config)
+        review_timeout = auto_review_cfg.review_timeout_seconds()
+        deadline: float | None = (
+            time.monotonic() + review_timeout if review_timeout is not None else None
+        )
         if context.deadline_monotonic is not None:
-            deadline = min(deadline, context.deadline_monotonic)
+            deadline = (
+                min(deadline, context.deadline_monotonic)
+                if deadline is not None
+                else context.deadline_monotonic
+            )
         lifetime = context.run_context or RunContext()
         initial = self.evidence_source()
         assessment = None
@@ -150,9 +169,67 @@ class GuardianReviewService:
         reconsidered = False
         initial_rationale: str | None = None
         try:
-            assessment, evidence = await await_preflight(self._review(action, context, initial, settings,
-                deadline, retry_reason or approval_reason), deadline=deadline, cancel_event=context.cancel_event,
-                run_context=lifetime, llm=parent.llm)
+            can_race_async = (
+                asynchronous is not None
+                and not require_fresh_review
+                and bool(getattr(asynchronous, "tasks", None))
+                and callable(getattr(asynchronous, "wait_for_approval", None))
+            )
+            if can_race_async:
+                sync_task = asyncio.create_task(
+                    await_preflight(
+                        self._review(action, context, initial, settings, deadline, retry_reason or approval_reason),
+                        deadline=deadline,
+                        cancel_event=context.cancel_event,
+                        run_context=lifetime,
+                        llm=parent.llm,
+                    )
+                )
+                async_task = asyncio.create_task(
+                    asynchronous.wait_for_approval(
+                        action,
+                        context,
+                        required=required or model_requires_review,
+                        strict_auto_review=strict_auto_review,
+                        require_fresh_review=require_fresh_review,
+                    )
+                )
+                preempted_receipt = None
+                try:
+                    done, _ = await asyncio.wait(
+                        {sync_task, async_task},
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                    if async_task in done and not async_task.cancelled() and async_task.exception() is None:
+                        preempted_receipt = async_task.result()
+                    if preempted_receipt is not None:
+                        if not sync_task.done():
+                            sync_task.cancel()
+                        await asyncio.gather(sync_task, return_exceptions=True)
+                        settled = {
+                            **event,
+                            "status": "approved",
+                            "risk_level": "low",
+                            "rationale": "Preempted by low-risk asynchronous Guardian V2 score.",
+                            "decision_source": "auto_review",
+                            "completed_at_ms": int(time.time() * 1000),
+                        }
+                        await self._emit(context, "guardian_assessment", settled)
+                        return preempted_receipt
+                    if not async_task.done():
+                        async_task.cancel()
+                    await asyncio.gather(async_task, return_exceptions=True)
+                    assessment, evidence = await sync_task
+                except BaseException:
+                    for pending_task in (sync_task, async_task):
+                        if not pending_task.done():
+                            pending_task.cancel()
+                    await asyncio.gather(sync_task, async_task, return_exceptions=True)
+                    raise
+            else:
+                assessment, evidence = await await_preflight(self._review(action, context, initial, settings,
+                    deadline, retry_reason or approval_reason), deadline=deadline, cancel_event=context.cancel_event,
+                    run_context=lifetime, llm=parent.llm)
         except PhaseDeadlineExceeded:
             error = GuardianReviewError("timeout")
         except asyncio.CancelledError:
@@ -217,6 +294,25 @@ class GuardianReviewService:
             warning = receipt.rationale
             if receipt.rationale is not None:
                 completed["rationale"] = receipt.rationale
+            try:
+                from backend.services.feedback_archive import record_guardian_review_failure
+
+                record_guardian_review_failure(
+                    context.conversation_id,
+                    {
+                        "review_id": review_id,
+                        "turn_id": action.turn_id,
+                        "environment_id": action.environment_id,
+                        "status": receipt.status,
+                        "error_kind": error.kind if error is not None else None,
+                        "rationale": receipt.rationale,
+                        "action_type": action.json_payload.get("type") if isinstance(action.json_payload, dict) else None,
+                        "request_digest": action.request_digest,
+                        "completed_at_ms": completed["completed_at_ms"],
+                    },
+                )
+            except Exception:
+                pass
         if receipt.status == "denied":
             self.review_ledger[review_id] = {"review_id": review_id,
                 "conversation_id": context.conversation_id, "turn_id": action.turn_id,
@@ -235,7 +331,7 @@ class GuardianReviewService:
             raise GuardianReviewError("prompt_build", "Guardian extension is not installed for this thread")
         error = None
         for attempt in range(1, GUARDIAN_MAX_ATTEMPTS + 1):
-            if time.monotonic() >= deadline:
+            if deadline is not None and time.monotonic() >= deadline:
                 raise GuardianReviewError("timeout")
             evidence = self.evidence_source()
             if evidence.history_reset_version != initial.history_reset_version or self._root_reset(evidence) != self._root_reset(initial):
@@ -245,7 +341,40 @@ class GuardianReviewService:
                 reuse_parent_compaction=parent.config.feature_flags.enabled("guardian_reuse_parent_compaction", True))
             parent_checkpoint = context_policy.parent_compaction(evidence.parent_compaction)
             config = build_reviewer_config(parent.config, review_model)
-            policy = build_guardian_policy(settings, review_model.model_info)
+            history_tools_enabled = bool(
+                config.feature_flags.enabled("guardian_conversation_history_tools", False)
+                and config.feature_flags.enabled("apps", False)
+            )
+            auto_review_cfg = resolve_auto_review_config(parent.config)
+            from backend.agent.guardian.elastic import ElasticBudgetConfig, TranscriptFormat
+
+            transcript_format = TranscriptFormat.parse(
+                settings.get("guardian_transcript_mode")
+                if settings.get("guardian_transcript_mode") is not None
+                else auto_review_cfg.transcript_mode,
+                default=TranscriptFormat.LINE,
+            )
+            raw_elastic_budget = settings.get("guardian_elastic_budget")
+            if raw_elastic_budget is not None:
+                elastic_budget = ElasticBudgetConfig.from_mapping(raw_elastic_budget)
+                elastic_budget.validate()
+            else:
+                elastic_budget = auto_review_cfg.elastic_budget
+            history_prompt = (
+                (
+                    auto_review_cfg.experimental_conversation_history_prompt
+                    or settings.get("guardian_conversation_history_prompt")
+                    or DEFAULT_CONVERSATION_HISTORY_TOOLS_PROMPT
+                )
+                if history_tools_enabled
+                else None
+            )
+            policy = build_guardian_policy(
+                settings,
+                review_model.model_info,
+                conversation_history_prompt=history_prompt,
+                transcript_format=transcript_format,
+            )
             node_repl_policy_eligible = bool(
                 node_repl_auto_review_required(parent.model_info)
                 and is_computer_use_action(action)
@@ -262,7 +391,8 @@ class GuardianReviewService:
             readonly_profile = reviewer_permission_profile(profile) if profile is not None else None
             info = review_model.model_info
             window_override = config.context_window_config.model_context_window if config.context_window_config is not None else None
-            supported = window_override if window_override is not None else int(info.context_window) if info is not None and info.context_window else min(128000, parent.config.token_budget.total)
+            model_supported = int(info.context_window) if info is not None and info.context_window else min(128000, parent.config.token_budget.total)
+            supported = min(int(window_override), model_supported) if window_override is not None else model_supported
             percent = int(info.extra.get("effective_context_window_percent", 95)) if info is not None else 95
             maximum = supported * max(0, min(100, percent)) // 100
             signature = hashlib.sha256(json.dumps({"policy": policy, "node_repl_policy_eligible": node_repl_policy_eligible,
@@ -273,8 +403,11 @@ class GuardianReviewService:
                 "context_mode": evidence.context_mode, "comp_hash": review_model.compaction_hash,
                 "features": config.feature_flags.flags, "context_window": supported,
                 "model_auto_compact_token_limit": config.context_window_config.model_auto_compact_token_limit if config.context_window_config is not None else None,
-                "instructions": settings.get("developer_instructions"), "config_fingerprint": parent.config.config_layer_stack.fingerprint if parent.config.config_layer_stack is not None else None,
-                "root_reset": self._root_reset(evidence)}, sort_keys=True).encode()).hexdigest()
+                "instructions": config.developer_instructions, "config_fingerprint": parent.config.config_layer_stack.fingerprint if parent.config.config_layer_stack is not None else None,
+                "root_reset": self._root_reset(evidence),
+                "transcript_format": transcript_format.value,
+                "elastic_budget": elastic_budget.to_dict() if elastic_budget is not None else None,
+                "timeout_ms": auto_review_cfg.timeout_ms}, sort_keys=True).encode()).hexdigest()
             root_version = ((evidence.root_versions[0], self._root_auth(evidence), self._root_review(evidence))
                 if context_policy.uses_root_review_version and evidence.root_versions is not None else None)
             key = GuardianReviewerReuseKey(signature, evidence.history_version,
@@ -291,7 +424,8 @@ class GuardianReviewService:
                 return build_guardian_prompt(node_evidence, action, permissions, session_id=context.conversation_id,
                     previous_cursor=cursor, reason=reason, max_input_tokens=maximum, existing_context_tokens=existing,
                     loaded_parent_checkpoint=loaded, node_repl_mode=evidence_mode(parent),
-                    reviewed_node_repl_sequence=builder.last_admitted_node_repl_response_sequence)
+                    reviewed_node_repl_sequence=builder.last_admitted_node_repl_response_sequence,
+                    transcript_format=transcript_format, elastic_budget=elastic_budget)
             try:
                 pool_arguments = {"key": key, "runtime_arguments": runtime_arguments, "prompt_factory": prompt_factory,
                     "cancel_event": context.cancel_event or asyncio.Event(), "parent_context": context, "deadline": deadline,
@@ -321,7 +455,7 @@ class GuardianReviewService:
                     raise
                 delay = .2 * 2 ** (attempt - 1) * random.uniform(.9, 1.1)
                 retry_at = max(time.monotonic() + delay, exc.retry_at or 0)
-                if retry_at >= deadline:
+                if deadline is not None and retry_at >= deadline:
                     raise GuardianReviewError("timeout")
                 await asyncio.sleep(max(0, retry_at - time.monotonic()))
         raise error
@@ -349,11 +483,28 @@ class GuardianReviewService:
         if denied and not state["interrupted"] and (consecutive >= (1 if cyber else 3) or recent >= (1 if cyber else 10)):
             state["interrupted"] = True
             message = f"Automatic approval review rejected too many approval requests for this turn ({consecutive} consecutive, {recent} in the last 50 reviews); interrupting the turn."
+            auto_review_cfg = resolve_auto_review_config(context.model_execution.config)
+            is_strict = auto_review_cfg.circuit_break_action == "strict"
             if context.run_context is not None:
                 context.run_context.cancel_reason = "guardian_denials"
-                context.run_context.turn_abort_error = {"turn_id": turn_id, "message": message,
-                    "codex_error_info": "too_many_denials"}
-            await self._emit(context, "guardian_warning", {"message": message, "turn_id": turn_id, "interruption": True})
+                if is_strict:
+                    context.run_context.turn_abort_error = {
+                        "turn_id": turn_id,
+                        "message": message,
+                        "codex_error_info": "too_many_denials",
+                    }
+                else:
+                    context.run_context.turn_abort_error = None
+            await self._emit(
+                context,
+                "guardian_warning",
+                {
+                    "message": message,
+                    "turn_id": turn_id,
+                    "interruption": True,
+                    "circuit_break_action": auto_review_cfg.circuit_break_action,
+                },
+            )
             if self.interruption_handler is not None:
                 await self.interruption_handler(turn_id, message)
             elif context.cancel_event is not None:

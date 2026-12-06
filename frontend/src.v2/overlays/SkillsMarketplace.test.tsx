@@ -21,7 +21,7 @@ vi.mock("../protocol/api", async original => ({
     available_models: ["fixture-model"], models_source: "configured", available_permission_modes: ["auto"],
     config_version: "fixture", config_cwd: workspaceRoot, feature_flags: {}, composer_commands: [] })),
 }));
-vi.mock("../desktop/runtime", () => ({ desktop: () => undefined, isDesktop: () => false, pickDirectory: vi.fn() }));
+vi.mock("../desktop/runtime", () => ({ desktop: () => undefined, isDesktop: () => false, runtime: () => undefined, pickDirectory: vi.fn() }));
 vi.mock("./ToastContainer", () => ({ pushToast: vi.fn() }));
 vi.mock("./DialogService", () => ({ showAlert: vi.fn(), showConfirm: vi.fn(async () => true), showPrompt: vi.fn(async () => "C:/skills/local") }));
 
@@ -78,13 +78,13 @@ describe("Plugins and skills workspace", () => {
     fireEvent.click(screen.getByRole("button", { name: "个人", exact: true }));
     expect(within(screen.getByRole("region", { name: "个人技能" })).getByText("文档处理")).toBeTruthy();
   });
-  it("loads the public directory only when it is opened", () => {
+  it("UI13-06: always renders the Recommended tab and auto-loads the public directory on entry", async () => {
     render(<SkillsMarketplace />);
-    expect(fetch).not.toHaveBeenCalledWith(expect.stringContaining("/api/skills/marketplace"), expect.anything());
-    openPublic();
-    expect(fetch).toHaveBeenCalledWith(expect.stringContaining("/api/skills/marketplace"), expect.anything());
+    expect(screen.getByRole("button", { name: "推荐", exact: true })).toBeTruthy();
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith(expect.stringContaining("/api/skills/marketplace"), expect.anything()));
+    expect(await screen.findByRole("button", { name: "安装技能 remote-review" })).toBeTruthy();
   });
-  it.each(["hidden", "source"])("retires a public catalog read when it leaves the %s page", async destination => {
+  it("retires an in-flight public catalog read when the page hides", async () => {
     let finish!: (value: Response) => void;
     let catalogReads = 0;
     const originalFetch = fetch;
@@ -97,15 +97,12 @@ describe("Plugins and skills workspace", () => {
     }));
     render(<SkillsMarketplace />);
     await screen.findAllByRole("button", { name: "查看技能详情 docs" });
-    openPublic();
     const signal = vi.mocked(fetch).mock.calls.find(([url]) => String(url).endsWith("/api/skills/marketplace"))![1]!.signal as AbortSignal;
-    if (destination === "hidden") act(() => useAppStore.setState({ skillsMarketplaceOpen: false }));
-    else fireEvent.click(screen.getByRole("button", { name: "个人", exact: true }));
+    act(() => useAppStore.setState({ skillsMarketplaceOpen: false }));
     expect(signal.aborted).toBe(true);
     await act(async () => finish(json({ ...catalog, skills: [{ ...catalog.skills[0], name: "obsolete" }] })));
     expect(useAppStore.getState().marketplaceSkills).toEqual([]);
-    if (destination === "hidden") act(() => useAppStore.setState({ skillsMarketplaceOpen: true }));
-    else openPublic();
+    act(() => useAppStore.setState({ skillsMarketplaceOpen: true }));
     await screen.findByRole("button", { name: "安装技能 remote-review" });
     expect(catalogReads).toBe(2);
   });
@@ -491,5 +488,60 @@ describe("Plugins and skills workspace", () => {
     view.rerender(<LanguageProvider locale="zh-CN"><SkillsMarketplace /></LanguageProvider>);
     expect(screen.getByRole("button", { name: "收起" })).toBeTruthy();
     expect(useAppStore.getState().draft).toBe("Keep draft");
+  });
+
+  it("UI13-06 & W11UI-27: renders inline switches/menus, keeps scope tabs during search with clear button, surfaces SKILL.md errors & shadowed conflicts, and confirms 409 import overwrite", async () => {
+    const workspaceDocs = {
+      ...docs,
+      source_level: "workspace",
+      path: "C:/project/.minicode/skills/docs/SKILL.md",
+      catalog_scope: { workspace_root: "C:/project", group_id: "proj-a", group_name: "Project A" },
+    };
+    let importCalls = 0;
+    const originalFetch = fetch;
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/api/skills/settings") {
+        return Promise.resolve(json({
+          skills: [
+            { ...workspaceDocs, enabled: true },
+            { ...docs, enabled: true, uninstall_name: "docs" },
+          ],
+          plugin_skills: [],
+          available_skills: [workspaceDocs],
+          workspace_root: "C:/project",
+          errors: [{ path: "C:/project/.minicode/skills/broken/SKILL.md", message: "Invalid YAML frontmatter" }],
+        }));
+      }
+      if (url.pathname === "/api/skills/import" && init?.method === "POST") {
+        importCalls += 1;
+        if (importCalls === 1) return Promise.resolve(new Response("Skill 'docs' already exists", { status: 409 }));
+        return Promise.resolve(json({ imported: true }));
+      }
+      return originalFetch(input, init);
+    }));
+
+    render(<SkillsMarketplace />);
+    expect(await screen.findByTestId("skills-discovery-errors")).toBeTruthy();
+    expect(screen.getByTestId("skills-discovery-errors").textContent).toContain("Invalid YAML frontmatter");
+    expect(screen.getByTestId("skills-shadowed-conflicts")).toBeTruthy();
+    expect(screen.getAllByTestId("skill-override-badge-docs").length).toBeGreaterThan(0);
+
+    // Inline switch & overflow menu exist on installed skill cards
+    expect(screen.getAllByRole("switch", { name: /停用 文档处理/ }).length).toBeGreaterThan(0);
+    fireEvent.click(screen.getAllByRole("button", { name: /更多操作 文档处理/ })[0]);
+    expect(screen.getByRole("menuitem", { name: /复制 Markdown/ })).toBeTruthy();
+
+    // Search keeps scope tabs mounted and provides one-click Clear
+    const search = screen.getByRole("textbox", { name: "搜索技能" }) as HTMLInputElement;
+    fireEvent.change(search, { target: { value: "docs" } });
+    expect(screen.getByRole("group", { name: "技能来源" })).toBeTruthy();
+    fireEvent.click(screen.getByTestId("skills-search-clear"));
+    expect(search.value).toBe("");
+
+    // 409 conflict on local import prompts overwrite confirmation and retries
+    fireEvent.click(screen.getByRole("button", { name: "添加", exact: true }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "导入本地技能" }));
+    await waitFor(() => expect(importCalls).toBe(2));
   });
 });

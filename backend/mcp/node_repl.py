@@ -13,9 +13,11 @@ import base64
 import gzip
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import shutil
+import threading
 from uuid import uuid4
 
 from backend.mcp.client import MCPClient, MCPTransport, MCPToolDef
@@ -50,8 +52,21 @@ class NodeReplMCPClient(MCPClient):
             feature_flags=feature_flags, requires_read_only_tools=requires_read_only_tools)
 
     def _tool_request_timeout_seconds(self, params):
-        timeout = params.get("arguments", {}).get("timeout_ms", 30000) if params["name"] == "js" else 30000
-        return max(super()._tool_request_timeout_seconds(params), timeout / 1000 + self._request_timeout)
+        default_ms = 30000
+        raw_ms = default_ms
+        if isinstance(params, dict) and params.get("name") == "js":
+            arguments = params.get("arguments")
+            if isinstance(arguments, dict):
+                candidate = arguments.get("timeout_ms", default_ms)
+                if (
+                    candidate is not None
+                    and not isinstance(candidate, bool)
+                    and isinstance(candidate, (int, float))
+                    and math.isfinite(float(candidate))
+                    and float(candidate) >= 0
+                ):
+                    raw_ms = min(float(candidate), 600_000.0)
+        return max(super()._tool_request_timeout_seconds(params), raw_ms / 1000.0 + self._request_timeout)
 
     async def _sdk_transport_context(self):
         return self._executor_transport()
@@ -92,14 +107,16 @@ class NodeReplMCPClient(MCPClient):
 
     async def close_thread(self) -> None:
         self._thread_closing = True
-        if not await self.close():
-            if not await super().finish_pending_cleanup():
-                raise ConnectionError("Node companion process cleanup is still pending")
-        if self.process_handle is not None:
-            receipt = await self.process_handle.aclose()
-            if not receipt["closed"]:
-                raise ConnectionError("Original Node companion process close was not confirmed")
-        await self.thread_lease.aclose()
+        try:
+            if not await self.close():
+                if not await super().finish_pending_cleanup():
+                    raise ConnectionError("Node companion process cleanup is still pending")
+            if self.process_handle is not None:
+                receipt = await self.process_handle.aclose()
+                if not receipt["closed"]:
+                    raise ConnectionError("Original Node companion process close was not confirmed")
+        finally:
+            await self.thread_lease.aclose()
 
 
 @dataclass(eq=False)
@@ -161,9 +178,14 @@ class NodeReplCompanions:
         self._retired: set[_Companion] = set()
         self.active_key = None
         self.lock = asyncio.Lock()
+        self._guard = threading.RLock()
 
     def startup_deadline(self, config, grace_ms: int, deadline: float) -> float:
-        companion = self.instances[config.source.removeprefix(self.source_prefix)]
+        key = config.source.removeprefix(self.source_prefix)
+        with self._guard:
+            companion = self.instances.get(key)
+        if companion is None:
+            return deadline
         return companion.startup_deadline(grace_ms, deadline)
 
     async def admit(self, attachment, network, *, feature_flags=None, requires_read_only_tools=False):
@@ -172,9 +194,23 @@ class NodeReplCompanions:
         command = (os.environ.get("MINICODE_EDITOR_NODE") or shutil.which("node")) if not attachment.is_remote else "node"
         if command is None:
             return None
-        identity = json.dumps([id(attachment.environment), attachment.permission_scope.identity(),
+        artifact_socket = (os.environ.get("MINICODE_ARTIFACT_SESSION_SOCKET") or "").strip() if not attachment.is_remote else ""
+        artifact_token = (os.environ.get("MINICODE_ARTIFACT_SESSION_MCP_TOKEN") or "").strip() if not attachment.is_remote else ""
+        artifact_generation = (os.environ.get("MINICODE_ARTIFACT_SESSION_GENERATION") or "").strip() if not attachment.is_remote else ""
+        artifact_identity = (
+            [artifact_socket, artifact_generation, hashlib.sha256(artifact_token.encode("utf-8")).hexdigest()[:16]]
+            if artifact_socket and artifact_token
+            else None
+        )
+        env_identity = id(attachment.environment)
+        if not hasattr(self, "_live_environments"):
+            self._live_environments = []
+        if attachment.environment is not None and not any(e is attachment.environment for e in self._live_environments):
+            self._live_environments.append(attachment.environment)
+        identity = json.dumps([env_identity, attachment.permission_scope.identity(),
             _env_policy(attachment), attachment.config.mcp_policy, network.identity() if network is not None else None,
-            feature_flags.enabled("mcp_roots") if feature_flags is not None else None, requires_read_only_tools],
+            feature_flags.enabled("mcp_roots") if feature_flags is not None else None, requires_read_only_tools,
+            artifact_identity],
             sort_keys=True, ensure_ascii=False)
         key = hashlib.sha256(identity.encode("utf-8")).hexdigest()
         # CreateProcess limits the complete Windows command line to 32,767
@@ -185,34 +221,49 @@ class NodeReplCompanions:
         bootstrap = ("await import('data:text/javascript;base64,' + "
             "(await import('node:zlib')).gunzipSync(Buffer.from('" + source
             + "', 'base64')).toString('base64'))")
+        node_env = {"ELECTRON_RUN_AS_NODE": "1"} if not attachment.is_remote else {}
+        if artifact_socket and artifact_token:
+            node_env["MINICODE_ARTIFACT_SESSION_SOCKET"] = artifact_socket
+            node_env["MINICODE_ARTIFACT_SESSION_MCP_TOKEN"] = artifact_token
+            if artifact_generation:
+                node_env["MINICODE_ARTIFACT_SESSION_GENERATION"] = artifact_generation
         config = MCPServerConfig("node_repl", command=command,
             args=["--expose-internals", "--input-type=module", "--eval", bootstrap],
-            env={"ELECTRON_RUN_AS_NODE": "1"} if not attachment.is_remote else {},
+            env=node_env,
             cwd=attachment.selection.cwd, source=SOURCE_PREFIX + key,
             environment_id=attachment.selection.environment_id)
         async with self.lock:
             if self.active_key is not None and self.active_key != key:
-                previous = self.instances.get(self.active_key)
+                with self._guard:
+                    previous = self.instances.get(self.active_key)
                 if previous is not None:
                     previous.retired = True
                     if previous.views == 0:
                         await self._close(previous)
+                    else:
+                        with self._guard:
+                            self._retired.add(previous)
+                            if self.instances.get(self.active_key) is previous:
+                                self.instances.pop(self.active_key, None)
             self.active_key = key
-            returning = self.instances.get(key)
+            with self._guard:
+                returning = self.instances.get(key)
             if returning is not None and returning.connection is not None and returning.connection.disconnected:
                 returning.retired = True
                 if returning.views == 0:
                     await self._close(returning)
                 else:
-                    self._retired.add(returning)
-                if self.instances.get(key) is returning:
-                    self.instances.pop(key)
+                    with self._guard:
+                        self._retired.add(returning)
+                        if self.instances.get(key) is returning:
+                            self.instances.pop(key, None)
             if returning is not None and returning.retired and returning.views == 0:
                 await self._close(returning)
-            if key not in self.instances:
-                self.instances[key] = _Companion(key, config, attachment, network, feature_flags=feature_flags,
-                    requires_read_only_tools=requires_read_only_tools)
-            self.instances[key].retired = False
+            with self._guard:
+                if key not in self.instances:
+                    self.instances[key] = _Companion(key, config, attachment, network, feature_flags=feature_flags,
+                        requires_read_only_tools=requires_read_only_tools)
+                self.instances[key].retired = False
         return config
 
     async def retire(self, config=None):
@@ -233,55 +284,82 @@ class NodeReplCompanions:
                     self.instances.pop(key)
 
     def client_for(self, config, *, on_disconnect, on_tools_changed):
-        companion = self.instances[config.source.removeprefix(self.source_prefix)]
-        if companion.client is None:
-            companion.client = self.client_type(config, companion.attachment, companion.network,
-                on_disconnect=None, on_tools_changed=None, feature_flags=companion.feature_flags,
-                requires_read_only_tools=companion.requires_read_only_tools)
+        key = config.source.removeprefix(self.source_prefix)
+        with self._guard:
+            companion = self.instances.get(key)
+            if companion is None:
+                companion = next((c for c in self._retired if c.key == key and not c.closed), None)
+            if companion is None:
+                raise RuntimeError(f"node_repl companion for key '{key}' is not admitted or already closed")
+            if companion.client is None:
+                companion.client = self.client_type(config, companion.attachment, companion.network,
+                    on_disconnect=None, on_tools_changed=None, feature_flags=companion.feature_flags,
+                    requires_read_only_tools=companion.requires_read_only_tools)
 
-            async def create(connection):
-                companion.client._on_disconnect = connection.notify_disconnect
-                companion.client._on_tools_changed = connection.notify_tools_changed
-                return companion.client
+                async def create(connection):
+                    companion.client._on_disconnect = connection.notify_disconnect
+                    companion.client._on_tools_changed = connection.notify_tools_changed
+                    return companion.client
 
-            async def close(client):
-                await client.close_thread()
+                async def close(client):
+                    await client.close_thread()
 
-            companion.connection = MCPConnection(factory=create, close=close, identity=companion.key)
-            companion.connection.client = companion.client
-        view = companion.connection.acquire(on_disconnect=on_disconnect, on_tools_changed=on_tools_changed)
-        companion.views += 1
-        return companion.client, NodeCompanionView(self, companion, view)
+                companion.connection = MCPConnection(factory=create, close=close, identity=companion.key)
+                companion.connection.client = companion.client
+            view = companion.connection.acquire(on_disconnect=on_disconnect, on_tools_changed=on_tools_changed)
+            companion.views += 1
+            return companion.client, NodeCompanionView(self, companion, view)
 
     async def _close(self, companion):
         if companion.closed:
-            self._retired.discard(companion)
+            with self._guard:
+                self._retired.discard(companion)
             return
-        if companion.connection is not None:
-            await companion.connection.aclose()
-        companion.closed = True
-        self._retired.discard(companion)
-        if self.instances.get(companion.key) is companion:
-            self.instances.pop(companion.key)
+        try:
+            if companion.connection is not None:
+                await companion.connection.aclose()
+        finally:
+            companion.closed = True
+            with self._guard:
+                self._retired.discard(companion)
+                if self.instances.get(companion.key) is companion:
+                    self.instances.pop(companion.key, None)
 
     async def aclose(self) -> None:
         async with self.lock:
-            for companion in tuple(set(self.instances.values()) | self._retired):
+            with self._guard:
+                companions = tuple(set(self.instances.values()) | self._retired)
+            first_error: Exception | None = None
+            for companion in companions:
                 companion.retired = True
-                await self._close(companion)
+                try:
+                    await self._close(companion)
+                except Exception as exc:
+                    if first_error is None:
+                        first_error = exc
             self.active_key = None
+            if first_error is not None:
+                raise first_error
 
     async def cancel_startup(self) -> None:
-        await asyncio.gather(*(companion.connection.cancel_startup()
-            for companion in tuple(self.instances.values()) if companion.connection is not None))
+        with self._guard:
+            companions = tuple(set(self.instances.values()) | self._retired)
+        await asyncio.gather(
+            *(companion.connection.cancel_startup() for companion in companions if companion.connection is not None),
+            return_exceptions=True,
+        )
 
     async def restart(self, config) -> None:
         async with self.lock:
             key = config.source.removeprefix(self.source_prefix)
-            original = self.instances[key]
+            with self._guard:
+                original = self.instances.get(key)
+            if original is None:
+                return
             await self._close(original)
-            self.instances[key] = _Companion(key, config, original.attachment, original.network,
-                feature_flags=original.feature_flags, requires_read_only_tools=original.requires_read_only_tools)
+            with self._guard:
+                self.instances[key] = _Companion(key, config, original.attachment, original.network,
+                    feature_flags=original.feature_flags, requires_read_only_tools=original.requires_read_only_tools)
             self.active_key = key
 
 

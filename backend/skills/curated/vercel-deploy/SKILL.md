@@ -5,6 +5,8 @@ description: Deploy applications and websites to Vercel. Use when the user reque
 
 # Vercel Deploy
 
+> **Offline preview note:** Companion files under `scripts/`, `references/`, and `assets/` are bundled when the full skill package is installed into MiniCode.
+
 Deploy any project to Vercel instantly. **Always deploy as preview** (not production) unless the user explicitly asks for production.
 
 ## Prerequisites

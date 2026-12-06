@@ -318,6 +318,7 @@ async def test_thread_sample_enforces_memory_policy_and_workspace_scope(tmp_path
             "dual_write": False,
             "generate_memories": False,
             "use_memories": policy == "enabled",
+            "dedicated_tools": policy == "enabled",
         },
         "llm": {
             "provider": "custom",
@@ -365,7 +366,7 @@ async def test_thread_sample_enforces_memory_policy_and_workspace_scope(tmp_path
                 llm=LLMSettings(provider="custom", model="sample-fixture", wire_api="responses", api_key="test"),
                 agent=AgentSettings(code_mode_only=False),
                 feature_flags=FeatureFlags(flags={"memories": policy != "disabled"}),
-                memories=MemorySettings(version=MemoryVersion.V1, generate_memories=False, use_memories=policy == "enabled"),
+                memories=MemorySettings(version=MemoryVersion.V1, generate_memories=False, use_memories=policy == "enabled", dedicated_tools=policy == "enabled"),
             ),
             memory_manager=host_global_memory,
             ws_manager=manager,

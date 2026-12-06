@@ -2205,4 +2205,96 @@ describe("sendChatMessage attachment feedback", () => {
     });
   });
 
+  it("SVC-013: attaches saved visualization passive_context on ordinary idle submission and degrades cleanly on read failure", async () => {
+    const {
+      markVisualizationThreadActive,
+      resetVisualizationThreadStateForTests,
+    } = await import("./visualizations/visualization-state-projection");
+    resetVisualizationThreadStateForTests();
+
+    const originalFetch = globalThis.fetch;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/api/visualizations/state/records")) {
+        return new Response(JSON.stringify({
+          state: {
+            "/workspace/chart.html": {
+              hostId: "local",
+              threadId: "conv-test",
+              path: "/workspace/chart.html",
+              state: { modelContent: { color: "blue" } },
+            },
+          },
+          interaction: {
+            "/workspace/chart.html": {
+              hostId: "local",
+              threadId: "conv-test",
+              path: "/workspace/chart.html",
+              state: {
+                modelContent: {
+                  edits: [],
+                  selectedVariants: [{ carousel: 0, label: "Palette", variant: "cool" }],
+                },
+              },
+            },
+          },
+        }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`);
+    });
+    globalThis.fetch = fetchMock as typeof globalThis.fetch;
+    try {
+      // Without visualization state, ordinary send remains synchronous and does not call /state/records.
+      expect(sendChatMessage({ displayContent: "No visualization yet" })).toBe(true);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(sent.at(-1)).not.toHaveProperty("passive_context");
+
+      // Once visualization state exists on this thread, ordinary idle submission reads & attaches passive_context.
+      useAppStore.setState({ isStreaming: false, messages: [] });
+      markVisualizationThreadActive("local", "conv-test");
+      const submitted = await sendChatMessage({
+        displayContent: "Use my selected color and variant",
+        allowWhileStreaming: true,
+        awaitAdmission: true,
+      });
+      expect(submitted).toBe(false); // defaultCommandResult has admitted=undefined, command was already built & sent
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const sentCmd = clientCommands.at(-1) as Record<string, unknown>;
+      expect(sentCmd).toMatchObject({
+        type: "user_message",
+        conversation_id: "conv-test",
+        execution_host_id: "local",
+      });
+      const passive = sentCmd.passive_context as { key: string; items: { type: string; output?: { text: string }[] }[] };
+      expect(typeof passive.key).toBe("string");
+      expect(passive.items).toHaveLength(4);
+      const texts = passive.items.filter(item => item.type === "function_call_output")
+        .map(item => JSON.parse(item.output![0].text));
+      expect(texts).toEqual([
+        { path: "/workspace/chart.html", state: { color: "blue" } },
+        {
+          path: "/workspace/chart.html",
+          interaction: {
+            edits: [],
+            selectedVariants: [{ carousel: 0, label: "Palette", variant: "cool" }],
+          },
+        },
+      ]);
+
+      // If /state/records fails, ordinary submission still proceeds without blocking.
+      fetchMock.mockRejectedValueOnce(new Error("transient network failure"));
+      useAppStore.setState({ isStreaming: false, messages: [] });
+      expect(await sendChatMessage({ displayContent: "Proceed despite fetch error" })).toBe(true);
+      expect(sent.at(-1)).toMatchObject({
+        type: "user_message",
+        conversation_id: "conv-test",
+        content: "Proceed despite fetch error",
+      });
+      expect(sent.at(-1)).not.toHaveProperty("passive_context");
+    } finally {
+      globalThis.fetch = originalFetch;
+      resetVisualizationThreadStateForTests();
+    }
+  });
+
 });

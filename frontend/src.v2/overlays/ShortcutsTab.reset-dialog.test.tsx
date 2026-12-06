@@ -8,8 +8,8 @@ import { LS } from "../stores/shared-helpers";
 
 vi.mock("../desktop/runtime", async (load) => ({
   ...await load<typeof import("../desktop/runtime")>(),
-  isDesktop: () => false,
-  desktop: () => null,
+  isDesktop: () => Boolean(window.__MINICODE_RUNTIME__?.desktop?.platformInfo?.isDesktop),
+  desktop: () => window.__MINICODE_RUNTIME__?.desktop ?? null,
 }));
 vi.mock("./ToastContainer", () => ({ pushToast: vi.fn() }));
 
@@ -91,5 +91,124 @@ it("keeps the reset confirmation dialog open with inline error on storage failur
   } finally {
     setItemSpy.mockRestore();
     consoleErrorSpy.mockRestore();
+  }
+});
+
+it("W10FW9A-04: filters desktop shortcut conflicts by candidate chord and pairs, avoiding false rollback for leftSidebar/saveAllFiles", async () => {
+  const checkConflicts = vi.fn(async () => ({
+    conflicts: [
+      // Unrelated chord conflict between default leftSidebar (toggleSidebar) and saveAllFiles
+      {
+        binding: "CmdOrCtrl+Shift+S",
+        actions: ["toggleSidebar", "saveAllFiles"],
+        pairs: [["toggleSidebar", "saveAllFiles"]],
+      },
+      // Genuine conflict only when candidate is Alt+Shift+9
+      {
+        binding: "Alt+Shift+9",
+        actions: ["toggleSidebar", "newWindow"],
+        pairs: [["toggleSidebar", "newWindow"]],
+      },
+    ],
+    coexistenceGroups: [],
+  }));
+  const prevRuntime = window.__MINICODE_RUNTIME__;
+  window.__MINICODE_RUNTIME__ = {
+    ...(prevRuntime ?? {}),
+    desktop: {
+      ...(prevRuntime?.desktop ?? {}),
+      platformInfo: { isDesktop: true, platform: "darwin", arch: "arm64" },
+      shortcuts: { checkConflicts },
+    } as never,
+  };
+  useAppStore.setState({ shortcutBindings: { ...DEFAULT_SHORTCUT_BINDINGS } });
+  try {
+    const { container } = render(<ShortcutsTab />);
+    const row = container.querySelector('[data-shortcut-id="leftSidebar"]') as HTMLElement;
+    expect(row).toBeTruthy();
+
+    // Replacing with non-conflicting Alt+Shift+7 succeeds (ignores unrelated CmdOrCtrl+Shift+S toggleSidebar<->saveAllFiles entry)
+    const editBtn = within(row).getAllByRole("button", { name: /编辑|设置/ })[0];
+    fireEvent.click(editBtn);
+    const captureInput = within(row).getByRole("textbox", { name: /编辑 切换侧栏/ });
+    fireEvent.keyDown(captureInput, { key: "7", code: "Digit7", altKey: true, shiftKey: true });
+    await waitFor(() => expect(useAppStore.getState().shortcutBindings.leftSidebar).toContain("Alt+Shift+Digit7"));
+
+    // Replacing with genuinely conflicting Alt+Shift+9 is blocked by desktop conflict check
+    const editBtn2 = within(row).getAllByRole("button", { name: /编辑|设置/ })[0];
+    fireEvent.click(editBtn2);
+    const captureInput2 = within(row).getByRole("textbox", { name: /编辑 切换侧栏/ });
+    fireEvent.keyDown(captureInput2, { key: "9", code: "Digit9", altKey: true, shiftKey: true });
+    await waitFor(() => expect(within(row).getByRole("alert").textContent).toContain("新建窗口"));
+    expect(useAppStore.getState().shortcutBindings.leftSidebar).not.toContain("Alt+Shift+Digit9");
+  } finally {
+    window.__MINICODE_RUNTIME__ = prevRuntime;
+  }
+});
+
+it("W10CHK-09: hides desktop-shell-only shortcuts in Web mode while exposing them in Desktop mode", () => {
+  const prevRuntime = window.__MINICODE_RUNTIME__;
+  const desktopOnlyIds = ["newWindow", "quit", "fullScreen", "zoomIn", "zoomOut", "zoomReset"] as const;
+  try {
+    window.__MINICODE_RUNTIME__ = undefined;
+    const webView = render(<ShortcutsTab />);
+    for (const id of desktopOnlyIds) {
+      expect(webView.container.querySelector(`[data-shortcut-id="${id}"]`)).toBeNull();
+    }
+    expect(webView.container.querySelector('[data-shortcut-id="find"]')).toBeTruthy();
+    webView.unmount();
+
+    window.__MINICODE_RUNTIME__ = {
+      desktop: { platformInfo: { isDesktop: true, platform: "darwin", arch: "arm64" } },
+    } as never;
+    const desktopView = render(<ShortcutsTab />);
+    for (const id of desktopOnlyIds) {
+      expect(desktopView.container.querySelector(`[data-shortcut-id="${id}"]`)).toBeTruthy();
+    }
+    desktopView.unmount();
+  } finally {
+    window.__MINICODE_RUNTIME__ = prevRuntime;
+  }
+});
+
+it("W10APP-12: exposes category filter tabs, recentChats preset, sendShortcutPreset, voiceDictationMode, and toggleChatFocus", async () => {
+  const prevRuntime = window.__MINICODE_RUNTIME__;
+  window.__MINICODE_RUNTIME__ = {
+    desktop: {
+      platformInfo: { isDesktop: true, platform: "darwin", arch: "arm64" },
+      preferences: {
+        get: async () => ({ primaryNumberShortcutTarget: "tabs", externalBrowserLinkShortcut: "primary" }),
+        set: async (patch: Record<string, unknown>) => ({ primaryNumberShortcutTarget: "tabs", externalBrowserLinkShortcut: "primary", ...patch }),
+        onChanged: () => () => {},
+      },
+    },
+  } as never;
+
+  try {
+    const { container } = render(<ShortcutsTab active />);
+
+    // toggleChatFocus is listed in Navigation and filtered out when selecting Panels tab
+    expect(container.querySelector('[data-shortcut-id="toggleChatFocus"]')).toBeTruthy();
+    fireEvent.click(screen.getByTestId("shortcuts-group-tab-panels"));
+    expect(container.querySelector('[data-shortcut-id="toggleChatFocus"]')).toBeNull();
+    expect(container.querySelector('[data-shortcut-id="openReviewTab"]')).toBeTruthy();
+    fireEvent.click(screen.getByTestId("shortcuts-group-tab-all"));
+
+    // 3rd number preset recentChats persists
+    const numBtn = await screen.findByRole("button", { name: /^数字快捷键，当前：/ });
+    fireEvent.click(numBtn);
+    fireEvent.click(screen.getByRole("option", { name: /1–6 切换最近聊天/ }));
+    expect(localStorage.getItem("minicode.shortcuts.numberPreset")).toBe("recentChats");
+
+    // sendShortcutPreset & voiceDictationMode persist into workbenchPreferences
+    fireEvent.click(screen.getByRole("button", { name: /^消息发送快捷键预设，当前：/ }));
+    fireEvent.click(screen.getByRole("option", { name: "Shift+Enter" }));
+    expect(useAppStore.getState().workbenchPreferences.sendShortcutPreset).toBe("shift-enter");
+
+    fireEvent.click(screen.getByRole("button", { name: /^语音听写触发方式，当前：/ }));
+    fireEvent.click(screen.getByRole("option", { name: "单击开关" }));
+    expect(useAppStore.getState().workbenchPreferences.voiceDictationMode).toBe("tap");
+  } finally {
+    window.__MINICODE_RUNTIME__ = prevRuntime;
   }
 });

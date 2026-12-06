@@ -881,25 +881,22 @@ describe("MarkdownRenderer", () => {
     }
   });
 
-  it("retains code actions after failure and never expands or exports a fallback icon as the diagram", async () => {
+  it("retains code actions after failure and hides broken diagram controls on fallback", async () => {
     vi.mocked(mermaid.render).mockRejectedValueOnce(new Error("Invalid graph"));
     const copy = vi.spyOn(await import("../../lib/clipboard"), "copyText").mockResolvedValue(true);
-    const toast = vi.spyOn(await import("../../overlays/ToastContainer"), "pushToast");
     const source = "flowchart TD\nA[";
     try {
       const view = render(<MarkdownRenderer content={`\`\`\`mermaid\n${source}\n\`\`\``} />);
-      await screen.findByRole("button", { name: "图表选项" });
-      expect(view.container.querySelector("pre")?.getAttribute("data-markdown-copy-text")).toBe(source);
-      fireEvent.click(screen.getByRole("button", { name: "展开图表" }));
-      await Promise.resolve();
-      expect(screen.queryByRole("dialog", { name: "图表预览" })).toBeNull();
-      fireEvent.click(screen.getByRole("button", { name: "图表选项" }));
-      fireEvent.click(await screen.findByRole("menuitem", { name: "复制为代码" }));
-      expect(copy).toHaveBeenCalledWith(source, "代码");
-      fireEvent.click(screen.getByRole("button", { name: "图表选项" }));
-      fireEvent.click(await screen.findByRole("menuitem", { name: "下载图像" }));
-      await waitFor(() => expect(toast).toHaveBeenCalledWith("无法下载预览", "error"));
-    } finally { copy.mockRestore(); toast.mockRestore(); }
+      await waitFor(() => {
+        expect(view.container.querySelector("pre")?.getAttribute("data-markdown-copy-text")).toBe(source);
+      });
+      // FE8-06: failed Mermaid fallback must NOT overlay broken diagram controls on CodeBlockFrame.
+      expect(screen.queryByRole("button", { name: "图表选项" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "展开图表" })).toBeNull();
+      expect(view.container.querySelector(".md-mermaid-controls")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "复制代码" }));
+      expect(copy).toHaveBeenCalled();
+    } finally { copy.mockRestore(); }
   });
 
   it("applies TRyd's node, branch-label and open-arrow transforms inside an isolated ELK measurement root", async () => {
@@ -2919,5 +2916,95 @@ describe("MarkdownRenderer", () => {
     expect(screen.getByRole("dialog", { name: "图片预览" })).toBeTruthy();
     view.rerender(<MarkdownRenderer content={`${twoImages}\n\n![snap-c](${third})`} conversationId="conv-snapshot" />);
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "图片预览" })).toBeNull());
+  });
+
+  it("FE8-06: toggles Mermaid source/diagram, exposes full file/folder context menus, and blocks file:///data:image hyperlinks", async () => {
+    vi.mocked(mermaid.render).mockResolvedValueOnce({
+      svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 60"><text>GraphOK</text></svg>',
+    });
+    const mermaidView = render(<MarkdownRenderer content={"```mermaid\nflowchart TD\nA --> B\n```"} />);
+    await screen.findByRole("img", { name: "Mermaid 图表" });
+    fireEvent.click(screen.getByRole("button", { name: "图表选项" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "查看源码" }));
+    expect(mermaidView.getByTestId("md-mermaid-source-bar")).toBeTruthy();
+    expect(mermaidView.container.querySelector("pre")?.textContent).toContain("A --> B");
+    fireEvent.click(screen.getByRole("button", { name: "查看图表" }));
+    expect(screen.getByRole("img", { name: "Mermaid 图表" })).toBeTruthy();
+    mermaidView.unmount();
+
+    // File/Generic/Folder context menus + markdownUrlTransform security check
+    const linksView = render(
+      <MarkdownRenderer
+        workspaceRoot="/workspace"
+        content={[
+          "[app.ts](src/app.ts)",
+          "[report.pdf](report.pdf)",
+          "[docs/](docs/)",
+          "[bad-file](file:///etc/hosts.png)",
+          "[bad-data](data:image/png;base64,iVBORw0KGgo=)",
+        ].join("\n\n")}
+      />,
+    );
+    // FileReferenceChip context menu has Save as & Copy file contents
+    fireEvent.contextMenu(screen.getByRole("button", { name: "app.ts" }));
+    expect(screen.getByRole("menuitem", { name: "另存为…" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "复制文件内容" })).toBeTruthy();
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    // GenericFileReferenceChip has enabled primary preview action (no disabled placeholder)
+    fireEvent.contextMenu(screen.getByRole("button", { name: "report.pdf" }));
+    const previewItem = screen.getByRole("menuitem", { name: "预览文件" });
+    expect(previewItem.getAttribute("aria-disabled")).not.toBe("true");
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    // FolderReferenceChip now opens a context menu with Reveal & Copy path
+    fireEvent.contextMenu(screen.getByRole("button", { name: "docs/" }));
+    expect(screen.getByRole("menuitem", { name: "在文件树中显示" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "复制路径" })).toBeTruthy();
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    // External file:/// and data:image/ hyperlinks are sanitized (never executable hrefs)
+    const badFileLink = linksView.container.querySelector('a[href^="file://"]');
+    const badDataLink = linksView.container.querySelector('a[href^="data:image"]');
+    expect(badFileLink).toBeNull();
+    expect(badDataLink).toBeNull();
+    linksView.unmount();
+  });
+
+  it("W11UI-25: renders inline MarkdownVideo player with speed/PiP/fullscreen/unavailable fallback and collapsible YAML frontmatter card", () => {
+    const content = [
+      "---",
+      "title: Release Notes",
+      "author: MiniCode",
+      "tags:",
+      "  - parity",
+      "  - markdown",
+      "---",
+      "",
+      "![Demo](https://cdn.example.com/demo.mp4)",
+    ].join("\n");
+    const view = render(<MarkdownRenderer content={content} />);
+
+    // Collapsible frontmatter card (collapsed by default, strips raw ---)
+    const card = view.getByTestId("md-frontmatter-card") as HTMLDetailsElement;
+    expect(card.open).toBe(false);
+    expect(card.textContent).toContain("Release Notes");
+    expect(card.textContent).toContain("parity, markdown");
+    expect(view.container.textContent).not.toContain("---");
+
+    // Inline MarkdownVideo player with speed selector, PiP, fullscreen
+    const video = view.container.querySelector("video") as HTMLVideoElement | null;
+    expect(video).toBeTruthy();
+    expect(video?.getAttribute("src")).toBe("https://cdn.example.com/demo.mp4");
+    const speed = view.getByTestId("md-video-speed") as HTMLSelectElement;
+    fireEvent.change(speed, { target: { value: "1.5" } });
+    expect(video?.playbackRate).toBe(1.5);
+    expect(view.getByTestId("md-video-pip")).toBeTruthy();
+    expect(view.getByTestId("md-video-fullscreen")).toBeTruthy();
+
+    // Decode error transitions cleanly to unavailable fallback state
+    fireEvent.error(video!);
+    expect(view.container.querySelector("video")).toBeNull();
+    expect(view.container.textContent).toContain("视频不可用");
   });
 });

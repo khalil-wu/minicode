@@ -850,6 +850,10 @@ describe("ChatContextCard", () => {
       ["bg-other", "running"],
     ]));
     const retainedActivityView = render(<ActivityTab />);
+    const runsToggle = retainedActivityView.container.querySelector('section[aria-label="运行项"] button.activity-sidebar-section-header');
+    if (runsToggle && runsToggle.getAttribute("aria-expanded") === "false") {
+      fireEvent.click(runsToggle);
+    }
     fireEvent.click(screen.getByText("npm run dev"));
     await screen.findByLabelText("后台进程详情");
     expect(fetchSpy).toHaveBeenCalledWith("conv-active", "bg-2", 0, expect.any(AbortSignal));
@@ -1283,6 +1287,117 @@ describe("ChatContextCard", () => {
     });
     await waitFor(() => expect(screen.getAllByText("已停止").length).toBeGreaterThan(0));
     expect(useAppStore.getState().draft).toBe("KEEP-OWNED-DRAFT");
+  });
+
+  it("W10UX-05: lists owned side chats with unread dot and reopens selected side chat on click", async () => {
+    const { markSideChatUnread, useSideChatMetaStore } = await import("./openSideChat");
+    useSideChatMetaStore.setState({ unreadIds: {}, expiredReasons: {} });
+    useAppStore.setState({
+      conversationId: "conv-active",
+      rightPanelOpen: false,
+      rightStackTab: "tasks",
+      activeSideChatId: null,
+      sideChats: {
+        "side-owned-1": {
+          id: "side-owned-1",
+          workspaceRoot: "C:\\Desktop\\MiniCode",
+          permissionMode: "confirm",
+          parentConversationId: "conv-active",
+          messages: [{ id: "su1", role: "user", content: "Inspect diff race condition", timestamp: 1, artifacts: [] }],
+          isStreaming: false,
+          draft: "",
+          attachments: [],
+          contextRefs: [],
+        },
+        "side-other-parent": {
+          id: "side-other-parent",
+          workspaceRoot: "C:\\Desktop\\MiniCode",
+          permissionMode: "confirm",
+          parentConversationId: "conv-other",
+          messages: [{ id: "su2", role: "user", content: "Foreign side chat", timestamp: 1, artifacts: [] }],
+          isStreaming: false,
+          draft: "",
+          attachments: [],
+          contextRefs: [],
+        },
+      },
+    });
+    markSideChatUnread("side-owned-1");
+
+    const { container } = render(<ChatContextCard />);
+    const section = screen.getByTestId("context-card-side-chats");
+    expect(section).toBeTruthy();
+    expect(section.textContent).toContain("Inspect diff race condition");
+    expect(section.textContent).not.toContain("Foreign side chat");
+    expect(container.querySelector('[data-side-chat-unread="true"]')).toBeTruthy();
+
+    // FE8-02: closing a non-empty side chat from ChatContextCard prompts confirmation before discarding
+    const dialogService = await import("../overlays/DialogService");
+    const confirmSpy = vi.spyOn(dialogService, "showConfirm").mockResolvedValueOnce(false);
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "归档侧边聊天 Inspect diff race condition" }));
+      await waitFor(() => expect(confirmSpy).toHaveBeenCalledTimes(1));
+      expect(useAppStore.getState().sideChats["side-owned-1"]).toBeTruthy();
+    } finally {
+      confirmSpy.mockRestore();
+    }
+
+    fireEvent.click(screen.getByRole("button", { name: "打开侧边聊天：Inspect diff race condition" }));
+    expect(useAppStore.getState().activeSideChatId).toBe("side-owned-1");
+    expect(useAppStore.getState().rightPanelOpen).toBe(true);
+    expect(useAppStore.getState().rightStackTab).toBe("sidechat");
+    expect(useSideChatMetaStore.getState().unreadIds["side-owned-1"]).toBeUndefined();
+  });
+
+  it("W10UX-10: manages linked Pull Requests in ChatContextCard (attach, hide merged, detach with Undo)", async () => {
+    const prLinks = await import("../lib/conversation-pr-links");
+    const workspacePrs = await import("../protocol/workspace-prs");
+    prLinks.resetConversationPrLinksForTests();
+    const fetchPrsSpy = vi.spyOn(workspacePrs, "fetchWorkspacePullRequests").mockResolvedValue({
+      available: true,
+      eligible: true,
+      authenticated: true,
+      message: "",
+      items: [
+        { number: 108, title: "Merged cleanup", state: "MERGED", url: "https://github.com/org/repo/pull/108", headRefName: "cleanup", baseRefName: "main" },
+      ],
+    });
+    try {
+      prLinks.attachConversationPr("conv-active", {
+        number: 108,
+        title: "Merged cleanup",
+        state: "MERGED",
+        url: "https://github.com/org/repo/pull/108",
+      });
+      render(<ChatContextCard />);
+
+      const prSection = screen.getByTestId("context-card-pull-requests");
+      expect(prSection.textContent).toContain("#108 Merged cleanup");
+
+      // Attach existing PR manually via input
+      fireEvent.click(screen.getByRole("button", { name: "关联已有拉取请求" }));
+      fireEvent.change(screen.getByRole("textbox", { name: "拉取请求编号或链接" }), {
+        target: { value: "https://github.com/org/repo/pull/42" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "关联" }));
+      expect(prSection.textContent).toContain("#42 PR #42");
+
+      // Toggle Hide merged PRs
+      fireEvent.click(screen.getByRole("button", { name: "隐藏已合并" }));
+      expect(prSection.textContent).not.toContain("#108 Merged cleanup");
+      expect(prSection.textContent).toContain("#42 PR #42");
+
+      // Detach PR #42 and restore via Undo
+      fireEvent.click(screen.getByRole("button", { name: "移除关联 PR #42" }));
+      expect(prSection.textContent).not.toContain("#42 PR #42");
+      const undoBar = screen.getByTestId("context-card-pr-undo");
+      expect(undoBar.textContent).toContain("#42");
+      fireEvent.click(screen.getByRole("button", { name: "撤销" }));
+      expect(prSection.textContent).toContain("#42 PR #42");
+    } finally {
+      fetchPrsSpy.mockRestore();
+      prLinks.resetConversationPrLinksForTests();
+    }
   });
 
 });

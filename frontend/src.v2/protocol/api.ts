@@ -3,9 +3,111 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { safeJsonParse, safeURL } from "../lib/safe-parse";
 import { workspaceRequestPath } from "./workspace-request-path";
 
-const RUNTIME = (globalThis as unknown as {
-  __MINICODE_RUNTIME__?: { apiBaseUrl?: string; wsBaseUrl?: string; runtimeToken?: string; windowBindingToken?: string };
-}).__MINICODE_RUNTIME__;
+interface RuntimeEndpointSnapshot {
+  revision?: number;
+  reattach?: boolean;
+  apiBaseUrl?: string;
+  wsBaseUrl?: string;
+  runtimeToken?: string;
+  windowBindingToken?: string;
+}
+
+type GlobalRuntimeObject = RuntimeEndpointSnapshot & {
+  desktop?: {
+    getRuntimeConfig?: () => RuntimeEndpointSnapshot | null;
+  };
+};
+
+let runtimeOverride: RuntimeEndpointSnapshot | null = null;
+let runtimeOverrideAnchor: GlobalRuntimeObject | undefined = undefined;
+let runtimeOverrideRevision = -1;
+
+const readGlobalRuntime = (): GlobalRuntimeObject | undefined =>
+  (globalThis as unknown as { __MINICODE_RUNTIME__?: GlobalRuntimeObject }).__MINICODE_RUNTIME__;
+
+const syncOverrideAnchor = (globalRuntime: GlobalRuntimeObject | undefined): void => {
+  if (runtimeOverride !== null && globalRuntime !== runtimeOverrideAnchor) {
+    runtimeOverride = null;
+    runtimeOverrideRevision = -1;
+    runtimeOverrideAnchor = undefined;
+  }
+};
+
+const currentRuntime = (): RuntimeEndpointSnapshot | undefined => {
+  const base = readGlobalRuntime();
+  syncOverrideAnchor(base);
+  const desktopLive = base?.desktop?.getRuntimeConfig?.() ?? undefined;
+  const desktopRev = typeof desktopLive?.revision === "number" && Number.isFinite(desktopLive.revision)
+    ? desktopLive.revision
+    : -1;
+  if (!base && !desktopLive && !runtimeOverride) return undefined;
+  if (desktopLive && desktopRev >= runtimeOverrideRevision) {
+    return {
+      ...base,
+      ...runtimeOverride,
+      ...desktopLive,
+    };
+  }
+  return {
+    ...base,
+    ...desktopLive,
+    ...runtimeOverride,
+  };
+};
+
+export const applyRuntimeConfigUpdate = (snapshot?: RuntimeEndpointSnapshot | null): boolean => {
+  if (!snapshot || typeof snapshot !== "object") return false;
+  const base = readGlobalRuntime();
+  syncOverrideAnchor(base);
+  const previous = currentRuntime();
+  const prevKey = [
+    trimBase(previous?.apiBaseUrl) ?? "",
+    trimBase(previous?.wsBaseUrl) ?? "",
+    previous?.runtimeToken?.trim() ?? "",
+    previous?.windowBindingToken?.trim() ?? "",
+  ].join("\0");
+
+  const nextRev = typeof snapshot.revision === "number" && Number.isFinite(snapshot.revision)
+    ? snapshot.revision
+    : runtimeOverrideRevision;
+  if (typeof snapshot.revision === "number" && Number.isFinite(snapshot.revision) && snapshot.revision < runtimeOverrideRevision) {
+    return false;
+  }
+
+  const nextOverride: RuntimeEndpointSnapshot = {
+    ...(runtimeOverride ?? {}),
+    ...(typeof snapshot.revision === "number" && Number.isFinite(snapshot.revision) ? { revision: snapshot.revision } : {}),
+    ...(typeof snapshot.apiBaseUrl === "string" ? { apiBaseUrl: snapshot.apiBaseUrl } : {}),
+    ...(typeof snapshot.wsBaseUrl === "string" ? { wsBaseUrl: snapshot.wsBaseUrl } : {}),
+    ...(typeof snapshot.runtimeToken === "string" ? { runtimeToken: snapshot.runtimeToken } : {}),
+    ...(typeof snapshot.windowBindingToken === "string" ? { windowBindingToken: snapshot.windowBindingToken } : {}),
+  };
+  runtimeOverride = nextOverride;
+  runtimeOverrideRevision = nextRev;
+  runtimeOverrideAnchor = base;
+
+  const next = currentRuntime();
+  const nextKey = [
+    trimBase(next?.apiBaseUrl) ?? "",
+    trimBase(next?.wsBaseUrl) ?? "",
+    next?.runtimeToken?.trim() ?? "",
+    next?.windowBindingToken?.trim() ?? "",
+  ].join("\0");
+  return nextKey !== prevKey;
+};
+
+export const resetRuntimeConfigOverrideForTests = (): void => {
+  runtimeOverride = null;
+  runtimeOverrideRevision = -1;
+  runtimeOverrideAnchor = undefined;
+};
+
+if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+  window.addEventListener("minicode:runtime-updated", (event: Event) => {
+    const detail = (event as CustomEvent<RuntimeEndpointSnapshot | undefined>).detail;
+    if (detail) applyRuntimeConfigUpdate(detail);
+  });
+}
 
 const ENV = (import.meta as unknown as {
   env?: {
@@ -78,14 +180,14 @@ const currentWsOrigin = (): string => {
  */
 export const apiBase = (): string =>
   (() => {
-    const runtimeApi = trimBase(RUNTIME?.apiBaseUrl);
+    const runtimeApi = trimBase(currentRuntime()?.apiBaseUrl);
     if (runtimeApi && !shouldUseDevProxyForRuntimeApi(runtimeApi)) return runtimeApi;
     if (isViteDevServer()) return currentHttpOrigin();
     return runtimeApi ?? trimBase(envValue("VITE_API_BASE_URL")) ?? currentHttpOrigin();
   })();
 
 export const wsBase = (): string => {
-  const runtimeWs = trimBase(RUNTIME?.wsBaseUrl);
+  const runtimeWs = trimBase(currentRuntime()?.wsBaseUrl);
   if (runtimeWs && !shouldUseDevProxyForRuntimeWs(runtimeWs)) return runtimeWs;
   if (isViteDevServer()) return currentWsOrigin();
   const explicit = trimBase(envValue("VITE_WS_BASE_URL"));
@@ -95,7 +197,7 @@ export const wsBase = (): string => {
   return currentWsOrigin();
 };
 
-export const runtimeToken = (): string => RUNTIME?.runtimeToken?.trim() ?? "";
+export const runtimeToken = (): string => currentRuntime()?.runtimeToken?.trim() ?? "";
 
 const base64UrlEncode = (value: string): string => {
   if (typeof TextEncoder !== "undefined" && typeof btoa !== "undefined") {
@@ -115,8 +217,9 @@ const base64UrlEncode = (value: string): string => {
 export const wsProtocols = (): string[] | undefined => {
   const token = runtimeToken();
   if (!token) return undefined;
+  const windowBindingToken = currentRuntime()?.windowBindingToken?.trim();
   return ["minicode", `minicode-token.${base64UrlEncode(token)}`,
-    ...(RUNTIME?.windowBindingToken ? [`minicode-window.${RUNTIME.windowBindingToken}`] : []),
+    ...(windowBindingToken ? [`minicode-window.${windowBindingToken}`] : []),
   ];
 };
 
@@ -144,15 +247,50 @@ const hmacSha256Bytes = (key: Uint8Array, message: Uint8Array): Uint8Array => {
   return hmac(sha256, key, message);
 };
 
+/**
+ * Canonical JSON-array HMAC payload kinds minted by the renderer (W4LM-03).
+ *
+ * The backend (`backend/api/auth.py`) validates these canonical kinds first
+ * and retains backwards-compatible verification for the legacy colon-delimited
+ * prefixes listed in `SIGNED_TOKEN_LEGACY_COMPAT_PREFIXES`.
+ */
+export const SIGNED_TOKEN_CANONICAL_KINDS = {
+  workspaceRaw: "workspace_raw:v4",
+  skillAsset: "skill_asset:v2",
+  pluginAsset: "plugin_asset:v2",
+  attachmentRaw: "attachment_raw:v3",
+  artifactRaw: "artifact_raw:v2",
+} as const;
+
+export const SIGNED_TOKEN_LEGACY_COMPAT_PREFIXES = [
+  "workspace_raw:v2:",
+  "workspace_raw:v3:",
+  "skill_asset:v1:",
+  "plugin_asset:v1:",
+  "attachment_raw:v2:",
+  "artifact_raw:v1:",
+] as const;
+
+export const canonicalAssetHmac = (
+  kind: string,
+  fields: ReadonlyArray<string | number>,
+  secret: string,
+): string => {
+  const payload = JSON.stringify([kind, ...fields]);
+  return bytesToBase64Url(hmacSha256Bytes(toUtf8Bytes(secret), toUtf8Bytes(payload)));
+};
+
 type WorkspaceRawOwner = { session_id: string; conversation_id: string; environment_id?: string };
 
 const workspaceRawToken = (path: string, workspaceRoot: string, owner?: WorkspaceRawOwner): string => {
   const token = runtimeToken();
   if (!token) return "";
   const expiresAt = Math.floor(Date.now() / 1000) + 300;
-  const payload = owner ? `workspace_raw:v3:${owner.session_id}:${owner.conversation_id}:${owner.environment_id ?? ""}:${workspaceRoot}:${path}:${expiresAt}`
-    : `workspace_raw:v2:${workspaceRoot}:${path}:${expiresAt}`;
-  const signature = bytesToBase64Url(hmacSha256Bytes(toUtf8Bytes(token), toUtf8Bytes(payload)));
+  const signature = canonicalAssetHmac(
+    SIGNED_TOKEN_CANONICAL_KINDS.workspaceRaw,
+    [owner?.session_id ?? "", owner?.conversation_id ?? "", owner?.environment_id ?? "", workspaceRoot, path, expiresAt],
+    token,
+  );
   return `${expiresAt}.${signature}`;
 };
 
@@ -160,8 +298,7 @@ const skillAssetToken = (skillPath: string, variant: "small" | "large"): string 
   const token = runtimeToken();
   if (!token) return "";
   const expiresAt = Math.floor(Date.now() / 1000) + 300;
-  const payload = `skill_asset:v1:${skillPath}:${variant}:${expiresAt}`;
-  const signature = bytesToBase64Url(hmacSha256Bytes(toUtf8Bytes(token), toUtf8Bytes(payload)));
+  const signature = canonicalAssetHmac(SIGNED_TOKEN_CANONICAL_KINDS.skillAsset, [skillPath, variant, expiresAt], token);
   return `${expiresAt}.${signature}`;
 };
 
@@ -169,8 +306,7 @@ const pluginAssetToken = (pluginPath: string, variant: "composer" | "logo" | "lo
   const token = runtimeToken();
   if (!token) return "";
   const expiresAt = Math.floor(Date.now() / 1000) + 300;
-  const payload = `plugin_asset:v1:${pluginPath}:${variant}:${expiresAt}`;
-  const signature = bytesToBase64Url(hmacSha256Bytes(toUtf8Bytes(token), toUtf8Bytes(payload)));
+  const signature = canonicalAssetHmac(SIGNED_TOKEN_CANONICAL_KINDS.pluginAsset, [pluginPath, variant, expiresAt], token);
   return `${expiresAt}.${signature}`;
 };
 
@@ -182,8 +318,7 @@ const attachmentAssetToken = (
   const token = runtimeToken();
   if (!token) return "";
   const expiresAt = Math.floor(Date.now() / 1000) + 300;
-  const payload = `attachment_raw:v2:${sessionId}:${conversationId}:${artifactId}:${expiresAt}`;
-  const signature = bytesToBase64Url(hmacSha256Bytes(toUtf8Bytes(token), toUtf8Bytes(payload)));
+  const signature = canonicalAssetHmac(SIGNED_TOKEN_CANONICAL_KINDS.attachmentRaw, [sessionId, conversationId, artifactId, expiresAt], token);
   return `${expiresAt}.${signature}`;
 };
 
@@ -195,8 +330,7 @@ const artifactAssetToken = (
   const token = runtimeToken();
   if (!token) return "";
   const expiresAt = Math.floor(Date.now() / 1000) + 300;
-  const payload = `artifact_raw:v1:${sessionId}:${conversationId}:${artifactId}:${expiresAt}`;
-  const signature = bytesToBase64Url(hmacSha256Bytes(toUtf8Bytes(token), toUtf8Bytes(payload)));
+  const signature = canonicalAssetHmac(SIGNED_TOKEN_CANONICAL_KINDS.artifactRaw, [sessionId, conversationId, artifactId, expiresAt], token);
   return `${expiresAt}.${signature}`;
 };
 
@@ -322,6 +456,16 @@ export type FetchTimeoutOptions = {
   timeoutMessage?: string;
 };
 
+const unconsumedBodyFinalizer = typeof FinalizationRegistry === "function"
+  ? new FinalizationRegistry<() => void>((release) => {
+    try {
+      release();
+    } catch {
+      // ignore release failures on GC
+    }
+  })
+  : null;
+
 /**
  * Fetch with one bounded lifetime while preserving caller cancellation.
  *
@@ -338,42 +482,89 @@ export const fetchWithTimeout = async (
   const timeoutMs = Number.isFinite(configuredTimeout) && configuredTimeout > 0
     ? configuredTimeout
     : DEFAULT_HTTP_TIMEOUT_MS;
+  const deadlineAt = Date.now() + timeoutMs;
   const controller = new AbortController();
   const callerSignal = init.signal;
+  let timeout: ReturnType<typeof globalThis.setTimeout> | undefined;
+  let callerListening = false;
+
+  const timeoutError = () => new Error(
+    options.timeoutMessage
+    || `请求超时：${Math.ceil(timeoutMs / 1000)} 秒内没有收到完整响应`,
+  );
+
+  const clearAuthority = () => {
+    if (timeout !== undefined) {
+      globalThis.clearTimeout(timeout);
+      timeout = undefined;
+    }
+    if (callerListening) {
+      callerSignal?.removeEventListener("abort", abortFromCaller);
+      callerListening = false;
+    }
+  };
 
   const abortFromCaller = () => {
     controller.abort(callerSignal?.reason);
-    cleanup();
+    clearAuthority();
   };
 
-  const timeout = globalThis.setTimeout(() => {
-    controller.abort(new Error(
-      options.timeoutMessage
-      || `请求超时：${Math.ceil(timeoutMs / 1000)} 秒内没有收到完整响应`,
-    ));
-    cleanup();
-  }, timeoutMs);
-  const cleanup = () => {
-    globalThis.clearTimeout(timeout);
-    callerSignal?.removeEventListener("abort", abortFromCaller);
+  const armAuthority = (remainingMs: number): boolean => {
+    if (callerSignal?.aborted) {
+      abortFromCaller();
+      return false;
+    }
+    if (remainingMs <= 0) {
+      controller.abort(timeoutError());
+      clearAuthority();
+      return false;
+    }
+    if (callerSignal && !callerListening) {
+      callerSignal.addEventListener("abort", abortFromCaller, { once: true });
+      callerListening = true;
+    }
+    if (timeout !== undefined) globalThis.clearTimeout(timeout);
+    timeout = globalThis.setTimeout(() => {
+      controller.abort(timeoutError());
+      clearAuthority();
+    }, remainingMs);
+    return true;
   };
 
-  if (callerSignal?.aborted) abortFromCaller();
-  else callerSignal?.addEventListener("abort", abortFromCaller, { once: true });
+  armAuthority(timeoutMs);
 
   try {
     const response = await fetch(input, { ...init, signal: controller.signal });
-    if (!response.body) {
-      cleanup();
+    // Clear the header timer and signal listener immediately once headers arrive so
+    // callers that only check response.ok and discard the body do not leak timers.
+    clearAuthority();
+    const sourceBody = response.body;
+    if (!sourceBody) {
       return response;
     }
-    // Fetch resolves at headers. The same request authority must remain alive
-    // through json/text/blob consumption, or a stalled body escapes its deadline.
-    const reader = response.body.getReader();
+    // Re-arm bounded timeout and caller abort lazily when the consumer actually
+    // pulls the body, and release unconsumed streams on cancel or GC.
+    let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+    let bodyAuthorityArmed = false;
+    const gcToken = {};
+    const cleanup = () => {
+      clearAuthority();
+      unconsumedBodyFinalizer?.unregister(gcToken);
+    };
     const body = new ReadableStream<Uint8Array>({
       async pull(stream) {
+        if (!bodyAuthorityArmed) {
+          bodyAuthorityArmed = true;
+          unconsumedBodyFinalizer?.unregister(gcToken);
+          if (!armAuthority(deadlineAt - Date.now())) {
+            stream.error(controller.signal.reason);
+            void sourceBody.cancel(controller.signal.reason).catch(() => {});
+            return;
+          }
+          reader = sourceBody.getReader();
+        }
         try {
-          const chunk = await reader.read();
+          const chunk = await reader!.read();
           if (chunk.done) {
             cleanup();
             stream.close();
@@ -385,9 +576,12 @@ export const fetchWithTimeout = async (
       },
       cancel(reason) {
         cleanup();
-        return reader.cancel(reason);
+        return reader ? reader.cancel(reason) : sourceBody.cancel(reason);
       },
-    });
+    }, { highWaterMark: 0 });
+    unconsumedBodyFinalizer?.register(body, () => {
+      void sourceBody.cancel("response body discarded").catch(() => {});
+    }, gcToken);
     const boundedResponse = new Response(body, response);
     Object.defineProperties(boundedResponse, {
       url: { value: response.url },
@@ -396,7 +590,7 @@ export const fetchWithTimeout = async (
     });
     return boundedResponse;
   } catch (error) {
-    cleanup();
+    clearAuthority();
     throw controller.signal.aborted ? controller.signal.reason : error;
   }
 };
@@ -445,12 +639,13 @@ export type DraftModelSelection = import("./capabilities").AgentProviderCapabili
 };
 
 export const fetchDraftModelSelection = async (workspaceRoot: string, model = "", effort = "", signal?: AbortSignal, configCwd = workspaceRoot): Promise<DraftModelSelection> => {
-  const url = new URL(`${apiBase()}/api/llm/draft-selection`);
+  const url = safeURL(`${apiBase()}/api/llm/draft-selection`, currentHttpOrigin());
+  if (!url) throw new ApiError(400, "Invalid draft model selection URL");
   url.searchParams.set("workspace_root", workspaceRoot);
   if (configCwd) url.searchParams.set("config_cwd", configCwd);
   if (model) url.searchParams.set("model", model);
   if (effort) url.searchParams.set("reasoning_effort", effort);
-  const response = await fetchWithTimeout(url, { cache: "no-store", headers: authHeaders(), signal });
+  const response = await fetchWithTimeout(url.toString(), { cache: "no-store", headers: authHeaders(), signal });
   if (!response.ok) throw new ApiError(response.status, errorMessageFromResponseText(await response.text(), response.statusText));
   return response.json();
 };
@@ -508,7 +703,8 @@ export const fetchAttachmentOriginal = async (
   conversationId: string,
   artifactId: string,
 ): Promise<Blob> => {
-  const url = new URL(`${apiBase()}/api/attachments/raw`);
+  const url = safeURL(`${apiBase()}/api/attachments/raw`, currentHttpOrigin());
+  if (!url) throw new ApiError(400, "Invalid attachment download URL");
   url.searchParams.set("session_id", sessionId);
   url.searchParams.set("conversation_id", conversationId);
   url.searchParams.set("artifact_id", artifactId);
@@ -528,6 +724,9 @@ export const fetchArtifactOriginal = async (
   artifactId: string,
 ): Promise<Blob> => {
   const url = artifactRawResourceUrlWithToken(artifactId, sessionId, conversationId);
+  if (!url) {
+    throw new ApiError(400, "缺少产物下载参数");
+  }
   const response = await fetchWithTimeout(url, { headers: authHeaders() }, {
     timeoutMessage: "产物下载超时，请重试。",
   });
@@ -662,6 +861,38 @@ export const uploadAttachment = async (
   return (await res.json()) as UploadResponse;
 };
 
+export interface DeleteUploadOptions {
+  workspaceRoot?: string;
+}
+
+export const deleteUploadedAttachment = async (
+  sessionId: string,
+  conversationId: string,
+  artifactId: string,
+  options: DeleteUploadOptions = {},
+): Promise<{ deleted?: boolean; artifact_id?: string }> => {
+  const cleanSession = sessionId.trim();
+  const cleanConversation = conversationId.trim();
+  const cleanArtifact = artifactId.trim();
+  if (!cleanSession || !cleanConversation || !cleanArtifact) return { deleted: false };
+  const url = safeURL(`${apiBase()}/api/uploads/${encodeURIComponent(cleanArtifact)}`, currentHttpOrigin());
+  if (!url) throw new ApiError(400, "Invalid attachment delete URL");
+  url.searchParams.set("session_id", cleanSession);
+  url.searchParams.set("conversation_id", cleanConversation);
+  if (options.workspaceRoot?.trim()) url.searchParams.set("workspace_root", options.workspaceRoot.trim());
+  const res = await fetchWithTimeout(
+    url.toString(),
+    { method: "DELETE", headers: authHeaders() },
+    { timeoutMs: 15_000, timeoutMessage: "删除附件超时。" },
+  );
+  if (!res.ok) {
+    if (res.status === 404) return { deleted: false, artifact_id: cleanArtifact };
+    const text = await res.text().catch(() => "");
+    throw new ApiError(res.status, errorMessageFromResponseText(text, res.statusText));
+  }
+  return (await res.json().catch(() => ({ deleted: true }))) as { deleted?: boolean; artifact_id?: string };
+};
+
 export interface GoalImageAttachmentInput {
   artifact_id?: string;
   filename?: string;
@@ -763,4 +994,63 @@ export const cleanupGoalAttachmentDirectory = async (
     throw new ApiError(res.status, errorMessageFromResponseText(text, res.statusText));
   }
   return (await res.json()) as { removed: boolean };
+};
+
+export interface ConversationSearchOccurrenceItem {
+  turnId?: string;
+  itemId?: string;
+  messageId?: string;
+  snippet: string;
+  snippetMatchRange?: { start: number; end: number };
+  turnCursor?: string;
+}
+
+export interface ConversationSearchOccurrencesResponse {
+  data: ConversationSearchOccurrenceItem[];
+  nextCursor: string | null;
+}
+
+export const MAX_CONVERSATION_SEARCH_OCCURRENCES_LIMIT = 200;
+
+export const searchConversationOccurrences = async (
+  conversationId: string,
+  options: {
+    sessionId: string;
+    query: string;
+    caseSensitive?: boolean;
+    cursor?: string;
+    limit?: number;
+    signal?: AbortSignal;
+  },
+): Promise<ConversationSearchOccurrencesResponse> => {
+  const url = new URL(`${apiBase()}/api/conversations/${encodeURIComponent(conversationId)}/search-occurrences`);
+  url.searchParams.set("session_id", options.sessionId);
+  url.searchParams.set("query", options.query);
+  if (options.caseSensitive) url.searchParams.set("case_sensitive", "true");
+  if (options.cursor) url.searchParams.set("cursor", options.cursor);
+  if (typeof options.limit === "number" && options.limit > 0) {
+    url.searchParams.set(
+      "limit",
+      String(Math.max(1, Math.min(Math.floor(options.limit), MAX_CONVERSATION_SEARCH_OCCURRENCES_LIMIT))),
+    );
+  }
+  const res = await fetchWithTimeout(url, {
+    headers: authHeaders(),
+    signal: options.signal,
+  });
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    throw new ApiError(res.status, errorMessageFromResponseText(text, res.statusText));
+  }
+  const payload = (await res.json()) as {
+    data?: ConversationSearchOccurrenceItem[];
+    nextCursor?: string | null;
+    next_cursor?: string | null;
+  };
+  return {
+    data: Array.isArray(payload?.data) ? payload.data : [],
+    nextCursor: typeof payload?.nextCursor === "string"
+      ? payload.nextCursor
+      : (typeof payload?.next_cursor === "string" ? payload.next_cursor : null),
+  };
 };

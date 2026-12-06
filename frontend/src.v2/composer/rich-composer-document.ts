@@ -12,6 +12,39 @@ export interface RichComposerDocument {
   selection?: ComposerSelection;
 }
 
+const VALID_WORKBENCH_SOURCES = new Set(["problems", "git", "terminal", "codebase"]);
+
+function isValidInlineComposerReference(value: unknown): value is InlineComposerReference {
+  if (!value || typeof value !== "object") return false;
+  const candidate = value as Record<string, unknown>;
+  if (typeof candidate.kind !== "string" || typeof candidate.name !== "string") return false;
+  switch (candidate.kind) {
+    case "workbench":
+      return typeof candidate.source === "string" && VALID_WORKBENCH_SOURCES.has(candidate.source)
+        && (candidate.path === undefined || typeof candidate.path === "string");
+    case "skill":
+      return candidate.path === undefined || typeof candidate.path === "string";
+    case "plugin":
+      return typeof candidate.configName === "string" && typeof candidate.path === "string";
+    case "file":
+    case "folder":
+    case "url":
+      return typeof candidate.path === "string";
+    default:
+      return false;
+  }
+}
+
+function parseComposerReferenceAttribute(raw: string | null): InlineComposerReference | null {
+  if (!raw) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return isValidInlineComposerReference(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 // Remote pasted images remain document data. They must not bypass the existing
 // attachment and remote-image permission consumers by loading inside the editor.
 export const richComposerSchema = new Schema({
@@ -29,9 +62,13 @@ export const richComposerSchema = new Schema({
   }).append(tableNodes({ tableGroup: "block", cellContent: "block+", cellAttributes: {} })).addToEnd("context_mention", {
     inline: true, group: "inline", atom: true, selectable: false,
     attrs: { reference: {} },
-    leafText: node => composerReferenceMarkdown(node.attrs.reference),
-    parseDOM: [{ tag: "span[data-composer-reference]", getAttrs: dom => ({ reference: JSON.parse((dom as HTMLElement).getAttribute("data-composer-reference")!) }) }],
-    toDOM: node => ["span", { "data-composer-reference": JSON.stringify(node.attrs.reference), contenteditable: "false" }, composerReferenceLabel(node.attrs.reference)],
+    leafText: node => isValidInlineComposerReference(node.attrs.reference) ? composerReferenceMarkdown(node.attrs.reference) : "",
+    parseDOM: [{ tag: "span[data-composer-reference]", getAttrs: dom => {
+      const reference = parseComposerReferenceAttribute((dom as HTMLElement).getAttribute("data-composer-reference"));
+      return reference ? { reference } : false;
+    } }],
+    toDOM: node => ["span", { "data-composer-reference": JSON.stringify(node.attrs.reference), contenteditable: "false" },
+      isValidInlineComposerReference(node.attrs.reference) ? composerReferenceLabel(node.attrs.reference) : ""],
   }),
   marks: markdownSchema.spec.marks.update("link", {
     ...markdownSchema.marks.link.spec,
@@ -173,7 +210,8 @@ function richProjection(document: Node, preserveParagraphSpacing = false): Markd
   const aliases: MarkdownProjection["aliases"] = [];
   const writtenCharacters = new Set<number>();
   const frames: Array<{ node: Node; from: number }> = [{ node: document, from: -1 }];
-  let target: TextSpan | undefined, codeSpan: TextSpan | undefined, closedLink: number | undefined;
+  let target: TextSpan | undefined, closedLink: number | undefined;
+  let codeSpanMeta: { nodeFrom: number; originalText: string; openLength: number; closeLength: number } | undefined;
   let inline: { parent: Node; from: number; whitespace: Array<{ from: number; to: number }> } | undefined;
   let instrumented = false;
   const record = (position: number, offset: number, prefer = false) => {
@@ -190,8 +228,19 @@ function richProjection(document: Node, preserveParagraphSpacing = false): Markd
     const output = state as SerializerOutput;
     const writeText = state.text, renderInline = state.renderInline;
     state.text = (text, escape = true) => {
-      const span = target ?? codeSpan, linkEnd = closedLink;
-      codeSpan = undefined; closedLink = undefined;
+      let span = target;
+      const pendingCode = codeSpanMeta;
+      const linkEnd = closedLink;
+      codeSpanMeta = undefined; closedLink = undefined;
+      if (!span && pendingCode) {
+        const bodyStart = Math.min(pendingCode.openLength, text.length);
+        const bodyEnd = Math.max(bodyStart, text.length - pendingCode.closeLength);
+        const renderedBody = text.slice(bodyStart, bodyEnd);
+        const leadingTrimmed = pendingCode.originalText === renderedBody
+          ? 0
+          : Math.max(0, pendingCode.originalText.indexOf(renderedBody));
+        span = { from: pendingCode.nodeFrom + leadingTrimmed, start: bodyStart, end: bodyEnd };
+      }
       const lines = text.split("\n"), starts: Array<{ offset: number; blockStart: boolean }> = [];
       const write = state.write;
       state.write = content => {
@@ -222,8 +271,11 @@ function richProjection(document: Node, preserveParagraphSpacing = false): Markd
         input += line.length + 1;
       });
       if (span) {
-        for (let index = span.start; index <= span.end; index++) record(span.from + index - span.start, emitted[index]);
-        for (let index = span.start; index < span.end; index++) writtenCharacters.add(span.from + index - span.start);
+        const boundedEnd = Math.min(span.end, emitted.length - 1);
+        for (let index = span.start; index <= boundedEnd; index++) {
+          if (emitted[index] !== undefined) record(span.from + index - span.start, emitted[index]);
+        }
+        for (let index = span.start; index < boundedEnd; index++) writtenCharacters.add(span.from + index - span.start);
       } else if (inline && /^\s+$/.test(text)) {
         for (let index = 0; index < text.length; index++) inline.whitespace.push({ from: emitted[index], to: emitted[index + 1] });
       }
@@ -244,7 +296,7 @@ function richProjection(document: Node, preserveParagraphSpacing = false): Markd
           const from = context.from + offset + index;
           if (!/\s/.test(node.text![index]) || writtenCharacters.has(from)) continue;
           const whitespace = context.whitespace[emitted++];
-          record(from, whitespace.from); record(from + 1, whitespace.to);
+          if (whitespace) { record(from, whitespace.from); record(from + 1, whitespace.to); }
         }
       });
       inline = previous;
@@ -294,11 +346,24 @@ function richProjection(document: Node, preserveParagraphSpacing = false): Markd
   const code = defaultMarkdownSerializer.marks.code;
   const serializer = new MarkdownSerializer(nodes, {
     ...defaultMarkdownSerializer.marks,
-    code: { ...code, open: (state, mark, parent, index) => {
-      const delimiter = (code.open as LinkDelimiter)(state, mark, parent, index);
-      codeSpan = { from: positionOf(parent, index), start: delimiter.length, end: delimiter.length + parent.child(index).text!.length };
-      return delimiter;
-    } },
+    code: {
+      ...code,
+      open: (state, mark, parent, index) => {
+        const delimiter = (code.open as LinkDelimiter)(state, mark, parent, index);
+        codeSpanMeta = {
+          nodeFrom: positionOf(parent, index),
+          originalText: parent.child(index).text ?? "",
+          openLength: delimiter.length,
+          closeLength: 0,
+        };
+        return delimiter;
+      },
+      close: (state, mark, parent, index) => {
+        const delimiter = (code.close as LinkDelimiter)(state, mark, parent, index);
+        if (codeSpanMeta) codeSpanMeta.closeLength = delimiter.length;
+        return delimiter;
+      },
+    },
     link: { ...defaultMarkdownSerializer.marks.link,
       open: (_state, mark) => mark.attrs.automatic ? "" : "[",
       close: (state, mark, parent, index) => {
@@ -367,10 +432,22 @@ export function convertComposerReferenceLinks(node: Node, referenceMentions = tr
   return node.isLeaf ? node : node.copy(Fragment.fromArray(node.content.content.map(child => convertComposerReferenceLinks(child, referenceMentions))));
 }
 
+function safeNodeFromJSON(json: unknown): Node | null {
+  if (!json || typeof json !== "object") return null;
+  try {
+    return richComposerSchema.nodeFromJSON(json);
+  } catch {
+    return null;
+  }
+}
+
 export function inlineComposerReferences(document: RichComposerDocument): InlineComposerReference[] {
   const references = new Map<string, InlineComposerReference>();
-  richComposerSchema.nodeFromJSON(document.document).descendants(node => {
-    if (node.type.name === "context_mention") references.set(composerReferenceKey(node.attrs.reference), node.attrs.reference);
+  const parsed = safeNodeFromJSON(document.document);
+  parsed?.descendants(node => {
+    if (node.type.name === "context_mention" && isValidInlineComposerReference(node.attrs.reference)) {
+      references.set(composerReferenceKey(node.attrs.reference), node.attrs.reference);
+    }
   });
   return [...references.values()];
 }
@@ -380,9 +457,13 @@ export function serializeComposerDocument(document: Node, plainTextMode = false)
 }
 
 export function restoreComposerDocument(value: string, saved?: RichComposerDocument, plainTextMode = false, referenceMentions = true): Node {
-  if (saved?.markdown === value && Boolean(saved.plainTextMode) === plainTextMode) return richComposerSchema.nodeFromJSON(saved.document);
+  if (saved?.markdown === value && Boolean(saved.plainTextMode) === plainTextMode) {
+    const restored = safeNodeFromJSON(saved.document);
+    if (restored) return restored;
+  }
   if (!plainTextMode && saved?.markdown === value && saved.plainTextMode && saved.sourceRichDocument) {
-    return richComposerSchema.nodeFromJSON(saved.sourceRichDocument);
+    const restored = safeNodeFromJSON(saved.sourceRichDocument);
+    if (restored) return restored;
   }
   return plainTextMode ? literalComposerDocument(value, referenceMentions) : parseComposerMarkdown(value, referenceMentions);
 }
@@ -443,8 +524,10 @@ export function documentPosition(document: Node, offset: number, plainTextMode =
 
 export function hasRichComposerContent(document?: RichComposerDocument, value = document?.markdown ?? ""): boolean {
   if (!document || document.markdown !== value) return value.trim().length > 0;
+  const parsed = safeNodeFromJSON(document.document);
+  if (!parsed) return value.trim().length > 0;
   let content = false;
-  richComposerSchema.nodeFromJSON(document.document).descendants(node => {
+  parsed.descendants(node => {
     if (node.isText ? node.text!.trim().length > 0 : node.isInline && node.isAtom && node.type.name !== "hard_break") content = true;
     return !content;
   });

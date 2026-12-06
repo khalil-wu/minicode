@@ -335,11 +335,15 @@ def run_ui_git_metadata(root: Path, *args: str, timeout: float = 10) -> subproce
     Model Git tools retain their ToolExecutionContext and sandbox runner; the
     workbench's own inventory does not require a model execution environment.
     """
+    from backend.runtime_env import detect_fsmonitor_override
+
     hooks_path = "NUL" if os.name == "nt" else "/dev/null"
+    env = sanitized_git_env(root)
+    fsmonitor_cfg = detect_fsmonitor_override(root, env=env)
     return subprocess.run(
         ["git", "--no-optional-locks", "--literal-pathspecs", "-c", "safe.bareRepository=explicit",
-         "-c", f"core.hooksPath={hooks_path}", "-c", "core.fsmonitor=false", *args], cwd=root,
-        env=sanitized_git_env(root), stdin=subprocess.DEVNULL, capture_output=True,
+         "-c", f"core.hooksPath={hooks_path}", "-c", fsmonitor_cfg, *args], cwd=root,
+        env=env, stdin=subprocess.DEVNULL, capture_output=True,
         text=True, encoding="utf-8", timeout=timeout,
     )
 
@@ -559,11 +563,25 @@ def remove_workspace_git_worktree_payload(*, root: Path, path: str, force: bool)
         return {"removed": False, "path": str(target), "error": str(exc)}
 
 
-def workspace_git_worktree_snapshots_payload(root: Path, conversation_id: str | None) -> dict[str, Any]:
+def workspace_git_worktree_snapshots_payload(
+    root: Path,
+    conversation_id: str | None,
+    *,
+    worktree_path: str | None = None,
+    repo_root: str | None = None,
+) -> dict[str, Any]:
     try:
+        from backend.services.worktree_settings_service import resolve_managed_worktree_repo_root
         from backend.workspace.worktree import WorktreeManager
 
-        manager = WorktreeManager(root)
+        effective_root = root
+        if repo_root and str(repo_root).strip():
+            effective_root = Path(str(repo_root).strip()).expanduser().resolve(strict=False)
+        else:
+            resolved = resolve_managed_worktree_repo_root(worktree_path or root)
+            if resolved:
+                effective_root = Path(resolved)
+        manager = WorktreeManager(effective_root)
         records = manager.list_snapshots(conversation_id)
         return {
             "snapshots": [
@@ -591,9 +609,12 @@ def restore_workspace_git_worktree_snapshot_payload(
     dest: str | None,
 ) -> dict[str, Any]:
     try:
+        from backend.services.worktree_settings_service import resolve_managed_worktree_repo_root
         from backend.workspace.worktree import WorktreeManager
 
-        manager = WorktreeManager(root)
+        resolved = resolve_managed_worktree_repo_root(root)
+        effective_root = Path(resolved) if resolved else root
+        manager = WorktreeManager(effective_root)
         result = manager.restore_snapshot(snapshot_id, dest=Path(dest) if dest else None)
         return {
             "restored": result.restored,

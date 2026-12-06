@@ -1,12 +1,14 @@
 /* @vitest-environment jsdom */
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAppStore } from "../../stores";
 import { DiffCell } from "./DiffCell";
 import type { DiffCellState } from "./cellTypes";
 import { TranscriptReadingContext } from "../transcriptReadingState";
 import * as attachmentPreview from "../openAttachmentPreview";
+import * as wsOutbox from "../../protocol/ws-outbox";
+import * as dialogService from "../../overlays/DialogService";
 import { LanguageProvider } from "../../i18n";
 
 const cell: DiffCellState = {
@@ -23,7 +25,10 @@ const cell: DiffCellState = {
 };
 
 describe("DiffCell", () => {
-  beforeEach(() => useAppStore.setState({ workingDirectory: "", conversationId: null, activeEditorPath: null, diffReview: null, workspaceFileTabs: [] }));
+  beforeEach(() => {
+    window.localStorage.removeItem("minicode:turn-diff-reverted:v1");
+    useAppStore.setState({ workingDirectory: "", conversationId: null, activeEditorPath: null, diffReview: null, workspaceFileTabs: [] });
+  });
   afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
   it("renders completed file rows that open review without an inline disclosure", () => {
@@ -191,5 +196,80 @@ describe("DiffCell", () => {
     expect(moreChevron?.getAttribute("data-expanded")).toBe("false");
     fireEvent.click(moreBtn);
     expect(moreChevron?.getAttribute("data-expanded")).toBe("true");
+  });
+
+  it("W9FDR-09: displays single-file rename origin, persists reverted state across remounts, and requires explicit partial confirmation", async () => {
+    const renamedSingle: DiffCellState = {
+      ...cell,
+      files: [{ path: "src/new.ts", oldPath: "src/old.ts", patch: cell.files[0].patch, additions: 1, deletions: 1, changeType: "renamed" }],
+      summary: { added: 1, deleted: 1, modifiedFiles: 1 },
+    };
+    const { container, unmount } = render(<DiffCell cell={renamedSingle} />);
+    expect(screen.getByText("已编辑 new.ts")).toBeTruthy();
+    expect(container.querySelector(".diff-cell-rename-origin")?.textContent).toContain("src/old.ts → src/new.ts");
+    unmount();
+
+    useAppStore.setState({ workingDirectory: "/repo", conversationId: "conv-1" });
+    vi.spyOn(dialogService, "showConfirm").mockResolvedValue(true);
+    const sendSpy = vi.spyOn(wsOutbox, "sendClientCommandAwaitResult")
+      .mockResolvedValueOnce({
+        type: "command_result",
+        command: "diff.git_revert_patch",
+        level: "error",
+        message: "patch conflict",
+        data: {
+          status: "conflict",
+          ok: false,
+          applied: [],
+          applicable: ["src/a.ts"],
+          partial_available: true,
+          skipped: [],
+          conflicts: [{ path: "src/b.ts", reason: "hunk failed" }],
+        },
+      } as never)
+      .mockResolvedValueOnce({
+        type: "command_result",
+        command: "diff.git_revert_patch",
+        level: "error",
+        message: "partial revert",
+        data: {
+          status: "partial",
+          ok: false,
+          applied: ["src/a.ts"],
+          applicable: [],
+          partial_available: false,
+          skipped: [],
+          conflicts: [{ path: "src/b.ts", reason: "hunk failed" }],
+        },
+      } as never);
+
+    const view = render(<DiffCell cell={cell} conversationId="conv-1" workspaceRoot="/repo" />);
+    fireEvent.click(screen.getByRole("button", { name: "撤销" }));
+    await waitFor(() => {
+      expect(screen.getByRole("dialog")).toBeTruthy();
+    });
+    expect(sendSpy).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ type: "diff.git_revert_patch", allow_partial: false }),
+      "diff.git_revert_patch",
+    );
+    // Atomic conflict keeps reverted=false until user explicitly opts into partial apply
+    expect(screen.getByRole("button", { name: "撤销" })).toBeTruthy();
+    const partialBtn = screen.getByRole("button", { name: /仅撤销无冲突文件/ });
+    fireEvent.click(partialBtn);
+    await waitFor(() => {
+      expect(sendSpy).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({ type: "diff.git_revert_patch", allow_partial: true }),
+        "diff.git_revert_patch",
+      );
+    });
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "重新应用" })).toBeTruthy();
+    });
+    // Fresh remount without TranscriptReadingContext still restores persisted reverted state from localStorage
+    view.unmount();
+    render(<DiffCell cell={cell} conversationId="conv-1" workspaceRoot="/repo" />);
+    expect(screen.getByRole("button", { name: "重新应用" })).toBeTruthy();
   });
 });

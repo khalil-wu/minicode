@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
 
 from backend.llm.model_selection import (
@@ -17,6 +17,7 @@ from backend.async_cleanup import to_thread_cancel_safe
 from backend.workspace import trust
 
 from . import _state
+from .i18n import bind_request_locale, t_api
 
 from backend.services.agent_editor_service import (
     AgentEditorServiceError,
@@ -26,7 +27,7 @@ from backend.services.agent_editor_service import (
     upsert_agent,
 )
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(bind_request_locale)])
 
 
 def _live_agent_model_catalog(workspace_root_override: str = "") -> list[dict[str, Any]]:
@@ -118,7 +119,7 @@ def _require_agent_editor_enabled() -> None:
     from backend.feature_flags import feature_enabled
 
     if not feature_enabled("agent_editor"):
-        raise HTTPException(status_code=403, detail="智能体编辑器功能已禁用。")
+        raise HTTPException(status_code=403, detail=t_api("agents.editor_disabled"))
 
 
 @router.get("/api/agents")

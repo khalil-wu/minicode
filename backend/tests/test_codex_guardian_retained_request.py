@@ -141,6 +141,7 @@ async def test_retained_sampler_reuses_real_websocket_with_full_native_prefix_an
     from backend.tests.guardian_http_fixture import classifier_events
     from backend.tests.test_codex_guardian_websocket_pool import endpoint
     monkeypatch.setattr(connection_pool, "INITIAL_WEBSOCKET_CONNECTIONS", 2)
+    monkeypatch.setattr(connection_pool, "REFILL_LOW_WATERMARK", 0)
     async def respond(socket, body, index):
         for event in classifier_events(index):
             await socket.send(json.dumps(event))

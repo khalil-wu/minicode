@@ -4,11 +4,16 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 from time import monotonic
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from backend.agent.loop_recovery import (
+    is_recoverable_content_filter_incomplete,
+    record_content_filter_guidance,
+)
 from backend.agent.loop_runtime_helpers import (
     plan_stream_retry,
     sleep_or_cancel,
@@ -31,6 +36,7 @@ from backend.llm.errors import (
     LLMErrorClassification,
     LLMErrorType,
     ProviderErrorType,
+    RESPONSES_CONTENT_FILTER_INCOMPLETE_CODE,
     classify_llm_error,
 )
 from backend.secret_redaction import redact_secrets
@@ -42,12 +48,47 @@ Degrade = Callable[..., AsyncIterator[AgentEvent | TurnTerminalProjection]]
 ErrorRecovery = Callable[..., Awaitable[bool]]
 
 
+_CAPACITY_ERROR_TYPES = frozenset(
+    {
+        ProviderErrorType.BUSY.value,
+        ProviderErrorType.POLICY_CAPACITY_UNAVAILABLE.value,
+    }
+)
+_NON_SAMPLING_QUERY_SOURCES = frozenset(
+    {
+        "compaction",
+        "compact",
+        "remote_compaction_v2",
+    }
+)
+
+
+def parse_retry_after_seconds(raw: Any, *, require_header: bool = False) -> float | None:
+    if not isinstance(raw, dict):
+        return None
+    if require_header:
+        source = str(raw.get("retry_after_source") or "").strip().lower()
+        if source and source not in {"header", "direct"}:
+            return None
+    value = raw.get("retry_after_seconds")
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(seconds):
+        return None
+    return max(0.0, seconds)
+
+
 @dataclass(frozen=True, slots=True)
 class ProviderErrorEventResult:
     action: Literal["retry", "rebuild_context", "finish"]
     stream_attempt: int
     retry_budget_boundary: Any | None
     stream_recovery_attempted: bool
+    injected_messages: tuple[Any, ...] = ()
 
 
 def provider_error_details(event: Any):
@@ -92,13 +133,23 @@ def provider_error_details(event: Any):
         text_derived = provider_kind in {ProviderErrorType.BLOCKED, ProviderErrorType.UNKNOWN}
         server_status = isinstance(status_code, int) and 500 <= status_code <= 599
         if provider_kind is not None and not (text_derived and server_status):
-            wire_signal = (
-                "media size"
-                if provider_kind is ProviderErrorType.MEDIA_SIZE
-                else "prompt too long"
-                if provider_kind is ProviderErrorType.PROMPT_TOO_LONG
-                else f"provider_error_type={provider_kind.value}"
-            )
+            if (
+                provider_kind is ProviderErrorType.CONTENT_FILTER
+                and is_recoverable_content_filter_incomplete(
+                    classification,
+                    str(getattr(event, "content", "") or ""),
+                    raw,
+                )
+            ):
+                wire_signal = f"provider_error_code={RESPONSES_CONTENT_FILTER_INCOMPLETE_CODE}"
+            else:
+                wire_signal = (
+                    "media size"
+                    if provider_kind is ProviderErrorType.MEDIA_SIZE
+                    else "prompt too long"
+                    if provider_kind is ProviderErrorType.PROMPT_TOO_LONG
+                    else f"provider_error_type={provider_kind.value}"
+                )
             wire_classification = classify_llm_error(wire_signal)
             try:
                 error_kind = LLMErrorType(wire_error_type)
@@ -167,9 +218,18 @@ async def handle_provider_error_event(
     diagnostic = redact_secrets(str(provider_failure_data.get("provider_error_message") or event.content))
     terminal_diagnostic = (f"HTTP {raw['status_code']}: {diagnostic}"
         if raw.get("status_code") is not None and provider_failure_data.get("provider_error_message") else diagnostic)
-    server_delay = max(0.0, float(raw["retry_after_seconds"])) if raw.get("retry_after_seconds") is not None else None
-    if retry_after_deadline is not None:
+    is_capacity_error = classification.provider_error_type in _CAPACITY_ERROR_TYPES
+    server_delay = parse_retry_after_seconds(raw, require_header=is_capacity_error)
+    if retry_after_deadline is not None and (not is_capacity_error or server_delay is not None):
         server_delay = max(0.0, retry_after_deadline - monotonic())
+    recoverable_content_filter = is_recoverable_content_filter_incomplete(
+        classification,
+        str(getattr(event, "content", "") or ""),
+        raw,
+    )
+    sampling_request = (
+        str(query_source or "user").strip().lower() not in _NON_SAMPLING_QUERY_SOURCES
+    )
     incomplete_tool_stream = stream_state.incomplete_tool_stream
     if (
         raw.get("status_code") == 401 and refresh_auth is not None
@@ -195,7 +255,26 @@ async def handle_provider_error_event(
         )
         if close_stream is not None:
             await close_stream()
+        provider_label = str(
+            provider_failure_data.get("provider")
+            or raw.get("provider")
+            or "provider"
+        ).strip() or "provider"
+        yield AgentEvent(
+            type="auth_recovery.started",
+            data={
+                "provider": provider_label,
+                "message": f"Refreshing {provider_label} authentication credentials...",
+            },
+        )
         if await refresh_auth():
+            yield AgentEvent(
+                type="auth_recovery.completed",
+                data={
+                    "provider": provider_label,
+                    "message": f"Refreshed {provider_label} authentication credentials.",
+                },
+            )
             yield AgentEvent.progress(
                 "认证已刷新，正在重试请求。", stage="status", status="running",
                 phase="recover", label="provider", provider_state="reconnecting",
@@ -210,6 +289,54 @@ async def handle_provider_error_event(
         and not classification.fatal
         and classification.error_type not in {"prompt_too_long", "media_size"}
     ):
+        injected_messages: tuple[Any, ...] = ()
+        if recoverable_content_filter and sampling_request:
+            # Prefer external web quarantine when the latest tool batch is raw
+            # web evidence; otherwise match Codex `responses_retry.rs:68-83`
+            # and record bounded safety guidance before checking retry budget.
+            quarantine = getattr(context_builder, "quarantine_latest_external_web_results", None)
+            if (
+                not retained_tools
+                and not stream_recovery_attempted
+                and callable(quarantine)
+                and quarantine() > 0
+            ):
+                mark_transition = getattr(state, "mark_transition", None)
+                if callable(mark_transition):
+                    mark_transition("content_filter_web_quarantine")
+                retry_boundary = budget_runtime.consume_retry("error_withholding_recovery")
+                if retry_boundary is not None:
+                    logger.warning("%s", retry_boundary.detail)
+                    await turn_kernel.close_provider_attempt(
+                        provider_attempt,
+                        status="failed",
+                        summary="Provider recovery budget exhausted",
+                        data=provider_failure_data,
+                    )
+                    yield ProviderErrorEventResult(
+                        action="finish",
+                        stream_attempt=stream_attempt,
+                        retry_budget_boundary=retry_boundary,
+                        stream_recovery_attempted=stream_recovery_attempted,
+                    )
+                    return
+                await turn_kernel.close_provider_attempt(
+                    provider_attempt,
+                    status="failed",
+                    summary="Provider request will be rebuilt for recovery",
+                    data=provider_failure_data,
+                    project_progress=False,
+                )
+                yield ProviderErrorEventResult(
+                    action="rebuild_context",
+                    stream_attempt=stream_attempt,
+                    retry_budget_boundary=None,
+                    stream_recovery_attempted=True,
+                )
+                return
+            guidance_message = record_content_filter_guidance(state, context_builder)
+            if guidance_message is not None:
+                injected_messages = (guidance_message,)
         # Adapters convert transport exceptions into ERROR events, so the
         # connect-phase verdict arrives as a flag on the event rather than as
         # an exception type. Nothing reached the provider: wait for the
@@ -231,13 +358,13 @@ async def handle_provider_error_event(
                 query_source=query_source,
                 retry_state=retry_state,
             )
-        if classification.provider_error_type == "busy" and server_delay is None:
+        if is_capacity_error and server_delay is None:
             retry_delay = None
         retry_limit = max_retries if max_retries is not None else total_attempts
         switched_transport = bool(
             not connection_retry and retry_delay is None and not classification.fatal
             and classification.retryable and stream_attempt >= retry_limit
-            and (classification.provider_error_type != "busy" or server_delay is not None)
+            and (not is_capacity_error or server_delay is not None)
             and switch_transport is not None and switch_transport()
         )
         if switched_transport:
@@ -352,6 +479,7 @@ async def handle_provider_error_event(
                 stream_attempt=new_attempt,
                 retry_budget_boundary=None,
                 stream_recovery_attempted=stream_recovery_attempted,
+                injected_messages=injected_messages,
             )
             return
 
@@ -368,7 +496,11 @@ async def handle_provider_error_event(
         yield ProviderErrorEventResult("finish", stream_attempt, None, stream_recovery_attempted)
         return
 
-    if not stream_recovery_attempted and not incomplete_tool_stream:
+    if (
+        not stream_recovery_attempted
+        and not incomplete_tool_stream
+        and not recoverable_content_filter
+    ):
         recovered = await await_preflight(recover_withheld_error(
             error_controller=error_controller,
             classification=classification,
@@ -489,6 +621,7 @@ class ProviderErrorBranchResult:
     stream_recovery_attempted: bool
     usage: Any
     llm: Any = None
+    injected_messages: tuple[Any, ...] = ()
 
 
 async def run_provider_error_branch(
@@ -564,6 +697,7 @@ async def run_provider_error_branch(
         usage = retry_reset.usage
     yield ProviderErrorBranchResult(action=error_result.action, stream_attempt=stream_attempt,
         retry_budget_boundary=retry_budget_boundary,
-        stream_recovery_attempted=stream_recovery_attempted, usage=usage, llm=llm)
+        stream_recovery_attempted=stream_recovery_attempted, usage=usage, llm=llm,
+        injected_messages=error_result.injected_messages)
     return
 

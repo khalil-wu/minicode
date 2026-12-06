@@ -64,6 +64,8 @@ _LOCAL_REQUEST_METADATA_KEYS = {
     "internal_session_source",
     "parent_response_id",
     "prompt_cache_skip_write",
+    "traceparent",
+    "tracestate",
     # Prompt-cache fork fields are fixed, hash-only diagnostics produced by
     # the loop. They must survive the general 16-pair trace budget even when
     # a child request also carries the full canonical routing projection.
@@ -449,6 +451,8 @@ class UsageInfo:
     prompt_cache_total_tokens: int = 0
     # A request is priced before aggregation. None remains unknown; zero is free.
     cost_usd: float | None = None
+    # Authoritative server-reported rollout budget units (Codex TokenUsage::codex_rollout_budget_units).
+    codex_rollout_budget_units: float | int | None = None
 
     def __post_init__(self) -> None:
         ordinary = self.normalized_ordinary_input_tokens
@@ -558,6 +562,7 @@ class SideQueryOptions:
     thread_id: str = ""
     turn_id: str = ""
     max_tokens: int | None = None
+    model_override: str | None = None
     use_small_fast_model: bool = False
     disable_reasoning: bool = False
     enable_prompt_cache: bool = True
@@ -567,6 +572,9 @@ class SideQueryOptions:
     web_search_indexed_web_access: bool | None = None
     web_search_allowed_domains: tuple[str, ...] = ()
     web_search_blocked_domains: tuple[str, ...] = ()
+    web_search_context_size: str | None = None
+    web_search_user_location: dict[str, Any] | None = None
+    web_search_content_types: tuple[str, ...] = ()
     output_schema: dict[str, Any] | None = None
     output_schema_name: str = "minicode_output_schema"
     # Per-attempt liveness bound. None uses the module default; 0 disables it.
@@ -1303,12 +1311,17 @@ class LLMAdapter(ABC):
         )
         started = time.monotonic()
         attempt = 0
+        adapter_request_retries = getattr(self, "_request_max_retries", None)
         max_retries = (
             max(0, int(options.max_retries))
             if options.max_retries is not None
-            else int(
-                _SIDE_QUERY_OPERATION_MAX_RETRIES.get(
-                    operation, _SIDE_QUERY_MAX_RETRIES
+            else (
+                max(0, int(adapter_request_retries))
+                if isinstance(adapter_request_retries, int) and not isinstance(adapter_request_retries, bool)
+                else int(
+                    _SIDE_QUERY_OPERATION_MAX_RETRIES.get(
+                        operation, _SIDE_QUERY_MAX_RETRIES
+                    )
                 )
             )
         )
@@ -1391,6 +1404,7 @@ class LLMAdapter(ABC):
         context: LLMSideCallContext | None = None,
         model_cost: Mapping[str, Any] | None = None,
         raw_usage: Mapping[str, Any] | None = None,
+        completed: bool = True,
     ) -> None:
         """Price the auxiliary request before adding it to its owning turn."""
         from backend.agent.provider_protocol import add_usage
@@ -1419,6 +1433,7 @@ class LLMAdapter(ABC):
             session_id=turn.cost_session_id if turn is not None else "",
             model_cost=model_cost,
             usage_reported=usage_obj is not None,
+            completed=completed,
         )
         if context is not None:
             request_record = {

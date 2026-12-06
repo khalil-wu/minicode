@@ -8,7 +8,10 @@ vi.mock("../protocol/ws-outbox", async load => ({ ...await load<typeof import(".
   sendClientCommand: vi.fn(() => true), sendClientCommandAwaitResult: mocks.command }));
 vi.mock("../hooks/useWebSocket", () => ({ getWebSocket: () => ({ sessionId: "session-test" }) }));
 vi.mock("../desktop/runtime", async load => ({ ...await load<typeof import("../desktop/runtime")>(), isDesktop: () => false, openPath: mocks.open }));
-vi.mock("./DialogService", () => ({ showConfirm: mocks.confirm }));
+vi.mock("./DialogService", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./DialogService")>();
+  return { ...actual, showConfirm: mocks.confirm };
+});
 vi.mock("../lib/open-preferred-target", () => ({ openPreferredWebLink: mocks.openLink }));
 import { useAppStore } from "../stores";
 import { HooksTab } from "./HooksTab";
@@ -167,11 +170,78 @@ it("opens the Source Help submenu and routes shortcuts and the documented guide"
   render(<SidebarLeft embedded />);
   fireEvent.click(screen.getByRole("button", { name: "打开个人资料菜单" }));
   fireEvent.click(screen.getByRole("menuitem", { name: "帮助" }));
-  expect(within(screen.getByRole("menu", { name: "帮助" })).getAllByRole("menuitem").map(item => item.textContent)).toEqual(["新增内容", "键盘快捷键", "使用指南"]);
+  const helpMenu = screen.getByRole("menu", { name: "帮助" });
+  const helpLabels = within(helpMenu).getAllByRole("menuitem").map((item) => item.textContent);
+  expect(helpLabels[0]).toBe("新增内容");
+  expect(helpLabels).toContain("完整更新日志");
+  expect(helpLabels.slice(-2)).toEqual(["键盘快捷键", "使用指南"]);
+  expect(within(helpMenu).getByTestId("whats-new-timeline").querySelectorAll("[data-changelog-version]").length).toBe(3);
   fireEvent.click(screen.getByRole("menuitem", { name: "键盘快捷键" }));
   expect(useAppStore.getState().shortcutsHelpOpen).toBe(true);
   fireEvent.click(screen.getByRole("button", { name: "打开个人资料菜单" }));
   fireEvent.click(screen.getByRole("menuitem", { name: "帮助" }));
   fireEvent.click(screen.getByRole("menuitem", { name: "使用指南" }));
-  expect(mocks.openLink).toHaveBeenCalledExactlyOnceWith("https://learn.chatgpt.com/docs/quickstart");
+  expect(mocks.openLink).not.toHaveBeenCalled();
+  expect(screen.getByTestId("quickstart-guide-dialog")).toBeTruthy();
+});
+
+it("W8FE1-03/06/07/08/09/15 & W11SET-12: renders Chronicle carousel/consent/timeline/clear, Debug DOM isolation, GlobalDictation, Standalone Diff/Plan, Handoff, BrowserExtension & MCP settings pages", async () => {
+  const { ChronicleSettingsTab } = await import("./ChronicleSettingsTab");
+  const { DebugModal } = await import("./DebugSettingsTab");
+  const { GlobalDictationPage } = await import("../dictation/GlobalDictationPage");
+  const { StandaloneDiffPage, StandalonePlanSummaryPage } = await import("./StandaloneDiffPlanPages");
+  const { BrowserHandoffPage } = await import("./BrowserHandoffPage");
+  const { BrowserExtensionSettingsTab } = await import("./BrowserExtensionSettingsTab");
+  const { McpExtensionSettingsPage } = await import("./McpExtensionSettingsPage");
+  const { McpAppGlobalViewPage } = await import("./McpAppGlobalViewPage");
+
+  // 1. W8FE1-15 + W11SET-12 Chronicle: 4-example carousel -> dual consent -> active timeline & Ask about history
+  const chronicleView = render(<ChronicleSettingsTab active />);
+  expect(screen.getByTestId("chronicle-disabled-view")).toBeTruthy();
+  expect(screen.getByTestId("chronicle-example-counter").textContent).toContain("1 / 4");
+  fireEvent.click(screen.getByTestId("chronicle-example-next"));
+  expect(screen.getByTestId("chronicle-example-counter").textContent).toContain("2 / 4");
+  fireEvent.click(screen.getByTestId("chronicle-enable-trigger"));
+  expect(screen.getByTestId("chronicle-consent-wizard")).toBeTruthy();
+  fireEvent.click(screen.getByTestId("chronicle-consent-confirm"));
+  expect(screen.getByTestId("chronicle-enabled-controls")).toBeTruthy();
+  expect(screen.getByTestId("chronicle-clear-10m")).toBeTruthy();
+  expect(screen.getByTestId("chronicle-clear-1h")).toBeTruthy();
+  expect(screen.getByTestId("chronicle-clear-1d")).toBeTruthy();
+  expect(screen.getByTestId("chronicle-clear-all")).toBeTruthy();
+  fireEvent.click(screen.getByTestId("chronicle-ask-history"));
+  expect(useAppStore.getState().draft).toContain("Chronicle");
+  chronicleView.unmount();
+
+  // 2. W8FE1-08 Debug Settings + DebugModal (DebugModal embeds DebugSettingsTab)
+  const debugView = render(<DebugModal onClose={vi.fn()} />);
+  expect(screen.getByTestId("debug-settings-tab")).toBeTruthy();
+  fireEvent.click(screen.getByTestId("debug-chrome-pages-toggle"));
+  expect(useAppStore.getState().workbenchPreferences.debugChromePages).toBe(true);
+  fireEvent.click(screen.getByTestId("debug-gpu-disableBackdropBlur"));
+  expect(useAppStore.getState().workbenchPreferences.debugGpuTearing.disableBackdropBlur).toBe(true);
+  expect(screen.getByTestId("debug-modal")).toBeTruthy();
+  debugView.unmount();
+
+  // 3. W8FE1-03 GlobalDictationPage
+  const dictationView = render(<GlobalDictationPage onClose={vi.fn()} />);
+  expect(screen.getByTestId("global-dictation-page")).toBeTruthy();
+  expect(screen.getByTestId("global-dictation-waveform")).toBeTruthy();
+  dictationView.unmount();
+
+  // 4. W8FE1-07 Standalone Diff / PlanSummary & BrowserHandoffPage
+  const routesView = render(<><StandaloneDiffPage conversationId="c1" /><StandalonePlanSummaryPage conversationId="c1" /><BrowserHandoffPage url="https://example.com" onClose={vi.fn()} /></>);
+  expect(screen.getByTestId("standalone-diff-page")).toBeTruthy();
+  expect(screen.getByTestId("standalone-plan-summary-page")).toBeTruthy();
+  expect(screen.getByTestId("browser-handoff-page")).toBeTruthy();
+  routesView.unmount();
+
+  // 5. W8FE1-09 BrowserExtensionSettingsTab & W8FE1-06 MCP Extension/Global pages
+  mocks.fetch.mockResolvedValueOnce(response({ mcp_servers: {} }));
+  const extView = render(<><BrowserExtensionSettingsTab active /><McpExtensionSettingsPage server="demo-srv" toolName="demo-tool" /><McpAppGlobalViewPage server="demo-srv" toolName="demo-tool" onClose={vi.fn()} /></>);
+  expect(screen.getByTestId("browser-extension-settings-tab")).toBeTruthy();
+  expect(screen.getByTestId("extension-perm-full-cdp")).toBeTruthy();
+  expect(screen.getByTestId("mcp-extension-settings-page")).toBeTruthy();
+  expect(screen.getByTestId("mcp-app-global-view")).toBeTruthy();
+  extView.unmount();
 });

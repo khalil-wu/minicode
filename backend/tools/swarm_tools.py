@@ -29,6 +29,24 @@ _HOST_APPROVAL_MESSAGE_TYPES = (
 )
 
 
+def _feature_flag_enabled(context: ToolExecutionContext | None, flag_name: str) -> bool:
+    if context is None:
+        return False
+    run_ctx = getattr(context, "run_context", None)
+    for cfg in (
+        getattr(getattr(run_ctx, "model_execution", None), "config", None),
+        getattr(getattr(context, "model_execution", None), "config", None),
+        getattr(context, "config", None),
+    ):
+        flags = getattr(cfg, "feature_flags", None)
+        if flags is not None and callable(getattr(flags, "enabled", None)):
+            return bool(flags.enabled(flag_name, False))
+    flags = getattr(context, "feature_flags", None)
+    if flags is not None and callable(getattr(flags, "enabled", None)):
+        return bool(flags.enabled(flag_name, False))
+    return False
+
+
 def _runtime(context: ToolExecutionContext | None) -> AgentRuntime:
     return require_runtime_from_context(context)
 
@@ -351,8 +369,10 @@ class SendMessageTool(_AgentCoordinationTool):
             recipient_record is not None
             and str(recipient_record.status or "") in _ENDED_SUBAGENT_STATUSES
         )
+        wake_on_agent_messages = _feature_flag_enabled(context, "wake_on_agent_messages")
+        should_trigger_wake = (self.delivery_mode == "trigger_turn") or (wake_on_agent_messages and recipient_record is not None)
         resume_now = recipient_ended and runtime.subagent_execution_is_finished(recipient)
-        if recipient_record is not None and self.delivery_mode == "trigger_turn":
+        if recipient_record is not None and should_trigger_wake:
             registry = context.tool_registry if context is not None else None
             if registry is None and context is not None and isinstance(context.metadata, dict):
                 registry = context.metadata.pop("_tool_registry", None)
@@ -410,8 +430,8 @@ class SendMessageTool(_AgentCoordinationTool):
             event={"type": "message", "message": payload},
         )
 
-        if resume_now and self.delivery_mode == "trigger_turn":
-            start_error = await runtime.start_subagent_mailbox_turn(recipient)
+        if resume_now and should_trigger_wake:
+            start_error = await runtime.start_subagent_mailbox_turn(recipient, wake_on_any_message=wake_on_agent_messages)
             if start_error:
                 return self._error_result(f"Recipient {recipient} could not be resumed: {start_error}")
             if start_error is not None:

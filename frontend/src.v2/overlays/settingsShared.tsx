@@ -1,5 +1,6 @@
 import React from "react";
 import type { EffortLevel, SettingsTab } from "../stores/types";
+import { desktop, type SettingsHost } from "../desktop/runtime";
 
 // ── Types ──────────────────────────────────────────────────────────────
 
@@ -339,6 +340,84 @@ export const Section = ({ title, description, showDivider = true, children }: { 
     {children}
   </section>
 );
+
+export function RemoteHostMismatchCard({
+  selectedHost,
+  windowHost,
+  locale,
+  sectionLabel,
+  onSelectHost,
+}: {
+  selectedHost: SettingsHost;
+  windowHost: SettingsHost;
+  locale: string;
+  sectionLabel?: string;
+  onSelectHost: (hostId: string) => void;
+}) {
+  const isEn = locale === "en-US";
+  const [opening, setOpening] = React.useState(false);
+  const [openError, setOpenError] = React.useState("");
+  const canOpenWindow = selectedHost.kind !== "local" && typeof desktop()?.connections?.open === "function";
+  const openRemoteWindow = async () => {
+    const opener = desktop()?.connections?.open;
+    if (!opener || opening) return;
+    setOpening(true);
+    setOpenError("");
+    try {
+      await opener(selectedHost.id);
+    } catch (reason) {
+      setOpenError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setOpening(false);
+    }
+  };
+  const backLabel = windowHost.kind === "local"
+    ? (isEn ? "Switch to Local" : "切回本机")
+    : (isEn ? `Switch to ${windowHost.displayName}` : `切回 ${windowHost.displayName}`);
+  return (
+    <section className="settings-group" data-testid="settings-cross-host-guard" data-settings-host={selectedHost.id}>
+      <div className="settings-card">
+        <div className="settings-row" style={{ alignItems: "flex-start", gap: 14 }}>
+          <div className="settings-row-copy">
+            <div className="settings-row-title">
+              {isEn
+                ? `Open ${selectedHost.displayName} window to manage ${sectionLabel || "these settings"}`
+                : `请在「${selectedHost.displayName}」主机窗口中管理${sectionLabel || "此项设置"}`}
+            </div>
+            <div className="settings-row-description">
+              {isEn
+                ? `This panel reads and writes directly on the active window's host (${windowHost.displayName}). To prevent accidental local changes while inspecting ${selectedHost.displayName}, open that remote host's window or switch back.`
+                : `此设置页直接读写当前窗口所属主机（${windowHost.kind === "local" ? "本机" : windowHost.displayName}）的配置。为避免查看远程主机「${selectedHost.displayName}」时误改本机设置，请打开该远程主机窗口或切回本机。`}
+            </div>
+            {openError && <div className="config-field-error" role="alert" style={{ marginTop: 6 }}>{openError}</div>}
+          </div>
+          <div style={{ display: "inline-flex", alignItems: "center", gap: 8, flexShrink: 0, flexWrap: "wrap" }}>
+            {canOpenWindow && (
+              <button
+                type="button"
+                className="settings-action-button"
+                data-primary="true"
+                data-testid="settings-cross-host-open-window"
+                disabled={opening}
+                onClick={() => void openRemoteWindow()}
+              >
+                {isEn ? `Open ${selectedHost.displayName} window` : `打开 ${selectedHost.displayName} 窗口`}
+              </button>
+            )}
+            <button
+              type="button"
+              className="settings-action-button"
+              data-testid="settings-cross-host-back-local"
+              onClick={() => onSelectHost(windowHost.id)}
+            >
+              {backLabel}
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}
 
 // ── Styles ─────────────────────────────────────────────────────────────
 

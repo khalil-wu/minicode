@@ -319,4 +319,46 @@ describe("observed Codex browser menu", () => {
       id: "standalone-page", conversationId: "owner", action: "focus",
     });
   });
+
+  it("W14B-HOLD-02: handles unified externalHost browser:find object payload without opening a duplicate find bar and publishes browser:find-state", async () => {
+    const states: Array<{ tabId: string; matches: number; activeMatchOrdinal: number }> = [];
+    const onState = (event: Event) => states.push((event as CustomEvent).detail);
+    window.addEventListener("browser:find-state", onState);
+    try {
+      render(<BrowserFindBar conversationId="owner" tabId="active-browser-tab" />);
+      // Object payload with externalHost=true and no explicit tabId drives active tab without opening second bar.
+      fireEvent(window, new CustomEvent("browser:find", { detail: { query: "codex", externalHost: true } }));
+      expect(screen.queryByRole("textbox", { name: "在页面中查找" })).toBeNull();
+      expect(native.pageCommand).toHaveBeenLastCalledWith({
+        id: "active-browser-tab", conversationId: "owner", action: "find", text: "codex", findNext: true, forward: true,
+      });
+
+      await act(async () => { await Promise.resolve(); });
+      act(() => {
+        for (const listener of native.pageListeners) {
+          listener({
+            type: "find-result",
+            id: "active-browser-tab",
+            conversationId: "owner",
+            findResult: { requestId: 1, activeMatchOrdinal: 2, matches: 7 },
+          });
+        }
+      });
+      expect(states.at(-1)).toMatchObject({ tabId: "active-browser-tab", activeMatchOrdinal: 2, matches: 7 });
+
+      // Stepping direction next/prev drives real findNext: false without opening second bar.
+      fireEvent(window, new CustomEvent("browser:find", { detail: { query: "codex", direction: "prev", externalHost: true } }));
+      expect(native.pageCommand).toHaveBeenLastCalledWith({
+        id: "active-browser-tab", conversationId: "owner", action: "find", text: "codex", findNext: false, forward: false,
+      });
+
+      // Closing external host clears native find session.
+      fireEvent(window, new CustomEvent("browser:find", { detail: { close: true, externalHost: true } }));
+      expect(native.pageCommand).toHaveBeenLastCalledWith({
+        id: "active-browser-tab", conversationId: "owner", action: "find", text: "", findNext: true, forward: true,
+      });
+    } finally {
+      window.removeEventListener("browser:find-state", onState);
+    }
+  });
 });

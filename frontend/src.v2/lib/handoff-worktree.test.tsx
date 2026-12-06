@@ -4,6 +4,12 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ClientCommand, CommandResultEvent } from "../protocol/events";
 import { registerWebSocketSender, rejectAllPendingCommandResults, resolveClientCommandResult } from "../protocol/ws-outbox";
 import { handoffConversationWorktree } from "./handoff-worktree";
+import {
+  clearBackgroundHandoffTask,
+  collectClientHandoffGuards,
+  getBackgroundHandoffTasks,
+  validateHandoffBranchName,
+} from "./thread-handoff-state";
 import { pushToast } from "../overlays/ToastContainer";
 
 vi.mock("../overlays/ToastContainer", () => ({ pushToast: vi.fn() }));
@@ -118,11 +124,21 @@ it("keeps dirty return-local on the existing stash and confirmation chain withou
 });
 
 it("releases the owner after an execution error so retry starts a fresh real preflight", async () => {
+  const writeText = vi.fn(async () => {});
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
   const { operation } = await start();
   await openConfirmation();
   fireEvent.click(screen.getByRole("button", { name: "移动任务" }));
   await waitFor(() => expect(commands).toHaveLength(2));
-  await act(async () => { answer(commands[1], { recovery_required: false }, "index locked", "error"); await operation; });
+  await act(async () => { answer(commands[1], { recovery_required: false }, "index locked", "error"); });
+  // W10FW8-05: Modal stays open on failure so error timeline, recovery note, and Copy button remain usable.
+  expect(screen.getByTestId("thread-handoff-modal")).toBeTruthy();
+  expect(screen.getByTestId("handoff-step-timeline")).toBeTruthy();
+  expect(screen.getByText("index locked")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "复制错误详情" }));
+  expect(writeText).toHaveBeenCalledWith("index locked");
+  fireEvent.click(screen.getAllByRole("button", { name: "关闭" }).at(-1)!);
+  await act(async () => { await operation; });
   expect(pushToast).toHaveBeenCalledExactlyOnceWith("index locked", "error", 6000);
   const retry = await start();
   expect(commands).toHaveLength(3);
@@ -149,4 +165,224 @@ it("keeps action ownership per conversation instead of serializing independent t
     answer(commands[1], { allowed: false, checks: [] }, "b running", "warning");
     await Promise.all([a.operation, b.operation]);
   });
+});
+
+it("W11UI-20: validates branch names across Git ref rules, conflicts, and default branch warnings", () => {
+  expect(validateHandoffBranchName("", { isEn: false })).toMatchObject({ valid: false, level: "error" });
+  expect(validateHandoffBranchName("feat/bad/", { isEn: false })).toMatchObject({ valid: false, level: "error" });
+  expect(validateHandoffBranchName("feat..bad", { isEn: false })).toMatchObject({ valid: false, level: "error" });
+  expect(validateHandoffBranchName("feat.lock", { isEn: false })).toMatchObject({ valid: false, level: "error" });
+  expect(validateHandoffBranchName("bad space", { isEn: false })).toMatchObject({ valid: false, level: "error" });
+  expect(validateHandoffBranchName("release", { checkedOutBranches: ["release"], isEn: false })).toMatchObject({ valid: false, level: "error" });
+  expect(validateHandoffBranchName("existing", { existingBranches: ["existing"], isEn: false })).toMatchObject({ valid: false, level: "error" });
+  expect(validateHandoffBranchName("main", { defaultBranches: ["main", "master"], isEn: false })).toMatchObject({ valid: true, level: "warning" });
+  expect(validateHandoffBranchName("codex/handoff-feature", { existingBranches: ["main"], isEn: false })).toMatchObject({ valid: true, level: "ok" });
+});
+
+it("W11UI-20: collects client-side preflight guards for streaming, uploading attachments, and queued messages", () => {
+  const guards = collectClientHandoffGuards("conv-1", {
+    conversationId: "conv-1",
+    isStreaming: true,
+    messages: [{ role: "user", queueState: "queued" }],
+    attachments: [{ status: "uploading" }],
+  });
+  expect(guards.map((g) => g.code)).toEqual([
+    "client.queued_messages",
+    "client.uploading_attachments",
+    "client.streaming",
+  ]);
+  expect(guards.find((g) => g.code === "client.streaming")?.severity).toBe("blocking");
+  expect(guards.find((g) => g.code === "client.uploading_attachments")?.severity).toBe("blocking");
+  expect(guards.find((g) => g.code === "client.queued_messages")?.severity).toBe("warning");
+});
+
+it("W11UI-20: renders multi-step execution timeline and supports continuing handoff in background", async () => {
+  const { operation } = await start("owner-bg", "worktree");
+  await openConfirmation();
+  expect(screen.getByTestId("thread-handoff-modal")).toBeTruthy();
+
+  // Mode switcher renders reuse and remote options with honest contract guard when selected
+  fireEvent.click(screen.getByRole("radio", { name: /远程 SSH 主机/ }));
+  expect(screen.getByText("已配置的远程 SSH / WSL 主机")).toBeTruthy();
+  fireEvent.click(screen.getByRole("radio", { name: /新建 Worktree/ }));
+
+  fireEvent.click(screen.getByRole("button", { name: "移动任务" }));
+  await waitFor(() => expect(commands).toHaveLength(2));
+  expect(screen.getByTestId("handoff-step-timeline")).toBeTruthy();
+
+  // Continue in background closes modal while execute completes asynchronously
+  fireEvent.click(screen.getByRole("button", { name: "在后台继续" }));
+  await waitFor(() => expect(screen.queryByTestId("thread-handoff-modal")).toBeNull());
+  expect(getBackgroundHandoffTasks()["owner-bg"]?.status).toBe("running");
+
+  await act(async () => {
+    answer(commands[1], { completed: true }, "后台移交已完成");
+    await operation;
+  });
+  expect(pushToast).toHaveBeenCalledWith("后台移交已完成", "success", 5000);
+  clearBackgroundHandoffTask("owner-bg");
+});
+
+it("W10FW8-03 + W10FW8-04: blocks reuse-worktree even when managed list is empty and keeps new-worktree branch read-only unless backend supports custom branch", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ worktrees: [] })));
+  try {
+    const { operation } = await start("owner-guard", "worktree");
+    await act(async () => answer(commands[0], {
+      allowed: true,
+      checks: [],
+      fingerprint: "fp-new",
+      dirty_action: "block",
+      reuse_branch: false,
+      destination: { branch: "codex/auto-generated" },
+    }));
+    expect(await screen.findByTestId("thread-handoff-modal")).toBeTruthy();
+
+    // W10FW8-04: default new-worktree shows read-only backend-assigned branch, never a deceptive editable input
+    expect(screen.getByTestId("handoff-readonly-branch").textContent).toBe("codex/auto-generated");
+    expect(screen.queryByRole("textbox")).toBeNull();
+
+    // W10FW8-03: switching to reuse-worktree disables Move button even when managed worktrees list is empty
+    fireEvent.click(screen.getByRole("radio", { name: /复用已有 Worktree/ }));
+    const moveBtn = screen.getByRole("button", { name: "移动任务" }) as HTMLButtonElement;
+    expect(moveBtn.disabled).toBe(true);
+    fireEvent.click(moveBtn);
+    expect(commands).toHaveLength(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    await act(async () => { await operation; });
+
+    // W10FW8-04: when backend explicitly advertises supports_custom_branch, custom branch input edits and forwards branch_name
+    const customRun = await start("owner-custom", "worktree");
+    await act(async () => answer(commands[1], {
+      allowed: true,
+      checks: [],
+      fingerprint: "fp-custom",
+      dirty_action: "block",
+      reuse_branch: false,
+      supports_custom_branch: true,
+      destination: { branch: "codex/default-branch" },
+    }));
+    const branchInput = await screen.findByLabelText("目标分支名");
+    fireEvent.change(branchInput, { target: { value: "codex/my-branch" } });
+    fireEvent.click(screen.getByRole("button", { name: "移动任务" }));
+    await waitFor(() => expect(commands).toHaveLength(3));
+    expect(commands[2]).toMatchObject({
+      type: "conversation.worktree.handoff.execute",
+      fingerprint: "fp-custom",
+      branch_name: "codex/my-branch",
+    });
+    await act(async () => {
+      answer(commands[2], { completed: true }, "done");
+      await customRun.operation;
+    });
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("W11UI-20: enables reuse-worktree when backend advertises supports_reuse_worktree, refreshes preflight fingerprint with existing_worktree_path, and executes", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({
+    worktrees: [
+      { path: "/repo/.worktrees/wt-a", branch: "codex/wt-a", repo_root: "/repo" },
+      { path: "/repo/.worktrees/wt-b", branch: "codex/wt-b", repo_root: "/repo" },
+    ],
+  })));
+  try {
+    const { operation } = await start("owner-reuse", "worktree");
+    await act(async () => answer(commands[0], {
+      allowed: true,
+      checks: [],
+      fingerprint: "fp-initial-new",
+      dirty_action: "block",
+      reuse_branch: false,
+      supports_custom_branch: true,
+      supports_reuse_worktree: true,
+      reuse_existing_worktree: false,
+      destination: { path: "/repo/.worktrees/owner-reuse", branch: "codex/owner-reuse" },
+    }));
+    expect(await screen.findByTestId("thread-handoff-modal")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("radio", { name: /复用已有 Worktree/ }));
+    const wtB = await screen.findByRole("option", { name: /codex\/wt-b/ });
+    fireEvent.click(wtB);
+    expect(screen.getByTestId("handoff-reuse-ready-hint")).toBeTruthy();
+
+    const moveBtn = screen.getByRole("button", { name: "移动任务" }) as HTMLButtonElement;
+    expect(moveBtn.disabled).toBe(false);
+    fireEvent.click(moveBtn);
+
+    // 1. Must refresh preflight with existing_worktree_path before execute so fingerprint matches backend
+    await waitFor(() => expect(commands).toHaveLength(2));
+    expect(commands[1]).toMatchObject({
+      type: "conversation.worktree.handoff.preflight",
+      conversation_id: "owner-reuse",
+      target: "worktree",
+      existing_worktree_path: "/repo/.worktrees/wt-b",
+    });
+
+    await act(async () => answer(commands[1], {
+      allowed: true,
+      checks: [],
+      fingerprint: "fp-reuse-wt-b",
+      dirty_action: "block",
+      reuse_branch: false,
+      supports_custom_branch: true,
+      supports_reuse_worktree: true,
+      reuse_existing_worktree: true,
+      destination: { path: "/repo/.worktrees/wt-b", branch: "codex/wt-b" },
+    }));
+
+    // 2. Execute forwards matching refreshed fingerprint and existing_worktree_path
+    await waitFor(() => expect(commands).toHaveLength(3));
+    expect(commands[2]).toMatchObject({
+      type: "conversation.worktree.handoff.execute",
+      conversation_id: "owner-reuse",
+      target: "worktree",
+      fingerprint: "fp-reuse-wt-b",
+      existing_worktree_path: "/repo/.worktrees/wt-b",
+    });
+
+    await act(async () => {
+      answer(commands[2], { completed: true }, "Reused managed worktree.");
+      await operation;
+    });
+    expect(pushToast).toHaveBeenCalledWith("Reused managed worktree.", "success", 5000);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("W7FE5-08: aborts compound dirty + non-dirty handoff blockers without stash confirmation, and stacks image preview zoom handlers LIFO", async () => {
+  const { registerImagePreviewZoomHandler, dispatchImagePreviewZoomCommand } = await import("../lib/image-preview-zoom");
+  const outer = vi.fn();
+  const inner = vi.fn();
+  const releaseOuter = registerImagePreviewZoomHandler(outer);
+  const releaseInner = registerImagePreviewZoomHandler(inner);
+  dispatchImagePreviewZoomCommand({ type: "step-zoom", delta: 1 });
+  expect(inner).toHaveBeenCalledWith({ type: "step-zoom", delta: 1 });
+  expect(outer).not.toHaveBeenCalled();
+  releaseInner();
+  dispatchImagePreviewZoomCommand({ type: "step-zoom", delta: -1 });
+  expect(outer).toHaveBeenCalledWith({ type: "step-zoom", delta: -1 });
+  releaseOuter();
+  outer.mockClear();
+  inner.mockClear();
+  dispatchImagePreviewZoomCommand({ type: "reset-zoom" });
+  expect(outer).not.toHaveBeenCalled();
+  expect(inner).not.toHaveBeenCalled();
+
+  const { operation } = await start("owner-compound", "worktree");
+  await act(async () => {
+    answer(commands[0], {
+      allowed: false,
+      fingerprint: "fp-compound",
+      checks: [
+        { code: "source.dirty", severity: "blocking", message: "Uncommitted changes" },
+        { code: "target.missing", severity: "blocking", message: "Target branch missing" },
+      ],
+    });
+    await operation;
+  });
+  expect(screen.queryByTestId("thread-handoff-modal")).toBeNull();
+  expect(pushToast).toHaveBeenCalledWith(expect.stringContaining("Target branch missing"), "warning", 6000);
 });

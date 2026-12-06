@@ -273,7 +273,14 @@ async def test_cua_create_browser_tab_preserves_existing_tabs_and_defaults_blank
             call_id="call-create",
         )
         assert not res1.is_error, _text_payload(res1)
-        assert broker1.result_meta == {"codex/toolSurface": {"kind": "browserUse", "backend": "iab"}}
+        assert broker1.result_meta == {
+            "codex/toolSurface": {
+                "kind": "browserUse",
+                "backend": "iab",
+                "screenshot": {"pageUrl": "https://new.example/page"},
+            },
+            "browser_use": {"url": "https://new.example/page"},
+        }
         text = _text_payload(res1)
         assert "LIFECYCLE_OK" in text
         assert "dom:agent_created_1:https://new.example/page" in text

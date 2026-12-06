@@ -8,9 +8,6 @@ import {
   GIT_STATUS_LABEL,
   treeIconStyle,
   gitBadgeStyle,
-  searchResultRowStyle,
-  searchResultNameStyle,
-  searchResultPathStyle,
 } from "./fileTreeTypes";
 import {
   isSameTreePath,
@@ -51,6 +48,9 @@ export const SearchResultRow = ({
     <div
       role="treeitem"
       tabIndex={0}
+      className="tree-node-hover file-tree-row file-tree-search-row"
+      data-selected={selected || undefined}
+      data-dir={isDir || undefined}
       aria-selected={selected}
       aria-level={1}
       data-tree-path={result.path}
@@ -69,20 +69,14 @@ export const SearchResultRow = ({
         event.preventDefault();
         onContextMenu({ x: event.clientX, y: event.clientY, path: result.path, isDir });
       }}
-      style={{
-        ...searchResultRowStyle,
-        background: selected ? "var(--surface-active)" : "transparent",
-        borderColor: selected ? "color-mix(in oklch, var(--accent-primary) 32%, transparent)" : "transparent",
-        boxShadow: selected ? "inset 2px 0 0 var(--accent-primary)" : "none",
-        cursor: "pointer",
-      }}
+      style={{ height: 22, borderRadius: 4, paddingLeft: 6 }}
     >
       <span style={{ ...treeIconStyle, color: isDir ? "var(--mc-icon-folder, var(--text-secondary))" : iconColor({ name: result.name, path: result.path, is_dir: false }) }} aria-hidden="true">
-        {isDir ? folderIcon(false, 16, result.name) : fileIcon(result.name)}
+        {isDir ? folderIcon(false, 15, result.name) : fileIcon(result.name)}
       </span>
-      <span style={{ minWidth: 0, flex: 1 }}>
-        <span style={searchResultNameStyle}>{result.name}</span>
-        <span style={searchResultPathStyle}>{parent || workspaceLabel(workingDirectory)}</span>
+      <span className="file-tree-search-copy">
+        <span className="file-tree-search-name" style={gitStatus ? { color: GIT_STATUS_COLOR[gitStatus] } : undefined}>{result.name}</span>
+        <span className="file-tree-search-path">{parent || workspaceLabel(workingDirectory)}</span>
       </span>
       {gitStatus && (
         <span style={{ ...gitBadgeStyle, color: GIT_STATUS_COLOR[gitStatus] }}>

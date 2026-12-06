@@ -1,11 +1,18 @@
 import { useI18n } from "../i18n";
 import {
   GitBranch,
+  GitMerge,
+  GitPullRequest,
+  GitPullRequestClosed,
+  GitPullRequestDraft,
   LoaderCircle,
   MessageCirclePlus,
+  Plus,
   Square,
   SquarePlus,
   SquareTerminal,
+  Trash2,
+  X,
 } from "../lib/icons";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { AnimatePresence, motion, useIsPresent } from "motion/react";
@@ -17,20 +24,46 @@ import {
   embeddedBrowserList,
   isDesktop,
   onEmbeddedBrowserEvent,
+  openExternal,
   type EmbeddedBrowserState,
 } from "../desktop/runtime";
 import { ResourceSectionChevron } from "../lib/conversation-resource-icons";
 import { agentStatusSummary, projectAgentViews } from "../lib/agent-view-model";
 import { effectiveSubagentStatus } from "../lib/collaborationDisplay";
+import { requestPullRequestSelection } from "../lib/changes-panel";
+import {
+  attachConversationPr,
+  clearLastDetachedConversationPr,
+  detachConversationPr,
+  normalizePullRequestState,
+  parsePullRequestInput,
+  undoDetachConversationPr,
+  useHideMergedPrs,
+  useLastDetachedConversationPr,
+  useLinkedConversationPrs,
+  type LinkedConversationPr,
+} from "../lib/conversation-pr-links";
+import { showConfirm } from "../overlays/DialogService";
 import { pushToast } from "../overlays/ToastContainer";
 import { stopBackgroundCommand } from "../protocol/conversation-resources";
+import { fetchWorkspacePullRequests, type WorkspacePullRequestItem } from "../protocol/workspace-prs";
 import { useAppStore } from "../stores";
 import type { BackgroundTaskEntry, SubagentState } from "../stores/types";
 import { useTurnChanges } from "./useTurnChanges";
 import { useConversationResources } from "./useConversationResources";
 import { ConversationResourcesSection } from "./ConversationResourcesSection";
 import { threadSummaryDisplayMode, threadSummarySurface } from "./thread-summary-layout";
-import { openNewSideChat } from "./openSideChat";
+import {
+  discardSideChatThread,
+  listOwnedSideChatThreads,
+  openNewSideChat,
+  reopenSideChatThread,
+  setSkipSideChatCloseConfirm,
+  shouldConfirmSideChatClose,
+  sideChatHasActiveTurn,
+  sideChatNeedsCloseConfirmation,
+  useSideChatMetaStore,
+} from "./openSideChat";
 import "./ChatContextCard.css";
 
 const SUMMARY_MOTION = {
@@ -157,7 +190,7 @@ function shouldAutoCollapseLegacySubagents(subagents: SubagentState[]): boolean 
   ));
 }
 
-function useSectionExpanded(sectionKey: "background-subagents" | "background-tasks") {
+function useSectionExpanded(sectionKey: "background-subagents" | "background-tasks" | "pull-requests") {
   const preferenceKey = `minicode.thread-summary-panel-section-expanded-${sectionKey}`;
   const [expanded, setExpandedState] = useState(() => localStorage.getItem(preferenceKey) !== "false");
   const setExpanded = (next: boolean | ((current: boolean) => boolean)) => setExpandedState((value) => {
@@ -222,6 +255,16 @@ export const ChatContextCard = ({ displayMode = threadSummaryDisplayMode(window.
   const addBackgroundTask = useAppStore((state) => state.addBackgroundTask);
   const [subagentsPersistedExpanded, setSubagentsExpanded] = useSectionExpanded("background-subagents");
   const [backgroundTasksExpanded, setBackgroundTasksExpanded] = useSectionExpanded("background-tasks");
+  const [pullRequestsExpanded, setPullRequestsExpanded] = useSectionExpanded("pull-requests");
+  const [hideMergedPrs, setHideMergedPrs] = useHideMergedPrs();
+  const manualLinkedPrs = useLinkedConversationPrs(conversationId);
+  const lastDetachedPr = useLastDetachedConversationPr(conversationId);
+  const [prAttachOpen, setPrAttachOpen] = useState(false);
+  const [prInput, setPrInput] = useState("");
+  const [prInputError, setPrInputError] = useState("");
+  const [workspacePrCandidates, setWorkspacePrCandidates] = useState<WorkspacePullRequestItem[]>([]);
+  const [workspacePrsLoading, setWorkspacePrsLoading] = useState(false);
+  const [hiddenThreadPrNumbers, setHiddenThreadPrNumbers] = useState<number[]>([]);
   const subagentsOwnerKey = summaryAutoCollapseOwnerKey(conversationId);
   const subagentsAutoCollapseState = useSyncExternalStore(
     subscribeSummaryAutoCollapse,
@@ -272,6 +315,167 @@ export const ChatContextCard = ({ displayMode = threadSummaryDisplayMode(window.
     document.addEventListener("keydown", escape);
     return () => { document.removeEventListener("pointerdown", dismiss); document.removeEventListener("keydown", escape); };
   }, [popover, setCollapsed]);
+  const sideChatsMap = useAppStore(state => state.sideChats);
+  const allConversations = useAppStore(state => state.conversations);
+  const setPullRequestsOpen = useAppStore(state => state.setPullRequestsOpen);
+  const activeSideChatId = useAppStore(state => state.activeSideChatId);
+  const sideChatUnreadIds = useSideChatMetaStore(state => state.unreadIds);
+  const [sideChatsExpanded, setSideChatsExpanded] = useState(true);
+  const isEn = locale === "en-US";
+  const currentConversationMeta = useMemo(
+    () => (conversationId ? allConversations.find((conv) => conv.id === conversationId) ?? null : null),
+    [allConversations, conversationId],
+  );
+  useEffect(() => {
+    setPrAttachOpen(false);
+    setPrInput("");
+    setPrInputError("");
+    setHiddenThreadPrNumbers([]);
+  }, [conversationId]);
+  useEffect(() => {
+    if (!prAttachOpen || !workingDirectory.trim()) return;
+    let cancelled = false;
+    setWorkspacePrsLoading(true);
+    void fetchWorkspacePullRequests(workingDirectory, "all")
+      .then((res) => {
+        if (!cancelled) setWorkspacePrCandidates(res.items ?? []);
+      })
+      .catch(() => {
+        if (!cancelled) setWorkspacePrCandidates([]);
+      })
+      .finally(() => {
+        if (!cancelled) setWorkspacePrsLoading(false);
+      });
+    return () => { cancelled = true; };
+  }, [prAttachOpen, workingDirectory]);
+  const linkedPullRequests = useMemo(() => {
+    const byNumber = new Map<number, LinkedConversationPr>();
+    for (const pr of manualLinkedPrs) {
+      byNumber.set(pr.number, pr);
+    }
+    const threadRefs = currentConversationMeta?.resourceReferences?.filter((ref) => ref.attachment_type === "pull_request") ?? [];
+    for (const ref of threadRefs) {
+      const payload = ref.payload && typeof ref.payload === "object" ? ref.payload as Record<string, unknown> : {};
+      const parsedFromUri = parsePullRequestInput(String(payload.url || ref.identity_key || ""));
+      const num = typeof payload.number === "number" ? payload.number : parsedFromUri?.number;
+      if (!num || byNumber.has(num) || hiddenThreadPrNumbers.includes(num)) continue;
+      byNumber.set(num, {
+        number: num,
+        title: String(payload.title || `PR #${num}`),
+        state: normalizePullRequestState(typeof payload.state === "string" ? payload.state : "OPEN"),
+        isDraft: Boolean(payload.isDraft || payload.is_draft),
+        url: typeof payload.url === "string" ? payload.url : parsedFromUri?.url,
+        headRefName: typeof payload.headRefName === "string" ? payload.headRefName : undefined,
+        baseRefName: typeof payload.baseRefName === "string" ? payload.baseRefName : undefined,
+        source: "thread",
+        attachedAt: ref.created_at || 0,
+      });
+    }
+    return [...byNumber.values()];
+  }, [currentConversationMeta?.resourceReferences, hiddenThreadPrNumbers, manualLinkedPrs]);
+  const mergedPullRequestCount = useMemo(
+    () => linkedPullRequests.filter((pr) => pr.state === "MERGED").length,
+    [linkedPullRequests],
+  );
+  const visiblePullRequests = useMemo(
+    () => (hideMergedPrs ? linkedPullRequests.filter((pr) => pr.state !== "MERGED") : linkedPullRequests),
+    [hideMergedPrs, linkedPullRequests],
+  );
+  const showPullRequestsSection = Boolean(conversationId)
+    && (Boolean(workspaceGit?.branch) || linkedPullRequests.length > 0 || lastDetachedPr !== null || prAttachOpen);
+  const handleAttachPrInput = () => {
+    if (!conversationId) return;
+    const parsed = parsePullRequestInput(prInput);
+    if (!parsed) {
+      setPrInputError(isEn ? "Enter a PR number (e.g. #123) or PR URL." : "请输入有效的 PR 编号（如 #123）或链接。");
+      return;
+    }
+    const matched = workspacePrCandidates.find((item) => item.number === parsed.number);
+    attachConversationPr(conversationId, {
+      number: parsed.number,
+      title: matched?.title || `PR #${parsed.number}`,
+      state: matched?.state || "OPEN",
+      isDraft: matched?.isDraft,
+      url: matched?.url || parsed.url,
+      headRefName: matched?.headRefName,
+      baseRefName: matched?.baseRefName,
+    });
+    setHiddenThreadPrNumbers((current) => current.filter((n) => n !== parsed.number));
+    setPrInput("");
+    setPrInputError("");
+    setPrAttachOpen(false);
+  };
+  const handleAttachWorkspacePr = (item: WorkspacePullRequestItem) => {
+    if (!conversationId) return;
+    attachConversationPr(conversationId, {
+      number: item.number,
+      title: item.title,
+      state: item.state,
+      isDraft: item.isDraft,
+      url: item.url,
+      headRefName: item.headRefName,
+      baseRefName: item.baseRefName,
+    });
+    setHiddenThreadPrNumbers((current) => current.filter((n) => n !== item.number));
+    setPrInput("");
+    setPrInputError("");
+    setPrAttachOpen(false);
+  };
+  const handleDetachPr = (pr: LinkedConversationPr) => {
+    if (!conversationId) return;
+    if (pr.source === "manual") {
+      detachConversationPr(conversationId, pr.number);
+      return;
+    }
+    // Thread-attached PR: record in undo stack by attaching/detaching cleanly and hiding thread projection.
+    attachConversationPr(conversationId, { ...pr, source: "manual" });
+    detachConversationPr(conversationId, pr.number);
+    setHiddenThreadPrNumbers((current) => (current.includes(pr.number) ? current : [...current, pr.number]));
+  };
+  const handleUndoDetachPr = () => {
+    if (!conversationId) return;
+    const restored = undoDetachConversationPr(conversationId);
+    if (restored) {
+      setHiddenThreadPrNumbers((current) => current.filter((n) => n !== restored.number));
+    }
+  };
+  const handleOpenPr = (pr: LinkedConversationPr) => {
+    if (pr.url) {
+      void openExternal(pr.url);
+      return;
+    }
+    requestPullRequestSelection(String(pr.number));
+    setPullRequestsOpen(true);
+  };
+  const ownedSideChats = useMemo(() => {
+    if (!conversationId) return [];
+    const byId = new Map<string, { id: string; title: string; isStreaming: boolean; unread: boolean; messageCount: number }>();
+    for (const thread of listOwnedSideChatThreads({ sideChats: sideChatsMap }, workingDirectory, conversationId)) {
+      if (!thread.messages.length && !thread.draft.trim() && !thread.isStreaming && !thread.hasHistory) continue;
+      const firstUser = thread.messages.find((msg) => msg.role === "user")?.content?.trim() || "";
+      byId.set(thread.id, {
+        id: thread.id,
+        title: firstUser ? (firstUser.length > 42 ? `${firstUser.slice(0, 42)}…` : firstUser) : tr("侧边聊天"),
+        isStreaming: Boolean(thread.isStreaming),
+        unread: Boolean(sideChatUnreadIds[thread.id]),
+        messageCount: thread.messages.length,
+      });
+    }
+    for (const conv of allConversations) {
+      if (conv.archived) continue;
+      const belongs = conv.attachedToThreadId === conversationId
+        || (conv.parentConversationId === conversationId && conv.conversationType === "side_chat");
+      if (!belongs || byId.has(conv.id)) continue;
+      byId.set(conv.id, {
+        id: conv.id,
+        title: conv.title?.trim() || tr("侧边聊天"),
+        isStreaming: conv.sessionStatus === "running",
+        unread: Boolean(conv.hasUnreadTurn || sideChatUnreadIds[conv.id]),
+        messageCount: conv.messageCount ?? 0,
+      });
+    }
+    return [...byId.values()];
+  }, [allConversations, conversationId, sideChatUnreadIds, sideChatsMap, tr, workingDirectory]);
   const agentViews = useMemo(() => projectAgentViews(subagents), [subagents]);
   const { sources, outputs } = useConversationResources(conversationId, surface !== null);
 
@@ -433,6 +637,307 @@ export const ChatContextCard = ({ displayMode = threadSummaryDisplayMode(window.
           </button>}
           </div>
         </section>}
+        {showPullRequestsSection && (
+          <section
+            className="mc-chat-context-card-section"
+            data-expanded={pullRequestsExpanded}
+            data-testid="context-card-pull-requests"
+            aria-label={isEn ? "Pull Requests" : "拉取请求"}
+          >
+            <header className="mc-chat-context-section-header">
+              <button
+                type="button"
+                className="mc-chat-context-section-title"
+                aria-expanded={pullRequestsExpanded}
+                onClick={() => setPullRequestsExpanded((value) => !value)}
+              >
+                <span>{isEn ? "Pull Requests" : "拉取请求"}</span>
+                {linkedPullRequests.length > 0 && (
+                  <span className="mc-chat-context-section-count">
+                    <span aria-hidden="true">·</span>
+                    <span>{new Intl.NumberFormat(locale).format(linkedPullRequests.length)}</span>
+                  </span>
+                )}
+                <ResourceSectionChevron size={14} className="mc-chat-context-source-disclosure" data-expanded={pullRequestsExpanded} aria-hidden="true" />
+              </button>
+              {mergedPullRequestCount > 0 && (
+                <button
+                  type="button"
+                  className="mc-chat-context-pr-filter-btn"
+                  aria-pressed={hideMergedPrs}
+                  onClick={() => setHideMergedPrs(!hideMergedPrs)}
+                >
+                  {hideMergedPrs
+                    ? (isEn ? "Show merged" : "显示已合并")
+                    : (isEn ? "Hide merged" : "隐藏已合并")}
+                </button>
+              )}
+              <button
+                type="button"
+                className="mc-chat-context-source-add"
+                aria-label={isEn ? "Attach existing pull request" : "关联已有拉取请求"}
+                title={isEn ? "Attach existing pull request" : "关联已有拉取请求"}
+                aria-expanded={prAttachOpen}
+                onClick={() => {
+                  setPullRequestsExpanded(true);
+                  setPrAttachOpen((open) => !open);
+                  setPrInputError("");
+                }}
+              >
+                <Plus size={13} aria-hidden="true" />
+              </button>
+            </header>
+            <CollapsibleSectionBody
+              expanded={pullRequestsExpanded}
+              reducedMotion={reducedMotion}
+              content={
+                <div className="mc-chat-context-section-content">
+                  {prAttachOpen && (
+                    <div className="mc-chat-context-pr-attach" data-testid="context-card-pr-attach-form">
+                      <div className="mc-chat-context-pr-attach-row">
+                        <input
+                          type="text"
+                          className="mc-chat-context-pr-input"
+                          value={prInput}
+                          aria-label={isEn ? "Pull request number or URL" : "拉取请求编号或链接"}
+                          placeholder={isEn ? "PR #123 or URL…" : "输入 PR #123 或链接…"}
+                          onChange={(event) => {
+                            setPrInput(event.target.value);
+                            if (prInputError) setPrInputError("");
+                          }}
+                          onKeyDown={(event) => {
+                            if (event.key === "Enter") {
+                              event.preventDefault();
+                              handleAttachPrInput();
+                            } else if (event.key === "Escape") {
+                              event.preventDefault();
+                              setPrAttachOpen(false);
+                            }
+                          }}
+                        />
+                        <button
+                          type="button"
+                          className="mc-chat-context-pr-submit"
+                          onClick={handleAttachPrInput}
+                        >
+                          {isEn ? "Attach" : "关联"}
+                        </button>
+                      </div>
+                      {prInputError && (
+                        <div className="mc-chat-context-pr-error" role="alert">{prInputError}</div>
+                      )}
+                      {workspacePrsLoading ? (
+                        <div className="mc-chat-context-pr-hint">
+                          {isEn ? "Loading workspace pull requests…" : "正在加载工作区拉取请求…"}
+                        </div>
+                      ) : workspacePrCandidates.length > 0 ? (
+                        <div className="mc-chat-context-pr-candidates">
+                          {workspacePrCandidates
+                            .filter((item) => !linkedPullRequests.some((linked) => linked.number === item.number))
+                            .slice(0, 5)
+                            .map((item) => (
+                              <button
+                                key={item.number}
+                                type="button"
+                                className="mc-chat-context-pr-candidate"
+                                onClick={() => handleAttachWorkspacePr(item)}
+                              >
+                                <span className="mc-chat-context-pr-num">#{item.number}</span>
+                                <span className="mc-chat-context-pr-title">{item.title}</span>
+                              </button>
+                            ))}
+                        </div>
+                      ) : null}
+                    </div>
+                  )}
+                  {visiblePullRequests.map((pr) => {
+                    const PrIcon = pr.state === "MERGED"
+                      ? GitMerge
+                      : pr.state === "CLOSED"
+                        ? GitPullRequestClosed
+                        : pr.isDraft
+                          ? GitPullRequestDraft
+                          : GitPullRequest;
+                    const stateLabel = pr.state === "MERGED"
+                      ? (isEn ? "Merged" : "已合并")
+                      : pr.state === "CLOSED"
+                        ? (isEn ? "Closed" : "已关闭")
+                        : pr.isDraft
+                          ? (isEn ? "Draft" : "草稿")
+                          : (isEn ? "Open" : "开放");
+                    return (
+                      <div key={pr.number} className="mc-chat-context-pr-row" data-pr-state={pr.state.toLowerCase()}>
+                        <button
+                          type="button"
+                          className="mc-chat-context-pr-link"
+                          aria-label={isEn ? `Open pull request #${pr.number}: ${pr.title}` : `打开拉取请求 #${pr.number}：${pr.title}`}
+                          title={pr.url || `#${pr.number} ${pr.title}`}
+                          onClick={() => handleOpenPr(pr)}
+                        >
+                          <span className="mc-chat-context-pr-icon" data-pr-state={pr.state.toLowerCase()} aria-hidden="true">
+                            <PrIcon size={14} />
+                          </span>
+                          <span className="mc-chat-context-pr-title">#{pr.number} {pr.title}</span>
+                          <span className="mc-chat-context-pr-state">{stateLabel}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="mc-chat-context-pr-remove"
+                          aria-label={isEn ? `Remove pull request #${pr.number}` : `移除关联 PR #${pr.number}`}
+                          title={isEn ? "Remove pull request association" : "取消关联此拉取请求"}
+                          onClick={() => handleDetachPr(pr)}
+                        >
+                          <X size={12} aria-hidden="true" />
+                        </button>
+                      </div>
+                    );
+                  })}
+                  {visiblePullRequests.length === 0 && !prAttachOpen && (
+                    <div className="mc-chat-context-pr-hint">
+                      {linkedPullRequests.length > 0 && hideMergedPrs
+                        ? (isEn ? `${mergedPullRequestCount} merged PR hidden` : `已隐藏 ${mergedPullRequestCount} 个已合并 PR`)
+                        : (isEn ? "No linked pull requests" : "暂无关联的拉取请求")}
+                    </div>
+                  )}
+                  {lastDetachedPr && (
+                    <div className="mc-chat-context-pr-undo" data-testid="context-card-pr-undo" role="status">
+                      <span>
+                        {isEn
+                          ? `Removed PR #${lastDetachedPr.number}`
+                          : `已取消关联 PR #${lastDetachedPr.number}`}
+                      </span>
+                      <button
+                        type="button"
+                        className="mc-chat-context-pr-undo-btn"
+                        onClick={handleUndoDetachPr}
+                      >
+                        {isEn ? "Undo" : "撤销"}
+                      </button>
+                      <button
+                        type="button"
+                        className="mc-chat-context-pr-remove"
+                        aria-label={isEn ? "Dismiss undo notice" : "关闭撤销提示"}
+                        onClick={() => conversationId && clearLastDetachedConversationPr(conversationId)}
+                      >
+                        <X size={11} aria-hidden="true" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              }
+            />
+          </section>
+        )}
+        {ownedSideChats.length > 0 && (
+          <section
+            className="mc-chat-context-card-section"
+            data-expanded={sideChatsExpanded}
+            data-testid="context-card-side-chats"
+            aria-label={locale === "en-US" ? "Side chats" : "侧边聊天列表"}
+          >
+            <header className="mc-chat-context-section-header">
+              <button
+                type="button"
+                className="mc-chat-context-section-title"
+                aria-expanded={sideChatsExpanded}
+                onClick={() => setSideChatsExpanded((value) => !value)}
+              >
+                <span>{locale === "en-US" ? "Side chats" : "侧边聊天"}</span>
+                <span className="mc-chat-context-section-count">
+                  <span aria-hidden="true">·</span>
+                  <span>{new Intl.NumberFormat(locale).format(ownedSideChats.length)}</span>
+                </span>
+                <ResourceSectionChevron size={14} className="mc-chat-context-source-disclosure" data-expanded={sideChatsExpanded} aria-hidden="true" />
+              </button>
+            </header>
+            {sideChatsExpanded && (
+              <div className="mc-chat-context-section-content">
+                {ownedSideChats.map((sc) => (
+                  <div
+                    key={sc.id}
+                    className="mc-chat-context-environment-row"
+                    data-side-chat-id={sc.id}
+                    data-active={activeSideChatId === sc.id ? "true" : undefined}
+                    style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px" }}
+                  >
+                    <button
+                      type="button"
+                      aria-label={locale === "en-US" ? `Open side chat: ${sc.title}` : `打开侧边聊天：${sc.title}`}
+                      style={{ flex: 1, minWidth: 0, display: "flex", alignItems: "center", gap: "6px", background: "transparent", border: "none", color: "inherit", textAlign: "left", padding: 0, cursor: "pointer" }}
+                      onClick={() => reopenSideChatThread(sc.id)}
+                    >
+                      {sc.isStreaming ? (
+                        <LoaderCircle size={13} className="animate-spin" aria-hidden="true" />
+                      ) : sc.unread ? (
+                        <span
+                          aria-label={locale === "en-US" ? "Unread reply" : "未读回复"}
+                          data-side-chat-unread="true"
+                          style={{ width: "7px", height: "7px", borderRadius: "50%", background: "var(--accent-primary)", flexShrink: 0 }}
+                        />
+                      ) : (
+                        <MessageCirclePlus size={13} aria-hidden="true" />
+                      )}
+                      <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{sc.title}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="mc-icon-btn"
+                      aria-label={locale === "en-US" ? `Archive side chat ${sc.title}` : `归档侧边聊天 ${sc.title}`}
+                      title={locale === "en-US" ? "Close side chat" : "关闭并清理侧边聊天"}
+                      onClick={async () => {
+                        const state = useAppStore.getState();
+                        const needsConfirm = sideChatNeedsCloseConfirmation(sc.id, state);
+                        const hasActiveTurn = sideChatHasActiveTurn(sc.id, state);
+                        if (needsConfirm && (hasActiveTurn || shouldConfirmSideChatClose())) {
+                          const isEn = locale === "en-US";
+                          const skipNext = { current: false };
+                          const confirmed = await showConfirm({
+                            title: hasActiveTurn
+                              ? (isEn ? "Stop and close side chat?" : "停止并关闭侧边聊天？")
+                              : (isEn ? "Close side chat?" : "关闭侧边聊天？"),
+                            message: (
+                              <div>
+                                <p style={{ margin: 0 }}>
+                                  {hasActiveTurn
+                                    ? (isEn
+                                      ? "This side chat has an active response or pending action. Closing it interrupts the run and permanently deletes this side chat."
+                                      : "此侧边聊天仍有正在进行的回复或待处理确认。关闭会立即中断并永久删除聊天记录。")
+                                    : (isEn
+                                      ? "Closing this side chat permanently deletes its conversation history."
+                                      : "关闭此侧边聊天将永久删除其聊天记录。")}
+                                </p>
+                                {!hasActiveTurn && (
+                                  <label style={{ display: "inline-flex", alignItems: "center", gap: 6, marginTop: 10, cursor: "pointer", fontSize: "var(--text-xs)" }}>
+                                    <input
+                                      type="checkbox"
+                                      onChange={(event) => { skipNext.current = event.target.checked; }}
+                                    />
+                                    <span>{isEn ? "Don't ask again" : "不再询问"}</span>
+                                  </label>
+                                )}
+                              </div>
+                            ),
+                            confirmLabel: isEn ? "Close side chat" : "关闭侧边聊天",
+                            cancelLabel: isEn ? "Cancel" : "取消",
+                            danger: true,
+                            initialFocus: "cancel",
+                          });
+                          if (!confirmed) return;
+                          if (skipNext.current && !hasActiveTurn) {
+                            setSkipSideChatCloseConfirm(true);
+                          }
+                        }
+                        void discardSideChatThread(sc.id);
+                      }}
+                    >
+                      <Trash2 size={12} aria-hidden="true" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
         {agentViews.length > 0 && <section
           className="mc-chat-context-card-section"
           data-expanded={effectiveSubagentsExpanded}

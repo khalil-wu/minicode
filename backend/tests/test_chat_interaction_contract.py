@@ -272,6 +272,7 @@ def test_run_command_model_schema_exposes_execution_policy_controls() -> None:
         "run_in_background",
         "yield_time_ms",
         "max_chars",
+        "max_output_tokens",
         "timeout",
         "description",
         "sandbox_permissions",

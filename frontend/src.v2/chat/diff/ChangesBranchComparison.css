@@ -3,7 +3,7 @@
   align-items: center;
   gap: 2px;
   min-width: 0;
-  height: var(--viewer-control-height, 32px);
+  height: var(--mc-control-height, 32px);
   box-sizing: border-box;
   padding: 2px;
   border: 0;
@@ -57,7 +57,8 @@
   outline: none;
 }
 .mc-changes-branch-menu-body { display: flex; flex-direction: column; gap: 6px; width: 288px; max-width: 100%; overflow: hidden; }
-.mc-changes-branch-search { display: flex; align-items: center; gap: 6px; padding: 5px 8px; color: var(--text-muted); }
+.mc-changes-branch-search { display: flex; align-items: center; gap: 6px; padding: 5px 8px; border: 1px solid transparent; border-radius: 6px; color: var(--text-muted); }
+.mc-changes-branch-search:focus-within { border-color: var(--border-focus); box-shadow: 0 0 0 2px color-mix(in oklab, var(--border-focus) 28%, transparent); }
 .mc-changes-branch-search > svg { flex: 0 0 auto; }
 .mc-changes-branch-search > input { flex: 1; min-width: 0; padding: 0; border: 0; outline: none; border-radius: 0; background: transparent; color: var(--text-primary); font: inherit; }
 .mc-changes-branch-search > input::placeholder { color: var(--text-muted); }
@@ -68,9 +69,11 @@
 .mc-changes-branch-items > button { display: flex; flex: 0 0 auto; align-items: center; gap: 6px; min-height: 30px; padding: 5px 8px; border: 0; border-radius: 5px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .mc-changes-branch-items > button:hover,
 .mc-changes-branch-items > button:focus { outline: none; background: var(--surface-hover); }
+.mc-changes-branch-items > button:focus-visible { outline: 2px solid var(--border-focus); outline-offset: -2px; background: var(--surface-hover); }
 .mc-changes-branch-items > button > svg { flex: 0 0 auto; }
 .mc-changes-branch-menu-name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .mc-changes-branch-message { display: flex; align-items: center; gap: 8px; padding: 5px 8px; color: var(--text-muted); }
 .mc-changes-branch-selected { margin-inline-start: auto; }
 .mc-changes-branch-spinner { animation: spin var(--duration-spin) linear infinite; }
 @media (prefers-reduced-motion: reduce) { html:not([data-reduced-motion="false"]) .mc-changes-branch-spinner { animation: none; } }
+html[data-reduced-motion="true"] .mc-changes-branch-spinner { animation: none; }

@@ -12,10 +12,15 @@ from urllib.parse import urlsplit
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from pydantic import BaseModel, ConfigDict, Field
 
 from backend.agent.instruction_discovery import load_project_guideline_bundle
+from backend.async_cleanup import to_thread_cancel_safe
 from backend.config import PROJECT_ROOT, STATE_ROOT, DATA_ROOT
+from backend.services.feedback_archive import install_feedback_log_handler
+
+install_feedback_log_handler()
 from backend.workspace import trust
 from backend.workspace.state import get_active_workspace_root
 from backend.services.health_service import (
@@ -30,11 +35,12 @@ from backend.services.health_service import (
 )
 
 from . import _state
+from .i18n import bind_request_locale, t_api
 from backend.services.tool_registry_factory import build_tool_registry as _build_tool_registry
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(bind_request_locale)])
 
 
 def _desktop_bridge_fingerprint() -> str:
@@ -97,15 +103,140 @@ async def doctor_status(response: Response) -> dict[str, Any]:
     return await _build_doctor_payload()
 
 
+@router.get("/api/doctor/report")
+async def doctor_structured_report(
+    response: Response,
+    feedback: bool = Query(default=False),
+    workspace: str | None = Query(default=None),
+) -> dict[str, Any]:
+    """Run bounded local structured Doctor health checks (redacted JSON + low-cardinality tags)."""
+    from backend.services.doctor_service import build_doctor_report, doctor_report_tags
+
+    response.headers["Cache-Control"] = "no-store"
+    ws_root = Path(workspace).expanduser() if workspace else get_active_workspace_root(PROJECT_ROOT).resolve()
+    report = await to_thread_cancel_safe(
+        build_doctor_report,
+        workspace_root=ws_root,
+        feedback=feedback,
+    )
+    return {"report": report, "tags": doctor_report_tags(report)}
+
+
+class FeedbackSaveHttpRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    savePath: str = Field(min_length=1)
+    classification: str = "other"
+    reason: str | None = None
+    threadId: str | None = None
+    includeLogs: bool = True
+    extraLogFiles: list[str] = Field(default_factory=list)
+    tags: dict[str, str] = Field(default_factory=dict)
+
+
+@router.post("/api/feedback/save")
+async def save_feedback_archive_http(request: FeedbackSaveHttpRequest) -> dict[str, Any]:
+    """HTTP bridge for local bounded redacted feedback ZIP export (parity with feedback/save RPC)."""
+    from backend.services.doctor_service import generate_doctor_feedback_report
+    from backend.services.feedback_archive import (
+        CONNECTIVITY_ATTACHMENT_FILENAME,
+        LOGS_ATTACHMENT_FILENAME,
+        FeedbackAttachment,
+        collect_connectivity_diagnostics,
+        compute_feedback_prompt_hash,
+        guardian_review_failures,
+        save_feedback_archive,
+        snapshot_ring_logs,
+    )
+
+    save_path = Path(request.savePath.strip())
+    if not save_path.is_absolute():
+        raise HTTPException(400, "feedback savePath must be an absolute host path")
+    if save_path.exists():
+        raise HTTPException(409, f"feedback savePath already exists: {save_path}")
+
+    tags = dict(request.tags or {})
+    attachments: list[FeedbackAttachment | Path] = []
+    if request.includeLogs:
+        ring_bytes = snapshot_ring_logs()
+        if ring_bytes:
+            attachments.append(
+                FeedbackAttachment(LOGS_ATTACHMENT_FILENAME, ring_bytes, "text/plain")
+            )
+        attachments.append(
+            FeedbackAttachment(
+                CONNECTIVITY_ATTACHMENT_FILENAME,
+                collect_connectivity_diagnostics(),
+                "text/plain",
+            )
+        )
+        guardian_bundle = await to_thread_cancel_safe(
+            guardian_review_failures,
+            [request.threadId] if request.threadId else None,
+        )
+        if guardian_bundle.get("attachment") is not None:
+            attachments.append(guardian_bundle["attachment"])
+        doctor_bundle = await generate_doctor_feedback_report(
+            workspace_root=get_active_workspace_root(PROJECT_ROOT).resolve()
+        )
+        if doctor_bundle is not None:
+            attachments.append(
+                FeedbackAttachment(
+                    doctor_bundle.filename,
+                    doctor_bundle.buffer,
+                    doctor_bundle.content_type,
+                )
+            )
+            for k, v in doctor_bundle.tags.items():
+                tags.setdefault(k, v)
+    for raw_extra in request.extraLogFiles:
+        extra_path = Path(raw_extra.strip())
+        if not extra_path.is_absolute():
+            raise HTTPException(400, f"extraLogFiles entry must be an absolute path: {raw_extra}")
+        attachments.append(extra_path)
+
+    prompt_hash = compute_feedback_prompt_hash(
+        classification=request.classification,
+        reason=request.reason,
+        thread_id=request.threadId,
+        tags=tags,
+    )
+    report_payload = {
+        "schemaVersion": 1,
+        "classification": request.classification,
+        "reason": request.reason,
+        "threadId": request.threadId,
+        "includeLogs": request.includeLogs,
+        "tags": tags,
+        "promptHash": prompt_hash,
+    }
+    try:
+        saved = await to_thread_cancel_safe(
+            save_feedback_archive,
+            save_path,
+            report_payload,
+            attachments,
+        )
+    except FileExistsError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except (ValueError, FileNotFoundError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {
+        "savedPath": str(saved),
+        "threadId": request.threadId,
+        "promptHash": prompt_hash,
+    }
+
+
 def _build_sandbox_status_payload() -> dict[str, Any]:
     from backend.permissions.context import PermissionContext
-    from backend.permissions.profiles import refresh_native_os_sandbox, sandbox_capability_for_context
+    from backend.permissions.profiles import sandbox_capability_for_context
 
-    # Initialization changes OS/runtime state. Re-probe the same default
-    # managed profile used at startup and replace its cached detection.
-    refresh_native_os_sandbox(workspace_root=PROJECT_ROOT)
+    # Single authoritative managed capability probe that also refreshes the
+    # cached native OS sandbox detection (avoiding duplicate synchronous probes).
     capability = sandbox_capability_for_context(
-        PROJECT_ROOT, PermissionContext(mode="confirm", workspace_root=PROJECT_ROOT),
+        PROJECT_ROOT,
+        PermissionContext(mode="confirm", workspace_root=PROJECT_ROOT),
+        update_native_cache=True,
     )
     available = capability["backend_available"] is True and capability["filesystem_isolated"] is True
     native_available = False
@@ -124,12 +255,12 @@ def _build_sandbox_status_payload() -> dict[str, Any]:
     network_setup_required = network_provisioning is not None and not network_provisioning["ready"]
     setup_required |= network_setup_required
     description = (
-        "Windows 代理网络需要显式初始化。" if network_setup_required
-        else "受限命令执行环境已就绪。" if available
-        else "Windows 执行环境已初始化，当前策略仍受限制。" if native_available
-        else "需要初始化 Windows 命令执行环境。" if setup_supported
-        else "Windows 隔离组件尚未安装。" if sys.platform == "win32"
-        else "当前系统没有可用的受限命令执行环境。"
+        t_api("sandbox.windows_proxy_setup_required") if network_setup_required
+        else t_api("sandbox.ready") if available
+        else t_api("sandbox.windows_initialized_restricted") if native_available
+        else t_api("sandbox.windows_setup_required") if setup_supported
+        else t_api("sandbox.windows_component_missing") if sys.platform == "win32"
+        else t_api("sandbox.unavailable")
     )
     return {
         "platform": sys.platform,

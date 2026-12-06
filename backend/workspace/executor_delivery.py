@@ -15,6 +15,7 @@ from backend.services.git_settings_service import get_git_preferences
 from backend.workspace.delivery import (
     parse_stash_list_output,
     validate_git_commit_ref,
+    validate_git_rebase_target,
     validate_git_tag_name,
     validate_stash_ref,
 )
@@ -27,17 +28,55 @@ async def _git(service, *args, allow_failure=False):
     return result.stdout.decode("utf-8", errors="replace").strip(), result.returncode, result.stderr.decode("utf-8", errors="replace").strip()
 
 
+async def _executor_git_marker_exists(service, marker: str) -> bool:
+    raw_path, code, _ = await _git(service, "rev-parse", "--git-path", marker, allow_failure=True)
+    if code != 0 or not raw_path.strip():
+        return False
+    try:
+        resolved = service.resolve(raw_path.strip())
+        return (await service.metadata(resolved)) is not None
+    except Exception:
+        return False
+
+
+async def _executor_rebase_in_progress(service) -> bool:
+    # Git-native check works identically in normal repos, linked worktrees, and subdirectories
+    # without needing sandbox filesystem metadata read access to external .git/worktrees dirs.
+    _, head_code, _ = await _git(service, "rev-parse", "--verify", "-q", "REBASE_HEAD", allow_failure=True)
+    if head_code == 0:
+        return True
+    merge_exists, apply_exists = await asyncio.gather(
+        _executor_git_marker_exists(service, "rebase-merge"),
+        _executor_git_marker_exists(service, "rebase-apply"),
+    )
+    return merge_exists or apply_exists
+
+
+async def _executor_cherry_pick_in_progress(service) -> bool:
+    _, code, _ = await _git(service, "rev-parse", "--verify", "-q", "CHERRY_PICK_HEAD", allow_failure=True)
+    if code == 0:
+        return True
+    return await _executor_git_marker_exists(service, "CHERRY_PICK_HEAD")
+
+
 async def executor_delivery_status(service, *, include_github=True, programs=None):
     root, code, error = await _git(service, "rev-parse", "--show-toplevel", allow_failure=True)
     if code:
         return {"is_git_repo": False, "error": error, "registration_id": executor_registration_id(service.context),
             "preferences": get_git_preferences().model_dump(), **service.identity()}
-    branch, remotes, upstream, log, stashes = await asyncio.gather(_git(service, "branch", "--show-current"),
-        _git(service, "remote"), _git(service, "rev-parse", "--abbrev-ref", "@{upstream}", allow_failure=True),
+    branch, remotes, upstream, log, stashes, rebase_in_progress, cherry_pick_in_progress = await asyncio.gather(
+        _git(service, "branch", "--show-current"),
+        _git(service, "remote"),
+        _git(service, "rev-parse", "--abbrev-ref", "@{upstream}", allow_failure=True),
         _git(service, "log", "-8", "--format=%h%x09%s", allow_failure=True),
-        _git(service, "stash", "list", "--format=%gd%x09%gs", allow_failure=True))
+        _git(service, "stash", "list", "--format=%gd%x09%gs", allow_failure=True),
+        _executor_rebase_in_progress(service),
+        _executor_cherry_pick_in_progress(service),
+    )
     result = {"is_git_repo": True, "repo_root": root, "branch": branch[0], "remotes": remotes[0].splitlines(),
         "upstream": upstream[0] if upstream[1] == 0 else "", "detached": not branch[0],
+        "rebase_in_progress": rebase_in_progress,
+        "cherry_pick_in_progress": cherry_pick_in_progress,
         "commits": [{"hash": row.split("\t", 1)[0], "subject": row.split("\t", 1)[1]} for row in log[0].splitlines()],
         "stashes": parse_stash_list_output(stashes[0]) if stashes[1] == 0 else [],
         "registration_id": executor_registration_id(service.context), "preferences": get_git_preferences().model_dump(), **service.identity()}
@@ -76,7 +115,7 @@ async def executor_delivery_action(service, request):
     require_workspace_registration(service, request.expected_registration_id)
     programs = await target_programs(service)
     policy, overrides = executor_git_environment(service)
-    environment = {**overrides, "GIT_TERMINAL_PROMPT": "0", "GH_PROMPT_DISABLED": "1"}
+    environment = {**overrides, "GIT_TERMINAL_PROMPT": "0", "GIT_EDITOR": "true", "GH_PROMPT_DISABLED": "1"}
     if request.action == "init":
         scope = await executor_git_write_scope(service, initialize=True)
         result = await run_workbench_command(service, [programs["git"], "init", "-b", "main"],
@@ -87,7 +126,25 @@ async def executor_delivery_action(service, request):
         raise HTTPException(409, "当前文件夹没有 Git 仓库。")
     if request.expected_branch != status["branch"]:
         raise HTTPException(409, "当前分支已经变化，请刷新后再操作。")
-    scope = await executor_git_write_scope(service)
+    worktree_mutating_actions = {
+        "branch",
+        "commit",
+        "stash_push",
+        "stash_apply",
+        "stash_pop",
+        "cherry_pick",
+        "cherry_pick_continue",
+        "cherry_pick_abort",
+        "rebase_start",
+        "rebase_continue",
+        "rebase_abort",
+        "rebase_skip",
+        "reset",
+    }
+    scope = await executor_git_write_scope(
+        service,
+        write_paths=(service.cwd,) if request.action in worktree_mutating_actions else (),
+    )
     if scope.permission_profile.enforcement is SandboxEnforcement.MANAGED:
         programs = {**programs, "__temp__": service.resolve(scope.cwd_uri).native}
     input_text = None
@@ -133,16 +190,35 @@ async def executor_delivery_action(service, request):
     elif request.action == "cherry_pick":
         commit_hash = validate_git_commit_ref(request.commit_hash)
         argv = [programs["git"], "cherry-pick", commit_hash]
+    elif request.action in {"cherry_pick_continue", "cherry_pick_abort"}:
+        if not status.get("cherry_pick_in_progress"):
+            raise HTTPException(409, "当前没有正在进行的 Cherry-pick 操作。")
+        flag = "--continue" if request.action == "cherry_pick_continue" else "--abort"
+        argv = [programs["git"], "-c", "core.editor=true", "cherry-pick", flag]
     elif request.action == "reset":
         commit_hash = validate_git_commit_ref(request.commit_hash)
         mode = "mixed" if request.reset_mode == "mixed" else "soft"
         argv = [programs["git"], "reset", f"--{mode}", commit_hash]
+    elif request.action == "rebase_start":
+        if status.get("rebase_in_progress"):
+            raise HTTPException(409, "当前已有正在进行的变基操作。")
+        target = validate_git_rebase_target(request.rebase_onto or request.base)
+        argv = [programs["git"], "-c", "core.editor=true", "rebase", "--", target]
+    elif request.action in {"rebase_continue", "rebase_abort", "rebase_skip"}:
+        if not status.get("rebase_in_progress"):
+            raise HTTPException(409, "当前没有正在进行的变基操作。")
+        flag = {
+            "rebase_continue": "--continue",
+            "rebase_abort": "--abort",
+            "rebase_skip": "--skip",
+        }[request.action]
+        argv = [programs["git"], "-c", "core.editor=true", "rebase", flag]
     elif request.action == "push":
         if not status["branch"] or request.remote not in status["remotes"]:
             raise HTTPException(422, "请选择当前仓库的远端，并切换到一个分支。")
         argv = [programs["git"], "push", *(["--force-with-lease"] if request.force_with_lease else []),
             "--set-upstream", "--", request.remote, "HEAD"]
-    else:
+    elif request.action in {"draft_pr", "create_pr"}:
         github = status["github"]
         if not github["eligible"]:
             raise HTTPException(409, "当前仓库未关联 GitHub，暂不能创建 PR。")
@@ -155,6 +231,8 @@ async def executor_delivery_action(service, request):
         argv = [programs["gh"], "pr", "create", *(["--draft"] if request.action == "draft_pr" else []), "--head", status["branch"], "--base", request.base,
             "--title", request.title, "--body-file"]
         input_text = request.body
+    else:
+        raise HTTPException(422, f"Unsupported Git delivery action: {request.action}")
     result = await run_workbench_command(service, argv, env=environment, shell_policy=policy,
         permission_scope=scope, input_text=input_text, programs=programs)
     return {"message": result.stdout.strip(), "url": result.stdout.strip() if request.action in {"draft_pr", "create_pr"} else "", **service.identity()}

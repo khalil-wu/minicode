@@ -59,3 +59,65 @@ export function toggleChangesPanel() {
   if (maximizedEditor) state.togglePanelMaximized(maximizedEditor.id);
   state.setRightStackTab("diff");
 }
+
+let pendingPullRequestTarget: string | null = null;
+let pendingPullRequestCreate = false;
+let pendingPullRequestCreateDraft: boolean | null = null;
+
+export const requestPullRequestCreate = (draft?: boolean): void => {
+  pendingPullRequestCreate = true;
+  pendingPullRequestCreateDraft = typeof draft === "boolean" ? draft : null;
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("pull-requests:open-create", { detail: { draft } }));
+  }
+};
+
+export const consumePendingPullRequestCreate = (): boolean => {
+  const current = pendingPullRequestCreate;
+  pendingPullRequestCreate = false;
+  return current;
+};
+
+export const consumePendingPullRequestCreateDraft = (): boolean | null => {
+  const current = pendingPullRequestCreateDraft;
+  pendingPullRequestCreateDraft = null;
+  return current;
+};
+
+export const requestPullRequestSelection = (pullRequest: string): void => {
+  const value = pullRequest.trim();
+  if (!value) return;
+  pendingPullRequestTarget = value;
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("pull-requests:select", { detail: { pullRequest: value } }));
+  }
+};
+
+export const consumePendingPullRequestSelection = (): string | null => {
+  const current = pendingPullRequestTarget;
+  pendingPullRequestTarget = null;
+  return current;
+};
+
+export interface ReviewDeepLinkIntent {
+  pullRequest?: string;
+  path?: string;
+  line?: number;
+  side?: "left" | "right";
+  diffFilter?: string;
+}
+
+let pendingReviewDeepLink: ReviewDeepLinkIntent | null = null;
+
+export const publishReviewDeepLink = (intent: ReviewDeepLinkIntent): void => {
+  pendingReviewDeepLink = intent;
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("review:deep-link", { detail: intent }));
+  }
+};
+
+export const consumePendingReviewDeepLink = (): ReviewDeepLinkIntent | null => {
+  const current = pendingReviewDeepLink;
+  pendingReviewDeepLink = null;
+  return current;
+};

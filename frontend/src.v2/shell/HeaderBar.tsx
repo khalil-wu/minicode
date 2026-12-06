@@ -2,17 +2,21 @@ import { useI18n } from "../i18n";
 import {
   ChevronLeft,
   ChevronRight,
+  CornerDownLeft,
   Minus,
   LoaderCircle,
   Monitor,
+  PanelBottom,
   PanelLeft,
   PanelRight,
+  PictureInPicture2,
+  Pin,
   Search,
+  SidebarHidden,
+  SidebarHiddenBadge,
   Square,
   Copy,
-  SquareTerminal,
   SquarePen,
-  Wifi,
   WifiOff,
   X,
 } from "../lib/icons";
@@ -22,12 +26,16 @@ import { getMacTitlebarInset } from "../desktop/platform";
 import { useAppStore } from "../stores";
 import { getConnectionPresentation } from "./connectionPresentation";
 import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
+import { ProjectMarkerIcon } from "../components/ProjectMarker";
 import { Folder as SourceFolder } from "../lib/codex-source-icons";
+import { formatShortcutForDisplay } from "../lib/keyboard-shortcuts";
 import { openWorkspaceFolder } from "../workspace/openWorkspaceFolder";
 import { pushToast } from "../overlays/ToastContainer";
 import { navigatePageHistory, usePageHistory } from "../lib/page-navigation";
 import { currentNewConversationOptions } from "../lib/new-conversation";
 import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
+import { useArchivedPreviewStore } from "../chat/archivedPreviewStore";
+import { useWorkbenchStatusStore } from "./workbenchStatusStore";
 
 interface HeaderBarProps {
   nativeTitlebar?: boolean;
@@ -62,7 +70,8 @@ export const HeaderBar = ({
   onToggleLeftPanel,
   onToggleRightPanel,
 }: HeaderBarProps) => {
-  const { t: tr } = useI18n();
+  const { t: tr, locale } = useI18n();
+  const isEn = locale === "en-US";
   const { preferences } = useDesktopPreferences();
   const isConnected = useAppStore((s) => s.isConnected);
   const connectionPhase = useAppStore((s) => s.connectionPhase);
@@ -71,8 +80,12 @@ export const HeaderBar = ({
   const connectionError = useAppStore((s) => s.connectionError);
   const workingDirectory = useAppStore((s) => s.workingDirectory);
   const appMode = useAppStore((state) => state.appMode);
+  const setAppMode = useAppStore((state) => state.setAppMode);
+  const shortcutBindings = useAppStore((state) => state.shortcutBindings);
   const settingsOpen = useAppStore((state) => state.settingsOpen || state.modelsOpen);
-  const toggleCommandPalette = useAppStore((s) => s.toggleCommandPalette);
+  const toggleQuickOpen = useAppStore((s) => s.toggleQuickOpen);
+  const editorCanGoBack = useWorkbenchStatusStore((s) => Boolean(s.editorSnapshot?.canGoBack));
+  const editorCanGoForward = useWorkbenchStatusStore((s) => Boolean(s.editorSnapshot?.canGoForward));
   const dockCollapsed = useAppStore((s) => s.dockCollapsed);
   const rightPanelExpanded = useAppStore((s) => s.rightPanelExpanded);
   const panelSlots = useAppStore((s) => s.panelSlots);
@@ -83,6 +96,8 @@ export const HeaderBar = ({
   const openBottomTab = useAppStore((s) => s.openBottomTab);
   const closeBottomDock = useAppStore((s) => s.closeBottomDock);
   const terminalVisible = !rightPanelExpanded && !mainPanelMaximized && !dockCollapsed && activeBottomTab === "terminal";
+  const isCodeChrome = appMode === "code" && !settingsOpen;
+  const quickOpenShortcut = formatShortcutForDisplay((shortcutBindings.globalSearch ?? ["Mod+P"]).filter(Boolean));
 
   const connection = getConnectionPresentation({
     isConnected,
@@ -94,17 +109,62 @@ export const HeaderBar = ({
     connectionError,
   }, tr);
   const projectName = workingDirectory.split(/[\\/]/).filter(Boolean).pop() || "MiniCode";
-  const conversationTitle = useAppStore((state) =>
+  const activeConversationId = useAppStore((state) => state.pendingConversationSwitchId || state.conversationId || null);
+  const hasUnreadSidebarActivity = useAppStore((state) =>
+    state.conversations.some((conversation) => (
+      conversation.id !== (state.pendingConversationSwitchId || state.conversationId)
+      && !conversation.archived
+      && (Boolean(conversation.hasUnreadTurn) || conversation.sessionStatus === "waiting")
+    )),
+  );
+  const archivedPreviewTitle = useArchivedPreviewStore((state) => state.conversation?.title);
+  const activeConversationTitle = useAppStore((state) =>
     state.conversations.find((item) => item.id === (state.pendingConversationSwitchId || state.conversationId))?.title);
+  const conversationTitle = archivedPreviewTitle ?? activeConversationTitle;
   const titleProjectName = useAppStore((state) => {
     const root = state.conversations.find((item) => item.id === (state.pendingConversationSwitchId || state.conversationId))?.workspaceRoot;
     return root ? state.recentWorkspaces.find((item) => item.path === root)?.name
       || root.split(/[\\/]/).filter(Boolean).pop() : undefined;
   });
+  const titleProjectAppearance = useAppStore((state) => {
+    const root = state.conversations.find((item) => item.id === (state.pendingConversationSwitchId || state.conversationId))?.workspaceRoot;
+    return root ? state.recentWorkspaces.find((item) => item.path === root)?.appearance : undefined;
+  });
+  const computedWindowTitle = (() => {
+    const chatTitle = conversationTitle?.trim();
+    const proj = (titleProjectName || projectName || "").trim();
+    if (chatTitle && proj && proj !== "MiniCode") return `${chatTitle} — ${proj} — MiniCode`;
+    if (chatTitle) return `${chatTitle} — MiniCode`;
+    if (proj && proj !== "MiniCode") return `${proj} — MiniCode`;
+    return "MiniCode";
+  })();
+  useEffect(() => {
+    if (typeof document !== "undefined") document.title = computedWindowTitle;
+    const setTitle = desktop()?.windowControls?.setTitle;
+    if (isDesktop() && typeof setTitle === "function") {
+      void setTitle(computedWindowTitle).catch(() => {});
+    }
+  }, [computedWindowTitle]);
   const { canGoBack, canGoForward } = usePageHistory();
   useEffect(() => {
-    const back = () => navigatePageHistory(-1);
-    const forward = () => navigatePageHistory(1);
+    const back = () => {
+      const state = useAppStore.getState();
+      const isCode = state.appMode === "code" && !(state.settingsOpen || state.modelsOpen);
+      if (isCode && useWorkbenchStatusStore.getState().editorSnapshot?.canGoBack) {
+        window.dispatchEvent(new Event("editor:navigate-back"));
+        return;
+      }
+      navigatePageHistory(-1);
+    };
+    const forward = () => {
+      const state = useAppStore.getState();
+      const isCode = state.appMode === "code" && !(state.settingsOpen || state.modelsOpen);
+      if (isCode && useWorkbenchStatusStore.getState().editorSnapshot?.canGoForward) {
+        window.dispatchEvent(new Event("editor:navigate-forward"));
+        return;
+      }
+      navigatePageHistory(1);
+    };
     window.addEventListener("navigate-back", back);
     window.addEventListener("navigate-forward", forward);
     return () => { window.removeEventListener("navigate-back", back); window.removeEventListener("navigate-forward", forward); };
@@ -124,6 +184,49 @@ export const HeaderBar = ({
     return unsubscribe;
   }, []);
   const windowMaximized = windowState.isMaximized;
+  const initialNav = runtime()?.initialNavigation;
+  const isPopout = Boolean(
+    runtime()?.windowOwnerId === "popout"
+    || initialNav?.popout
+    || (initialNav?.detached && (!initialNav.detachedKind || initialNav.detachedKind === "conversation"))
+    || windowState.isPopout,
+  );
+  const [alwaysOnTop, setAlwaysOnTop] = useState(Boolean(windowState.isAlwaysOnTop));
+  const alwaysOnTopToggledRef = useRef(false);
+  useEffect(() => {
+    if (typeof windowState.isAlwaysOnTop === "boolean" && !alwaysOnTopToggledRef.current) {
+      setAlwaysOnTop(windowState.isAlwaysOnTop);
+    }
+  }, [windowState.isAlwaysOnTop]);
+  const toggleAlwaysOnTop = () => {
+    const fn = desktop()?.windowControls?.setAlwaysOnTop;
+    if (!fn) return;
+    alwaysOnTopToggledRef.current = true;
+    void fn(!alwaysOnTop)
+      .then((next) => {
+        const pinned = Boolean(next);
+        setAlwaysOnTop(pinned);
+        setWindowState((prev) => ({ ...prev, isAlwaysOnTop: pinned }));
+      })
+      .catch((error: unknown) => pushToast(error instanceof Error ? error.message : String(error), "error"));
+  };
+  const returnPopoutToMain = () => {
+    const fn = desktop()?.windowControls?.returnToMain;
+    if (!fn) return;
+    void fn({ conversationId: activeConversationId })
+      .catch((error: unknown) => pushToast(error instanceof Error ? error.message : String(error), "error"));
+  };
+  const openConversationPopout = () => {
+    if (!activeConversationId) return;
+    const controls = desktop()?.windowControls;
+    if (!controls) return;
+    const op = controls.detachTarget
+      ? controls.detachTarget({ kind: "conversation", conversationId: activeConversationId })
+      : controls.openConversation?.(activeConversationId);
+    if (op) {
+      void op.catch((error: unknown) => pushToast(error instanceof Error ? error.message : String(error), "error"));
+    }
+  };
   const browserEditTarget = useRef<HTMLElement | null>(null);
   const editSelection = (command: string) => {
     browserEditTarget.current?.focus({ preventScroll: true });
@@ -152,30 +255,85 @@ export const HeaderBar = ({
   };
 
   return (
-    <header className="header-bar mc-header" style={nativeTitlebar ? {
+    <header className="header-bar mc-header" data-settings-open={settingsOpen ? "true" : undefined} style={nativeTitlebar ? {
       "--spacing-token-safe-header-left": `${getMacTitlebarInset(navigator.userAgent, windowState.isFullScreen) / windowState.zoomFactor + 6}px`,
     } as CSSProperties : undefined}>
       <div className="mc-header-start" style={nativeTitlebar ? { minWidth: leadingWidth } : undefined}>
         {leftPanelAvailable && (
           <IconButton
-            label={leftPanelOpen ? tr("收起左侧栏") : tr("打开左侧栏")}
+            label={leftPanelOpen
+              ? tr("收起左侧栏")
+              : hasUnreadSidebarActivity
+                ? (isEn ? "Open sidebar (unread activity)" : "打开左侧栏（有未读活动）")
+                : tr("打开左侧栏")}
             onClick={onToggleLeftPanel}
             active={leftPanelOpen}
             ariaControls={leftPanelControls}
             expanded={leftPanelOpen}
           >
-            <PanelLeft />
+            {leftPanelOpen
+              ? <PanelLeft size={16} />
+              : hasUnreadSidebarActivity
+                ? <SidebarHiddenBadge size={16} />
+                : <SidebarHidden size={16} />}
           </IconButton>
         )}
-        {nativeTitlebar && leftPanelAvailable && !leftPanelOpen && (
+        {nativeTitlebar && leftPanelAvailable && !leftPanelOpen && !isCodeChrome && (
           <IconButton label={tr("新聊天")} onClick={() => window.dispatchEvent(new Event("new-conversation"))}>
             <SquarePen />
           </IconButton>
         )}
-        <span className="mc-header-nav-group">
-          <button type="button" className="mc-titlebar-navigation" aria-label={tr("后退")} title={tr("后退")} disabled={!canGoBack} onClick={() => navigatePageHistory(-1)}><ChevronLeft size={16} /></button>
-          <button type="button" className="mc-titlebar-navigation" aria-label={tr("前进")} title={tr("前进")} disabled={!canGoForward} onClick={() => navigatePageHistory(1)}><ChevronRight size={16} /></button>
-        </span>
+        {isCodeChrome && (
+          <div className="mc-code-mode-switcher" data-testid="code-mode-switcher" role="group" aria-label={tr("工作模式")}>
+            <button
+              type="button"
+              className="mc-code-mode-pill"
+              aria-pressed={false}
+              onClick={() => setAppMode("cowork")}
+            >
+              {isEn ? "Cowork" : tr("协作")}
+            </button>
+            <button
+              type="button"
+              className="mc-code-mode-pill"
+              data-active="true"
+              aria-pressed={true}
+              onClick={() => setAppMode("code")}
+            >
+              {tr("代码")}
+            </button>
+          </div>
+        )}
+        {!(nativeTitlebar && settingsOpen) && <span className="mc-header-nav-group">
+          <button
+            type="button"
+            className="mc-titlebar-navigation"
+            aria-label={tr("后退")}
+            title={tr("后退")}
+            disabled={isCodeChrome ? !(editorCanGoBack || canGoBack) : !canGoBack}
+            onClick={() => {
+              if (isCodeChrome && editorCanGoBack) {
+                window.dispatchEvent(new Event("editor:navigate-back"));
+                return;
+              }
+              navigatePageHistory(-1);
+            }}
+          ><ChevronLeft size={16} /></button>
+          <button
+            type="button"
+            className="mc-titlebar-navigation"
+            aria-label={tr("前进")}
+            title={tr("前进")}
+            disabled={isCodeChrome ? !(editorCanGoForward || canGoForward) : !canGoForward}
+            onClick={() => {
+              if (isCodeChrome && editorCanGoForward) {
+                window.dispatchEvent(new Event("editor:navigate-forward"));
+                return;
+              }
+              navigatePageHistory(1);
+            }}
+          ><ChevronRight size={16} /></button>
+        </span>}
       </div>
 
       <div className="mc-header-center">
@@ -192,9 +350,37 @@ export const HeaderBar = ({
             }
           }}>{label}</button>)}
         </nav>}
-        {nativeTitlebar && showConversationTitle && (conversationTitle || rightPanelOpen) && (
+        {isCodeChrome ? (
+          <div className="mc-code-command-center-wrap">
+            <button
+              type="button"
+              ref={sideChatFallbackButtonRef}
+              className="mc-code-command-center"
+              data-testid="code-command-center"
+              aria-label={isEn ? `Command Center (${projectName})` : `${tr("命令面板")}（${projectName}）`}
+              title={
+                quickOpenShortcut
+                  ? (isEn
+                    ? `Search ${projectName} (files, > commands, @ symbols, # workspace symbols, : line) · ${quickOpenShortcut}`
+                    : `在 ${projectName} 中搜索文件，或输入 > 命令、@ 符号、# 项目符号、: 行号 · ${quickOpenShortcut}`)
+                  : (isEn
+                    ? `Search ${projectName} (files, > commands, @ symbols, # workspace symbols, : line)`
+                    : `在 ${projectName} 中搜索文件，或输入 > 命令、@ 符号、# 项目符号、: 行号`)
+              }
+              onClick={() => toggleQuickOpen()}
+            >
+              <Search size={13} aria-hidden="true" />
+              <span className="mc-code-command-center-label">{projectName}</span>
+              {quickOpenShortcut && <kbd className="mc-code-command-center-kbd">{quickOpenShortcut}</kbd>}
+            </button>
+          </div>
+        ) : nativeTitlebar && showConversationTitle && (conversationTitle || rightPanelOpen) && (
           <div className="mc-header-thread-title" data-static="true" title={conversationTitle?.trim() || tr("聊天")}>
-            {titleProjectName && <span className="mc-header-thread-project" title={titleProjectName} aria-hidden="true"><SourceFolder size={16} /></span>}
+            {titleProjectName && (
+              <span className="mc-header-thread-project" title={titleProjectName} aria-hidden="true">
+                {titleProjectAppearance ? <ProjectMarkerIcon appearance={titleProjectAppearance} size={16} /> : <SourceFolder size={16} />}
+              </span>
+            )}
             <span className="mc-header-thread-title-text">{conversationTitle?.trim() || tr("聊天")}</span>
           </div>
         )}
@@ -203,33 +389,32 @@ export const HeaderBar = ({
       </div>
 
       <div className="mc-header-end">
-        {appMode === "code" && !settingsOpen && <>
-        <IconButton label={tr("命令面板")} onClick={() => toggleCommandPalette()} buttonRef={sideChatFallbackButtonRef}>
-          <Search />
-        </IconButton>
-        {rightPanelAvailable && (
-          <>
-            {preferences?.showBottomPanel !== false && <IconButton
-              label={terminalVisible ? tr("关闭终端") : tr("打开终端")}
-              onClick={() => {
-                if (terminalVisible) closeBottomDock();
-                else openBottomTab("terminal");
-              }}
-              active={terminalVisible}
-              expanded={terminalVisible}
-            >
-              <SquareTerminal />
-            </IconButton>}
-            {!nativeTitlebar && <IconButton
-              label={rightPanelOpen ? tr("关闭右侧栏") : tr("打开右侧栏")}
-              onClick={onToggleRightPanel}
-              active={rightPanelOpen}
-              ariaControls={rightPanelControls}
-              expanded={rightPanelOpen}
-            >
-              <PanelRight />
-            </IconButton>}
-          </>
+        {isCodeChrome && <>
+        {rightPanelAvailable && preferences?.showBottomPanel !== false && (
+          <IconButton
+            label={terminalVisible ? tr("关闭终端") : tr("打开终端")}
+            onClick={() => {
+              if (terminalVisible) closeBottomDock();
+              else openBottomTab("terminal");
+            }}
+            active={terminalVisible}
+            expanded={terminalVisible}
+            className="mc-header-code-utility"
+          >
+            <PanelBottom />
+          </IconButton>
+        )}
+        {!nativeTitlebar && rightPanelAvailable && (
+          <IconButton
+            label={rightPanelOpen ? tr("关闭右侧栏") : tr("打开右侧栏")}
+            onClick={onToggleRightPanel}
+            active={rightPanelOpen}
+            ariaControls={rightPanelControls}
+            expanded={rightPanelOpen}
+            className="mc-header-right-toggle"
+          >
+            <PanelRight />
+          </IconButton>
         )}
         <span
           role="img"
@@ -239,7 +424,6 @@ export const HeaderBar = ({
           data-connected={isConnected ? "true" : "false"}
           data-kind={connection.kind}
         >
-          {connection.kind === "connected" && <Wifi aria-hidden="true" />}
           {connection.kind === "preview" && <Monitor aria-hidden="true" />}
           {(connection.kind === "connecting" || connection.kind === "reconnecting") && <LoaderCircle className="mc-connection-status-spinner" aria-hidden="true" />}
           {(connection.kind === "warning" || connection.kind === "failed") && <WifiOff aria-hidden="true" />}
@@ -259,6 +443,40 @@ export const HeaderBar = ({
             className="mc-header-right-toggle"
           ><PanelRight /></IconButton>}
         </>}
+        {isDesktop() && isPopout && (
+          <>
+            {typeof desktop()?.windowControls?.setAlwaysOnTop === "function" && (
+              <IconButton
+                label={alwaysOnTop ? (isEn ? "Unpin window from top" : "取消窗口置顶") : (isEn ? "Pin window on top" : "窗口置顶")}
+                onClick={toggleAlwaysOnTop}
+                active={alwaysOnTop}
+                pressed={alwaysOnTop}
+                testId="popout-always-on-top"
+              >
+                <Pin size={15} />
+              </IconButton>
+            )}
+            {typeof desktop()?.windowControls?.returnToMain === "function" && (
+              <IconButton
+                label={isEn ? "Return to main window" : "还原到主窗口"}
+                onClick={returnPopoutToMain}
+                testId="popout-return-to-main"
+              >
+                <CornerDownLeft size={15} />
+              </IconButton>
+            )}
+          </>
+        )}
+        {isDesktop() && !isPopout && !settingsOpen && activeConversationId
+          && (typeof desktop()?.windowControls?.detachTarget === "function" || typeof desktop()?.windowControls?.openConversation === "function") && (
+          <IconButton
+            label={isEn ? "Open conversation in popout window" : "在独立窗口中打开会话"}
+            onClick={openConversationPopout}
+            testId="header-popout-conversation"
+          >
+            <PictureInPicture2 size={15} />
+          </IconButton>
+        )}
         {!nativeTitlebar && isDesktop() && (
           <div className="mc-window-controls">
             <WindowControlButton label={tr("最小化")} onClick={() => desktop()?.windowControls.minimize()}>
@@ -287,6 +505,8 @@ const IconButton = ({
   expanded,
   label,
   onClick,
+  pressed,
+  testId,
 }: {
   active?: boolean;
   ariaControls?: string;
@@ -296,6 +516,8 @@ const IconButton = ({
   expanded?: boolean;
   label: string;
   onClick: () => void;
+  pressed?: boolean;
+  testId?: string;
 }) => (
   <button
     type="button"
@@ -304,6 +526,8 @@ const IconButton = ({
     aria-label={label}
     aria-controls={ariaControls}
     aria-expanded={expanded}
+    aria-pressed={pressed}
+    data-testid={testId}
     className={`btn-ghost mc-icon-button mc-header-icon-button ${className}`}
     data-active={active ? "true" : "false"}
     onClick={onClick}

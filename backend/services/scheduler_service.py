@@ -109,7 +109,14 @@ def add_scheduled_task(scheduler: Any, data: dict[str, Any], *, workspace_root: 
     # ``None`` is reserved for embedded/legacy API callers that do not expose
     # a workspace accessor. A real WebSocket session passes an empty string
     # when no folder is open and is rejected below.
-    if workspace_root == "":
+    if workspace_root == "" and not (
+        data.get("scheduler_scope") == "global"
+        and (
+            configuration.get("execution_workspace_root") == ""
+            or bool(configuration.get("projectless_base"))
+            or configuration.get("kind") == "heartbeat"
+        )
+    ):
         raise SchedulerServiceError("Open a workspace before creating a scheduled task")
     try:
         task = scheduler.add_task(

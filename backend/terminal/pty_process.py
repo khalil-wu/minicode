@@ -9,8 +9,99 @@ import struct
 import sys
 from contextlib import ExitStack
 from pathlib import Path
+from typing import Any, Callable
 
 from backend.subprocesses import spawn_exec, spawn_shell
+
+
+_TERMINAL_QUERY_RESPONSES: tuple[tuple[bytes, bytes], ...] = (
+    # Device status report: report that the terminal is operating normally.
+    (b"\x1b[5n", b"\x1b[0n"),
+    # Window-size query: report a 24-row, 80-column text area.
+    (b"\x1b[18t", b"\x1b[8;24;80t"),
+    # Cursor-position report: return row 1, column 1.
+    (b"\x1b[6n", b"\x1b[1;1R"),
+)
+_MAX_MODE_DIGITS = 10
+_MAX_QUERY_BYTES = _MAX_MODE_DIGITS + 5
+
+
+class TerminalQueryResponder:
+    """Stateful streaming responder for blocking ANSI terminal queries.
+
+    1:1 port of ``codex-rs/sandboxing/src/terminal_queries.rs``:
+    intercepts ``\\x1b[5n``, ``\\x1b[18t``, ``\\x1b[6n``, and ``\\x1b[?<mode>$p``
+    even when split across arbitrary PTY read chunks, returns synthesized replies
+    to write back to PTY stdin, and strips matched query frames from stdout so
+    interactive CLIs never deadlock waiting for terminal probe replies.
+    """
+
+    def __init__(self) -> None:
+        self._pending = bytearray()
+
+    def process(self, data: bytes | bytearray | memoryview) -> tuple[bytes, bytes]:
+        raw = bytes(data)
+        if not self._pending and b"\x1b" not in raw:
+            return raw, b""
+
+        output = bytearray()
+        responses = bytearray()
+        pending = self._pending
+
+        for byte in raw:
+            if not pending and byte != 0x1B:
+                output.append(byte)
+                continue
+
+            if byte == 0x1B and pending:
+                output.extend(pending)
+                pending.clear()
+
+            pending.append(byte)
+            plen = len(pending)
+            if (
+                plen == 1
+                or pending == b"\x1b["
+                or (
+                    plen >= 2
+                    and pending[1] == ord("[")
+                    and not (0x40 <= byte <= 0x7E)
+                    and plen < _MAX_QUERY_BYTES
+                )
+            ):
+                continue
+
+            seq = bytes(pending)
+            matched_resp: bytes | None = None
+            for query, reply in _TERMINAL_QUERY_RESPONSES:
+                if seq == query:
+                    matched_resp = reply
+                    break
+            if matched_resp is not None:
+                responses.extend(matched_resp)
+            elif (
+                len(seq) >= 6
+                and seq.startswith(b"\x1b[?")
+                and seq.endswith(b"$p")
+                and 1 <= len(seq) - 5 <= _MAX_MODE_DIGITS
+                and all(0x30 <= b <= 0x39 for b in seq[3:-2])
+            ):
+                mode = seq[3:-2]
+                responses.extend(b"\x1b[?")
+                responses.extend(mode)
+                responses.extend(b";0$y")
+            else:
+                output.extend(pending)
+            pending.clear()
+
+        return bytes(output), bytes(responses)
+
+    def flush_pending(self) -> bytes:
+        if not self._pending:
+            return b""
+        remaining = bytes(self._pending)
+        self._pending.clear()
+        return remaining
 
 
 class _UnixPtyStdin:
@@ -43,15 +134,42 @@ class _UnixPtyStdin:
         return default
 
 
+_PTY_READ_CHUNKS_PER_TICK = 16
+_PTY_READER_HIGH_WATER_BYTES = 512 * 1024
+_PTY_READER_LOW_WATER_BYTES = 128 * 1024
+_WINDOWS_PTY_RESIZE_TIMEOUT_SECONDS = 5.0
+
+
+class _BackpressureStreamReader(asyncio.StreamReader):
+    """StreamReader that notifies its Unix PTY channel to resume reading below low-water mark."""
+
+    def __init__(self, on_resume: Callable[[], None]) -> None:
+        super().__init__()
+        self._on_resume = on_resume
+
+    async def read(self, n: int = -1) -> bytes:
+        data = await super().read(n)
+        if len(self._buffer) <= _PTY_READER_LOW_WATER_BYTES:
+            self._on_resume()
+        return data
+
+    async def readline(self) -> bytes:
+        data = await super().readline()
+        if len(self._buffer) <= _PTY_READER_LOW_WATER_BYTES:
+            self._on_resume()
+        return data
+
+
 class _UnixPtyChannel:
     """Own a single non-blocking PTY master fd so libuv/uvloop never steals reads via a duplicate write pipe."""
 
     def __init__(self, loop: asyncio.AbstractEventLoop, master_fd: int):
         self._loop = loop
         self._fd: int | None = master_fd
-        self.reader = asyncio.StreamReader()
+        self.reader = _BackpressureStreamReader(self._resume_reader_if_paused)
         self.stdin = _UnixPtyStdin(self)
         self._reader_active = False
+        self._reader_paused = False
         self._writer_active = False
         self._reader_done = False
         self._stdin_closed = False
@@ -59,6 +177,12 @@ class _UnixPtyChannel:
         self._write_error: BaseException | None = None
         self._drain_waiters: list[asyncio.Future[None]] = []
         self._closed_future: asyncio.Future[None] = loop.create_future()
+        self._query_responder = TerminalQueryResponder()
+
+    def _resume_reader_if_paused(self) -> None:
+        if self._reader_paused and not self._reader_done and self._fd is not None:
+            self._reader_paused = False
+            self.start_reader()
 
     def start_reader(self) -> None:
         if self._fd is None or self._reader_active or self._reader_done:
@@ -98,6 +222,9 @@ class _UnixPtyChannel:
     def _finish_reader(self, exc: BaseException | None) -> None:
         self._stop_reader()
         self._reader_done = True
+        trailing = self._query_responder.flush_pending()
+        if trailing:
+            self.reader.feed_data(trailing)
         if exc is None:
             self.reader.feed_eof()
         else:
@@ -115,12 +242,24 @@ class _UnixPtyChannel:
         if self._fd is None or self._reader_done:
             return
         try:
-            while True:
+            for _ in range(_PTY_READ_CHUNKS_PER_TICK):
+                if len(self.reader._buffer) >= _PTY_READER_HIGH_WATER_BYTES:
+                    self._reader_paused = True
+                    self._stop_reader()
+                    return
                 chunk = os.read(self._fd, 65536)
                 if not chunk:
                     self._finish_reader(None)
                     return
-                self.reader.feed_data(chunk)
+                filtered, responses = self._query_responder.process(chunk)
+                if responses:
+                    self.write(responses)
+                if filtered:
+                    self.reader.feed_data(filtered)
+                if len(self.reader._buffer) >= _PTY_READER_HIGH_WATER_BYTES:
+                    self._reader_paused = True
+                    self._stop_reader()
+                    return
         except BlockingIOError:
             return
         except OSError as exc:
@@ -156,10 +295,10 @@ class _UnixPtyChannel:
 
     def write(self, data: bytes | bytearray | memoryview) -> None:
         view = memoryview(data)
-        if not view or self._stdin_closed or self._fd is None or self._write_error is not None:
+        if not view or self._write_error is not None:
             return
-        if self._reader_done:
-            self._write_error = BrokenPipeError("PTY slave closed")
+        if self._stdin_closed or self._fd is None or self._reader_done:
+            self._write_error = BrokenPipeError("PTY stdin is closed")
             return
         if self._write_buf:
             self._write_buf.extend(view)
@@ -290,8 +429,10 @@ class PtyProcess:
         import fcntl
         import termios
 
+        if isinstance(cols, bool) or isinstance(rows, bool) or not (1 <= int(cols) <= 65535 and 1 <= int(rows) <= 65535):
+            raise ValueError(f"PTY resize dimensions must be integers in 1..65535, got cols={cols!r}, rows={rows!r}")
         pipe = self.stdin.get_extra_info("pipe")
-        fcntl.ioctl(pipe.fileno(), termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+        fcntl.ioctl(pipe.fileno(), termios.TIOCSWINSZ, struct.pack("HHHH", int(rows), int(cols), 0, 0))
         return True
 
 
@@ -329,18 +470,121 @@ class _WindowsPtyControl:
     async def resize(self, cols: int, rows: int):
         from backend.async_cleanup import to_thread_cancel_safe
 
+        if isinstance(cols, bool) or isinstance(rows, bool) or not (1 <= int(cols) <= 65535 and 1 <= int(rows) <= 65535):
+            raise ValueError(f"PTY resize dimensions must be integers in 1..65535, got cols={cols!r}, rows={rows!r}")
         async with self._lock:
-            return await to_thread_cancel_safe(self._resize, cols, rows)
+            try:
+                return await asyncio.wait_for(
+                    to_thread_cancel_safe(self._resize, int(cols), int(rows)),
+                    timeout=_WINDOWS_PTY_RESIZE_TIMEOUT_SECONDS,
+                )
+            except asyncio.TimeoutError as exc:
+                self._close_handles_unlocked()
+                raise TimeoutError("Windows PTY resize timed out") from exc
+
+    def _close_handles_unlocked(self):
+        for handle in (self._request_write, self._response_read):
+            try:
+                handle.close()
+            except OSError:
+                pass
 
     async def close(self):
-        async with self._lock:
-            self._request_write.close()
-            self._response_read.close()
+        try:
+            await asyncio.wait_for(self._lock.acquire(), timeout=1.0)
+        except asyncio.TimeoutError:
+            # A wedged resize worker holds the lock; close the control pipes to unblock it.
+            self._close_handles_unlocked()
+            return
+        try:
+            self._close_handles_unlocked()
+        finally:
+            self._lock.release()
+
+
+class _QueryFilteringStreamReader:
+    """Wrap an async StreamReader (e.g. Windows ConPTY pipe) with TerminalQueryResponder."""
+
+    def __init__(self, raw_reader: asyncio.StreamReader | None, stdin_writer: Any | None):
+        self._raw = raw_reader
+        self._stdin = stdin_writer
+        self._responder = TerminalQueryResponder()
+        self._buf = bytearray()
+        self._eof = raw_reader is None
+
+    async def read(self, n: int = -1) -> bytes:
+        if self._raw is None:
+            return b""
+        if n == 0:
+            return b""
+        if n < 0:
+            chunks: list[bytes] = []
+            while True:
+                part = await self.read(65536)
+                if not part:
+                    break
+                chunks.append(part)
+            return b"".join(chunks)
+        while not self._buf and not self._eof:
+            raw_chunk = await self._raw.read(max(n, 4096))
+            if not raw_chunk:
+                self._eof = True
+                trailing = self._responder.flush_pending()
+                if trailing:
+                    self._buf.extend(trailing)
+                break
+            filtered, responses = self._responder.process(raw_chunk)
+            if responses and self._stdin is not None:
+                try:
+                    self._stdin.write(responses)
+                except Exception:
+                    pass
+            if filtered:
+                self._buf.extend(filtered)
+        if not self._buf:
+            return b""
+        out = bytes(self._buf[:n])
+        del self._buf[:n]
+        return out
+
+    async def readline(self) -> bytes:
+        while True:
+            nl = self._buf.find(b"\n")
+            if nl >= 0:
+                out = bytes(self._buf[: nl + 1])
+                del self._buf[: nl + 1]
+                return out
+            if self._eof or self._raw is None:
+                out = bytes(self._buf)
+                self._buf.clear()
+                return out
+            raw_chunk = await self._raw.read(4096)
+            if not raw_chunk:
+                self._eof = True
+                trailing = self._responder.flush_pending()
+                if trailing:
+                    self._buf.extend(trailing)
+                continue
+            filtered, responses = self._responder.process(raw_chunk)
+            if responses and self._stdin is not None:
+                try:
+                    self._stdin.write(responses)
+                except Exception:
+                    pass
+            if filtered:
+                self._buf.extend(filtered)
+
+    def at_eof(self) -> bool:
+        return self._eof and not self._buf
 
 
 class _WindowsPtyProcess(PtyProcess):
     def __init__(self, process, control):
-        super().__init__(process, process.stdout, process.stdin)
+        super().__init__(
+            process,
+            _QueryFilteringStreamReader(process.stdout, process.stdin),
+            process.stdin,
+        )
         self.stderr = process.stderr
         self._control = control
 
@@ -423,6 +667,8 @@ async def spawn_pty(command: str | list[str], *, cwd: str | Path | None, env: di
         channel.start_reader()
         process = (await spawn_exec(*command, **kwargs) if isinstance(command, list)
                    else await spawn_shell(command, **kwargs))
+        if on_created is not None:
+            on_created(process)
         handed_off = True
         return PtyProcess(process, channel.reader, channel.stdin)
     finally:

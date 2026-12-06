@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import json
 import asyncio
-from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from backend.agent.elicitation import ElicitationService
@@ -20,6 +20,7 @@ class CodeCellReceipt:
     error: str
     output: list[dict]
     discarded_calls: int
+    output_segments: list[list[dict]] = field(default_factory=list)
 
 
 class CodeExecutionStore:
@@ -119,6 +120,7 @@ class CodeExecutionStore:
         ]
         for cell in remaining_cells:
             interrupted = True
+            cell.terminated = True
             cell.cancel.set()
             if not cell.task.cancelling():
                 cell.task.cancel()
@@ -148,10 +150,22 @@ class CodeExecutionStore:
             self._host_session = None
 
     def put(self, key: str, value: Any) -> None:
-        size = len(json.dumps({key: value}, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
-        total = self._bytes - self._sizes.get(key, 0) + size
+        self.commit_writes({key: value})
+
+    def commit_writes(self, writes: Mapping[str, Any]) -> None:
+        """Atomically validate and publish a completed cell's store write set."""
+        if not writes:
+            return
+        new_sizes: dict[str, int] = {}
+        total = self._bytes
+        for key, value in writes.items():
+            size = len(json.dumps({key: value}, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+            previous = new_sizes.get(key, self._sizes.get(key, 0))
+            total = total - previous + size
+            new_sizes[key] = size
         if total > 8 * 1024 * 1024:
             raise ValueError("Code-mode store exceeded 8 MiB; store artifact references instead of complete datasets.")
-        self.values[key] = value
-        self._sizes[key] = size
+        for key, value in writes.items():
+            self.values[key] = value
+            self._sizes[key] = new_sizes[key]
         self._bytes = total

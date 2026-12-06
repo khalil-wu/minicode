@@ -91,6 +91,12 @@ class ForkRegistry:
             self._records[record.fork_id] = record
 
     def _save(self) -> None:
+        if not self._records:
+            try:
+                self.path.unlink(missing_ok=True)
+            except OSError as exc:
+                logger.debug("Failed to remove empty fork registry %s: %s", self.path, exc)
+            return
         atomic_write_text(
             self.path,
             json.dumps(
@@ -108,12 +114,15 @@ class ForkRegistry:
         history_length: int,
         estimated_tokens: int,
     ) -> ForkRecord:
+        normalized_index = int(message_index)
+        if normalized_index < 0:
+            raise ValueError(f"message_index must be non-negative, got {message_index!r}")
         with file_mutation_locks([self.path]):
             self._load_unlocked()
             record = ForkRecord(
                 fork_id=f"fork_{uuid4().hex[:16]}",
                 parent_conversation_id=str(parent_conversation_id or ""),
-                message_index=int(message_index),
+                message_index=normalized_index,
                 history_length=max(0, int(history_length)),
                 estimated_tokens=max(0, int(estimated_tokens)),
             )
@@ -225,11 +234,43 @@ class ForkRegistry:
                     else:
                         retained.append(item)
                 if not path_removed:
+                    if not retained:
+                        try:
+                            registry_path.unlink(missing_ok=True)
+                        except OSError:
+                            pass
                     continue
-                payload["forks"] = retained
-                atomic_write_text(
-                    registry_path,
-                    json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
-                )
+                if not retained:
+                    try:
+                        registry_path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                else:
+                    payload["forks"] = retained
+                    atomic_write_text(
+                        registry_path,
+                        json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
+                    )
                 removed += path_removed
         return removed
+
+
+def cleanup_empty_fork_registries(root_dir: Path) -> int:
+    """Remove persisted fork registry shells that contain zero fork entries."""
+    root = Path(root_dir)
+    if not root.is_dir():
+        return 0
+    removed = 0
+    for registry_path in root.glob("*.json"):
+        with file_mutation_locks([registry_path]):
+            try:
+                payload = json.loads(registry_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if isinstance(payload, dict) and payload.get("forks") == []:
+                try:
+                    registry_path.unlink(missing_ok=True)
+                    removed += 1
+                except OSError:
+                    continue
+    return removed

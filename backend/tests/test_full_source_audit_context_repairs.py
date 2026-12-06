@@ -392,8 +392,11 @@ async def test_registered_developer_update_reaches_all_provider_wires_and_chat_c
             assert events[-1].type is StreamEventType.DONE
             wire = captured[0]["input" if api == "responses" else "messages"]
             assert wire[-1]["role"] == "developer" and marker in json.dumps(wire[-1])
-        system, _ = AnthropicAdapter._convert_messages(messages)
-        assert marker in system
+        system, anthropic_messages = AnthropicAdapter._convert_messages(messages)
+        # Mid-history developer updates stay in trailing messages to preserve
+        # Anthropic prompt-cache prefix invariance while still reaching the wire.
+        assert marker not in system
+        assert any(marker in json.dumps(item) for item in anthropic_messages)
     finally:
         await loaded.runner.shutdown("audit-complete")
         loader.clear_cache()

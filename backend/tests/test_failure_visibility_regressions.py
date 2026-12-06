@@ -112,6 +112,7 @@ def test_active_conversation_cleanup_clears_context_before_workspace_runtime() -
 
     session = SimpleNamespace(
         active_conversation_id="conversation-1",
+        ws_manager=None,
         context_builder=SimpleNamespace(clear=lambda: calls.append("context")),
         session_lifecycle=SimpleNamespace(
             clear_workspace_runtime=lambda: calls.append("workspace")

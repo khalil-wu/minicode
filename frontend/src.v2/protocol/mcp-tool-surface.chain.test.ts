@@ -6,8 +6,8 @@ import { reduceToolCallResult, reduceToolCallStart, type ToolCallRecord } from "
 import { activityKindFromToolRecord, projectTurn } from "../lib/turn-projection";
 import { mergeResumeToolCalls } from "../stores/shared-helpers";
 import { normalizeInboundServerEvent } from "./server-event-validation";
-import { mcpBrowserPageUrl, mcpInvocationTitle, mcpToolSurface, type McpToolSource } from "./mcp-tool-source";
-import { mcpCallFaviconPage, mcpCallIconKind, mcpCallLabel } from "../chat/cells/mcp-call-presentation";
+import { getWebMcpCallsForSummaryPanel, mcpBrowserPageUrl, mcpInvocationTitle, mcpToolSurface, mcpWebMcpCalls, type McpToolSource } from "./mcp-tool-source";
+import { mcpCallFaviconPage, mcpCallIconKind, mcpCallLabel, mcpCallWebMcpCalls } from "../chat/cells/mcp-call-presentation";
 import { isBrowserRecord, readableRecordLabel, recordInputTarget } from "../chat/cells/activityCellHelpers";
 
 const browserMeta = { "codex/toolSurface": { kind: "browserUse", backend: "chrome", browserFamily: "edge", screenshot: { pageUrl: "https://captured.example/page" } },
@@ -90,5 +90,43 @@ describe("native MCP invocation source owners", () => {
     expect(mcpCallLabel({ ...record(completedSource), args: {} })).toBe("Used Chrome");
     expect(mcpCallLabel({ ...record({ ...completedSource, result_meta: { "codex/toolSurface": { kind: "browserUse", backend: "iab" } } }), args: {} })).toBe("Used the browser");
     expect(mcpCallLabel(record({ ...pendingSource, tool: "read_GitHub_PRs" }))).toBe("Read GitHub PRs");
+  });
+
+  it("W6FE2-14: parses browser_use screenshot.pageUrl and webMcpCalls traces from codex/toolSurface", () => {
+    const webMcpSource: McpToolSource = {
+      server: "cua_repl",
+      tool: "js",
+      result_meta: {
+        browser_use: { url: "https://docs.example.com/guide" },
+        "codex/toolSurface": {
+          kind: "browserUse",
+          backend: "iab",
+          screenshot: { pageUrl: "https://docs.example.com/guide" },
+          webMcpCalls: [
+            { kind: "listTools", sourceHostname: "docs.example.com", outputJson: '["search"]', outputTruncated: false },
+            {
+              kind: "invokeTool",
+              name: "search_docs",
+              title: "Search docs",
+              readOnlyHint: true,
+              sourceHostname: "docs.example.com",
+              inputJson: '{"q":"webmcp"}',
+              inputTruncated: false,
+              outputJson: '{"hits":2}',
+              outputTruncated: false,
+            },
+          ],
+        },
+      },
+    };
+    expect(mcpBrowserPageUrl(webMcpSource)).toBe("https://docs.example.com/guide");
+    expect(mcpWebMcpCalls(webMcpSource)).toHaveLength(2);
+    expect(getWebMcpCallsForSummaryPanel(webMcpSource)[1]).toMatchObject({
+      kind: "invokeTool",
+      name: "search_docs",
+      readOnlyHint: true,
+      sourceHostname: "docs.example.com",
+    });
+    expect(mcpCallWebMcpCalls(record(webMcpSource))).toHaveLength(2);
   });
 });

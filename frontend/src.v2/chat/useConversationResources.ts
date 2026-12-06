@@ -34,27 +34,42 @@ export function useConversationResources(conversationId: string | null, active =
   const sessionId = isConnected ? getWebSocket()?.sessionId || "" : "";
   const workspaceRoot = conversationWorkspacePath(conversation);
   const live = useMemo(() => useAppStore.getState().getVisibleMessages(conversationId || undefined), [conversationId, inputsKey]);
-  const [history, setHistory] = useState<{ id: string; sessionId: string; workspaceRoot: string; messages: ChatMessage[] } | null>(null);
-  const needsHistory = Boolean(historyPage?.hasMore || (conversation?.messageCount ?? 0) > live.length
+  const [history, setHistory] = useState<{ id: string; sessionId: string; workspaceRoot: string; fetchKey: string; messages: ChatMessage[] } | null>(null);
+  const missingMessageCount = Math.max(0, (conversation?.messageCount ?? 0) - live.length);
+  const needsHistory = Boolean(historyPage?.hasMore || missingMessageCount > 0
     || live.some(message => (message.toolPage?.remaining ?? 0) > 0));
-  const pageKey = JSON.stringify([historyPage?.beforeMessageId, historyPage?.hasMore,
-    live.filter(message => message.toolPage?.remaining).map(message => [message.id, message.toolPage])]);
+  const pageKey = JSON.stringify([
+    historyPage?.beforeMessageId ?? null,
+    Boolean(historyPage?.hasMore),
+    historyPage?.hasMore ? 0 : missingMessageCount,
+    live.filter(message => (message.toolPage?.remaining ?? 0) > 0).map(message => [message.id, message.toolPage?.before, message.toolPage?.remaining, message.toolPage?.revision]),
+  ]);
   useEffect(() => {
-    if (!active || !isConnected || !conversationId || !sessionId || !needsHistory) return;
+    if (!needsHistory || !conversationId || !sessionId) {
+      setHistory(null);
+      return;
+    }
+    if (!active || !isConnected) return;
+    if (history && history.id === conversationId && history.sessionId === sessionId
+      && history.workspaceRoot === workspaceRoot && history.fetchKey === pageKey) {
+      return;
+    }
     const controller = new AbortController();
     const owner = { id: conversationId, sessionId, messages: live, historyPage, messageCount: conversation?.messageCount };
     void loadCompleteConversationMessages(owner, { signal: controller.signal }).then(messages => {
-      if (!controller.signal.aborted) setHistory({ id: owner.id, sessionId: owner.sessionId, workspaceRoot, messages });
+      if (!controller.signal.aborted) {
+        setHistory({ id: owner.id, sessionId: owner.sessionId, workspaceRoot, fetchKey: pageKey, messages });
+      }
     }).catch(error => {
       if (!controller.signal.aborted) pushToast(error instanceof Error ? error.message : String(error), "error");
     });
     return () => controller.abort();
-  }, [active, conversationId, conversation?.messageCount, isConnected, needsHistory, pageKey, sessionId, workspaceRoot]);
+  }, [active, conversationId, isConnected, needsHistory, pageKey, sessionId, workspaceRoot]);
   return useMemo(() => {
-    const messages = history?.id === conversationId && history.workspaceRoot === workspaceRoot && history.sessionId === sessionId
+    const messages = needsHistory && history?.id === conversationId && history.workspaceRoot === workspaceRoot && history.sessionId === sessionId
       ? resourceMessagesWithHistory(history.messages, live) : live;
     const inventory = collectConversationResourceProvenance(messages, { conversationId: conversationId || undefined, workspaceRoot });
     const rank = (source: typeof inventory.sources[number]) => source.kind === "web_search" ? 3 : source.kind === "mcp" ? 2 : source.kind === "url" ? 1 : 0;
     return { ...inventory, sources: conversationSourcesPresentation(inventory.sources, messages).sort((left, right) => rank(left) - rank(right)), messages, workspaceRoot };
-  }, [conversationId, history, live, sessionId, workspaceRoot]);
+  }, [conversationId, history, live, needsHistory, sessionId, workspaceRoot]);
 }

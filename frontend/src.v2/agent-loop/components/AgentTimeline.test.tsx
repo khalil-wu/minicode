@@ -300,7 +300,7 @@ describe("AgentTimeline", () => {
     const { container } = render(<AgentTimeline cells={[activity("read", "fileRead"), exec("run", "rg -n process frontend")]} renderCell={({ cell, key }) =>
       <div key={key}>{cell.id}</div>} />);
     const summary = screen.getByRole("button", { name: "已读取文件运行了命令" });
-    expect(summary.querySelector(".lucide-book-open-text")).toBeTruthy();
+    expect(summary.querySelector('[data-source-icon="book-open-light-16"]')).toBeTruthy();
     expect(summary.querySelector(".lucide-terminal-square")).toBeNull();
     expect(screen.queryByText("read")).toBeNull();
     fireEvent.click(summary);
@@ -449,7 +449,7 @@ describe("AgentTimeline", () => {
     view.rerender(<AgentTimeline cells={[...settled, read]} renderCell={renderCell} isRunning />);
     expect(screen.getByRole("button", { name: "正在思考" }).querySelector(".agent-loop-timeline-group-icon")).toBeNull();
     act(() => vi.advanceTimersByTime(1000));
-    expect(screen.getByRole("button", { name: "正在读取" }).querySelector(".lucide-book-open-text")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "正在读取" }).querySelector('[data-source-icon="book-open-light-16"]')).toBeTruthy();
     const completed = [...settled, { ...read, status: "done" }].map(cell => ({ ...cell, segmentClosed: true })) as AgentLoopProcessCell[];
     view.rerender(<AgentTimeline cells={completed} renderCell={renderCell} />);
     expect(screen.getByRole("button", { name: "已读取文件运行了命令" }).getAttribute("aria-expanded")).toBe("true");
@@ -990,5 +990,30 @@ describe("AgentTimeline wheel history guard", () => {
     timeline.getBoundingClientRect = () => ({ top: 50, height: 900 } as DOMRect);
     fireEvent.wheel(inner, { deltaY: -40 });
     expect(onHistoryStartReached).toHaveBeenCalledOnce();
+  });
+
+  it("allows reading full long thinking content without 8.75rem maxHeight or bottom mask clipping when expanded", () => {
+    const longThinking: AgentLoopProcessCell = {
+      kind: "thinking",
+      id: "long-thought",
+      content: Array.from({ length: 12 }, (_, i) => `Line ${i + 1}: detailed reasoning step`).join("\n"),
+      isStreaming: false,
+      collapsible: true,
+      createdAt: 1,
+    };
+    const { container } = render(
+      <AgentTimeline
+        cells={[longThinking, exec("after-thought", "echo done")]}
+        renderCell={renderCell}
+      />,
+    );
+    const toggle = container.querySelector<HTMLButtonElement>(".agent-loop-thinking-toggle");
+    expect(toggle).toBeTruthy();
+    fireEvent.click(toggle!);
+    const body = container.querySelector<HTMLElement>(".agent-loop-timeline-group-items");
+    expect(body).toBeTruthy();
+    expect(body!.style.maxHeight).toBe("");
+    expect(body!.style.maskImage).toBe("");
+    expect(body!.textContent).toContain("Line 12: detailed reasoning step");
   });
 });

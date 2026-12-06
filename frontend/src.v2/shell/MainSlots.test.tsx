@@ -35,6 +35,7 @@ vi.mock("../panels/FileViewerPanel", () => ({
 }));
 
 import { useAppStore } from "../stores";
+import { setCodeMainChatVisible } from "./code-main-chat";
 import { MainSlots } from "./MainSlots";
 import { SidebarLeft } from "./SidebarLeft";
 import { __resetOpenWebInBrowserForTests, subscribeBrowserRequests } from "../chat/openWebInBrowser";
@@ -443,9 +444,9 @@ describe("MainSlots", () => {
     expect(editorFrame.style.display).toBe("flex");
     expect(chatFrame.style.display).toBe("none");
     fireEvent.click(screen.getByRole("button", { name: "退出专注模式" }));
-    fireEvent.click(screen.getByRole("button", { name: "并排显示对话与文件" }));
+    act(() => setCodeMainChatVisible(true, { auxiliarySlotId: "main-editor" }));
     fireEvent.mouseDown(chatFrame);
-    fireEvent.click(screen.getByRole("button", { name: "专注当前面板" }));
+    act(() => useAppStore.getState().togglePanelMaximized("main-chat"));
     expect(chatFrame.style.display).toBe("flex");
     expect(editorFrame.style.display).toBe("none");
     expect(useAppStore.getState().panelSlots).toMatchObject([
@@ -462,7 +463,7 @@ describe("MainSlots", () => {
       { id: "main-chat", focused: false, maximized: false },
       { id: "main-editor", focused: true, maximized: false },
     ]);
-    fireEvent.click(screen.getByRole("button", { name: "专注当前面板" }));
+    act(() => useAppStore.getState().togglePanelMaximized("main-editor"));
     expect(useAppStore.getState().panelSlots[1].maximized).toBe(true);
     expect(screen.getByText("Editor pane")).toBe(editorPane);
     expect(screen.getByText("Chat pane")).toBe(chatPane);
@@ -534,12 +535,12 @@ describe("MainSlots", () => {
     const chat = screen.getByText("Chat pane");
     const editorFrame = editor.closest<HTMLElement>('[data-panel-slot-kind="editor"]')!;
     const chatFrame = chat.closest<HTMLElement>('[data-panel-slot-kind="chat"]')!;
-    fireEvent.click(screen.getByRole("button", { name: "并排显示对话与文件" }));
+    act(() => setCodeMainChatVisible(true, { auxiliarySlotId: "main-editor" }));
     expect(screen.getByRole("separator", { name: "调整主面板宽度" })).toBeTruthy();
     expect(editorFrame.style.display).toBe("flex");
     expect(chatFrame.style.display).toBe("flex");
     expect(localStorage.getItem("minicode.layout.workbench")).toBe("split");
-    fireEvent.click(screen.getByRole("button", { name: "专注当前面板" }));
+    act(() => useAppStore.getState().togglePanelMaximized("main-editor"));
     expect(editorFrame.style.display).toBe("flex");
     expect(chatFrame.style.display).toBe("none");
     fireEvent.click(screen.getByRole("button", { name: "退出专注模式" }));
@@ -768,18 +769,19 @@ it("FE-CODE-WORKSPACE-EMPTY-TOOLBAR-70: eliminates the extra 70px toolbar under 
   try {
     await screen.findByText("Editor pane");
     expect(view.container.querySelector(".mc-workbench-toolbar")).toBeNull();
-    expect(portalHost.querySelector('[aria-label="切换为单页显示"]')).toBeTruthy();
-    expect(portalHost.querySelector('[aria-label="专注当前面板"]')).toBeTruthy();
+    // W10FW2-06: Code macOS titlebar omits duplicate Columns2/Maximize2 controls while keeping previewReturnTarget.
+    expect(portalHost.querySelector('[aria-label="切换为单页显示"]')).toBeNull();
+    expect(portalHost.querySelector('[aria-label="专注当前面板"]')).toBeNull();
     expect(portalHost.querySelector('[aria-label="返回预览"]')).toBeTruthy();
 
-    // Open file, maximize focus, restore, and switch single/split: 70px extra toolbar never appears.
+    // Open file, maximize focus, restore, and switch single/split: extra toolbar never appears.
     act(() => useAppStore.setState({
       editorTabs: [{ id: "e1", path: "app.ts", content: "export {}", original: "export {}", loading: false }],
       activeTabPath: "app.ts",
     }));
     expect(view.container.querySelector(".mc-workbench-toolbar")).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "专注当前面板" }));
+    act(() => useAppStore.getState().togglePanelMaximized("main-editor"));
     expect(view.container.querySelector(".mc-workbench-toolbar")).toBeNull();
     expect(portalHost.querySelector('[aria-label="退出专注模式"]')).toBeTruthy();
     expect(portalHost.querySelector('[aria-label="打开工具面板"]')).toBeTruthy();
@@ -787,10 +789,10 @@ it("FE-CODE-WORKSPACE-EMPTY-TOOLBAR-70: eliminates the extra 70px toolbar under 
     fireEvent.click(screen.getByRole("button", { name: "退出专注模式" }));
     expect(view.container.querySelector(".mc-workbench-toolbar")).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "切换为单页显示" }));
+    act(() => setCodeMainChatVisible(false, { auxiliarySlotId: "main-editor" }));
     expect(view.container.querySelector(".mc-workbench-toolbar")).toBeNull();
     expect(useAppStore.getState().workbenchLayout).toBe("tabs");
-    fireEvent.click(screen.getByRole("button", { name: "并排显示对话与文件" }));
+    act(() => setCodeMainChatVisible(true, { auxiliarySlotId: "main-editor" }));
     expect(view.container.querySelector(".mc-workbench-toolbar")).toBeNull();
     expect(useAppStore.getState().workbenchLayout).toBe("split");
   } finally {
@@ -798,11 +800,12 @@ it("FE-CODE-WORKSPACE-EMPTY-TOOLBAR-70: eliminates the extra 70px toolbar under 
     portalHost.remove();
   }
 
-  // Non-native fallback toolbar uses compact code-workspace height flag rather than the 70px chat band.
+  // W10FW2-06: Non-native desktop Code mode omits the redundant 36px .mc-workbench-toolbar when no compact/focus strip is needed.
+  act(() => useAppStore.setState({ diffReview: null }));
   const nonNative = render(<MainSlots mode="split" />);
   try {
     await screen.findByText("Editor pane");
-    expect(nonNative.container.querySelector(".mc-workbench-toolbar")?.getAttribute("data-code-workspace")).toBe("true");
+    expect(nonNative.container.querySelector(".mc-workbench-toolbar")).toBeNull();
   } finally {
     nonNative.unmount();
     vi.restoreAllMocks();
@@ -859,23 +862,30 @@ it("FE-CODE-PRIMARY-CHAT-RIGHT-PANE: places main chat to the right of editor, pr
     expect(chatFrame.style.display).toBe("flex");
     expect(chatFrame.style.order).toBe("1");
     expect(chat.getAttribute("data-conversation-owner")).toBe("code-main-conv");
-    expect(chatFrame.querySelector(".mc-code-chat-header")?.textContent).toContain("主聊天");
+    const header = chatFrame.querySelector(".mc-code-chat-header")!;
+    expect(header.textContent).toContain("Coding Thread");
+    expect(screen.queryByRole("button", { name: "打开工具面板" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "扩大到主工作区" })).toBeNull();
+    // W10VSC-09: History dropdown lists recent chats and switches conversation on click
+    fireEvent.click(screen.getByRole("button", { name: "历史对话" }));
+    expect(screen.getByRole("menu", { name: "历史对话" })).toBeTruthy();
+    fireEvent.keyDown(screen.getByRole("menu", { name: "历史对话" }), { key: "Escape" });
 
-    // Expand and restore primary chat without unmounting ChatPane.
-    fireEvent.click(screen.getByRole("button", { name: "扩大到主工作区" }));
+    // Maximize and restore via store action without unmounting ChatPane.
+    act(() => useAppStore.getState().togglePanelMaximized("main-chat"));
     expect(editorFrame.style.display).toBe("none");
     expect(chatFrame.style.display).toBe("flex");
     expect(screen.getByTestId("chat-owner-fixture")).toBe(chat);
 
-    fireEvent.click(screen.getByRole("button", { name: "还原到侧栏" }));
+    act(() => useAppStore.getState().togglePanelMaximized("main-chat"));
     expect(editorFrame.style.display).toBe("flex");
     expect(chatFrame.style.display).toBe("flex");
 
-    // Close and reopen primary chat via code chat header + layout button.
+    // Close and reopen primary chat via code chat header + Code chat visibility helper.
     fireEvent.click(screen.getByRole("button", { name: "关闭主聊天" }));
     expect(useAppStore.getState().workbenchLayout).toBe("tabs");
     expect(chatFrame.style.display).toBe("none");
-    fireEvent.click(screen.getByRole("button", { name: "并排显示对话与文件" }));
+    act(() => setCodeMainChatVisible(true, { auxiliarySlotId: "main-editor", preserveFocus: true }));
     expect(useAppStore.getState().workbenchLayout).toBe("split");
     expect(chatFrame.style.display).toBe("flex");
     expect(screen.getByTestId("chat-owner-fixture")).toBe(chat);
@@ -919,6 +929,191 @@ it("FE-CODE-PRIMARY-CHAT-RIGHT-PANE: places main chat to the right of editor, pr
   } finally {
     view.unmount();
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("UI13-02: exposes HeaderGitActions dropdown in cowork conversation header with Commit, Push, Create branch and PR actions", () => {
+  useAppStore.setState({
+    appMode: "cowork",
+    conversationId: "conv-git",
+    workingDirectory: "/workspace/repo",
+    workspaceGit: { branch: "main", isWorktree: false, currentPath: "/workspace/repo" },
+    conversations: [{ id: "conv-git", title: "Git task", updatedAt: "2026-12-04" }],
+    panelSlots: [{ id: "main-chat", kind: "chat", label: "Chat", focused: true }],
+  });
+  const view = render(<MainSlots mode="tabs" forceChat />);
+  try {
+    const trigger = screen.getByTestId("header-git-actions-button");
+    expect(trigger.textContent).toContain("main");
+    fireEvent.click(trigger);
+    expect(screen.getByRole("menuitem", { name: "提交更改…" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "推送" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "新建分支…" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "切换分支…" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "创建 Pull Request…" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "查看 Pull Requests" })).toBeTruthy();
+
+    // Non-Git directory hides HeaderGitActions trigger (W10FW2-05).
+    act(() => useAppStore.setState({
+      workspaceGit: { branch: "", isWorktree: false, currentPath: "/workspace/repo" },
+    }));
+    expect(screen.queryByTestId("header-git-actions-button")).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+it("W10FW2-05 (UI13-02): PullRequestsModal opens Create PR form on requestPullRequestCreate and submits create_pr / draft_pr", async () => {
+  const { PullRequestsModal } = await import("../overlays/PullRequestsModal");
+  const { requestPullRequestCreate } = await import("../lib/changes-panel");
+  const deliveryCalls: Array<{ url: string; body: Record<string, unknown> }> = [];
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.includes("/api/workspace/git/prs")) {
+      return Response.json({ available: true, prs: [] });
+    }
+    if (url.includes("/api/workspace/git/branches")) {
+      return Response.json({ current: "feat/pr-form", branches: ["main", "develop", "feat/pr-form"] });
+    }
+    if (url.includes("/api/workspace/git/delivery") && init?.method === "POST") {
+      deliveryCalls.push({ url, body: JSON.parse(String(init.body)) });
+      return Response.json({ ok: true, action: "draft_pr", message: "PR created", url: "https://example.com/pr/42" });
+    }
+    return Response.json({});
+  }));
+  useAppStore.setState({
+    workingDirectory: "/workspace/repo",
+    workspaceGit: { branch: "feat/pr-form", isWorktree: false, currentPath: "/workspace/repo" },
+  });
+  requestPullRequestCreate();
+  const view = render(<PullRequestsModal open onClose={() => {}} />);
+  try {
+    const form = await screen.findByTestId("pr-create-form");
+    const titleInput = screen.getByPlaceholderText("概括本次变更") as HTMLInputElement;
+    const bodyInput = form.querySelector<HTMLTextAreaElement>("textarea")!;
+    const draftCheckbox = form.querySelector<HTMLInputElement>("input[type='checkbox']")!;
+    fireEvent.change(titleInput, { target: { value: "feat: real Create PR modal" } });
+    fireEvent.change(bodyInput, { target: { value: "Closes W10FW2-05." } });
+    fireEvent.click(draftCheckbox);
+    fireEvent.submit(form);
+    await vi.waitFor(() => expect(deliveryCalls).toHaveLength(1));
+    expect(deliveryCalls[0].url).toContain("workspace_root=%2Fworkspace%2Frepo");
+    expect(deliveryCalls[0].body).toMatchObject({
+      action: "draft_pr",
+      title: "feat: real Create PR modal",
+      body: "Closes W10FW2-05.",
+      base: "main",
+    });
+  } finally {
+    view.unmount();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("GIT-10: PullRequestsModal guards checkout with dirty-tab confirmation, refreshes Git/tree state after checkout, and prevents stale PR filter races", async () => {
+  const { PullRequestsModal } = await import("../overlays/PullRequestsModal");
+  let resolveOpenList!: (res: Response) => void;
+  let checkoutCount = 0;
+  const openPrListPromise = new Promise<Response>((resolve) => { resolveOpenList = resolve; });
+  const requestGitChangesSpy = vi.fn();
+
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input));
+    if (url.pathname === "/api/workspace/github/prs" && url.searchParams.get("state") === "open") {
+      return openPrListPromise;
+    }
+    if (url.pathname === "/api/workspace/github/prs" && url.searchParams.get("state") === "closed") {
+      return Response.json({
+        available: true,
+        eligible: true,
+        authenticated: true,
+        items: [{ number: 99, title: "Closed PR #99", state: "CLOSED", url: "https://example.com/pr/99", headRefName: "feat/pr-99", baseRefName: "main" }],
+        message: "",
+      });
+    }
+    if (url.pathname === "/api/workspace/github/prs/99") {
+      return Response.json({ number: 99, title: "Closed PR #99", state: "CLOSED", url: "https://example.com/pr/99", headRefName: "feat/pr-99", baseRefName: "main", body: "Details" });
+    }
+    if (url.pathname === "/api/workspace/github/prs/99/checkout" && init?.method === "POST") {
+      checkoutCount += 1;
+      return Response.json({ ok: true, number: 99, output: "Switched to branch feat/pr-99" });
+    }
+    if (url.pathname === "/api/workspace/git/status") {
+      return Response.json({ is_git_repo: true, branch: "feat/pr-99", modified: [], staged: [], untracked: [] });
+    }
+    return Response.json({});
+  }));
+
+  useAppStore.setState({
+    workingDirectory: "/workspace/repo",
+    editorTabs: [{ id: "dirty-1", path: "src/app.ts", content: "dirty", original: "clean", loading: false }],
+    fileTreeVersion: 1,
+    gitOverviewInvalidation: { workspaceRoot: "", version: 0 },
+    requestGitChanges: requestGitChangesSpy,
+  });
+
+  const view = render(<PullRequestsModal open onClose={() => {}} />);
+  try {
+    // Switch filter to "closed" while "open" list request is still in-flight -> stale "open" response must NOT overwrite "closed" items
+    fireEvent.click(screen.getByRole("tab", { name: "已关闭" }));
+    expect((await screen.findAllByText(/Closed PR #99/)).length).toBeGreaterThanOrEqual(1);
+
+    resolveOpenList(Response.json({
+      available: true,
+      eligible: true,
+      authenticated: true,
+      items: [{ number: 1, title: "Stale Open PR #1", state: "OPEN", url: "https://example.com/pr/1", headRefName: "feat/stale", baseRefName: "main" }],
+      message: "",
+    }));
+    await act(async () => {});
+    expect(screen.queryByText(/Stale Open PR #1/)).toBeNull();
+    expect(screen.getAllByText(/Closed PR #99/).length).toBeGreaterThanOrEqual(1);
+
+    // Checkout shows dirty-tab confirmation dialog first; confirming runs checkout and refreshes Git branch, changes, overview, and file tree
+    fireEvent.click(await screen.findByRole("button", { name: "检出分支" }));
+    expect(await screen.findByText(/检测到未保存修改/)).toBeTruthy();
+    expect(checkoutCount).toBe(0);
+    const confirmBtns = screen.getAllByRole("button", { name: "检出分支" });
+    fireEvent.click(confirmBtns[confirmBtns.length - 1]);
+
+    await vi.waitFor(() => expect(checkoutCount).toBe(1));
+    await vi.waitFor(() => expect(requestGitChangesSpy).toHaveBeenCalled());
+    expect(useAppStore.getState().workspaceGit?.branch).toBe("feat/pr-99");
+    expect(useAppStore.getState().fileTreeVersion).toBe(2);
+    expect(useAppStore.getState().gitOverviewInvalidation.version).toBe(1);
+
+    // Late fetchWorkspaceGitStatus after workspace switched must NOT overwrite the new workspace's workspaceGit
+    let resolveLateStatus!: (res: Response) => void;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/api/workspace/github/prs") {
+        return Response.json({ available: true, eligible: true, authenticated: true, items: [], message: "" });
+      }
+      if (url.pathname === "/api/workspace/github/prs/99/checkout" && init?.method === "POST") {
+        return Response.json({ ok: true, number: 99, output: "ok" });
+      }
+      if (url.pathname === "/api/workspace/git/status") {
+        return new Promise<Response>((resolve) => { resolveLateStatus = resolve; });
+      }
+      return Response.json({});
+    }));
+    fireEvent.click(await screen.findByRole("button", { name: "检出分支" }));
+    const confirmBtns2 = await screen.findAllByRole("button", { name: "检出分支" });
+    fireEvent.click(confirmBtns2[confirmBtns2.length - 1]);
+    await vi.waitFor(() => expect(resolveLateStatus).toBeTypeOf("function"));
+
+    act(() => {
+      useAppStore.setState({
+        workingDirectory: "/workspace/other-repo",
+        workspaceGit: { branch: "other-main", isWorktree: false, currentPath: "/workspace/other-repo" },
+      });
+    });
+    resolveLateStatus(Response.json({ is_git_repo: true, branch: "stale-pr-branch", modified: [], staged: [], untracked: [] }));
+    await act(async () => {});
+    expect(useAppStore.getState().workspaceGit?.branch).toBe("other-main");
+  } finally {
+    view.unmount();
     vi.unstubAllGlobals();
   }
 });

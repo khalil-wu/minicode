@@ -86,8 +86,9 @@ def test_runtime_declared_image_policy_reaches_responses_after_switch_and_cold_r
             assert ("does not support native image input" in request.content) is (expected_vision is False)
             if expected_vision is not False:
                 assert image_parts[0]["image_url"] == f"data:image/png;base64,{encoded}"
-            assert builder._history[-1].images[0]["data"] == encoded
-            assert "does not support native image input" not in builder._history[-1].content
+            history_message = next(message for message in builder._history if message.attachment_refs)
+            assert history_message.images[0]["data"] == encoded
+            assert "does not support native image input" not in history_message.content
         finally:
             await adapter.aclose()
             await text_adapter.aclose()

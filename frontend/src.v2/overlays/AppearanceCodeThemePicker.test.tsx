@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { codeThemesForVariant, loadCodeThemeSeed } from "../lib/code-themes";
+import { codeThemesForVariant, loadCodeTheme, loadCodeThemeSeed } from "../lib/code-themes";
 import { LanguageProvider } from "../i18n";
 import { AppearanceCodeThemePicker } from "./AppearanceCodeThemePicker";
 
@@ -72,4 +72,13 @@ it("selects by keyboard, keeps the controlled value and exposes the actual faile
   expect(document.activeElement).toBe(trigger);
   expect(logged).toHaveBeenCalledWith("Code theme selection failed", error);
   expect(mocks.toast).toHaveBeenCalledWith("无法应用深色代码主题", "error");
+});
+
+it("W6FE2-17: loadCodeTheme safely falls back for single-variant themes instead of throwing TypeError", async () => {
+  const draculaFallback = await loadCodeTheme("dracula", "light");
+  expect(draculaFallback.id).toBe("dracula");
+  expect(draculaFallback.variant).toBe("dark");
+  const proofFallback = await loadCodeTheme("proof", "dark");
+  expect(proofFallback.id).toBe("proof");
+  expect(proofFallback.variant).toBe("light");
 });

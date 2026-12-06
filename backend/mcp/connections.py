@@ -7,13 +7,24 @@ from copy import deepcopy
 from dataclasses import dataclass
 import time
 import threading
+import uuid
 from collections import OrderedDict
+from contextlib import suppress
 from typing import Any, Awaitable, Callable
 
-from backend.async_cleanup import _consume_task_result, raise_collected_errors
+from backend.async_cleanup import (
+    CANCELLATION_DRAIN_TIMEOUT_SECONDS,
+    _consume_task_result,
+    cancel_and_drain,
+    raise_collected_errors,
+)
 
 logger = logging.getLogger(__name__)
 NOTIFICATION_REFRESH_COOLDOWN = 5.0
+LEASE_CAPABILITY = "codex/connection-lease"
+LEASE_META_KEY = "codex/connectionLease"
+LEASE_REQUEST_TIMEOUT = 5.0
+CODEX_MCP_PROTOCOL_VERSION = "2026-07-28"
 
 
 @dataclass(frozen=True)
@@ -97,6 +108,12 @@ class MCPToolCatalog:
                     raise ConnectionError("MCP tool list changed during catalog refresh")
         except asyncio.CancelledError as exc:
             if attempted:
+                cooldown_until = loop.time() + NOTIFICATION_REFRESH_COOLDOWN
+                self.retry_after = (
+                    min(self.retry_after, cooldown_until)
+                    if self.retry_after is not None
+                    else cooldown_until
+                )
                 self.last_error = exc
             raise
         except Exception as exc:
@@ -223,14 +240,28 @@ class MCPConnection:
     async def notify_disconnect(self, server_name: str) -> None:
         for view in tuple(self.views):
             if not view.released:
-                await view.on_disconnect(server_name)
+                try:
+                    await view.on_disconnect(server_name)
+                except Exception:
+                    logger.warning(
+                        "MCP view on_disconnect callback failed for %s",
+                        server_name,
+                        exc_info=True,
+                    )
 
     async def notify_tools_changed(self, server_name: str) -> None:
         self.tool_catalog.notify_tools_changed(invalidate_cache=any(
             view.refresh_tool_list for view in self.views if not view.released))
         for view in tuple(self.views):
             if not view.released:
-                await view.on_tools_changed(server_name)
+                try:
+                    await view.on_tools_changed(server_name)
+                except Exception:
+                    logger.warning(
+                        "MCP view on_tools_changed callback failed for %s",
+                        server_name,
+                        exc_info=True,
+                    )
 
     async def _close(self) -> None:
         self.retired = True
@@ -392,20 +423,531 @@ class MCPToolCatalogCache:
 TOOL_CATALOG_CACHE = MCPToolCatalogCache()
 
 
+class _LeasedMCPClientProxy:
+    """Thread-scoped proxy over a shared 2026-07-28 MCPClient carrying a unique lease ID."""
+
+    def __init__(self, client: Any, lease: "MCPServerLease") -> None:
+        self._client = client
+        self._lease = lease
+
+    @property
+    def lease_id(self) -> str:
+        return self._lease.lease_id
+
+    @property
+    def underlying_client(self) -> Any:
+        return self._client
+
+    def _with_lease_meta(self, request_meta: dict[str, Any] | None) -> dict[str, Any] | None:
+        if not self._lease.server_tracks_leases:
+            if not request_meta or LEASE_META_KEY not in request_meta:
+                return request_meta
+            stripped = dict(request_meta)
+            stripped.pop(LEASE_META_KEY, None)
+            return stripped or None
+        merged = dict(request_meta) if request_meta else {}
+        # Host-reserved key: always overwrite any caller-supplied lease ID.
+        merged[LEASE_META_KEY] = self._lease.lease_id
+        return merged
+
+    async def _run_scoped(self, awaitable: Awaitable[Any]) -> Any:
+        task = asyncio.create_task(awaitable)
+        self._lease.track_request_task(task)
+        try:
+            return await task
+        finally:
+            self._lease.untrack_request_task(task)
+
+    async def call_tool(
+        self,
+        tool_name: str,
+        arguments: dict[str, Any] | None = None,
+        *,
+        request_owner: dict[str, Any] | None = None,
+        request_meta: dict[str, Any] | None = None,
+    ) -> Any:
+        return await self._run_scoped(
+            self._client.call_tool(
+                tool_name,
+                arguments,
+                request_owner=request_owner,
+                request_meta=self._with_lease_meta(request_meta),
+            )
+        )
+
+    async def read_resource(
+        self,
+        uri: str,
+        *,
+        request_owner: dict[str, Any] | None = None,
+        request_meta: dict[str, Any] | None = None,
+    ) -> Any:
+        return await self._run_scoped(
+            self._client.read_resource(
+                uri,
+                request_owner=request_owner,
+                request_meta=self._with_lease_meta(request_meta),
+            )
+        )
+
+    async def read_resource_result(
+        self,
+        uri: str,
+        *,
+        request_owner: dict[str, Any] | None = None,
+        request_meta: dict[str, Any] | None = None,
+    ) -> Any:
+        return await self._run_scoped(
+            self._client.read_resource_result(
+                uri,
+                request_owner=request_owner,
+                request_meta=self._with_lease_meta(request_meta),
+            )
+        )
+
+    async def close(self) -> bool:
+        await self._lease.release()
+        return True
+
+    async def finish_pending_cleanup(self) -> bool:
+        await self._lease.release()
+        return True
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._client, name)
+
+
+class _SharedPoolEntry:
+    """Process-level shared stdio connection entry (1:1 with codex-mcp Entry)."""
+
+    def __init__(
+        self,
+        *,
+        pool: "SharedMCPConnectionPool",
+        pool_key: tuple[int, Any],
+        connection: MCPConnection,
+    ) -> None:
+        self.pool = pool
+        self.pool_key = pool_key
+        self.connection = connection
+        self.owners: int = 1
+        self.sharing_declined = asyncio.Event()
+        self.sharing_negotiated = False
+        self.private_owned_by_creator = False
+        self.removed = False
+        self.subscribers: set["_SharedMCPConnection"] = set()
+        self._lock = threading.RLock()
+
+    def remove_from_pool(self) -> None:
+        self.removed = True
+        self.pool._remove_entry(self)
+
+    def try_add_owner(self) -> bool:
+        with self._lock:
+            if self.removed or self.owners <= 0 or self.sharing_declined.is_set():
+                return False
+            if self.connection.disconnected:
+                return False
+            self.owners += 1
+            return True
+
+    def release_owner(self) -> int:
+        with self._lock:
+            if self.owners > 0:
+                self.owners -= 1
+            return self.owners
+
+    async def broadcast_disconnect(self, server_name: str) -> None:
+        self.remove_from_pool()
+        for subscriber in tuple(self.subscribers):
+            await subscriber.notify_disconnect(server_name)
+
+    async def broadcast_tools_changed(self, server_name: str) -> None:
+        for subscriber in tuple(self.subscribers):
+            await subscriber.notify_tools_changed(server_name)
+
+
+class MCPServerLease:
+    """One thread/conversation lease on a shared 2026-07-28 stdio MCP process."""
+
+    def __init__(self, *, entry: _SharedPoolEntry, role: str) -> None:
+        self.lease_id: str = str(uuid.uuid4())
+        self.entry = entry
+        self.role = role
+        self.server_tracks_leases = False
+        self.released = False
+        self._owner_held = True
+        self._opened_task: asyncio.Task[None] | None = None
+        self._opened_ok = False
+        self._inflight_tasks: set[asyncio.Task[Any]] = set()
+        self._release_task: asyncio.Task[None] | None = None
+
+    def track_request_task(self, task: asyncio.Task[Any]) -> None:
+        self._inflight_tasks.add(task)
+
+    def untrack_request_task(self, task: asyncio.Task[Any]) -> None:
+        self._inflight_tasks.discard(task)
+
+    async def cancel_inflight_requests(self) -> None:
+        current = asyncio.current_task()
+        pending = [t for t in tuple(self._inflight_tasks) if not t.done() and t is not current]
+        if pending:
+            await cancel_and_drain(
+                pending,
+                timeout=CANCELLATION_DRAIN_TIMEOUT_SECONDS,
+                label=f"MCP lease {self.lease_id} requests",
+            )
+
+    async def open_on_server(self, client: Any) -> None:
+        """Register this lease with the server via codex/connection/open (5s timeout)."""
+        if self.released:
+            raise asyncio.CancelledError("MCP lease was already released")
+        if self._opened_task is None:
+            async def _open() -> None:
+                await client.send_custom_request(
+                    "codex/connection/open",
+                    {"leaseId": self.lease_id},
+                    timeout=LEASE_REQUEST_TIMEOUT,
+                )
+                self._opened_ok = True
+
+            self._opened_task = asyncio.create_task(_open(), name=f"mcp-lease-open-{self.lease_id}")
+        try:
+            await asyncio.wait_for(asyncio.shield(self._opened_task), timeout=LEASE_REQUEST_TIMEOUT)
+        except BaseException:
+            self.entry.remove_from_pool()
+            raise
+
+    async def detach_joiner(self) -> None:
+        """Detach a joiner that fell back to a private connection after sharing_declined."""
+        if self.released:
+            return
+        self.released = True
+        if self._owner_held:
+            self._owner_held = False
+            remaining = self.entry.release_owner()
+            if remaining == 0 and not self.entry.private_owned_by_creator:
+                self.entry.remove_from_pool()
+                await self.entry.connection.aclose()
+
+    async def release_private_creator(self) -> None:
+        """Close a creator's privately retained physical connection after sharing_declined."""
+        if self.released:
+            return
+        self.released = True
+        await self.cancel_inflight_requests()
+        if self._owner_held:
+            self._owner_held = False
+            self.entry.release_owner()
+        self.entry.remove_from_pool()
+        await self.entry.connection.aclose()
+
+    async def release(self) -> None:
+        """Release this thread's lease, sending codex/connection/release or shutting down last owner."""
+        if self._release_task is None:
+            self._release_task = asyncio.create_task(self._release_impl(), name=f"mcp-lease-release-{self.lease_id}")
+        await asyncio.shield(self._release_task)
+
+    async def _release_impl(self) -> None:
+        if self.released:
+            return
+        self.released = True
+        await self.cancel_inflight_requests()
+        if not self._owner_held:
+            return
+        self._owner_held = False
+        remaining_owners = self.entry.release_owner()
+        client = self.entry.connection.client
+
+        if remaining_owners > 0:
+            # Other threads still own the shared stdio process: wait for any in-flight
+            # open to finish ordering, then release ONLY this server-side lease.
+            if self._opened_task is not None and not self._opened_task.done():
+                with suppress(Exception):
+                    await asyncio.wait_for(asyncio.shield(self._opened_task), timeout=LEASE_REQUEST_TIMEOUT)
+            if (
+                self.server_tracks_leases
+                and self._opened_ok
+                and client is not None
+                and bool(getattr(client, "connected", False))
+            ):
+                try:
+                    await asyncio.wait_for(
+                        client.send_custom_request(
+                            "codex/connection/release",
+                            {"leaseId": self.lease_id},
+                            timeout=LEASE_REQUEST_TIMEOUT,
+                        ),
+                        timeout=LEASE_REQUEST_TIMEOUT,
+                    )
+                except Exception:
+                    self.entry.remove_from_pool()
+                    logger.warning(
+                        "Failed to release server-side MCP lease %s; evicted shared entry",
+                        self.lease_id,
+                        exc_info=True,
+                    )
+            return
+
+        # Last owner: evict from shared pool and close the underlying physical process.
+        self.entry.remove_from_pool()
+        await self.entry.connection.aclose()
+
+
+class _SharedMCPConnection(MCPConnection):
+    """Per-thread connection facade backed by a process-wide SharedMCPConnectionPool entry."""
+
+    def __init__(
+        self,
+        *,
+        identity: Any,
+        entry: _SharedPoolEntry,
+        lease: MCPServerLease,
+        fallback_capture: Callable[[], tuple[Callable[[MCPConnection], Awaitable[Any]], Callable[[Any], Awaitable[None]]]],
+        catalog_cache: Any = None,
+        catalog_identity: Any = None,
+    ) -> None:
+        async def _noop_factory(_conn: MCPConnection) -> Any:
+            return None
+
+        async def _noop_close(_client: Any) -> None:
+            return None
+
+        super().__init__(factory=_noop_factory, close=_noop_close, identity=identity)
+        self.entry = entry
+        self.lease = lease
+        self._fallback_capture = fallback_capture
+        self._private_fallback: MCPConnection | None = None
+        self._private_owned = False
+        if catalog_cache is not None:
+            self.attach_catalog(catalog_cache, catalog_identity)
+        self.entry.subscribers.add(self)
+
+    @property
+    def disconnected(self) -> bool:
+        if self.closed or self.retired:
+            return True
+        if self._private_fallback is not None:
+            return self._private_fallback.disconnected
+        if self.task is not None and self.task.done():
+            if self.startup_error is not None or self.task.cancelled():
+                return True
+            return self.entry.connection.disconnected
+        return False
+
+    def retire_from_shared_pool(self) -> None:
+        self.entry.remove_from_pool()
+
+    async def _initialize(self) -> MCPStartupResult:
+        if self.lease.role == "creator":
+            try:
+                base_result = await self.entry.connection.ready()
+            except BaseException:
+                self.entry.sharing_declined.set()
+                self.entry.remove_from_pool()
+                raise
+            raw_client = base_result.client
+            negotiated_version = getattr(raw_client, "negotiated_protocol_version", None)
+            startup_elicited = bool(getattr(raw_client, "startup_elicitation_occurred", False))
+            if negotiated_version == CODEX_MCP_PROTOCOL_VERSION and not startup_elicited:
+                self.entry.sharing_negotiated = True
+                self.lease.server_tracks_leases = bool(getattr(raw_client, "supports_connection_lease", False))
+                if self.lease.server_tracks_leases:
+                    await self.lease.open_on_server(raw_client)
+                proxy = _LeasedMCPClientProxy(raw_client, self.lease)
+                self.client = proxy
+                self.tool_catalog.client = proxy
+                self.tool_catalog.initialize(base_result.tools, base_result.instructions)
+                return self.current_result
+            # Server declined sharing (legacy protocol or elicited during startup):
+            # wake any waiting joiners so they spawn private connections while
+            # creator keeps this physical connection privately.
+            self.entry.private_owned_by_creator = True
+            self.entry.sharing_declined.set()
+            self.entry.remove_from_pool()
+            self._private_owned = True
+            self.client = raw_client
+            self.tool_catalog.client = raw_client
+            self.tool_catalog.initialize(base_result.tools, base_result.instructions)
+            return self.current_result
+
+        # Joiner path: race shared startup against sharing_declined.
+        ready_task = asyncio.create_task(self.entry.connection.ready())
+        declined_task = asyncio.create_task(self.entry.sharing_declined.wait())
+        try:
+            done, pending = await asyncio.wait(
+                (ready_task, declined_task),
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            for p in pending:
+                p.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
+
+            can_share = False
+            base_result: MCPStartupResult | None = None
+            if ready_task in done and not ready_task.cancelled() and ready_task.exception() is None:
+                base_result = ready_task.result()
+                raw_client = base_result.client
+                negotiated_version = getattr(raw_client, "negotiated_protocol_version", None)
+                startup_elicited = bool(getattr(raw_client, "startup_elicitation_occurred", False))
+                can_share = (
+                    not self.entry.sharing_declined.is_set()
+                    and negotiated_version == CODEX_MCP_PROTOCOL_VERSION
+                    and not startup_elicited
+                )
+        finally:
+            for t in (ready_task, declined_task):
+                if not t.done():
+                    t.cancel()
+            await asyncio.gather(ready_task, declined_task, return_exceptions=True)
+
+        if can_share and base_result is not None:
+            raw_client = base_result.client
+            self.entry.sharing_negotiated = True
+            self.lease.server_tracks_leases = bool(getattr(raw_client, "supports_connection_lease", False))
+            if self.lease.server_tracks_leases:
+                await self.lease.open_on_server(raw_client)
+            proxy = _LeasedMCPClientProxy(raw_client, self.lease)
+            self.client = proxy
+            self.tool_catalog.client = proxy
+            # Each chat owns an independent catalog snapshot without mutating other chats.
+            tools = await raw_client.list_tools(publish=False)
+            self.tool_catalog.initialize(tools, raw_client.instructions)
+            if self.catalog_cache is not None:
+                ticket = self.catalog_cache.begin_fetch()
+                self.catalog_cache.publish(ticket, self.current_result.tools, self.current_result.instructions)
+            return self.current_result
+
+        # Legacy or failed creator: detach from shared entry and spawn a private connection.
+        self.entry.subscribers.discard(self)
+        await self.lease.detach_joiner()
+        factory, close = self._fallback_capture()
+        private_conn = MCPConnection(factory=factory, close=close, identity=self.identity)
+        if self.catalog_cache is not None:
+            private_conn.attach_catalog(None, self.catalog_identity, context=self.catalog_cache)
+        self._private_fallback = private_conn
+        private_result = await private_conn.ready()
+        self.client = private_result.client
+        self.tool_catalog.client = private_result.client
+        self.tool_catalog.initialize(private_result.tools, private_result.instructions)
+        return self.current_result
+
+    async def _close_client(self) -> None:
+        if self._client_closed:
+            return
+        self._client_closed = True
+        self.entry.subscribers.discard(self)
+        if self._private_fallback is not None:
+            await self._private_fallback.aclose()
+            return
+        if self._private_owned:
+            await self.lease.release_private_creator()
+            return
+        await self.lease.release()
+
+
+class SharedMCPConnectionPool:
+    """Process-owned registry sharing MCP 2026-07-28 local stdio servers across threads."""
+
+    def __init__(self) -> None:
+        self._entries: dict[tuple[int, Any], _SharedPoolEntry] = {}
+        self._lock = threading.RLock()
+
+    def _remove_entry(self, entry: _SharedPoolEntry) -> None:
+        with self._lock:
+            if self._entries.get(entry.pool_key) is entry:
+                self._entries.pop(entry.pool_key, None)
+
+    def active_entries(self) -> int:
+        with self._lock:
+            return len(self._entries)
+
+    def acquire_connection(
+        self,
+        *,
+        share_key: Any,
+        identity: Any,
+        catalog_cache: Any,
+        catalog_identity: Any,
+        capture: Callable[[], tuple[Callable[[MCPConnection], Awaitable[Any]], Callable[[Any], Awaitable[None]]]],
+    ) -> _SharedMCPConnection:
+        try:
+            loop_id = id(asyncio.get_running_loop())
+        except RuntimeError:
+            loop_id = 0
+        pool_key = (loop_id, share_key)
+        with self._lock:
+            existing = self._entries.get(pool_key)
+            if existing is not None and existing.try_add_owner():
+                lease = MCPServerLease(entry=existing, role="joiner")
+                return _SharedMCPConnection(
+                    identity=identity,
+                    entry=existing,
+                    lease=lease,
+                    fallback_capture=capture,
+                    catalog_cache=catalog_cache,
+                    catalog_identity=catalog_identity,
+                )
+            # Create a new shared entry; wire disconnect/tools_changed broadcasts to all leases.
+            factory, close = capture()
+            entry_holder: list[_SharedPoolEntry] = []
+
+            class _BroadcastingMCPConnection(MCPConnection):
+                async def notify_disconnect(self, server_name: str) -> None:
+                    if entry_holder:
+                        await entry_holder[0].broadcast_disconnect(server_name)
+
+                async def notify_tools_changed(self, server_name: str) -> None:
+                    if entry_holder:
+                        await entry_holder[0].broadcast_tools_changed(server_name)
+
+            shared_conn = _BroadcastingMCPConnection(factory=factory, close=close, identity=share_key)
+            if catalog_cache is not None:
+                shared_conn.attach_catalog(catalog_cache, catalog_identity)
+            entry = _SharedPoolEntry(pool=self, pool_key=pool_key, connection=shared_conn)
+            entry_holder.append(entry)
+            self._entries[pool_key] = entry
+            lease = MCPServerLease(entry=entry, role="creator")
+            return _SharedMCPConnection(
+                identity=identity,
+                entry=entry,
+                lease=lease,
+                fallback_capture=capture,
+                catalog_cache=catalog_cache,
+                catalog_identity=catalog_identity,
+            )
+
+
+SHARED_MCP_CONNECTION_POOL = SharedMCPConnectionPool()
+
+
 class MCPConnectionPool:
     """The thread owns producers; per-step MCP managers own borrowed views."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, shared_pool: SharedMCPConnectionPool | None = None) -> None:
         self.connections: dict[Any, MCPConnection] = {}
         self.active: dict[str, MCPConnection] = {}
         self.catalog_cache = TOOL_CATALOG_CACHE
+        self.shared_pool: SharedMCPConnectionPool = (
+            shared_pool if shared_pool is not None else SHARED_MCP_CONNECTION_POOL
+        )
         self._retired: set[MCPConnection] = set()
         self._retirement_tasks: set[asyncio.Task] = set()
         self.closed = False
 
-    def acquire(self, *, name: str, identity: Any, catalog_identity: Any,
-            capture, on_disconnect, on_tools_changed, refresh_tool_list=False,
-            refresh_timeout=30.0) -> MCPConnectionView:
+    def acquire(
+        self,
+        *,
+        name: str,
+        identity: Any,
+        catalog_identity: Any,
+        capture,
+        on_disconnect,
+        on_tools_changed,
+        refresh_tool_list=False,
+        refresh_timeout=30.0,
+        share_key: Any = None,
+    ) -> MCPConnectionView:
         if self.closed:
             raise RuntimeError("The receiving thread's MCP connection owner is closed")
         previous = self.active.get(name)
@@ -414,13 +956,27 @@ class MCPConnectionPool:
             self._retire(connection)
             connection = None
         if connection is None or connection.closed or connection.retired:
-            factory, close = capture()
-            connection = MCPConnection(factory=factory, close=close, identity=identity)
-            connection.attach_catalog(self.catalog_cache, catalog_identity)
+            if share_key is not None:
+                connection = self.shared_pool.acquire_connection(
+                    share_key=share_key,
+                    identity=identity,
+                    catalog_cache=self.catalog_cache,
+                    catalog_identity=catalog_identity,
+                    capture=capture,
+                )
+            else:
+                factory, close = capture()
+                connection = MCPConnection(factory=factory, close=close, identity=identity)
+                connection.attach_catalog(self.catalog_cache, catalog_identity)
             self.connections[identity] = connection
         self.active[name] = connection
-        view = connection.acquire(on_disconnect=on_disconnect, on_tools_changed=on_tools_changed,
-            on_release=self._release, refresh_tool_list=refresh_tool_list, refresh_timeout=refresh_timeout)
+        view = connection.acquire(
+            on_disconnect=on_disconnect,
+            on_tools_changed=on_tools_changed,
+            on_release=self._release,
+            refresh_tool_list=refresh_tool_list,
+            refresh_timeout=refresh_timeout,
+        )
         if previous is not None and previous is not connection:
             self._retire(previous)
         return view
@@ -449,6 +1005,8 @@ class MCPConnectionPool:
         connection = self.active.get(name)
         if connection is None:
             return False
+        if isinstance(connection, _SharedMCPConnection):
+            connection.retire_from_shared_pool()
         client = connection.client
         if client is not None and callable(getattr(client, "close", None)):
             closed = await client.close()
@@ -472,6 +1030,8 @@ class MCPConnectionPool:
 
     async def reconnect(self, name: str, failed: MCPConnection) -> None:
         """All observers of one dead transport join one replacement generation."""
+        if isinstance(failed, _SharedMCPConnection):
+            failed.retire_from_shared_pool()
         if self.active.get(name) is failed:
             self.active.pop(name)
             self._retire(failed)
@@ -485,7 +1045,10 @@ class MCPConnectionPool:
 
     async def cancel_startup(self) -> None:
         connections = set(self.connections.values()) | self._retired
-        await asyncio.gather(*(connection.cancel_startup() for connection in connections))
+        await asyncio.gather(
+            *(connection.cancel_startup() for connection in connections),
+            return_exceptions=True,
+        )
 
     async def aclose(self) -> None:
         self.closed = True

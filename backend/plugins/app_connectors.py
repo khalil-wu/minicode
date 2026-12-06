@@ -230,12 +230,26 @@ def _read_apps_config(config_stack: Any | None) -> dict[str, Any]:
     merged: dict[str, Any] = {}
     plugins = effective.get("plugins")
     if isinstance(plugins, Mapping):
+        default_plugin_cfg = plugins.get("_default")
+        default_plugins_enabled = (
+            bool(default_plugin_cfg.get("enabled"))
+            if isinstance(default_plugin_cfg, Mapping) and isinstance(default_plugin_cfg.get("enabled"), bool)
+            else True
+        )
         # Codex iterates plugin names in reverse alphabetical order so earlier names win.
         for name in sorted(plugins.keys(), reverse=True):
+            if name == "_default":
+                continue
             plugin_cfg = plugins.get(name)
             if not isinstance(plugin_cfg, Mapping):
                 continue
-            if plugin_cfg.get("enabled") is False:
+            explicit_enabled = plugin_cfg.get("enabled")
+            allowed = (
+                bool(explicit_enabled)
+                if isinstance(explicit_enabled, bool)
+                else default_plugins_enabled
+            )
+            if not allowed:
                 continue
             plugin_apps = plugin_cfg.get("apps")
             if isinstance(plugin_apps, Mapping):
@@ -255,7 +269,21 @@ def _read_requirements_apps(config_stack: Any | None) -> Mapping[str, Any]:
     if requirements is None:
         return {}
     raw_reqs = getattr(requirements, "apps", None)
-    return raw_reqs if isinstance(raw_reqs, Mapping) else {}
+    if not isinstance(raw_reqs, Mapping):
+        raw_root = getattr(requirements, "raw", None)
+        if isinstance(raw_root, Mapping):
+            raw_reqs = raw_root.get("apps")
+    if not isinstance(raw_reqs, Mapping):
+        return {}
+    # Support canonical flat `[apps.<connector_id>]` (AppsRequirementsToml) and legacy `{"apps": {...}}`.
+    if (
+        len(raw_reqs) == 1
+        and isinstance(raw_reqs.get("apps"), Mapping)
+        and all(isinstance(v, Mapping) for v in raw_reqs["apps"].values())
+        and not any(k in raw_reqs["apps"] for k in ("enabled", "tools", "default_tools_approval_mode"))
+    ):
+        return raw_reqs["apps"]
+    return raw_reqs
 
 
 class AppToolPolicyEvaluator:
@@ -275,6 +303,12 @@ class AppToolPolicyEvaluator:
         entry = self._apps_config.get("_default")
         return entry if isinstance(entry, Mapping) else {}
 
+    def _requirement_entry(self, connector_id: str | None) -> Mapping[str, Any]:
+        if not connector_id:
+            return {}
+        entry = self._requirements.get(connector_id)
+        return entry if isinstance(entry, Mapping) else {}
+
     def app_enabled(self, connector_id: str | None) -> bool:
         default_enabled = self._default_entry().get("enabled")
         default_val = bool(default_enabled) if isinstance(default_enabled, bool) else True
@@ -283,12 +317,45 @@ class AppToolPolicyEvaluator:
         entry = self._app_entry(connector_id)
         app_val = entry.get("enabled")
         enabled = bool(app_val) if isinstance(app_val, bool) else default_val
-        req_apps = self._requirements.get("apps")
-        if isinstance(req_apps, Mapping):
-            req_entry = req_apps.get(connector_id)
-            if isinstance(req_entry, Mapping) and req_entry.get("enabled") is False:
-                return False
+        req_entry = self._requirement_entry(connector_id)
+        if req_entry.get("enabled") is False:
+            return False
         return enabled
+
+    def resolve_explicit_approval(
+        self,
+        *,
+        connector_id: str | None,
+        tool_name: str,
+        tool_title: str | None = None,
+        link_id: str | None = None,
+    ) -> tuple[str | None, bool]:
+        """Return `(approval_mode, is_managed)` following Codex `app_tool_policy.rs:255-270`."""
+        managed = self._managed_tool_approval(connector_id, tool_name, tool_title=tool_title)
+        if managed is not None:
+            return managed, True
+
+        default_cfg = self._default_entry()
+        app_cfg = self._app_entry(connector_id)
+        tools_cfg = app_cfg.get("tools")
+        tool_cfg: Any = None
+        if isinstance(tools_cfg, Mapping):
+            tool_cfg = tools_cfg.get(tool_name)
+            if tool_cfg is None and tool_title:
+                tool_cfg = tools_cfg.get(tool_title)
+        tool_map = tool_cfg if isinstance(tool_cfg, Mapping) else {}
+
+        approval = _normalize_approval_mode(tool_map.get("approval_mode"))
+        if approval is None and link_id:
+            links_cfg = app_cfg.get("links")
+            link_cfg = links_cfg.get(link_id) if isinstance(links_cfg, Mapping) else None
+            if isinstance(link_cfg, Mapping):
+                approval = _normalize_approval_mode(link_cfg.get("default_tools_approval_mode"))
+        if approval is None:
+            approval = _normalize_approval_mode(app_cfg.get("default_tools_approval_mode"))
+        if approval is None and connector_id:
+            approval = _normalize_approval_mode(default_cfg.get("default_tools_approval_mode"))
+        return approval, False
 
     def policy(
         self,
@@ -298,63 +365,74 @@ class AppToolPolicyEvaluator:
         destructive_hint: bool | None = None,
         open_world_hint: bool | None = None,
         link_id: str | None = None,
+        tool_title: str | None = None,
     ) -> AppToolPolicy:
-        del link_id  # Reserved for link-scoped overrides matching Codex AppToolPolicyInput.
-        if not self.app_enabled(connector_id):
-            return AppToolPolicy(enabled=False, approval="prompt")
-
         default_cfg = self._default_entry()
         app_cfg = self._app_entry(connector_id)
         tools_cfg = app_cfg.get("tools")
-        tool_cfg = tools_cfg.get(tool_name) if isinstance(tools_cfg, Mapping) else None
+        tool_cfg: Any = None
+        if isinstance(tools_cfg, Mapping):
+            tool_cfg = tools_cfg.get(tool_name)
+            if tool_cfg is None and tool_title:
+                tool_cfg = tools_cfg.get(tool_title)
         tool_map = tool_cfg if isinstance(tool_cfg, Mapping) else {}
 
-        # 1. Per-tool explicit enabled flag takes precedence over default hints.
+        # Resolve approval BEFORE disabled check (codex-rs/connectors/src/app_tool_policy.rs:255-277).
+        explicit_approval, _is_managed = self.resolve_explicit_approval(
+            connector_id=connector_id,
+            tool_name=tool_name,
+            tool_title=tool_title,
+            link_id=link_id,
+        )
+        approval = explicit_approval or "auto"
+
+        if not self.app_enabled(connector_id):
+            return AppToolPolicy(enabled=False, approval=approval)
+
+        # 1. Per-tool explicit enabled flag takes precedence.
         explicit_enabled = tool_map.get("enabled")
         if isinstance(explicit_enabled, bool):
-            enabled = explicit_enabled
-        else:
-            default_tools_enabled = app_cfg.get("default_tools_enabled")
-            if not isinstance(default_tools_enabled, bool):
-                default_tools_enabled = default_cfg.get("default_tools_enabled")
-            enabled = bool(default_tools_enabled) if isinstance(default_tools_enabled, bool) else True
+            return AppToolPolicy(enabled=explicit_enabled, approval=approval)
 
-            if enabled and destructive_hint is True:
-                destructive_ok = app_cfg.get("destructive_enabled")
-                if not isinstance(destructive_ok, bool):
-                    destructive_ok = default_cfg.get("destructive_enabled")
-                if isinstance(destructive_ok, bool) and not destructive_ok:
-                    enabled = False
+        # 2. Per-app explicit default_tools_enabled short-circuits hint filtering (L283-285).
+        app_default_tools_enabled = app_cfg.get("default_tools_enabled")
+        if isinstance(app_default_tools_enabled, bool):
+            return AppToolPolicy(enabled=app_default_tools_enabled, approval=approval)
 
-            if enabled and open_world_hint is True:
-                open_world_ok = app_cfg.get("open_world_enabled")
-                if not isinstance(open_world_ok, bool):
-                    open_world_ok = default_cfg.get("open_world_enabled")
-                if isinstance(open_world_ok, bool) and not open_world_ok:
-                    enabled = False
+        # 3. Fail-closed MCP annotation hint defaults: omitted hint defaults to True (L287-305).
+        destructive_enabled_raw = app_cfg.get("destructive_enabled")
+        if not isinstance(destructive_enabled_raw, bool):
+            destructive_enabled_raw = default_cfg.get("destructive_enabled")
+        destructive_enabled = True if not isinstance(destructive_enabled_raw, bool) else destructive_enabled_raw
 
-        # 2. Approval mode resolution: managed requirement -> per-tool -> per-app -> _default -> auto.
-        approval = self._managed_tool_approval(connector_id, tool_name)
-        if approval is None:
-            approval = _normalize_approval_mode(tool_map.get("approval_mode"))
-        if approval is None:
-            approval = _normalize_approval_mode(app_cfg.get("default_tools_approval_mode"))
-        if approval is None:
-            approval = _normalize_approval_mode(default_cfg.get("default_tools_approval_mode"))
-        return AppToolPolicy(enabled=enabled, approval=approval or "auto")
+        open_world_enabled_raw = app_cfg.get("open_world_enabled")
+        if not isinstance(open_world_enabled_raw, bool):
+            open_world_enabled_raw = default_cfg.get("open_world_enabled")
+        open_world_enabled = True if not isinstance(open_world_enabled_raw, bool) else open_world_enabled_raw
 
-    def _managed_tool_approval(self, connector_id: str | None, tool_name: str) -> str | None:
-        if not connector_id:
-            return None
-        req_apps = self._requirements.get("apps")
-        if not isinstance(req_apps, Mapping):
-            return None
-        app_req = req_apps.get(connector_id)
-        if not isinstance(app_req, Mapping):
+        eff_destructive_hint = True if destructive_hint is None else bool(destructive_hint)
+        eff_open_world_hint = True if open_world_hint is None else bool(open_world_hint)
+        enabled = (
+            (destructive_enabled or not eff_destructive_hint)
+            and (open_world_enabled or not eff_open_world_hint)
+        )
+        return AppToolPolicy(enabled=enabled, approval=approval)
+
+    def _managed_tool_approval(
+        self,
+        connector_id: str | None,
+        tool_name: str,
+        *,
+        tool_title: str | None = None,
+    ) -> str | None:
+        app_req = self._requirement_entry(connector_id)
+        if not app_req:
             return None
         req_tools = app_req.get("tools")
         if isinstance(req_tools, Mapping):
             tool_req = req_tools.get(tool_name)
+            if tool_req is None and tool_title:
+                tool_req = req_tools.get(tool_title)
             if isinstance(tool_req, Mapping):
                 mode = _normalize_approval_mode(tool_req.get("approval_mode"))
                 if mode is not None:
@@ -409,6 +487,14 @@ def installed_connector_runtime(
 
         tool_name = str(tool.get("name") if isinstance(tool, Mapping) else getattr(tool, "name", "") or "")
         ann = (tool.get("annotations") if isinstance(tool, Mapping) else getattr(tool, "annotations", None)) or {}
+        tool_title = (
+            (ann.get("title") if isinstance(ann, Mapping) else None)
+            or (tool.get("title") if isinstance(tool, Mapping) else getattr(tool, "title", None))
+        )
+        if not isinstance(tool_title, str) or not tool_title.strip():
+            tool_title = None
+        raw_link_id = meta.get("link_id") or meta.get("linkId")
+        link_id = raw_link_id.strip() if isinstance(raw_link_id, str) and raw_link_id.strip() else None
         destructive_hint = ann.get("destructiveHint") if isinstance(ann, Mapping) else None
         open_world_hint = ann.get("openWorldHint") if isinstance(ann, Mapping) else None
         if not isinstance(destructive_hint, bool):
@@ -421,6 +507,8 @@ def installed_connector_runtime(
             tool_name=tool_name,
             destructive_hint=destructive_hint,
             open_world_hint=open_world_hint,
+            link_id=link_id,
+            tool_title=tool_title,
         )
         model_visible = connector_tool_model_visible(meta)
         apps[connector_id] = (current_name, current_callable or (model_visible and policy.enabled))

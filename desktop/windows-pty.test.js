@@ -135,3 +135,55 @@ test("the manager's timed-out native terminate really escalates through its held
   assert.equal(manager.snapshotSession(first.session_id, 20, "owner", "window-one"), null);
   assert.equal(await manager.killSession(first.session_id, "owner", "window-one"), false);
 });
+
+test("NAT-09: createWindowsPty isolates child env in Start payload, tolerates resizeFailed without losing exitCode, and guards destroyed stdin", async () => {
+  const { EventEmitter } = require("node:events");
+  const { PassThrough } = require("node:stream");
+  let spawnedOptions = null;
+  const stdinLines = [];
+  const fakeChild = Object.assign(new EventEmitter(), {
+    pid: 9876,
+    stdin: new PassThrough(),
+    stdout: new PassThrough(),
+    stderr: new PassThrough(),
+    kill() {},
+  });
+  fakeChild.stdin.on("data", chunk => {
+    for (const line of chunk.toString("utf8").split("\n").filter(Boolean)) {
+      stdinLines.push(JSON.parse(line));
+    }
+  });
+  const factory = createWindowsPty("C:\\fake\\codex.exe", {
+    spawnProcess(_exe, _args, opts) {
+      spawnedOptions = opts;
+      return fakeChild;
+    },
+  });
+  const term = factory.spawn("powershell.exe", ["-NoLogo"], {
+    cwd: "C:\\work",
+    env: { CUSTOM_CHILD_VAR: "only-in-child" },
+    cols: 100,
+    rows: 30,
+  });
+  const exited = new Promise(resolve => term.onExit(resolve));
+
+  // Host codex.exe process keeps host env (not wiped by stripped options.env), while Start carries options.env.
+  assert.equal(spawnedOptions.env.CUSTOM_CHILD_VAR, undefined);
+  assert.equal(stdinLines[0].method, "start");
+  assert.deepEqual(stdinLines[0].params.env, { CUSTOM_CHILD_VAR: "only-in-child" });
+  assert.equal(stdinLines[0].params.cols, 100);
+  assert.equal(stdinLines[0].params.rows, 30);
+
+  // Emit ready -> resizeFailed (exit race!) -> real exitCode 42
+  fakeChild.stdout.write(`${JSON.stringify({ event: "ready", identity: { identity: "minicode-desktop-pty", protocol: 1, sourceVersion: "0.158.0-alpha.2.1" } })}\n`);
+  fakeChild.stdout.write(`${JSON.stringify({ event: "resizeFailed", cols: 120, rows: 40, error: "child exited" })}\n`);
+  fakeChild.stdout.write(`${JSON.stringify({ event: "exit", exitCode: 42 })}\n`);
+  fakeChild.stdout.end();
+  fakeChild.emit("close", 0, null);
+  assert.deepEqual(await exited, { exitCode: 42 });
+
+  // After stdin closes, write/resize fail safely without throwing
+  fakeChild.stdin.destroy();
+  assert.equal(term.write("ignored"), false);
+  assert.equal(term.resize(80, 24), false);
+});

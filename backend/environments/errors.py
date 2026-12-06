@@ -4,7 +4,7 @@ class ExecutorError(Exception):
     pass
 
 
-class ExecutorProtocolError(ExecutorError):
+class ExecutorProtocolError(ExecutorError, ValueError):
     pass
 
 

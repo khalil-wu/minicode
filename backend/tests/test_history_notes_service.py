@@ -381,7 +381,7 @@ async def test_legacy_bridge_uses_real_registered_mcp_rpc_metadata_and_source_te
         [request] = [json.loads(line) for line in receipt.read_text(encoding="utf-8").splitlines()]
         assert request["method"] == "tools/call"
         assert request["params"]["name"] == "thread_hint"
-        assert request["params"]["_meta"] == {"threadId": "trusted-thread"}
+        assert request["params"]["_meta"] == {"threadId": "trusted-thread", "progressToken": "mcp:notes:1"}
         assert "arguments" not in request["params"]
         assert owners == [{"session_id": "trusted-websocket", "conversation_id": "trusted-conversation", "mcp_manager": manager}]
     finally:

@@ -47,7 +47,7 @@ def image_metadata(path: Path) -> dict[str, object]:
 
 
 def manifest_relative(path: Path, run_dir: Path) -> str:
-    return str(path.resolve().relative_to(run_dir.resolve()))
+    return path.resolve().relative_to(run_dir.resolve()).as_posix()
 
 
 def mirror_strip_preserving_frame_order(

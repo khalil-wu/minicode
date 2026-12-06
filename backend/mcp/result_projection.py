@@ -44,7 +44,13 @@ def mcp_model_output(result: dict[str, Any]) -> str | list[dict[str, Any]]:
                 items.append({"type": "input_image", "image_url": url,
                     "detail": detail if detail in {"auto", "low", "high", "original"} else "high"})
             else:
-                items.append({"type": "input_audio", "audio_url": url})
+                from backend.llm.audio_preparation import prepare_audio_url
+
+                canonical_url, placeholder = prepare_audio_url(url)
+                if placeholder is not None:
+                    items.append({"type": "input_text", "text": placeholder})
+                else:
+                    items.append({"type": "input_audio", "audio_url": canonical_url})
         else:
             items.append({"type": "input_text", "text": json.dumps(block, ensure_ascii=False, separators=(",", ":"))})
     if not any(item["type"] == "encrypted_content" for item in items) and result.get("structuredContent") is not None:

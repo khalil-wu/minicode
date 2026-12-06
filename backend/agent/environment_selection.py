@@ -618,7 +618,10 @@ class ThreadEnvironments:
         selection, origin = _normalize(requested, defaults,
             runtime_workspace_roots=owner.runtime_workspace_roots,
             unavailable_runtime_workspace_roots=owner.unavailable_runtime_workspace_roots)
-        owner._bindings = (owner._start(selection, origin, attachment.lease.clone(), cached_info=attachment.peer_info),)
+        binding = owner._start(selection, origin, attachment.lease.clone(), cached_info=attachment.peer_info)
+        owner._bindings = (binding,)
+        owner._configured_bindings = (binding,)
+        owner._configured_initialized = True
         return owner
 
     def __init__(self, manager: EnvironmentManager, defaults: ThreadEnvironmentDefaults, *,
@@ -631,6 +634,7 @@ class ThreadEnvironments:
             inherited_workspace_root_uris: tuple[str, ...] = ()):
         self.manager = manager
         self.defaults = defaults
+        self._configured_defaults = defaults
         self.resolve_config = resolve_config
         self.non_blocking_snapshots = non_blocking_snapshots
         self.manager_lease = manager_lease
@@ -638,6 +642,8 @@ class ThreadEnvironments:
         self.runtime_workspace_roots = runtime_workspace_roots
         self.unavailable_runtime_workspace_roots = unavailable_runtime_workspace_roots
         self._bindings: tuple[_ThreadBinding, ...] = ()
+        self._configured_bindings: tuple[_ThreadBinding, ...] = ()
+        self._configured_diverged = False
         self.project_source_cwd: str | None = None
         self._follow_tasks: set[asyncio.Task[None]] = set()
         self._resolution_tasks: set[asyncio.Task[_ResolvedEnvironment]] = set()
@@ -689,6 +695,8 @@ class ThreadEnvironments:
                 if not retargeted_local_cwd and isinstance(state, StartingTurnEnvironment) and state.owner_configuration() is not None:
                     self._follow_configuration(binding, state.owner_configuration())
             self._bindings = tuple(bindings)
+            self._configured_bindings = tuple(bindings)
+            self._configured_diverged = False
 
     def _follow_configuration(self, binding: _ThreadBinding,
             original: asyncio.Future[_ConfigurationResult]) -> None:
@@ -715,14 +723,16 @@ class ThreadEnvironments:
     def _start(self, selection: TurnEnvironmentSelection, origin: EnvironmentConfigOrigin,
             lease: EnvironmentLease, *, cached_info: dict[str, Any] | None = None,
             owner_config_result: asyncio.Future[_ConfigurationResult] | None = None,
-            pending_completion: asyncio.Future[_ConfigurationResult] | None = None) -> _ThreadBinding:
+            pending_completion: asyncio.Future[_ConfigurationResult] | None = None,
+            defaults: ThreadEnvironmentDefaults | None = None) -> _ThreadBinding:
         if selection.config.kind == "Pending" and pending_completion is None:
             pending_completion = asyncio.get_running_loop().create_future()
         if owner_config_result is None:
             owner_config_result = pending_completion
         resolver_lease = lease.clone()
         resolve_config = self.resolve_config
-        thread_config = self.defaults.for_selection(selection) if origin == "Thread" else None
+        effective_defaults = defaults if defaults is not None else self.defaults
+        thread_config = effective_defaults.for_selection(selection) if origin == "Thread" else None
 
         async def resolve() -> _ResolvedEnvironment:
             try:
@@ -775,18 +785,40 @@ class ThreadEnvironments:
     def selections(self) -> tuple[TurnEnvironmentSelection, ...]:
         return tuple(_input_selection(item.selection, item.config_origin) for item in self._bindings)
 
-    async def update_selections(self, selections: Iterable[TurnEnvironmentSelection]) -> None:
+    def configured_selections(self) -> tuple[TurnEnvironmentSelection, ...]:
+        """Return the thread's configured selections independently of active-turn overrides."""
+        return tuple(_input_selection(item.selection, item.config_origin) for item in self._configured_bindings)
+
+    @staticmethod
+    def _binding_failed(binding: _ThreadBinding) -> bool:
+        return binding.selection.config.kind == "Failed" or (
+            binding.resolution.done()
+            and (binding.resolution.cancelled() or binding.resolution.exception() is not None)
+        )
+
+    async def _apply_bindings_to(
+        self,
+        *,
+        target: str,
+        selections: Iterable[TurnEnvironmentSelection],
+        sync_configured: bool = False,
+    ) -> None:
         if self.closed:
             raise ExecutorClosed("thread environment owner is closed")
         selected = tuple(selections)
         validate_environment_requests(self.manager, (item.into_request() for item in selected))
         validate_environment_configs(selected)
+        previous_target = self._bindings if target == "active" else self._configured_bindings
+        previous_configured = self._configured_bindings
+        peer_bindings = self._configured_bindings if target == "active" else ()
+        target_defaults = self.defaults if target == "active" else self._configured_defaults
+        all_existing = (*self._bindings, *self._configured_bindings)
         from backend.async_cleanup import to_thread_cancel_safe
         from backend.permissions.native_execpolicy import NativeExecPolicyRuntime
 
         for selection in selected:
             if (selection.config.kind == "Ready" and selection.config.value.exec_policy is not None
-                    and not any(item.selection == selection for item in self._bindings)):
+                    and not any(item.selection == selection for item in all_existing)):
                 await to_thread_cancel_safe(NativeExecPolicyRuntime().invoke, {
                     "operation": "inspect", "sources": [],
                     "requirements_rules": selection.config.value.exec_policy,
@@ -794,59 +826,202 @@ class ThreadEnvironments:
         for selection in selected:
             if selection.config.kind == "FromThread" and any(
                     item.selection.environment_id == selection.environment_id and item.config_origin == "Owner"
-                    for item in self._bindings):
+                    for item in previous_target):
                 raise ValueError(f"environment `{selection.environment_id}` requires owner-provided configuration")
-        previous = self._bindings
-        next_bindings = []
-        completions = []
+
+        next_bindings: list[_ThreadBinding] = []
+        completions: list[tuple[asyncio.Future[_ConfigurationResult], _ConfigurationResult]] = []
+        completed_future_ids: set[int] = set()
         for requested in selected:
-            old = next((item for item in previous if item.selection.same_attachment(requested)), None)
-            failed = old is not None and (old.selection.config.kind == "Failed" or
-                (old.resolution.done() and (old.resolution.cancelled() or old.resolution.exception() is not None)))
-            environment = (old.lease.environment if old is not None and not failed
-                else self.manager.get_environment(requested.environment_id))
+            old_same_attachment = next(
+                (item for item in previous_target if item.selection.same_attachment(requested)),
+                None,
+            )
+            old = old_same_attachment
+            failed = old is not None and self._binding_failed(old)
+            reusable_peer = None
+            if old is None and peer_bindings:
+                peer_candidate = next(
+                    (
+                        item
+                        for item in peer_bindings
+                        if item.selection.same_attachment(requested)
+                        and not self._binding_failed(item)
+                    ),
+                    None,
+                )
+                reusable_peer = peer_candidate
+            environment = (
+                old.lease.environment
+                if old is not None and not failed
+                else (
+                    reusable_peer.lease.environment
+                    if reusable_peer is not None
+                    else self.manager.get_environment(requested.environment_id)
+                )
+            )
             local = isinstance(environment, LocalEnvironment)
-            selection, origin = _normalize(requested, self.defaults,
+            selection, origin = _normalize(requested, target_defaults,
                 runtime_workspace_roots=self.runtime_workspace_roots if local else (),
                 unavailable_runtime_workspace_roots=(
                     self.unavailable_runtime_workspace_roots if local else ()))
-            thread_config = self.defaults.for_selection(selection) if origin == "Thread" else None
+            thread_config = target_defaults.for_selection(selection) if origin == "Thread" else None
             if (old is not None and not failed and old.selection == selection and old.config_origin == origin
                     and old.thread_config == thread_config):
                 next_bindings.append(old)
                 continue
-            restarting_pending = old is not None and selection.config.kind == "Pending" and old.selection.config.kind != "Pending"
-            owner_result = old.owner_config_result if old is not None and not restarting_pending else None
-            completion = (old.pending_completion
-                if old is not None and old.selection.config.kind == "Pending" and selection.config.kind == "Pending" else None)
-            if old is not None and old.pending_completion is not None and not old.pending_completion.done():
-                if selection.config.kind == "Ready":
-                    completions.append((old.pending_completion, _ConfigurationResult(config=selection.config.value)))
-                elif selection.config.kind == "Failed":
-                    completions.append((old.pending_completion, _ConfigurationResult(error=selection.config.error)))
-            if old is not None and not failed:
-                cached = old.resolution.result().peer_info if old.resolution.done() and not old.resolution.cancelled() and old.resolution.exception() is None else None
-                binding = self._start(selection, origin, old.lease.clone(), cached_info=cached,
-                    owner_config_result=owner_result, pending_completion=completion)
-            else:
-                binding = self._start(selection, origin, self.manager.borrow(selection.environment_id),
-                    owner_config_result=owner_result, pending_completion=completion)
-            next_bindings.append(binding)
-        self._bindings = tuple(next_bindings)
-        for future, result in completions:
-            future.set_result(result)
-        retained = {id(item) for item in next_bindings}
-        retiring = []
-        for old in previous:
-            if id(old) in retained:
+            if (old is None and reusable_peer is not None
+                    and reusable_peer.selection == selection
+                    and reusable_peer.config_origin == origin
+                    and reusable_peer.thread_config == thread_config):
+                next_bindings.append(reusable_peer)
                 continue
-            if not any(item.selection.same_attachment(old.selection) for item in next_bindings):
-                self._cancel_pending(old)
-            retiring.append(old.lease)
+            restarting_pending = (
+                old_same_attachment is not None
+                and selection.config.kind == "Pending"
+                and old_same_attachment.selection.config.kind != "Pending"
+            )
+            owner_result = (
+                old.owner_config_result
+                if old is not None and not restarting_pending
+                else (
+                    reusable_peer.owner_config_result
+                    if reusable_peer is not None and not restarting_pending
+                    else None
+                )
+            )
+            completion = (
+                old.pending_completion
+                if old is not None and old.selection.config.kind == "Pending" and selection.config.kind == "Pending"
+                else (
+                    reusable_peer.pending_completion
+                    if reusable_peer is not None
+                    and reusable_peer.selection.config.kind == "Pending"
+                    and selection.config.kind == "Pending"
+                    else None
+                )
+            )
+            if (
+                old_same_attachment is not None
+                and old_same_attachment.pending_completion is not None
+                and not old_same_attachment.pending_completion.done()
+                and id(old_same_attachment.pending_completion) not in completed_future_ids
+            ):
+                if selection.config.kind == "Ready":
+                    completed_future_ids.add(id(old_same_attachment.pending_completion))
+                    completions.append((old_same_attachment.pending_completion, _ConfigurationResult(config=selection.config.value)))
+                elif selection.config.kind == "Failed":
+                    completed_future_ids.add(id(old_same_attachment.pending_completion))
+                    completions.append((old_same_attachment.pending_completion, _ConfigurationResult(error=selection.config.error)))
+            source_reuse = old if (old is not None and not failed) else reusable_peer
+            if source_reuse is not None:
+                cached = (
+                    source_reuse.resolution.result().peer_info
+                    if source_reuse.resolution.done()
+                    and not source_reuse.resolution.cancelled()
+                    and source_reuse.resolution.exception() is None
+                    else None
+                )
+                binding = self._start(
+                    selection,
+                    origin,
+                    source_reuse.lease.clone(),
+                    cached_info=cached,
+                    owner_config_result=owner_result,
+                    pending_completion=completion,
+                    defaults=target_defaults,
+                )
+            else:
+                binding = self._start(
+                    selection,
+                    origin,
+                    self.manager.borrow(selection.environment_id),
+                    owner_config_result=owner_result,
+                    pending_completion=completion,
+                    defaults=target_defaults,
+                )
+            next_bindings.append(binding)
+
+        was_diverged = self._configured_diverged
+        should_sync_configured = target == "active" and (sync_configured or not was_diverged)
+        if target == "active":
+            self._bindings = tuple(next_bindings)
+            if should_sync_configured:
+                self._configured_bindings = tuple(next_bindings)
+                self._configured_diverged = False
+        else:
+            self._configured_bindings = tuple(next_bindings)
+            self._configured_diverged = True
+
+        for future, result in completions:
+            if not future.done():
+                future.set_result(result)
+
+        still_live_ids = {id(item) for item in self._bindings} | {id(item) for item in self._configured_bindings}
+        live_pending_ids = {
+            id(item.pending_completion)
+            for item in (*self._bindings, *self._configured_bindings)
+            if item.pending_completion is not None
+        }
+        replaced_pool: list[_ThreadBinding] = list(previous_target)
+        if should_sync_configured:
+            replaced_pool.extend(previous_configured)
+        seen_retired_bindings: set[int] = set()
+        seen_retired_leases: set[int] = set()
+        retiring: list[EnvironmentLease] = []
+        for old_item in replaced_pool:
+            oid = id(old_item)
+            if oid in still_live_ids or oid in seen_retired_bindings:
+                continue
+            seen_retired_bindings.add(oid)
+            if old_item.pending_completion is not None and id(old_item.pending_completion) not in live_pending_ids:
+                self._cancel_pending(old_item)
+            lid = id(old_item.lease)
+            if lid not in seen_retired_leases:
+                seen_retired_leases.add(lid)
+                retiring.append(old_item.lease)
         if retiring:
             task = asyncio.create_task(self._release_leases(tuple(retiring)), name="retired-thread-environment-leases")
             self._retirement_tasks.append(task)
             await asyncio.shield(task)
+
+        # Retry stale or replaced configured bindings with their own settings,
+        # keeping turn-only active changes temporary (`environment_selection.rs:602-603`).
+        if target == "active" and not should_sync_configured and self._configured_bindings:
+            configured_needs_refresh = any(
+                self._binding_failed(item)
+                or item.lease.environment is not self.manager.get_environment(item.selection.environment_id)
+                for item in self._configured_bindings
+            )
+            if configured_needs_refresh:
+                await self.update_configured_selections(self.configured_selections())
+
+    async def update_selections(
+        self,
+        selections: Iterable[TurnEnvironmentSelection],
+        *,
+        update_configured: bool = False,
+    ) -> None:
+        """Update active-turn environment bindings without overwriting diverged configured bindings."""
+        await self._apply_bindings_to(
+            target="active",
+            selections=selections,
+            sync_configured=update_configured,
+        )
+
+    async def update_configured_selections(
+        self,
+        selections: Iterable[TurnEnvironmentSelection],
+    ) -> None:
+        """Retain thread-configured bindings independently of the active turn's attachments.
+
+        Mirrors ``codex-rs/core/src/environment_selection.rs:606-609``.
+        """
+        await self._apply_bindings_to(
+            target="configured",
+            selections=selections,
+            sync_configured=False,
+        )
 
     @staticmethod
     async def _release_leases(leases: tuple[EnvironmentLease, ...]) -> None:
@@ -865,11 +1040,23 @@ class ThreadEnvironments:
             unavailable_roots: tuple[str, ...]) -> None:
         self.runtime_workspace_roots = roots
         self.unavailable_runtime_workspace_roots = unavailable_roots
-        await self.update_selections(self.selections())
+        shared = self._bindings == self._configured_bindings and self._configured_defaults == self.defaults
+        await self.update_selections(self.selections(), update_configured=shared)
+        if not shared and self._configured_bindings:
+            await self.update_configured_selections(self.configured_selections())
 
     async def set_active_thread_defaults(self, defaults: ThreadEnvironmentDefaults) -> None:
         self.defaults = defaults
-        await self.update_selections(self.selections())
+        if not self._configured_diverged:
+            self._configured_defaults = defaults
+        await self.update_selections(self.selections(), update_configured=False)
+
+    async def set_configured_thread_defaults(self, defaults: ThreadEnvironmentDefaults) -> None:
+        """Update thread-configured environment defaults without mutating active-turn defaults."""
+        self._configured_defaults = defaults
+        self._configured_diverged = True
+        if self._configured_bindings:
+            await self.update_configured_selections(self.configured_selections())
 
     async def environment_ready(self, selection: TurnEnvironmentSelection, config: EnvironmentConfig,
             *, inherited: bool = False) -> None:
@@ -881,14 +1068,31 @@ class ThreadEnvironments:
 
     async def _update_configuration(self, selection: TurnEnvironmentSelection,
             state: EnvironmentConfigState, *, inherited: bool) -> None:
-        current = self.selections()
-        index = next((index for index, item in enumerate(current) if item.same_attachment(selection)
+        active_current = self.selections()
+        active_index = next((index for index, item in enumerate(active_current) if item.same_attachment(selection)
             and (not inherited or item.config.kind == "Pending")), None)
-        if index is None:
+        configured_current = self.configured_selections()
+        configured_index = next((index for index, item in enumerate(configured_current) if item.same_attachment(selection)
+            and (not inherited or item.config.kind == "Pending")), None)
+        if active_index is None and configured_index is None:
             if inherited:
                 return
             raise ValueError(f"environment `{selection.environment_id}` is not selected on this thread with the requested workspace")
-        await self.update_selections((*current[:index], replace(current[index], config=state), *current[index + 1:]))
+        same_store = (
+            active_index is not None
+            and configured_index is not None
+            and self._bindings == self._configured_bindings
+            and self.defaults == self._configured_defaults
+        )
+        if active_index is not None:
+            await self.update_selections(
+                (*active_current[:active_index], replace(active_current[active_index], config=state), *active_current[active_index + 1:]),
+                update_configured=same_store,
+            )
+        if configured_index is not None and not same_store:
+            await self.update_configured_selections(
+                (*configured_current[:configured_index], replace(configured_current[configured_index], config=state), *configured_current[configured_index + 1:])
+            )
 
     def readiness_signature(self) -> tuple[Any, ...]:
         if self.closed:
@@ -915,16 +1119,27 @@ class ThreadEnvironments:
             self.unavailable_runtime_workspace_roots,
         )
 
-    def snapshot_now(self) -> TurnEnvironmentSnapshot:
+    def _snapshot_bindings(self, bindings: tuple[_ThreadBinding, ...]) -> TurnEnvironmentSnapshot:
         if self.closed:
             raise ExecutorClosed("thread environment owner is closed")
-        captured = tuple(item.capture() for item in self._bindings)
+        captured = tuple(item.capture() for item in bindings)
         manager_lease = (self.manager_lease.clone() if self.manager_lease is not None
             and any(isinstance(item, _CapturedEnvironment) for item in captured) else None)
         return TurnEnvironmentSnapshot(captured, resources=_SnapshotResources(captured, manager_lease),
             selected_capability_roots=self.selected_capability_roots,
             runtime_workspace_roots=self.runtime_workspace_roots,
             unavailable_runtime_workspace_roots=self.unavailable_runtime_workspace_roots)
+
+    def snapshot_now(self) -> TurnEnvironmentSnapshot:
+        return self._snapshot_bindings(self._bindings)
+
+    def configured_snapshot_now(self) -> TurnEnvironmentSnapshot:
+        """Capture thread-configured environments immediately (`Feature::SubagentThreadEnvironments`).
+
+        Mirrors ``codex-rs/core/src/environment_selection.rs:1116-1118`` by
+        reading the independent configured store rather than active-turn state.
+        """
+        return self._snapshot_bindings(self._configured_bindings)
 
     async def snapshot(self) -> TurnEnvironmentSnapshot:
         captured = self.snapshot_now()
@@ -959,15 +1174,30 @@ class ThreadEnvironments:
 
     async def _close(self) -> None:
         self.closed = True
-        bindings, self._bindings = self._bindings, ()
-        for binding in bindings:
+        active_bindings, self._bindings = self._bindings, ()
+        configured_bindings, self._configured_bindings = self._configured_bindings, ()
+        unique_bindings: list[_ThreadBinding] = []
+        seen_binding_ids: set[int] = set()
+        for binding in (*active_bindings, *configured_bindings):
+            bid = id(binding)
+            if bid not in seen_binding_ids:
+                seen_binding_ids.add(bid)
+                unique_bindings.append(binding)
+        for binding in unique_bindings:
             self._cancel_pending(binding)
         for task in tuple(self._follow_tasks):
             task.cancel()
         await asyncio.gather(*tuple(self._follow_tasks), return_exceptions=True)
         await asyncio.gather(*tuple(self._resolution_tasks), return_exceptions=True)
+        unique_leases: list[EnvironmentLease] = []
+        seen_lease_ids: set[int] = set()
+        for binding in unique_bindings:
+            lid = id(binding.lease)
+            if lid not in seen_lease_ids:
+                seen_lease_ids.add(lid)
+                unique_leases.append(binding.lease)
         releases = [*self._retirement_tasks,
-            asyncio.create_task(self._release_leases(tuple(binding.lease for binding in bindings)),
+            asyncio.create_task(self._release_leases(tuple(unique_leases)),
                 name="remaining-thread-environment-leases")]
         results = await asyncio.gather(*releases, return_exceptions=True)
         errors = [result for result in results if isinstance(result, Exception)]

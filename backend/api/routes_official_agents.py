@@ -16,6 +16,7 @@ class ConnectionInput(BaseModel):
     binary_path: str | None = None
     enabled: bool | None = None
     arguments: list[str] | None = None
+    confirm_sensitive_change: bool | None = None
 
 
 class ConnectInput(BaseModel):
@@ -60,9 +61,18 @@ def list_official_agents(response: Response):
         raise HTTPException(error.status_code, str(error)) from error
 
 
+def _connection_payload(request: ConnectionInput) -> dict:
+    payload = request.model_dump(exclude_unset=True)
+    confirm = payload.pop("confirm_sensitive_change", None)
+    has_exec_override = bool(str(payload.get("binary_path") or "").strip()) or bool(payload.get("arguments"))
+    if has_exec_override and confirm is False:
+        raise HTTPException(409, "Modifying executable path or arguments requires explicit confirmation.")
+    return payload
+
+
 @router.post("")
 async def create_official_agent(request: ConnectionInput):
-    return await _call("create", request.model_dump(exclude_unset=True))
+    return await _call("create", _connection_payload(request))
 
 
 @router.post("/connect")
@@ -118,7 +128,7 @@ def get_official_agent(connection_id: str, response: Response):
 
 @router.put("/{connection_id}")
 async def update_official_agent(connection_id: str, request: ConnectionInput):
-    return await _call("update", connection_id, request.model_dump(exclude_unset=True))
+    return await _call("update", connection_id, _connection_payload(request))
 
 
 @router.delete("/{connection_id}")

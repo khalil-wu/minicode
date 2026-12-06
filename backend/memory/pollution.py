@@ -19,6 +19,9 @@ _EXTERNAL_CONTEXT_TOOL_NAMES = frozenset(
         "read_mcp_resource",
         "subscribe_mcp_resource",
         "unsubscribe_mcp_resource",
+        "list_mcp_resource_notifications",
+        "list_mcp_prompts",
+        "get_mcp_prompt",
     }
 )
 _NON_CONTEXT_STATUSES = frozenset(
@@ -34,9 +37,24 @@ def external_context_source(tool_name: Any) -> str | None:
         return None
     if name.startswith("mcp__") or name in _EXTERNAL_CONTEXT_TOOL_NAMES:
         return name
-    if name.startswith(("list_mcp_", "read_mcp_", "subscribe_mcp_", "unsubscribe_mcp_")):
+    if name.startswith(("list_mcp_", "read_mcp_", "get_mcp_", "subscribe_mcp_", "unsubscribe_mcp_")):
         return name
     return None
+
+
+def response_item_may_include_external_context(item: Any) -> bool:
+    """Match Codex ``response_item_may_include_external_context`` (stream_events_utils.rs)."""
+
+    if not isinstance(item, dict):
+        return False
+    item_type = str(item.get("type") or "").strip().lower()
+    if item_type in {"tool_search_call", "tool_search_output", "web_search_call"}:
+        return True
+    if item_type == "function_call_output":
+        call_id = item.get("call_id") if "call_id" in item else item.get("callId")
+        if call_id is None or not str(call_id).strip():
+            return True
+    return False
 
 
 def pollution_sources_from_tool_calls(records: Iterable[Any]) -> list[str]:
@@ -46,6 +64,12 @@ def pollution_sources_from_tool_calls(records: Iterable[Any]) -> list[str]:
     seen: set[str] = set()
     for raw_record in records:
         if not isinstance(raw_record, dict):
+            continue
+        if response_item_may_include_external_context(raw_record):
+            source = str(raw_record.get("type") or "record_completed_response_item").strip().lower()
+            if source not in seen:
+                seen.add(source)
+                sources.append(source)
             continue
         status = str(raw_record.get("status") or "").strip().lower()
         if status in _NON_CONTEXT_STATUSES:
@@ -73,6 +97,14 @@ def pollution_sources_from_transcript(transcript: Iterable[Any]) -> list[str]:
     for raw_message in transcript:
         if not isinstance(raw_message, dict):
             continue
+        if response_item_may_include_external_context(raw_message):
+            records.append(raw_message)
+        for items_key in ("provider_items", "items"):
+            raw_items = raw_message.get(items_key)
+            if isinstance(raw_items, list):
+                for item in raw_items:
+                    if response_item_may_include_external_context(item):
+                        records.append(item)
         tool_calls = raw_message.get("tool_calls")
         if isinstance(tool_calls, list):
             records.extend(item for item in tool_calls if isinstance(item, dict))
@@ -80,7 +112,12 @@ def pollution_sources_from_transcript(transcript: Iterable[Any]) -> list[str]:
         if not isinstance(blocks, list):
             continue
         for block in blocks:
-            if not isinstance(block, dict) or block.get("type") != "tool_call":
+            if not isinstance(block, dict):
+                continue
+            if response_item_may_include_external_context(block):
+                records.append(block)
+                continue
+            if block.get("type") != "tool_call":
                 continue
             record = block.get("record")
             if isinstance(record, dict):

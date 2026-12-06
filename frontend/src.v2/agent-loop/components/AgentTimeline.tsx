@@ -1,9 +1,10 @@
-import { Fragment, memo, useContext, useEffect, useId, useMemo } from "react";
+import { Fragment, memo, useContext, useEffect, useId, useMemo, useState } from "react";
 import type React from "react";
 import { useShallow } from "zustand/react/shallow";
 import { PencilLine, TerminalSquare } from "../../lib/icons";
 import { AgentAvatar } from "../../components/AgentAvatar";
 import { ProcessDisclosureChevron } from "../../components/ProcessDisclosureChevron";
+import { formatCellDuration } from "../../chat/cells/cellStatus";
 import { agentsForReferences, projectAgentViews } from "../../lib/agent-view-model";
 import { collaborationAgentDisplayName } from "../../chat/cells/collaborationAgentDisplayName";
 import type { CollaborationCellState } from "../../chat/cells/cellTypes";
@@ -307,19 +308,43 @@ const WorkGroup = memo(function WorkGroup({ group, renderCell, expandWorkGroups,
   && previous.group.cells.length === next.group.cells.length && previous.group.cells.every((cell, index) => cell === next.group.cells[index]));
 
 function CollapsibleThinkingCell({ cell, renderCell }: { cell: Extract<AgentLoopProcessCell, { kind: "thinking" }>; renderCell: RenderAgentCell }) {
+  const { locale } = useI18n();
   const [expansionPreference, setExpanded, userToggled] = useTranscriptReadingPreference(`thinking:${cell.id}`, false);
   const expanded = useTranscriptSearch() || expansionPreference;
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!cell.isStreaming) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [cell.isStreaming, cell.id]);
+  const elapsedMs = cell.isStreaming
+    ? Math.max(0, now - cell.createdAt)
+    : cell.durationMs ?? (cell.completedAt != null && cell.completedAt >= cell.createdAt ? cell.completedAt - cell.createdAt : undefined);
+  const formattedElapsed = elapsedMs != null && elapsedMs >= 1000
+    ? formatCellDuration(elapsedMs)
+    : (!cell.isStreaming && elapsedMs != null && elapsedMs > 0 ? "<1s" : "");
+  const elapsedLabel = formattedElapsed
+    ? (cell.isStreaming
+      ? (locale === "en-US" ? `Thinking · ${formattedElapsed}` : `正在思考 · ${formattedElapsed}`)
+      : (locale === "en-US" ? `Thought for ${formattedElapsed}` : `思考了 ${formattedElapsed}`))
+    : "";
   const caption = cell.content.trim().split(/\r?\n/)[0];
   return (
     <section className="agent-loop-thinking-disclosure" data-thinking-expanded={expanded}>
       <button
         type="button"
         className="agent-loop-timeline-group-title agent-loop-thinking-toggle"
-        aria-label={caption}
+        aria-label={elapsedLabel ? `${elapsedLabel} — ${caption}` : caption}
         aria-expanded={expanded}
         onClick={() => { userToggled.current = true; setExpanded((value) => !value); }}
       >
-        <span>{caption}</span>
+        <span>{elapsedLabel || caption}</span>
+        {elapsedLabel && caption && (
+          <span style={{ color: "var(--text-muted)", fontWeight: 400, marginLeft: 6, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+            {caption}
+          </span>
+        )}
         <span className="agent-loop-timeline-group-chevron" aria-hidden="true">
           <ProcessDisclosureChevron expanded={expanded} />
         </span>

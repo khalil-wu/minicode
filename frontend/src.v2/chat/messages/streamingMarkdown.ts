@@ -1,7 +1,30 @@
 export interface MarkdownPart { start: number; content: string; fence?: boolean }
 
-/** Only completed lines advance the scan. Lists and fences retain their own
- * context; reference definitions/HTML require a document-wide Markdown parse. */
+const VOID_HTML_TAGS = new Set([
+  "area", "base", "br", "col", "embed", "hr", "img", "input",
+  "link", "meta", "param", "source", "track", "wbr",
+]);
+
+const OPENING_HTML_LINE = /^ {0,3}<([a-zA-Z][a-zA-Z0-9-]*)(?=[\s/>]|$)/;
+const REFERENCE_DEF_LINE = /^ {0,3}\[[^\]]+\]:/;
+
+function htmlTagDepthDelta(line: string, tag: string): number {
+  const escaped = tag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const openPattern = new RegExp(`<${escaped}(?=[\\s/>]|$)(?:[^>"']|"[^"]*"|'[^']*')*>`, "gi");
+  const closePattern = new RegExp(`</${escaped}\\s*>`, "gi");
+  let delta = 0;
+  for (const match of line.matchAll(openPattern)) {
+    if (!match[0].endsWith("/>")) delta += 1;
+  }
+  for (const _ of line.matchAll(closePattern)) {
+    delta -= 1;
+  }
+  return delta;
+}
+
+/** Only completed lines advance the scan. Lists, fences, math, and multi-line HTML
+ * blocks retain their own atomic chunk; only reference/footnote definitions require
+ * a document-wide Markdown parse. */
 export class StreamingMarkdownPartition {
   source = "";
   parts: MarkdownPart[] = [];
@@ -10,6 +33,8 @@ export class StreamingMarkdownPartition {
   private start = 0;
   private fence: { marker: string; length: number; start: number } | null = null;
   private math: "$$" | "\\]" | null = null;
+  private htmlBlockTag: string | null = null;
+  private htmlBlockDepth = 0;
   private list = false;
   private blankEnd = 0;
   private wholeDocument = false;
@@ -28,6 +53,8 @@ export class StreamingMarkdownPartition {
       this.parts = [];
       this.cursor = this.start = this.blankEnd = this.scannedCharacters = 0;
       this.fence = this.math = null;
+      this.htmlBlockTag = null;
+      this.htmlBlockDepth = 0;
       this.list = this.wholeDocument = false;
       this.comment = false;
     }
@@ -55,7 +82,15 @@ export class StreamingMarkdownPartition {
         continue;
       }
       if (line.includes("<!--") && !line.includes("-->")) { this.comment = true; continue; }
-      if (/^ {0,3}(?:\[[^\]]+\]:|<[a-zA-Z])/.test(line)) this.wholeDocument = true;
+      if (this.htmlBlockTag) {
+        this.htmlBlockDepth += htmlTagDepthDelta(line, this.htmlBlockTag);
+        if (this.htmlBlockDepth <= 0) {
+          this.htmlBlockTag = null;
+          this.htmlBlockDepth = 0;
+        }
+        continue;
+      }
+      if (REFERENCE_DEF_LINE.test(line)) this.wholeDocument = true;
       const listLine = /^ {0,3}(?:[-+*]|\d+[.)])\s/.test(line) || /^ {0,3}>/.test(line);
       if (this.blankEnd && (!this.list || (!listLine && !/^\s+\S/.test(line))) && line.trim()) this.commit(this.blankEnd);
       if (listLine) this.list = true;
@@ -65,16 +100,30 @@ export class StreamingMarkdownPartition {
         this.fence = { marker: opening[1][0], length: opening[1].length, start: lineStart };
         continue;
       }
+      if (!this.list) {
+        const htmlMatch = OPENING_HTML_LINE.exec(line);
+        if (htmlMatch) {
+          const tag = htmlMatch[1].toLowerCase();
+          if (!VOID_HTML_TAGS.has(tag)) {
+            const delta = htmlTagDepthDelta(line, tag);
+            if (delta > 0) {
+              this.htmlBlockTag = tag;
+              this.htmlBlockDepth = delta;
+              continue;
+            }
+          }
+        }
+      }
       const dollars = line.match(/(?<!\\)\$\$/g)?.length ?? 0;
       if (dollars % 2) this.math = "$$";
       if (line.includes("\\[") && !line.includes("\\]")) this.math = "\\]";
       if (!line.trim()) {
         this.blankEnd = this.cursor;
-        if (!this.list && !this.math) this.commit(this.cursor);
+        if (!this.list && !this.math && !this.htmlBlockTag) this.commit(this.cursor);
       }
     }
     const unfinished = content.slice(this.cursor);
-    if (!this.fence && !this.comment && /^ {0,3}(?:\[[^\]]+\]:|<[a-zA-Z])/.test(unfinished)) this.wholeDocument = true;
+    if (!this.fence && !this.comment && REFERENCE_DEF_LINE.test(unfinished)) this.wholeDocument = true;
     let openFence = this.fence?.start ?? -1;
     const close = /^ {0,3}(`+|~+)[\t ]*$/.exec(unfinished);
     if (this.fence && close && close[1][0] === this.fence.marker && close[1].length >= this.fence.length) openFence = -1;

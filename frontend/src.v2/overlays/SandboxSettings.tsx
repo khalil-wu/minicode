@@ -1,4 +1,4 @@
-import { useI18n } from "../i18n";
+import { useI18n, withLocaleHeader } from "../i18n";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { desktop, runtime, type DesktopSandboxSetupResult } from "../desktop/runtime";
 import { LoaderCircle, RefreshCw, ShieldCheck, ShieldQuestion } from "../lib/icons";
@@ -21,10 +21,15 @@ interface SandboxStatus {
 
 export function SandboxSettings({ active = true }: { active?: boolean }) {
   const native = desktop();
-  if (!native?.platformInfo.isDesktop || native.platformInfo.platform !== "win32") return null;
+  if (!native?.platformInfo.isDesktop) return null;
   const remoteHost = runtime()?.remoteHost;
-  if (remoteHost && remoteHost.platform !== "windows") return null;
-  return <WindowsSandboxSettings active={active} setup={native.sandbox.setup} remote={Boolean(remoteHost)} />;
+  if (remoteHost) {
+    if (remoteHost.platform !== "windows") return null;
+  } else if (native.platformInfo.platform !== "win32") {
+    return null;
+  }
+  const setup = native.sandbox?.setup ?? (async () => ({ ok: false as const, error: "Windows sandbox setup is unavailable on this client." }));
+  return <WindowsSandboxSettings active={active} setup={setup} remote={Boolean(remoteHost)} />;
 }
 
 function WindowsSandboxSettings({ active, setup, remote }: {
@@ -32,7 +37,7 @@ function WindowsSandboxSettings({ active, setup, remote }: {
   setup: () => Promise<DesktopSandboxSetupResult>;
   remote: boolean;
 }) {
-  const { t: tr } = useI18n();
+  const { t: tr, locale } = useI18n();
   const [status, setStatus] = useState<SandboxStatus | null>(null);
   const [loading, setLoading] = useState(false);
   const [settingUp, setSettingUp] = useState(false);
@@ -50,7 +55,7 @@ function WindowsSandboxSettings({ active, setup, remote }: {
     setLoadError("");
     try {
       const response = await fetchWithTimeout(new URL("/api/sandbox/status", apiBase()), {
-        headers: authHeaders(), cache: "no-store", signal: controller.signal,
+        headers: withLocaleHeader(authHeaders(), locale), cache: "no-store", signal: controller.signal,
       });
       if (!response.ok) throw new Error(errorMessageFromResponseText(await response.text(), response.statusText));
       const next = await response.json() as SandboxStatus;
@@ -63,7 +68,7 @@ function WindowsSandboxSettings({ active, setup, remote }: {
     } finally {
       if (!controller.signal.aborted) setLoading(false);
     }
-  }, []);
+  }, [locale]);
 
   useEffect(() => {
     mounted.current = true;
@@ -147,7 +152,9 @@ function WindowsSandboxSettings({ active, setup, remote }: {
     {status && <details className="settings-detail-block">
       <summary>{tr("检测详情")}</summary>
       <p className="settings-page-note" style={{ fontSize: "var(--text-xs)", lineHeight: "16px" }}>{(networkPending ? status.network_provisioning?.reason : status.reason) || tr("默认权限的工具隔离检测通过。")}</p>
-      <div className="settings-row-description">{tr("执行方式：")}{status.backend || tr("尚未可用")} · 默认权限：确认</div>
+      <div className="settings-row-description">
+        {tr("执行方式：")}{status.backend || tr("尚未可用")} · {locale === "en-US" ? "Default permission: Confirm" : "默认权限：确认"}
+      </div>
       <div className="settings-row-description">{tr("状态目录：")}<code>{status.state_root}</code></div>
       <div className="settings-row-description">{tr("沙箱目录：")}<code>{status.network_provisioning?.required
         ? status.network_provisioning.sandbox_home : status.sandbox_home}</code></div>

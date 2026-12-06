@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, Callable
@@ -44,8 +45,10 @@ _SUPPORTED_APIS = {
     "openai-responses": "openai-responses",
     "openai-completions": "openai-completions",
 }
-_COMMAND_RESULT_CACHE: dict[str, str | None] = {}
+_COMMAND_RESULT_CACHE: dict[str, tuple[str, float]] = {}
 _COMMAND_RESULT_LOCK = threading.RLock()
+_COMMAND_RESULT_TTL_SECONDS = 300.0
+_MAX_COMMAND_RESULT_CACHE_ENTRIES = 256
 _MAX_CONFIG_COMMAND_OUTPUT_BYTES = 64 * 1024
 _ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _ENV_PREFIX = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -597,9 +600,14 @@ def _parse_template(value: str) -> list[tuple[str, str]]:
 
 def _execute_config_command(command_config: str, *, use_cache: bool) -> str | None:
     if use_cache:
+        now = time.monotonic()
         with _COMMAND_RESULT_LOCK:
-            if command_config in _COMMAND_RESULT_CACHE:
-                return _COMMAND_RESULT_CACHE[command_config]
+            cached = _COMMAND_RESULT_CACHE.get(command_config)
+            if cached is not None:
+                cached_value, expires_at = cached
+                if now < expires_at:
+                    return cached_value
+                _COMMAND_RESULT_CACHE.pop(command_config, None)
     command = command_config[1:]
     result: str | None = None
     if command.strip():
@@ -632,7 +640,7 @@ def _execute_config_command(command_config: str, *, use_cache: bool) -> str | No
                 normalized = executable.replace("/", "\\").casefold()
                 use_stdin = bool(
                     re.match(
-                        r"^[a-z]:\\windows\\(?:system32|systransport)\\bash\.exe$",
+                        r"^[a-z]:\\windows\\(?:system32|sysnative)\\bash\.exe$",
                         normalized,
                     )
                 )
@@ -672,9 +680,23 @@ def _execute_config_command(command_config: str, *, use_cache: bool) -> str | No
                         result = output or None
         except (OSError, subprocess.SubprocessError):
             result = None
-    if use_cache:
+    if use_cache and result is not None:
+        now = time.monotonic()
         with _COMMAND_RESULT_LOCK:
-            _COMMAND_RESULT_CACHE[command_config] = result
+            expired = [k for k, (_, exp) in _COMMAND_RESULT_CACHE.items() if now >= exp]
+            for k in expired:
+                _COMMAND_RESULT_CACHE.pop(k, None)
+            if (
+                command_config not in _COMMAND_RESULT_CACHE
+                and len(_COMMAND_RESULT_CACHE) >= _MAX_COMMAND_RESULT_CACHE_ENTRIES
+            ):
+                oldest_key = next(iter(_COMMAND_RESULT_CACHE), None)
+                if oldest_key is not None:
+                    _COMMAND_RESULT_CACHE.pop(oldest_key, None)
+            _COMMAND_RESULT_CACHE[command_config] = (
+                result,
+                now + _COMMAND_RESULT_TTL_SECONDS,
+            )
     return result
 
 
@@ -1074,6 +1096,16 @@ def _base_model(
 
 
 
+def _safe_non_negative_int(value: Any, default: int = 0) -> int:
+    if isinstance(value, bool) or value is None:
+        return default
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return default
+    return parsed if parsed >= 0 else default
+
+
 def _build_base_provider_definition(
     provider_id: str,
     settings: Mapping[str, Any],
@@ -1097,7 +1129,8 @@ def _build_base_provider_definition(
     configured_model = _clean_text(settings.get("model"))
     if configured_model and configured_model not in models:
         models.insert(0, configured_model)
-    max_tokens = int(settings.get("max_tokens") or 0)
+    max_tokens = _safe_non_negative_int(settings.get("max_tokens"), 0)
+    thinking_budget = _safe_non_negative_int(settings.get("thinking_budget"), 0)
     definition = {
         "aws": deepcopy(settings.get("aws")),
         "name": _clean_text(settings.get("display_name")) or provider_id,
@@ -1124,7 +1157,7 @@ def _build_base_provider_definition(
             settings.get("responses_reasoning_summary")
         )
         or "off",
-        "thinking_budget": int(settings.get("thinking_budget") or 0) or None,
+        "thinking_budget": thinking_budget if thinking_budget > 0 else None,
         "prompt_cache_retention": _clean_text(
             settings.get("prompt_cache_retention")
         ),

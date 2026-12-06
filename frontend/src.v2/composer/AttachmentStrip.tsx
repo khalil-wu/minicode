@@ -1,9 +1,21 @@
+import { useEffect } from "react";
 import { useI18n, type Translate } from "../i18n";
-import { Folder, LoaderCircle, RotateCcw, TriangleAlert, X } from "../lib/icons";
-import { fileIcon } from "../lib/file-icons";
+import { Folder, LoaderCircle, Pencil, RotateCcw, TriangleAlert, X } from "../lib/icons";
+import { chatFileIcon } from "../lib/chat-file-icons";
 import { useAppStore } from "../stores";
+import { activeComposerOwnerKey } from "../stores/composer-drafts";
 import type { ComposerAttachment } from "../stores/types";
 import { cancelComposerUpload, retryComposerAttachment } from "./uploads";
+import {
+  beginPastedTextRestore,
+  cancelPastedTextRestore,
+  cancelPastedTextRestoresForOwner,
+  finishPastedTextRestore,
+  isPastedTextAttachment,
+  isPastedTextRestoreCancelled,
+  readPastedTextContent,
+} from "./pastedText";
+import { isSideChatClosing } from "../chat/openSideChat";
 import { openAttachmentPreview, openLocalFilePreview } from "../chat/openAttachmentPreview";
 import { attachmentRawResourceUrlWithToken } from "../protocol/api";
 import { getWebSocket } from "../hooks/useWebSocket";
@@ -14,14 +26,29 @@ import { FolderFileCountTip } from "./FolderFileCountTip";
 const NO_ATTACHMENTS: ComposerAttachment[] = [];
 export const AttachmentStrip = ({ conversationId }: { conversationId?: string } = {}) => {
   const attachments = useAppStore((s) => conversationId ? s.sideChats[conversationId]?.attachments ?? NO_ATTACHMENTS : s.attachments);
+  const ownerKey = useAppStore((s) => activeComposerOwnerKey(s, conversationId));
   const removeAttachment = useAppStore((s) => s.removeAttachment);
+  useEffect(() => () => {
+    cancelPastedTextRestoresForOwner(ownerKey);
+  }, [ownerKey]);
   const remove = (attachment: ComposerAttachment) => {
+    cancelPastedTextRestore(attachment.id);
     cancelComposerUpload(attachment.id);
     if (conversationId) {
       if (attachment.dataUrl?.startsWith("blob:")) URL.revokeObjectURL(attachment.dataUrl);
-      useAppStore.setState((state) => ({ sideChats: { ...state.sideChats, [conversationId]: {
-        ...state.sideChats[conversationId], attachments: state.sideChats[conversationId].attachments!.filter((item) => item.id !== attachment.id),
-      } } }));
+      useAppStore.setState((state) => {
+        const thread = state.sideChats[conversationId];
+        if (!thread) return state;
+        return {
+          sideChats: {
+            ...state.sideChats,
+            [conversationId]: {
+              ...thread,
+              attachments: (thread.attachments ?? []).filter((item) => item.id !== attachment.id),
+            },
+          },
+        };
+      });
     } else removeAttachment(attachment.id);
   };
   if (attachments.length === 0) return null;
@@ -32,7 +59,7 @@ export const AttachmentStrip = ({ conversationId }: { conversationId?: string } 
           (a.dataUrl || a.artifactId) && a.type.startsWith("image/") ? (
             <ImageChip key={a.id} attachment={a} onRemove={() => remove(a)} />
           ) : (
-            <FileChip key={a.id} attachment={a} onRemove={() => remove(a)} />
+            <FileChip key={a.id} attachment={a} conversationId={conversationId} onRemove={() => remove(a)} />
           ),
         )}
       </div>
@@ -46,6 +73,9 @@ const ImageChip = ({ attachment: a, onRemove }: { attachment: ComposerAttachment
   const imageUrl = a.dataUrl ?? (sessionId && a.artifactId && a.conversationId
     ? attachmentRawResourceUrlWithToken(a.artifactId, sessionId, a.conversationId) : undefined);
   const openPreview = () => openComposerAttachment(a);
+  const canRetry = a.status === "error" && Boolean(a.localFile || a.remoteSourcePath);
+  const problemStatus = a.status === "error" ? tr("上传失败") : tr("上传警告");
+  const problemTitle = a.error || problemStatus;
 
   return (
     <div
@@ -59,10 +89,16 @@ const ImageChip = ({ attachment: a, onRemove }: { attachment: ComposerAttachment
         onClick={openPreview}
         className="composer-attachment-image-preview"
       >
-        <img
-          src={imageUrl}
-          alt={a.name}
-        />
+        {imageUrl ? (
+          <img
+            src={imageUrl}
+            alt={a.name}
+          />
+        ) : (
+          <span className="composer-attachment-image-placeholder" aria-label={a.name}>
+            {chatFileIcon(a.name, { size: 18, className: "composer-attachment-file-icon" })}
+          </span>
+        )}
       </button>
       {a.status === "uploading" && (
         <div
@@ -85,22 +121,33 @@ const ImageChip = ({ attachment: a, onRemove }: { attachment: ComposerAttachment
         </div>
       )}
       {(a.status === "error" || a.error) && (
-        <button
-          type="button"
-          aria-label={tr("{name} {status}", { name: a.name, status: a.status === "error" ? tr("上传失败") : tr("上传警告") })}
-          title={a.error || (a.status === "error" ? tr("上传失败") : tr("上传警告"))}
-          onClick={(event) => {
-            event.stopPropagation();
-            if (a.status === "error" && (a.localFile || a.remoteSourcePath)) retryComposerAttachment(a.id);
-          }}
-          className="composer-attachment-image-problem"
-          data-retry={a.status === "error" && Boolean(a.localFile || a.remoteSourcePath)}
-        >
-          {a.status === "error" && (a.localFile || a.remoteSourcePath)
-            ? <RotateCcw size={12} aria-hidden="true" />
-            : <TriangleAlert size={12} aria-hidden="true" />}
-          <span>{a.status === "error" ? tr("重试") : tr("警告")}</span>
-        </button>
+        canRetry ? (
+          <button
+            type="button"
+            aria-label={tr("{name} {status}", { name: a.name, status: problemStatus })}
+            title={problemTitle}
+            onClick={(event) => {
+              event.stopPropagation();
+              retryComposerAttachment(a.id);
+            }}
+            className="composer-attachment-image-problem"
+            data-retry="true"
+          >
+            <RotateCcw size={12} aria-hidden="true" />
+            <span>{tr("重试")}</span>
+          </button>
+        ) : (
+          <span
+            role="status"
+            aria-label={tr("{name} {status}", { name: a.name, status: problemStatus })}
+            title={problemTitle}
+            className="composer-attachment-image-problem"
+            data-retry="false"
+          >
+            <TriangleAlert size={12} aria-hidden="true" />
+            <span>{a.status === "error" ? tr("上传失败") : tr("警告")}</span>
+          </span>
+        )
       )}
       <button
         type="button"
@@ -117,15 +164,16 @@ const ImageChip = ({ attachment: a, onRemove }: { attachment: ComposerAttachment
   );
 };
 
-const FileChip = ({ attachment: a, onRemove }: { attachment: ComposerAttachment; onRemove: () => void }) => {
-  const { t: tr } = useI18n();
+const FileChip = ({ attachment: a, conversationId, onRemove }: { attachment: ComposerAttachment; conversationId?: string; onRemove: () => void }) => {
+  const { t: tr, locale } = useI18n();
+  const isEn = locale === "en-US";
   const folder = a.contextRef;
   if (folder) return (
     <FolderFileCountTip folderPath={folder.path}>
       <div className="composer-attachment-file" data-kind="folder">
         <button type="button" aria-label={a.name} className="composer-attachment-file-preview" disabled={!desktop()}
           onClick={() => openContextReference(folder)}>
-          <span className="composer-attachment-folder-icon"><Folder size={16} className="size-6" aria-hidden="true" /></span>
+          <span className="composer-attachment-folder-icon"><Folder size={20} aria-hidden="true" /></span>
           <span className="composer-attachment-folder-label">
             <span className="composer-attachment-name">{a.name}</span>
             <span className="composer-attachment-meta">{tr("文件夹")}</span>
@@ -139,6 +187,90 @@ const FileChip = ({ attachment: a, onRemove }: { attachment: ComposerAttachment;
   );
   const problem = a.error || (a.status === "error" ? tr("上传失败") : "");
   const canPreview = Boolean(a.artifactId || a.localFile || a.dataUrl);
+  const canRestorePastedText = isPastedTextAttachment(a) && Boolean(a.localFile);
+  const restorePastedTextToField = async () => {
+    const startState = useAppStore.getState();
+    const capturedOwnerKey = activeComposerOwnerKey(startState, conversationId);
+    const controller = beginPastedTextRestore(a.id, capturedOwnerKey);
+    if (!controller) return;
+    try {
+      const content = await readPastedTextContent(a, { signal: controller.signal });
+      if (content === null || isPastedTextRestoreCancelled(a.id, controller)) return;
+      const latestState = useAppStore.getState();
+      if (activeComposerOwnerKey(latestState, conversationId) !== capturedOwnerKey) return;
+      if (conversationId && isSideChatClosing(conversationId)) return;
+      const liveAttachments = conversationId
+        ? latestState.sideChats[conversationId]?.attachments ?? NO_ATTACHMENTS
+        : latestState.attachments;
+      const stillOwned = liveAttachments.some((item) => item.id === a.id && item.localFile === a.localFile);
+      if (!stillOwned) return;
+
+      let inserted = false;
+      const detail: {
+        text: string;
+        ownerKey: string;
+        attachmentId: string;
+        source: "pasted_text_restore";
+        rejected?: boolean;
+      } = {
+        text: content,
+        ownerKey: capturedOwnerKey,
+        attachmentId: a.id,
+        source: "pasted_text_restore",
+      };
+      if (conversationId) {
+        const handled = !window.dispatchEvent(new CustomEvent(`composer:insert-text:${conversationId}`, {
+          cancelable: true,
+          detail,
+        }));
+        if (detail.rejected) return;
+        if (handled) {
+          inserted = true;
+        } else {
+          useAppStore.setState((state) => {
+            const current = state.sideChats[conversationId];
+            if (!current || !(current.attachments ?? []).some((item) => item.id === a.id && item.localFile === a.localFile)) {
+              return state;
+            }
+            const prefix = current.draft && !current.draft.endsWith("\n") && !current.draft.endsWith(" ") ? `${current.draft}\n` : current.draft;
+            inserted = true;
+            return {
+              sideChats: {
+                ...state.sideChats,
+                [conversationId]: { ...current, draft: `${prefix}${content}` },
+              },
+            };
+          });
+        }
+      } else {
+        const handled = !window.dispatchEvent(new CustomEvent("composer:insert-text", {
+          cancelable: true,
+          detail,
+        }));
+        if (detail.rejected) return;
+        if (handled) {
+          inserted = true;
+        } else {
+          const currentState = useAppStore.getState();
+          if (
+            activeComposerOwnerKey(currentState) !== capturedOwnerKey
+            || !currentState.attachments.some((item) => item.id === a.id && item.localFile === a.localFile)
+          ) {
+            return;
+          }
+          const current = currentState.draft;
+          const prefix = current && !current.endsWith("\n") && !current.endsWith(" ") ? `${current}\n` : current;
+          currentState.setDraft(`${prefix}${content}`);
+          inserted = true;
+        }
+      }
+      if (inserted) {
+        onRemove();
+      }
+    } finally {
+      finishPastedTextRestore(a.id, controller);
+    }
+  };
 
   return (
     <div
@@ -159,7 +291,7 @@ const FileChip = ({ attachment: a, onRemove }: { attachment: ComposerAttachment;
       ) : problem ? (
         <TriangleAlert size={14} className="composer-attachment-problem-icon" aria-hidden="true" />
       ) : (
-        fileIcon(a.name, { size: 16, className: "composer-attachment-file-icon" })
+        chatFileIcon(a.name, { size: 16, className: "composer-attachment-file-icon" })
       )}
       <span className="composer-attachment-name">{a.name}</span>
       {a.status === "uploading" ? (
@@ -173,7 +305,7 @@ const FileChip = ({ attachment: a, onRemove }: { attachment: ComposerAttachment;
       ) : null}
       {a.inputSource === "pasted_text" && a.sourceCharCount ? (
         <span className="composer-attachment-meta">
-          {a.sourceCharCount.toLocaleString()} chars
+          {tr("{count} 字符", { count: a.sourceCharCount.toLocaleString() })}
         </span>
       ) : null}
       {problem && (
@@ -182,6 +314,20 @@ const FileChip = ({ attachment: a, onRemove }: { attachment: ComposerAttachment;
         </span>
       )}
       </button>
+      {canRestorePastedText ? (
+        <button
+          type="button"
+          onClick={(event) => {
+            event.stopPropagation();
+            void restorePastedTextToField();
+          }}
+          aria-label={isEn ? `Show ${a.name} in text field` : `在输入框中展开编辑 ${a.name}`}
+          title={isEn ? "Show in text field" : "在输入框中展开编辑"}
+          className="composer-attachment-action"
+        >
+          <Pencil size={13} aria-hidden="true" />
+        </button>
+      ) : null}
       {a.status === "error" && (a.localFile || a.remoteSourcePath) ? (
         <button
           type="button"

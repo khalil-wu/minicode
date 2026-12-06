@@ -30,6 +30,11 @@ class MemoryManager:
             return self._file_memory.reset()
         results = [FileMemory(root, version=version, initialize=False).reset()
             for version, root in zip(MemoryVersion, roots) if root.exists()]
+        extensions_root = FileMemory.version_root(MemoryVersion.V1).with_name(
+            FileMemory.version_root(MemoryVersion.V1).name + "_extensions"
+        )
+        if extensions_root.exists():
+            results.append(FileMemory(extensions_root, version=MemoryVersion.V1, initialize=False).reset())
         return MemoryResetResult(sum(result.files_removed for result in results),
             sum(result.directories_removed for result in results), any(result.cleanup_pending for result in results))
 

@@ -91,7 +91,7 @@ async def test_same_discovery_instance_expires_after_real_close_and_never_enters
         assert names(registry.get_schemas(toolset_policy=policy)) == {"tool_search"}
         found = await search.execute({"query": "end voice chat"}, context)
         assert [tool["name"] for namespace in found.tool_search_output for tool in namespace["tools"]] == ["end_realtime_voice_call"]
-        before = search._catalog
+        before = next(reversed(search._catalogs.values()))
         context.tool_call_id = "nested"
         context.call_sources["nested"] = ToolCallSource(kind="code_mode")
         assert json.loads((await search.execute({"query": "end voice chat"}, context)).content) == {"tools": []}
@@ -106,7 +106,7 @@ async def test_same_discovery_instance_expires_after_real_close_and_never_enters
         await service.aclose()
         assert policy.cache_key() != old_key
         assert (await search.execute({"query": "end voice chat"}, context)).tool_search_output == []
-        assert search._catalog is not before
+        assert next(reversed(search._catalogs.values())) is not before
         assert "end_realtime_voice_call" not in names(registry.get_schemas(toolset_policy=policy))
         assert committed[-1]["type"] == "realtimeSessionClosed"
         assert emitted[-1]["type"] == "thread/realtime/closed"

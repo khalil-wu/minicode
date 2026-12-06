@@ -49,6 +49,34 @@ def estimate_message_tokens(
     return estimate_llm_message_tokens(LLMMessage(role="assistant", content=str(content or ""), tool_calls=tool_calls))
 
 
+def is_standalone_named_tool_output(message: LLMMessage) -> bool:
+    """Return True for a legal named FunctionCallOutput with call_id=None.
+
+    Mirrors ``codex-rs/core/src/context_manager/normalize.rs:200-207``: only
+    ``FunctionCallOutput { call_id: Some(call_id), .. }`` without a matching
+    call is an orphan; standalone named client/context outputs with no
+    ``call_id`` are valid history items.
+    """
+    if message.role != "tool":
+        return False
+    if str(message.tool_call_id or "").strip():
+        return False
+    if not str(message.name or "").strip():
+        return False
+    if message.client_authored or message.content_kind in {
+        "turn.tool_output",
+        "additional_context.tool_output",
+    }:
+        return True
+    return any(
+        isinstance(item, dict)
+        and item.get("type") == "function_call_output"
+        and (item.get("call_id") is None or not str(item.get("call_id") or "").strip())
+        and bool(str(item.get("name") or "").strip())
+        for item in (message.provider_items or ())
+    )
+
+
 def repair_tool_messages(
     messages: list[LLMMessage],
 ) -> tuple[list[LLMMessage], int, int]:
@@ -104,6 +132,13 @@ def repair_tool_messages(
             continue
         if message.role == "tool":
             call_id = str(message.tool_call_id or "").strip()
+            if message.content_kind == "code_mode.notify" and call_id:
+                repaired.append(message)
+                continue
+            if is_standalone_named_tool_output(message):
+                flush_pending()
+                repaired.append(message)
+                continue
             if call_id and call_id in pending_ids:
                 repaired.append(message)
                 pending_ids.pop(call_id, None)
@@ -130,7 +165,17 @@ def group_messages(messages: list[LLMMessage]) -> list[list[LLMMessage]]:
             cursor = index + 1
             while cursor < len(messages):
                 candidate = messages[cursor]
-                if candidate.role != "tool" or (call_ids and candidate.tool_call_id not in call_ids):
+                if candidate.role != "tool":
+                    break
+                is_code_mode_notify = (
+                    candidate.content_kind == "code_mode.notify"
+                    and bool(str(candidate.tool_call_id or "").strip())
+                )
+                if (
+                    call_ids
+                    and candidate.tool_call_id not in call_ids
+                    and not is_code_mode_notify
+                ):
                     break
                 group.append(candidate)
                 cursor += 1
@@ -162,9 +207,17 @@ def group_raw_messages(messages: list[dict[str, Any]]) -> list[list[dict[str, An
             cursor = index + 1
             while cursor < len(messages):
                 candidate = messages[cursor]
-                if candidate.get("role") != "tool" or (
+                if not isinstance(candidate, dict) or candidate.get("role") != "tool":
+                    break
+                candidate_call_id = str(candidate.get("tool_call_id") or "").strip()
+                is_code_mode_notify = (
+                    str(candidate.get("content_kind") or "") == "code_mode.notify"
+                    and bool(candidate_call_id)
+                )
+                if (
                     call_ids
-                    and str(candidate.get("tool_call_id") or "") not in call_ids
+                    and candidate_call_id not in call_ids
+                    and not is_code_mode_notify
                 ):
                     break
                 group.append(candidate)
@@ -326,8 +379,15 @@ class ConversationHistory:
         self._changed(0)
 
     def replace_all(self, messages: list[LLMMessage]) -> None:
+        previous = self.messages
+        limit = min(max(0, int(self.frozen_count)), len(previous), len(messages))
+        preserved_frozen = 0
+        while preserved_frozen < limit and previous[preserved_frozen] is messages[preserved_frozen]:
+            preserved_frozen += 1
         self.generation += 1
         self.messages = messages
+        self.frozen_count = preserved_frozen
+        self.ensure_timestamps()
         self.rebuild_token_cache()
 
     def clear(self) -> None:
@@ -375,19 +435,18 @@ class ConversationHistory:
         for entry in entries: self._add_account(entry, 1)
 
     def refresh_message_estimate(self, message: LLMMessage) -> None:
-        index = next(i for i, stored in enumerate(self.messages) if stored is message)
+        index = next((i for i, stored in enumerate(self.messages) if stored is message), None)
+        if index is None:
+            return
         self._changed(index)
         estimate = int(self._estimator(message, message.content))
         self._tokens_total += estimate - self._token_estimates[index]
         self._token_estimates[index] = estimate
         previous = self._accounting[index]
         current = self._account(message, estimate)
-        if (previous.category, previous.source, previous.attachment_count, previous.attachment_sources) == (current.category, current.source, current.attachment_count, current.attachment_sources):
-            self._ledger[current.category]["tokens"] += current.tokens - previous.tokens
-            self._ledger["files_attachments"]["tokens"] += current.attachment_tokens - previous.attachment_tokens
-            self._accounting[index] = current
-        else:
-            self.rebuild_token_cache()
+        self._add_account(previous, -1)
+        self._add_account(current, 1)
+        self._accounting[index] = current
 
     def repair(self) -> int:
         """Repair dangling/orphan tool messages in place.

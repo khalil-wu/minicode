@@ -133,5 +133,10 @@ it("keeps streaming execute and wait failures out of cached process cells while 
   expect(screen.getByText("Permission denied by actual read")).toBeTruthy();
   expect(screen.queryByText(/SyntaxError/)).toBeNull();
   expect(screen.queryByText("错误详情")).toBeNull();
-  expect(replayed[0].blocks?.[3]).toMatchObject({ type: "tool_call", record: { status: "failed", outputPreview: receipt } });
+  // Hydration drops non-persistent stage="tool" progress blocks via shouldProjectProgressBlock
+  // while preserving the canonical failed tool_exec record in blocks.
+  const replayedParseCall = replayed[0].blocks?.find(
+    block => block.type === "tool_call" && block.record.id === "parse-call",
+  );
+  expect(replayedParseCall).toMatchObject({ type: "tool_call", record: { status: "failed", outputPreview: receipt } });
 });

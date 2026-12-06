@@ -1,0 +1,37 @@
+{
+  "name": "plan",
+  "version": "0.42.0",
+  "description": "/plan is now @Plan \u2014 interactive guided ideation, tradeoff exploration, diagrams, and live brief authoring.",
+  "author": {
+    "name": "MiniCode"
+  },
+  "license": "Apache-2.0",
+  "keywords": [
+    "plan",
+    "brief",
+    "design",
+    "architecture",
+    "diagrams",
+    "tradeoffs"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Plan",
+    "composerIcon": "./skills/plan/assets/plan-lightbulb.svg",
+    "logo": "./skills/plan/assets/plan-lightbulb.svg",
+    "shortDescription": "/plan is now @Plan",
+    "longDescription": "Think through your ideas with MiniCode, using focused questions, mockups, and diagrams to clarify scope and explore tradeoffs. MiniCode builds a living brief (Page or PLAN.md) alongside the conversation so you can edit or comment as decisions take shape.",
+    "developerName": "MiniCode",
+    "category": "Productivity",
+    "capabilities": [
+      "Interactive",
+      "Read",
+      "Write"
+    ],
+    "defaultPrompt": [
+      "Help me think through an idea.",
+      "Help me clarify the goal before we start building.",
+      "Let's explore the tradeoffs and choose a way forward."
+    ]
+  }
+}

@@ -3,15 +3,26 @@ from __future__ import annotations
 
 from copy import deepcopy
 import json
+import logging
 from pathlib import Path
+import time
+from typing import Any
 
 from backend.atomic_io import atomic_write_text, canonical_file_path_key, file_mutation_locks
 from backend.conversations.sidebar_order import replace_visible_slots
 from backend.ids import new_uuid7
 from backend.workspace.recent_projects import RecentProjectStore
 
+logger = logging.getLogger(__name__)
+
 BUILTIN_PINNED_SECTION_ID = "01984de2-8f74-7c91-a3b2-5c5e937cf318"
 BUILTIN_PINNED_SECTION_NAME = "Pinned"
+MAX_SECTION_NAME_CHARS = 120
+MAX_SECTIONS = 200
+MAX_APPEARANCE_BYTES = 64
+MAX_APPEARANCE_TOTAL_BYTES = 512
+_UPDATABLE_SECTION_FIELDS = frozenset({"appearance"})
+_ALLOWED_APPEARANCE_FIELDS = frozenset({"icon", "color"})
 
 
 def is_builtin_pinned_section_id(section_id: str | None) -> bool:
@@ -23,8 +34,69 @@ class ThreadSectionStore:
         self.repository = repository
         self.path = repository.storage_root / ".thread-sections.json"
 
+    @staticmethod
+    def _validate_name_and_appearance(name: Any, appearance: Any = None, *, validate_appearance: bool = True) -> tuple[str, Any]:
+        if not isinstance(name, str):
+            raise ValueError("Section name must be a string")
+        cleaned = name.strip()
+        if not cleaned:
+            raise ValueError("Section name must not be empty")
+        if len(cleaned) > MAX_SECTION_NAME_CHARS:
+            raise ValueError(f"Section name must not exceed {MAX_SECTION_NAME_CHARS} characters")
+        if not validate_appearance or appearance is None:
+            return cleaned, None
+        if isinstance(appearance, str):
+            if len(appearance.encode("utf-8")) > MAX_APPEARANCE_BYTES:
+                raise ValueError(f"Section appearance must not exceed {MAX_APPEARANCE_BYTES} bytes")
+            return cleaned, appearance
+        if not isinstance(appearance, dict):
+            raise ValueError("Section appearance must be an object, string, or null")
+        unknown = [str(k) for k in appearance.keys() if str(k) not in _ALLOWED_APPEARANCE_FIELDS]
+        if unknown:
+            raise ValueError(f"Section appearance contains unsupported field(s): {', '.join(sorted(unknown))}")
+        normalized: dict[str, str | None] = {}
+        for key in ("icon", "color"):
+            val = appearance.get(key)
+            if val is None:
+                normalized[key] = None
+            elif not isinstance(val, str):
+                raise ValueError(f"Section appearance {key} must be a string or null")
+            elif len(val.encode("utf-8")) > MAX_APPEARANCE_BYTES:
+                raise ValueError(f"Section appearance {key} must not exceed {MAX_APPEARANCE_BYTES} bytes")
+            else:
+                normalized[key] = val
+        if len(json.dumps(normalized, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) > MAX_APPEARANCE_TOTAL_BYTES:
+            raise ValueError(f"Section appearance payload must not exceed {MAX_APPEARANCE_TOTAL_BYTES} bytes")
+        return cleaned, normalized
+
     def _read(self):
-        return json.loads(self.path.read_text(encoding="utf-8")) if self.path.exists() else []
+        if not self.path.exists():
+            return []
+        try:
+            raw = self.path.read_text(encoding="utf-8")
+            parsed = json.loads(raw)
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError, TypeError):
+            logger.warning("Corrupted thread sections store at %s; recovering with empty list", self.path, exc_info=True)
+            return []
+        if not isinstance(parsed, list):
+            logger.warning("Unexpected non-list thread sections store at %s; recovering with empty list", self.path)
+            return []
+        valid: list[dict] = []
+        for item in parsed:
+            if not isinstance(item, dict):
+                continue
+            sid = item.get("id")
+            sname = item.get("name")
+            if not isinstance(sid, str) or not sid or not isinstance(sname, str) or not sname.strip():
+                continue
+            cleaned_item = dict(item)
+            raw_keys = cleaned_item.get("item_keys")
+            if isinstance(raw_keys, list):
+                cleaned_item["item_keys"] = list(dict.fromkeys(k for k in raw_keys if isinstance(k, str) and k))
+            else:
+                cleaned_item["item_keys"] = []
+            valid.append(cleaned_item)
+        return valid
 
     def _write(self, sections):
         atomic_write_text(self.path, json.dumps(sections, ensure_ascii=False), encoding="utf-8")
@@ -34,12 +106,12 @@ class ThreadSectionStore:
             return self._read()
 
     def create(self, name, *, appearance=None, after_section_id=None):
-        name = name.strip()
-        if not name:
-            raise ValueError("Section name must not be empty")
-        section = {"id": new_uuid7(), "name": name, "appearance": appearance, "item_keys": []}
+        name, validated_appearance = self._validate_name_and_appearance(name, appearance, validate_appearance=True)
+        section = {"id": new_uuid7(), "name": name, "appearance": validated_appearance, "item_keys": []}
         with file_mutation_locks([self.path]):
             sections = self._read()
+            if len(sections) >= MAX_SECTIONS:
+                raise ValueError(f"Cannot exceed {MAX_SECTIONS} thread sections")
             position = next((index + 1 for index, item in enumerate(sections) if item["id"] == after_section_id), len(sections))
             sections.insert(position, section)
             self._write(sections)
@@ -48,15 +120,23 @@ class ThreadSectionStore:
     def update(self, section_id, name, **updates):
         if is_builtin_pinned_section_id(section_id):
             raise ValueError("Built-in Pinned section cannot be updated")
-        name = name.strip()
-        if not name:
-            raise ValueError("Section name must not be empty")
+        unknown_updates = set(updates.keys()) - _UPDATABLE_SECTION_FIELDS
+        if unknown_updates:
+            raise ValueError(f"Unsupported section update field(s): {', '.join(sorted(unknown_updates))}")
+        has_appearance = "appearance" in updates
+        name, validated_appearance = self._validate_name_and_appearance(
+            name,
+            updates.get("appearance") if has_appearance else None,
+            validate_appearance=has_appearance,
+        )
         with file_mutation_locks([self.path]):
             sections = self._read()
             section = next((item for item in sections if item["id"] == section_id), None)
             if section is None:
                 raise ValueError("Section not found")
-            section.update(name=name, **updates)
+            section["name"] = name
+            if has_appearance:
+                section["appearance"] = validated_appearance
             self._write(sections)
             return deepcopy(section)
 
@@ -88,8 +168,22 @@ class ThreadSectionStore:
                 raise ValueError("The destination item changed before this move")
             if before_move is not None:
                 before_move()
+            prev_section = next((section for section in sections if item_key in section["item_keys"]), None)
+            prev_entered_at = None
+            if (
+                prev_section is not None
+                and destination is not None
+                and prev_section["id"] == destination["id"]
+                and isinstance(prev_section.get("item_entered_at"), dict)
+            ):
+                raw_ts = prev_section["item_entered_at"].get(item_key)
+                if isinstance(raw_ts, (int, float)) and not isinstance(raw_ts, bool):
+                    prev_entered_at = int(raw_ts)
             for section in sections:
                 section["item_keys"] = [key for key in section["item_keys"] if key != item_key]
+                entered_map = section.get("item_entered_at")
+                if isinstance(entered_map, dict):
+                    entered_map.pop(item_key, None)
             if destination is not None:
                 position = (
                     (len(destination["item_keys"]) if append else 0)
@@ -97,6 +191,11 @@ class ThreadSectionStore:
                     else destination["item_keys"].index(before_item_key)
                 )
                 destination["item_keys"].insert(position, item_key)
+                entered_map = destination.get("item_entered_at")
+                if not isinstance(entered_map, dict):
+                    entered_map = {}
+                    destination["item_entered_at"] = entered_map
+                entered_map[item_key] = prev_entered_at if prev_entered_at is not None else int(time.time())
             self._write(sections)
 
     def move_thread(self, conversation_id, section_id, *, before_item_key=None, append=False):
@@ -107,22 +206,66 @@ class ThreadSectionStore:
             if is_builtin_pinned_section_id(section_id):
                 before_id = before_item_key.removeprefix("thread:") if before_item_key is not None else None
                 if before_id == conversation_id:
+                    self.move("thread:" + conversation_id, None)
                     return
                 if before_id is not None:
                     pinned = repository.get_pinned_order(repository.list_conversations())["pinned_conversation_ids"]
                     if before_id not in pinned:
                         raise ValueError("The destination item changed before this move")
-                repository.set_conversation_pinned(conversation_id, True, before_conversation_id=before_id)
-                pinned = repository.get_pinned_order(repository.list_conversations())["pinned_conversation_ids"]
-                if conversation_id in pinned:
-                    repository.reorder_pinned_conversations(conversation_id, before_id, pinned)
+                with file_mutation_locks([self.path]):
+                    previous_sections = deepcopy(self._read())
+                self.move("thread:" + conversation_id, None)
+                try:
+                    prepend = (before_id is None and not append)
+                    repository.set_conversation_pinned(
+                        conversation_id,
+                        True,
+                        before_conversation_id=before_id,
+                        prepend=prepend,
+                    )
+                    if before_id is not None or append:
+                        pinned = repository.get_pinned_order(repository.list_conversations())["pinned_conversation_ids"]
+                        if conversation_id in pinned:
+                            repository.reorder_pinned_conversations(conversation_id, before_id, pinned)
+                except Exception:
+                    with file_mutation_locks([self.path]):
+                        self._write(previous_sections)
+                    raise
                 return
+            with file_mutation_locks([self.path]):
+                previous_sections = deepcopy(self._read())
             self.move("thread:" + conversation_id, section_id, before_item_key=before_item_key, append=append)
-            repository.set_conversation_pinned(conversation_id, False)
+            try:
+                repository.set_conversation_pinned(conversation_id, False)
+            except Exception:
+                with file_mutation_locks([self.path]):
+                    self._write(previous_sections)
+                raise
 
     def move_project(self, path, section_id, *, before_item_key=None):
-        self.move("project:" + canonical_file_path_key(path), section_id, before_item_key=before_item_key,
-            before_move=(lambda: RecentProjectStore().update(path, {"pinned": False})) if section_id is not None else None)
+        project_store = RecentProjectStore()
+        previous_pinned: bool | None = None
+        if section_id is not None:
+            try:
+                existing = project_store.get(path) if hasattr(project_store, "get") else None
+                if isinstance(existing, dict) and "pinned" in existing:
+                    previous_pinned = bool(existing["pinned"])
+            except Exception:
+                previous_pinned = None
+        try:
+            self.move(
+                "project:" + canonical_file_path_key(path),
+                section_id,
+                before_item_key=before_item_key,
+                before_move=(lambda: project_store.update(path, {"pinned": False})) if section_id is not None else None,
+            )
+        except Exception:
+            if section_id is not None and previous_pinned is True:
+                try:
+                    project_store.update(path, {"pinned": True})
+                except Exception:
+                    pass
+            raise
 
     def remove_project(self, path):
         key = "project:" + canonical_file_path_key(path)
@@ -146,11 +289,24 @@ class ThreadSectionStore:
 
     def copy_thread_placement(self, source_id, destination_id):
         source_key = "thread:" + source_id
+        dest_key = "thread:" + destination_id
+        if dest_key == source_key:
+            return
         with file_mutation_locks([self.path]):
             sections = self._read()
+            for item in sections:
+                item["item_keys"] = [k for k in item["item_keys"] if k != dest_key]
+                entered = item.get("item_entered_at")
+                if isinstance(entered, dict):
+                    entered.pop(dest_key, None)
             section = next((item for item in sections if source_key in item["item_keys"]), None)
             if section is not None:
-                section["item_keys"].insert(section["item_keys"].index(source_key) + 1, "thread:" + destination_id)
+                section["item_keys"].insert(section["item_keys"].index(source_key) + 1, dest_key)
+                entered_map = section.get("item_entered_at")
+                if not isinstance(entered_map, dict):
+                    entered_map = {}
+                    section["item_entered_at"] = entered_map
+                entered_map[dest_key] = int(time.time())
                 self._write(sections)
 
     def find_thread_placement(self, conversation_id):
@@ -170,6 +326,9 @@ class ThreadSectionStore:
                 return False
             for section in sections:
                 section["item_keys"] = [item for item in section["item_keys"] if item != key]
+                entered_map = section.get("item_entered_at")
+                if isinstance(entered_map, dict):
+                    entered_map.pop(key, None)
             existing = destination["item_keys"]
             existing_set = set(existing)
             target_before = before_item_key if before_item_key is not None and before_item_key in existing_set else None
@@ -192,6 +351,11 @@ class ThreadSectionStore:
                             target_before = existing[prev_pos + 1]
             position = len(existing) if target_before is None else existing.index(target_before)
             existing.insert(position, key)
+            entered_map = destination.get("item_entered_at")
+            if not isinstance(entered_map, dict):
+                entered_map = {}
+                destination["item_entered_at"] = entered_map
+            entered_map[key] = int(time.time())
             self._write(sections)
             return True
 
@@ -203,4 +367,62 @@ class ThreadSectionStore:
                 return
             for section in sections:
                 section["item_keys"] = [item for item in section["item_keys"] if item != key]
+                entered_map = section.get("item_entered_at")
+                if isinstance(entered_map, dict):
+                    entered_map.pop(key, None)
             self._write(sections)
+
+    def thread_section_map(self):
+        """Return `{thread_id: (section_metadata, section_entered_at_sec)}` for custom sections."""
+        mapping = {}
+        with file_mutation_locks([self.path]):
+            for section in self._read():
+                section_meta = {
+                    "id": section["id"],
+                    "name": section["name"],
+                    "appearance": deepcopy(section.get("appearance")),
+                }
+                entered_map = section.get("item_entered_at") if isinstance(section.get("item_entered_at"), dict) else {}
+                for item_key in section.get("item_keys", ()):
+                    if isinstance(item_key, str) and item_key.startswith("thread:"):
+                        tid = item_key[7:]
+                        raw_ts = entered_map.get(item_key)
+                        entered_at = (
+                            int(raw_ts)
+                            if isinstance(raw_ts, (int, float)) and not isinstance(raw_ts, bool)
+                            else None
+                        )
+                        mapping[tid] = (section_meta, entered_at)
+        return mapping
+
+    def thread_section_for(self, conversation_id, *, pinned=False, pinned_entered_at=None):
+        """Return `(section_metadata | None, section_entered_at_sec | None)` for one thread."""
+        key = "thread:" + conversation_id
+        with file_mutation_locks([self.path]):
+            for section in self._read():
+                if key in section.get("item_keys", ()):
+                    entered_map = section.get("item_entered_at") if isinstance(section.get("item_entered_at"), dict) else {}
+                    raw_ts = entered_map.get(key)
+                    entered_at = (
+                        int(raw_ts)
+                        if isinstance(raw_ts, (int, float)) and not isinstance(raw_ts, bool)
+                        else None
+                    )
+                    return (
+                        {
+                            "id": section["id"],
+                            "name": section["name"],
+                            "appearance": deepcopy(section.get("appearance")),
+                        },
+                        entered_at,
+                    )
+        if pinned:
+            return (
+                {
+                    "id": BUILTIN_PINNED_SECTION_ID,
+                    "name": BUILTIN_PINNED_SECTION_NAME,
+                    "appearance": None,
+                },
+                int(pinned_entered_at) if isinstance(pinned_entered_at, (int, float)) and not isinstance(pinned_entered_at, bool) else None,
+            )
+        return None, None

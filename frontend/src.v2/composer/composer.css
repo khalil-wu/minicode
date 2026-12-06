@@ -53,17 +53,48 @@
   position: absolute;
   inset-inline: 14px;
   top: -28px;
-  height: 28px;
+  z-index: -1;
+  height: 44px;
+  padding: 0 8px 16px;
+  box-sizing: border-box;
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 0 8px;
   background: var(--surface-soft);
-  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  border: 0.5px solid color-mix(in oklab, var(--border-subtle) 85%, transparent);
+  border-bottom: 0;
+  border-radius: 16px 16px 0 0;
   font-family: var(--font-ui);
   font-size: var(--text-sm);
   font-weight: var(--font-ui-weight);
   line-height: 18px;
+}
+@supports (corner-shape: superellipse(1.5)) {
+  .composer-project-scope {
+    height: 48px;
+    padding-bottom: 20px;
+    border-radius: 20px 20px 0 0;
+    corner-shape: superellipse(1.5);
+  }
+}
+.composer-scope-more {
+  margin-inline-start: auto;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-full);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.composer-scope-more:is(:hover, [aria-expanded="true"]) {
+  background: var(--composer-ghost-hover);
+  color: var(--text-primary);
 }
 .composer-project-scope > button,
 .composer-project-trigger,
@@ -128,8 +159,10 @@
 .composer-project-menu button:focus-visible { outline: none; }
 .composer-project-menu button > svg:not(.composer-project-selected) { opacity: .75; }
 .composer-project-menu button:is(:hover, :focus) > svg:not(.composer-project-selected) { opacity: 1; }
-.composer-project-menu > label { display: flex; align-items: center; gap: 7px; flex-shrink: 0; padding: 8px 10px 11px; margin: 0 5px 4px; border-bottom: 1px solid var(--border-subtle); }
+.composer-project-menu > label { display: flex; align-items: center; gap: 7px; flex-shrink: 0; padding: 8px 10px 11px; margin: 0 5px 4px; border-bottom: 1px solid var(--border-subtle); border-radius: var(--radius-sm); }
+.composer-project-menu > label:focus-within { border-bottom-color: var(--focus-ring); box-shadow: inset 0 -1px 0 var(--focus-ring); }
 .composer-project-menu input { min-width: 0; width: 100%; padding: 0; border: 0; outline: 0; background: transparent; color: inherit; font: inherit; }
+.composer-project-menu input:focus-visible { outline: none; }
 .composer-project-selected { margin-left: auto; flex-shrink: 0; color: var(--text-secondary); }
 .composer-project-options { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 .composer-project-actions { flex-shrink: 0; border-top: 1px solid var(--border-subtle); margin-top: 5px; padding-top: 4px; }
@@ -1060,7 +1093,24 @@
 .composer-model-trigger-effort { flex-shrink: 0; white-space: nowrap; color: var(--text-muted); }
 .composer-model-trigger-effort[data-effort="ultra"] { color: var(--codex-chart-purple); }
 
-.composer-model-select > svg { flex-shrink: 0; color: var(--text-muted); }
+.composer-model-select > svg,
+.composer-model-select > .composer-model-chevron {
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+.composer-model-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 0;
+  opacity: 0;
+  overflow: hidden;
+  transition: opacity var(--transition-fast);
+}
+.composer-model-select:is(:hover, :focus-visible, [aria-expanded="true"]) > .composer-model-chevron {
+  width: auto;
+  opacity: 1;
+}
 .composer-model-controls .mc-dropdown-menu.composer-picker-menu.composer-model-menu {
   position: absolute;
   inset: auto 0 calc(100% + var(--composer-menu-side-offset)) auto;
@@ -1707,3 +1757,250 @@
 .composer-dictation-meter { display: inline-block; width: 32px; height: 3px; overflow: hidden; border-radius: 2px; background: var(--border-subtle); }
 .composer-dictation-meter i { display: block; width: 100%; height: 100%; background: var(--state-danger); transform-origin: left; transition: transform var(--duration-fast) linear; }
 @media (prefers-reduced-motion: reduce) { html:not([data-reduced-motion="false"]) .composer-dictation-meter i { transition: none; } }
+html[data-reduced-motion="true"] .composer-dictation-meter i { transition: none; }
+
+.composer-full-access-warning-banner {
+  margin: 0 auto 6px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 12px;
+  border: 1px solid color-mix(in srgb, var(--state-danger) 32%, var(--border-subtle));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--state-danger) 9%, var(--surface-base));
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+  line-height: 1.4;
+}
+
+.composer-full-access-warning-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.composer-full-access-warning-copy > svg {
+  flex: none;
+  color: var(--state-danger);
+}
+
+.composer-full-access-warning-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.composer-full-access-warning-snooze {
+  border: 0;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.composer-full-access-warning-snooze:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.composer-full-access-warning-dismiss {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.composer-full-access-warning-dismiss:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.composer-full-access-ultra-note {
+  margin: 0 0 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--state-danger) 38%, transparent);
+  background: color-mix(in srgb, var(--state-danger) 10%, transparent);
+  color: var(--state-danger);
+  font-size: var(--text-xs);
+  font-weight: var(--fw-medium);
+}
+
+/* W10UX-06: Queue pause banner, delivery status, steer tip, and preview modal */
+.queued-message-paused-banner,
+.queued-message-steer-tip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+}
+
+.queued-message-paused-banner-copy {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-primary);
+}
+
+.queued-message-resume-btn,
+.queued-message-retry,
+.queued-message-steer-tip-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  background: var(--surface-base);
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.queued-message-resume-btn:hover:not(:disabled),
+.queued-message-retry:hover:not(:disabled),
+.queued-message-steer-tip-action:hover:not(:disabled) {
+  background: var(--surface-hover);
+}
+
+.queued-message-unconfirmed {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--state-warning) 16%, transparent);
+  color: var(--state-warning);
+  font-size: var(--text-xs);
+  flex-shrink: 0;
+}
+
+.queued-message-retry {
+  border-color: color-mix(in srgb, var(--state-danger) 40%, transparent);
+  color: var(--state-danger);
+}
+
+.queued-message-text-trigger {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+.queued-message-text-trigger:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.queued-message-preview-dialog {
+  width: min(560px, 92vw);
+  max-height: 75vh;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+}
+
+.queued-message-preview-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.queued-message-preview-header h3 {
+  margin: 0;
+  font-size: var(--text-base);
+  font-weight: var(--fw-semibold);
+}
+
+.queued-message-preview-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.queued-message-preview-content {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--surface-soft);
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.queued-message-preview-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.queued-message-preview-attachment-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+}
+
+.queued-message-preview-attachment-chip img {
+  width: 20px;
+  height: 20px;
+  object-fit: cover;
+  border-radius: 4px;
+}
+
+.queued-message-preview-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+/* W10UX-07: Tri-state composer drop overlay */
+.composer-drop-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1.5px dashed var(--accent-primary);
+  border-radius: inherit;
+  background: color-mix(in srgb, var(--surface-raised) 88%, transparent);
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  font-weight: var(--fw-medium);
+  pointer-events: none;
+}

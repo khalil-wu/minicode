@@ -109,8 +109,9 @@ async function mountSearch(content: string, options: { regex?: boolean; locale?:
   if (options.regex) fireEvent.click(screen.getByRole("button", { name: text.regex }));
   fireEvent.click(screen.getByRole("button", { name: text.search, exact: true }));
   await waitFor(() => expect(leaves.fetch).toHaveBeenCalledOnce());
-  await screen.findByRole("checkbox", { name: "选择 sample.txt 的匹配" });
+  expect(screen.queryAllByRole("checkbox")).toHaveLength(0);
   fireEvent.click(screen.getByText(text.replacement, { selector: "summary" }));
+  await screen.findByRole("checkbox", { name: "选择 sample.txt 的匹配" });
   return { view, text };
 }
 async function preview(text: Awaited<ReturnType<typeof mountSearch>>["text"], expected: string) {

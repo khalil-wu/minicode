@@ -1,6 +1,6 @@
 "use strict";
 
-const { spawn } = require("node:child_process");
+const { spawn, execFile } = require("node:child_process");
 const { StringDecoder } = require("node:string_decoder");
 const path = require("node:path");
 
@@ -14,6 +14,7 @@ let backendStopRequested = false;
 let backendRestartAttempt = 0;
 let backendRestartTimer = null;
 let backendLaunchPromise = null;
+const orphanCleanupTriggered = new WeakSet();
 
 // Dependencies injected via init()
 let writeStdout = () => {};
@@ -22,6 +23,8 @@ let getAppRoot = () => process.cwd();
 let sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let spawnProcess = spawn;
 let restartBackend = null;
+let killProcess = null;
+let listDescendants = null;
 
 // Configuration injected via init()
 let config = {};
@@ -35,8 +38,10 @@ function init(deps) {
   if (typeof deps.writeStderr === "function") writeStderr = deps.writeStderr;
   if (typeof deps.getAppRoot === "function") getAppRoot = deps.getAppRoot;
   if (typeof deps.sleep === "function") sleep = deps.sleep;
-  if (typeof deps.spawnProcess === "function") spawnProcess = deps.spawnProcess;
+  spawnProcess = typeof deps.spawnProcess === "function" ? deps.spawnProcess : spawn;
   if (typeof deps.restartBackend === "function") restartBackend = deps.restartBackend;
+  killProcess = typeof deps.killProcess === "function" ? deps.killProcess : null;
+  listDescendants = typeof deps.listDescendants === "function" ? deps.listDescendants : null;
   config = deps.config || {};
 }
 
@@ -91,6 +96,26 @@ function scheduleBackendRestart(reason) {
 // Start / Stop
 // ---------------------------------------------------------------------------
 
+const APP_PROTOCOL_ORIGIN = "app://-";
+
+function mergeCorsOrigins(existingRaw = "", extraOrigins = [APP_PROTOCOL_ORIGIN]) {
+  const seen = new Set();
+  const ordered = [];
+  const pushOrigin = (raw) => {
+    const trimmed = String(raw || "").trim();
+    if (!trimmed || seen.has(trimmed)) return;
+    seen.add(trimmed);
+    ordered.push(trimmed);
+  };
+  for (const part of String(existingRaw || "").split(",")) {
+    pushOrigin(part);
+  }
+  for (const extra of Array.isArray(extraOrigins) ? extraOrigins : []) {
+    pushOrigin(extra);
+  }
+  return ordered.join(",");
+}
+
 function startBackendSidecar() {
   const { manageBackend = true } = config;
   if (!manageBackend || backendStopRequested) return null;
@@ -113,26 +138,29 @@ function startBackendSidecar() {
     desktopDir = "",
     documentsDir = "",
     downloadsDir = "",
+    getExtraEnv = null,
   } = config;
   const pathKey = Object.keys(process.env).find((name) => name.toLowerCase() === "path") || "PATH";
   const pythonDirectory = path.isAbsolute(pythonCommand) ? path.dirname(pythonCommand) : "";
   const githubDirectory = path.isAbsolute(githubCliCommand) ? path.dirname(githubCliCommand) : "";
   const childPath = [...new Set([pythonDirectory, githubDirectory, ...(process.env[pathKey] || "").split(path.delimiter)])].filter(Boolean).join(path.delimiter);
+  const dynamicExtraEnv = typeof getExtraEnv === "function" ? (getExtraEnv() || {}) : {};
 
   const child = spawnProcess(pythonCommand, ["-m", "backend"], {
     cwd: getAppRoot(),
     env: {
       ...process.env,
+      ...dynamicExtraEnv,
       [pathKey]: childPath,
       PYTHONUNBUFFERED: "1",
       PYTHONUTF8: "1",
       PYTHONIOENCODING: "utf-8",
-      PYTHONDONTWRITEBYTECODE: "1",
       MINICODE_BACKEND_HOST: backendHost,
       MINICODE_BACKEND_PORT: String(resolvedBackendPort),
       MINICODE_API_BASE_URL: resolvedApiBaseUrl,
       MINICODE_WS_BASE_URL: resolvedWsBaseUrl,
       MINICODE_FRONTEND_URL: resolvedFrontendUrl,
+      MINICODE_CORS_ORIGINS: mergeCorsOrigins(process.env.MINICODE_CORS_ORIGINS, [APP_PROTOCOL_ORIGIN]),
       MINICODE_RUNTIME_TOKEN: runtimeToken,
       MINICODE_DESKTOP_OWNED: "1",
       MINICODE_STATE_ROOT: stateRoot,
@@ -175,9 +203,12 @@ function startBackendSidecar() {
   });
   child.stderr?.on("end", () => flushDecoded(stderrDecoder, writeStderr));
 
-  child.on("exit", (code, signal) => {
+  child.once("exit", (code, signal) => {
     const reason = signal ? `signal=${signal}` : `code=${code}`;
     writeStderr(`[backend] exited (${reason})\n`);
+    if (process.platform !== "win32" && !orphanCleanupTriggered.has(child)) {
+      void cleanupOrphanedProcessGroup(child, "SIGTERM").catch(() => {});
+    }
     if (backendProcess !== child) return;
     const shouldRestart = backendManagedByApp && !backendStopRequested;
     backendProcess = null;
@@ -219,9 +250,102 @@ function waitForChildExit(child, timeoutMs) {
   });
 }
 
-async function terminateProcessTree(child) {
-  if (childHasExited(child)) return;
+function orderUnixDescendantsFromPs(stdout, rootPid, selfPid = process.pid) {
+  if (!stdout || !Number.isInteger(rootPid) || rootPid <= 0) return [];
+  const childrenByParent = new Map();
+  const groupMembers = new Set();
+  for (const rawLine of String(stdout).split(/\r?\n/)) {
+    const parts = rawLine.trim().split(/\s+/);
+    if (parts.length < 3) continue;
+    const pid = Number.parseInt(parts[0], 10);
+    const ppid = Number.parseInt(parts[1], 10);
+    const pgid = Number.parseInt(parts[2], 10);
+    if (!Number.isInteger(pid) || pid <= 0 || pid === selfPid) continue;
+    if (!childrenByParent.has(ppid)) childrenByParent.set(ppid, []);
+    childrenByParent.get(ppid).push(pid);
+    if (pgid === rootPid && pid !== rootPid) groupMembers.add(pid);
+  }
+  // BFS from rootPid to record tree depth, then sort leaf-to-root (deepest first).
+  const depthByPid = new Map();
+  const queue = [{ pid: rootPid, depth: 0 }];
+  const visited = new Set([rootPid]);
+  while (queue.length > 0) {
+    const { pid, depth } = queue.shift();
+    for (const childPid of childrenByParent.get(pid) || []) {
+      if (visited.has(childPid)) continue;
+      visited.add(childPid);
+      depthByPid.set(childPid, depth + 1);
+      queue.push({ pid: childPid, depth: depth + 1 });
+    }
+  }
+  for (const memberPid of groupMembers) {
+    if (!depthByPid.has(memberPid)) depthByPid.set(memberPid, 1);
+  }
+  return [...depthByPid.entries()]
+    .sort((a, b) => b[1] - a[1] || b[0] - a[0])
+    .map(([pid]) => pid);
+}
+
+function listUnixDescendantPids(rootPid) {
+  if (process.platform === "win32" || !Number.isInteger(rootPid) || rootPid <= 0) {
+    return Promise.resolve([]);
+  }
+  return new Promise((resolve) => {
+    execFile("/bin/ps", ["-eo", "pid=,ppid=,pgid="], { timeout: 1500, maxBuffer: 4 * 1024 * 1024 }, (err, stdout) => {
+      if (err || !stdout) {
+        resolve([]);
+        return;
+      }
+      resolve(orderUnixDescendantsFromPs(stdout, rootPid, process.pid));
+    });
+  });
+}
+
+async function cleanupOrphanedProcessGroup(child, signal = "SIGTERM") {
+  if (!child || process.platform === "win32") return;
+  if (orphanCleanupTriggered.has(child)) return;
+  orphanCleanupTriggered.add(child);
+  const pid = child.pid;
+  // Never pass pid <= 1 to kill(-pid, ...): kill(-1, sig) signals every process of the current user!
+  if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid) return;
+  const hasRealSpawn = spawnProcess === spawn;
+  const effectiveKill = killProcess || (hasRealSpawn ? process.kill.bind(process) : null);
+  const effectiveList = listDescendants || (hasRealSpawn ? listUnixDescendantPids : null);
+  if (!effectiveKill) return;
+  let descendants = [];
+  if (effectiveList) {
+    try {
+      descendants = await effectiveList(pid);
+    } catch {
+      descendants = [];
+    }
+  }
+  for (const descendantPid of descendants) {
+    if (!Number.isInteger(descendantPid) || descendantPid <= 0 || descendantPid === process.pid || descendantPid === pid) {
+      continue;
+    }
+    try {
+      effectiveKill(descendantPid, signal);
+    } catch (error) {
+      if (error?.code !== "ESRCH" && error?.code !== "EPERM") {
+        writeStderr(`[backend] failed to signal orphaned descendant ${descendantPid} (${signal}): ${error.message}\n`);
+      }
+    }
+  }
+  try {
+    effectiveKill(-pid, signal);
+  } catch (error) {
+    if (error?.code !== "ESRCH" && error?.code !== "EPERM") {
+      writeStderr(`[backend] failed to signal orphaned process group -${pid} (${signal}): ${error.message}\n`);
+    }
+  }
+}
+
+async function terminateProcessTree(child, signal = "SIGTERM") {
+  if (!child) return;
+  const exited = childHasExited(child);
   if (process.platform === "win32") {
+    if (exited) return;
     await new Promise((resolve) => {
       spawnProcess("taskkill", ["/pid", String(child.pid), "/t", "/f"], { windowsHide: true })
         .once("exit", resolve)
@@ -229,15 +353,68 @@ async function terminateProcessTree(child) {
     });
     return;
   }
-  child.kill("SIGTERM");
+  const hasRealSpawn = spawnProcess === spawn;
+  const effectiveKill = killProcess || (hasRealSpawn ? process.kill.bind(process) : null);
+  const effectiveList = listDescendants || (hasRealSpawn ? listUnixDescendantPids : null);
+  const pid = child.pid;
+  // Codex parity (app-server-host.js / process-telemetry-worker.js):
+  // Collect descendants BEFORE signaling the parent so reparented MCP/LSP/shell
+  // subprocesses cannot escape, then signal leaf-to-root and the detached PGID.
+  if (effectiveKill && Number.isInteger(pid) && pid > 1 && pid !== process.pid) {
+    orphanCleanupTriggered.add(child);
+    let descendants = [];
+    if (effectiveList) {
+      try {
+        descendants = await effectiveList(pid);
+      } catch {
+        descendants = [];
+      }
+    }
+    for (const descendantPid of descendants) {
+      if (!Number.isInteger(descendantPid) || descendantPid <= 0 || descendantPid === process.pid || descendantPid === pid) {
+        continue;
+      }
+      try {
+        effectiveKill(descendantPid, signal);
+      } catch (error) {
+        if (error?.code !== "ESRCH" && error?.code !== "EPERM") {
+          writeStderr(`[backend] failed to signal descendant ${descendantPid} (${signal}): ${error.message}\n`);
+        }
+      }
+    }
+    let groupSignaled = false;
+    try {
+      effectiveKill(-pid, signal);
+      groupSignaled = true;
+    } catch (error) {
+      if (error?.code !== "ESRCH" && error?.code !== "EPERM") {
+        writeStderr(`[backend] failed to signal process group -${pid} (${signal}): ${error.message}\n`);
+      }
+    }
+    if (!groupSignaled && !exited) {
+      try {
+        child.kill(signal);
+      } catch {
+        // Already exited.
+      }
+    }
+    return;
+  }
+  if (!exited) {
+    try {
+      child.kill(signal);
+    } catch {
+      // Already exited.
+    }
+  }
 }
 
 async function retireBackendSidecar(child, reason = "readiness failure") {
   if (backendProcess !== child || !backendManagedByApp) return false;
   writeStderr(`[backend] retiring unready process (${reason})\n`);
-  await terminateProcessTree(child);
+  await terminateProcessTree(child, "SIGTERM");
   if (!await waitForChildExit(child, 3000) && !childHasExited(child)) {
-    child.kill("SIGKILL");
+    await terminateProcessTree(child, "SIGKILL");
     await waitForChildExit(child, 1000);
   }
   if (backendProcess === child) {
@@ -262,14 +439,16 @@ async function stopBackendSidecar() {
       });
     }
     if (!await waitForChildExit(child, 5000)) {
-      await terminateProcessTree(child);
+      await terminateProcessTree(child, "SIGTERM");
+    } else if (process.platform !== "win32") {
+      await cleanupOrphanedProcessGroup(child, "SIGTERM");
     }
   } catch (error) {
     writeStderr(`[backend] failed to stop: ${error.message}\n`);
-    await terminateProcessTree(child);
+    await terminateProcessTree(child, "SIGTERM");
   }
-  if (!await waitForChildExit(child, 3000) && !childHasExited(child)) {
-    child.kill("SIGKILL");
+  if (!await waitForChildExit(child, 3000)) {
+    await terminateProcessTree(child, "SIGKILL");
     await waitForChildExit(child, 1000);
   }
 }
@@ -283,6 +462,8 @@ function requestBackendStop() {
 // Health check
 // ---------------------------------------------------------------------------
 
+const READINESS_RETRY_BACKOFF_MS = Object.freeze([40, 80, 150, 250]);
+
 async function waitForBackendReady(apiBaseUrl, timeoutMs = 30000, { signal } = {}) {
   const deadline = Date.now() + timeoutMs;
   // `/readyz` is the canonical MiniCode readiness contract.  A desktop may
@@ -292,6 +473,7 @@ async function waitForBackendReady(apiBaseUrl, timeoutMs = 30000, { signal } = {
   const readinessUrl = `${apiBaseUrl}/readyz`;
   const legacyHealthUrl = `${apiBaseUrl}/health`;
   let endpointUrl = readinessUrl;
+  let attempt = 0;
 
   while (Date.now() < deadline) {
     if (signal?.aborted) {
@@ -318,7 +500,9 @@ async function waitForBackendReady(apiBaseUrl, timeoutMs = 30000, { signal } = {
         throw signal.reason instanceof Error ? signal.reason : error;
       }
     }
-    const retryDelayMs = Math.min(400, Math.max(0, deadline - Date.now()));
+    const baseDelayMs = READINESS_RETRY_BACKOFF_MS[Math.min(attempt, READINESS_RETRY_BACKOFF_MS.length - 1)];
+    attempt += 1;
+    const retryDelayMs = Math.min(baseDelayMs, Math.max(0, deadline - Date.now()));
     if (retryDelayMs > 0) await sleep(retryDelayMs);
   }
 
@@ -402,8 +586,14 @@ function resetStopRequested() {
 module.exports = {
   init,
   startBackendSidecar,
+  mergeCorsOrigins,
   retireBackendSidecar,
   stopBackendSidecar,
+  terminateProcessTree,
+  cleanupOrphanedProcessGroup,
+  listUnixDescendantPids,
+  orderUnixDescendantsFromPs,
+  READINESS_RETRY_BACKOFF_MS,
   requestBackendStop,
   waitForBackendReady,
   launchBackendSidecar,

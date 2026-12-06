@@ -94,16 +94,31 @@ class FinalExecutableToolRequest:
     arguments_digest: str = ""
     exec_policy: Any | None = None
     environment_identity: Mapping[str, Any] | None = None
+    tool_revision: str = ""
     prepared_tool: Any | None = field(default=None, repr=False, compare=False)
 
     @classmethod
-    def freeze(cls, tc: ToolCallEvent, *, policy_identity: str = "", environment_identity: Mapping[str, Any] | None = None) -> "FinalExecutableToolRequest":
+    def freeze(
+        cls,
+        tc: ToolCallEvent,
+        *,
+        policy_identity: str = "",
+        environment_identity: Mapping[str, Any] | None = None,
+        tool_revision: str = "",
+    ) -> "FinalExecutableToolRequest":
         arguments = _freeze_value(dict(tc.arguments or {}))
         arguments_digest = canonical_tool_request_digest(policy_identity or tc.name, _thaw_value(arguments))
         environment = _freeze_value(environment_identity) if environment_identity is not None else None
-        digest = (canonical_tool_request_digest(policy_identity or tc.name,
-            {"arguments": _thaw_value(arguments), "environment": _thaw_value(environment)})
-            if environment is not None else arguments_digest)
+        clean_revision = str(tool_revision or "").strip()
+        if environment is not None or clean_revision:
+            digest_payload: dict[str, Any] = {"arguments": _thaw_value(arguments)}
+            if environment is not None:
+                digest_payload["environment"] = _thaw_value(environment)
+            if clean_revision:
+                digest_payload["tool_revision"] = clean_revision
+            digest = canonical_tool_request_digest(policy_identity or tc.name, digest_payload)
+        else:
+            digest = arguments_digest
         return cls(
             tool_call_id=str(tc.id or "").strip(),
             tool_name=str(tc.name or "").strip(),
@@ -112,6 +127,7 @@ class FinalExecutableToolRequest:
             policy_identity=policy_identity or str(tc.name or "").strip(),
             arguments_digest=arguments_digest,
             environment_identity=environment,
+            tool_revision=clean_revision,
         )
 
     def with_exec_policy(self, decision: Any) -> "FinalExecutableToolRequest":

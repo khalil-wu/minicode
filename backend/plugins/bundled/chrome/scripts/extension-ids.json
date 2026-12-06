@@ -1,0 +1,206 @@
+{
+  "extensionIds": [
+    "hehggadaopoacecdllhhajmbjkdcmajg",
+    "odlomjlbamekndcpllcnffbgeohgkmjh"
+  ],
+  "extensionHostName": "com.minicode.browser_extension",
+  "legacyExtensionHostNames": [
+    "com.openai.codexextension"
+  ],
+  "windowsNativeMessaging": {
+    "manifestDirectory": "AppData/Local/MiniCode/extension",
+    "registryRoot": "HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts"
+  },
+  "browserDiagnostics": [
+    {
+      "browserFamily": "chrome",
+      "displayName": "Google Chrome",
+      "shortDisplayName": "Chrome",
+      "browserIconAssetPath": "assets/google-chrome.png",
+      "extensionIds": [
+        "hehggadaopoacecdllhhajmbjkdcmajg",
+        "odlomjlbamekndcpllcnffbgeohgkmjh"
+      ],
+      "extensionManagementUrl": "chrome://extensions",
+      "linux": {
+        "commands": [
+          "google-chrome",
+          "google-chrome-stable",
+          "chromium",
+          "chromium-browser",
+          "google-chrome-beta",
+          "google-chrome-unstable"
+        ],
+        "configHomeEnvironmentVariables": [
+          "CHROME_CONFIG_HOME",
+          "XDG_CONFIG_HOME"
+        ],
+        "nativeMessagingManifestDirectories": [
+          ".config/google-chrome/NativeMessagingHosts",
+          ".config/chromium/NativeMessagingHosts",
+          ".config/google-chrome-beta/NativeMessagingHosts",
+          ".config/google-chrome-unstable/NativeMessagingHosts"
+        ],
+        "processNames": ["chrome"],
+        "userDataDirectorySegments": [".config", "google-chrome"]
+      },
+      "macos": {
+        "applicationNames": ["Google Chrome.app"],
+        "bundleId": "com.google.Chrome",
+        "nativeMessagingManifestDirectories": [
+          "Library/Application Support/Google/Chrome/NativeMessagingHosts",
+          "Library/Application Support/Chromium/NativeMessagingHosts",
+          "Library/Application Support/Google/ChromeForTesting/NativeMessagingHosts"
+        ],
+        "processNames": ["Google Chrome", "Google Chrome Helper"],
+        "userDataDirectorySegments": ["Library", "Application Support", "Google", "Chrome"]
+      },
+      "windows": {
+        "commandNames": ["chrome.exe", "chrome"],
+        "installPathSegments": ["Google", "Chrome", "Application", "chrome.exe"],
+        "processNames": ["chrome.exe"],
+        "userDataDirectorySegments": ["Google", "Chrome", "User Data"]
+      }
+    },
+    {
+      "browserFamily": "edge",
+      "displayName": "Microsoft Edge",
+      "shortDisplayName": "Edge",
+      "browserIconAssetPath": "assets/microsoft-edge.svg",
+      "extensionIds": [
+        "hehggadaopoacecdllhhajmbjkdcmajg",
+        "odlomjlbamekndcpllcnffbgeohgkmjh"
+      ],
+      "extensionManagementUrl": "edge://extensions",
+      "linux": {
+        "commands": ["microsoft-edge", "microsoft-edge-stable"],
+        "configHomeEnvironmentVariables": ["XDG_CONFIG_HOME"],
+        "nativeMessagingManifestDirectories": [
+          ".config/microsoft-edge/NativeMessagingHosts"
+        ],
+        "processNames": ["msedge"],
+        "userDataDirectorySegments": [".config", "microsoft-edge"]
+      },
+      "macos": {
+        "applicationNames": ["Microsoft Edge.app"],
+        "bundleId": "com.microsoft.edgemac",
+        "nativeMessagingManifestDirectories": [
+          "Library/Application Support/Microsoft Edge/NativeMessagingHosts"
+        ],
+        "processNames": ["Microsoft Edge", "Microsoft Edge Helper"],
+        "userDataDirectorySegments": ["Library", "Application Support", "Microsoft Edge"]
+      },
+      "windows": {
+        "commandNames": ["msedge.exe", "msedge"],
+        "installPathSegments": ["Microsoft", "Edge", "Application", "msedge.exe"],
+        "processNames": ["msedge.exe"],
+        "userDataDirectorySegments": ["Microsoft", "Edge", "User Data"]
+      }
+    },
+    {
+      "browserFamily": "brave",
+      "displayName": "Brave Browser",
+      "shortDisplayName": "Brave",
+      "browserIconAssetPath": "assets/brave.svg",
+      "extensionIds": [
+        "hehggadaopoacecdllhhajmbjkdcmajg",
+        "odlomjlbamekndcpllcnffbgeohgkmjh"
+      ],
+      "extensionManagementUrl": "brave://extensions",
+      "linux": {
+        "commands": ["brave-browser", "brave-browser-stable", "brave"],
+        "configHomeEnvironmentVariables": ["XDG_CONFIG_HOME"],
+        "nativeMessagingManifestDirectories": [
+          ".config/BraveSoftware/Brave-Browser/NativeMessagingHosts"
+        ],
+        "processNames": ["brave", "brave-browser"],
+        "userDataDirectorySegments": [".config", "BraveSoftware", "Brave-Browser"]
+      },
+      "macos": {
+        "applicationNames": ["Brave Browser.app"],
+        "bundleId": "com.brave.Browser",
+        "nativeMessagingManifestDirectories": [
+          "Library/Application Support/BraveSoftware/Brave-Browser/NativeMessagingHosts"
+        ],
+        "processNames": ["Brave Browser", "Brave Browser Helper"],
+        "userDataDirectorySegments": ["Library", "Application Support", "BraveSoftware", "Brave-Browser"]
+      },
+      "windows": {
+        "commandNames": ["brave.exe", "brave", "brave-browser"],
+        "installPathSegments": ["BraveSoftware", "Brave-Browser", "Application", "brave.exe"],
+        "processNames": ["brave.exe"],
+        "userDataDirectorySegments": ["BraveSoftware", "Brave-Browser", "User Data"]
+      }
+    },
+    {
+      "browserFamily": "opera",
+      "displayName": "Opera",
+      "shortDisplayName": "Opera",
+      "browserIconAssetPath": "assets/opera.svg",
+      "extensionIds": [
+        "hehggadaopoacecdllhhajmbjkdcmajg",
+        "odlomjlbamekndcpllcnffbgeohgkmjh"
+      ],
+      "extensionManagementUrl": "opera://extensions",
+      "linux": {
+        "commands": ["opera", "opera-stable"],
+        "configHomeEnvironmentVariables": ["XDG_CONFIG_HOME"],
+        "nativeMessagingManifestDirectories": [
+          ".config/opera/NativeMessagingHosts"
+        ],
+        "processNames": ["opera"],
+        "userDataDirectorySegments": [".config", "opera"]
+      },
+      "macos": {
+        "applicationNames": ["Opera.app"],
+        "bundleId": "com.operasoftware.Opera",
+        "nativeMessagingManifestDirectories": [
+          "Library/Application Support/com.operasoftware.Opera/NativeMessagingHosts"
+        ],
+        "processNames": ["Opera", "Opera Helper"],
+        "userDataDirectorySegments": ["Library", "Application Support", "com.operasoftware.Opera"]
+      },
+      "windows": {
+        "commandNames": ["opera.exe", "opera"],
+        "installPathSegments": ["Opera", "opera.exe"],
+        "processNames": ["opera.exe"],
+        "userDataDirectorySegments": ["Opera Software", "Opera Stable"]
+      }
+    },
+    {
+      "browserFamily": "vivaldi",
+      "displayName": "Vivaldi",
+      "shortDisplayName": "Vivaldi",
+      "browserIconAssetPath": "assets/vivaldi.svg",
+      "extensionIds": [
+        "hehggadaopoacecdllhhajmbjkdcmajg",
+        "odlomjlbamekndcpllcnffbgeohgkmjh"
+      ],
+      "extensionManagementUrl": "vivaldi://extensions",
+      "linux": {
+        "commands": ["vivaldi", "vivaldi-stable"],
+        "configHomeEnvironmentVariables": ["XDG_CONFIG_HOME"],
+        "nativeMessagingManifestDirectories": [
+          ".config/vivaldi/NativeMessagingHosts"
+        ],
+        "processNames": ["vivaldi", "vivaldi-bin"],
+        "userDataDirectorySegments": [".config", "vivaldi"]
+      },
+      "macos": {
+        "applicationNames": ["Vivaldi.app"],
+        "bundleId": "com.vivaldi.Vivaldi",
+        "nativeMessagingManifestDirectories": [
+          "Library/Application Support/Vivaldi/NativeMessagingHosts"
+        ],
+        "processNames": ["Vivaldi", "Vivaldi Helper"],
+        "userDataDirectorySegments": ["Library", "Application Support", "Vivaldi"]
+      },
+      "windows": {
+        "commandNames": ["vivaldi.exe", "vivaldi"],
+        "installPathSegments": ["Vivaldi", "Application", "vivaldi.exe"],
+        "processNames": ["vivaldi.exe"],
+        "userDataDirectorySegments": ["Vivaldi", "User Data"]
+      }
+    }
+  ]
+}

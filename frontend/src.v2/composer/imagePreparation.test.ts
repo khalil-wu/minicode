@@ -65,4 +65,19 @@ describe("prepareNativeImageFile", () => {
     await expect(prepareNativeImageFile(file)).resolves.toBe(file);
     expect(close).toHaveBeenCalledOnce();
   });
+
+  it("W7FE1-07: always transcodes small AVIF images to PNG", async () => {
+    const close = vi.fn();
+    vi.stubGlobal("createImageBitmap", vi.fn(async () => ({ width: 640, height: 480, close })));
+    const drawImage = vi.fn();
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ clearRect: vi.fn(), drawImage } as unknown as CanvasRenderingContext2D);
+    vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation((cb) => cb(new Blob(["png-bytes"], { type: "image/png" })));
+    const avif = new File(["tiny-avif"], "photo.avif", { type: "image/avif" });
+    const result = await prepareNativeImageFile(avif);
+    expect(result).not.toBe(avif);
+    expect(result.type).toBe("image/png");
+    expect(result.name).toBe("photo.png");
+    expect(drawImage).toHaveBeenCalledOnce();
+    expect(close).toHaveBeenCalledOnce();
+  });
 });

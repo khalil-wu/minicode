@@ -33,13 +33,19 @@ const REQUIRED_ROUTING_FIELDS: Partial<
   "agent.item": { conversation_id: "string", message_id: "string", id: "string", kind: "string" },
   "guardian_assessment": { conversation_id: "string", message_id: "string", turn_id: "string", id: "string", action: "record", status: "string", started_at_ms: "number" },
   "guardian_warning": { conversation_id: "string", message_id: "string", turn_id: "string", message: "string" },
+  "network_approval_resolved": { approval_id: "string", reason: "string" },
+  "elicitation_abandoned": { server_name: "string", request_id: "string", reason: "string" },
+  "patch_apply_updated": { id: "string", call_id: "string", tool_call_id: "string", tool_name: "string", changes: "array" },
+  "private_session_event": { thread_id: "string", payload_type: "string" },
   "agent.progress": {
     conversation_id: "string",
     message_id: "string",
     id: "string",
     stage: "string",
+    phase: "string",
     status: "string",
     message: "string",
+    visibility: "string",
   },
   "runtime.span": {
     conversation_id: "string",
@@ -359,10 +365,7 @@ const WORKSPACE_OWNED_EVENT_TYPES = new Set<ServerEventType>([
   // boundaries as well.
   "workspace.imported",
   "checkpoint.created",
-  "checkpoint.list",
   "checkpoint.rewound",
-  "checkpoint.run.list",
-  "checkpoint.run.resume",
   "guidelines.updated",
   "file.changed",
   "workspace.project_index.invalidated",
@@ -902,6 +905,7 @@ const hasValidControlRequest = (value: Record<string, unknown>): boolean => {
   const requestId = value.request_id;
   const request = value.request;
   if (!isNonEmptyString(requestId) || !isRecord(request)) return false;
+  const isUserInputSubtype = request.subtype === "request_user_input";
   for (const field of [
     "turn_id",
     "message_id",
@@ -909,7 +913,13 @@ const hasValidControlRequest = (value: Record<string, unknown>): boolean => {
     "permission_mode",
     "workspace_scope",
   ]) {
-    if (field in value && !isNonEmptyString(value[field])) return false;
+    if (field in value) {
+      const raw = value[field];
+      if (isUserInputSubtype && (raw === undefined || raw === null || raw === "")) {
+        continue;
+      }
+      if (!isNonEmptyString(raw)) return false;
+    }
   }
   if (
     ("timeout_seconds" in value && (
@@ -928,7 +938,7 @@ const hasValidControlRequest = (value: Record<string, unknown>): boolean => {
     return isBoundedString(request.workspace_root, 32_768, { allowEmpty: true })
       && (!("operation" in request) || request.operation === "archive" || request.operation === "delete");
   }
-  if (["can_use_tool", "request_permissions", "write_stdin"].includes(String(request.subtype))) {
+  if (["can_use_tool", "diff_review", "request_permissions", "write_stdin"].includes(String(request.subtype))) {
     return isNonEmptyString(request.tool_name)
       && isRecord(request.input)
       // Tool arguments and diffs are attacker-influenced and unbounded at the
@@ -939,6 +949,7 @@ const hasValidControlRequest = (value: Record<string, unknown>): boolean => {
       && (request.subtype !== "request_permissions" || (isRecord(request.permissions) && hasBoundedJsonShape(request.permissions)))
       && (request.subtype !== "write_stdin" || (isRecord(request.stdin_action) && hasBoundedJsonShape(request.stdin_action)))
       && (!("network_unisolated" in request) || typeof request.network_unisolated === "boolean")
+      && (!("strict_auto_review" in request) || typeof request.strict_auto_review === "boolean")
       && (!(request.tool_name === "network_access" || "network_approval_context" in request || "proposed_network_policy_amendments" in request)
         || isNetworkApprovalRequest(request))
       && (!("mcp_approval" in request) || (isRecord(request.mcp_approval)
@@ -1134,6 +1145,7 @@ const isConversationSummaryPayload = (
     ["workspace_root", 32_768],
     ["git_branch", 4_096],
     ["worktree_path", 32_768],
+    ["worktree_repo_root", 32_768],
     ["execution_cwd", 32_768],
     ["projectless_output_dir", 32_768],
     ["projectless_browser_root", 32_768],
@@ -1353,6 +1365,55 @@ const hasValidSemanticPayload = (
   let valid = true;
   if (type === "guardian_assessment") valid = isGuardianAssessment(value);
   if (type === "guardian_warning") valid = typeof value.message === "string" && (value.interruption === undefined || typeof value.interruption === "boolean");
+  if (type === "network_approval_resolved") {
+    valid = isBoundedString(value.approval_id, 1_024)
+      && isBoundedString(value.reason, 4_096)
+      && (!("execution_id" in value) || isBoundedString(value.execution_id, 1_024))
+      && (!("host" in value) || isBoundedString(value.host, 1_024))
+      && (!("protocol" in value) || isBoundedString(value.protocol, 64))
+      && (!("port" in value) || (isNonNegativeSafeInteger(value.port) && Number(value.port) <= 65_535))
+      && (!("conversation_id" in value) || isBoundedString(value.conversation_id, 1_024, { allowEmpty: true }))
+      && (!("message_id" in value) || isBoundedString(value.message_id, 1_024, { allowEmpty: true }));
+  }
+  if (type === "elicitation_abandoned") {
+    valid = isBoundedString(value.server_name, 1_024)
+      && isBoundedString(value.request_id, 1_024)
+      && isBoundedString(value.reason, 4_096)
+      && (!("id" in value) || isBoundedString(value.id, 1_024) || Number.isSafeInteger(value.id))
+      && (!("conversation_id" in value) || isBoundedString(value.conversation_id, 1_024, { allowEmpty: true }))
+      && (!("message_id" in value) || isBoundedString(value.message_id, 1_024, { allowEmpty: true }));
+  }
+  if (type === "patch_apply_updated") {
+    const isPatchApplyChange = (entry: unknown): boolean => isRecord(entry)
+      && isBoundedString(entry.path, 32_768)
+      && isBoundedString(entry.diff, MAX_EVENT_CONTENT_CHARS, { allowEmpty: true })
+      && isRecord(entry.kind)
+      && ["add", "delete", "update"].includes(String(entry.kind.type))
+      && (!("move_path" in entry.kind) || entry.kind.move_path === null || isBoundedString(entry.kind.move_path, 32_768));
+    valid = isBoundedString(value.id, 1_024)
+      && isBoundedString(value.call_id, 1_024)
+      && isBoundedString(value.tool_call_id, 1_024)
+      && value.id === value.call_id
+      && value.call_id === value.tool_call_id
+      && isBoundedString(value.tool_name, 1_024)
+      && Array.isArray(value.changes)
+      && value.changes.length > 0
+      && value.changes.length <= 4_096
+      && value.changes.every(isPatchApplyChange)
+      && (!("iteration_id" in value) || isBoundedString(value.iteration_id, 1_024))
+      && (!("conversation_id" in value) || isBoundedString(value.conversation_id, 1_024, { allowEmpty: true }))
+      && (!("message_id" in value) || isBoundedString(value.message_id, 1_024, { allowEmpty: true }));
+  }
+  if (type === "private_session_event") {
+    valid = isBoundedString(value.thread_id, 1_024)
+      && isBoundedString(value.payload_type, 256)
+      && (!("parent_thread_id" in value) || isBoundedString(value.parent_thread_id, 1_024, { allowEmpty: true }))
+      && (!("parent_turn_id" in value) || isBoundedString(value.parent_turn_id, 1_024, { allowEmpty: true }))
+      && (!("conversation_id" in value) || isBoundedString(value.conversation_id, 1_024, { allowEmpty: true }))
+      && (!("message_id" in value) || isBoundedString(value.message_id, 1_024, { allowEmpty: true }))
+      && (!("item" in value) || (isRecord(value.item) && hasBoundedJsonShape(value.item)))
+      && (!("aborted" in value) || (isRecord(value.aborted) && hasBoundedJsonShape(value.aborted)));
+  }
   if (type === "agent.item.delta") {
     valid = isBoundedString(value.conversation_id, 1_024)
       && isBoundedString(value.item_id, 1_024)
@@ -1384,6 +1445,10 @@ const hasValidSemanticPayload = (
       && (!("provider_raw" in value) || (
         isRecord(value.provider_raw)
         && hasBoundedJsonShape(value.provider_raw)
+      ))
+      && (!("memory_citation" in value) || (
+        isRecord(value.memory_citation)
+        && hasBoundedJsonShape(value.memory_citation)
       ))
       && (!("attachments" in value) || (
         Array.isArray(value.attachments)
@@ -1488,9 +1553,20 @@ const hasValidSemanticPayload = (
       ["artifact_kind", 64],
       ["artifact_media_type", 128],
     ] as const;
+    const isTerminalInteraction = (entry: unknown): boolean => isRecord(entry)
+      && isBoundedString(entry.stdin, MAX_COMMAND_OUTPUT_CHARS, { allowEmpty: true })
+      && (!("process_id" in entry) || entry.process_id == null || isBoundedString(entry.process_id, 256))
+      && (!("processId" in entry) || entry.processId == null || isBoundedString(entry.processId, 256))
+      && (!("timestamp" in entry) || entry.timestamp == null || (typeof entry.timestamp === "number" && Number.isFinite(entry.timestamp)));
     valid = valid
       && (!("mcp_result" in value) || isMcpToolResult(value.mcp_result))
       && hasCommandActionPayload(value)
+      && (!("command_id" in value) || value.command_id == null || isBoundedString(value.command_id, 256))
+      && (!("terminal_interactions" in value) || (
+        Array.isArray(value.terminal_interactions)
+        && value.terminal_interactions.length <= 256
+        && value.terminal_interactions.every(isTerminalInteraction)
+      ))
       // Tool summaries carry the requested command/monitor output, including
       // views above 64 KiB. Apply the existing output budget, not the short
       // progress-label budget; complete output remains in its owned spool.
@@ -1680,6 +1756,9 @@ const hasValidSemanticPayload = (
       && (!("provider_raw" in value) || (
         isRecord(value.provider_raw) && hasBoundedJsonShape(value.provider_raw)
       ))
+      && (!("memory_citation" in value) || (
+        isRecord(value.memory_citation) && hasBoundedJsonShape(value.memory_citation)
+      ))
       && (!("lifecycle_cleanup_pending_count" in value)
         || isNonNegativeSafeInteger(value.lifecycle_cleanup_pending_count))
       && (!("lifecycle_cleanup_receipts" in value) || (
@@ -1808,7 +1887,7 @@ const hasValidSemanticPayload = (
       && (!('session' in value) || value.session === null || value.session === undefined || isRuntimeSessionSnapshot(value.session))
       && (sidebarOrder === undefined || isRecord(sidebarOrder)
         && isNonNegativeSafeInteger(sidebarOrder.revision)
-        && (sidebarOrder.sort_mode === "manual" || sidebarOrder.sort_mode === "updated_at")
+        && (sidebarOrder.sort_mode === "manual" || sidebarOrder.sort_mode === "updated_at" || sidebarOrder.sort_mode === "created_at")
         && Array.isArray(sidebarOrder.project_order) && sidebarOrder.project_order.every((item: unknown) => typeof item === "string")
         && Array.isArray(sidebarOrder.recent_thread_ids) && sidebarOrder.recent_thread_ids.every((item: unknown) => typeof item === "string")
         && isRecord(sidebarOrder.project_thread_orders) && Object.values(sidebarOrder.project_thread_orders)

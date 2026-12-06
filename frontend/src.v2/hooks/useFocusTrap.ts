@@ -100,7 +100,13 @@ export function useFocusTrap(isActive: boolean, fallbackFocusRef?: RefObject<HTM
 
     // Prefer the first real control so keyboard users can act immediately.
     const focusFrame = requestAnimationFrame(() => {
-      if (activeFocusTraps.at(-1) !== container || container.contains(document.activeElement)) return;
+      if (
+        activeFocusTraps.at(-1) !== container
+        || container.contains(document.activeElement)
+        || (document.activeElement instanceof HTMLElement && Boolean(document.activeElement.closest('[role="menu"], [role="listbox"]')))
+      ) {
+        return;
+      }
       (focusableElements(container)[0] ?? container).focus();
     });
 
@@ -231,11 +237,14 @@ export function useEscapeKey(callback: () => void, isActive = true, scopeRef?: R
     const handleKeyDown = (e: KeyboardEvent) => {
       if (isImeComposingEvent(e)) return;
       const trap = activeFocusTraps.at(-1);
-      const ownsEscape = !scopeRef || (trap ? trap === scopeRef.current
-        : Boolean(scopeRef.current?.contains(e.target as Node)) || e.target === document.body || e.target === document);
+      const ownsEscape = scopeRef
+        ? (trap ? trap === scopeRef.current
+          : Boolean(scopeRef.current?.contains(e.target as Node)) || e.target === document.body || e.target === document)
+        : !trap;
       if (e.key === 'Escape' && !e.defaultPrevented && ownsEscape) {
         e.preventDefault();
         e.stopPropagation();
+        e.stopImmediatePropagation?.();
         callback();
       }
     };

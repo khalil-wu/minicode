@@ -10,7 +10,14 @@ vi.mock("./api", () => ({
   ApiError: class extends Error { constructor(public status: number, message: string) { super(message); } },
   errorMessageFromResponseText: (body: string) => JSON.parse(body).detail,
 }));
-import { conversationBrowserRawUrl, fetchConversationBrowserOriginal, fetchConversationBrowserPreview, fetchConversationBrowserTree } from "./conversation-browser";
+import {
+  BROWSER_RAW_CANONICAL_TOKEN_KIND,
+  BROWSER_RAW_LEGACY_COMPAT_PREFIXES,
+  conversationBrowserRawUrl,
+  fetchConversationBrowserOriginal,
+  fetchConversationBrowserPreview,
+  fetchConversationBrowserTree,
+} from "./conversation-browser";
 
 const owner = { conversationId: "localmint-a", executionCwd: "C:/tasks/a" };
 beforeEach(() => { mocks.fetch.mockReset(); mocks.sessionId = "session-a"; mocks.token = "browser-secret"; });
@@ -38,20 +45,25 @@ describe("conversation browser ownership", () => {
     expect(mocks.fetch.mock.calls[2][0].searchParams.get("path")).toBe("notes/a#b.txt");
   });
 
-  it("signs native raw URLs with the backend's exact owner/path contract and re-signs after reconnect", () => {
+  it("signs native raw URLs with the backend's exact canonical v3 owner/path contract and re-signs after reconnect", () => {
     vi.useFakeTimers(); vi.setSystemTime(new Date("2026-10-13T00:00:00Z"));
-    const path = "images/报告 #1.png";
+    const path = "images/报告: #1.png";
     const expires = Math.floor(Date.now() / 1000) + 300;
-    const payload = `browser_raw:v1:session-a:localmint-a:C:/tasks/a:${path}:${expires}`;
+    const payload = JSON.stringify(["browser_raw:v3", "session-a", "localmint-a", "", "C:/tasks/a", path, expires]);
     const signature = createHmac("sha256", "browser-secret").update(payload).digest("base64url");
     const url = new URL(conversationBrowserRawUrl(owner, path));
     expect(url.searchParams.get("raw_token")).toBe(`${expires}.${signature}`);
     expect(url.toString()).not.toContain("browser-secret");
     mocks.sessionId = "session-b";
-    const next = new URL(conversationBrowserRawUrl(owner, path));
+    const next = new URL(conversationBrowserRawUrl({ ...owner, environmentId: "env:1" }, path));
+    const expectedNext = createHmac("sha256", "browser-secret")
+      .update(JSON.stringify(["browser_raw:v3", "session-b", "localmint-a", "env:1", "C:/tasks/a", path, expires]))
+      .digest("base64url");
     expect(next.searchParams.get("session_id")).toBe("session-b");
-    expect(next.searchParams.get("raw_token")).not.toBe(url.searchParams.get("raw_token"));
+    expect(next.searchParams.get("raw_token")).toBe(`${expires}.${expectedNext}`);
     expect(next.searchParams.get("execution_cwd")).toBe("C:/tasks/a");
+    expect(BROWSER_RAW_CANONICAL_TOKEN_KIND).toBe("browser_raw:v3");
+    expect(BROWSER_RAW_LEGACY_COMPAT_PREFIXES).toEqual(["browser_raw:v1:", "browser_raw:v2:"]);
   });
 
   it("surfaces stale owners and stops issuing reads without a connected session", async () => {
@@ -60,5 +72,13 @@ describe("conversation browser ownership", () => {
     mocks.sessionId = null;
     await expect(fetchConversationBrowserTree(owner)).rejects.toThrow("connected session");
     expect(mocks.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("W6FE2-10: forwards optional browserRoot and explicit sessionId when building browser-raw URLs", () => {
+    mocks.sessionId = null;
+    const url = new URL(conversationBrowserRawUrl({ ...owner, sessionId: "explicit-session", browserRoot: "C:/browser-root" }, "a.png"));
+    expect(url.searchParams.get("session_id")).toBe("explicit-session");
+    expect(url.searchParams.get("browser_root")).toBe("C:/browser-root");
+    expect(url.searchParams.get("raw_token")).toBeTruthy();
   });
 });

@@ -24,7 +24,7 @@ html[data-minicode-window-kind="mini-quick-chat"] #root {
 .mini-quick-chat-input .composer-textarea::placeholder { color: var(--text-tertiary); }
 .mini-quick-chat-send {
   width: 28px; height: 28px; flex-shrink: 0; display: grid; place-items: center; padding: 0;
-  border: 0; border-radius: 999px; background: var(--accent-primary); color: #fff;
+  border: 0; border-radius: 999px; background: var(--accent-primary); color: var(--text-on-accent);
 }
 .mini-quick-chat-send:disabled { opacity: .4; }
 .mini-quick-chat-send:focus-visible, .mini-quick-chat-remove:focus-visible { outline: 2px solid var(--text-primary); outline-offset: 0; }
@@ -32,12 +32,15 @@ html[data-minicode-window-kind="mini-quick-chat"] #root {
 .mini-quick-chat-attachment { position: relative; width: 96px; height: 72px; flex-shrink: 0; border-radius: 8px; overflow: hidden; }
 .mini-quick-chat-attachment > img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .mini-quick-chat-attachment[data-appshot="true"] > img { object-fit: contain; background: var(--surface-soft); border: 1px solid var(--border-strong); border-radius: 8px; }
-.mini-quick-chat-attachment > span { display: block; overflow-wrap: anywhere; font: 430 var(--text-xs)/16px var(--font-ui); }
+.mini-quick-chat-attachment > span { display: block; overflow-wrap: anywhere; font: var(--font-ui-weight) var(--text-xs)/16px var(--font-ui); }
 .mini-quick-chat-attachment-error { color: var(--color-text-danger, var(--state-danger)); }
 .mini-quick-chat-remove {
   position: absolute; top: 4px; right: 4px; width: 24px; height: 24px; display: grid; place-items: center;
   padding: 0; border: 0; border-radius: 999px; background: var(--surface-page); color: var(--text-primary);
-  opacity: 0; pointer-events: none;
+  opacity: 0; pointer-events: none; cursor: pointer;
 }
 .mini-quick-chat-attachment:hover .mini-quick-chat-remove, .mini-quick-chat-remove:focus-visible { opacity: 1; pointer-events: auto; }
+@media (hover: none), (pointer: coarse) {
+  .mini-quick-chat-remove { opacity: 1; pointer-events: auto; }
+}
 .mini-quick-chat-root .toast-container { position: static; width: 100%; margin-bottom: 8px; }

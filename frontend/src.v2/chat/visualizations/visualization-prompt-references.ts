@@ -75,11 +75,15 @@ export function normalizeNativePromptUrl(value: string): string | null {
 
 export function nativePromptThreadLink(value: string): string | null {
   const href = value.trim();
-  if (!href.startsWith("codex://threads/") || /\s/.test(href)) return null;
+  if ((!href.startsWith("codex://threads/") && !href.startsWith("minicode://threads/")) || /\s/.test(href)) return null;
   const url = parseNativePromptUrl(href);
-  if (url === null || url.protocol !== "codex:" || url.host !== "threads"
-    || !/^\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(url.pathname)
-    || url.hash !== "") return null;
+  if (url === null || url.host !== "threads" || url.hash !== "") return null;
+  const validPath = url.protocol === "codex:"
+    ? /^\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(url.pathname)
+    : url.protocol === "minicode:"
+      ? /^\/[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(url.pathname)
+      : false;
+  if (!validPath) return null;
   const hosts = url.searchParams.getAll("hostId");
   return [...url.searchParams.keys()].some(key => key !== "hostId") || hosts.length > 1
     || hosts.length === 1 && !/^(?:[a-zA-Z0-9._:~!*'()-]|%[a-fA-F0-9]{2})+$/.test(hosts[0]) ? null : href;
@@ -223,13 +227,21 @@ function validUnicode(value: string): boolean {
   return true;
 }
 export function nativePromptBrowserTab(href: string) {
-  if (href.length > 261120) return null;
-  const ids = ["browser@openai-bundled", "chrome@openai-bundled", "browser@openai-curated-remote", "chrome-dev@openai-bundled", "chrome-internal@openai-bundled"];
-  const pluginId = ids.find(id => href.startsWith(`plugin://${id}?`));
-  if (pluginId === undefined) return null;
-  const search = new URLSearchParams(href.slice(`plugin://${pluginId}?`.length));
-  const source = pluginId === ids[0] && search.get("source") !== "extension" ? "iab" : "extension";
-  const keys = pluginId === ids[0] && source === "extension" ? ["mention", "source", "browserId", "tabId", "title", "url"] : ["mention", "browserId", "tabId", "title", "url"];
+  if (href.length > 261120 || !href.startsWith("plugin://")) return null;
+  const queryStart = href.indexOf("?");
+  if (queryStart === -1) return null;
+  const pluginId = href.slice("plugin://".length, queryStart);
+  const builtInIds = ["browser@openai-bundled", "chrome@openai-bundled", "browser@openai-curated-remote", "chrome-dev@openai-bundled", "chrome-internal@openai-bundled"];
+  const isBuiltIn = builtInIds.includes(pluginId);
+  const isGenericBrowserPlugin = /^(?:browser|chrome|minicode-browser)[a-z0-9._-]*@[a-z0-9._-]+$/i.test(pluginId);
+  if (!isBuiltIn && !isGenericBrowserPlugin) return null;
+  const search = new URLSearchParams(href.slice(queryStart + 1));
+  const supportsSourceParam = pluginId === builtInIds[0] || isGenericBrowserPlugin;
+  const explicitSource = search.get("source");
+  const source = supportsSourceParam && explicitSource !== "extension" ? "iab" : "extension";
+  const keys = supportsSourceParam && explicitSource === "extension"
+    ? ["mention", "source", "browserId", "tabId", "title", "url"]
+    : ["mention", "browserId", "tabId", "title", "url"];
   const actualKeys = [...search.keys()];
   if (keys.length !== actualKeys.length || keys.some((key, index) => key !== actualKeys[index]) || search.get("mention") !== "tab-v1") return null;
   const browserId = search.get("browserId")!, tabId = search.get("tabId")!, title = search.get("title")!, url = search.get("url")!;
@@ -238,7 +250,7 @@ export function nativePromptBrowserTab(href: string) {
   const label = title.replace(/[\r\n]+/g, " ").trim() || url.replace(/[\r\n]+/g, " ").trim();
   if (!label) return null;
   const canonical = new URLSearchParams();
-  canonical.set("mention", "tab-v1"); if (pluginId === ids[0] && source === "extension") canonical.set("source", "extension");
+  canonical.set("mention", "tab-v1"); if (supportsSourceParam && explicitSource === "extension") canonical.set("source", "extension");
   canonical.set("browserId", browserId); canonical.set("tabId", tabId); canonical.set("title", title); canonical.set("url", url);
   return `plugin://${pluginId}?${canonical}` === href ? { browserId, tabId, pluginId, source, title, url, label } : null;
 }
@@ -342,7 +354,7 @@ export function nativePromptReferenceLink(node: Node): { text: string; href: str
   if (node.type.name === "resourceMention") return { text: attrs.title, href: nativePromptResourceHref(attrs as Parameters<typeof nativePromptResourceHref>[0]) };
   if (node.type.name === "chatGptReferenceImageMention") return { text: attrs.title, href: nativePromptReferenceImageHref(attrs as Parameters<typeof nativePromptReferenceImageHref>[0]) };
   if (node.type.name === "chatGptLibraryFileMention") return { text: attrs.title, href: nativePromptLibraryFileHref(attrs as Parameters<typeof nativePromptLibraryFileHref>[0]) };
-  if (node.type.name === "browserTabMention") { const tab = nativePromptBrowserTab(attrs.path); if (tab === null) throw TypeError("Invalid browser tab mention path"); return { text: tab.label, href: attrs.path }; }
+  if (node.type.name === "browserTabMention") { const tab = nativePromptBrowserTab(attrs.path); return tab === null ? null : { text: tab.label, href: attrs.path }; }
   if (["chatGptConversationMention", "sitesProjectMention", "pageReferenceMention"].includes(node.type.name)) return { text: attrs.title, href: attrs.path };
   if (["skillMention", "appMention", "pluginMention"].includes(node.type.name)) {
     if (node.type.name === "skillMention") return attrs.path === "" ? null : { text: attrs.promptLinkLabel || `$${attrs.name}`, href: attrs.path };

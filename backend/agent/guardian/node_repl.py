@@ -13,8 +13,10 @@ from dataclasses import dataclass, replace
 from enum import Enum
 from io import BytesIO
 import json
+import math
 
 from backend.agent.guardian.truncation import source_token_estimate, truncate_guardian_text
+from backend.async_cleanup import to_thread_cancel_safe
 from backend.llm.model_metadata import source_guardian_model_metadata, source_model_metadata_source
 from backend.llm.provider_contracts import ModelDefinition
 
@@ -298,16 +300,78 @@ class NodeReplReviewEvidence:
         self.retained_bytes += response.retained_bytes
         self.responses.append(response)
 
-    def accept_mcp_result(self, *, server: str, tool: str, source, call_id: str, result, execution) -> None:
-        if source.kind != "code_mode" or server not in {"node_repl", "cua_repl"} or result.is_error:
-            return
+    @staticmethod
+    def _sanitize_structured_value(value, *, _seen: set[int] | None = None):
+        if value is None or isinstance(value, (bool, int, str)):
+            return value
+        if isinstance(value, float):
+            return value if math.isfinite(value) else str(value)
+        seen = set() if _seen is None else _seen
+        obj_id = id(value)
+        if isinstance(value, dict):
+            if obj_id in seen:
+                return "<circular>"
+            seen.add(obj_id)
+            try:
+                return {
+                    str(k): NodeReplReviewEvidence._sanitize_structured_value(v, _seen=seen)
+                    for k, v in value.items()
+                }
+            finally:
+                seen.discard(obj_id)
+        if isinstance(value, (list, tuple)):
+            if obj_id in seen:
+                return "<circular>"
+            seen.add(obj_id)
+            try:
+                return [
+                    NodeReplReviewEvidence._sanitize_structured_value(v, _seen=seen)
+                    for v in value
+                ]
+            finally:
+                seen.discard(obj_id)
+        return str(value)
+
+    @classmethod
+    def _serialize_structured_content(cls, value) -> str | None:
+        try:
+            return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True, allow_nan=False)
+        except (ValueError, TypeError):
+            try:
+                sanitized = cls._sanitize_structured_value(value)
+                return json.dumps(sanitized, ensure_ascii=False, separators=(",", ":"), sort_keys=True, allow_nan=False)
+            except (ValueError, TypeError):
+                return None
+
+    def _prepare_mcp_result(
+        self,
+        *,
+        server: str,
+        source,
+        result,
+        execution,
+        connector_id: str | None = None,
+    ):
+        from backend.mcp.registry import is_node_repl_backed_connector
+
+        if source.kind != "code_mode" or not is_node_repl_backed_connector(server, connector_id) or result.is_error:
+            return None
         mode = evidence_mode(execution)
         if mode is NodeReplEvidenceMode.DISABLED and not self.image_capture_enabled:
-            return
+            return None
         native = result.mcp_result
-        content = native.get("content") if native is not None else None
+        content = native.get("content") if isinstance(native, dict) else None
         if not isinstance(content, list):
-            return
+            return None
+        capture_images = mode is NodeReplEvidenceMode.MULTIMODAL or self.image_capture_enabled
+        has_image_candidates = capture_images and any(
+            isinstance(item, dict) and item.get("type") == "image"
+            for item in content
+        )
+        return native, content, capture_images, has_image_candidates
+
+    @classmethod
+    def _extract_mcp_result_items(cls, native: dict, content: list, *, capture_images: bool) -> list:
         def encrypted(item):
             return isinstance(item.get("_meta"), dict) and item["_meta"].get("codex/encryptedContent") is True
         items = []
@@ -319,7 +383,7 @@ class NodeReplReviewEvidence:
                 continue
             if item.get("type") == "text" and isinstance(item.get("text"), str) and item["text"].strip():
                 items.append(ReplText(item["text"]))
-            elif item.get("type") == "image" and (mode is NodeReplEvidenceMode.MULTIMODAL or self.image_capture_enabled):
+            elif item.get("type") == "image" and capture_images:
                 payload, mime = item.get("data"), item.get("mimeType")
                 if not isinstance(payload, str) or not payload or not isinstance(mime, str) or mime[:6].lower() != "image/":
                     continue
@@ -340,5 +404,86 @@ class NodeReplReviewEvidence:
                 captured_image_bytes += size
                 items.append(ReplImage(image_url, detail))
         if not any(isinstance(item, ReplText) for item in items) and not any(encrypted(item) for item in content if isinstance(item, dict)) and native.get("structuredContent") is not None:
-            items.insert(0, ReplText(json.dumps(native["structuredContent"], ensure_ascii=False, separators=(",", ":"), sort_keys=True, allow_nan=False)))
+            serialized = cls._serialize_structured_content(native["structuredContent"])
+            if serialized is not None:
+                items.insert(0, ReplText(serialized))
+        return items
+
+    def accept_mcp_result(
+        self,
+        *,
+        server: str,
+        tool: str,
+        source,
+        call_id: str,
+        result,
+        execution,
+        connector_id: str | None = None,
+        preextracted_items: list | None = None,
+    ) -> None:
+        prepared = self._prepare_mcp_result(
+            server=server,
+            source=source,
+            result=result,
+            execution=execution,
+            connector_id=connector_id,
+        )
+        if prepared is None:
+            return
+        native, content, capture_images, _has_image_candidates = prepared
+        items = (
+            preextracted_items
+            if preextracted_items is not None
+            else self._extract_mcp_result_items(native, content, capture_images=capture_images)
+        )
+        self.record(f"{server}.{tool}", source.cell_id, call_id, items)
+
+    async def extract_mcp_result_items_async(
+        self,
+        *,
+        server: str,
+        source,
+        result,
+        execution,
+        connector_id: str | None = None,
+    ) -> list | None:
+        prepared = self._prepare_mcp_result(
+            server=server,
+            source=source,
+            result=result,
+            execution=execution,
+            connector_id=connector_id,
+        )
+        if prepared is None:
+            return None
+        native, content, capture_images, has_image_candidates = prepared
+        if has_image_candidates:
+            return await to_thread_cancel_safe(
+                self._extract_mcp_result_items,
+                native,
+                content,
+                capture_images=capture_images,
+            )
+        return self._extract_mcp_result_items(native, content, capture_images=capture_images)
+
+    async def accept_mcp_result_async(
+        self,
+        *,
+        server: str,
+        tool: str,
+        source,
+        call_id: str,
+        result,
+        execution,
+        connector_id: str | None = None,
+    ) -> None:
+        items = await self.extract_mcp_result_items_async(
+            server=server,
+            source=source,
+            result=result,
+            execution=execution,
+            connector_id=connector_id,
+        )
+        if items is None:
+            return
         self.record(f"{server}.{tool}", source.cell_id, call_id, items)

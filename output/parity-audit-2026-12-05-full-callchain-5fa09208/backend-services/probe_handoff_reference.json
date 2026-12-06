@@ -1,0 +1,421 @@
+{
+  "reference": "400187.2ef54b8a93.js",
+  "sha256": "90bd1238254ebca0fc275a885175682f0015d2fbc624953d68968f604b2fbd55",
+  "ranges": {
+    "QDwu": [
+      2641670,
+      2655074
+    ],
+    "DKhY": [
+      5756518,
+      5762293
+    ],
+    "f5n5": [
+      2640879,
+      2641669
+    ]
+  },
+  "offset_unit": "UTF-16 end exclusive",
+  "cases": [
+    {
+      "mode": "success",
+      "immediate": {
+        "destinationHostDisplayName": "Fixture host",
+        "destinationHostId": "local",
+        "operationId": "fixture-operation",
+        "revision": 1,
+        "status": "running",
+        "steps": [
+          {
+            "id": "stash-source-changes",
+            "status": "pending"
+          },
+          {
+            "id": "checkout-local-branch",
+            "status": "pending"
+          },
+          {
+            "id": "stash-target-worktree-changes",
+            "status": "pending"
+          },
+          {
+            "id": "checkout-worktree-branch",
+            "status": "pending"
+          },
+          {
+            "id": "apply-changes-to-worktree",
+            "status": "pending"
+          },
+          {
+            "id": "switching-thread",
+            "status": "pending"
+          }
+        ],
+        "threadTitle": "Fixture task"
+      },
+      "status": {
+        "destinationCwd": "/fixture/worktree",
+        "destinationHostDisplayName": "Fixture host",
+        "destinationHostId": "local",
+        "operationId": "fixture-operation",
+        "revision": 8,
+        "status": "success",
+        "steps": [
+          {
+            "id": "create-new-worktree",
+            "status": "done"
+          },
+          {
+            "id": "stash-source-changes",
+            "status": "pending"
+          },
+          {
+            "id": "checkout-local-branch",
+            "status": "pending"
+          },
+          {
+            "id": "stash-target-worktree-changes",
+            "status": "pending"
+          },
+          {
+            "id": "checkout-worktree-branch",
+            "status": "pending"
+          },
+          {
+            "id": "apply-changes-to-worktree",
+            "status": "pending"
+          },
+          {
+            "id": "switching-thread",
+            "status": "done"
+          }
+        ],
+        "threadTitle": "Fixture task",
+        "destinationThreadId": "fixture-destination"
+      },
+      "calls": [
+        [
+          "resume",
+          "fixture-target"
+        ],
+        [
+          "stable-metadata",
+          {
+            "cwd": "/fixture/checkout",
+            "hostConfig": {
+              "id": "local",
+              "display_name": "Fixture host"
+            },
+            "operationSource": "local_remote_dropdown"
+          }
+        ],
+        [
+          "current-branch",
+          {
+            "root": "/fixture/checkout",
+            "hostConfig": {
+              "id": "local",
+              "display_name": "Fixture host"
+            },
+            "operationSource": "local_remote_dropdown"
+          }
+        ],
+        [
+          "ensureIdle"
+        ],
+        [
+          "default-branch",
+          {
+            "root": "/fixture/checkout",
+            "hostConfig": {
+              "id": "local",
+              "display_name": "Fixture host"
+            },
+            "operationSource": "local_remote_dropdown"
+          }
+        ],
+        [
+          "resolve-worktree-for-thread",
+          {
+            "cwd": "/fixture/checkout",
+            "conversationId": "fixture-target",
+            "hostConfig": {
+              "id": "local",
+              "display_name": "Fixture host"
+            },
+            "operationSource": "move_to_worktree_dialog"
+          }
+        ],
+        [
+          "createWorktree",
+          {
+            "hostId": "local",
+            "cwd": "/fixture/checkout",
+            "startingState": {
+              "type": "branch",
+              "branchName": "main"
+            },
+            "localEnvironmentConfigPath": null,
+            "streamId": "fixture-stream"
+          }
+        ],
+        [
+          "createBranch",
+          {
+            "cwd": "/fixture/worktree",
+            "branch": "codex/fixture-task",
+            "hostId": "local",
+            "mode": "worktree"
+          }
+        ],
+        [
+          "move-thread-to-worktree",
+          {
+            "operationId": "fixture-operation",
+            "hostConfig": {
+              "id": "local",
+              "display_name": "Fixture host"
+            },
+            "operationSource": "move_to_worktree_dialog",
+            "localCwd": "/fixture/checkout",
+            "sourceBranch": "main",
+            "defaultBranch": "main",
+            "localCheckoutBranch": null,
+            "worktreeCheckoutBranch": "codex/fixture-task",
+            "worktreeGitRoot": "/fixture/worktree",
+            "worktreeWorkspaceRoot": "/fixture/worktree",
+            "stashTargetWorktree": false,
+            "createdWorktree": true
+          }
+        ],
+        [
+          "fork",
+          {
+            "sourceConversationId": "fixture-target",
+            "cwd": "/fixture/worktree",
+            "workspaceRoots": [
+              "/fixture/worktree",
+              "/fixture/checkout"
+            ],
+            "addForkedSyntheticItem": false
+          }
+        ],
+        [
+          "setOwner",
+          {
+            "hostId": "local",
+            "worktree": "/fixture/worktree",
+            "conversationId": "fixture-destination"
+          }
+        ],
+        [
+          "transferBrowser"
+        ],
+        [
+          "archive",
+          "fixture-target"
+        ],
+        [
+          "followUp",
+          {
+            "turnTrigger": "thread_handoff",
+            "toolName": "handoff_thread",
+            "hostId": "local",
+            "prompt": "fixture follow-up",
+            "scope": {},
+            "sourceThreadId": "fixture-caller",
+            "threadId": "fixture-destination"
+          }
+        ]
+      ]
+    },
+    {
+      "mode": "failure",
+      "immediate": {
+        "destinationHostDisplayName": "Fixture host",
+        "destinationHostId": "local",
+        "operationId": "fixture-operation",
+        "revision": 1,
+        "status": "running",
+        "steps": [
+          {
+            "id": "stash-source-changes",
+            "status": "pending"
+          },
+          {
+            "id": "checkout-local-branch",
+            "status": "pending"
+          },
+          {
+            "id": "stash-target-worktree-changes",
+            "status": "pending"
+          },
+          {
+            "id": "checkout-worktree-branch",
+            "status": "pending"
+          },
+          {
+            "id": "apply-changes-to-worktree",
+            "status": "pending"
+          },
+          {
+            "id": "switching-thread",
+            "status": "pending"
+          }
+        ],
+        "threadTitle": "Fixture task"
+      },
+      "status": {
+        "destinationHostDisplayName": "Fixture host",
+        "destinationHostId": "local",
+        "operationId": "fixture-operation",
+        "revision": 4,
+        "status": "error",
+        "steps": [
+          {
+            "id": "create-new-worktree",
+            "status": "done"
+          },
+          {
+            "id": "stash-source-changes",
+            "status": "failed"
+          },
+          {
+            "id": "checkout-local-branch",
+            "status": "pending"
+          },
+          {
+            "id": "stash-target-worktree-changes",
+            "status": "pending"
+          },
+          {
+            "id": "checkout-worktree-branch",
+            "status": "pending"
+          },
+          {
+            "id": "apply-changes-to-worktree",
+            "status": "pending"
+          },
+          {
+            "id": "switching-thread",
+            "status": "pending"
+          }
+        ],
+        "threadTitle": "Fixture task",
+        "errorCode": "handoff_failed",
+        "errorMessage": "Failed to move to worktree: {message}.",
+        "retryable": true
+      },
+      "calls": [
+        [
+          "resume",
+          "fixture-target"
+        ],
+        [
+          "stable-metadata",
+          {
+            "cwd": "/fixture/checkout",
+            "hostConfig": {
+              "id": "local",
+              "display_name": "Fixture host"
+            },
+            "operationSource": "local_remote_dropdown"
+          }
+        ],
+        [
+          "current-branch",
+          {
+            "root": "/fixture/checkout",
+            "hostConfig": {
+              "id": "local",
+              "display_name": "Fixture host"
+            },
+            "operationSource": "local_remote_dropdown"
+          }
+        ],
+        [
+          "ensureIdle"
+        ],
+        [
+          "default-branch",
+          {
+            "root": "/fixture/checkout",
+            "hostConfig": {
+              "id": "local",
+              "display_name": "Fixture host"
+            },
+            "operationSource": "local_remote_dropdown"
+          }
+        ],
+        [
+          "resolve-worktree-for-thread",
+          {
+            "cwd": "/fixture/checkout",
+            "conversationId": "fixture-target",
+            "hostConfig": {
+              "id": "local",
+              "display_name": "Fixture host"
+            },
+            "operationSource": "move_to_worktree_dialog"
+          }
+        ],
+        [
+          "createWorktree",
+          {
+            "hostId": "local",
+            "cwd": "/fixture/checkout",
+            "startingState": {
+              "type": "branch",
+              "branchName": "main"
+            },
+            "localEnvironmentConfigPath": null,
+            "streamId": "fixture-stream"
+          }
+        ],
+        [
+          "createBranch",
+          {
+            "cwd": "/fixture/worktree",
+            "branch": "codex/fixture-task",
+            "hostId": "local",
+            "mode": "worktree"
+          }
+        ],
+        [
+          "move-thread-to-worktree",
+          {
+            "operationId": "fixture-operation",
+            "hostConfig": {
+              "id": "local",
+              "display_name": "Fixture host"
+            },
+            "operationSource": "move_to_worktree_dialog",
+            "localCwd": "/fixture/checkout",
+            "sourceBranch": "main",
+            "defaultBranch": "main",
+            "localCheckoutBranch": null,
+            "worktreeCheckoutBranch": "codex/fixture-task",
+            "worktreeGitRoot": "/fixture/worktree",
+            "worktreeWorkspaceRoot": "/fixture/worktree",
+            "stashTargetWorktree": false,
+            "createdWorktree": true
+          }
+        ]
+      ]
+    },
+    {
+      "mode": "self",
+      "result": {
+        "success": false,
+        "contentItems": [
+          {
+            "type": "inputText",
+            "text": "A thread cannot hand itself off. Choose another thread."
+          }
+        ]
+      },
+      "calls": []
+    }
+  ],
+  "scope": "Complete installed QDwu + DKhY + f5n5 orchestration executes. Git worker, native worktree services, app state, schema library mapping, fork, archive, follow-up, ownership, disposables and UI services are explicit fixtures. No reference app process, native Git mutation, real threads, network, UI or provider."
+}

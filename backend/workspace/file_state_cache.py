@@ -71,6 +71,16 @@ class FileStateCache:
             f"(max_entries={max_entries}, max_size={max_size_bytes / 1024 / 1024:.1f}MB)"
         )
 
+    @staticmethod
+    def _stat_fingerprint(st: os.stat_result) -> tuple[int, int, int, int, int]:
+        return (
+            st.st_mtime_ns,
+            st.st_size,
+            st.st_ino,
+            st.st_dev,
+            getattr(st, "st_ctime_ns", 0),
+        )
+
     def get(self, path: Path) -> Optional[FileStateEntry]:
         """
         获取文件状态（如果存在且未过期）。
@@ -89,27 +99,34 @@ class FileStateCache:
             if entry is None:
                 return None
 
-            # 检查文件是否被修改
-            try:
-                stat = path.stat()
-                observed = entry.stat_result
-                if (stat.st_mtime_ns, stat.st_size, stat.st_ino) != (
-                    observed.st_mtime_ns, observed.st_size, observed.st_ino,
-                ):
-                    # 文件已修改，移除缓存
+        # Perform disk stat OUTSIDE the global lock so slow disks/network mounts
+        # never stall unrelated sessions accessing the cache.
+        try:
+            stat = path.stat()
+        except OSError:
+            with self._lock:
+                if self._cache.get(key) is entry:
                     self._remove_entry(key)
-                    logger.debug(f"Cache miss (modified): {path}")
-                    return None
-            except OSError:
-                # 文件不存在，移除缓存
-                self._remove_entry(key)
-                logger.debug(f"Cache miss (deleted): {path}")
-                return None
+            logger.debug(f"Cache miss (deleted): {path}")
+            return None
 
-            # 移到末尾（最近使用）
+        if self._stat_fingerprint(stat) != self._stat_fingerprint(entry.stat_result):
+            with self._lock:
+                if self._cache.get(key) is entry:
+                    self._remove_entry(key)
+            logger.debug(f"Cache miss (modified): {path}")
+            return None
+
+        with self._lock:
+            current = self._cache.get(key)
+            if current is None:
+                return None
+            if current is not entry and self._stat_fingerprint(stat) != self._stat_fingerprint(current.stat_result):
+                self._remove_entry(key)
+                return None
             self._cache.move_to_end(key)
             logger.debug(f"Cache hit: {path}")
-            return entry
+            return current
 
     def put(
         self, path: Path, content: str, language_hint: str = "", *, stat_result: os.stat_result,
@@ -139,6 +156,9 @@ class FileStateCache:
             # 如果已存在，先移除旧条目
             if key in self._cache:
                 self._remove_entry(key)
+
+            if self.max_entries <= 0 or self.max_size_bytes <= 0:
+                return
 
             # 检查是否超过单个文件大小限制（不缓存超大文件）
             if size_bytes > self.max_size_bytes // 4:

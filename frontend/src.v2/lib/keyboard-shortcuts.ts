@@ -1,15 +1,32 @@
+import type { Translate, TranslationKey } from "../i18n";
 import { numberedShortcut, type PrimaryNumberShortcutTarget } from "./shortcut-navigation";
 
 export const SHORTCUT_DEFINITIONS = [
   { id: "undoAppAction", group: "app", label: "撤销上一操作", description: "撤销最近的应用操作", action: "Undo last action", defaultBinding: "Mod+Z" },
   { id: "redoAppAction", group: "app", label: "重做上一操作", description: "重做最近的应用操作", action: "Redo last action", defaultBinding: "Mod+Y" },
   { id: "commandPalette", nativeId: "openCommandMenu", label: "命令面板", description: "查找并运行应用命令。", action: "Command Palette", defaultBinding: "Mod+K" },
+  { id: "spotlightSearch", group: "navigation", label: "全局 Spotlight 搜索", description: "打开跨作用域全局 Spotlight 搜索窗口。", action: "Open Spotlight search", defaultBinding: "Alt+K" },
   { id: "settings", group: "app", label: "设置", description: "打开或关闭设置页面。", action: "Settings", defaultBinding: "Mod+Comma" },
   { id: "shortcutHelp", nativeId: "showKeyboardShortcuts", label: "快捷键", description: "查看当前快捷键与消息发送方式。", action: "Keyboard Shortcuts", defaultBinding: "Mod+Slash" },
   { id: "promptHistory", label: "提示词历史", description: "在输入框中查找历史提示词。", action: "Prompt history", defaultBinding: "", codeOnly: true },
   { id: "newConversation", group: "thread", nativeId: "newTask", label: "新聊天", description: "开始新聊天", action: "New chat", defaultBinding: "Mod+N" },
+  { id: "temporaryChat", group: "thread", label: "新建临时聊天", description: "开始不写入本地历史记录的临时聊天。", action: "New temporary chat", defaultBinding: "Mod+Shift+N" },
+  { id: "forkThread", group: "thread", label: "分支聊天", description: "从当前会话创建分支聊天。", action: "Branch chat", defaultBinding: "" },
+  { id: "nextThreadNeedingAttention", group: "thread", label: "下一个待关注聊天", description: "跳转到下一个等待审批、等待输入或未读的聊天。", action: "Next chat needing attention", defaultBinding: "Mod+Alt+A" },
+  { id: "clearAllUnreads", group: "thread", label: "清除所有未读", description: "一键清除所有聊天与定时任务的未读标记。", action: "Clear all unreads", defaultBinding: "Shift+Escape" },
+  { id: "togglePriorityFilter", group: "thread", label: "切换活动视图", description: "开启或关闭侧栏活动/优先事项过滤视图。", action: "Toggle activity view", defaultBinding: "Mod+Alt+U" },
+  { id: "searchChatsPrevious", group: "navigation", label: "切换聊天（上一条）…", description: "打开聊天切换器并逆向循环。", action: "Switch chat (previous)…", defaultBinding: "" },
+  { id: "previousRecentThread", group: "navigation", label: "上一个最近访问聊天", description: "按最近访问（MRU）顺序切换到上一个聊天。", action: "Previous recent chat", defaultBinding: "" },
+  { id: "nextRecentThread", group: "navigation", label: "下一个最近访问聊天", description: "按最近访问（MRU）顺序切换到下一个聊天。", action: "Next recent chat", defaultBinding: "" },
+  { id: "recentThread1", group: "navigation", label: "最近访问聊天 1", description: "直达第 1 个最近访问的聊天。", action: "Recent chat 1", defaultBinding: "Mod+Alt+Digit1" },
+  { id: "recentThread2", group: "navigation", label: "最近访问聊天 2", description: "直达第 2 个最近访问的聊天。", action: "Recent chat 2", defaultBinding: "Mod+Alt+Digit2" },
+  { id: "recentThread3", group: "navigation", label: "最近访问聊天 3", description: "直达第 3 个最近访问的聊天。", action: "Recent chat 3", defaultBinding: "Mod+Alt+Digit3" },
+  { id: "recentThread4", group: "navigation", label: "最近访问聊天 4", description: "直达第 4 个最近访问的聊天。", action: "Recent chat 4", defaultBinding: "Mod+Alt+Digit4" },
+  { id: "recentThread5", group: "navigation", label: "最近访问聊天 5", description: "直达第 5 个最近访问的聊天。", action: "Recent chat 5", defaultBinding: "Mod+Alt+Digit5" },
+  { id: "recentThread6", group: "navigation", label: "最近访问聊天 6", description: "直达第 6 个最近访问的聊天。", action: "Recent chat 6", defaultBinding: "Mod+Alt+Digit6" },
   { id: "newProjectlessTask", group: "thread", label: "新建独立聊天", description: "在项目外开始新聊天", action: "New standalone chat", defaultBinding: "Mod+Alt+O" },
   { id: "copyLastCodeBlock", group: "thread", label: "复制最后一个代码块", description: "复制当前聊天中助手提供的最后一个代码块", action: "Copy last code block", defaultBinding: "Mod+Shift+Semicolon" },
+  { id: "copyConversationPath", group: "thread", label: "复制对话路径", description: "复制当前对话的完整路径标识。", action: "Copy conversation path", defaultBinding: "Mod+Alt+Shift+C" },
   { id: "deleteChat", group: "thread", label: "删除聊天", description: "确认是否要删除当前聊天", action: "Delete chat", defaultBinding: "" },
   { id: "markThreadUnread", group: "thread", label: "标记为未读", description: "将当前聊天标记为未读", action: "Mark as unread", defaultBinding: "Mod+Shift+U" },
   { id: "openThreadInNewWindow", group: "thread", label: "在新窗口中打开", description: "在新窗口中打开当前聊天", action: "Open in new window", defaultBinding: "" },
@@ -24,9 +41,67 @@ export const SHORTCUT_DEFINITIONS = [
   { id: "globalSearch", nativeId: "searchFiles", label: "全局搜索", description: "在当前工作区快速查找并打开文件。", action: "Global search", defaultBinding: "Mod+P" },
   { id: "workspaceSearch", label: "搜索项目内容", description: "搜索当前工作区中的文本内容。", action: "Search project text", defaultBinding: "Mod+Shift+F", codeOnly: true },
   { id: "toggleDiff", label: "切换差异面板", description: "打开或收起代码变更审阅。", action: "Toggle diff panel", defaultBinding: "Ctrl+Shift+G", codeOnly: true },
+  { id: "openReviewTab", group: "panels", label: "打开审阅标签", description: "在任意工作模式下打开工作区变更审阅标签。", action: "Open review tab", defaultBinding: "" },
+  { id: "toggleReviewTab", group: "panels", label: "切换审阅标签", description: "在任意工作模式下显示或隐藏工作区变更审阅标签。", action: "Toggle review tab", defaultBinding: "" },
+  { id: "toggleWorkspaceTabs", group: "navigation", label: "工作区标签总览", description: "打开或关闭工作区 6 类标签页缩略图总览。", action: "Toggle workspace tabs overview", defaultBinding: "" },
+  { id: "stepWorkspaceLayout", group: "panels", label: "循环切换工作区布局", description: "在全屏视图、分屏视图、隐藏标签页与侧边标签页之间循环切换。", action: "Cycle workspace layout", defaultBinding: "Mod+Shift+B" },
+  { id: "showWorkspaceTabView", group: "panels", label: "完整标签视图", description: "进入或退出右侧栏完整标签视图。", action: "Full view", defaultBinding: "Mod+Shift+F" },
+  { id: "closeOtherTabs", group: "panels", label: "关闭其他标签页", description: "关闭除当前标签页外的全部打开标签页。", action: "Close other tabs", defaultBinding: "Mod+Alt+W" },
+  { id: "reopenClosedTab", group: "panels", label: "重新打开已关闭的标签页", description: "恢复最近关闭的编辑器标签页。", action: "Reopen closed tab", defaultBinding: "Mod+Shift+T" },
+  { id: "editorNavigateBack", group: "navigation", nativeId: "file.navigateBack", label: "编辑器位置后退", description: "在编辑器光标历史栈中后退到上一位置。", action: "Editor navigate back", defaultBinding: "Ctrl+Alt+Minus" },
+  { id: "editorNavigateForward", group: "navigation", nativeId: "file.navigateForward", label: "编辑器位置前进", description: "在编辑器光标历史栈中前进到下一位置。", action: "Editor navigate forward", defaultBinding: "Ctrl+Alt+Shift+Minus" },
+  { id: "focusMainChat", group: "navigation", label: "聚焦主聊天输入框", description: "将焦点快速切回主聊天输入框。", action: "Focus main chat", defaultBinding: "Alt+L" },
+  { id: "focusSideChat", group: "navigation", label: "聚焦侧边聊天输入框", description: "打开并将焦点切到侧边聊天输入框。", action: "Focus side chat", defaultBinding: "" },
+  { id: "toggleChatFocus", group: "navigation", label: "切换主/侧聊天焦点", description: "在主聊天输入框与已打开的侧边聊天输入框之间切换焦点。", action: "Switch chat focus", defaultBinding: "Ctrl+Slash" },
+  { id: "switchToMode1", group: "navigation", label: "切换到主模式 1（Cowork）", description: "快速切换到 Cowork 工作模式。", action: "Switch to mode 1 (Cowork)", defaultBinding: "" },
+  { id: "switchToMode2", group: "navigation", label: "切换到主模式 2（Code）", description: "快速切换到 Code 编辑器工作模式。", action: "Switch to mode 2 (Code)", defaultBinding: "" },
+  { id: "switchToMode3", group: "navigation", label: "切换到主模式 3（Chat）", description: "快速切换到轻量 Chat 对话模式。", action: "Switch to mode 3 (Chat)", defaultBinding: "" },
+  { id: "environmentAction1", group: "workspace", label: "环境动作 1", description: "运行当前本地环境配置的第 1 个动作。", action: "Environment action 1", defaultBinding: "" },
+  { id: "environmentAction2", group: "workspace", label: "环境动作 2", description: "运行当前本地环境配置的第 2 个动作。", action: "Environment action 2", defaultBinding: "" },
+  { id: "environmentAction3", group: "workspace", label: "环境动作 3", description: "运行当前本地环境配置的第 3 个动作。", action: "Environment action 3", defaultBinding: "" },
+  { id: "environmentAction4", group: "workspace", label: "环境动作 4", description: "运行当前本地环境配置的第 4 个动作。", action: "Environment action 4", defaultBinding: "" },
+  { id: "environmentAction5", group: "workspace", label: "环境动作 5", description: "运行当前本地环境配置的第 5 个动作。", action: "Environment action 5", defaultBinding: "" },
+  { id: "environmentAction6", group: "workspace", label: "环境动作 6", description: "运行当前本地环境配置的第 6 个动作。", action: "Environment action 6", defaultBinding: "" },
+  { id: "environmentAction7", group: "workspace", label: "环境动作 7", description: "运行当前本地环境配置的第 7 个动作。", action: "Environment action 7", defaultBinding: "" },
+  { id: "environmentAction8", group: "workspace", label: "环境动作 8", description: "运行当前本地环境配置的第 8 个动作。", action: "Environment action 8", defaultBinding: "" },
+  { id: "environmentAction9", group: "workspace", label: "环境动作 9", description: "运行当前本地环境配置的第 9 个动作。", action: "Environment action 9", defaultBinding: "" },
+  { id: "gitCommit", group: "workspace", nativeId: "git.commit", label: "Git 提交或推送", description: "打开 Git 提交与推送工作流。", action: "Commit or push", defaultBinding: "" },
+  { id: "gitCreatePullRequest", group: "workspace", nativeId: "git.createPullRequest", label: "创建 Pull Request", description: "为当前分支创建 Pull Request。", action: "Create PR", defaultBinding: "" },
+  { id: "gitCreateDraftPullRequest", group: "workspace", nativeId: "git.createDraftPullRequest", label: "创建草稿 PR", description: "为当前分支创建草稿 Pull Request。", action: "Create draft PR", defaultBinding: "" },
+  { id: "gitCreateBranch", group: "workspace", nativeId: "git.createBranch", label: "新建 Git 分支", description: "从当前提交创建并切换新分支。", action: "Create branch", defaultBinding: "" },
+  { id: "gitMergePullRequest", group: "workspace", nativeId: "git.mergePullRequest", label: "合并 Pull Request", description: "打开并合并当前关联的 Pull Request。", action: "Merge PR", defaultBinding: "" },
+  { id: "gitOpenPullRequest", group: "workspace", nativeId: "git.openPullRequest", label: "在 GitHub 打开 PR", description: "在浏览器中打开当前关联的 Pull Request。", action: "Open PR on GitHub", defaultBinding: "" },
+  { id: "gitToggleBlame", group: "workspace", nativeId: "git.toggleBlame", label: "切换 Git Blame", description: "在编辑器中显示或隐藏行内 Git Blame 标注。", action: "Toggle Git blame", defaultBinding: "" },
+  { id: "screenshotToCurrentChat", group: "thread", label: "区域截屏到当前聊天", description: "框选屏幕区域并直接附到当前聊天输入框。", action: "Screenshot to current chat", defaultBinding: "Ctrl+Shift+Digit4" },
+  { id: "screenshotToNewChat", group: "thread", label: "区域截屏到新聊天", description: "框选屏幕区域并附到新建聊天输入框。", action: "Screenshot to new chat", defaultBinding: "Ctrl+Alt+Shift+Digit4" },
+  { id: "browserToggleAnnotationMode", group: "panels", nativeId: "browser.toggleAnnotationMode", label: "切换浏览器批注模式", description: "在内置浏览器中开启或关闭页面批注模式。", action: "Toggle browser annotation mode", defaultBinding: "Mod+Shift+Period" },
+  { id: "browserBookmarkPage", group: "panels", nativeId: "browser.bookmarkPage", label: "收藏浏览器页面", description: "收藏或取消收藏当前内置浏览器页面。", action: "Bookmark browser page", defaultBinding: "Mod+D" },
+  { id: "composerSubmitInBackground", group: "thread", nativeId: "composer.submitInBackground", label: "后台发送消息", description: "在后台提交当前消息而不切换焦点。", action: "Submit in background", defaultBinding: "" },
+  { id: "composerCaptureAppshot", group: "thread", nativeId: "composer.captureAppshot", label: "捕获应用快照", description: "截取前台应用窗口快照到当前输入框。", action: "Capture appshot", defaultBinding: "" },
+  { id: "composerAddPhotos", group: "thread", nativeId: "composer.addPhotos", label: "添加照片", description: "从本地选择图片附入当前输入框。", action: "Add photos", defaultBinding: "" },
+  { id: "composerAddFiles", group: "thread", nativeId: "composer.addFiles", label: "添加文件附件", description: "打开文件选择器将附件添加到当前输入框。", action: "Add files", defaultBinding: "Mod+U" },
+  { id: "composerToggleDictation", group: "thread", nativeId: "composer.toggleDictation", label: "开关语音听写", description: "开始或停止输入框语音听写。", action: "Toggle dictation", defaultBinding: "Ctrl+Shift+D" },
+  { id: "composerStartVoiceMode", group: "thread", nativeId: "composer.startVoiceMode", label: "启动语音模式", description: "启动语音交互/录制模式。", action: "Start voice mode", defaultBinding: "Ctrl+Shift+V" },
+  { id: "toggleTraceRecording", group: "app", label: "切换诊断追踪录制", description: "开始或停止性能与诊断追踪录制。", action: "Toggle trace recording", defaultBinding: "" },
+  { id: "toggleDebugModal", group: "app", label: "切换调试面板", description: "打开或关闭开发者调试与 GPU 撕裂隔离浮层。", action: "Toggle debug panel", defaultBinding: "Ctrl+D" },
+  { id: "forceReloadSkills", group: "skills", label: "强制重载技能列表", description: "重新扫描并刷新所有技能定义。", action: "Force reload skills", defaultBinding: "" },
+  { id: "openSkills", group: "skills", label: "打开技能与插件目录", description: "打开技能与插件浏览视图。", action: "Open skills", defaultBinding: "" },
+  { id: "manageTasks", group: "workspace", label: "管理定时任务", description: "打开自动化与定时任务管理面板。", action: "Manage automations", defaultBinding: "" },
+  { id: "mcpSettings", group: "configure", label: "打开 MCP 设置", description: "直达设置中心 MCP 服务器配置页。", action: "MCP settings", defaultBinding: "" },
+  { id: "personalitySettings", group: "configure", label: "打开个性化设置", description: "直达设置中心个性化与回复风格配置页。", action: "Personalization settings", defaultBinding: "Mod+Shift+I" },
+  { id: "importExternalAgent", group: "configure", label: "导入外部智能体配置", description: "打开设置中心导入外部配置/智能体向导。", action: "Import external agent", defaultBinding: "" },
+  { id: "openAvatarOverlay", group: "app", label: "打开桌面伴侣浮窗", description: "打开或切换桌面伴侣/快捷悬浮窗。", action: "Open avatar overlay", defaultBinding: "" },
   { id: "openPreview", label: "打开预览", description: "切换到代码工作区并显示预览。", action: "Open preview", defaultBinding: "", codeOnly: true },
   { id: "permissionMenu", label: "权限菜单", description: "在当前对话中打开权限选项。", action: "Permission menu", defaultBinding: "" },
   { id: "modelMenu", label: "模型菜单", description: "在当前对话中打开模型选项。", action: "Model menu", defaultBinding: "" },
+  { id: "togglePlanMode", group: "thread", label: "切换计划模式", description: "在输入框中切换计划模式与默认模式（输入框内支持 Shift+Tab）。", action: "Toggle plan mode", defaultBinding: "" },
+  { id: "toggleFastMode", group: "thread", label: "切换快速模式", description: "切换模型的 Fast 速度档位。", action: "Toggle fast mode", defaultBinding: "" },
+  { id: "increaseReasoningEffort", group: "thread", label: "提高推理强度", description: "将当前模型推理强度提高一档。", action: "Increase reasoning effort", defaultBinding: "" },
+  { id: "decreaseReasoningEffort", group: "thread", label: "降低推理强度", description: "将当前模型推理强度降低一档。", action: "Decrease reasoning effort", defaultBinding: "" },
+  { id: "cycleReasoningEffort", group: "thread", label: "轮换推理强度", description: "循环切换当前模型的推理强度档位。", action: "Cycle reasoning effort", defaultBinding: "" },
+  { id: "openRecentModels", group: "thread", label: "打开模型列表", description: "打开当前对话的模型选择列表。", action: "Open recent models", defaultBinding: "" },
+  { id: "openProjectPicker", group: "thread", label: "打开项目选择器", description: "在输入框中打开项目范围选择器。", action: "Open project picker", defaultBinding: "" },
+  { id: "toggleWorktreeMode", group: "thread", label: "切换隔离工作树", description: "在本地工作区与隔离工作树之间切换当前聊天。", action: "Toggle worktree mode", defaultBinding: "" },
   { id: "openGeneralSettings", label: "打开常规设置", description: "直接进入设置的常规页面。", action: "Open general settings", defaultBinding: "", codeOnly: true },
   { id: "terminal", group: "panels", nativeId: "toggleTerminal", label: "打开终端", description: "打开终端", action: "Open terminal", defaultBinding: "Ctrl+Backquote" },
   { id: "closePanel", label: "关闭当前面板", description: "关闭当前聚焦的面板，保留最后一个面板。", action: "Close focused panel", defaultBinding: "", codeOnly: true },
@@ -47,6 +122,7 @@ export const SHORTCUT_DEFINITIONS = [
   { id: "sidePanel", group: "panels", nativeId: "toggleSidePanel", label: "切换右侧栏", description: "切换右侧栏", action: "Toggle Changes Panel", defaultBinding: "Mod+Alt+B" },
   { id: "browserTab", group: "panels", nativeId: "newTab", label: "新建标签页", description: "打开新标签页", action: "New tab", defaultBinding: "Mod+T" },
   { id: "browserAddress", group: "navigation", nativeId: "focusBrowserAddressBar", label: "聚焦浏览器地址栏", description: "聚焦应用内浏览器地址栏", action: "Focus browser address bar", defaultBinding: "Mod+L" },
+  { id: "goToLine", group: "navigation", label: "跳转到行", description: "在当前代码编辑器中跳转到指定行号。", action: "Go to line", defaultBinding: "Mod+L", codeOnly: true },
   { id: "browserReload", nativeId: "reloadBrowserPage", label: "重新加载浏览器页面", description: "重新加载浏览器页面", action: "Reload Browser Page", defaultBinding: "Mod+R" },
   { id: "browserHardReload", nativeId: "hardReloadBrowserPage", label: "强制重新加载浏览器页面", description: "强制重新加载浏览器页面", action: "Force Reload Browser Page", defaultBinding: "Mod+Shift+R" },
   { id: "browserBack", label: "浏览器后退", description: "浏览器后退", action: "Browser Back", defaultBinding: "Alt+ArrowLeft" },
@@ -67,6 +143,111 @@ export const SHORTCUT_DEFINITIONS = [
 
 export type ShortcutActionId = typeof SHORTCUT_DEFINITIONS[number]["id"];
 export type ShortcutBindings = Record<ShortcutActionId, string[]>;
+
+/** Cursor/VS Code aligned editor-local AI shortcuts (code mode). */
+export const EDITOR_INLINE_AI_EDIT_SHORTCUT = "Mod+K";
+export const EDITOR_ASK_SELECTION_SHORTCUT = "Mod+Shift+K";
+
+const COMPOSER_SHORTCUT_EN_DESCRIPTIONS: Partial<Record<ShortcutActionId, string>> = {
+  spotlightSearch: "Open Spotlight search across chats, actions, files, text, browser tabs, and skills.",
+  goToLine: "Jump to a specific line number in the active code editor.",
+  openReviewTab: "Open the workspace changes review tab in any mode.",
+  toggleReviewTab: "Show or hide the workspace changes review tab in any mode.",
+  toggleWorkspaceTabs: "Toggle the workspace tabs thumbnail overview across files, reviews, PRs, chats, sources, and automations.",
+  togglePlanMode: "Toggle plan mode in the composer (Shift+Tab inside composer).",
+  toggleFastMode: "Toggle Fast speed tier for the active model.",
+  increaseReasoningEffort: "Increase reasoning effort by one step.",
+  decreaseReasoningEffort: "Decrease reasoning effort by one step.",
+  cycleReasoningEffort: "Cycle through available reasoning effort levels.",
+  openRecentModels: "Open the model picker list for the active conversation.",
+  openProjectPicker: "Open the project scope picker in the composer.",
+  toggleWorktreeMode: "Switch the current chat between local workspace and isolated worktree.",
+  temporaryChat: "Start a new temporary chat that is not persisted to history.",
+  forkThread: "Branch a new chat from the current conversation.",
+  nextThreadNeedingAttention: "Jump to the next chat awaiting approval, input, or unread updates.",
+  clearAllUnreads: "Clear unread indicators across all chats and automations.",
+  togglePriorityFilter: "Toggle the sidebar activity / priority view.",
+  searchChatsPrevious: "Open chat switcher and cycle backwards.",
+  previousRecentThread: "Switch to the previous recently visited chat (MRU).",
+  nextRecentThread: "Switch to the next recently visited chat (MRU).",
+  recentThread1: "Jump to the 1st most recently visited chat.",
+  recentThread2: "Jump to the 2nd most recently visited chat.",
+  recentThread3: "Jump to the 3rd most recently visited chat.",
+  recentThread4: "Jump to the 4th most recently visited chat.",
+  recentThread5: "Jump to the 5th most recently visited chat.",
+  recentThread6: "Jump to the 6th most recently visited chat.",
+  copyConversationPath: "Copy the full path identifier of the current conversation.",
+  stepWorkspaceLayout: "Cycle between full view, split view, hidden tabs, and side tabs.",
+  showWorkspaceTabView: "Enter or exit full workspace tab view.",
+  closeOtherTabs: "Close all open tabs except the active tab.",
+  reopenClosedTab: "Reopen the most recently closed editor tab.",
+  editorNavigateBack: "Navigate backward in editor cursor location history.",
+  editorNavigateForward: "Navigate forward in editor cursor location history.",
+  focusMainChat: "Move focus back to the main chat composer.",
+  focusSideChat: "Open and focus the side chat composer.",
+  toggleChatFocus: "Switch focus between the main chat composer and the open side chat composer.",
+  switchToMode1: "Switch workspace to Cowork mode.",
+  switchToMode2: "Switch workspace to Code mode.",
+  switchToMode3: "Switch workspace to Chat mode.",
+  environmentAction1: "Run local environment action slot 1.",
+  environmentAction2: "Run local environment action slot 2.",
+  environmentAction3: "Run local environment action slot 3.",
+  environmentAction4: "Run local environment action slot 4.",
+  environmentAction5: "Run local environment action slot 5.",
+  environmentAction6: "Run local environment action slot 6.",
+  environmentAction7: "Run local environment action slot 7.",
+  environmentAction8: "Run local environment action slot 8.",
+  environmentAction9: "Run local environment action slot 9.",
+  gitCommit: "Open Git commit or push workflow.",
+  gitCreatePullRequest: "Create a Pull Request for the active branch.",
+  gitCreateDraftPullRequest: "Create a draft Pull Request for the active branch.",
+  gitCreateBranch: "Create and checkout a new Git branch.",
+  gitMergePullRequest: "Merge the linked Pull Request.",
+  gitOpenPullRequest: "Open the linked Pull Request on GitHub/GitLab.",
+  gitToggleBlame: "Toggle inline Git blame annotations in the editor.",
+  screenshotToCurrentChat: "Capture a screen region and attach it to the current chat.",
+  screenshotToNewChat: "Capture a screen region and attach it to a new chat.",
+  browserToggleAnnotationMode: "Toggle annotation mode in the embedded browser.",
+  browserBookmarkPage: "Bookmark or unbookmark the active embedded browser page.",
+  composerSubmitInBackground: "Submit the composer message in the background.",
+  composerCaptureAppshot: "Capture a frontmost app snapshot into the composer.",
+  composerAddPhotos: "Pick photos to attach to the composer.",
+  composerAddFiles: "Pick files to attach to the composer.",
+  composerToggleDictation: "Start or stop composer voice dictation.",
+  composerStartVoiceMode: "Start voice recording or voice mode.",
+  toggleTraceRecording: "Start or stop diagnostic trace recording.",
+  toggleDebugModal: "Open or close the developer debug and GPU tearing isolation panel.",
+  forceReloadSkills: "Reload all skills from disk.",
+  openSkills: "Open the skills and plugins catalog.",
+  manageTasks: "Open scheduled automations and tasks.",
+  mcpSettings: "Open MCP server settings.",
+  personalitySettings: "Open personalization and tone settings.",
+  importExternalAgent: "Open the external agent import wizard.",
+  openAvatarOverlay: "Toggle the desktop avatar / quick chat overlay.",
+};
+
+export const translateShortcutLabel = (
+  definition: typeof SHORTCUT_DEFINITIONS[number],
+  tr: Translate,
+  locale?: string,
+): string => {
+  if (definition.id in COMPOSER_SHORTCUT_EN_DESCRIPTIONS) {
+    return locale === "en-US" ? definition.action : definition.label;
+  }
+  return tr(definition.label as TranslationKey);
+};
+
+export const translateShortcutDescription = (
+  definition: typeof SHORTCUT_DEFINITIONS[number],
+  tr: Translate,
+  locale?: string,
+): string => {
+  const enDesc = COMPOSER_SHORTCUT_EN_DESCRIPTIONS[definition.id];
+  if (enDesc) {
+    return locale === "en-US" ? enDesc : definition.description;
+  }
+  return tr(definition.description as TranslationKey);
+};
 
 
 const SHORTCUT_GROUPS = ["thread", "navigation", "panels", "workspace", "skills", "configure", "app"] as const;
@@ -91,23 +272,43 @@ const SECONDARY_SHORTCUTS: Partial<Record<ShortcutActionId, string[]>> = {
   previousTab: ["Mod+PageUp"], nextTab: ["Mod+PageDown"],
   zoomIn: ["Mod+Equal"],
 };
-const defaultFindPreviousBinding = () => typeof navigator !== "undefined" && navigator.platform.startsWith("Mac") ? "Mod+Shift+G" : "Shift+F3";
+const isMacNavigatorPlatform = () => typeof navigator !== "undefined" && navigator.platform.startsWith("Mac");
+const defaultFindPreviousBinding = () => isMacNavigatorPlatform() ? "Mod+Shift+G" : "Shift+F3";
+export const defaultBrowserBackBinding = () => isMacNavigatorPlatform() ? "Mod+ArrowLeft" : "Alt+ArrowLeft";
+export const defaultBrowserForwardBinding = () => isMacNavigatorPlatform() ? "Mod+ArrowRight" : "Alt+ArrowRight";
 
-export const DEFAULT_SHORTCUT_BINDINGS = Object.fromEntries(
+export const getDefaultShortcutBindings = (): ShortcutBindings => Object.fromEntries(
   SHORTCUT_DEFINITIONS.map((definition) => [definition.id,
     definition.id === "redoAppAction"
-      ? typeof navigator !== "undefined" && navigator.platform.startsWith("Mac") ? ["Mod+Shift+Z"] : ["Mod+Y", "Mod+Shift+Z"]
+      ? isMacNavigatorPlatform() ? ["Mod+Shift+Z"] : ["Mod+Y", "Mod+Shift+Z"]
       : definition.id === "findPrevious" ? [defaultFindPreviousBinding()]
+      : definition.id === "browserBack" ? [defaultBrowserBackBinding()]
+      : definition.id === "browserForward" ? [defaultBrowserForwardBinding()]
       : [...(definition.defaultBinding ? [definition.defaultBinding] : []), ...(SECONDARY_SHORTCUTS[definition.id] || [])]]),
 ) as ShortcutBindings;
+
+export const DEFAULT_SHORTCUT_BINDINGS = getDefaultShortcutBindings();
 
 export const isCodeShortcut = (action: ShortcutActionId): boolean => {
   const definition = SHORTCUT_DEFINITIONS.find(definition => definition.id === action)!;
   return "codeOnly" in definition && definition.codeOnly;
 };
 
+/** Desktop-shell-only shortcuts that cannot be intercepted or performed in Web/browser mode. */
+export const DESKTOP_ONLY_SHORTCUT_ACTIONS = new Set<ShortcutActionId>([
+  "newWindow",
+  "quit",
+  "fullScreen",
+  "zoomIn",
+  "zoomOut",
+  "zoomReset",
+]);
+
+export const isDesktopOnlyShortcut = (action: ShortcutActionId): boolean =>
+  DESKTOP_ONLY_SHORTCUT_ACTIONS.has(action);
+
 const ELECTRON_KEYS: Record<string, string> = {
-  Backquote: "`", Backslash: "\\", BracketLeft: "[", BracketRight: "]", Comma: ",", Equal: "=", Minus: "-",
+  Backquote: "`", Backslash: "\\", BracketLeft: "[", BracketRight: "]", Comma: ",", Equal: "=", Minus: "-", Period: ".",
   Semicolon: ";", Slash: "/", ArrowLeft: "Left", ArrowRight: "Right", ArrowUp: "Up", ArrowDown: "Down",
   NumpadAdd: "numadd", NumpadSubtract: "numsub", NumpadMultiply: "nummult", NumpadDivide: "numdiv", NumpadDecimal: "numdec", NumpadEnter: "Enter",
 };
@@ -174,6 +375,7 @@ export const isModifierOnlyShortcutEvent = (event: Pick<KeyboardEvent, "code" | 
 const KEY_TOKENS: Record<string, string> = {
   "\\": "Backslash",
   ",": "Comma",
+  ".": "Period",
   "=": "Equal",
   "+": "Equal",
   "-": "Minus",
@@ -244,6 +446,7 @@ export const matchesShiftedShortcutVariant = (event: KeyboardEvent, binding: str
 const KEY_LABELS: Record<string, string> = {
   Backslash: "\\",
   Comma: ",",
+  Period: ".",
   Equal: "+",
   Minus: "-",
   Semicolon: ";",
@@ -304,8 +507,40 @@ export const shortcutPrefixesConflict = (left: string, right: string): boolean =
   return length > 0 && leftChords.slice(0, length).every((chord, index) => shortcutsEqual(chord, rightChords[index]));
 };
 
+// Codex 5-group context coexistence exemption matrix (400187.2ef54b8a93.js@1525661, aligned with desktop/preferences.js).
+export const SHORTCUT_COEXISTENCE_GROUPS: readonly (readonly string[])[] = [
+  ["closeTab", "closeWindow"],
+  ["goToLine", "focusBrowserAddressBar", "browserAddress"],
+  ["browser.bookmarkPage", "browserBookmarkPage", "presentation.duplicateSelection"],
+  ["file.goToDefinition", "navigateForward"],
+  ["composer.toggleDictation", "composerToggleDictation", "globalDictationHold", "globalDictationSingleTap"],
+] as const;
+
+export const canShortcutsCoexist = (actionA: string, actionB: string): boolean => {
+  if (!actionA || !actionB || actionA === actionB) return true;
+  if (
+    (actionA === "globalDictationHold" && actionB === "globalDictationSingleTap")
+    || (actionA === "globalDictationSingleTap" && actionB === "globalDictationHold")
+  ) {
+    return false;
+  }
+  if (
+    ((actionA === "leftSidebar" || actionA === "toggleSidebar") && actionB === "saveAllFiles")
+    || (actionA === "saveAllFiles" && (actionB === "leftSidebar" || actionB === "toggleSidebar"))
+  ) {
+    return true;
+  }
+  if (
+    (actionA === "workspaceSearch" && actionB === "showWorkspaceTabView")
+    || (actionA === "showWorkspaceTabView" && actionB === "workspaceSearch")
+  ) {
+    return true;
+  }
+  return SHORTCUT_COEXISTENCE_GROUPS.some((group) => group.includes(actionA) && group.includes(actionB));
+};
+
 export const shortcutActionsShareBinding = (left: ShortcutActionId, right: ShortcutActionId): boolean =>
-  left === right || [left, right].includes("leftSidebar") && [left, right].includes("saveAllFiles");
+  canShortcutsCoexist(left, right);
 
 export const FIXED_SHORTCUT_ACTIONS = ["find", "findNext", "findPrevious"] as const;
 const fixedShortcutBindings = (action: typeof FIXED_SHORTCUT_ACTIONS[number]) =>

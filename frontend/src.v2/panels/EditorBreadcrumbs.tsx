@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ChevronRight, LoaderCircle } from "../lib/icons";
+import { Box, Braces, ChevronRight, Code2, FolderTree, FunctionSquare, Layers, LoaderCircle, Pin } from "../lib/icons";
 import { fileGlyphColor, fileIcon, folderIcon } from "../lib/file-icons";
 import { normalizeWorkspacePath, workspaceFilePathsEqual, workspacePathWithin, workspaceRootsEqual } from "../lib/workspace-path";
 import { useI18n } from "../i18n";
@@ -11,9 +11,58 @@ import { workspaceHasConversation, workspaceRequestOwner, type WorkspaceRequestO
 import { joinWorkspacePath, nodesFromEntries, sortNodes } from "../shell/fileTreeHelpers";
 import { usePanelVisible } from "../shell/panelVisibility";
 
-export type BreadcrumbSymbol = { name: string; line: number; column: number };
+export type BreadcrumbSymbol = { name: string; line: number; column: number; kind?: number; depth?: number };
+
+export type SymbolKindGroup = "function" | "type" | "interface" | "variable" | "constant" | "module" | "other";
+
+export function symbolKindGroup(kind?: number): SymbolKindGroup {
+  switch (kind) {
+    case 5: // Method
+    case 8: // Constructor
+    case 11: // Function
+      return "function";
+    case 4: // Class
+    case 9: // Enum
+    case 22: // Struct
+      return "type";
+    case 10: // Interface
+    case 25: // TypeParameter
+      return "interface";
+    case 6: // Property
+    case 7: // Field
+    case 12: // Variable
+    case 21: // EnumMember
+      return "variable";
+    case 13: // Constant
+      return "constant";
+    case 0: // File
+    case 1: // Module
+    case 2: // Namespace
+    case 3: // Package
+      return "module";
+    default:
+      return "other";
+  }
+}
+
+export function SymbolKindIcon({ kind, size = 14 }: { kind?: number; size?: number }) {
+  const group = symbolKindGroup(kind);
+  const icon = group === "function" ? <FunctionSquare size={size} />
+    : group === "type" ? <Box size={size} />
+    : group === "interface" ? <Layers size={size} />
+    : group === "variable" ? <Code2 size={size} />
+    : group === "constant" ? <Pin size={size} />
+    : group === "module" ? <FolderTree size={size} />
+    : <Braces size={size} />;
+  return (
+    <span className="mc-symbol-kind-icon" data-kind-group={group} aria-hidden="true">
+      {icon}
+    </span>
+  );
+}
 type Breadcrumb = { name: string; path: string };
 type Picker = { anchor: HTMLButtonElement; path: string; identity: object; returnFocus: HTMLElement | null };
+type SymbolPickerState = { anchor: HTMLButtonElement; symbol: BreadcrumbSymbol; identity: object; returnFocus: HTMLElement | null };
 type TreeRow = { node: WorkspaceTreeNode; depth: number; parent?: string };
 const ownerKey = (owner?: WorkspaceRequestOwner) => [owner?.session_id, owner?.conversation_id, owner?.environment_id].join("\0");
 const parentPath = (path: string) => {
@@ -23,16 +72,17 @@ const parentPath = (path: string) => {
 
 /** A file breadcrumb picker uses the current workspace's existing filesystem
  * and editor-open chains; it never changes the Explorer's global root. */
-export function EditorBreadcrumbs({ path, displayPath, workspaceRoot, owner, interactive = false, symbols, onSelectSymbol }: {
+export function EditorBreadcrumbs({ path, displayPath, workspaceRoot, owner, interactive = false, symbols, allSymbols, onSelectSymbol }: {
   path: string;
   displayPath: string;
   workspaceRoot: string;
   owner?: WorkspaceRequestOwner;
   interactive?: boolean;
   symbols?: readonly BreadcrumbSymbol[];
+  allSymbols?: readonly BreadcrumbSymbol[];
   onSelectSymbol?: (symbol: BreadcrumbSymbol) => void;
 }) {
-  const { t: tr } = useI18n();
+  const { t: tr, locale } = useI18n();
   const visible = usePanelVisible();
   const conversationId = useAppStore((state) => state.conversationId);
   const sessionId = useAppStore((state) => state.runtimeSession?.session_id);
@@ -40,9 +90,12 @@ export function EditorBreadcrumbs({ path, displayPath, workspaceRoot, owner, int
   const navRef = useRef<HTMLElement>(null);
   const popupRef = useRef<HTMLDivElement>(null);
   const treeRef = useRef<HTMLDivElement>(null);
+  const symbolPopupRef = useRef<HTMLDivElement>(null);
+  const symbolListRef = useRef<HTMLDivElement>(null);
   const returnFocusRef = useRef<HTMLElement | null>(null);
   const generation = useRef(0);
   const popupId = useId();
+  const symbolPopupId = useId();
   const root = normalizeWorkspacePath(workspaceRoot);
   const absolutePath = normalizeWorkspacePath(joinWorkspacePath(root, path));
   const relativePath = workspacePathWithin(absolutePath, root)
@@ -56,6 +109,9 @@ export function EditorBreadcrumbs({ path, displayPath, workspaceRoot, owner, int
   const identityRef = useRef(identity);
   identityRef.current = identity;
   const [picker, setPicker] = useState<Picker | null>(null);
+  const [symbolPicker, setSymbolPicker] = useState<SymbolPickerState | null>(null);
+  const [focusedSymbolIndex, setFocusedSymbolIndex] = useState(0);
+  const [symbolPlacement, setSymbolPlacement] = useState({ left: 0, top: 0, width: 260, maxHeight: 300, arrow: 8 });
   const [children, setChildren] = useState(new Map<string, WorkspaceTreeNode[]>());
   const [expanded, setExpanded] = useState(new Set<string>());
   const [loading, setLoading] = useState(new Set<string>());
@@ -63,6 +119,7 @@ export function EditorBreadcrumbs({ path, displayPath, workspaceRoot, owner, int
   const [focusedPath, setFocusedPath] = useState("");
   const [placement, setPlacement] = useState({ left: 0, top: 0, width: 240, maxHeight: 300, arrow: 8 });
   const currentPicker = picker?.identity === identity && canNavigate ? picker : null;
+  const currentSymbolPicker = symbolPicker?.identity === identity && interactive && allSymbols && allSymbols.length > 0 ? symbolPicker : null;
 
   const close = (restoreFocus = false) => {
     generation.current += 1;
@@ -73,9 +130,18 @@ export function EditorBreadcrumbs({ path, displayPath, workspaceRoot, owner, int
       if (target.isConnected) target.focus({ preventScroll: true });
     }
   };
+  const closeSymbolPicker = (restoreFocus = false) => {
+    setSymbolPicker(null);
+    if (restoreFocus && currentSymbolPicker) {
+      const previous = currentSymbolPicker.returnFocus;
+      const target = previous?.isConnected && !symbolPopupRef.current?.contains(previous) ? previous : currentSymbolPicker.anchor;
+      if (target.isConnected) target.focus({ preventScroll: true });
+    }
+  };
   useEffect(() => {
     generation.current += 1;
     setPicker(null);
+    setSymbolPicker(null);
   }, [identity]);
   useEffect(() => () => { generation.current += 1; }, []);
 
@@ -111,6 +177,7 @@ export function EditorBreadcrumbs({ path, displayPath, workspaceRoot, owner, int
 
   const open = (item: Breadcrumb, anchor: HTMLButtonElement) => {
     if (!canNavigate) return;
+    setSymbolPicker(null);
     if (currentPicker?.anchor === anchor) { close(true); return; }
     const requestGeneration = ++generation.current;
     setChildren(new Map());
@@ -193,15 +260,134 @@ export function EditorBreadcrumbs({ path, displayPath, workspaceRoot, owner, int
           && !currentPicker.anchor.contains(document.activeElement)) close();
       }, 0);
     };
-    const observer = new MutationObserver(() => {
-      if (!currentPicker.anchor.isConnected || currentPicker.anchor.closest("[hidden], [aria-hidden='true']")) close();
-    });
-    observer.observe(document.body, { childList: true, subtree: true });
-    window.addEventListener("pointerdown", pointer);
+    const observer = typeof MutationObserver === "function"
+      ? new MutationObserver(() => {
+          if (!currentPicker.anchor.isConnected || currentPicker.anchor.closest("[hidden], [aria-hidden='true']")) close();
+        })
+      : null;
+    if (observer) {
+      let ancestor: HTMLElement | null = currentPicker.anchor.parentElement;
+      while (ancestor) {
+        observer.observe(ancestor, { childList: true, attributes: true, attributeFilter: ["hidden", "aria-hidden"] });
+        if (ancestor === document.body) break;
+        ancestor = ancestor.parentElement;
+      }
+    }
+    window.addEventListener("pointerdown", pointer, true);
     window.addEventListener("focusin", focus);
     window.addEventListener("focusout", blur);
-    return () => { observer.disconnect(); window.clearTimeout(blurTimer); window.removeEventListener("pointerdown", pointer); window.removeEventListener("focusin", focus); window.removeEventListener("focusout", blur); };
+    return () => { observer?.disconnect(); window.clearTimeout(blurTimer); window.removeEventListener("pointerdown", pointer, true); window.removeEventListener("focusin", focus); window.removeEventListener("focusout", blur); };
   }, [currentPicker]);
+
+  const openSymbolPicker = (sym: BreadcrumbSymbol, anchor: HTMLButtonElement) => {
+    if (!interactive || !allSymbols || allSymbols.length === 0) {
+      onSelectSymbol?.(sym);
+      return;
+    }
+    setPicker(null);
+    if (currentSymbolPicker?.anchor === anchor) {
+      closeSymbolPicker(true);
+      return;
+    }
+    const idx = Math.max(0, allSymbols.findIndex((item) => item.name === sym.name && item.line === sym.line));
+    setFocusedSymbolIndex(idx);
+    setSymbolPicker({ anchor, symbol: sym, identity, returnFocus: returnFocusRef.current ?? anchor });
+  };
+
+  useLayoutEffect(() => {
+    if (!currentSymbolPicker) return;
+    const place = () => {
+      const rect = currentSymbolPicker.anchor.getBoundingClientRect();
+      const availableWidth = Math.max(0, window.innerWidth - 8);
+      const width = Math.min(availableWidth, Math.max(240, availableWidth / 4.17));
+      const left = Math.max(4, Math.min(rect.left, availableWidth - width));
+      const top = rect.bottom + 8;
+      setSymbolPlacement({
+        left,
+        top,
+        width,
+        maxHeight: Math.max(22, Math.min(window.innerHeight * 0.7, 300, window.innerHeight - top - 30)),
+        arrow: Math.max(8, Math.min(width - 16, rect.left + rect.width * 0.3 - left)),
+      });
+    };
+    place();
+    symbolPopupRef.current?.focus({ preventScroll: true });
+    symbolListRef.current?.querySelector<HTMLElement>('[role="option"][aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
+    const resize = typeof ResizeObserver === "function" ? new ResizeObserver(place) : null;
+    resize?.observe(currentSymbolPicker.anchor);
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    return () => {
+      resize?.disconnect();
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place, true);
+    };
+  }, [currentSymbolPicker]);
+
+  useEffect(() => {
+    if (!currentSymbolPicker) return;
+    const isInside = (event: Event) => (
+      event.composedPath().includes(symbolPopupRef.current!)
+      || event.composedPath().includes(currentSymbolPicker.anchor)
+    );
+    const pointer = (event: PointerEvent) => { if (!isInside(event)) closeSymbolPicker(); };
+    let blurTimer = 0;
+    const focus = (event: FocusEvent) => {
+      window.clearTimeout(blurTimer);
+      if (!isInside(event)) closeSymbolPicker();
+    };
+    const blur = (event: FocusEvent) => {
+      if (!isInside(event)) return;
+      const related = event.relatedTarget as Node | null;
+      if (
+        related
+        && !symbolPopupRef.current?.contains(related)
+        && !currentSymbolPicker.anchor.contains(related)
+      ) {
+        closeSymbolPicker();
+        return;
+      }
+      const requestGeneration = generation.current;
+      window.clearTimeout(blurTimer);
+      blurTimer = window.setTimeout(() => {
+        if (
+          requestGeneration === generation.current
+          && !symbolPopupRef.current?.contains(document.activeElement)
+          && !currentSymbolPicker.anchor.contains(document.activeElement)
+        ) {
+          closeSymbolPicker();
+        }
+      }, 0);
+    };
+    const observer = typeof MutationObserver === "function"
+      ? new MutationObserver(() => {
+          if (
+            !currentSymbolPicker.anchor.isConnected
+            || currentSymbolPicker.anchor.closest("[hidden], [aria-hidden='true']")
+          ) {
+            closeSymbolPicker();
+          }
+        })
+      : null;
+    if (observer) {
+      let ancestor: HTMLElement | null = currentSymbolPicker.anchor.parentElement;
+      while (ancestor) {
+        observer.observe(ancestor, { childList: true, attributes: true, attributeFilter: ["hidden", "aria-hidden"] });
+        if (ancestor === document.body) break;
+        ancestor = ancestor.parentElement;
+      }
+    }
+    window.addEventListener("pointerdown", pointer, true);
+    window.addEventListener("focusin", focus);
+    window.addEventListener("focusout", blur);
+    return () => {
+      observer?.disconnect();
+      window.clearTimeout(blurTimer);
+      window.removeEventListener("pointerdown", pointer, true);
+      window.removeEventListener("focusin", focus);
+      window.removeEventListener("focusout", blur);
+    };
+  }, [currentSymbolPicker]);
 
   return <nav ref={navRef} aria-label={tr("文件路径")} title={displayPath} className="mc-editor-breadcrumbs">
     <div className="mc-editor-breadcrumb-capsule"><div className="mc-editor-breadcrumb-content">
@@ -223,7 +409,14 @@ export function EditorBreadcrumbs({ path, displayPath, workspaceRoot, owner, int
               else if (event.key === "Escape" && currentPicker) { event.preventDefault(); close(true); }
             }}>{index === breadcrumbs.length - 1 && <span className="mc-editor-breadcrumb-file-icon" style={{ color: fileGlyphColor(path) }} aria-hidden="true">{fileIcon(path, { size: 16 })}</span>}<span>{item.name}</span></button> : <span className="overflow-hidden text-ellipsis whitespace-nowrap">{item.name}</span>}
         </li>)}
-        {symbols && symbols.length > 0 && symbols.map((sym, symIndex) => (
+        {symbols && symbols.length > 0 && symbols.map((sym, symIndex) => {
+          const hasSymbolMenu = Boolean(interactive && allSymbols && allSymbols.length > 0);
+          const isOpenSymbol = Boolean(
+            currentSymbolPicker
+            && currentSymbolPicker.symbol.name === sym.name
+            && currentSymbolPicker.symbol.line === sym.line,
+          );
+          return (
           <li key={`sym:${symIndex}:${sym.name}:${sym.line}`} className="inline-flex items-center min-w-0">
             <span className="mc-editor-breadcrumb-separator shrink-0" aria-hidden="true">
               {interactive ? <ChevronRight size={14} /> : "/"}
@@ -232,16 +425,52 @@ export function EditorBreadcrumbs({ path, displayPath, workspaceRoot, owner, int
               type="button"
               className="mc-editor-breadcrumb-item mc-editor-breadcrumb-symbol"
               title={`${sym.name} (Ln ${sym.line})`}
+              aria-haspopup={hasSymbolMenu ? "listbox" : undefined}
+              aria-expanded={hasSymbolMenu ? isOpenSymbol : undefined}
+              aria-controls={isOpenSymbol ? symbolPopupId : undefined}
               tabIndex={-1}
-              onClick={() => onSelectSymbol?.(sym)}
+              onPointerDown={(event) => {
+                const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+                returnFocusRef.current = previous && !symbolPopupRef.current?.contains(previous) ? previous : event.currentTarget;
+              }}
+              onClick={(event) => openSymbolPicker(sym, event.currentTarget)}
+              onKeyDown={(event) => {
+                const buttons = [...(navRef.current?.querySelectorAll<HTMLButtonElement>(".mc-editor-breadcrumb-item") ?? [])];
+                const currentIdx = buttons.indexOf(event.currentTarget);
+                const next = event.key === "ArrowRight"
+                  ? Math.min(currentIdx + 1, buttons.length - 1)
+                  : event.key === "ArrowLeft"
+                    ? Math.max(currentIdx - 1, 0)
+                    : event.key === "Home"
+                      ? 0
+                      : event.key === "End"
+                        ? buttons.length - 1
+                        : -1;
+                if (next >= 0 && currentIdx >= 0) {
+                  event.preventDefault();
+                  buttons[next]?.focus();
+                  buttons[next]?.scrollIntoView({ inline: "nearest", block: "nearest" });
+                  return;
+                }
+                if (event.key === "ArrowDown" || event.key === "Enter" || event.key === " ") {
+                  event.preventDefault();
+                  returnFocusRef.current = event.currentTarget;
+                  openSymbolPicker(sym, event.currentTarget);
+                } else if (event.key === "Escape" && currentSymbolPicker) {
+                  event.preventDefault();
+                  closeSymbolPicker(true);
+                }
+              }}
             >
+              <SymbolKindIcon kind={sym.kind} size={13} />
               <span>{sym.name}</span>
             </button>
           </li>
-        ))}
+          );
+        })}
       </ol>
     </div></div>
-    {currentPicker && createPortal(<div ref={popupRef} tabIndex={-1} className="mc-editor-breadcrumb-picker" id={popupId}
+    {currentPicker && createPortal(<div ref={popupRef} tabIndex={-1} className="mc-editor-breadcrumb-picker mc-editor-portal-scope" id={popupId}
       style={{ left: placement.left, top: placement.top, width: placement.width }}
       onKeyDown={(event) => {
         if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(true); return; }
@@ -275,5 +504,75 @@ export function EditorBreadcrumbs({ path, displayPath, workspaceRoot, owner, int
         {error && <div role="alert" className="mc-editor-breadcrumb-message">{error}</div>}
       </div>
     </div>, document.body)}
+    {currentSymbolPicker && allSymbols && allSymbols.length > 0 && createPortal(
+      <div
+        ref={symbolPopupRef}
+        tabIndex={-1}
+        className="mc-editor-breadcrumb-picker mc-editor-portal-scope"
+        id={symbolPopupId}
+        style={{ left: symbolPlacement.left, top: symbolPlacement.top, width: symbolPlacement.width }}
+        onKeyDown={(event) => {
+          if (event.key === "Escape") {
+            event.preventDefault();
+            event.stopPropagation();
+            closeSymbolPicker(true);
+            return;
+          }
+          const next = event.key === "ArrowDown"
+            ? Math.min(focusedSymbolIndex + 1, allSymbols.length - 1)
+            : event.key === "ArrowUp"
+              ? Math.max(focusedSymbolIndex - 1, 0)
+              : event.key === "Home"
+                ? 0
+                : event.key === "End"
+                  ? allSymbols.length - 1
+                  : -1;
+          if (next >= 0) {
+            event.preventDefault();
+            setFocusedSymbolIndex(next);
+            const option = symbolListRef.current?.querySelectorAll<HTMLElement>('[role="option"]')[next];
+            option?.focus({ preventScroll: true });
+            option?.scrollIntoView({ block: "nearest" });
+            return;
+          }
+          if ((event.key === "Enter" || event.key === " ") && allSymbols[focusedSymbolIndex]) {
+            event.preventDefault();
+            const chosen = allSymbols[focusedSymbolIndex];
+            closeSymbolPicker();
+            onSelectSymbol?.(chosen);
+          }
+        }}
+      >
+        <span className="mc-editor-breadcrumb-picker-arrow" style={{ left: symbolPlacement.arrow }} aria-hidden="true" />
+        <div
+          ref={symbolListRef}
+          role="listbox"
+          aria-label={locale === "en-US" ? "Outline symbols" : "文档符号列表"}
+          className="mc-editor-breadcrumb-tree"
+          style={{ maxHeight: symbolPlacement.maxHeight }}
+        >
+          {allSymbols.map((sym, idx) => (
+            <div
+              key={`picker-sym:${idx}:${sym.name}:${sym.line}`}
+              role="option"
+              tabIndex={idx === focusedSymbolIndex ? 0 : -1}
+              aria-selected={idx === focusedSymbolIndex}
+              className="mc-editor-breadcrumb-treeitem"
+              style={{ paddingInlineStart: 8 + Math.min(sym.depth ?? 0, 6) * 12 }}
+              onFocus={() => setFocusedSymbolIndex(idx)}
+              onClick={() => {
+                closeSymbolPicker();
+                onSelectSymbol?.(sym);
+              }}
+            >
+              <SymbolKindIcon kind={sym.kind} size={13} />
+              <span className="mc-editor-breadcrumb-tree-label">{sym.name}</span>
+              <span className="mc-editor-breadcrumb-symbol-line">L{sym.line}</span>
+            </div>
+          ))}
+        </div>
+      </div>,
+      document.body,
+    )}
   </nav>;
 }

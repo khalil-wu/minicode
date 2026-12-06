@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ToolCallCard } from "./ToolCallCard";
@@ -152,36 +152,54 @@ describe("ToolCallCard", () => {
     expect(document.querySelector('img[src*="google.com/s2/favicons"]')).toBeNull();
   });
 
-  it("delivers both explicit browser opens from a single web result", () => {
+  it("delivers both explicit browser opens from a single web result", async () => {
+    const previousRuntime = window.__MINICODE_RUNTIME__;
+    window.__MINICODE_RUNTIME__ = {
+      desktop: {
+        platformInfo: { isDesktop: true },
+        preferences: {
+          get: async () => ({
+            urlOpenTarget: "in-app-browser",
+            localUrlOpenTarget: "in-app-browser",
+            externalBrowserLinkShortcut: "unassigned",
+          }),
+          onChanged: () => () => {},
+        },
+      },
+    } as never;
     const requests: string[] = [];
     const unsubscribe = subscribeBrowserRequests((request) => requests.push(request.url));
-    render(React.createElement(ToolCallCard, {
-      viewMode: "verbose",
-      record: {
-        id: "web-browser-clicks",
-        name: "web_search",
-        args: { query: "MiniCode app commands" },
-        resultKind: "search",
-        activityKind: "webSearch",
-        status: "success",
-        summary: "[1] MiniCode app commands\nURL: https://developers.openai.com/minicode/app\nSnippet: Commands and UI.",
-        startedAt: 1000,
-        finishedAt: 1500,
-      },
-    }));
+    try {
+      render(React.createElement(ToolCallCard, {
+        viewMode: "verbose",
+        record: {
+          id: "web-browser-clicks",
+          name: "web_search",
+          args: { query: "MiniCode app commands" },
+          resultKind: "search",
+          activityKind: "webSearch",
+          status: "success",
+          summary: "[1] MiniCode app commands\nURL: https://developers.openai.com/minicode/app\nSnippet: Commands and UI.",
+          startedAt: 1000,
+          finishedAt: 1500,
+        },
+      }));
 
-    fireEvent.click(screen.getByRole("button", { name: "MiniCode app commands" }));
-    expect(requests).toEqual(["https://developers.openai.com/minicode/app"]);
-    fireEvent.click(screen.getByRole("button", { name: "在浏览器中打开" }));
+      fireEvent.click(screen.getByRole("button", { name: "MiniCode app commands" }));
+      await waitFor(() => expect(requests).toEqual(["https://developers.openai.com/minicode/app"]));
+      fireEvent.click(screen.getByRole("button", { name: "在浏览器中打开" }));
 
-    expect(requests).toEqual([
-      "https://developers.openai.com/minicode/app",
-      "https://developers.openai.com/minicode/app",
-    ]);
-    expect(mockStoreState.rightStackTab).toBe("browser");
-    expect(openLivePreviewMock).not.toHaveBeenCalled();
-    expect(sendMock).not.toHaveBeenCalled();
-    unsubscribe();
+      await waitFor(() => expect(requests).toEqual([
+        "https://developers.openai.com/minicode/app",
+        "https://developers.openai.com/minicode/app",
+      ]));
+      expect(mockStoreState.rightStackTab).toBe("browser");
+      expect(openLivePreviewMock).not.toHaveBeenCalled();
+      expect(sendMock).not.toHaveBeenCalled();
+    } finally {
+      unsubscribe();
+      window.__MINICODE_RUNTIME__ = previousRuntime;
+    }
   });
 
   it("renders summary mode as a non-expandable compact activity line", () => {
@@ -410,6 +428,58 @@ describe("ToolCallCard", () => {
       undefined,
       expect.objectContaining({ isPreview: true }),
     );
+  });
+
+  it("W10APP-03: renders CodexAppToolCard across all 6 semantic states and normalizes mcp__codex_app__ tool names", () => {
+    const states = ["active", "completed", "following", "failed", "failedFollowing", "other"] as const;
+    for (const state of states) {
+      const { unmount } = render(React.createElement(ToolCallCard, {
+        record: {
+          id: `codex-${state}`,
+          name: "mcp__codex_app__read_thread",
+          args: { threadId: "conv-pinned", codexToolState: state },
+          status: state === "failed" || state === "failedFollowing" ? "failed" : state === "active" ? "running" : "success",
+          summary: JSON.stringify({ threadId: "conv-pinned" }),
+        },
+      }));
+      const card = screen.getByTestId(`codex-app-tool-codex-${state}`);
+      expect(card.getAttribute("data-codex-tool-state")).toBe(state);
+      expect(card.getAttribute("data-codex-tool-name")).toBe("read_thread");
+      unmount();
+    }
+  });
+
+  it("W7FE1-05: handles null/malformed JSON and missing args safely in request_user_input without throwing or rendering blank output", () => {
+    // 1. text === "null" with missing args.questions falls back to ToolResultText instead of throwing TypeError.
+    const { unmount: unmountNull } = render(React.createElement(ToolCallCard, {
+      viewMode: "verbose",
+      record: {
+        id: "req-null",
+        name: "request_user_input",
+        args: undefined as unknown as Record<string, unknown>,
+        status: "success",
+        summary: "null",
+        startedAt: 1,
+      },
+    }));
+    expect(screen.getByText("null")).toBeTruthy();
+    unmountNull();
+
+    // 2. Malformed non-array answers entry does not crash .join() and preserves raw fallback when questions missing.
+    const { unmount: unmountMalformed } = render(React.createElement(ToolCallCard, {
+      viewMode: "verbose",
+      record: {
+        id: "req-malformed",
+        name: "request_user_input",
+        args: { questions: [{ id: "q1", question: "Pick one" }] },
+        status: "success",
+        summary: JSON.stringify({ answers: { q1: { answers: "Custom string" } } }),
+        startedAt: 1,
+      },
+    }));
+    expect(screen.getByText("Pick one")).toBeTruthy();
+    expect(screen.getByText("Custom string")).toBeTruthy();
+    unmountMalformed();
   });
 
 });

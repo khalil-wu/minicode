@@ -1,14 +1,22 @@
 import { useI18n } from "../i18n";
-import { memo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Ref } from "react";
+import { createPortal } from "react-dom";
 import type { DraggableAttributes } from "@dnd-kit/core";
-import { Clock3, GitBranch, MoreHorizontal } from "../lib/icons";
+import { Archive, CircleAlert, Folder, GitBranch, Globe, Laptop, MessageCirclePlus, Mic, MoreHorizontal, RotateCcw } from "../lib/icons";
 import type { ConversationMeta } from "../stores/types";
+import { useAppStore } from "../stores";
+import { addThreadReference } from "../lib/thread-references";
+import { currentSettingsHost } from "../protocol/settings-host";
+import { pushToast } from "../overlays/ToastContainer";
 import { LoadingIndicator } from "../lib/codex-source-icons";
-import { ThreadPullRequestBadge, type LinkedPullRequest } from "./ThreadPullRequestBadge";
+import { ProjectMarkerIcon } from "../components/ProjectMarker";
+import type { ProjectAppearance } from "../lib/project-appearance";
+import { ThreadPullRequestBadge, type LinkedPullRequest, type PullRequestProjection } from "./ThreadPullRequestBadge";
 import { IconAction, ConversationMenu, threadMenuIcon } from "./sidebarComponents";
 import { canOpenThreadWindow, openThreadWindow, threadWindowModifier } from "./threadWindowActions";
 import { SidebarMarqueeText } from "./SidebarMarqueeText";
+import { MINICODE_THREAD_DRAG_MIME } from "../composer/pastedText";
 import {
   sessionRowStyle,
   sessionMainButtonStyle,
@@ -16,42 +24,110 @@ import {
   renameInputStyle,
 } from "./sidebarStyles";
 
+export type SessionRowWaitingKind = "approval" | "input" | "review";
+
 export type SessionRowProps = {
   conversation: ConversationMeta;
   rowId?: string;
-  sessionStatus: "running" | "waiting" | "idle";
+  sessionStatus: "running" | "waiting" | "idle" | "error";
   active: boolean;
   deleting?: boolean;
   menuOpen: boolean;
   renaming: boolean;
   renameValue: string;
   waitingLabel: string | null;
+  waitingKind?: SessionRowWaitingKind | null;
+  waitingProgress?: number | null;
+  hasError?: boolean;
+  hasDotUnread?: boolean;
+  dictationPhase?: "recording" | "transcribing" | "error" | null;
   onSwitch: (id: string, rowId: string) => void;
   onSetMenuFor: (id: string | null) => void;
   onStartRename: (id: string, title: string, rowId?: string) => void;
+  onInlineRename?: (id: string, title: string) => void | Promise<void>;
   onRenameFromMenu?: (id: string, title: string, rowId?: string) => void;
   onCommitRename: () => void;
   onCancelRename: () => void;
   onSetRenameValue: (value: string) => void;
   onArchive: (id: string, archived: boolean) => void;
+  onFork?: (id: string) => void;
+  onDelete?: (id: string) => void;
   onCopyLink: (id: string) => void;
   onCopyMarkdown: (id: string) => void;
   onHandoff: (id: string, target: "local" | "worktree") => void;
   onCopy: (path?: string) => void;
+  onCopyPath?: (id: string) => void;
   onPin: (id: string, pinned: boolean) => void;
   onReadState: (id: string, hasUnreadTurn: boolean, expectedRevision: string) => void;
   onProjectChange: (id: string, projectId: string) => void;
   currentProject: string;
+  projectName?: string;
+  projectAppearance?: ProjectAppearance | null;
   projectOptions: { id: string; name: string }[];
   sectionOptions?: { id: string; name: string }[];
   currentSection?: string;
   onSectionChange?: (id: string, sectionId: string | null) => void;
   onNewSection?: (id: string) => void;
   pullRequest?: LinkedPullRequest | null;
+  pullRequestStatus?: PullRequestProjection | null;
   treeDepth?: number;
   dragActivatorRef?: Ref<HTMLButtonElement>;
   dragAttributes?: DraggableAttributes;
 };
+
+const HOVER_CARD_OPEN_DELAY_MS = 350;
+const HOVER_CARD_CLOSE_DELAY_MS = 150;
+const HOVER_CARD_WIDTH = 320;
+const HOVER_CARD_MARGIN = 8;
+
+function formatHoverCardTimestamp(value: string | undefined, locale: string): { short: string; full: string; iso?: string } | null {
+  if (!value) return null;
+  const parsed = Date.parse(value);
+  if (!Number.isFinite(parsed)) {
+    const trimmed = value.trim();
+    return trimmed ? { short: trimmed, full: trimmed } : null;
+  }
+  const date = new Date(parsed);
+  const now = new Date();
+  const diffDays = Math.round(
+    (new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime()
+      - new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()) / 86_400_000,
+  );
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const short = new Intl.DateTimeFormat(
+    locale,
+    diffDays === 0
+      ? { hour: "numeric", minute: "2-digit", timeZone }
+      : diffDays < 0 && diffDays > -7
+        ? { weekday: "short", hour: "numeric", minute: "2-digit", timeZone }
+        : { month: "short", day: "numeric", timeZone },
+  ).format(date);
+  const full = new Intl.DateTimeFormat(locale, { dateStyle: "full", timeStyle: "short", timeZone }).format(date);
+  return { short, full, iso: date.toISOString() };
+}
+
+function compactHoverSummary(raw: string | undefined): string {
+  if (!raw) return "";
+  return raw
+    .replace(/\b(?:User|Assistant)\s*:\s*/gi, "")
+    .replace(/\s*\|\s*/g, " · ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function compactHoverPath(raw: string | undefined): string {
+  if (!raw) return "";
+  const normalized = raw.replace(/\\/g, "/").replace(/\/+$/, "");
+  const segments = normalized.split("/").filter(Boolean);
+  if (segments.length <= 2) return normalized;
+  return `…/${segments.slice(-2).join("/")}`;
+}
+
+function hoverPathBasename(raw: string | undefined): string {
+  if (!raw) return "";
+  const segments = raw.replace(/\\/g, "/").replace(/\/+$/, "").split("/").filter(Boolean);
+  return segments.at(-1) ?? "";
+}
 
 const SessionRowComponent = ({
   conversation,
@@ -63,30 +139,356 @@ const SessionRowComponent = ({
   renaming,
   renameValue,
   waitingLabel,
+  waitingKind,
+  waitingProgress,
+  hasError,
+  hasDotUnread,
+  dictationPhase,
   onSwitch,
   onSetMenuFor,
   onStartRename,
+  onInlineRename,
   onRenameFromMenu,
   onCommitRename,
   onCancelRename,
   onSetRenameValue,
   onArchive,
+  onFork,
+  onDelete,
   onCopyLink,
   onCopyMarkdown,
   onHandoff,
   onCopy,
-  onPin, onReadState, onProjectChange, currentProject, projectOptions,
-  sectionOptions, currentSection, onSectionChange, onNewSection, pullRequest,
+  onCopyPath,
+  onPin, onReadState, onProjectChange, currentProject, projectName, projectAppearance, projectOptions,
+  sectionOptions, currentSection, onSectionChange, onNewSection, pullRequest, pullRequestStatus,
   treeDepth = 0,
   dragActivatorRef, dragAttributes,
 }: SessionRowProps) => {
-  const { t: tr } = useI18n();
+  const { t: tr, locale } = useI18n();
+  const isEn = locale === "en-US";
   const c = conversation;
+  const resolvedWaitingKind: SessionRowWaitingKind = waitingKind
+    ?? (waitingLabel && /批准|approval|approve|permission/i.test(waitingLabel)
+      ? "approval"
+      : waitingLabel && /审阅|review/i.test(waitingLabel)
+        ? "review"
+        : "input");
+  const waitingPillLabel = resolvedWaitingKind === "approval"
+    ? (isEn ? "Needs approval" : "待批准")
+    : resolvedWaitingKind === "review"
+      ? (isEn ? "Needs review" : "待审阅")
+      : (isEn ? "Needs input" : "待输入");
+  const clampedWaitingProgress = typeof waitingProgress === "number" && Number.isFinite(waitingProgress)
+    ? Math.max(0, Math.min(1, waitingProgress))
+    : null;
+  const showErrorIndicator = !deleting && (sessionStatus === "error" || Boolean(hasError));
   const rowRef = useRef<HTMLDivElement>(null);
   const menuButtonRef = useRef<HTMLButtonElement | null>(null);
   const [contextInvocation, setContextInvocation] = useState<{ position: { x: number; y: number }; target: HTMLButtonElement } | null>(null);
+  const [hoverCardPosition, setHoverCardPosition] = useState<{ left: number; top: number } | null>(null);
+  const [cardRenaming, setCardRenaming] = useState(false);
+  const [cardRenameValue, setCardRenameValue] = useState(c.title);
+  const [cardRenameBusy, setCardRenameBusy] = useState(false);
+  const cardInputRef = useRef<HTMLInputElement | null>(null);
+  const hoverCardRef = useRef<HTMLDivElement | null>(null);
+  const openTimerRef = useRef<number | null>(null);
+  const closeTimerRef = useRef<number | null>(null);
+  const pointerInsideRef = useRef(false);
+  const cardRenamingRef = useRef(false);
+  cardRenamingRef.current = cardRenaming;
+  const hoverCardOpen = hoverCardPosition !== null;
   const presentationId = rowId || c.id;
   const menuId = `conversation-actions-${presentationId}`;
+
+  const clearHoverTimers = useCallback(() => {
+    if (openTimerRef.current !== null) {
+      window.clearTimeout(openTimerRef.current);
+      openTimerRef.current = null;
+    }
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+  }, []);
+
+  const closeHoverCardImmediately = useCallback(() => {
+    clearHoverTimers();
+    pointerInsideRef.current = false;
+    cardRenamingRef.current = false;
+    setHoverCardPosition(null);
+    setCardRenaming(false);
+    setCardRenameBusy(false);
+  }, [clearHoverTimers]);
+
+  const computeHoverCardPosition = useCallback((
+    measuredWidth?: number,
+    measuredHeight?: number,
+    requireRowVisible = false,
+  ) => {
+    const node = rowRef.current;
+    if (!node) return null;
+    const rect = node.getBoundingClientRect();
+    const viewportWidth = window.innerWidth || 1280;
+    const viewportHeight = window.innerHeight || 800;
+    if (requireRowVisible && (rect.bottom <= 0 || rect.top >= viewportHeight || rect.right <= 0 || rect.left >= viewportWidth)) {
+      return null;
+    }
+    const cardWidth = measuredWidth && measuredWidth > 0
+      ? Math.min(measuredWidth, Math.max(200, viewportWidth - HOVER_CARD_MARGIN * 2))
+      : Math.min(HOVER_CARD_WIDTH, Math.max(200, viewportWidth - HOVER_CARD_MARGIN * 2));
+    const cardHeight = measuredHeight && measuredHeight > 0 ? measuredHeight : 200;
+    const preferRight = rect.right + HOVER_CARD_MARGIN;
+    const rawLeft = preferRight + cardWidth <= viewportWidth - HOVER_CARD_MARGIN
+      ? preferRight
+      : rect.left - cardWidth - HOVER_CARD_MARGIN;
+    const left = Math.max(HOVER_CARD_MARGIN, Math.min(rawLeft, viewportWidth - cardWidth - HOVER_CARD_MARGIN));
+    const top = Math.max(HOVER_CARD_MARGIN, Math.min(rect.top - 4, viewportHeight - cardHeight - HOVER_CARD_MARGIN));
+    return { left, top };
+  }, []);
+
+  const scheduleHoverOpen = useCallback(() => {
+    pointerInsideRef.current = true;
+    if (renaming || menuOpen || deleting) return;
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+    if (hoverCardOpen) return;
+    if (openTimerRef.current !== null) window.clearTimeout(openTimerRef.current);
+    openTimerRef.current = window.setTimeout(() => {
+      openTimerRef.current = null;
+      const pos = computeHoverCardPosition();
+      if (pos) setHoverCardPosition(pos);
+    }, HOVER_CARD_OPEN_DELAY_MS);
+  }, [computeHoverCardPosition, deleting, hoverCardOpen, menuOpen, renaming]);
+
+  const scheduleHoverClose = useCallback(() => {
+    pointerInsideRef.current = false;
+    if (openTimerRef.current !== null) {
+      window.clearTimeout(openTimerRef.current);
+      openTimerRef.current = null;
+    }
+    if (cardRenamingRef.current) return;
+    if (closeTimerRef.current !== null) window.clearTimeout(closeTimerRef.current);
+    closeTimerRef.current = window.setTimeout(() => {
+      closeTimerRef.current = null;
+      if (!cardRenamingRef.current && !pointerInsideRef.current) {
+        setHoverCardPosition(null);
+      }
+    }, HOVER_CARD_CLOSE_DELAY_MS);
+  }, []);
+
+  const keepHoverOpen = useCallback(() => {
+    pointerInsideRef.current = true;
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => clearHoverTimers, [clearHoverTimers]);
+  useEffect(() => {
+    if (renaming || menuOpen || deleting) closeHoverCardImmediately();
+  }, [closeHoverCardImmediately, deleting, menuOpen, renaming]);
+  useEffect(() => {
+    if (!hoverCardOpen) return;
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || cardRenamingRef.current) return;
+      closeHoverCardImmediately();
+    };
+    const onViewportChange = (event: Event) => {
+      if (event.type === "scroll" && event.target instanceof Node && hoverCardRef.current?.contains(event.target)) {
+        return;
+      }
+      if (!cardRenamingRef.current) {
+        closeHoverCardImmediately();
+        return;
+      }
+      const cardRect = hoverCardRef.current?.getBoundingClientRect();
+      const nextPos = computeHoverCardPosition(cardRect?.width, cardRect?.height, true);
+      if (!nextPos) {
+        closeHoverCardImmediately();
+        return;
+      }
+      setHoverCardPosition((current) => (
+        current && Math.abs(current.left - nextPos.left) < 0.5 && Math.abs(current.top - nextPos.top) < 0.5
+          ? current
+          : nextPos
+      ));
+    };
+    document.addEventListener("keydown", onEscape);
+    window.addEventListener("scroll", onViewportChange, true);
+    window.addEventListener("resize", onViewportChange);
+    return () => {
+      document.removeEventListener("keydown", onEscape);
+      window.removeEventListener("scroll", onViewportChange, true);
+      window.removeEventListener("resize", onViewportChange);
+    };
+  }, [closeHoverCardImmediately, computeHoverCardPosition, hoverCardOpen]);
+  useEffect(() => {
+    if (cardRenaming) {
+      cardInputRef.current?.focus({ preventScroll: true });
+      cardInputRef.current?.select();
+    }
+  }, [cardRenaming]);
+
+  const finishCardInlineRename = useCallback((blurredOutside = false) => {
+    cardRenamingRef.current = false;
+    setCardRenaming(false);
+    setCardRenameBusy(false);
+    if (blurredOutside || !pointerInsideRef.current) {
+      closeHoverCardImmediately();
+    }
+  }, [closeHoverCardImmediately]);
+
+  const startCardInlineRename = useCallback(() => {
+    if (deleting) return;
+    if (!onInlineRename) {
+      closeHoverCardImmediately();
+      onStartRename(c.id, c.title, presentationId);
+      return;
+    }
+    keepHoverOpen();
+    setCardRenameValue(c.title);
+    cardRenamingRef.current = true;
+    setCardRenaming(true);
+  }, [c.id, c.title, closeHoverCardImmediately, deleting, keepHoverOpen, onInlineRename, onStartRename, presentationId]);
+
+  const cancelCardInlineRename = useCallback(() => {
+    setCardRenameValue(c.title);
+    finishCardInlineRename(false);
+  }, [c.title, finishCardInlineRename]);
+
+  const commitCardInlineRename = useCallback((blurredOutside = false) => {
+    if (!cardRenamingRef.current || cardRenameBusy) return;
+    const nextTitle = cardRenameValue.trim();
+    if (!nextTitle || nextTitle === c.title || !onInlineRename) {
+      setCardRenameValue(c.title);
+      finishCardInlineRename(blurredOutside);
+      return;
+    }
+    cardRenamingRef.current = false;
+    const pending = onInlineRename(c.id, nextTitle);
+    if (pending && typeof (pending as Promise<void>).then === "function") {
+      setCardRenameBusy(true);
+      void (pending as Promise<void>).then(
+        () => {
+          finishCardInlineRename(blurredOutside);
+        },
+        () => {
+          setCardRenameBusy(false);
+          if (blurredOutside || !pointerInsideRef.current) {
+            closeHoverCardImmediately();
+          } else {
+            cardRenamingRef.current = true;
+          }
+        },
+      );
+    } else {
+      finishCardInlineRename(blurredOutside);
+    }
+  }, [c.id, c.title, cardRenameBusy, cardRenameValue, closeHoverCardImmediately, finishCardInlineRename, onInlineRename]);
+
+  const hoverTimestamp = useMemo(
+    () => (hoverCardOpen ? formatHoverCardTimestamp(c.updatedAt || c.createdAt, locale) : null),
+    [c.createdAt, c.updatedAt, hoverCardOpen, locale],
+  );
+  const resolvedProjectName = projectName
+    || projectOptions.find((item) => item.id === currentProject)?.name
+    || hoverPathBasename(c.workspaceRoot);
+  const hoverPath = c.executionCwd || c.worktreePath || c.workspaceRoot;
+  const hoverEnvLabel = useMemo(() => {
+    if (!hoverCardOpen) return "";
+    const parts: string[] = [];
+    if (c.environment === "ssh") parts.push("SSH");
+    else if (c.environment === "remote") parts.push(isEn ? "Remote" : "远程");
+    const shortPath = compactHoverPath(hoverPath);
+    if (shortPath) parts.push(shortPath);
+    return parts.join(" · ");
+  }, [c.environment, hoverCardOpen, hoverPath, isEn]);
+  const hoverSummary = useMemo(
+    () => (hoverCardOpen ? compactHoverSummary(c.summary || c.compactionSummary) : ""),
+    [c.compactionSummary, c.summary, hoverCardOpen],
+  );
+  const hoverStatusInfo = useMemo(() => {
+    if (!hoverCardOpen) return null;
+    if (showErrorIndicator) return { label: isEn ? "Run failed" : "执行失败", tone: "danger" as const };
+    if (sessionStatus === "waiting") return { label: waitingLabel || waitingPillLabel, tone: "warning" as const };
+    if (sessionStatus === "running") return { label: tr("任务运行中"), tone: "accent" as const };
+    return null;
+  }, [hoverCardOpen, isEn, sessionStatus, showErrorIndicator, tr, waitingLabel, waitingPillLabel]);
+
+  useLayoutEffect(() => {
+    if (!hoverCardOpen) return;
+    const cardNode = hoverCardRef.current;
+    if (!cardNode) return;
+    const cardRect = cardNode.getBoundingClientRect();
+    if (cardRect.height <= 0 && cardRect.width <= 0) return;
+    const clamped = computeHoverCardPosition(cardRect.width, cardRect.height);
+    if (!clamped) return;
+    setHoverCardPosition((current) => (
+      current && Math.abs(current.left - clamped.left) < 0.5 && Math.abs(current.top - clamped.top) < 0.5
+        ? current
+        : clamped
+    ));
+  }, [
+    computeHoverCardPosition,
+    hoverCardOpen,
+    cardRenaming,
+    c.title,
+    resolvedProjectName,
+    c.gitBranch,
+    hoverEnvLabel,
+    hoverSummary,
+    hoverStatusInfo,
+  ]);
+  const isSortableRow = Boolean(dragActivatorRef);
+  const handleThreadDragStart = useCallback((event: React.DragEvent<HTMLElement>) => {
+    if (renaming || deleting || !event.dataTransfer) return;
+    event.stopPropagation();
+    event.dataTransfer.effectAllowed = "copyMove";
+    event.dataTransfer.setData(MINICODE_THREAD_DRAG_MIME, JSON.stringify({
+      threadId: c.id,
+      title: c.title,
+      hostId: currentSettingsHost().id || "local",
+      workspaceRoot: c.executionCwd || c.workspaceRoot,
+    }));
+    event.dataTransfer.setData("text/plain", `minicode://threads/${encodeURIComponent(c.id)}`);
+  }, [c.executionCwd, c.id, c.title, c.workspaceRoot, deleting, renaming]);
+  const handleAttachThreadReference = useCallback(() => {
+    if (renaming || deleting) return;
+    const state = useAppStore.getState();
+    const ownerKey = state.conversationId || state.activeConversationDraftId || "draft:default";
+    if (state.conversationId && state.conversationId === c.id) {
+      pushToast(
+        isEn ? "Cannot reference the currently active chat" : "无法在当前会话中引用自身",
+        "info",
+        1800,
+      );
+      return;
+    }
+    const added = addThreadReference(
+      ownerKey,
+      {
+        threadId: c.id,
+        hostId: currentSettingsHost().id || "local",
+        title: c.title,
+        workspaceRoot: c.executionCwd || c.workspaceRoot,
+        pinned: Boolean(c.pinned),
+        source: "drop",
+      },
+      state.conversationId,
+    );
+    window.dispatchEvent(new Event("composer:focus"));
+    pushToast(
+      added
+        ? (isEn ? `Referenced chat: ${c.title}` : `已引用会话：${c.title}`)
+        : (isEn ? "Chat is already referenced in composer" : "该会话已在输入框引用列表中"),
+      "info",
+      1800,
+    );
+  }, [c.executionCwd, c.id, c.pinned, c.title, c.workspaceRoot, deleting, isEn, renaming]);
   return (
     <div
       ref={rowRef}
@@ -96,8 +498,15 @@ const SessionRowComponent = ({
       data-active={active || undefined}
       data-unread={c.hasUnreadTurn && !active || undefined}
       data-menu-open={menuOpen || undefined}
+      draggable={!isSortableRow && !renaming && !deleting ? true : undefined}
+      onDragStart={!isSortableRow ? handleThreadDragStart : undefined}
+      onPointerEnter={scheduleHoverOpen}
+      onPointerLeave={scheduleHoverClose}
+      onMouseEnter={scheduleHoverOpen}
+      onMouseLeave={scheduleHoverClose}
       onContextMenu={event => {
         if (renaming || deleting) return;
+        closeHoverCardImmediately();
         event.preventDefault(); event.stopPropagation();
         const target = rowRef.current!.querySelector<HTMLButtonElement>(":scope > button")!;
         setContextInvocation({ position: { x: event.clientX, y: event.clientY }, target });
@@ -156,6 +565,7 @@ const SessionRowComponent = ({
           {...dragAttributes}
           disabled={c.archived || deleting}
           onClick={event => {
+            closeHoverCardImmediately();
             if (canOpenThreadWindow(c) && threadWindowModifier(event)) {
               event.preventDefault(); event.stopPropagation();
               void openThreadWindow(c.id);
@@ -191,7 +601,44 @@ const SessionRowComponent = ({
         </button>
       )}
 
-      {!deleting && pullRequest && <ThreadPullRequestBadge pr={pullRequest} />}
+      {!deleting && (pullRequest || pullRequestStatus?.pr || pullRequestStatus?.fallbackUrl) && (
+        <ThreadPullRequestBadge
+          pr={pullRequest ?? pullRequestStatus?.pr}
+          fallbackUrl={pullRequestStatus?.fallbackUrl}
+          loading={pullRequestStatus?.loading}
+          error={pullRequestStatus?.error}
+        />
+      )}
+      {!deleting && dictationPhase && (
+        <span
+          className="mc-session-status-icon"
+          data-testid="session-row-dictation-badge"
+          data-dictation-phase={dictationPhase}
+          role="status"
+          aria-label={
+            dictationPhase === "recording"
+              ? (isEn ? "Dictation recording" : "正在语音听写")
+              : dictationPhase === "transcribing"
+                ? (isEn ? "Transcribing dictation" : "正在转写语音")
+                : (isEn ? "Dictation needs attention" : "听写待重试")
+          }
+          title={
+            dictationPhase === "recording"
+              ? (isEn ? "Dictation recording" : "正在语音听写")
+              : dictationPhase === "transcribing"
+                ? (isEn ? "Transcribing dictation" : "正在转写语音")
+                : (isEn ? "Dictation needs attention" : "听写待重试")
+          }
+          style={{
+            display: "inline-flex",
+            alignItems: "center",
+            color: dictationPhase === "error" ? "var(--state-danger)" : "var(--accent-primary)",
+            flexShrink: 0,
+          }}
+        >
+          <Mic size={13} aria-hidden="true" />
+        </span>
+      )}
       {!deleting && sessionStatus === "running" && (
         <LoadingIndicator
           size={16}
@@ -200,13 +647,68 @@ const SessionRowComponent = ({
         />
       )}
       {!deleting && sessionStatus === "waiting" && (
-        <>
-          <Clock3 size={14} className="mc-session-status-icon" aria-label={waitingLabel || tr("任务等待中")} />
-          {waitingLabel && <span className="sr-only">{waitingLabel}</span>}
-        </>
+        <span
+          className="mc-session-status-pill"
+          data-waiting-kind={resolvedWaitingKind}
+          role="status"
+          aria-label={waitingLabel || waitingPillLabel}
+          title={waitingLabel || waitingPillLabel}
+        >
+          {clampedWaitingProgress !== null && (
+            <span
+              className="mc-session-status-pill-progress"
+              style={{ transform: `scaleX(${clampedWaitingProgress})` }}
+              aria-hidden="true"
+            />
+          )}
+          <span className="mc-session-status-pill-label">{waitingPillLabel}</span>
+          {waitingLabel && waitingLabel !== waitingPillLabel && <span className="sr-only">{waitingLabel}</span>}
+        </span>
+      )}
+      {showErrorIndicator && (
+        <CircleAlert
+          size={14}
+          className="mc-session-status-icon mc-session-status-error"
+          aria-label={isEn ? "Error" : "执行失败"}
+        />
       )}
 
-      {c.hasUnreadTurn && !active && !deleting && <span className="mc-session-unread-dot" aria-label={tr("未读")} />}
+      {(c.hasUnreadTurn || hasDotUnread) && !active && !deleting && (
+        <span
+          className="mc-session-unread-dot"
+          data-dot-notification={hasDotUnread && !c.hasUnreadTurn ? "true" : undefined}
+          aria-label={tr("未读")}
+        />
+      )}
+      {!deleting && !renaming && (
+        <span className="session-row-reference">
+          <button
+            type="button"
+            data-testid="session-row-reference-handle"
+            className="btn-ghost mc-icon-button mc-icon-button-compact"
+            draggable
+            title={isEn ? "Drag or click to reference chat in composer" : "拖拽或点击以在输入框中引用此会话"}
+            aria-label={isEn ? `Reference ${c.title} in composer` : `在输入框中引用 ${c.title}`}
+            onPointerDown={event => { event.stopPropagation(); }}
+            onDragStart={handleThreadDragStart}
+            onClick={event => {
+              event.stopPropagation();
+              handleAttachThreadReference();
+            }}
+          >
+            <MessageCirclePlus size={14} aria-hidden="true" />
+          </button>
+        </span>
+      )}
+      {!deleting && <span className="session-row-archive">
+        <IconAction
+          hasPopup={false}
+          label={tr(c.archived ? "取消归档" : "归档")}
+          onClick={event => { event.stopPropagation(); onArchive(c.id, !c.archived); }}
+        >
+          {c.archived ? <RotateCcw size={14} /> : <Archive size={14} />}
+        </IconAction>
+      </span>}
       {!deleting && <span className="session-row-pin">
         <IconAction hasPopup={false} label={tr(c.pinned ? "取消固定" : "固定")} onClick={event => { event.stopPropagation(); onPin(c.id, !c.pinned); }}>
           {threadMenuIcon(c.pinned ? "pin-row-filled" : "pin-row")}
@@ -247,10 +749,124 @@ const SessionRowComponent = ({
           onCopyLink={() => onCopyLink(c.id)}
           onCopyMarkdown={() => onCopyMarkdown(c.id)}
           onCopy={() => onCopy(c.executionCwd || c.worktreePath || c.workspaceRoot)}
+          onCopyPath={onCopyPath ? () => onCopyPath(c.id) : undefined}
+          onFork={onFork ? () => onFork(c.id) : undefined}
+          onDelete={onDelete ? () => onDelete(c.id) : undefined}
           onHandoff={() => onHandoff(c.id, c.gitIsolated ? "local" : "worktree")}
           onArchive={() => onArchive(c.id, !c.archived)}
           onClose={() => onSetMenuFor(null)}
         />
+      )}
+      {!deleting && !renaming && !menuOpen && hoverCardPosition && typeof document !== "undefined" && createPortal(
+        <div
+          ref={hoverCardRef}
+          className="mc-task-hover-card"
+          data-testid="session-row-hover-card"
+          data-session-id={c.id}
+          role="region"
+          aria-label={c.title}
+          style={{ left: hoverCardPosition.left, top: hoverCardPosition.top }}
+          onPointerEnter={keepHoverOpen}
+          onPointerLeave={scheduleHoverClose}
+          onMouseEnter={keepHoverOpen}
+          onMouseLeave={scheduleHoverClose}
+          onClick={(event) => event.stopPropagation()}
+        >
+          <div className="mc-task-hover-card-header">
+            <div className="mc-task-hover-card-title-wrap">
+              {cardRenaming ? (
+                <input
+                  ref={cardInputRef}
+                  type="text"
+                  className="mc-task-hover-card-title-input"
+                  aria-label={isEn ? "Chat title" : "聊天标题"}
+                  value={cardRenameValue}
+                  readOnly={cardRenameBusy}
+                  onChange={(event) => setCardRenameValue(event.target.value)}
+                  onBlur={(event) => {
+                    const nextTarget = event.relatedTarget as Node | null;
+                    const stayedInsideCard = Boolean(nextTarget && hoverCardRef.current?.contains(nextTarget));
+                    commitCardInlineRename(!stayedInsideCard);
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === " ") event.stopPropagation();
+                    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      commitCardInlineRename(false);
+                    } else if (event.key === "Escape") {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      cancelCardInlineRename();
+                    }
+                  }}
+                />
+              ) : (
+                <button
+                  type="button"
+                  className="mc-task-hover-card-title-btn"
+                  title={isEn ? "Click to rename" : "点击重命名"}
+                  onClick={startCardInlineRename}
+                >
+                  {c.title}
+                </button>
+              )}
+            </div>
+            {(hoverTimestamp || ((c.hasUnreadTurn || hasDotUnread) && !active)) && (
+              <div className="mc-task-hover-card-meta-trailing">
+                {hoverTimestamp && (
+                  <time
+                    className="mc-task-hover-card-time"
+                    dateTime={hoverTimestamp.iso}
+                    title={hoverTimestamp.full}
+                  >
+                    {hoverTimestamp.short}
+                  </time>
+                )}
+                {(c.hasUnreadTurn || hasDotUnread) && !active && (
+                  <span className="mc-task-hover-card-unread" aria-hidden="true" />
+                )}
+              </div>
+            )}
+          </div>
+          {hoverStatusInfo && (
+            <div className="mc-task-hover-card-status" data-tone={hoverStatusInfo.tone}>
+              {hoverStatusInfo.label}
+            </div>
+          )}
+          {resolvedProjectName && (
+            <div className="mc-task-hover-card-meta-row" data-meta-kind="project">
+              <span className="mc-task-hover-card-meta-icon" aria-hidden="true">
+                {projectAppearance ? <ProjectMarkerIcon appearance={projectAppearance} size={14} /> : <Folder size={14} />}
+              </span>
+              <span className="mc-task-hover-card-meta-label">{resolvedProjectName}</span>
+            </div>
+          )}
+          {c.gitBranch && (
+            <div className="mc-task-hover-card-meta-row" data-meta-kind="repository">
+              <span className="mc-task-hover-card-meta-icon" aria-hidden="true">
+                <GitBranch size={14} />
+              </span>
+              <span className="mc-task-hover-card-meta-label">
+                {c.gitBranch}
+                {(c.gitIsolated || c.worktreePath) ? (isEn ? " · Worktree" : " · 工作树") : ""}
+              </span>
+            </div>
+          )}
+          {hoverEnvLabel && (
+            <div className="mc-task-hover-card-meta-row" data-meta-kind="environment">
+              <span className="mc-task-hover-card-meta-icon" aria-hidden="true">
+                {c.environment === "ssh" || c.environment === "remote" ? <Globe size={14} /> : <Laptop size={14} />}
+              </span>
+              <span className="mc-task-hover-card-meta-label" title={hoverPath}>{hoverEnvLabel}</span>
+            </div>
+          )}
+          {hoverSummary && (
+            <p className="mc-task-hover-card-summary">{hoverSummary}</p>
+          )}
+        </div>,
+        document.body,
       )}
     </div>
   );

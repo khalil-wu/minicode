@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MotionValue } from "motion/react";
 import { ChangesFileJump, ChangedFilesTree, buildChangedFilesTree, type ChangesFileEntry } from "./ChangesFileNavigation";
@@ -7,8 +7,17 @@ import { rankChangedFilePaths } from "./changes-file-matcher";
 import { useAppStore } from "../../stores";
 
 const movement = vi.hoisted(() => ({ animate: vi.fn() }));
+const workspaceIo = vi.hoisted(() => ({
+  listWorkspaceTree: vi.fn(),
+  searchWorkspaceFiles: vi.fn(),
+}));
 vi.mock("motion/react", async original => ({ ...await original<typeof import("motion/react")>(),
   animate: movement.animate }));
+vi.mock("../../protocol/workspace", async original => ({
+  ...await original<typeof import("../../protocol/workspace")>(),
+  listWorkspaceTree: (...args: unknown[]) => workspaceIo.listWorkspaceTree(...args),
+  searchWorkspaceFiles: (...args: unknown[]) => workspaceIo.searchWorkspaceFiles(...args),
+}));
 
 const entries: ChangesFileEntry[] = [
   { path: "src/chat/ChatPane.tsx", additions: 12, deletions: 3, commentCount: 2 },
@@ -28,7 +37,9 @@ beforeEach(() => {
   vi.stubGlobal("PointerEvent", MouseEvent);
   Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: vi.fn() });
   movement.animate.mockReset().mockReturnValue({ stop: vi.fn() });
-  useAppStore.setState({ reducedMotion: true });
+  workspaceIo.listWorkspaceTree.mockReset();
+  workspaceIo.searchWorkspaceFiles.mockReset().mockResolvedValue([]);
+  useAppStore.setState({ reducedMotion: true, fileTreeVersion: 0 });
 });
 afterEach(() => {
   cleanup(); anchor.remove();
@@ -140,7 +151,7 @@ describe("ChangedFilesTree", () => {
     expect(file.getAttribute("aria-selected")).toBe("true");
     expect(within(file).getByText("+12")).toBeTruthy();
     expect(within(file).getByText("-3")).toBeTruthy();
-    expect(within(file).getByLabelText("2 comments")).toBeTruthy();
+    expect(within(file).getByLabelText("2 条评论")).toBeTruthy();
     expect(within(screen.getByRole("treeitem", { name: entries[1].path })).queryByText("-0")).toBeNull();
     fireEvent.click(file); fireEvent.click(file);
     expect(choose.mock.calls).toEqual([[entries[0].path], [entries[0].path]]);
@@ -210,5 +221,185 @@ describe("ChangedFilesTree", () => {
     expect(options).toMatchObject({ type: "spring", duration: .5, bounce: .1 });
     act(() => { progress.set(0); options.onComplete(); });
     expect(screen.queryByRole("complementary", { hidden: true })).toBeNull();
+  });
+
+  it("W5FE2-08: expands collapsed directories during search, supports keyboard separator resize, and keeps Jump toggleable on anchor blur", () => {
+    const onClose = vi.fn();
+    render(<ChangedFilesTree open entries={entries} activePath={entries[0].path} parentWidth={1000} onSelect={vi.fn()} onClose={onClose} />);
+    fireEvent.click(screen.getByRole("treeitem", { name: "src/chat" }));
+    expect(screen.queryByRole("treeitem", { name: "src/chat/ChatPane.tsx" })).toBeNull();
+    const filter = screen.getByRole("textbox");
+    fireEvent.change(filter, { target: { value: "ChatPane" } });
+    expect(screen.getByRole("treeitem", { name: "src/chat/ChatPane.tsx" })).toBeTruthy();
+    fireEvent.change(filter, { target: { value: "" } });
+    expect(screen.queryByRole("treeitem", { name: "src/chat/ChatPane.tsx" })).toBeNull();
+    const sep = screen.getByRole("separator", { name: "调整文件树宽度" });
+    expect(sep.tabIndex).toBe(0);
+    const before = Number(sep.getAttribute("aria-valuenow"));
+    fireEvent.keyDown(sep, { key: "ArrowLeft" });
+    expect(Number(sep.getAttribute("aria-valuenow"))).toBeGreaterThan(before);
+
+    const jumpClose = vi.fn();
+    render(<ChangesFileJump anchor={anchor} entries={entries} onSelect={vi.fn()} onClose={jumpClose} />);
+    fireEvent.blur(screen.getByRole("dialog"), { relatedTarget: anchor });
+    expect(jumpClose).not.toHaveBeenCalled();
+  });
+
+  it("AUDIT261205-FE-013: lazily expands nested workspace directories in All files mode, opens unchanged deep files, handles permission errors/abort/refresh, and searches nested files", async () => {
+    const onSelect = vi.fn();
+    const onOpenWorkspaceFile = vi.fn();
+    const abortSignals: Record<string, AbortSignal[]> = {};
+    let revision = 1;
+    let releaseSlowDir: (() => void) | null = null;
+    let restrictedFails = true;
+
+    workspaceIo.listWorkspaceTree.mockImplementation(
+      (_root: string, dirPath: string, _owner?: unknown, signal?: AbortSignal) => {
+        if (signal) {
+          (abortSignals[dirPath] ??= []).push(signal);
+        }
+        if (dirPath === ".") {
+          return Promise.resolve({
+            name: "repo",
+            path: ".",
+            is_dir: true,
+            children: [
+              { name: "src", path: "src", is_dir: true, has_children: true, children: [] },
+              { name: "restricted", path: "restricted", is_dir: true, has_children: false, children: [] },
+              { name: "slow", path: "slow", is_dir: true, has_children: true, children: [] },
+              { name: "README.md", path: "README.md", is_dir: false },
+            ],
+          });
+        }
+        if (dirPath === "src") {
+          return Promise.resolve({
+            name: "src",
+            path: "src",
+            is_dir: true,
+            children: [
+              { name: "lib", path: "src/lib", is_dir: true, has_children: true, children: [] },
+              { name: "changed.ts", path: "src/changed.ts", is_dir: false },
+              { name: "sibling.ts", path: "src/sibling.ts", is_dir: false },
+            ],
+          });
+        }
+        if (dirPath === "src/lib") {
+          return Promise.resolve({
+            name: "lib",
+            path: "src/lib",
+            is_dir: true,
+            children: [
+              { name: "helper.ts", path: "src/lib/helper.ts", is_dir: false },
+              ...(revision >= 2 ? [{ name: "added-later.ts", path: "src/lib/added-later.ts", is_dir: false }] : []),
+            ],
+          });
+        }
+        if (dirPath === "restricted") {
+          if (restrictedFails) {
+            return Promise.reject(new Error("Permission denied: restricted"));
+          }
+          return Promise.resolve({
+            name: "restricted",
+            path: "restricted",
+            is_dir: true,
+            children: [{ name: "unlocked.ts", path: "restricted/unlocked.ts", is_dir: false }],
+          });
+        }
+        if (dirPath === "slow") {
+          return new Promise((resolve, reject) => {
+            signal?.addEventListener("abort", () => {
+              const err = new Error("Aborted");
+              err.name = "AbortError";
+              reject(err);
+            });
+            releaseSlowDir = () => resolve({
+              name: "slow",
+              path: "slow",
+              is_dir: true,
+              children: [{ name: "late.ts", path: "slow/late.ts", is_dir: false }],
+            });
+          });
+        }
+        return Promise.resolve({ name: dirPath, path: dirPath, is_dir: true, children: [] });
+      },
+    );
+
+    const changedEntries: ChangesFileEntry[] = [
+      { path: "src/changed.ts", additions: 5, deletions: 2 },
+    ];
+    const view = render(
+      <ChangedFilesTree
+        open
+        entries={changedEntries}
+        parentWidth={1000}
+        onSelect={onSelect}
+        onClose={vi.fn()}
+        workspaceRoot="/repo"
+        onOpenWorkspaceFile={onOpenWorkspaceFile}
+      />,
+    );
+
+    // Switch to All files mode.
+    fireEvent.click(screen.getByRole("tab", { name: "全部文件" }));
+
+    // Root directory renders README.md AND preserves directory nodes (src, restricted, slow) without dropping empty children=[].
+    expect(await screen.findByRole("treeitem", { name: "README.md" })).toBeTruthy();
+    const srcDir = screen.getByRole("treeitem", { name: "src" });
+    expect(srcDir.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("treeitem", { name: "src/lib/helper.ts" })).toBeNull();
+
+    // Expand src via keyboard ArrowRight -> fetches "src" level, shows unchanged sibling + changed file with counts + nested lib dir.
+    srcDir.focus();
+    fireEvent.keyDown(srcDir, { key: "ArrowRight" });
+    expect(await screen.findByRole("treeitem", { name: "src/sibling.ts" })).toBeTruthy();
+    const changedItem = screen.getByRole("treeitem", { name: "src/changed.ts" });
+    expect(within(changedItem).getByText("+5")).toBeTruthy();
+    expect(within(changedItem).getByText("-2")).toBeTruthy();
+
+    // Expand src/lib -> fetches "src/lib" level, reveals unchanged deep file src/lib/helper.ts.
+    fireEvent.click(screen.getByRole("treeitem", { name: "lib" }));
+    const helperItem = await screen.findByRole("treeitem", { name: "src/lib/helper.ts" });
+
+    // Clicking unchanged nested file opens it via onOpenWorkspaceFile; clicking changed file jumps via onSelect.
+    fireEvent.click(helperItem);
+    expect(onOpenWorkspaceFile).toHaveBeenCalledExactlyOnceWith("src/lib/helper.ts");
+    expect(onSelect).not.toHaveBeenCalled();
+
+    fireEvent.click(changedItem);
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith("src/changed.ts");
+
+    // Permission error on expanding restricted dir surfaces inline alert with Retry button.
+    fireEvent.click(screen.getByRole("treeitem", { name: "restricted" }));
+    const alertRow = await screen.findByRole("alert");
+    expect(alertRow.textContent).toContain("Permission denied: restricted");
+    restrictedFails = false;
+    fireEvent.click(within(alertRow).getByRole("button", { name: "重试" }));
+    expect(await screen.findByRole("treeitem", { name: "restricted/unlocked.ts" })).toBeTruthy();
+
+    // Collapsing an in-flight slow directory aborts its AbortSignal and ignores late resolution.
+    const slowDir = screen.getByRole("treeitem", { name: "slow" });
+    fireEvent.click(slowDir);
+    await waitFor(() => expect(abortSignals.slow?.length).toBe(1));
+    expect(screen.getByRole("status").textContent).toContain("正在加载");
+    fireEvent.click(slowDir);
+    expect(abortSignals.slow[0].aborted).toBe(true);
+    act(() => { releaseSlowDir?.(); });
+    expect(screen.queryByRole("treeitem", { name: "slow/late.ts" })).toBeNull();
+
+    // Directory update (fileTreeVersion / refreshVersion) invalidates cache and re-reads expanded dirs.
+    revision = 2;
+    act(() => { useAppStore.setState({ fileTreeVersion: 1 }); });
+    expect(await screen.findByRole("treeitem", { name: "src/lib/added-later.ts" })).toBeTruthy();
+
+    // Filtering in All files mode queries workspace search for deep unexpanded matches.
+    workspaceIo.searchWorkspaceFiles.mockResolvedValueOnce([
+      { path: "deep/unexpanded/target.ts", name: "target.ts", score: 1, kind: "file" },
+    ]);
+    fireEvent.change(screen.getByRole("textbox", { name: "筛选文件" }), { target: { value: "target" } });
+    expect(await screen.findByRole("treeitem", { name: "deep/unexpanded/target.ts" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("treeitem", { name: "deep/unexpanded/target.ts" }));
+    expect(onOpenWorkspaceFile).toHaveBeenLastCalledWith("deep/unexpanded/target.ts");
+
+    view.unmount();
   });
 });

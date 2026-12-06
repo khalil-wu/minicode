@@ -61,13 +61,41 @@ function fillBrowserForm(kind, values, expectedOrigin, handle) {
   return filled;
 }
 
-function attachGuestAutofill(entry, getRepository, { Menu, dialog, text, appendDesktopLog }) {
+function attachGuestAutofill(entry, getRepository, {
+  Menu,
+  dialog,
+  text,
+  appendDesktopLog,
+  clipboard = null,
+  shell = null,
+  onOpenInNewTab = null,
+  onOpenInNewWindow = null,
+  onOpenExternal = null,
+  onAttachImage = null,
+}) {
   const contents = entry.view.webContents;
   const documents = new WeakMap();
   let menuSequence = 0;
   contents.on("did-start-navigation", details => {
     if (details.frame) documents.set(details.frame, (documents.get(details.frame) ?? 0) + 1);
   });
+  const resolveClipboard = () => {
+    if (clipboard) return clipboard;
+    try { return require("electron").clipboard; } catch { return null; }
+  };
+  const resolveShell = () => {
+    if (shell) return shell;
+    try { return require("electron").shell; } catch { return null; }
+  };
+  const isSafeWebUrl = raw => {
+    if (typeof raw !== "string" || !raw.trim()) return false;
+    try {
+      const parsed = new URL(raw.trim());
+      return parsed.protocol === "http:" || parsed.protocol === "https:";
+    } catch {
+      return false;
+    }
+  };
   const createInspectItem = (params, onSelect) => ({
     label: text("Inspect", "检查"),
     click: () => {
@@ -78,16 +106,137 @@ function attachGuestAutofill(entry, getRepository, { Menu, dialog, text, appendD
       if (typeof contents.inspectElement === "function") contents.inspectElement(x, y);
     },
   });
-  const buildFallbackTemplate = params => {
-    const template = [];
+  const buildEditItems = params => {
+    const flags = params?.editFlags && typeof params.editFlags === "object" ? params.editFlags : null;
     if (params?.isEditable) {
-      template.push({ role: "cut" }, { role: "copy" }, { role: "paste" }, { role: "selectAll" }, { type: "separator" });
-    } else if (String(params?.selectionText || "").length > 0) {
-      template.push({ role: "copy" }, { type: "separator" });
+      return [
+        { role: "cut", enabled: flags ? Boolean(flags.canCut) : true },
+        { role: "copy", enabled: flags ? Boolean(flags.canCopy) : true },
+        { role: "paste", enabled: flags ? Boolean(flags.canPaste) : true },
+        { role: "selectAll", enabled: flags ? (flags.canSelectAll !== false) : true },
+      ];
     }
-    template.push(createInspectItem(params));
-    return template;
+    if (String(params?.selectionText || "").length > 0) {
+      return [{ role: "copy", enabled: flags ? Boolean(flags.canCopy) : true }];
+    }
+    return [];
   };
+  const buildContextSections = (params, onSelect) => {
+    const sections = [];
+    const linkURL = typeof params?.linkURL === "string" ? params.linkURL.trim() : "";
+    if (linkURL && isSafeWebUrl(linkURL)) {
+      const linkItems = [];
+      if (typeof onOpenInNewTab === "function") {
+        linkItems.push({
+          label: text("Open link in new tab", "在新标签页中打开链接"),
+          click: () => { onSelect?.(); onOpenInNewTab(entry, linkURL); },
+        });
+      }
+      if (typeof onOpenInNewWindow === "function") {
+        linkItems.push({
+          label: text("Open link in new window", "在新窗口中打开链接"),
+          click: () => { onSelect?.(); onOpenInNewWindow(entry, linkURL); },
+        });
+      }
+      linkItems.push({
+        label: text("Open link in external browser", "在外部浏览器中打开链接"),
+        click: () => {
+          onSelect?.();
+          if (typeof onOpenExternal === "function") onOpenExternal(entry, linkURL);
+          else void resolveShell()?.openExternal?.(linkURL);
+        },
+      });
+      linkItems.push({
+        label: text("Copy link address", "复制链接地址"),
+        click: () => {
+          onSelect?.();
+          resolveClipboard()?.writeText?.(linkURL);
+        },
+      });
+      sections.push(linkItems);
+    }
+
+    const srcURL = typeof params?.srcURL === "string" ? params.srcURL.trim() : "";
+    const isImage = params?.mediaType === "image" && Boolean(srcURL);
+    if (isImage) {
+      const imageItems = [];
+      if (typeof onAttachImage === "function" && /^(?:https?|data|blob):/i.test(srcURL)) {
+        imageItems.push({
+          label: text("Attach image to chat", "将图片附加到聊天"),
+          click: () => {
+            onSelect?.();
+            onAttachImage(entry, {
+              url: srcURL,
+              x: Number.isFinite(params?.x) ? Math.round(params.x) : 0,
+              y: Number.isFinite(params?.y) ? Math.round(params.y) : 0,
+              alt: typeof params?.altText === "string" ? params.altText : "",
+            });
+          },
+        });
+      }
+      if (typeof contents.copyImageAt === "function") {
+        imageItems.push({
+          label: text("Copy image", "复制图片"),
+          enabled: params?.hasImageContents !== false,
+          click: () => {
+            onSelect?.();
+            if (contents.isDestroyed()) return;
+            const x = Number.isFinite(params?.x) ? Math.round(params.x) : 0;
+            const y = Number.isFinite(params?.y) ? Math.round(params.y) : 0;
+            contents.copyImageAt(x, y);
+          },
+        });
+      }
+      imageItems.push({
+        label: text("Copy image address", "复制图片地址"),
+        click: () => {
+          onSelect?.();
+          resolveClipboard()?.writeText?.(srcURL);
+        },
+      });
+      if (isSafeWebUrl(srcURL) && typeof contents.downloadURL === "function") {
+        imageItems.push({
+          label: text("Save image as…", "将图片另存为…"),
+          click: () => {
+            onSelect?.();
+            if (!contents.isDestroyed()) contents.downloadURL(srcURL);
+          },
+        });
+      }
+      if (imageItems.length > 0) sections.push(imageItems);
+    }
+
+    const editItems = buildEditItems(params);
+    if (editItems.length > 0) sections.push(editItems);
+
+    // Page navigation items when clicking blank page area (neither editable nor link/selection/image-only).
+    if (!params?.isEditable && !linkURL && !isImage && String(params?.selectionText || "").length === 0) {
+      const history = contents.navigationHistory;
+      const canGoBack = typeof history?.canGoBack === "function" ? Boolean(history.canGoBack()) : false;
+      const canGoForward = typeof history?.canGoForward === "function" ? Boolean(history.canGoForward()) : false;
+      sections.push([
+        {
+          label: text("Back", "后退"),
+          enabled: canGoBack,
+          click: () => { onSelect?.(); if (!contents.isDestroyed() && history?.canGoBack?.()) history.goBack(); },
+        },
+        {
+          label: text("Forward", "前进"),
+          enabled: canGoForward,
+          click: () => { onSelect?.(); if (!contents.isDestroyed() && history?.canGoForward?.()) history.goForward(); },
+        },
+        {
+          label: text("Reload", "重新加载"),
+          enabled: !contents.isDestroyed(),
+          click: () => { onSelect?.(); if (!contents.isDestroyed() && typeof contents.reload === "function") contents.reload(); },
+        },
+      ]);
+    }
+
+    sections.push([createInspectItem(params, onSelect)]);
+    return sections.flatMap((items, index) => (index === 0 ? items : [{ type: "separator" }, ...items]));
+  };
+  const buildFallbackTemplate = (params, onSelect) => buildContextSections(params, onSelect);
   const openMenu = async params => {
     if (entry.window.isDestroyed() || contents.isDestroyed()) return;
     const sequence = ++menuSequence;
@@ -137,7 +286,7 @@ function attachGuestAutofill(entry, getRepository, { Menu, dialog, text, appendD
         if (passwords.length) template.push({ label: text("Passwords", "密码"), submenu: passwords.map(item => ({ label: item.username || parsed.hostname, click: () => resolve({ kind: "password", id: item.id }) })) });
         if (contacts.length) template.push({ label: text("Contact info", "联系信息"), submenu: contacts.map(item => ({ label: item.label, click: () => resolve({ kind: "contact", id: item.id }) })) });
         if (template.length) template.push({ type: "separator" });
-        template.push({ role: "cut" }, { role: "copy" }, { role: "paste" }, { role: "selectAll" }, { type: "separator" }, createInspectItem(params, () => resolve(null)));
+        template.push(...buildFallbackTemplate(params, () => resolve(null)));
         Menu.buildFromTemplate(template).popup({ ...popupTarget, callback: () => resolve(null) });
       });
       if (!selected) return;

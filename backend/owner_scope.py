@@ -39,15 +39,65 @@ def bind_prepared_projectless_scope(conversation_id: str, execution_cwd: str):
         _prepared_scope_aliases.reset(token)
 
 
+def _canonical_file_uri(uri_text: str) -> str:
+    from backend.workspace.executor_paths import ExecutorPath
+
+    path = ExecutorPath.parse(uri_text)
+    normalized = path.uri.lower() if path.convention == "windows" else path.uri
+    # Preserve drive/root URIs (`file:///`, `file:///c:/`) while stripping redundant trailing slashes.
+    if normalized.endswith("/") and len(normalized) > len("file:///"):
+        trimmed = normalized.rstrip("/")
+        if path.convention == "windows" and len(trimmed) == len("file:///c:"):
+            return trimmed + "/"
+        return trimmed
+    return normalized
+
+
+def _local_native_from_file_uri(uri_text: str) -> str | None:
+    if not uri_text.startswith("file:"):
+        return None
+    try:
+        from backend.workspace.executor_paths import ExecutorPath
+
+        parsed = ExecutorPath.parse(uri_text)
+    except Exception:
+        return None
+    host_convention = "windows" if os.name == "nt" else "posix"
+    if parsed.convention != host_convention:
+        return None
+    try:
+        resolved = str(Path(parsed.native).resolve(strict=False))
+    except (OSError, RuntimeError, ValueError):
+        resolved = parsed.native
+    return os.path.normcase(resolved)
+
+
+def _workspace_roots_equivalent(left: str, right: str) -> bool:
+    if left == right:
+        return True
+    if not left or not right:
+        return False
+    left_is_uri = left.startswith("file:")
+    right_is_uri = right.startswith("file:")
+    if left_is_uri and right_is_uri:
+        left_native = _local_native_from_file_uri(left)
+        right_native = _local_native_from_file_uri(right)
+        return left_native is not None and left_native == right_native
+    if left_is_uri and not right_is_uri:
+        left_native = _local_native_from_file_uri(left)
+        return left_native is not None and left_native == right
+    if right_is_uri and not left_is_uri:
+        right_native = _local_native_from_file_uri(right)
+        return right_native is not None and right_native == left
+    return False
+
+
 def canonical_workspace_root(value: str | Path | None) -> str:
     text = str(value or "").strip()
     if not text:
         return ""
     if text.startswith("file:"):
-        from backend.workspace.executor_paths import ExecutorPath
-
-        path = ExecutorPath.parse(text)
-        return path.uri.lower() if path.convention == "windows" else path.uri
+        return _canonical_file_uri(text)
     try:
         resolved = str(Path(text).resolve(strict=False))
     except OSError:
@@ -138,19 +188,34 @@ def owner_scope_matches(
         # must never inherit them as public data.
         return not requested.conversation_id and not requested.workspace_root
     for scope in normalized:
-        # A conversation is mandatory; workspace_root may be the exact empty
-        # value for a projectless conversation. Always compare both fields so
-        # a projectless grant cannot be reused after that conversation is bound
-        # to a checkout.
+        # Match exact composite `(conversation_id, workspace_root)` grants (with
+        # local `file://` URI <-> native path equivalence). Legacy workspace-only
+        # scopes (`conversation_id == ""`) only satisfy explicit workspace-only
+        # lookups (`requested.conversation_id == ""`), never leaking into
+        # conversation-scoped requests.
         if not scope.conversation_id:
+            if (
+                not requested.conversation_id
+                and bool(scope.workspace_root)
+                and _workspace_roots_equivalent(requested.workspace_root, scope.workspace_root)
+            ):
+                return True
             continue
         if (
             requested.conversation_id == scope.conversation_id
-            and requested.workspace_root == scope.workspace_root
+            and _workspace_roots_equivalent(requested.workspace_root, scope.workspace_root)
         ):
             return True
     for target, source in _prepared_scope_aliases.get():
-        if requested == target and source in normalized:
+        if (
+            requested.conversation_id == target.conversation_id
+            and _workspace_roots_equivalent(requested.workspace_root, target.workspace_root)
+            and any(
+                scope.conversation_id == source.conversation_id
+                and _workspace_roots_equivalent(scope.workspace_root, source.workspace_root)
+                for scope in normalized
+            )
+        ):
             return True
     return False
 

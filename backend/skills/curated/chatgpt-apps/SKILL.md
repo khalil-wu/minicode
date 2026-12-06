@@ -5,6 +5,8 @@ description: Build, scaffold, refactor, and troubleshoot ChatGPT Apps SDK applic
 
 # ChatGPT Apps
 
+> **Offline preview note:** Companion files under `scripts/`, `references/`, and `assets/` are bundled when the full skill package is installed into MiniCode.
+
 ## Overview
 
 Scaffold ChatGPT Apps SDK implementations with a docs-first, example-first workflow, then generate code that follows current Apps SDK and MCP Apps bridge patterns.

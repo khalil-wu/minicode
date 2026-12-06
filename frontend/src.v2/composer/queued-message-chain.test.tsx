@@ -700,3 +700,408 @@ it("Q6: keeps completed queuedEdit backup deferred while quote or diff comment r
     disposeRecovery();
   }
 });
+
+it("W10UX-05: lifts Edit lock on side-chat queued messages and exposes Open in side chat for main queued messages", () => {
+  // 1. Main queued message menu offers "在侧边聊天中打开"
+  const mainView = render(<QueuedMessageList />);
+  fireEvent.click(screen.getByRole("button", { name: "排队消息 1 的更多操作" }));
+  expect(screen.getByRole("menuitem", { name: "在侧边聊天中打开" })).toBeTruthy();
+  mainView.unmount();
+
+  // 2. Side chat queued message menu unlocks "编辑" (L198 lock lifted)
+  const sideId = "side-queue-owner";
+  const sideQueued: ChatMessage = {
+    id: "side-queued-1",
+    role: "user",
+    content: "Side queued follow-up",
+    timestamp: 10,
+    artifacts: [],
+    queueState: "queued",
+    queueMessageId: "side-queue-msg-1",
+    queuePosition: 1,
+  };
+  useAppStore.setState({
+    sideChats: {
+      [sideId]: {
+        id: sideId,
+        workspaceRoot: root,
+        permissionMode: "confirm",
+        parentConversationId: owner,
+        messages: [sideQueued],
+        isStreaming: true,
+        draft: "",
+        attachments: [],
+        contextRefs: [],
+      },
+    },
+  });
+
+  render(<QueuedMessageList ownerId={sideId} messages={[sideQueued]} />);
+  fireEvent.click(screen.getByRole("button", { name: "排队消息 1 的更多操作" }));
+  expect(screen.getByRole("menuitem", { name: "编辑" })).toBeTruthy();
+  expect(screen.queryByRole("menuitem", { name: "在侧边聊天中打开" })).toBeNull();
+});
+
+it("W10FW3-06: supports real side-chat queued edit/cancel, awaits delete & preserves attachments on Open in side chat, and deletes persisted side chats after reload", async () => {
+  const { discardSideChatThread } = await import("../chat/openSideChat");
+  // 1. Real side-chat beginQueuedMessageEdit + cancelQueuedMessageEdit
+  const sideId = "side-edit-real";
+  const sideQueued: ChatMessage = {
+    id: "side-q-1",
+    role: "user",
+    content: "Side edit target",
+    timestamp: 10,
+    artifacts: [],
+    queueState: "queued",
+    queueMessageId: "side-qm-1",
+    queuePosition: 1,
+  };
+  let sideQueue: ChatMessage[] = [sideQueued];
+  useAppStore.setState({
+    sideChats: {
+      [sideId]: {
+        id: sideId,
+        workspaceRoot: root,
+        permissionMode: "confirm",
+        parentConversationId: owner,
+        messages: [sideQueued],
+        isStreaming: true,
+        draft: "existing side draft",
+        attachments: [],
+        contextRefs: [],
+      },
+    },
+  });
+  registerWebSocketSender((command) => {
+    wire.commands.push(command);
+    if (command.type === "user_message.queue.cancel" && command.conversation_id === sideId) {
+      queueMicrotask(() => {
+        sideQueue = sideQueue.filter((item) => item.queueMessageId !== command.message_id);
+        useAppStore.setState((state) => ({
+          sideChats: {
+            ...state.sideChats,
+            [sideId]: { ...state.sideChats[sideId], messages: [...sideQueue] },
+          },
+        }));
+        resolveClientCommandResult({
+          type: "command.result",
+          command: command.type,
+          client_command_id: command.client_command_id,
+          level: "success",
+          message: "",
+          data: { conversation_id: sideId, cancelled: true },
+        } as CommandResultEvent);
+      });
+      return true;
+    }
+    if (command.type === "user_message.queue.add" && command.conversation_id === sideId) {
+      queueMicrotask(() => {
+        sideQueue = [{
+          id: command.user_message_id,
+          role: "user",
+          content: command.display_content ?? command.content,
+          timestamp: 11,
+          artifacts: [],
+          queueState: "queued",
+          queueMessageId: command.message_id,
+          queuePosition: 1,
+        }];
+        useAppStore.setState((state) => ({
+          sideChats: {
+            ...state.sideChats,
+            [sideId]: { ...state.sideChats[sideId], messages: [...sideQueue] },
+          },
+        }));
+        resolveClientCommandResult({
+          type: "command.result",
+          command: command.type,
+          client_command_id: command.client_command_id,
+          level: "success",
+          message: "",
+          data: { conversation_id: sideId, queued: true, message_id: command.message_id },
+        } as CommandResultEvent);
+      });
+      return true;
+    }
+    if (command.type === "user_message.queue.reorder" && command.conversation_id === sideId) {
+      queueMicrotask(() => {
+        resolveClientCommandResult({
+          type: "command.result",
+          command: command.type,
+          client_command_id: command.client_command_id,
+          level: "success",
+          message: "",
+          data: { conversation_id: sideId },
+        } as CommandResultEvent);
+      });
+      return true;
+    }
+    if (command.type === "user_message.queue.cancel" && command.conversation_id === owner) {
+      queueMicrotask(() => {
+        if (!queue.some((m) => m.queueMessageId === command.message_id)) {
+          acknowledge(command, { cancelled: false }, "warning");
+          return;
+        }
+        queue = queue.filter((m) => m.queueMessageId !== command.message_id);
+        applyUserMessageQueueUpdate({
+          type: "user_message.queue.updated",
+          status: "cancelled",
+          conversation_id: owner,
+          message_id: command.message_id,
+          user_message_id: command.user_message_id,
+        });
+        acknowledge(command, { cancelled: true });
+      });
+      return true;
+    }
+    if (command.type === "conversation.delete") {
+      queueMicrotask(() => {
+        resolveClientCommandResult({
+          type: "command.result",
+          command: command.type,
+          client_command_id: command.client_command_id,
+          level: "success",
+          message: "",
+          data: { conversation_id: command.conversation_id, deleted: true },
+        } as CommandResultEvent);
+      });
+      return true;
+    }
+    return true;
+  });
+
+  await beginQueuedMessageEdit(sideId, sideQueued);
+  expect(useAppStore.getState().sideChats[sideId].draft).toBe("Side edit target");
+  expect(useAppStore.getState().conversationWorkbenchStates[sideId]?.queuedEdit?.ownerId).toBe(sideId);
+  expect(await cancelQueuedMessageEdit(sideId)).toBe(true);
+  expect(useAppStore.getState().sideChats[sideId].draft).toBe("existing side draft");
+  expect(useAppStore.getState().conversationWorkbenchStates[sideId]?.queuedEdit).toBeUndefined();
+  expect(useAppStore.getState().sideChats[sideId].messages).toHaveLength(1);
+
+  // 2. Main "在侧边聊天中打开" awaits deleteQueuedMessage and carries attachmentRefs into new side chat
+  const beforeSideIds = new Set(Object.keys(useAppStore.getState().sideChats));
+  const mainView = render(<QueuedMessageList />);
+  fireEvent.click(screen.getByRole("button", { name: "排队消息 1 的更多操作" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "在侧边聊天中打开" }));
+  await waitFor(() => {
+    const newId = Object.keys(useAppStore.getState().sideChats).find((id) => !beforeSideIds.has(id));
+    expect(newId).toBeTruthy();
+    const created = useAppStore.getState().sideChats[newId!];
+    expect(created.attachments).toHaveLength(1);
+    expect(created.attachments[0].artifactId).toBe("original-artifact");
+  });
+  mainView.unmount();
+
+  // 3. discardSideChatThread removes persisted side chat from conversations & sends conversation.delete even when not in state.sideChats
+  useAppStore.setState((state) => ({
+    conversations: [
+      ...state.conversations,
+      { id: "persisted-side-9", title: "Side after reload", updatedAt: "now", workspaceRoot: root, isSideChat: true, parentConversationId: owner },
+    ],
+  }));
+  expect(await discardSideChatThread("persisted-side-9")).toBe(true);
+  expect(useAppStore.getState().conversations.some((c) => c.id === "persisted-side-9")).toBe(false);
+  expect(wire.commands.some((cmd) => cmd.type === "conversation.delete" && cmd.conversation_id === "persisted-side-9")).toBe(true);
+});
+
+it("W7FE2-01: routes Cmd/Ctrl+Z to focused composer undo even when current text is empty after cut/clear", async () => {
+  const { registerComposerEditHistory, tryFocusedComposerHistory } = await import("./composer-edit-history");
+  const { routeQueuedMessageHistory } = await import("./queued-message-undo");
+  // Queue a deletable item so app-level undo would fire if composer undo short-circuited
+  await deleteQueuedMessage(owner, first);
+
+  const editorEl = document.createElement("div");
+  editorEl.setAttribute("contenteditable", "true");
+  editorEl.setAttribute("data-composer-input", "true");
+  editorEl.tabIndex = 0;
+  document.body.appendChild(editorEl);
+  editorEl.focus();
+
+  let undoRestored = false;
+  const unregister = registerComposerEditHistory(editorEl, {
+    hasText: () => false, // Simulates cleared draft or inline-capsule-only content
+    undo: () => {
+      if (undoRestored) return false;
+      undoRestored = true;
+      return true;
+    },
+    redo: () => false,
+  });
+
+  try {
+    expect(tryFocusedComposerHistory("undo")).toBe(true);
+    expect(undoRestored).toBe(true);
+    // Reset to verify full routeQueuedMessageHistory stops at composer undo and never steals queue undo
+    undoRestored = false;
+    expect(routeQueuedMessageHistory("undo")).toBe("handled");
+    expect(undoRestored).toBe(true);
+    expect(queue.map((m) => m.id)).toEqual([second.id]);
+  } finally {
+    unregister();
+    editorEl.remove();
+  }
+});
+
+it("AUDIT261205-FE-029: moving a queued message to side chat preserves selected code ranges, diff comments, quoted message, and attachments through side-chat submission", async () => {
+  const { SideChatPanel } = await import("../panels/SideChatPanel");
+  const { handleCommandResultEvent } = await import("../chat/commandResultEvents");
+  const wsModule = await import("../hooks/useWebSocket");
+  vi.spyOn(wsModule, "getWebSocket").mockReturnValue({
+    sessionId: "queue-side-session",
+    send: (command: ClientCommand) => {
+      wire.commands.push(command);
+      return true;
+    },
+    subscribe: () => () => {},
+  } as never);
+
+  const selectionRef = {
+    kind: "file" as const,
+    name: "auth.ts",
+    path: `${root}/src/auth.ts`,
+    workspaceRoot: root,
+    text: "export function verifyToken(token: string) {\n  return token.length > 0;\n}",
+    range: { startLineNumber: 12, startColumn: 1, endLineNumber: 14, endColumn: 2 },
+  };
+  const diffCommentRef = {
+    kind: "diff_comment" as const,
+    name: "auth.ts:13",
+    path: `${root}/src/auth.ts`,
+    comment: {
+      id: "dc-fe029-1",
+      position: { path: `${root}/src/auth.ts`, side: "right" as const, line: 13 },
+      content: [{ text: "请改为恒定时间比较以避免时序攻击" }],
+      createdAt: 1000,
+    },
+  };
+  const richQueued: ChatMessage = {
+    id: "queued-rich-ctx",
+    role: "user",
+    content: "检查这段鉴权逻辑",
+    backendContent: "检查这段鉴权逻辑",
+    timestamp: 10,
+    artifacts: [],
+    queueState: "queued",
+    queueMessageId: "queued-rich-assistant",
+    queuePosition: 1,
+    quotedMessage: { id: "quote-fe029", role: "assistant", content: "先确认 token 校验入口" },
+    attachmentRefs: [{
+      id: "att-fe029",
+      name: "trace.log",
+      kind: "document",
+      mediaType: "text/plain",
+      artifactId: "artifact-fe029",
+      sizeBytes: 42,
+    }],
+    contextRefs: [selectionRef, diffCommentRef],
+  };
+  const diffOnlyQueued: ChatMessage = {
+    id: "queued-diff-only",
+    role: "user",
+    content: "",
+    timestamp: 11,
+    artifacts: [],
+    queueState: "queued",
+    queueMessageId: "queued-diff-only-assistant",
+    queuePosition: 2,
+    contextRefs: [diffCommentRef],
+  };
+
+  queue = [richQueued, diffOnlyQueued];
+  useAppStore.setState({
+    messages: [
+      { id: "actual-active-assistant", role: "assistant", content: "working", artifacts: [], timestamp: 0, isStreaming: true, turnId: "t0" },
+      richQueued,
+      diffOnlyQueued,
+    ],
+    sideChats: {},
+    activeSideChatId: null,
+  });
+
+  // Extend wire sender to also acknowledge conversation.create for SideChatPanel
+  registerWebSocketSender((command) => {
+    wire.commands.push(command);
+    if (command.type === "conversation.create") {
+      queueMicrotask(() => handleCommandResultEvent({
+        type: "command.result",
+        command: "conversation.create",
+        client_command_id: command.client_command_id,
+        level: "success",
+        message: "",
+        data: { conversation_id: command.conversation_id, side_chat_transcript: [] },
+      }));
+      return true;
+    }
+    if (command.type === "user_message.queue.cancel") {
+      queue = queue.filter((message) => message.queueMessageId !== command.message_id);
+      applyUserMessageQueueUpdate({
+        type: "user_message.queue.updated",
+        status: "cancelled",
+        conversation_id: owner,
+        message_id: command.message_id,
+        user_message_id: command.user_message_id,
+      });
+      acknowledge(command, { cancelled: true });
+      return true;
+    }
+    return true;
+  });
+
+  const view = render(<><QueuedMessageList /><SideChatPanel /></>);
+  const beforeSideIds = new Set(Object.keys(useAppStore.getState().sideChats));
+
+  // Move queued item #1 (text + code selection + diff comment + quote + attachment) to side chat
+  fireEvent.click(screen.getByRole("button", { name: "排队消息 1 的更多操作" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "在侧边聊天中打开" }));
+
+  let createdSideId = "";
+  await waitFor(() => {
+    createdSideId = Object.keys(useAppStore.getState().sideChats).find((id) => !beforeSideIds.has(id)) ?? "";
+    expect(createdSideId).toBeTruthy();
+  });
+
+  // Verify the side chat receives complete contextRefs & attachments AND submits them on wire
+  await waitFor(() => {
+    const sent = wire.commands.find(
+      (cmd): cmd is Extract<ClientCommand, { type: "user_message" }> =>
+        cmd.type === "user_message" && cmd.conversation_id === createdSideId,
+    );
+    expect(sent).toBeTruthy();
+    expect(sent!.display_content).toBe("检查这段鉴权逻辑");
+    expect(sent!.attachments).toEqual([expect.objectContaining({ artifact_id: "artifact-fe029" })]);
+    expect(sent!.context_refs).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: "file", path: `${root}/src/auth.ts`, range: selectionRef.range, text: selectionRef.text }),
+      expect.objectContaining({ kind: "diff_comment", path: `${root}/src/auth.ts` }),
+    ]));
+    expect(sent!.content).toContain("verifyToken");
+    expect(sent!.content).toContain("请改为恒定时间比较以避免时序攻击");
+    expect(sent!.content).toContain("先确认 token 校验入口");
+    expect(sent!.quoted_message).toMatchObject({ id: "quote-fe029" });
+  });
+  expect(queue.map((m) => m.id)).toEqual(["queued-diff-only"]);
+
+  // Move queued item #2 (empty body + diff comment only) -> must NOT inject UI placeholder label as prompt body
+  const beforeSideIds2 = new Set(Object.keys(useAppStore.getState().sideChats));
+  fireEvent.click(screen.getByRole("button", { name: "排队消息 1 的更多操作" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "在侧边聊天中打开" }));
+
+  let diffOnlySideId = "";
+  await waitFor(() => {
+    diffOnlySideId = Object.keys(useAppStore.getState().sideChats).find((id) => !beforeSideIds2.has(id)) ?? "";
+    expect(diffOnlySideId).toBeTruthy();
+  });
+  await waitFor(() => {
+    const sent = wire.commands.find(
+      (cmd): cmd is Extract<ClientCommand, { type: "user_message" }> =>
+        cmd.type === "user_message" && cmd.conversation_id === diffOnlySideId,
+    );
+    expect(sent).toBeTruthy();
+    expect(sent!.display_content).toBe("");
+    expect(sent!.content).toContain("请改为恒定时间比较以避免时序攻击");
+    expect(sent!.context_refs).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: "diff_comment", path: `${root}/src/auth.ts` }),
+    ]));
+  });
+
+  view.unmount();
+});

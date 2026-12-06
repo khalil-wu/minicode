@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import re
+import sys
 from collections import Counter, defaultdict
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from dataclasses import dataclass, field
 from uuid import uuid4
 
-from backend.runtime_env import sanitized_git_env
+from backend.runtime_env import detect_fsmonitor_override_async, sanitized_git_env
 from backend.subprocesses import communicate, spawn_exec
 
 
@@ -157,12 +158,21 @@ def _parse_diff_output(output: str, *, hide_whitespace: bool = False, summary_on
 
 
 async def _run_git_result(workspace_root: str, *args: str, env_overrides=None, timeout=15):
+    hooks = "NUL" if sys.platform == "win32" else "/dev/null"
+    env = {
+        **sanitized_git_env(workspace_root),
+        "LC_MESSAGES": "C",
+        "LANGUAGE": "C",
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_OPTIONAL_LOCKS": "0",
+        **(env_overrides or {}),
+    }
+    fsmonitor_cfg = await detect_fsmonitor_override_async(workspace_root, env=env)
     proc = await spawn_exec(
         "git", "--no-optional-locks", "-c", "safe.bareRepository=explicit",
-        "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "--literal-pathspecs", *args,
+        "-c", f"core.hooksPath={hooks}", "-c", fsmonitor_cfg, "--literal-pathspecs", *args,
         cwd=workspace_root,
-        env={**sanitized_git_env(workspace_root), "LC_MESSAGES": "C", "LANGUAGE": "C",
-            "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0", **(env_overrides or {})},
+        env=env,
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
@@ -184,10 +194,26 @@ async def _run_git(workspace_root: str, *args: str) -> str:
 
 
 async def _run_git_ok(workspace_root: str, *args: str, input_data: bytes | None = None) -> bool:
+    hooks = "NUL" if sys.platform == "win32" else "/dev/null"
+    env = {
+        **sanitized_git_env(workspace_root),
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_OPTIONAL_LOCKS": "0",
+    }
+    fsmonitor_cfg = await detect_fsmonitor_override_async(workspace_root, env=env)
     proc = await spawn_exec(
-        "git", "--literal-pathspecs", *args,
+        "git",
+        "--no-optional-locks",
+        "-c",
+        "safe.bareRepository=explicit",
+        "-c",
+        f"core.hooksPath={hooks}",
+        "-c",
+        fsmonitor_cfg,
+        "--literal-pathspecs",
+        *args,
         cwd=workspace_root,
-        env=sanitized_git_env(workspace_root),
+        env=env,
         stdin=asyncio.subprocess.PIPE if input_data is not None else asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
@@ -225,6 +251,7 @@ async def _run_ui_git(service, args, *, env=None, output_limit=20 * 1024 * 1024,
     host metadata; actual filesystem read restrictions keep their enforcing
     scope. This path never retries under another scope, host or environment.
     """
+    from backend.runtime_env import detect_fsmonitor_override_async
     from backend.sandbox.policy import PermissionProfile
     from backend.workspace.executor_git import executor_git_environment
 
@@ -235,8 +262,17 @@ async def _run_ui_git(service, args, *, env=None, output_limit=20 * 1024 * 1024,
     host_scope = (replace(service.scope, permission_profile=PermissionProfile.disabled())
         if service.scope.has_full_disk_read_access() else service.scope)
     hooks = "NUL" if service.cwd.convention == "windows" else "/dev/null"
+    local_cwd = None if getattr(getattr(service.context, "turn_environment", None), "is_remote", False) else service.cwd.to_local_path()
+    fsmonitor_cfg = (
+        await detect_fsmonitor_override_async(
+            local_cwd,
+            env={**sanitized_git_env(local_cwd), **overrides},
+        )
+        if local_cwd is not None
+        else "core.fsmonitor=false"
+    )
     return await service.run(["git", "--no-optional-locks", "-c", "safe.bareRepository=explicit",
-        "-c", f"core.hooksPath={hooks}", "-c", "core.fsmonitor=false", "--literal-pathspecs", *args],
+        "-c", f"core.hooksPath={hooks}", "-c", fsmonitor_cfg, "--literal-pathspecs", *args],
         timeout=timeout, output_limit=output_limit, env_policy=env_policy, env=overrides, permission_scope=host_scope)
 
 
@@ -479,8 +515,125 @@ async def revert_file(workspace_root: str, path: str, *, service=None) -> bool:
         service=service)
 
 
-async def revert_patch(workspace_root: str, patch: str, *, service=None) -> bool:
-    """Undo the displayed edit while Git checks its context and preserves other edits."""
+def _unquote_git_path(raw: str) -> str:
+    value = raw.strip()
+    if len(value) >= 2 and value[0] == '"' and value[-1] == '"':
+        inner = value[1:-1]
+        out = bytearray()
+        i = 0
+        while i < len(inner):
+            ch = inner[i]
+            if ch == "\\" and i + 1 < len(inner):
+                nxt = inner[i + 1]
+                if nxt in "01234567" and i + 3 < len(inner) and all(c in "01234567" for c in inner[i + 1:i + 4]):
+                    out.append(int(inner[i + 1:i + 4], 8))
+                    i += 4
+                    continue
+                escapes = {"n": b"\n", "t": b"\t", "r": b"\r", '"': b'"', "\\": b"\\"}
+                if nxt in escapes:
+                    out.extend(escapes[nxt])
+                    i += 2
+                    continue
+            out.extend(ch.encode("utf-8"))
+            i += 1
+        value = out.decode("utf-8", errors="replace")
+    return value[2:] if value.startswith(("a/", "b/")) else value
+
+
+def _parse_diff_git_header_path(line: str) -> str:
+    body = line[len("diff --git "):].strip()
+    if not body:
+        return ""
+    # Quoted git paths: diff --git "a/my file.ts" "b/my file.ts"
+    if body.startswith('"'):
+        tokens: list[str] = []
+        i = 0
+        n = len(body)
+        while i < n:
+            while i < n and body[i] == " ":
+                i += 1
+            if i >= n:
+                break
+            if body[i] == '"':
+                j = i + 1
+                while j < n:
+                    if body[j] == "\\" and j + 1 < n:
+                        j += 2
+                        continue
+                    if body[j] == '"':
+                        j += 1
+                        break
+                    j += 1
+                tokens.append(body[i:j])
+                i = j
+            else:
+                j = body.find(" ", i)
+                if j == -1:
+                    j = n
+                tokens.append(body[i:j])
+                i = j
+        if len(tokens) >= 2:
+            return _unquote_git_path(tokens[-1])
+    # Unquoted paths (possibly containing spaces): diff --git a/my file.ts b/my file.ts
+    marker = " b/"
+    idx = body.rfind(marker)
+    if body.startswith("a/") and idx != -1:
+        # When both sides are identical (common case), exact middle split is unambiguous.
+        a_cand = body[2:idx]
+        b_cand = body[idx + len(marker):]
+        if a_cand == b_cand:
+            return b_cand
+        # Otherwise try matching any " b/" boundary where the right side is a plausible path.
+        return b_cand
+    parts = body.split()
+    return _unquote_git_path(parts[-1]) if len(parts) >= 2 else ""
+
+
+def _split_patch_by_file(patch: str) -> list[tuple[str, str]]:
+    """Split a multi-file unified diff into (display_path, file_patch) chunks."""
+    chunks: list[tuple[str, str]] = []
+    current_lines: list[str] = []
+    current_path = ""
+    has_header_path = False
+    for line in patch.splitlines(keepends=True):
+        if line.startswith("diff --git "):
+            if current_lines:
+                chunks.append((current_path or "unknown", "".join(current_lines)))
+                current_lines = []
+            current_path = _parse_diff_git_header_path(line)
+            has_header_path = False
+        elif line.startswith("rename to "):
+            renamed = _unquote_git_path(line[len("rename to "):].rstrip("\r\n"))
+            if renamed:
+                current_path = renamed
+                has_header_path = True
+        elif line.startswith("+++ "):
+            raw = line[4:].rstrip("\r\n").split("\t", 1)[0]
+            if raw != "/dev/null":
+                parsed = _unquote_git_path(raw)
+                if parsed:
+                    current_path = parsed
+                    has_header_path = True
+        elif not has_header_path and line.startswith("--- "):
+            raw = line[4:].rstrip("\r\n").split("\t", 1)[0]
+            if raw != "/dev/null":
+                parsed = _unquote_git_path(raw)
+                if parsed and not current_path:
+                    current_path = parsed
+        current_lines.append(line)
+    if current_lines:
+        chunks.append((current_path or "unknown", "".join(current_lines)))
+    return chunks
+
+
+async def _run_turn_patch_apply(
+    workspace_root: str,
+    patch: str,
+    *,
+    reverse: bool,
+    check_only: bool = False,
+    service=None,
+) -> bool:
     try:
         prefix = (await _read_git(workspace_root, "rev-parse", "--show-prefix", service=service)).removesuffix("\n")
     except GitCommandError as error:
@@ -489,10 +642,120 @@ async def revert_patch(workspace_root: str, patch: str, *, service=None) -> bool
         prefix = ""
     directory = (f"--directory={prefix}",) if prefix else ()
     async with _patch_argument(patch, service) as (argument, input_data):
-        args = ("apply", "--reverse", "--whitespace=nowarn", *directory, argument)
+        args = (
+            "apply",
+            *(("--check",) if check_only else ()),
+            *(("--reverse",) if reverse else ()),
+            "--whitespace=nowarn",
+            *directory,
+            argument,
+        )
         if service is None:
             return await _run_git_ok(workspace_root, *args, input_data=input_data)
+        if check_only:
+            await _read_git(workspace_root, *args, service=service)
+            return True
         return await _write_git(workspace_root, *args, service=service)
+
+
+async def revert_patch(workspace_root: str, patch: str, *, service=None) -> bool:
+    """Undo the displayed edit while Git checks its context and preserves other edits."""
+    return await _run_turn_patch_apply(workspace_root, patch, reverse=True, service=service)
+
+
+async def reapply_patch(workspace_root: str, patch: str, *, service=None) -> bool:
+    """Re-apply a previously undone displayed edit while Git checks its context."""
+    return await _run_turn_patch_apply(workspace_root, patch, reverse=False, service=service)
+
+
+async def apply_turn_patch_with_diagnostics(
+    workspace_root: str,
+    patch: str,
+    *,
+    reverse: bool,
+    allow_partial: bool = False,
+    service=None,
+) -> dict:
+    """Apply or revert a Turn Diff patch, preserving atomicity unless allow_partial is explicitly confirmed."""
+    sections = _split_patch_by_file(patch)
+    all_paths = [p for p, _ in sections if p and p != "unknown"]
+    try:
+        await _run_turn_patch_apply(workspace_root, patch, reverse=reverse, service=service)
+        return {
+            "status": "success",
+            "ok": True,
+            "applied": all_paths,
+            "skipped": [],
+            "conflicts": [],
+            "applicable": [],
+            "partial_available": False,
+        }
+    except GitCommandError as atomic_error:
+        if len(sections) <= 1:
+            conflict_path = all_paths[0] if all_paths else ""
+            return {
+                "status": "conflict",
+                "ok": False,
+                "message": str(atomic_error),
+                "exit_code": atomic_error.exit_code,
+                "stderr": atomic_error.stderr,
+                "applied": [],
+                "skipped": [],
+                "applicable": [],
+                "partial_available": False,
+                "conflicts": [{"path": conflict_path, "reason": (atomic_error.stderr or str(atomic_error)).strip()}],
+            }
+        applied: list[str] = []
+        applicable: list[str] = []
+        skipped: list[str] = []
+        conflicts: list[dict[str, str]] = []
+        for file_path, file_patch in sections:
+            if not file_patch.strip():
+                skipped.append(file_path)
+                continue
+            try:
+                await _run_turn_patch_apply(
+                    workspace_root,
+                    file_patch,
+                    reverse=reverse,
+                    check_only=not allow_partial,
+                    service=service,
+                )
+                if allow_partial:
+                    applied.append(file_path)
+                else:
+                    applicable.append(file_path)
+            except GitCommandError as file_error:
+                conflicts.append({
+                    "path": file_path,
+                    "reason": (file_error.stderr or str(file_error)).strip(),
+                })
+        if allow_partial:
+            status = "partial" if applied and conflicts else "conflict" if conflicts else "success"
+            return {
+                "status": status,
+                "ok": not conflicts,
+                "message": str(atomic_error),
+                "exit_code": atomic_error.exit_code,
+                "stderr": atomic_error.stderr,
+                "applied": applied,
+                "applicable": [],
+                "partial_available": False,
+                "skipped": skipped,
+                "conflicts": conflicts,
+            }
+        return {
+            "status": "conflict",
+            "ok": False,
+            "message": str(atomic_error),
+            "exit_code": atomic_error.exit_code,
+            "stderr": atomic_error.stderr,
+            "applied": [],
+            "applicable": applicable,
+            "partial_available": bool(applicable and conflicts),
+            "skipped": skipped,
+            "conflicts": conflicts,
+        }
 
 
 async def apply_review_patch(workspace_root: str, patch: str, *, action: str, source: str, service=None) -> dict:

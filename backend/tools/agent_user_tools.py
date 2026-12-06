@@ -120,6 +120,41 @@ class RequestUserInputAsyncTool(BaseTool):
             }, "required": ["title"], "additionalProperties": False}},
         }, "required": ["questions"], "additionalProperties": False})
 
+    def _model_message(self, policy) -> dict[str, Any]:
+        tools = (getattr(policy, "model_messages", None) or {}).get("tools") or {}
+        if not isinstance(tools, dict):
+            return {}
+        entry = tools.get("send_user_message_async") or {}
+        return entry if isinstance(entry, dict) else {}
+
+    def model_description_for_policy(self, policy) -> str:
+        description = self._model_message(policy).get("description")
+        return self.description if description is None else str(description)
+
+    def model_schema_for_policy(self, policy) -> ToolSchema:
+        from dataclasses import replace
+        import json
+        import logging
+        from backend.tools.mcp_tools import _catalog_parameter_schema
+
+        schema = self.get_schema()
+        raw = self._model_message(policy).get("parameters")
+        if raw is not None:
+            try:
+                parameters = json.loads(raw) if isinstance(raw, str) else raw
+                if not isinstance(parameters, dict) or parameters.get("type") != "object":
+                    raise ValueError("schema must declare an object type")
+                parameters = _catalog_parameter_schema(parameters)
+            except (ValueError, TypeError) as error:
+                logging.getLogger(__name__).warning(
+                    "Invalid catalog tool parameters for %s; using bundled parameters: %s",
+                    self.name,
+                    error,
+                )
+            else:
+                schema = replace(schema, parameters=parameters)
+        return replace(schema, description=self.model_description_for_policy(policy))
+
     async def execute(self, args, context=None):
         questions = args["questions"]
         if any(not question["title"].strip() or any(not option.strip() for option in question.get("options", [])) for question in questions):

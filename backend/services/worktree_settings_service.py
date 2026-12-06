@@ -3,7 +3,10 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import secrets
 import subprocess
+import sys
 from functools import lru_cache
 from pathlib import Path
 from threading import Lock
@@ -15,7 +18,51 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from backend.agent.markdown_scopes import get_minicode_config_home_dir
 from backend.atomic_io import atomic_write_text, canonical_file_path_key, file_mutation_locks
 from backend.conversations.models import utc_now_iso
-from backend.runtime_env import sanitized_git_env
+from backend.runtime_env import sanitized_git_env, worktree_safe_git_prefix
+
+
+def _run_safe_git_sync(
+    args: list[str],
+    *,
+    cwd: str | Path,
+    env: dict[str, str],
+    timeout: float,
+) -> subprocess.CompletedProcess[str]:
+    """Run an internal Git subprocess in its own process group and terminate the full tree on timeout."""
+    import signal
+
+    popen_kwargs: dict = {
+        "cwd": cwd,
+        "env": env,
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+    }
+    if os.name != "nt":
+        popen_kwargs["start_new_session"] = True
+    proc = subprocess.Popen(args, **popen_kwargs)
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout)
+        return subprocess.CompletedProcess(args, proc.returncode, stdout, stderr)
+    except subprocess.TimeoutExpired:
+        try:
+            if os.name != "nt":
+                os.killpg(proc.pid, signal.SIGKILL)
+            else:
+                proc.kill()
+        except OSError:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+        try:
+            proc.communicate(timeout=2)
+        except Exception:
+            pass
+        raise
 
 
 logger = logging.getLogger(__name__)
@@ -90,10 +137,18 @@ def resolve_worktree_repository(cwd: str | Path) -> WorktreeRepository | None:
     """Git's common directory identifies a repository across linked checkouts."""
     try:
         directory = Path(cwd).expanduser().resolve()
-        result = subprocess.run(
-            ["git", "rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel"],
-            cwd=directory, env=sanitized_git_env(), stdin=subprocess.DEVNULL,
-            capture_output=True, text=True, encoding="utf-8", timeout=10,
+        result = _run_safe_git_sync(
+            [
+                *worktree_safe_git_prefix(),
+                "--no-optional-locks",
+                "rev-parse",
+                "--path-format=absolute",
+                "--git-common-dir",
+                "--show-toplevel",
+            ],
+            cwd=directory,
+            env={**sanitized_git_env(directory), "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"},
+            timeout=10,
         )
         return _repository_from_git_result(result.returncode, result.stdout)
     except (OSError, ValueError, subprocess.TimeoutExpired):
@@ -257,6 +312,143 @@ def render_worktree_preference_context(preference: WorktreeCreationPreference) -
         "With never, create only on explicit request.</worktree_preference_guidance>")
 
 
+CODEX_THREAD_METADATA_FILENAME = "codex-thread.json"
+CODEX_THREAD_METADATA_VERSION = 1
+SPOTLIGHT_EXCLUDE_FILENAME = ".metadata_never_index"
+
+
+def ensure_spotlight_excluded(directory: Path) -> None:
+    """Create `.metadata_never_index` on macOS so Spotlight skips managed worktrees."""
+    if sys.platform != "darwin":
+        return
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        marker = directory / SPOTLIGHT_EXCLUDE_FILENAME
+        if not marker.exists():
+            marker.touch(exist_ok=True)
+    except OSError as exc:
+        logger.debug("Could not write %s in %s: %s", SPOTLIGHT_EXCLUDE_FILENAME, directory, exc)
+
+
+def allocate_codex_worktree_path(
+    repo_root: Path,
+    *,
+    root: Path | None = None,
+    bucket: str | None = None,
+) -> Path:
+    """Allocate a Codex-compatible `<managed_root>/<4-hex-bucket>/<repo_name>` checkout path."""
+    base_root = (root or managed_worktree_root()).resolve()
+    ensure_spotlight_excluded(base_root)
+    repo_name = repo_root.resolve().name or "repo"
+    for _ in range(32):
+        chosen_bucket = (bucket or secrets.token_hex(2)).lower()
+        bucket_dir = base_root / chosen_bucket
+        candidate = bucket_dir / repo_name
+        if not candidate.exists():
+            ensure_spotlight_excluded(bucket_dir)
+            return candidate
+        if bucket is not None:
+            raise FileExistsError(f"Worktree path already exists: {candidate}")
+    raise RuntimeError(f"Could not allocate unique worktree path under {base_root}")
+
+
+def _worktree_metadata_path(checkout: Path) -> Path | None:
+    from backend.runtime_env import worktree_safe_git_env, worktree_safe_git_prefix
+
+    resolved = checkout.expanduser().resolve()
+    if not resolved.exists():
+        return None
+    try:
+        res = _run_safe_git_sync(
+            [*worktree_safe_git_prefix(), "--no-optional-locks", "rev-parse", "--path-format=absolute", "--git-path", CODEX_THREAD_METADATA_FILENAME],
+            cwd=str(resolved),
+            env={**worktree_safe_git_env(resolved, disable_filters=False), "GIT_OPTIONAL_LOCKS": "0"},
+            timeout=15,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if res.returncode != 0:
+        return None
+    raw = (res.stdout or "").strip()
+    if not raw:
+        return None
+    target = Path(raw)
+    return target if target.is_absolute() else (resolved / target).resolve()
+
+
+def worktree_owner_thread_id(checkout: Path) -> str | None:
+    """Read Desktop/CLI-compatible `codex-thread.json` ownerThreadId from a worktree's gitdir."""
+    meta_path = _worktree_metadata_path(checkout)
+    if meta_path is None or not meta_path.is_file():
+        return None
+    try:
+        payload = json.loads(meta_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Invalid worktree owner metadata at {meta_path}: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise ValueError(f"Invalid worktree owner metadata at {meta_path}")
+    unknown = set(payload) - {"version", "ownerThreadId"}
+    if unknown or payload.get("version") != CODEX_THREAD_METADATA_VERSION:
+        raise ValueError(f"Invalid worktree owner metadata at {meta_path}")
+    owner = payload.get("ownerThreadId")
+    if not isinstance(owner, str) or not owner.strip():
+        raise ValueError(f"Invalid worktree owner metadata at {meta_path}")
+    return owner
+
+
+def bind_worktree_thread(checkout: Path, thread_id: str) -> Path:
+    """Atomically bind a managed worktree to `thread_id` via `codex-thread.json` (noclobber)."""
+    tid = str(thread_id or "").strip()
+    if not tid:
+        raise ValueError("worktree owner thread ID cannot be empty")
+    existing = worktree_owner_thread_id(checkout)
+    if existing is not None:
+        if existing == tid:
+            path = _worktree_metadata_path(checkout)
+            assert path is not None
+            return path
+        raise ValueError(f"worktree already belongs to thread {existing}")
+
+    meta_path = _worktree_metadata_path(checkout)
+    if meta_path is None:
+        raise RuntimeError(f"Could not resolve git metadata path for worktree {checkout}")
+    meta_path.parent.mkdir(parents=True, exist_ok=True)
+    body = json.dumps(
+        {"version": CODEX_THREAD_METADATA_VERSION, "ownerThreadId": tid},
+        ensure_ascii=False,
+    ).encode("utf-8")
+    tmp_path = meta_path.with_name(f".{CODEX_THREAD_METADATA_FILENAME}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+    try:
+        tmp_path.write_bytes(body)
+        try:
+            os.link(tmp_path, meta_path)
+        except FileExistsError:
+            current = worktree_owner_thread_id(checkout)
+            if current == tid:
+                return meta_path
+            raise ValueError("worktree was concurrently assigned to another thread")
+        except OSError:
+            # Fallback when hardlinks are unsupported on filesystem: O_CREAT | O_EXCL atomic create.
+            try:
+                fd = os.open(str(meta_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+                try:
+                    os.write(fd, body)
+                finally:
+                    os.close(fd)
+            except FileExistsError:
+                current = worktree_owner_thread_id(checkout)
+                if current == tid:
+                    return meta_path
+                raise ValueError("worktree was concurrently assigned to another thread")
+    finally:
+        try:
+            if tmp_path.exists():
+                tmp_path.unlink()
+        except OSError:
+            pass
+    return meta_path
+
+
 def default_worktree_root() -> Path:
     return (WORKTREE_PREFERENCES_FILE.parent / "worktrees").resolve()
 
@@ -301,6 +493,13 @@ def is_managed_worktree_path(path: Path, repo_root: Path) -> bool:
     legacy_root = (repo_root / ".minicode" / "worktrees").resolve()
     if path != legacy_root and path.is_relative_to(legacy_root):
         return True
+    current_root = managed_worktree_root()
+    if path != current_root and path.is_relative_to(current_root):
+        try:
+            if worktree_owner_thread_id(path) is not None:
+                return True
+        except ValueError:
+            pass
     with file_mutation_locks([MANAGED_WORKTREES_FILE]):
         return any(canonical_file_path_key(record["path"]) == canonical_file_path_key(path)
             and canonical_file_path_key(record["repo_root"]) == canonical_file_path_key(repo_root) for record in _read_registry())
@@ -310,6 +509,59 @@ def managed_worktree_record(path: Path) -> dict | None:
     with file_mutation_locks([MANAGED_WORKTREES_FILE]):
         return next((record for record in _read_registry()
             if canonical_file_path_key(record["path"]) == canonical_file_path_key(path)), None)
+
+
+def resolve_managed_worktree_repo_root(
+    worktree_path: str | Path | None,
+    *,
+    workspace_root: str | Path | None = None,
+) -> str:
+    """Resolve the owning source git repository root for any managed worktree path.
+
+    Handles modern Codex-layout pools (``~/.minicode/worktrees/<bucket>/<repo>``),
+    registered managed worktrees in ``managed-worktrees.json`` (even after the
+    checkout directory has been deleted), legacy ``<repo>/.minicode/worktrees/<id>``,
+    and existing linked git worktrees.
+    """
+    raw = str(worktree_path or "").strip()
+    if not raw or raw.startswith("file:"):
+        return ""
+    try:
+        candidate = Path(raw).expanduser().resolve(strict=False)
+    except OSError:
+        return ""
+    record = managed_worktree_record(candidate)
+    if record is not None:
+        repo_root = str(record.get("repo_root") or "").strip()
+        if repo_root:
+            try:
+                return str(Path(repo_root).expanduser().resolve(strict=False))
+            except OSError:
+                return repo_root
+    if (
+        len(candidate.parents) >= 3
+        and candidate.parent.name == "worktrees"
+        and candidate.parents[1].name == ".minicode"
+    ):
+        return str(candidate.parents[2])
+    if candidate.exists():
+        try:
+            from backend.agent.worktree import find_git_root
+
+            git_root = find_git_root(candidate)
+            if git_root is not None and canonical_file_path_key(git_root) != canonical_file_path_key(candidate):
+                return str(git_root.resolve(strict=False))
+        except Exception:
+            pass
+    ws_raw = str(workspace_root or "").strip()
+    if ws_raw and not ws_raw.startswith("file:"):
+        try:
+            ws_path = Path(ws_raw).expanduser().resolve(strict=False)
+            if canonical_file_path_key(ws_path) != canonical_file_path_key(candidate):
+                return str(ws_path)
+        except OSError:
+            pass
+    return ""
 
 
 def unregister_managed_worktree(path: Path) -> None:
@@ -333,9 +585,12 @@ def refresh_worktree_upstream(repo_root: Path) -> None:
     if get_worktree_preferences().upstream_refresh_mode == "never":
         return
     try:
-        result = subprocess.run(["git", "fetch", "--all", "--prune"], cwd=repo_root,
-            env={**sanitized_git_env(), "GIT_TERMINAL_PROMPT": "0"}, stdin=subprocess.DEVNULL,
-            capture_output=True, text=True, encoding="utf-8", timeout=30)
+        result = _run_safe_git_sync(
+            [*worktree_safe_git_prefix(), "--no-optional-locks", "fetch", "--all", "--prune"],
+            cwd=repo_root,
+            env={**sanitized_git_env(repo_root), "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"},
+            timeout=30,
+        )
     except (OSError, subprocess.TimeoutExpired) as error:
         logger.warning("Worktree upstream refresh did not complete: %s", error)
         return
@@ -415,8 +670,17 @@ def list_managed_worktrees(*, repository=None, ws_manager=None) -> list[dict]:
             reason = "live_workspace_resources"
         elif path in live_agent_paths:
             reason = "live_agent"
+        has_local_changes = False
+        try:
+            from backend.workspace.worktree import NotGitRepositoryError, WorktreeManager
+            from backend.sandbox.runner import SandboxUnavailableError
+
+            has_local_changes = WorktreeManager(repo_root).has_local_changes(path)
+        except (NotGitRepositoryError, OSError, subprocess.SubprocessError, SandboxUnavailableError):
+            has_local_changes = False
         results.append({**record, "conversation_ids": ids, "pinned": any(conversation.pinned for conversation in matches),
             "auto_cleanup_eligible": record.get("auto_cleanup_eligible", True),
+            "has_local_changes": has_local_changes,
             "last_used_at": max([record["last_used_at"], *(conversation.updated_at for conversation in matches)]),
             "can_remove": not reason, "protection_reason": reason})
     return sorted(results, key=lambda record: record["last_used_at"], reverse=True)
@@ -428,6 +692,7 @@ def remove_managed_worktree(
     repository=None,
     ws_manager=None,
     archive_conversations: bool = False,
+    force: bool = False,
 ) -> dict:
     from backend.agent.conversation_query_guard import conversation_query_guards
     from backend.conversations.repository import ConversationRepository
@@ -454,14 +719,38 @@ def remove_managed_worktree(
             dirty = manager.has_local_changes(target)
         except (NotGitRepositoryError, OSError, subprocess.SubprocessError, SandboxUnavailableError) as error:
             return {"removed": False, "error": f"Could not inspect worktree: {error}"}
-        if dirty:
+        if dirty and not force:
             return {"removed": False, "error": "Worktree has local changes"}
+        if manager._has_index_lock(target):
+            return {
+                "removed": False,
+                "reason_code": "index-locked",
+                "error": "Git's index is locked. Try again after the current Git operation finishes.",
+            }
         snapshot = manager.snapshot_worktree(target, branch=record["branch"], label="Before managed worktree cleanup")
         if snapshot is None:
-            return {"removed": False, "error": "Worktree snapshot failed"}
-        removal = manager.safe_remove_worktree(target, snapshot=False)
+            return {"removed": False, "reason_code": "snapshot-lookup-failed", "error": "Worktree snapshot failed"}
+        ok_lossless, verify_reason, verify_error = manager.verify_snapshot_lossless(
+            target,
+            snapshot.snapshot_sha,
+            include_ignored=True,
+            raw_worktree=bool(getattr(snapshot, "raw_worktree", False)),
+        )
+        if not ok_lossless:
+            return {
+                "removed": False,
+                "snapshot_id": snapshot.id,
+                "reason_code": verify_reason or "checkout-not-prunable",
+                "error": verify_error or "Worktree snapshot failed lossless verification",
+            }
+        removal = manager.safe_remove_worktree(target, force=force, snapshot=False)
         if not removal.removed:
-            return {"removed": False, "snapshot_id": snapshot.id, "error": removal.error}
+            return {
+                "removed": False,
+                "snapshot_id": snapshot.id,
+                "reason_code": removal.reason_code,
+                "error": removal.error,
+            }
         archived_conversation_ids: list[str] = []
         for conversation_id in record["conversation_ids"]:
             repository.thread_resources.add(conversation_id, "worktree_snapshot", snapshot.id, snapshot.to_dict())

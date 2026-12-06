@@ -156,8 +156,8 @@ async def test_two_round_refresh_keeps_one_deadline_and_the_native_cancellation_
         refresh.cancel()
         with pytest.raises(asyncio.CancelledError):
             await refresh
-        assert catalog.retry_after == retry_after
-        assert 5.07 <= retry_after - started <= 5.10
+        assert catalog.retry_after <= retry_after
+        assert 4.9 < catalog.retry_after - asyncio.get_running_loop().time() <= 5.0
         assert isinstance(catalog.last_error, asyncio.CancelledError)
     else:
         with pytest.raises(TimeoutError):

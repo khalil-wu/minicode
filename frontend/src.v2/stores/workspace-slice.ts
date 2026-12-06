@@ -1,5 +1,5 @@
 import type { StateCreator } from "zustand";
-import type { AppStore, PanelKind, PanelSlot, UISlice, WorkspaceSlice } from "./types";
+import type { AppStore, ConversationWorkbenchState, PanelKind, PanelSlot, UISlice, WorkspaceSlice } from "./types";
 import { clamp } from "../lib/clamp";
 import { rightPanelMaximumWidth, rightPanelWidthRatio } from "../shell/right-panel-width";
 import { desktop, isDesktop, openPath } from "../desktop/runtime";
@@ -29,9 +29,362 @@ import { draftWindowOwnerId } from "./draft-window-owner";
 import type { WorkspaceFileTab } from "./types";
 import { emptyConversationWorkbenchState } from "./ui-slice";
 import { findOwnedSideChatId } from "../chat/openSideChat";
+import { conversationTranscriptMembership } from "./conversation-transcript-cache";
 
 const normalizeEditorOpenPath = (path: string, workingDirectory = ""): string =>
   normalizeEditorPath(path, workingDirectory);
+
+export const MAX_INACTIVE_CONVERSATION_WORKBENCH_LRU = 8;
+export const MAX_INACTIVE_TERMINAL_SNAPSHOTS = 16;
+
+let workspaceLruAccessSeq = 0;
+const conversationWorkspaceAccess = new Map<string, number>();
+let pruningWorkspaceLru = false;
+let workspaceLruSubscriberInstalled = false;
+
+const touchConversationWorkspaceAccess = (conversationId: string | null | undefined): void => {
+  const id = typeof conversationId === "string" ? conversationId.trim() : "";
+  if (!id) return;
+  conversationWorkspaceAccess.set(id, ++workspaceLruAccessSeq);
+};
+
+const workbenchStateHasDraft = (wb: ConversationWorkbenchState | undefined): boolean => Boolean(
+  wb && (
+    wb.draft?.trim()
+    || (wb.attachments?.length ?? 0) > 0
+    || wb.quotedMessage
+    || wb.queuedEdit
+    || wb.retainedInputEdit
+    || (wb.selectedMentions?.length ?? 0) > 0
+    || (wb.selectedSkills?.length ?? 0) > 0
+  ),
+);
+
+const omitRecordBySet = <T,>(
+  record: Record<string, T> | undefined,
+  evictSet: ReadonlySet<string>,
+  shouldKeep?: (key: string, value: T) => boolean,
+): Record<string, T> | undefined => {
+  if (!record) return record;
+  let changed = false;
+  const next: Record<string, T> = {};
+  for (const [key, value] of Object.entries(record)) {
+    if (evictSet.has(key) && !(shouldKeep?.(key, value) ?? false)) {
+      changed = true;
+      continue;
+    }
+    next[key] = value;
+  }
+  return changed ? next : record;
+};
+
+const collectTrackedConversationIds = (state: AppStore): Set<string> => {
+  const ids = new Set<string>();
+  const addKeys = (record: Record<string, unknown> | undefined) => {
+    if (!record) return;
+    for (const key of Object.keys(record)) {
+      if (key) ids.add(key);
+    }
+  };
+  addKeys(state.conversationWorkbenchStates);
+  addKeys(state.conversationAgentStates);
+  addKeys(state.turnDiffs);
+  addKeys(state.terminalRemovalFeedbackByConversation);
+  addKeys(state.conversationHydration);
+  addKeys(state.conversationRecallTruncations);
+  addKeys(state.conversationStreaming);
+  addKeys(state.permissionRulesByConversation);
+  addKeys(state.checkpointsByConversation);
+  addKeys(state.runCheckpointsByConversation);
+  addKeys(state.checkpointResumeByConversation);
+  addKeys(state.guidelineReloadsByConversation);
+  addKeys(state.providerOAuthFlowsByConversation);
+  if (state.terminalSnapshots) {
+    for (const snapshot of Object.values(state.terminalSnapshots)) {
+      if (snapshot?.conversationId) ids.add(snapshot.conversationId);
+    }
+  }
+  if (state.fileBrowserRoots) {
+    for (const scopeKey of Object.keys(state.fileBrowserRoots)) {
+      if (scopeKey.startsWith("conversation:")) {
+        const owner = scopeKey.slice("conversation:".length);
+        if (owner) ids.add(owner);
+      }
+    }
+  }
+  return ids;
+};
+
+export const buildInactiveConversationPrunePatch = (
+  state: AppStore,
+  options?: {
+    maxInactive?: number;
+    preserveDrafts?: boolean;
+    evictedIds?: readonly string[];
+  },
+): { patch: Partial<AppStore>; evicted: string[] } => {
+  const maxInactive = Math.max(0, options?.maxInactive ?? MAX_INACTIVE_CONVERSATION_WORKBENCH_LRU);
+  const preserveDrafts = options?.preserveDrafts ?? true;
+  const activeConversationId = state.conversationId || null;
+  if (activeConversationId && !conversationWorkspaceAccess.has(activeConversationId)) {
+    touchConversationWorkspaceAccess(activeConversationId);
+  }
+
+  const terminatingOwners = new Set<string>();
+  for (const entry of Object.values(state.terminatingTerminalSessions ?? {})) {
+    if (entry?.conversationId) terminatingOwners.add(entry.conversationId);
+  }
+
+  const isPinned = (id: string): boolean => (
+    !id
+    || id === activeConversationId
+    || Boolean(state.conversationStreaming?.[id])
+    || Boolean(state.sideChats?.[id])
+    || terminatingOwners.has(id)
+  );
+
+  const trackedIds = collectTrackedConversationIds(state);
+  const inactiveCandidates = Array.from(trackedIds).filter((id) => !isPinned(id));
+
+  const conversationUpdatedAt = new Map(
+    (state.conversations ?? []).map((conversation) => [
+      conversation.id,
+      Date.parse(conversation.updatedAt || "") || 0,
+    ]),
+  );
+
+  const evictSet = new Set<string>();
+  if (options?.evictedIds?.length) {
+    for (const rawId of options.evictedIds) {
+      const id = rawId.trim();
+      if (id && !isPinned(id)) evictSet.add(id);
+    }
+  }
+
+  const remainingInactive = inactiveCandidates.filter((id) => !evictSet.has(id));
+  if (remainingInactive.length > maxInactive) {
+    remainingInactive.sort((left, right) => {
+      const leftAccess = conversationWorkspaceAccess.get(left) ?? 0;
+      const rightAccess = conversationWorkspaceAccess.get(right) ?? 0;
+      if (leftAccess !== rightAccess) return leftAccess - rightAccess;
+      const leftUpdated = conversationUpdatedAt.get(left) ?? 0;
+      const rightUpdated = conversationUpdatedAt.get(right) ?? 0;
+      if (leftUpdated !== rightUpdated) return leftUpdated - rightUpdated;
+      return left.localeCompare(right);
+    });
+    const overflowCount = remainingInactive.length - maxInactive;
+    for (let i = 0; i < overflowCount; i += 1) {
+      evictSet.add(remainingInactive[i]);
+    }
+  }
+
+  const patch: Partial<AppStore> = {};
+
+  if (evictSet.size > 0) {
+    const prevWorkbench = state.conversationWorkbenchStates ?? {};
+    let wbChanged = false;
+    const nextWorkbench: Record<string, ConversationWorkbenchState> = {};
+    for (const [id, wb] of Object.entries(prevWorkbench)) {
+      if (!evictSet.has(id)) {
+        nextWorkbench[id] = wb;
+        continue;
+      }
+      if (preserveDrafts && workbenchStateHasDraft(wb)) {
+        const hasHeavyNonDraftCache = (wb.terminalSessions?.length ?? 0) > 0
+          || wb.activeTerminalSessionId !== null
+          || wb.diffReview !== null;
+        if (hasHeavyNonDraftCache) {
+          wbChanged = true;
+          nextWorkbench[id] = {
+            ...wb,
+            terminalSessions: [],
+            activeTerminalSessionId: null,
+            diffReview: null,
+          };
+        } else {
+          nextWorkbench[id] = wb;
+        }
+      } else {
+        wbChanged = true;
+      }
+    }
+    if (wbChanged) patch.conversationWorkbenchStates = nextWorkbench;
+
+    const nextAgentStates = omitRecordBySet(state.conversationAgentStates, evictSet);
+    if (nextAgentStates && nextAgentStates !== state.conversationAgentStates) {
+      patch.conversationAgentStates = nextAgentStates;
+    }
+
+    const nextTurnDiffs = omitRecordBySet(state.turnDiffs, evictSet, (id) => Boolean(state.sideChats?.[id]));
+    if (nextTurnDiffs && nextTurnDiffs !== state.turnDiffs) {
+      patch.turnDiffs = nextTurnDiffs;
+    }
+
+    const nextRemovalFeedback = omitRecordBySet(state.terminalRemovalFeedbackByConversation, evictSet);
+    if (nextRemovalFeedback && nextRemovalFeedback !== state.terminalRemovalFeedbackByConversation) {
+      patch.terminalRemovalFeedbackByConversation = nextRemovalFeedback;
+    }
+
+    const prevBrowserRoots = state.fileBrowserRoots ?? {};
+    let rootsChanged = false;
+    const nextBrowserRoots: Record<string, string> = {};
+    for (const [scopeKey, rootPath] of Object.entries(prevBrowserRoots)) {
+      if (scopeKey.startsWith("conversation:") && evictSet.has(scopeKey.slice("conversation:".length))) {
+        rootsChanged = true;
+        continue;
+      }
+      nextBrowserRoots[scopeKey] = rootPath;
+    }
+    if (rootsChanged) patch.fileBrowserRoots = nextBrowserRoots;
+
+    const nextMessages = omitRecordBySet(state.conversationMessages, evictSet);
+    if (nextMessages && nextMessages !== state.conversationMessages) patch.conversationMessages = nextMessages;
+
+    const nextHistoryPages = omitRecordBySet(state.conversationHistoryPages, evictSet);
+    if (nextHistoryPages && nextHistoryPages !== state.conversationHistoryPages) patch.conversationHistoryPages = nextHistoryPages;
+
+    const nextStreaming = omitRecordBySet(state.conversationStreaming, evictSet, (_id, running) => Boolean(running));
+    if (nextStreaming && nextStreaming !== state.conversationStreaming) patch.conversationStreaming = nextStreaming;
+
+    const nextHydration = omitRecordBySet(state.conversationHydration, evictSet);
+    if (nextHydration && nextHydration !== state.conversationHydration) patch.conversationHydration = nextHydration;
+
+    const nextRecallTruncations = omitRecordBySet(state.conversationRecallTruncations, evictSet);
+    if (nextRecallTruncations && nextRecallTruncations !== state.conversationRecallTruncations) {
+      patch.conversationRecallTruncations = nextRecallTruncations;
+    }
+
+    const nextPermissionRules = omitRecordBySet(state.permissionRulesByConversation, evictSet);
+    if (nextPermissionRules && nextPermissionRules !== state.permissionRulesByConversation) {
+      patch.permissionRulesByConversation = nextPermissionRules;
+    }
+
+    const nextCheckpoints = omitRecordBySet(state.checkpointsByConversation, evictSet);
+    if (nextCheckpoints && nextCheckpoints !== state.checkpointsByConversation) {
+      patch.checkpointsByConversation = nextCheckpoints;
+    }
+
+    const nextRunCheckpoints = omitRecordBySet(state.runCheckpointsByConversation, evictSet);
+    if (nextRunCheckpoints && nextRunCheckpoints !== state.runCheckpointsByConversation) {
+      patch.runCheckpointsByConversation = nextRunCheckpoints;
+    }
+
+    const nextCheckpointResume = omitRecordBySet(state.checkpointResumeByConversation, evictSet);
+    if (nextCheckpointResume && nextCheckpointResume !== state.checkpointResumeByConversation) {
+      patch.checkpointResumeByConversation = nextCheckpointResume;
+    }
+
+    const nextGuidelineReloads = omitRecordBySet(state.guidelineReloadsByConversation, evictSet);
+    if (nextGuidelineReloads && nextGuidelineReloads !== state.guidelineReloadsByConversation) {
+      patch.guidelineReloadsByConversation = nextGuidelineReloads;
+    }
+
+    const nextOAuthFlows = omitRecordBySet(state.providerOAuthFlowsByConversation, evictSet);
+    if (nextOAuthFlows && nextOAuthFlows !== state.providerOAuthFlowsByConversation) {
+      patch.providerOAuthFlowsByConversation = nextOAuthFlows;
+    }
+  }
+
+  // Always prune evicted or excess inactive terminalSnapshots so large terminal
+  // output buffers never accumulate unboundedly across conversation switches.
+  const prevSnapshots = state.terminalSnapshots ?? {};
+  const snapshotEntries = Object.entries(prevSnapshots);
+  if (snapshotEntries.length > 0) {
+    let snapshotsChanged = false;
+    const retainedEntries: Array<[string, AppStore["terminalSnapshots"][string]]> = [];
+    const inactiveEntries: Array<[string, AppStore["terminalSnapshots"][string]]> = [];
+    for (const [sessionId, snapshot] of snapshotEntries) {
+      const owner = snapshot?.conversationId || "";
+      const isTerminating = Boolean(state.terminatingTerminalSessions?.[sessionId]);
+      const isPinnedSnapshot = !owner
+        || owner === activeConversationId
+        || Boolean(state.conversationStreaming?.[owner])
+        || isTerminating;
+      if (!isPinnedSnapshot && evictSet.has(owner)) {
+        snapshotsChanged = true;
+        continue;
+      }
+      if (isPinnedSnapshot) retainedEntries.push([sessionId, snapshot]);
+      else inactiveEntries.push([sessionId, snapshot]);
+    }
+    if (inactiveEntries.length > MAX_INACTIVE_TERMINAL_SNAPSHOTS) {
+      inactiveEntries.sort((left, right) => (left[1]?.capturedAt ?? 0) - (right[1]?.capturedAt ?? 0));
+      const dropCount = inactiveEntries.length - MAX_INACTIVE_TERMINAL_SNAPSHOTS;
+      inactiveEntries.splice(0, dropCount);
+      snapshotsChanged = true;
+    }
+    if (snapshotsChanged) {
+      patch.terminalSnapshots = Object.fromEntries([...retainedEntries, ...inactiveEntries]);
+    }
+  }
+
+  const evicted = Array.from(evictSet);
+  for (const id of evicted) {
+    conversationWorkspaceAccess.delete(id);
+  }
+  return { patch, evicted };
+};
+
+const installWorkspaceLruSubscriber = (): void => {
+  if (workspaceLruSubscriberInstalled) return;
+  workspaceLruSubscriberInstalled = true;
+  queueMicrotask(() => {
+    void import("./index").then(({ useAppStore }) => {
+      const initial = useAppStore.getState();
+      if (initial.conversationId) touchConversationWorkspaceAccess(initial.conversationId);
+      useAppStore.subscribe((state, previous) => {
+        if (pruningWorkspaceLru) return;
+        if (state.conversationId && state.conversationId !== previous.conversationId) {
+          touchConversationWorkspaceAccess(state.conversationId);
+        }
+        if (previous.conversationId && state.conversationId !== previous.conversationId) {
+          touchConversationWorkspaceAccess(previous.conversationId);
+        }
+        const removedMessageOwners: string[] = [];
+        if (
+          state.conversationMessages !== previous.conversationMessages
+          && conversationTranscriptMembership(state.conversationMessages) !== conversationTranscriptMembership(previous.conversationMessages)
+        ) {
+          for (const prevId of Object.keys(previous.conversationMessages ?? {})) {
+            if (!(prevId in (state.conversationMessages ?? {}))
+              && prevId !== state.conversationId
+              && !state.conversationStreaming?.[prevId]) {
+              removedMessageOwners.push(prevId);
+            }
+          }
+        }
+        const mapsChanged = state.conversationId !== previous.conversationId
+          || state.conversationWorkbenchStates !== previous.conversationWorkbenchStates
+          || state.conversationAgentStates !== previous.conversationAgentStates
+          || state.turnDiffs !== previous.turnDiffs
+          || state.terminalSnapshots !== previous.terminalSnapshots
+          || state.terminalRemovalFeedbackByConversation !== previous.terminalRemovalFeedbackByConversation
+          || state.fileBrowserRoots !== previous.fileBrowserRoots
+          || removedMessageOwners.length > 0;
+        if (!mapsChanged) return;
+        const trackedCount = Object.keys(state.conversationWorkbenchStates ?? {}).length
+          + Object.keys(state.conversationAgentStates ?? {}).length
+          + Object.keys(state.turnDiffs ?? {}).length
+          + Object.keys(state.terminalSnapshots ?? {}).length
+          + Object.keys(state.terminalRemovalFeedbackByConversation ?? {}).length;
+        if (removedMessageOwners.length === 0 && trackedCount <= MAX_INACTIVE_CONVERSATION_WORKBENCH_LRU) return;
+        const { patch } = buildInactiveConversationPrunePatch(state, {
+          preserveDrafts: true,
+          ...(removedMessageOwners.length > 0 ? { evictedIds: removedMessageOwners } : {}),
+        });
+        if (Object.keys(patch).length === 0) return;
+        pruningWorkspaceLru = true;
+        try {
+          useAppStore.setState(patch);
+        } finally {
+          pruningWorkspaceLru = false;
+        }
+      });
+    }).catch(() => {
+      workspaceLruSubscriberInstalled = false;
+    });
+  });
+};
 
 const DEFAULT_APP_EXTENSIONS = new Set(["doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp"]);
 
@@ -59,12 +412,29 @@ export const createWorkspaceSlice: StateCreator<AppStore, [], [], WorkspaceSlice
   const filesStorageKey = `minicode.workspaceFiles.${draftWindowOwnerId()}`;
   const saveFiles = (tabs: WorkspaceFileTab[]) => { writeLS(filesStorageKey, JSON.stringify(tabs)); return tabs; };
   const storedFileTabs = safeJsonParse<unknown>(readLS(filesStorageKey) ?? "[]", []);
+  let bottomDockWasOpenBeforeHide = false;
+  installWorkspaceLruSubscriber();
   return {
     ...layout,
-    initializeWorkspaceView: (conversationId, fullView) => set(state => state.conversationWorkbenchStates[conversationId] ? state : ({
-      conversationWorkbenchStates: { ...state.conversationWorkbenchStates,
-        [conversationId]: { ...emptyConversationWorkbenchState(), rightPanelExpanded: fullView } },
-    })),
+    showBottomPanel: true,
+    initializeWorkspaceView: (conversationId, fullView) => {
+      touchConversationWorkspaceAccess(conversationId);
+      set(state => {
+        if (state.conversationWorkbenchStates[conversationId]) return state;
+        const nextWorkbenchStates = {
+          ...state.conversationWorkbenchStates,
+          [conversationId]: { ...emptyConversationWorkbenchState(), rightPanelExpanded: fullView },
+        };
+        const { patch } = buildInactiveConversationPrunePatch(
+          { ...state, conversationWorkbenchStates: nextWorkbenchStates },
+          { preserveDrafts: true },
+        );
+        return {
+          conversationWorkbenchStates: nextWorkbenchStates,
+          ...patch,
+        };
+      });
+    },
     workspaceFileTabs: Array.isArray(storedFileTabs) ? storedFileTabs as WorkspaceFileTab[] : [],
     fileBrowserRoots: {},
     pendingWorkspaceFileTabId: null,
@@ -223,13 +593,42 @@ export const createWorkspaceSlice: StateCreator<AppStore, [], [], WorkspaceSlice
       writeLS(LS.layout.dockHeight, String(v));
       set({ dockHeight: v });
     },
+    setShowBottomPanel: (show) =>
+      set((s) => {
+        if (s.showBottomPanel === show) {
+          return !show && !s.dockCollapsed ? { dockCollapsed: true } : s;
+        }
+        if (!show) {
+          bottomDockWasOpenBeforeHide = !s.dockCollapsed;
+          return { showBottomPanel: false, dockCollapsed: true };
+        }
+        const shouldRestoreOpen = bottomDockWasOpenBeforeHide;
+        bottomDockWasOpenBeforeHide = false;
+        return {
+          showBottomPanel: true,
+          ...(shouldRestoreOpen ? { dockCollapsed: false } : {}),
+        };
+      }),
     toggleDock: () =>
       set((s) => {
+        if (!s.showBottomPanel) {
+          bottomDockWasOpenBeforeHide = false;
+          if (!s.dockCollapsed) writeLS(LS.layout.dockCollapsed, "1");
+          return s.dockCollapsed ? s : { dockCollapsed: true };
+        }
         const next = !s.dockCollapsed;
         writeLS(LS.layout.dockCollapsed, next ? "1" : "0");
         return { dockCollapsed: next };
       }),
     openBottomTab: (t) => {
+      const current = get();
+      if (!current.showBottomPanel) {
+        if (t === "terminal") {
+          current.setRightStackTab("terminal");
+        }
+        if (!current.dockCollapsed) set({ dockCollapsed: true });
+        return;
+      }
       writeLS(LS.layout.dockTab, t);
       writeLS(LS.layout.dockCollapsed, "0");
       set((state) => {
@@ -246,13 +645,14 @@ export const createWorkspaceSlice: StateCreator<AppStore, [], [], WorkspaceSlice
     },
     openTerminal: () => {
       const state = get();
-      if (state.defaultTerminalLocation === "right") {
+      const effectiveLocation = state.showBottomPanel ? state.defaultTerminalLocation : "right";
+      if (effectiveLocation === "right") {
         const maximized = state.appMode === "code" ? state.panelSlots.find(slot => slot.maximized) : undefined;
         if (maximized) {
           state.togglePanelMaximized(maximized.id);
           set({ rightPanelExpanded: false });
         }
-        if (state.activeBottomTab === "terminal") state.closeBottomDock();
+        if (state.activeBottomTab === "terminal" && !state.dockCollapsed) state.closeBottomDock();
         state.setRightStackTab("terminal");
       } else {
         if (state.rightPanelOpen && state.rightStackTab === "terminal") {
@@ -264,13 +664,15 @@ export const createWorkspaceSlice: StateCreator<AppStore, [], [], WorkspaceSlice
     },
     toggleTerminal: () => {
       const state = get();
-      if (state.defaultTerminalLocation === "right" && state.rightPanelOpen && state.rightStackTab === "terminal"
+      const effectiveLocation = state.showBottomPanel ? state.defaultTerminalLocation : "right";
+      if (effectiveLocation === "right" && state.rightPanelOpen && state.rightStackTab === "terminal"
         && !(state.appMode === "code" && state.panelSlots.some(slot => slot.maximized))) state.toggleRightPanel();
-      else if (state.defaultTerminalLocation === "bottom" && !state.rightPanelExpanded
+      else if (effectiveLocation === "bottom" && !state.rightPanelExpanded
         && !(state.appMode === "code" && state.panelSlots.some(slot => slot.maximized)) && !state.dockCollapsed && state.activeBottomTab === "terminal") state.closeBottomDock();
       else state.openTerminal();
     },
     closeBottomDock: () => {
+      bottomDockWasOpenBeforeHide = false;
       writeLS(LS.layout.dockCollapsed, "1");
       set({ dockCollapsed: true });
     },
@@ -437,11 +839,16 @@ export const createWorkspaceSlice: StateCreator<AppStore, [], [], WorkspaceSlice
       set((s) => {
         const currentConversationId = s.conversationId || "";
         const ownedSessions = currentConversationId
-          ? sessions.filter((session) => session.conversationId === currentConversationId).map((session) => ({
-            ...session,
-            rawShellTitle: session.rawShellTitle ?? s.terminalSessions.find((item) =>
-              item.id === session.id && item.conversationId === session.conversationId)?.rawShellTitle,
-          }))
+          ? sessions.filter((session) => session.conversationId === currentConversationId).map((session) => {
+            const existing = s.terminalSessions.find((item) =>
+              item.id === session.id && item.conversationId === session.conversationId);
+            return {
+              ...session,
+              rawShellTitle: session.rawShellTitle ?? existing?.rawShellTitle,
+              sessionKind: session.sessionKind ?? existing?.sessionKind,
+              taskLabel: session.taskLabel ?? existing?.taskLabel,
+            };
+          })
           : [];
         const savedActiveTerminalSessionId = currentConversationId
           ? s.conversationWorkbenchStates?.[currentConversationId]?.activeTerminalSessionId ?? null
@@ -483,12 +890,21 @@ export const createWorkspaceSlice: StateCreator<AppStore, [], [], WorkspaceSlice
         };
       }),
     upsertTerminalSnapshot: (snapshot) =>
-      set((s) => ({
-        terminalSnapshots: {
+      set((s) => {
+        touchConversationWorkspaceAccess(snapshot.conversationId);
+        const nextSnapshots = {
           ...s.terminalSnapshots,
           [snapshot.id]: snapshot,
-        },
-      })),
+        };
+        const { patch } = buildInactiveConversationPrunePatch(
+          { ...s, terminalSnapshots: nextSnapshots },
+          { preserveDrafts: true },
+        );
+        return {
+          terminalSnapshots: nextSnapshots,
+          ...patch,
+        };
+      }),
     removeTerminalSession: (id) =>
       set((s) => {
         const terminalSessions = s.terminalSessions.filter((session) => session.id !== id);
@@ -579,7 +995,11 @@ export const createWorkspaceSlice: StateCreator<AppStore, [], [], WorkspaceSlice
       });
       const current = get();
       if (current.conversationId !== targetOwner) return;
-      if (feedback.hostLocation === "bottom" && (current.dockCollapsed || current.activeBottomTab !== "terminal")) {
+      if (feedback.hostLocation === "bottom" && !current.showBottomPanel) {
+        if (!current.rightPanelOpen || current.rightStackTab !== "terminal") {
+          current.setRightStackTab("terminal");
+        }
+      } else if (feedback.hostLocation === "bottom" && (current.dockCollapsed || current.activeBottomTab !== "terminal")) {
         current.openBottomTab("terminal");
       } else if (feedback.hostLocation === "right" && (!current.rightPanelOpen || current.rightStackTab !== "terminal")) {
         current.setRightStackTab("terminal");
@@ -739,5 +1159,18 @@ export const createWorkspaceSlice: StateCreator<AppStore, [], [], WorkspaceSlice
     setScheduledTasks: (tasks) => set({ scheduledTasks: tasks }),
     scheduledTaskRuns: [],
     setScheduledTaskRuns: (runs) => set({ scheduledTaskRuns: runs }),
+    pruneInactiveConversationState: (options) => {
+      const current = get();
+      const { patch, evicted } = buildInactiveConversationPrunePatch(current, options);
+      if (Object.keys(patch).length > 0) {
+        pruningWorkspaceLru = true;
+        try {
+          set(patch);
+        } finally {
+          pruningWorkspaceLru = false;
+        }
+      }
+      return evicted;
+    },
   };
 };

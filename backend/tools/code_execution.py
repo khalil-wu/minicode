@@ -3,15 +3,98 @@ from __future__ import annotations
 
 import base64
 import json
+import math
+import re
+from copy import deepcopy
 from dataclasses import asdict, replace
+from typing import Any
 
 from backend.agent.message import AgentEvent
 from backend.agent.code_execution_output import code_mode_model_output
 from backend.async_cleanup import to_thread_cancel_safe
 from backend.llm.source_context_metadata import source_context_metadata
-from backend.mcp.result_projection import truncate_history_output
+from backend.mcp.result_projection import truncate_history_output, truncate_output_items
 from backend.permissions.context import ToolExecutionContext
-from backend.tools.base import BaseTool, ToolResult, ToolSchema, artifact_owner_workspace_root, validate_tool_input
+from backend.tools.base import BaseTool, ToolCallFailed, ToolResult, ToolSchema, artifact_owner_workspace_root, validate_tool_input
+
+# Codex code-mode-protocol/src/host/mod.rs & code-mode-runtime/src/output/output_collection.rs
+BOUNDED_OUTPUT_MAX_BYTES = 1024 * 1024
+BOUNDED_OUTPUT_MAX_IMAGE_BYTES = 8 * 1024 * 1024
+BOUNDED_OUTPUT_MAX_AUDIO_BYTES = 62 * 1024 * 1024
+BOUNDED_OUTPUT_MAX_ITEMS = 32 * 1024
+CODE_MODE_OMISSION_PREFIX = "[Code Mode session output limit reached: "
+_OMISSION_MEDIA_RE = re.compile(
+    r"discarded\s+\d+\s+text segments,\s+(\d+)\s+images,\s+(\d+)\s+audio items\]$"
+)
+
+
+def _is_collector_omission_item(item: dict[str, Any]) -> bool:
+    return (
+        isinstance(item, dict)
+        and item.get("type") == "input_text"
+        and isinstance(item.get("text"), str)
+        and item["text"].startswith(CODE_MODE_OMISSION_PREFIX)
+    )
+
+
+def _omission_dropped_media(text: str) -> bool:
+    match = _OMISSION_MEDIA_RE.search(text)
+    if match is None:
+        return False
+    return int(match.group(1)) > 0 or int(match.group(2)) > 0
+
+
+def _budget_code_mode_output(
+    items: list[dict[str, Any]],
+    *,
+    status: str,
+    wall_time: float,
+    max_tokens: int,
+    original_supported: bool,
+) -> list[dict[str, Any]]:
+    """Apply outer observation token budget while preserving collector omissions (output_render.rs)."""
+    if not any(_is_collector_omission_item(item) for item in items):
+        return code_mode_model_output(
+            items,
+            status=status,
+            wall_time=wall_time,
+            max_tokens=max_tokens,
+            original_supported=original_supported,
+        )
+    content: list[dict[str, Any]] = []
+    notices: list[tuple[int, dict[str, Any]]] = []
+    dropped_media = False
+    for item in items:
+        if _is_collector_omission_item(item):
+            if _omission_dropped_media(item["text"]):
+                dropped_media = True
+            notices.append((len(content), deepcopy(item)))
+        else:
+            copied = deepcopy(item)
+            if copied.get("type") == "input_image" and copied.get("detail") == "original" and not original_supported:
+                copied["detail"] = "high"
+            content.append(copied)
+    if dropped_media:
+        budgeted_body = truncate_output_items(content, "tokens", max_tokens)
+        rounded_time = math.floor(wall_time * 10 + 0.5) / 10
+        header = {"type": "input_text", "text": f"{status}\nWall time {rounded_time:.1f} seconds\nOutput:\n"}
+    else:
+        budgeted = code_mode_model_output(
+            content,
+            status=status,
+            wall_time=wall_time,
+            max_tokens=max_tokens,
+            original_supported=original_supported,
+        )
+        header = budgeted[0]
+        budgeted_body = budgeted[1:]
+    if len(budgeted_body) == len(content):
+        merged = list(budgeted_body)
+        for index, notice in reversed(notices):
+            merged.insert(min(index, len(merged)), notice)
+        return [header, *merged]
+    # Outer token truncation collapsed or reduced items: preserve every collector omission notice outside the budget.
+    return [header, *budgeted_body, *(notice for _, notice in notices)]
 
 
 async def _present_result(result: ToolResult, context: ToolExecutionContext, max_tokens: int, operation: str) -> ToolResult:
@@ -23,10 +106,18 @@ async def _present_result(result: ToolResult, context: ToolExecutionContext, max
         policy = model_info.truncation_policy if model_info is not None else getattr(settings, "truncation_policy", None)
         if policy is None:
             policy = source_context_metadata(context.llm.model_id().rsplit("/", 1)[-1])["truncation_policy"]
-        native = code_mode_model_output(result.code_mode_output,
-            status=result.runtime_metadata["code_mode_status"], wall_time=result.runtime_metadata["code_mode_wall_time_seconds"],
-            max_tokens=max_tokens, original_supported=original_supported)
-        result = replace(result, code_mode_output=truncate_history_output(native, policy))
+        native = _budget_code_mode_output(
+            result.code_mode_output,
+            status=result.runtime_metadata["code_mode_status"],
+            wall_time=result.runtime_metadata["code_mode_wall_time_seconds"],
+            max_tokens=max_tokens,
+            original_supported=original_supported,
+        )
+        omission_notices = [item for item in native if _is_collector_omission_item(item)]
+        truncated = truncate_history_output(native, policy)
+        if omission_notices and not any(_is_collector_omission_item(item) for item in truncated):
+            truncated = [*truncated, *omission_notices]
+        result = replace(result, code_mode_output=truncated)
     # The UI receipt preserves leaf provenance separately from the ordered
     # model body. A large display receipt points to its original artifact.
     max_chars = max_tokens * 4
@@ -85,6 +176,66 @@ async def _present_result(result: ToolResult, context: ToolExecutionContext, max
     return replace(result, images=presented_images) if presented_images else result
 
 
+_CODE_MODE_PRAGMA_PREFIX = "// @exec:"
+_CODE_MODE_PRAGMA_ALLOWED_KEYS = frozenset({"yield_time_ms", "max_output_tokens"})
+_MAX_JS_SAFE_INTEGER = 9007199254740991
+
+
+def parse_exec_source(raw_code: Any) -> tuple[str, dict[str, int], str | None]:
+    """Parse optional leading `// @exec: {...}` pragma matching Codex description.rs."""
+    if not isinstance(raw_code, str) or not raw_code.strip():
+        return (
+            "",
+            {},
+            'exec expects raw JavaScript source text (non-empty). Provide JS only, optionally with first-line `// @exec: {"yield_time_ms": 10000, "max_output_tokens": 1000}`.',
+        )
+    first_line, sep, rest = raw_code.partition("\n")
+    trimmed = first_line.lstrip()
+    if not trimmed.startswith(_CODE_MODE_PRAGMA_PREFIX):
+        return raw_code, {}, None
+    if not sep or not rest.strip():
+        return "", {}, "exec pragma must be followed by JavaScript source on subsequent lines"
+    directive = trimmed[len(_CODE_MODE_PRAGMA_PREFIX):].strip()
+    if not directive:
+        return (
+            "",
+            {},
+            "exec pragma must be a JSON object with supported fields `yield_time_ms` and `max_output_tokens`",
+        )
+    try:
+        parsed = json.loads(directive)
+    except json.JSONDecodeError as exc:
+        return (
+            "",
+            {},
+            f"exec pragma must be valid JSON with supported fields `yield_time_ms` and `max_output_tokens`: {exc}",
+        )
+    if not isinstance(parsed, dict):
+        return (
+            "",
+            {},
+            "exec pragma must be a JSON object with supported fields `yield_time_ms` and `max_output_tokens`",
+        )
+    options: dict[str, int] = {}
+    for key, value in parsed.items():
+        if key not in _CODE_MODE_PRAGMA_ALLOWED_KEYS:
+            return (
+                "",
+                {},
+                f"exec pragma only supports `yield_time_ms` and `max_output_tokens`; got `{key}`",
+            )
+        if value is None:
+            continue
+        if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= _MAX_JS_SAFE_INTEGER:
+            return (
+                "",
+                {},
+                f"exec pragma field `{key}` must be a non-negative safe integer",
+            )
+        options[key] = value
+    return rest, options, None
+
+
 class ToolExecTool(BaseTool):
     name = "tool_exec"
     read_only = True
@@ -128,15 +279,32 @@ class ToolExecTool(BaseTool):
     async def execute(self, args, context: ToolExecutionContext | None = None) -> ToolResult:
         if context is None or context.run_context is None or context.run_context.code_execution is None:
             return ToolResult("tool_exec requires a QueryEngine-owned code runtime.", is_error=True, status="failed")
-        first = args["code"].splitlines()[0].strip()
-        if first.startswith("// @exec:"):
-            options = json.loads(first[len("// @exec:"):])
-            args = {**args, **options, "code": args["code"]}
-            error = validate_tool_input(self, args)
+        parsed_code, pragma_options, pragma_error = parse_exec_source(args.get("code"))
+        if pragma_error:
+            return ToolResult(
+                pragma_error,
+                is_error=True,
+                status="failed",
+                tool_call_outcome=ToolCallFailed(handler_executed=True),
+            )
+        merged_args = {**args, **pragma_options, "code": parsed_code}
+        if pragma_options:
+            error = validate_tool_input(self, merged_args)
             if error:
-                return ToolResult(error, is_error=True, status="failed")
-        result = await context.run_context.code_execution.execute(args["code"], context, yield_time_ms=args.get("yield_time_ms", 10000))
-        return await _present_result(result, context, args.get("max_output_tokens", 10000), self.name)
+                return ToolResult(
+                    error,
+                    is_error=True,
+                    status="failed",
+                    tool_call_outcome=ToolCallFailed(handler_executed=True),
+                )
+        max_output_tokens = merged_args.get("max_output_tokens", 10000)
+        result = await context.run_context.code_execution.execute(
+            merged_args["code"],
+            context,
+            yield_time_ms=merged_args.get("yield_time_ms", 10000),
+            max_output_tokens=max_output_tokens,
+        )
+        return await _present_result(result, context, max_output_tokens, self.name)
 
 
 class ToolWaitTool(BaseTool):

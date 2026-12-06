@@ -12,6 +12,7 @@ import { requestNextEditPrediction, type NextEditPrediction } from "./editorInli
 interface NextEditEditorLike {
   getModel?: () => {
     getValue?: () => string;
+    getVersionId?: () => number;
     getLineCount: () => number;
     getLineMaxColumn: (line: number) => number;
     isDisposed?: () => boolean;
@@ -20,6 +21,7 @@ interface NextEditEditorLike {
   revealLineInCenter?: (line: number) => void;
   setPosition?: (pos: { lineNumber: number; column: number }) => void;
   focus?: () => void;
+  pushUndoStop?: () => unknown;
   executeEdits?: (
     source: string,
     edits: Array<{
@@ -27,8 +29,30 @@ interface NextEditEditorLike {
       text: string;
       forceMoveMarkers?: boolean;
     }>,
-  ) => void;
+  ) => boolean | void;
   createDecorationsCollection?: (decorations: unknown[]) => { set: (d: unknown[]) => void; clear: () => void };
+}
+
+interface PredictionOrigin {
+  path: string;
+  workingDirectory: string;
+  versionId: number | null;
+  sourceText: string;
+}
+
+function isModelAtOrigin(
+  model: NonNullable<ReturnType<NonNullable<NextEditEditorLike["getModel"]>>>,
+  origin: PredictionOrigin,
+  fallbackContent: string | undefined,
+): boolean {
+  if (model.isDisposed?.()) return false;
+  if (origin.versionId !== null && typeof model.getVersionId === "function") {
+    return model.getVersionId() === origin.versionId;
+  }
+  if (typeof model.getValue === "function") {
+    return model.getValue() === origin.sourceText;
+  }
+  return fallbackContent === undefined || fallbackContent === origin.sourceText;
 }
 
 export function buildNextEditAtomRange(
@@ -92,32 +116,83 @@ export function useNextEditPrediction({
   const [prediction, setPrediction] = useState<(NextEditPrediction & { originalText: string }) | null>(null);
   const [loading, setLoading] = useState(false);
   const controllerRef = useRef<AbortController | null>(null);
+  const chainTimerRef = useRef<number | null>(null);
+  const requestSeqRef = useRef(0);
+  const mountedRef = useRef(true);
   const recentEditsRef = useRef<string[]>([]);
   const suppressClearOnApplyRef = useRef(false);
+  const appliedTextRef = useRef<string | null>(null);
+  const prevContentRef = useRef<string | undefined>(content);
   const predictionPathRef = useRef<string | undefined>(undefined);
+  const predictionOriginRef = useRef<PredictionOrigin | null>(null);
+
+  const clearChainTimer = useCallback(() => {
+    if (chainTimerRef.current !== null) {
+      window.clearTimeout(chainTimerRef.current);
+      chainTimerRef.current = null;
+    }
+  }, []);
 
   const dismiss = useCallback(() => {
+    requestSeqRef.current += 1;
+    clearChainTimer();
     controllerRef.current?.abort();
     controllerRef.current = null;
-    setLoading(false);
-    setPrediction(null);
-  }, []);
+    suppressClearOnApplyRef.current = false;
+    appliedTextRef.current = null;
+    predictionPathRef.current = undefined;
+    predictionOriginRef.current = null;
+    if (mountedRef.current) {
+      setLoading(false);
+      setPrediction(null);
+    }
+  }, [clearChainTimer]);
+
+  const hasPending = useCallback(
+    () => Boolean(controllerRef.current || chainTimerRef.current !== null),
+    [],
+  );
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      requestSeqRef.current += 1;
+      clearChainTimer();
+      controllerRef.current?.abort();
+      controllerRef.current = null;
+      predictionPathRef.current = undefined;
+      predictionOriginRef.current = null;
+    };
+  }, [clearChainTimer]);
 
   useEffect(() => {
     recentEditsRef.current = [];
+    prevContentRef.current = content;
     dismiss();
+    // Only reset history/state on path or workspace transitions, not on content edits.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [path, workingDirectory, dismiss]);
 
   useEffect(() => {
+    if (!enabled || readOnly) {
+      dismiss();
+    }
+  }, [enabled, readOnly, dismiss]);
+
+  useEffect(() => {
+    if (prevContentRef.current === content) return;
+    prevContentRef.current = content;
     if (suppressClearOnApplyRef.current) {
       suppressClearOnApplyRef.current = false;
-      return;
+      const expected = appliedTextRef.current;
+      appliedTextRef.current = null;
+      if (expected === null || content === expected) {
+        return;
+      }
     }
-    if (prediction) {
-      setPrediction(null);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [content]);
+    dismiss();
+  }, [content, dismiss]);
 
   const trigger = useCallback(async () => {
     if (!enabled || readOnly || !path || !workingDirectory) return;
@@ -125,14 +200,24 @@ export function useNextEditPrediction({
     const model = editor?.getModel?.();
     if (!editor || !model || model.isDisposed?.()) return;
 
+    clearChainTimer();
     controllerRef.current?.abort();
+    const reqSeq = ++requestSeqRef.current;
     const controller = new AbortController();
     controllerRef.current = controller;
     predictionPathRef.current = path;
+    predictionOriginRef.current = null;
+    setPrediction(null);
     setLoading(true);
     const pos = editor.getPosition?.() ?? { lineNumber: 1, column: 1 };
     try {
       const sourceText = model.getValue?.() ?? content ?? "";
+      const origin: PredictionOrigin = {
+        path,
+        workingDirectory,
+        versionId: typeof model.getVersionId === "function" ? model.getVersionId() : null,
+        sourceText,
+      };
       const res = await requestNextEditPrediction(
         workingDirectory,
         {
@@ -144,53 +229,97 @@ export function useNextEditPrediction({
         },
         controller.signal,
       );
-      if (controller.signal.aborted || predictionPathRef.current !== path) return;
+      if (
+        !mountedRef.current
+        || controller.signal.aborted
+        || requestSeqRef.current !== reqSeq
+        || predictionPathRef.current !== path
+      ) {
+        return;
+      }
+      const liveEditor = editorRef.current;
+      const liveModel = liveEditor?.getModel?.();
+      if (!liveEditor || !liveModel || !isModelAtOrigin(liveModel, origin, content)) {
+        predictionOriginRef.current = null;
+        setPrediction(null);
+        return;
+      }
       if (res.prediction) {
         const lines = sourceText.split(/\r?\n/);
         const originalText = lines
           .slice(Math.max(0, res.prediction.startLine - 1), res.prediction.endLine)
           .join("\n");
+        predictionOriginRef.current = origin;
         setPrediction({ ...res.prediction, originalText });
-        editor.revealLineInCenter?.(res.prediction.startLine);
+        liveEditor.revealLineInCenter?.(res.prediction.startLine);
       } else {
+        predictionOriginRef.current = null;
         setPrediction(null);
         pushToast(tr("暂无下一步编辑预测"), "info");
       }
     } catch (error) {
-      if (!controller.signal.aborted) {
+      if (mountedRef.current && !controller.signal.aborted && requestSeqRef.current === reqSeq) {
         pushToast(error instanceof Error ? error.message : String(error), "error");
       }
     } finally {
       if (controllerRef.current === controller) {
         controllerRef.current = null;
-        setLoading(false);
+        if (mountedRef.current) setLoading(false);
       }
     }
-  }, [enabled, readOnly, path, content, workingDirectory, editorRef, tr]);
+  }, [enabled, readOnly, path, content, workingDirectory, editorRef, tr, clearChainTimer]);
 
   const accept = useCallback(() => {
-    if (!prediction || readOnly) return;
+    if (!prediction || readOnly || !path || !workingDirectory) return;
     const editor = editorRef.current;
     const model = editor?.getModel?.();
     if (!editor || !model || model.isDisposed?.() || !editor.executeEdits) return;
 
+    const origin = predictionOriginRef.current;
+    if (
+      !origin
+      || origin.path !== path
+      || origin.workingDirectory !== workingDirectory
+      || !isModelAtOrigin(model, origin, content)
+    ) {
+      dismiss();
+      return;
+    }
+
     const editSpec = buildNextEditAtomRange(model, prediction);
     suppressClearOnApplyRef.current = true;
     editor.revealLineInCenter?.(editSpec.range.startLineNumber);
-    editor.executeEdits("minicode-next-edit", [{ ...editSpec, forceMoveMarkers: true }]);
+    editor.pushUndoStop?.();
+    const applied = editor.executeEdits("minicode-next-edit", [{ ...editSpec, forceMoveMarkers: true }]);
+    editor.pushUndoStop?.();
+    if (applied === false) {
+      dismiss();
+      return;
+    }
+    appliedTextRef.current = typeof model.getValue === "function" ? model.getValue() : null;
     editor.setPosition?.({ lineNumber: editSpec.range.startLineNumber, column: 1 });
     editor.focus?.();
 
     const summary = `L${prediction.startLine}-L${prediction.endLine}: ${prediction.reason || (prediction.replacement === "" ? "delete" : "edit")}`;
     recentEditsRef.current = [...recentEditsRef.current.slice(-2), summary];
+    predictionOriginRef.current = null;
     setPrediction(null);
 
-    window.setTimeout(() => {
-      if (predictionPathRef.current === path) {
-        void trigger();
+    clearChainTimer();
+    const chainSeq = ++requestSeqRef.current;
+    predictionPathRef.current = path;
+    chainTimerRef.current = window.setTimeout(() => {
+      chainTimerRef.current = null;
+      if (
+        !mountedRef.current
+        || requestSeqRef.current !== chainSeq
+        || predictionPathRef.current !== path
+      ) {
+        return;
       }
+      void trigger();
     }, 350);
-  }, [prediction, readOnly, editorRef, path, trigger]);
+  }, [prediction, readOnly, editorRef, path, workingDirectory, content, trigger, dismiss, clearChainTimer]);
 
   useEffect(() => {
     const editor = editorRef.current;
@@ -226,6 +355,7 @@ export function useNextEditPrediction({
   return {
     prediction,
     loading,
+    hasPending,
     trigger,
     accept,
     dismiss,

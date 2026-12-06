@@ -40,6 +40,8 @@ export class OrdinaryVisualizationRegistry {
   private listeners = new Set<() => void>();
   private ids: readonly string[] = [];
   private prefetchRequested = false;
+  private fullscreenRequest: { sandboxId: string; sequence: number } | null = null;
+  private fullscreenSequence = 0;
 
   constructor(private createId = () => `codex-inline-visualization-${visualizationScopeHash(crypto.randomUUID())}`) {}
 
@@ -50,6 +52,23 @@ export class OrdinaryVisualizationRegistry {
   };
   get = (sandboxId: string) => this.records.get(sandboxId) ?? null;
   getHeight = (sandboxId: string) => this.heights.get(sandboxId) ?? null;
+  getFullscreenRequest = () => this.fullscreenRequest;
+  requestFullscreen(sandboxId: string | null) {
+    this.fullscreenSequence += 1;
+    this.fullscreenRequest = sandboxId ? { sandboxId, sequence: this.fullscreenSequence } : null;
+    this.notify();
+  }
+  listSiblings(sandboxId: string): string[] {
+    const current = this.records.get(sandboxId);
+    if (!current) return [];
+    return this.ids.filter(id => {
+      const candidate = this.records.get(id);
+      return candidate !== undefined
+        && candidate.fragment !== null
+        && candidate.surfaceId === current.surfaceId
+        && candidate.owner.displayThreadId === current.owner.displayThreadId;
+    });
+  }
   isSurfaceActive = (sandboxId: string) => {
     const record = this.get(sandboxId);
     return record !== null && record.owner.displayThreadId === this.surfaceThreads.get(record.surfaceId);
@@ -88,6 +107,24 @@ export class OrdinaryVisualizationRegistry {
     if (!this.ids.includes(sandboxId)) this.ids = [...this.ids, sandboxId];
     this.notify();
     return sandboxId;
+  }
+
+  /** Update an active record in place without detaching or re-parking its portal root. */
+  update(sandboxId: string, input: OrdinaryVisualizationFrameInput, anchor: HTMLElement): boolean {
+    const existing = this.records.get(sandboxId);
+    if (existing === undefined || existing.anchor !== anchor) return false;
+    const preserveRead = existing.fragment === input.fragment
+      && existing.fragmentData?.path === input.fragmentData?.path;
+    const next: OrdinaryVisualizationFrameRecord = {
+      ...input,
+      ...(preserveRead ? { fragmentData: existing.fragmentData } : {}),
+      sandboxId,
+      heightCacheKey: existing.heightCacheKey,
+      anchor,
+    };
+    this.records.set(sandboxId, next);
+    this.notify();
+    return true;
   }
 
   detach(sandboxId: string, anchor: HTMLElement) {

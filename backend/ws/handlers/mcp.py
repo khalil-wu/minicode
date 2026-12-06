@@ -7,11 +7,13 @@ import time
 import uuid
 from dataclasses import dataclass, replace
 from collections.abc import Mapping, Sequence
+from pathlib import Path
 from typing import Any, TYPE_CHECKING
 from urllib.parse import urlsplit
 
 from backend.agent.message import AgentEvent
-from backend.async_cleanup import cancel_and_retire
+from backend.api.i18n import session_locale, t_api
+from backend.async_cleanup import cancel_and_retire, to_thread_cancel_safe
 from backend.atomic_io import await_task_despite_cancellation
 from backend.cancellation_signal import CancellationSignal
 from backend.mcp.manager import MCPManagerReloadError
@@ -1084,11 +1086,65 @@ def _get_scheduler(session):
     return get_scheduler_from_bootstrap()
 
 
-def _scheduler_command_scope(session: "WebSocketSession", data: dict[str, Any]):
+def _validate_global_scheduler_workspace_root(
+    raw_root: str,
+    *,
+    scheduler: Any = None,
+) -> str:
+    cleaned = raw_root.strip()
+    if not cleaned:
+        return ""
+    if "\x00" in cleaned:
+        raise ValueError("Invalid scheduler workspace root")
+    candidate = Path(cleaned).expanduser()
+    if not candidate.is_absolute():
+        raise ValueError("Global scheduler workspace root must be an absolute path")
+    if candidate.is_dir():
+        return cleaned
+    # Allow operating on an already-persisted task root even if its directory was later removed.
+    if scheduler is not None:
+        try:
+            from backend.tasks.scheduler import _normalize_workspace_root
+
+            normalized = _normalize_workspace_root(cleaned)
+            existing_roots = {
+                str(task.get("workspace_root") or "")
+                for task in scheduler.list_tasks()
+                if isinstance(task, Mapping)
+            }
+            if normalized in existing_roots or cleaned in existing_roots:
+                return cleaned
+        except Exception:
+            pass
+    raise ValueError(f"Scheduler workspace root does not exist: {cleaned}")
+
+
+def _scheduler_command_scope(
+    session: "WebSocketSession",
+    data: dict[str, Any],
+    *,
+    scheduler: Any = None,
+    require_root: bool = False,
+):
     from backend.ws.command_scope import CommandScope, resolve_resource_command_scope
 
     if data.get("scheduler_scope") == "global":
-        return CommandScope("", str(data["task_workspace_root"]), str(data.get("client_command_id") or ""))
+        root_key: str | None = None
+        raw_root: Any = None
+        for key in ("task_workspace_root", "execution_workspace_root", "workspace_root", "projectless_base"):
+            if key in data:
+                root_key = key
+                raw_root = data[key]
+                break
+        if root_key is None:
+            if require_root:
+                raise ValueError("task_workspace_root is required for global scheduler commands")
+            task_root = ""
+        else:
+            if not isinstance(raw_root, str):
+                raise ValueError(f"{root_key} must be a string")
+            task_root = _validate_global_scheduler_workspace_root(raw_root, scheduler=scheduler)
+        return CommandScope("", task_root, str(data.get("client_command_id") or ""))
 
     return resolve_resource_command_scope(session, data)
 
@@ -1098,15 +1154,24 @@ def _scheduler_snapshot_payload(result: Any, scope: Any) -> dict[str, Any]:
 
 
 def _scheduler_storage_root(scope: Any, data: Mapping[str, Any]) -> str:
-    return str(data["task_workspace_root"] or "").strip() if "task_workspace_root" in data else scope.workspace_root
+    if "task_workspace_root" in data:
+        raw = data["task_workspace_root"]
+        if not isinstance(raw, str):
+            raise ValueError("task_workspace_root must be a string")
+        return raw.strip()
+    return scope.workspace_root
 
 
 async def _send_scheduler_snapshot(session: "WebSocketSession", scheduler: Any, *, scope: Any, storage_root: str | None = None, publish: bool = True) -> SchedulerOperationResult:
     from backend.services.scheduler_service import list_scheduled_tasks
 
     projection = scope if storage_root is None else replace(scope, workspace_root=storage_root)
-    result = list_scheduled_tasks(scheduler, workspace_root=projection.workspace_root,
-        target_conversation_id=scope.conversation_id if storage_root is None else None)
+    result = await to_thread_cancel_safe(
+        list_scheduled_tasks,
+        scheduler,
+        workspace_root=projection.workspace_root,
+        target_conversation_id=scope.conversation_id if storage_root is None else None,
+    )
     if publish:
         await session.send_payload(
             _scheduler_snapshot_payload(result, projection),
@@ -1120,17 +1185,17 @@ async def handle_scheduler_list(session: "WebSocketSession", data: dict[str, Any
     if data.get("scheduler_scope") == "global":
         from backend.services.scheduler_service import list_scheduled_tasks
 
-        result = list_scheduled_tasks(scheduler)
+        result = await to_thread_cancel_safe(list_scheduled_tasks, scheduler)
         await session.send_event(AgentEvent.command_result("scheduler.list", "", level="success",
             data={"tasks": result.tasks, "runs": result.runs, "scheduler_scope": "global"}))
         return True
     try:
-        scope = _scheduler_command_scope(session, data)
+        scope = _scheduler_command_scope(session, data, scheduler=scheduler)
+        storage_root = _scheduler_storage_root(scope, data) if "task_workspace_root" in data else None
     except ValueError as exc:
         await emit_command_error(session, "scheduler.list", exc)
         return True
-    result = await _send_scheduler_snapshot(session, scheduler, scope=scope,
-        storage_root=_scheduler_storage_root(scope, data) if "task_workspace_root" in data else None)
+    result = await _send_scheduler_snapshot(session, scheduler, scope=scope, storage_root=storage_root)
     await session.send_event(
         AgentEvent.command_result("scheduler.list", "", level="success", data=scope.apply({"tasks": result.tasks, "runs": result.runs}))
     )
@@ -1142,8 +1207,8 @@ async def handle_scheduler_add(session: "WebSocketSession", data: dict[str, Any]
 
     scheduler = _get_scheduler(session)
     try:
-        scope = _scheduler_command_scope(session, data)
-        result = add_scheduled_task(scheduler, data, workspace_root=scope.workspace_root)
+        scope = _scheduler_command_scope(session, data, scheduler=scheduler)
+        result = await to_thread_cancel_safe(add_scheduled_task, scheduler, data, workspace_root=scope.workspace_root)
     except (SchedulerServiceError, ValueError) as exc:
         await emit_command_error(session, "scheduler.add", exc)
         return True
@@ -1159,8 +1224,9 @@ async def handle_scheduler_update(session: "WebSocketSession", data: dict[str, A
 
     scheduler = _get_scheduler(session)
     try:
-        scope = _scheduler_command_scope(session, data)
-        result = update_scheduled_task(scheduler, data, workspace_root=_scheduler_storage_root(scope, data))
+        scope = _scheduler_command_scope(session, data, scheduler=scheduler, require_root=True)
+        storage_root = _scheduler_storage_root(scope, data)
+        result = await to_thread_cancel_safe(update_scheduled_task, scheduler, data, workspace_root=storage_root)
     except (SchedulerServiceError, ValueError) as exc:
         await emit_command_error(session, "scheduler.update", exc)
         return True
@@ -1172,9 +1238,11 @@ async def handle_scheduler_update(session: "WebSocketSession", data: dict[str, A
 async def handle_scheduler_history(session: "WebSocketSession", data: dict[str, Any]) -> bool:
     from backend.services.scheduler_service import SchedulerServiceError, scheduled_run_history
 
+    scheduler = _get_scheduler(session)
     try:
-        scope = _scheduler_command_scope(session, data)
-        result = scheduled_run_history(_get_scheduler(session), data, workspace_root=_scheduler_storage_root(scope, data))
+        scope = _scheduler_command_scope(session, data, scheduler=scheduler, require_root=True)
+        storage_root = _scheduler_storage_root(scope, data)
+        result = await to_thread_cancel_safe(scheduled_run_history, scheduler, data, workspace_root=storage_root)
     except (SchedulerServiceError, ValueError) as exc:
         await emit_command_error(session, "scheduler.history", exc)
         return True
@@ -1219,8 +1287,9 @@ async def handle_scheduler_remove(session: "WebSocketSession", data: dict[str, A
 
     scheduler = _get_scheduler(session)
     try:
-        scope = _scheduler_command_scope(session, data)
-        remove_scheduled_task(scheduler, data, workspace_root=_scheduler_storage_root(scope, data))
+        scope = _scheduler_command_scope(session, data, scheduler=scheduler, require_root=True)
+        storage_root = _scheduler_storage_root(scope, data)
+        await to_thread_cancel_safe(remove_scheduled_task, scheduler, data, workspace_root=storage_root)
         task_id = str(data.get("task_id") or data.get("id") or "").strip()
     except (SchedulerServiceError, ValueError) as exc:
         await emit_command_error(session, "scheduler.remove", exc)
@@ -1241,8 +1310,9 @@ async def handle_scheduler_toggle(session: "WebSocketSession", data: dict[str, A
 
     scheduler = _get_scheduler(session)
     try:
-        scope = _scheduler_command_scope(session, data)
-        result = toggle_scheduled_task(scheduler, data, workspace_root=_scheduler_storage_root(scope, data))
+        scope = _scheduler_command_scope(session, data, scheduler=scheduler, require_root=True)
+        storage_root = _scheduler_storage_root(scope, data)
+        result = await to_thread_cancel_safe(toggle_scheduled_task, scheduler, data, workspace_root=storage_root)
     except (SchedulerServiceError, ValueError) as exc:
         await emit_command_error(session, "scheduler.toggle", exc)
         return True
@@ -1273,28 +1343,84 @@ async def handle_mcp_oauth_login(session: "WebSocketSession", data: dict[str, An
     return True
 
 
+def _session_thread_runtimes(session: "WebSocketSession", data: dict[str, Any]) -> list[Any]:
+    runtimes: list[Any] = []
+    seen_ids: set[int] = set()
+    primary = _target_thread_runtime(session, _mcp_command_conversation_id(session, data))
+    if primary is not None:
+        runtimes.append(primary)
+        seen_ids.add(id(primary))
+    registry = getattr(session, "execution_contexts", None) or getattr(
+        getattr(session, "ws_manager", None), "execution_contexts", None
+    )
+    thread_runtimes_fn = getattr(registry, "thread_runtimes", None) if registry is not None else None
+    if callable(thread_runtimes_fn):
+        for rt in thread_runtimes_fn():
+            if rt is not None and id(rt) not in seen_ids:
+                runtimes.append(rt)
+                seen_ids.add(id(rt))
+    return runtimes
+
+
 async def handle_mcp_oauth_logout(session: "WebSocketSession", data: dict[str, Any]) -> bool:
+    name = str(data.get("name") or "").strip()
+    runtime_errors: list[dict[str, str]] = []
     try:
         manager = _command_mcp_manager(session, data)
         servers = await logout_mcp_server(manager, data.get("name", ""))
-        refreshed = session.refresh_tool_registry_if_mcp_changed(allow_when_busy=False)
-    except (MCPServiceError, KeyError) as exc:
+    except Exception as exc:
         await emit_command_error(session, "mcp.oauth.logout", exc)
         return True
+
+    # Evict live authenticated connections in active thread runtime pools so no
+    # open thread continues reusing the revoked Bearer token.
+    if name:
+        for thread_runtime in _session_thread_runtimes(session, data):
+            try:
+                mcp_connections = getattr(thread_runtime, "mcp_connections", None)
+                if mcp_connections is not None and callable(getattr(mcp_connections, "restart", None)):
+                    await mcp_connections.restart(name)
+            except Exception as exc:
+                runtime_errors.append({"phase": "thread_runtime_logout", "message": str(exc)})
+
+    # Propagate credential revocation to other workspace MCP managers (mirroring mcp.remove/update).
+    try:
+        await _reload_other_mcp_managers(manager)
+    except MCPManagerReloadError as exc:
+        runtime_errors.extend({"phase": "reload_other_workspaces", **failure} for failure in exc.failures)
+    except Exception as exc:
+        runtime_errors.append({"phase": "reload_other_workspaces", "message": str(exc)})
+
+    refreshed = False
+    if session.mcp_manager is manager:
+        try:
+            refreshed = session.refresh_tool_registry_if_mcp_changed(allow_when_busy=False)
+        except Exception as exc:
+            runtime_errors.append({"phase": "tool_projection", "message": str(exc)})
+
     await send_mcp_projection(session, manager,
         {"type": "mcp_status", "servers": servers},
     )
-    name = str(data.get("name", "")).strip()
+    result_data = _mcp_command_result_data(
+        session,
+        refreshed,
+        name=name,
+        status=_server_status_entry(servers, name),
+    )
+    level = "info"
+    message = ""
+    if runtime_errors:
+        result_data["runtime_errors"] = runtime_errors
+        level = "warning"
+        message = "MCP OAuth credentials were cleared, but runtime cleanup was incomplete: " + "; ".join(
+            err["message"] for err in runtime_errors
+        )
     await session.send_event(
         AgentEvent.command_result(
             "mcp.oauth.logout",
-            "",
-            data=_mcp_command_result_data(
-                session,
-                refreshed,
-                name=name,
-                status=_server_status_entry(servers, name),
-            ),
+            message,
+            level=level,
+            data=result_data,
         )
     )
     return True
@@ -1304,7 +1430,7 @@ def _provider_runtime(session: "WebSocketSession") -> Any:
     resolver = getattr(session, "_model_runtime_for_conversation", None)
     runtime = resolver(getattr(session, "active_conversation_id", None)) if callable(resolver) else None
     if runtime is None:
-        raise ValueError("当前会话没有可用的 provider runtime")
+        raise ValueError(t_api("ws.provider_runtime_unavailable", locale=session_locale(session)))
     return runtime
 
 
@@ -1397,8 +1523,9 @@ async def handle_scheduler_run_now(session: "WebSocketSession", data: dict[str, 
 
     scheduler = _get_scheduler(session)
     try:
-        scope = _scheduler_command_scope(session, data)
-        await run_scheduled_task_now(scheduler, data, workspace_root=_scheduler_storage_root(scope, data))
+        scope = _scheduler_command_scope(session, data, scheduler=scheduler, require_root=True)
+        storage_root = _scheduler_storage_root(scope, data)
+        await run_scheduled_task_now(scheduler, data, workspace_root=storage_root)
     except (SchedulerServiceError, ValueError) as exc:
         await emit_command_error(session, "scheduler.run_now", exc)
         return True
@@ -1418,8 +1545,9 @@ async def handle_scheduler_retry(session: "WebSocketSession", data: dict[str, An
 
     scheduler = _get_scheduler(session)
     try:
-        scope = _scheduler_command_scope(session, data)
-        await retry_scheduled_task_run(scheduler, data, workspace_root=_scheduler_storage_root(scope, data))
+        scope = _scheduler_command_scope(session, data, scheduler=scheduler, require_root=True)
+        storage_root = _scheduler_storage_root(scope, data)
+        await retry_scheduled_task_run(scheduler, data, workspace_root=storage_root)
     except (SchedulerServiceError, ValueError) as exc:
         await emit_command_error(session, "scheduler.retry", exc)
         return True
@@ -1439,8 +1567,9 @@ async def handle_scheduler_cancel(session: "WebSocketSession", data: dict[str, A
 
     scheduler = _get_scheduler(session)
     try:
-        scope = _scheduler_command_scope(session, data)
-        cancel_scheduled_task_run(scheduler, data, workspace_root=_scheduler_storage_root(scope, data))
+        scope = _scheduler_command_scope(session, data, scheduler=scheduler, require_root=True)
+        storage_root = _scheduler_storage_root(scope, data)
+        await to_thread_cancel_safe(cancel_scheduled_task_run, scheduler, data, workspace_root=storage_root)
     except (SchedulerServiceError, ValueError) as exc:
         await emit_command_error(session, "scheduler.cancel", exc)
         return True

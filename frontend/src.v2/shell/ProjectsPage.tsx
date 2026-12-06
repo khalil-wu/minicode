@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowUp, ChevronDown, ChevronRight, MoreHorizontal, Pin, Plus, Search, SquarePen } from "../lib/icons";
 import { useI18n } from "../i18n";
 import { useAppStore } from "../stores";
@@ -10,6 +10,8 @@ import { ProjectContextMenu } from "../workspace/ProjectContextMenu";
 import { ProjectDialog } from "../overlays/ProjectDialog";
 import { ProjectMarker } from "../components/ProjectMarker";
 import { saveProject } from "../lib/project-registry";
+import { leaveProjectsToHome, visitNavigationRoot } from "../lib/page-navigation";
+import { useEscapeKey } from "../hooks/useFocusTrap";
 import { pushToast } from "../overlays/ToastContainer";
 import type { ConversationMeta, RecentWorkspaceProjection } from "../stores/types";
 import "../styles/shared-controls.css";
@@ -78,6 +80,8 @@ function SortColumnHeader({
 export function ProjectsPage() {
   const { t, locale } = useI18n();
   const workspaces = useAppStore(state => state.recentWorkspaces);
+  const projectsOpen = useAppStore(state => state.projectsOpen);
+  const projectEditTarget = useAppStore(state => state.projectEditTarget);
   const recentWorkspacesStatus = useAppStore(state => state.recentWorkspacesStatus);
   const recentWorkspacesError = useAppStore(state => state.recentWorkspacesError);
   const isConnected = useAppStore(state => state.isConnected);
@@ -91,6 +95,9 @@ export function ProjectsPage() {
   const [searchCollapsed, setSearchCollapsed] = useState(() => new Set<string>());
   const [menu, setMenu] = useState<{ path: string; anchor: HTMLButtonElement } | null>(null);
   const [editor, setEditor] = useState<{ project?: RecentWorkspaceProjection } | null>(null);
+  const pageRef = useRef<HTMLElement>(null);
+  const exitToHome = useCallback(() => visitNavigationRoot("home"), []);
+  useEscapeKey(exitToHome, projectsOpen && !menu && !editor && !projectEditTarget, pageRef);
 
   useEffect(() => { sendClientCommand({ type: "workspace.recent" }, { silent: true }); }, []);
 
@@ -141,7 +148,7 @@ export function ProjectsPage() {
       });
   }, [workspaces, conversations, normalizedQuery, sort, sortDirection, locale]);
 
-  const close = () => useAppStore.setState({ projectsOpen: false });
+  const close = () => leaveProjectsToHome();
   const menuProject = menu && projects.find(project => project.path === menu.path);
   const directionLabel = t(sortDirection === "ascending" ? "升序排列" : "降序排列");
 
@@ -158,7 +165,7 @@ export function ProjectsPage() {
           ? "no-match"
           : "empty";
 
-  return <main className="mc-projects-page" aria-labelledby="projects-title">
+  return <main ref={pageRef} className="mc-projects-page" aria-labelledby="projects-title">
     <div className="mc-projects-content">
       <header className="mc-projects-header" data-sticky="true">
         <h1 id="projects-title">{t("项目")}</h1>

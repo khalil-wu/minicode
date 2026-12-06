@@ -4,3 +4,6 @@ interface:
   icon_small: "./assets/code-review.svg"
   icon_large: "./assets/code-review.svg"
   brand_color: "#a855f7"
+  default_prompt: "Use $code-review to perform a read-only, defect-first review of the requested code changes and return actionable findings."
+policy:
+  allow_implicit_invocation: false

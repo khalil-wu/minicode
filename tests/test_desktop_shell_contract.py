@@ -182,8 +182,9 @@ def test_desktop_preload_exposes_runtime_bridge_contract() -> None:
     assert "platformInfo" in source
     assert "pty:" in source
     assert "searchFiles: (rootPath, query, limit)" in source
-    assert "spawn: (cwd, conversationId)" in source
+    assert "spawn: (cwd, conversationId, options)" in source
     assert 'ipcRenderer.invoke("minicode:pty:spawn", cwd, conversationId)' in source
+    assert 'ipcRenderer.invoke("minicode:pty:spawn", cwd, conversationId, options)' in source
     assert "list: (conversationId)" in source
     assert 'ipcRenderer.invoke("minicode:pty:list", conversationId)' in source
     assert 'ipcRenderer.on("minicode:menu:new-chat"' in source
@@ -203,18 +204,21 @@ def test_desktop_shell_can_export_diagnostics() -> None:
     main_source = Path("desktop/main.js").read_text(encoding="utf-8")
     ipc_source = Path("desktop/ipc-handlers.js").read_text(encoding="utf-8")
     preload_source = Path("desktop/preload.js").read_text(encoding="utf-8")
+    crash_reporter_source = Path("desktop/crash-reporter.js").read_text(encoding="utf-8")
     runtime_source = Path("frontend/src.v2/desktop/runtime.ts").read_text(encoding="utf-8")
     settings_source = Path("frontend/src.v2/overlays/AdvancedTab.tsx").read_text(encoding="utf-8")
 
     assert "buildDiagnosticsPayload" in (main_source + ipc_source)
-    assert "function exportDesktopDiagnostics()" in main_source
+    assert "function exportDesktopDiagnostics(" in main_source
     assert "  exportDesktopDiagnostics," in main_source
     assert 'ipcMain.handle("minicode:diagnostics:export"' in ipc_source
-    assert "exportDesktopDiagnostics()" in ipc_source
+    assert "exportDesktopDiagnostics(options, getWin(event))" in ipc_source
     assert "导出诊断信息" in settings_source
     assert "await exportDiagnostics()" in settings_source
     assert "export const exportDiagnostics = () => desktop()?.diagnostics.export()" in runtime_source
-    assert "desktop.diagnostics.json" in (main_source + ipc_source)
+    assert "crashReporting.createDiagnosticArchive(" in main_source
+    assert '"report.json"' in crash_reporter_source
     assert "desktop: {" in preload_source
     assert "diagnostics:" in preload_source
-    assert "export: () => ipcRenderer.invoke(\"minicode:diagnostics:export\")" in preload_source
+    assert 'ipcRenderer.invoke("minicode:diagnostics:export")' in preload_source
+    assert 'ipcRenderer.invoke("minicode:diagnostics:export", options)' in preload_source

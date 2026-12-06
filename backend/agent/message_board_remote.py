@@ -19,6 +19,7 @@ from backend.agent.message_board_remote_protocol import (
     ThreadSummary, WireRecord, board_events, board_identity, member_identity,
 )
 from backend.agents.source_roles import source_agent_options
+from backend.application_network import application_http_client, application_network_policy
 from backend.llm.proxy_policy import provider_httpx_proxy_kwargs
 
 logger = logging.getLogger(__name__)
@@ -68,11 +69,18 @@ class RemoteAgentMessageBoard:
         self.identity = board_identity(actor.tree)
         self.caller = member_identity(actor.tree, actor.path)
         self.url = endpoint.copy_with(username="", password="", path=f"{endpoint.path.rstrip('/')}/v1/boards/{self.identity}")
-        self.http_options = provider_httpx_proxy_kwargs(settings.url, proxy_mode=config.llm.proxy_mode)
+        self._proxy_mode = config.llm.proxy_mode
+        self.http_options = provider_httpx_proxy_kwargs(settings.url, proxy_mode=self._proxy_mode)
 
     def _client(self):
-        return httpx.AsyncClient(**self.http_options, timeout=None, follow_redirects=False,
-            headers={"authorization": f"Bearer {self._token}"})
+        return application_http_client(
+            str(self.url),
+            policy=application_network_policy(),
+            proxy_mode=self._proxy_mode,
+            timeout=None,
+            follow_redirects=False,
+            headers={"authorization": f"Bearer {self._token}"},
+        )
 
     async def _decode(self, response: httpx.Response, model):
         body = bytearray()
@@ -137,7 +145,7 @@ class RemoteAgentMessageBoard:
             after = args.get("after_message_id")
             return name, {"channel_name": args.get("channel_name"), "query": args.get("query"),
                 "after_message_id": _uuid(after) if after is not None else None,
-                "author": self.actor.resolve(author)[0] if author is not None else None,
+                "author": self.actor.control.normalize_public_tree_path(author, strict=True) if author is not None else None,
                 "page": page, "max_chars_per_post": chars}
         if name == "read_thread":
             return name, {"thread_id": _uuid(args["thread_id"]), "page": page, "max_chars_per_post": chars}

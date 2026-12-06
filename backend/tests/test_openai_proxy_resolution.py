@@ -6,6 +6,7 @@ from backend.config import LLMSettings
 
 
 def _clear_proxy_env(monkeypatch) -> None:
+    monkeypatch.setenv("MINICODE_DISABLE_SYSTEM_PROXY", "1")
     for name in (
         "LLM_PROXY_URL",
         "MINICODE_LLM_PROXY_URL",

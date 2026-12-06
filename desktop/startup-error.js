@@ -44,9 +44,16 @@ async function bootstrap() {
 retryButton.addEventListener("click", async () => {
   if (!window.minicodeStartup || state.busy) return;
   setBusy(true);
-  const ok = await window.minicodeStartup.retry();
-  if (!ok) {
-    setBusy(false);
+  let ok = false;
+  try {
+    ok = Boolean(await window.minicodeStartup.retry());
+  } catch (error) {
+    detailEl.textContent = error instanceof Error ? error.message : String(error || "Retry failed.");
+    ok = false;
+  } finally {
+    if (!ok) {
+      setBusy(false);
+    }
   }
 });
 

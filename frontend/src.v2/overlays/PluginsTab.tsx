@@ -1,29 +1,35 @@
 import { translateApp, useI18n, type Translate } from "../i18n";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   Blocks,
   Check,
   ChevronDown,
   ChevronRight,
+  Download,
   LockKeyhole,
   Folder,
   GitBranch,
   LoaderCircle,
+  MoreHorizontal,
   RefreshCw,
   Search,
   Settings,
+  Sparkles,
   Plus,
   Plugin,
   Trash2,
+  Upload,
+  Wrench,
   X,
 } from "../lib/icons";
 import { BrandIcon } from "../components/BrandIcon";
 import { McpSourceIcon } from "../lib/customize-source-icons";
-import { ContextMenu } from "../components/ContextMenu";
+import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
 import { useAppStore } from "../stores";
 import { invalidateConversationDraftSelection } from "../stores/conversation-drafts";
 import { pushToast } from "./ToastContainer";
+import { showConfirm, showPrompt } from "./DialogService";
 import {
   apiBase,
   authHeaders,
@@ -36,7 +42,12 @@ import { sendClientCommand } from "../protocol/ws-outbox";
 import { fetchJsonWithStartupRetry, formatSettingsLoadError } from "./settingsLoad";
 import "../styles/shared-controls.css";
 import "./PluginsTab.css";
-import { openSettings } from "../lib/settings-navigation";
+import { consumePendingPluginDeepLink, openSettings, type PluginDeepLinkIntent } from "../lib/settings-navigation";
+import { openPluginEditor } from "../lib/plugin-editor-navigation";
+import { desktop, isDesktop, pickDirectory, runtime } from "../desktop/runtime";
+import { currentSettingsHost } from "../protocol/settings-host";
+import { useSettingsHost } from "../hooks/useSettingsHost";
+import { RemoteHostMismatchCard } from "./settingsShared";
 import { normalizeWorkspaceRoot, workspaceRootsEqual } from "../lib/workspace-path";
 import { PluginMarketplaceDialog, type MarketplaceAddParams } from "./PluginMarketplaceDialog";
 import { MarketplaceRemoveDialog, MarketplaceSettings, marketplaceName } from "./MarketplaceSettings";
@@ -50,6 +61,8 @@ import {
   subscribeExtensionSettingsChanges,
   type ExtensionSettingsOwner,
 } from "../lib/extension-settings-events";
+
+const PluginInstallModal = lazy(() => import("./PluginInstallModal"));
 
 export type PluginEntry = {
   id?: string;
@@ -174,7 +187,31 @@ const pluginErrorText = (plugin: PluginEntry): string => (plugin.load_errors ?? 
     : error,
 ).join("；");
 
-type PluginOperation = "" | "refresh" | "state" | "remove" | "install" | "marketplace";
+type PluginOperation = "" | "refresh" | "state" | "remove" | "install" | "import" | "package" | "marketplace";
+
+const startCreatePluginConversation = (workspaceRoot: string, locale: string) => {
+  const state = useAppStore.getState();
+  const prompt = locale === "en-US"
+    ? "$plugin-creator Help me create a new MiniCode plugin with manifest, skills, and MCP configuration."
+    : "$plugin-creator 请帮我创建一个新的 MiniCode 插件，包含插件清单、技能与 MCP 配置。";
+  state.startConversationDraft({
+    forceNew: true,
+    workspaceRoot: workspaceRoot || undefined,
+    bindWorkspace: Boolean(workspaceRoot),
+    appMode: state.appMode,
+  });
+  state.setDraft(prompt);
+  useAppStore.setState({ settingsOpen: false, skillsMarketplaceOpen: false, skillsMarketplaceReturnTarget: "app", skillsMarketplaceReturnSettingsTab: null });
+  const chat = state.panelSlots.find((slot) => slot.kind === "chat");
+  if (chat) {
+    const maximized = state.panelSlots.find((slot) => slot.maximized && slot.id !== chat.id);
+    if (maximized) state.togglePanelMaximized(maximized.id);
+    state.focusPanel(chat.id);
+  } else {
+    state.addPanel({ id: "main-chat", kind: "chat", label: translateApp("对话") });
+  }
+  window.requestAnimationFrame(() => window.dispatchEvent(new Event("composer:focus")));
+};
 
 const requireSuccessfulResponse = async (response: Response, fallback: string): Promise<void> => {
   if (response.ok) return;
@@ -182,34 +219,59 @@ const requireSuccessfulResponse = async (response: Response, fallback: string): 
   throw new Error(errorMessageFromResponseText(text, fallback || `HTTP ${response.status}`));
 };
 
-export function PluginSettingsToolbar({ onAddMarketplace, onAddMcpServer, busy = false, onBrowseDirectory }: {
+export function PluginSettingsToolbar({ onAddMarketplace, onAddMcpServer, onCreatePlugin, onImportPlugin, onImportPluginArchive, busy = false, onBrowseDirectory }: {
   onAddMarketplace: () => void;
   onAddMcpServer: () => void;
+  onCreatePlugin?: () => void;
+  onImportPlugin?: () => void;
+  onImportPluginArchive?: () => void;
   busy?: boolean;
   onBrowseDirectory?: () => void;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const isEn = locale === "en-US";
+  const workingDirectory = useAppStore((s) => s.workingDirectory);
   const [menu, setMenu] = useState<HTMLElement | null>(null);
+  const items: ContextMenuItem[] = [
+    {
+      label: t("创建插件"),
+      icon: <Plugin />,
+      onClick: onCreatePlugin ?? (() => startCreatePluginConversation(workingDirectory, locale)),
+    },
+    ...(onImportPlugin ? [{
+      label: isEn ? "Import plugin folder" : "导入插件文件夹",
+      icon: <Folder size={15} />,
+      onClick: onImportPlugin,
+    }] : []),
+    ...(onImportPluginArchive ? [{
+      label: isEn ? "Import plugin .zip archive" : "导入插件 .zip 压缩包",
+      icon: <Upload size={15} />,
+      onClick: onImportPluginArchive,
+    }] : []),
+    { label: t("添加插件市场"), icon: <Plus />, onClick: onAddMarketplace },
+    { label: t("添加 MCP 服务器"), icon: <McpSourceIcon />, onClick: onAddMcpServer },
+  ];
   return <div className="plugin-settings-toolbar">
     <button type="button" className="settings-action-button" onClick={onBrowseDirectory ?? (() => useAppStore.getState().toggleSkillsMarketplace("settings", "plugins"))}>{t("浏览目录")}</button>
     <button type="button" className="plugin-primary-button" disabled={busy} aria-haspopup="menu" aria-expanded={Boolean(menu)} onClick={event => setMenu(menu ? null : event.currentTarget)}>{t("添加")}<ChevronDown size={16} /></button>
-    {menu && <ContextMenu position={{ x: 0, y: 0 }} anchor={menu} className="plugin-add-menu" itemFontSize="var(--text-chrome)" onClose={() => setMenu(null)} ariaLabel={t("添加插件")} items={[
-      { label: t("创建插件"), icon: <Plugin />, disabled: true },
-      { label: t("添加插件市场"), icon: <Plus />, onClick: onAddMarketplace },
-      { label: t("添加 MCP 服务器"), icon: <McpSourceIcon />, onClick: onAddMcpServer },
-    ]} />}
+    {menu && <ContextMenu position={{ x: 0, y: 0 }} anchor={menu} className="plugin-add-menu" itemFontSize="var(--text-chrome)" onClose={() => setMenu(null)} ariaLabel={t("添加插件")} items={items} />}
   </div>;
 }
 
 const isPluginSourcesTarget = (target: string | undefined, t: Translate): boolean =>
   Boolean(target && (target === "插件来源" || target === "添加插件市场" || target === t("插件来源") || target === t("添加插件市场")));
 
-export const PluginsTab = ({ catalog = false, toolbarHost, active = true, loadInventory = active, searchTarget, onMarketplaceDialogClose, managedToolbar = false, search, marketplaceRequest = 0, onPluginsChange, onMarketplacesChange, managedView = "plugins" }: {
+export const PluginsTab = ({ catalog = false, toolbarHost, active = true, loadInventory = active, searchTarget, onMarketplaceDialogClose, managedToolbar = false, search, marketplaceRequest = 0, importRequest = null, onPluginsChange, onMarketplacesChange, managedView = "plugins" }: {
   catalog?: boolean; toolbarHost?: HTMLElement | null; active?: boolean; searchTarget?: string; onMarketplaceDialogClose?: () => void;
-  managedToolbar?: boolean; search?: string; marketplaceRequest?: number; onPluginsChange?: (count: number) => void; loadInventory?: boolean;
+  managedToolbar?: boolean; search?: string; marketplaceRequest?: number; importRequest?: { seq: number; mode: "folder" | "archive" } | null; onPluginsChange?: (count: number) => void; loadInventory?: boolean;
   onMarketplacesChange?: (count: number) => void; managedView?: "plugins" | "marketplaces";
 }) => {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const { hostId, selectedHost, selectHost } = useSettingsHost(!catalog && active);
+  const windowHost = currentSettingsHost();
+  const hostMismatch = !catalog && hostId !== windowHost.id;
+  const effectiveActive = active && !hostMismatch;
+  const effectiveLoadInventory = loadInventory && !hostMismatch;
   const resolvedTheme = useAppStore((s) => s.resolvedTheme);
   const mcpServers = useAppStore((s) => s.mcpServers);
   const workingDirectory = useAppStore((s) => s.workingDirectory);
@@ -236,6 +298,11 @@ export const PluginsTab = ({ catalog = false, toolbarHost, active = true, loadIn
   const [directory, setDirectory] = useState<"public" | "personal">("public");
   const [marketplaceDialogOpen, setMarketplaceDialogOpen] = useState(false);
   const [addMenu, setAddMenu] = useState<HTMLElement | null>(null);
+  const [cardMenu, setCardMenu] = useState<{ plugin: PluginEntry; anchor: HTMLElement } | null>(null);
+  const [installModalTarget, setInstallModalTarget] = useState<{ plugin: CatalogPlugin; source: PluginMarketplace; prompt?: string } | null>(null);
+  const [toolsDialogPlugin, setToolsDialogPlugin] = useState<PluginEntry | null>(null);
+  const [onboardingCard, setOnboardingCard] = useState<{ plugin: PluginEntry; displayName: string; skillName: string } | null>(null);
+  const isEn = locale === "en-US";
   const selectedCategoryId = useAppStore(state => state.skillsMarketplaceSelectedCategoryId);
   const marketplaceRequestRef = useRef<AbortController | null>(null);
   const [detail, setDetail] = useState<{ id: string; installed?: PluginEntry; catalog?: CatalogPlugin; source?: PluginMarketplace } | null>(null);
@@ -246,7 +313,7 @@ export const PluginsTab = ({ catalog = false, toolbarHost, active = true, loadIn
     skill: NonNullable<CatalogPlugin["skill_summaries"]>[number];
   } | null>(null);
   const detailedPlugin = detail ? plugins.find(plugin => (plugin.id || plugin.name) === detail.id) : undefined;
-  const { pluginSkills, loading: skillsLoading, error: skillsError, pendingPath: pendingSkillPath, reload: reloadSkills, toggle: toggleSkill } = useSkillSettings(active && Boolean(detailedPlugin));
+  const { pluginSkills, loading: skillsLoading, error: skillsError, pendingPath: pendingSkillPath, reload: reloadSkills, toggle: toggleSkill } = useSkillSettings(effectiveActive && Boolean(detailedPlugin));
   useEffect(() => { setSkillDetailPath(null); setCatalogSkillDetail(null); }, [detail?.id, workingDirectory]);
   const tryPlugin = (plugin: PluginEntry, name: string, prompt = plugin.defaultPrompt?.map(value => value.trim()).find(Boolean) || "") => {
     const state = useAppStore.getState();
@@ -262,14 +329,84 @@ export const PluginsTab = ({ catalog = false, toolbarHost, active = true, loadIn
     window.requestAnimationFrame(() => window.dispatchEvent(new Event("composer:focus")));
   };
   const requestedPluginId = useAppStore(state => state.skillsMarketplaceSelectedPluginId);
+  const [pendingDeepLink, setPendingDeepLink] = useState<PluginDeepLinkIntent | null>(() => consumePendingPluginDeepLink());
   const [runtimeWarnings, setRuntimeWarnings] = useState<string[]>([]);
   const detailRef = useRef<HTMLElement>(null);
+  const installButtonRef = useRef<HTMLButtonElement>(null);
   const detailTrigger = useRef<HTMLElement | null>(null);
   const openDetail = (next: NonNullable<typeof detail>) => {
     detailTrigger.current = document.activeElement as HTMLElement;
     setDetail(next);
     if (catalog) useAppStore.setState({ skillsMarketplaceSelectedPluginId: next.id });
   };
+  useEffect(() => {
+    if (!active) return;
+    const initial = consumePendingPluginDeepLink();
+    if (initial) setPendingDeepLink(initial);
+    const onPluginDeepLink = (event: Event) => {
+      const detail = (event as CustomEvent<PluginDeepLinkIntent>).detail;
+      consumePendingPluginDeepLink();
+      if (detail) setPendingDeepLink(detail);
+    };
+    window.addEventListener("plugins:deep-link", onPluginDeepLink);
+    return () => window.removeEventListener("plugins:deep-link", onPluginDeepLink);
+  }, [active]);
+  useEffect(() => {
+    if (!active || !pendingDeepLink) return;
+    const intent = pendingDeepLink;
+    if (catalog && (intent.mode === "personal" || intent.marketplacePath)) {
+      setDirectory("personal");
+    }
+    const currentHostId = runtime()?.remoteHost?.id ?? "local";
+    if (intent.hostId && intent.hostId !== currentHostId) {
+      pushToast(
+        locale === "en-US"
+          ? `This window is connected to a different host than ${intent.hostId}. Switch host to continue.`
+          : `当前窗口连接的主机与深链目标主机不一致（${intent.hostId}），请切换主机后继续。`,
+        "warning",
+      );
+      setPendingDeepLink(null);
+      return;
+    }
+    if (intent.marketplacePath && marketplacesLoaded) {
+      const exists = marketplaces.some((source) =>
+        source.name === intent.marketplace
+        || source.materialized_path === intent.marketplacePath
+        || source.source?.path === intent.marketplacePath,
+      );
+      if (!exists) {
+        setMarketplaceDialogOpen(true);
+        setPendingDeepLink(null);
+        return;
+      }
+    }
+    if (intent.pluginId && marketplacesLoaded) {
+      const targetId = intent.pluginId;
+      const installed = plugins.find((plugin) => (plugin.id || plugin.name) === targetId);
+      if (installed) {
+        openDetail({ id: installed.id || installed.name, installed });
+        setPendingDeepLink(null);
+        return;
+      }
+      for (const source of marketplaces) {
+        if (intent.marketplace && source.name !== intent.marketplace) continue;
+        const entry = source.plugins.find((plugin) => plugin.id === targetId || plugin.name === targetId);
+        if (entry) {
+          openDetail({ id: entry.id, catalog: entry, source });
+          if (intent.action === "install") {
+            window.requestAnimationFrame(() => installButtonRef.current?.focus());
+          }
+          setPendingDeepLink(null);
+          return;
+        }
+      }
+      setPendingDeepLink(null);
+      return;
+    }
+    if (!intent.pluginId && !intent.marketplacePath) {
+      setPendingDeepLink(null);
+    }
+  }, [active, catalog, pendingDeepLink, marketplacesLoaded, marketplaces, plugins]);
   useEffect(() => {
     if (!catalog || !active) return;
     if (!requestedPluginId) { setDetail(null); return; }
@@ -286,7 +423,10 @@ export const PluginsTab = ({ catalog = false, toolbarHost, active = true, loadIn
         return;
       }
     }
-  }, [catalog, active, requestedPluginId, detail?.id, plugins, marketplaces]);
+    if (!loading && marketplacesLoaded && !marketplacesLoading) {
+      setDetail(null);
+    }
+  }, [catalog, active, requestedPluginId, detail?.id, plugins, marketplaces, loading, marketplacesLoaded, marketplacesLoading]);
   const closeDetail = () => {
     const workspace = detailRef.current?.closest<HTMLElement>("main.skills-workspace:not([hidden])") ?? null;
     setDetail(null);
@@ -425,18 +565,18 @@ export const PluginsTab = ({ catalog = false, toolbarHost, active = true, loadIn
   }, [workingDirectory]);
 
   useEffect(() => {
-    if (loadInventory) { void refresh(); void loadMarketplaces(); }
+    if (effectiveLoadInventory) { void refresh(); void loadMarketplaces(); }
     return () => marketplaceRequestRef.current?.abort();
-  }, [loadInventory, refresh, loadMarketplaces]);
+  }, [effectiveLoadInventory, refresh, loadMarketplaces]);
   useEffect(() => {
-    if (!loadInventory) return;
+    if (!effectiveLoadInventory) return;
     return subscribeExtensionSettingsChanges("plugins", loadSeqRef, () => { void refresh(); });
-  }, [loadInventory, refresh]);
+  }, [effectiveLoadInventory, refresh]);
   useEffect(() => {
-    if (!loadInventory) return;
+    if (!effectiveLoadInventory) return;
     return subscribeExtensionSettingsChanges("marketplaces", marketplaceRequestRef, () => { void loadMarketplaces(); });
-  }, [loadInventory, loadMarketplaces]);
-  useEffect(() => { if (!active) setAddMenu(null); }, [active]);
+  }, [effectiveLoadInventory, loadMarketplaces]);
+  useEffect(() => { if (!effectiveActive) setAddMenu(null); }, [effectiveActive]);
 
   const setPluginEnabled = async (plugin: PluginEntry, enabled: boolean) => {
     if (plugin.policy_managed || plugin.user_config_writable === false || plugin.feature_disabled) return;
@@ -481,6 +621,21 @@ export const PluginsTab = ({ catalog = false, toolbarHost, active = true, loadIn
     }
   };
 
+  const confirmAndRemovePlugin = async (plugin: PluginEntry) => {
+    if (!plugin.managed || plugin.policy_managed) return;
+    const displayName = plugin.displayName || plugin.name;
+    const confirmed = await showConfirm({
+      title: isEn ? `Uninstall "${displayName}"?` : `卸载插件“${displayName}”？`,
+      message: isEn
+        ? "This removes the plugin files and disables its bundled skills, MCP servers, and hooks."
+        : "卸载后将移除该插件文件，并停用其包含的技能、MCP 服务器与钩子。",
+      confirmLabel: t("卸载插件"),
+      danger: true,
+    });
+    if (!confirmed) return;
+    await removePlugin(plugin);
+  };
+
   const removePlugin = async (plugin: PluginEntry) => {
     if (!plugin.managed || plugin.policy_managed) return;
     if (!beginOperation("remove")) return;
@@ -508,12 +663,158 @@ export const PluginsTab = ({ catalog = false, toolbarHost, active = true, loadIn
       sendClientCommand({ type: "mcp.list" }, { silent: true });
       await applyMutationPayload(payload, owner);
       setDetail((current) => (current?.id === pluginKey ? null : current));
+      setOnboardingCard((current) => ((current?.plugin.id || current?.plugin.name) === pluginKey ? null : current));
       if (runtimeReady) pushToast(t("已卸载插件：{name}", { name: plugin.name }), "success");
     } catch (error) {
       pushToast(t(committed ? "插件已卸载，但状态刷新失败：{message}" : "插件卸载失败：{message}", { message: operationError(error) }), committed ? "warning" : "error");
     } finally {
       setSavingName("");
       endOperation("remove");
+    }
+  };
+
+  const importPluginArchive = async (mode: "folder" | "archive" = "folder") => {
+    if (hostMismatch) return;
+    if (!beginOperation("import")) return;
+    const owner = captureExtensionSettingsOwner();
+    try {
+      let sourcePath: string | null = null;
+      if (mode === "archive") {
+        const pickFiles = isDesktop() ? desktop()?.attachments?.pickFiles : undefined;
+        if (typeof pickFiles === "function") {
+          const picked = await pickFiles(isEn ? "Select plugin .zip archive" : "选择插件 .zip 压缩包");
+          sourcePath = picked?.find((item) => item.kind === "file" && item.path)?.path ?? null;
+        } else {
+          sourcePath = await showPrompt({
+            title: isEn ? "Import plugin .zip archive" : "导入插件 .zip 压缩包",
+            message: isEn
+              ? "Enter the local .zip plugin archive path on the backend host."
+              : "输入后端所在主机上的本地 .zip 插件压缩包路径。",
+            placeholder: isEn ? "/path/to/plugin.zip" : "/path/to/plugin.zip",
+            confirmLabel: isEn ? "Import" : "导入",
+          });
+        }
+      } else {
+        sourcePath = isDesktop()
+          ? await pickDirectory()
+          : await showPrompt({
+              title: isEn ? "Import plugin folder" : "导入插件文件夹",
+              message: isEn
+                ? "Enter the local plugin folder or .zip archive path on the backend host."
+                : "输入后端所在主机上的本地插件文件夹或 .zip 压缩包路径。",
+              placeholder: isEn ? "/path/to/plugin or /path/to/plugin.zip" : "包含 plugin.json 的文件夹或 .zip 路径",
+              confirmLabel: isEn ? "Import" : "导入",
+            });
+      }
+      const trimmed = sourcePath?.trim();
+      if (!trimmed) return;
+      const postImport = (overwrite: boolean) => fetchWithTimeout(`${apiBase()}/api/plugins/import`, {
+        method: "POST",
+        headers: authHeaders({ "content-type": "application/json" }),
+        body: JSON.stringify({ source_path: trimmed, overwrite, marketplace: "local" }),
+      }, { timeoutMs: LONG_HTTP_TIMEOUT_MS, timeoutMessage: isEn ? "Plugin import timed out." : "插件导入超时，请刷新查看状态。" });
+
+      let response = await postImport(false);
+      if (response.status === 409) {
+        const confirmed = await showConfirm({
+          title: isEn ? "Overwrite existing plugin?" : "覆盖已存在的插件？",
+          message: isEn
+            ? "A plugin with this identity is already installed. Overwrite it with the imported package?"
+            : "已安装相同标识的插件。确认使用导入的插件包覆盖现有版本吗？",
+          confirmLabel: isEn ? "Overwrite" : "覆盖导入",
+          danger: true,
+        });
+        if (!confirmed) return;
+        response = await postImport(true);
+      }
+      await requireSuccessfulResponse(response, isEn ? "Failed to import plugin" : "导入插件失败");
+      const payload = await response.json() as PluginSettingsPayload;
+      const ready = reportRuntimeRefresh(payload);
+      sendClientCommand({ type: "skills.list" }, { silent: true });
+      sendClientCommand({ type: "mcp.list" }, { silent: true });
+      sendClientCommand({ type: "runtime.capabilities.inspect", source: "plugins.import" }, { silent: true });
+      await applyMutationPayload(payload, owner);
+      if (ready) pushToast(isEn ? "Plugin imported successfully" : "已导入本地插件", "success");
+    } catch (error) {
+      pushToast(isEn ? `Plugin import failed: ${operationError(error)}` : `导入插件失败：${operationError(error)}`, "error");
+    } finally {
+      endOperation("import");
+    }
+  };
+  const lastImportSeqRef = useRef(0);
+  useEffect(() => {
+    if (!importRequest || importRequest.seq <= lastImportSeqRef.current || hostMismatch) return;
+    lastImportSeqRef.current = importRequest.seq;
+    void importPluginArchive(importRequest.mode);
+  }, [importRequest, hostMismatch]);
+
+  const packagePluginArchive = async (plugin: PluginEntry) => {
+    if (hostMismatch) return;
+    if (!beginOperation("package")) return;
+    const pluginKey = plugin.id || plugin.name;
+    setSavingName(pluginKey);
+    try {
+      const response = await fetchWithTimeout(`${apiBase()}/api/plugins/package`, {
+        method: "POST",
+        headers: authHeaders({ "content-type": "application/json" }),
+        body: JSON.stringify({ source_path: plugin.path }),
+      }, { timeoutMs: LONG_HTTP_TIMEOUT_MS, timeoutMessage: isEn ? "Plugin packaging timed out." : "插件打包导出超时。" });
+      await requireSuccessfulResponse(response, isEn ? "Failed to export plugin ZIP" : "导出插件 ZIP 失败");
+      const payload = await response.json() as {
+        package?: { name?: string; path?: string; file_count?: number; total_bytes?: number };
+        archive_path?: string;
+        path?: string;
+        output_path?: string;
+      };
+      const archivePath = payload.package?.path || payload.archive_path || payload.output_path || payload.path || "";
+      pushToast(
+        archivePath
+          ? (isEn ? `Exported plugin ZIP: ${archivePath}` : `已导出插件 ZIP：${archivePath}`)
+          : (isEn ? "Exported plugin ZIP archive" : "已导出插件 ZIP 压缩包"),
+        "success",
+      );
+      if (archivePath && isDesktop()) {
+        void desktop()?.revealPath?.(archivePath);
+      }
+    } catch (error) {
+      pushToast(isEn ? `Export ZIP failed: ${operationError(error)}` : `导出插件 ZIP 失败：${operationError(error)}`, "error");
+    } finally {
+      setSavingName("");
+      endOperation("package");
+    }
+  };
+
+  const upgradeInstalledPlugin = async (plugin: PluginEntry) => {
+    if (!plugin.marketplace) return;
+    if (!beginOperation("install")) return;
+    const owner = captureExtensionSettingsOwner();
+    const pluginKey = plugin.id || plugin.name;
+    setSavingName(pluginKey);
+    try {
+      const response = await fetchWithTimeout(`${apiBase()}/api/plugins/install`, {
+        method: "POST",
+        headers: authHeaders({ "content-type": "application/json" }),
+        body: JSON.stringify({
+          plugin_name: plugin.name,
+          marketplace: plugin.marketplace,
+          overwrite: true,
+          refresh_marketplace: true,
+          workspace_root: workingDirectory,
+        }),
+      }, { timeoutMs: LONG_HTTP_TIMEOUT_MS, timeoutMessage: isEn ? "Plugin upgrade timed out." : "插件升级超时，请刷新查看状态。" });
+      await requireSuccessfulResponse(response, isEn ? "Failed to upgrade plugin" : "升级插件失败");
+      const payload = await response.json() as PluginSettingsPayload;
+      const ready = reportRuntimeRefresh(payload);
+      sendClientCommand({ type: "skills.list" }, { silent: true });
+      sendClientCommand({ type: "mcp.list" }, { silent: true });
+      sendClientCommand({ type: "runtime.capabilities.inspect", source: "plugins.upgrade" }, { silent: true });
+      await applyMutationPayload(payload, owner);
+      if (ready) pushToast(isEn ? `Upgraded plugin: ${plugin.displayName || plugin.name}` : `已更新插件：${plugin.displayName || plugin.name}`, "success");
+    } catch (error) {
+      pushToast(isEn ? `Plugin upgrade failed: ${operationError(error)}` : `升级插件失败：${operationError(error)}`, "error");
+    } finally {
+      setSavingName("");
+      endOperation("install");
     }
   };
 
@@ -566,8 +867,8 @@ export const PluginsTab = ({ catalog = false, toolbarHost, active = true, loadIn
         ? pluginAssetResourceUrlWithToken(plugin.path, "logo-dark") : plugin.iconUrl} websiteUrl={plugin.websiteUrl} />;
   };
 
-  const installPlugin = async (plugin: CatalogPlugin, marketplace: string, prompt?: string) => {
-    if (!beginOperation("install")) return;
+  const installPlugin = async (plugin: CatalogPlugin, marketplace: string, prompt?: string): Promise<PluginEntry | null> => {
+    if (!beginOperation("install")) return null;
     const owner = captureExtensionSettingsOwner();
     const draftOwner = useAppStore.getState();
     const conversationId = draftOwner.conversationId;
@@ -589,33 +890,74 @@ export const PluginsTab = ({ catalog = false, toolbarHost, active = true, loadIn
       const inventory = await applyMutationPayload(payload, owner);
       if (ready) pushToast(t("已安装插件：{name}", { name: plugin.name }), "success");
       const current = useAppStore.getState();
-      const installed = inventory.plugins.find(item => (item.id || item.name) === plugin.id);
+      const installed = inventory.plugins.find(item => (item.id || item.name) === plugin.id) ?? null;
       if (ready && prompt && installed?.enabled && extensionSettingsOwnerMatches(owner)
         && workspaceRootsEqual(workingDirectory, inventory.workspaceRoot)
         && current.conversationId === conversationId && current.activeConversationDraftId === draftId) {
         tryPlugin(installed, installed.displayName || plugin.interface?.displayName || plugin.name, prompt);
+      } else if (ready && installed) {
+        const onboardingSkill = plugin.skill_summaries?.[0]?.name || (installed.skill_count ? plugin.name : "");
+        if (onboardingSkill) {
+          setOnboardingCard({
+            plugin: installed,
+            displayName: installed.displayName || plugin.interface?.displayName || plugin.name,
+            skillName: onboardingSkill,
+          });
+        }
       }
+      return installed;
     } catch (error) {
       pushToast(t(committed ? "插件已安装，但状态刷新失败：{message}" : "插件安装失败：{message}", { message: operationError(error) }), committed ? "warning" : "error");
+      return null;
     } finally {
       setSavingName(""); endOperation("install");
     }
   };
 
   const renderCatalogPlugin = ({ plugin, source }: { plugin: CatalogPlugin; source: PluginMarketplace }) => {
-    const installed = installedPluginIds.has(plugin.id);
+    const installedEntry = plugins.find((item) => (item.id || item.name) === plugin.id);
+    const installed = Boolean(installedEntry) || installedPluginIds.has(plugin.id);
     const title = plugin.interface?.displayName || plugin.name;
     const installing = activeOperation === "install" && savingName === plugin.id;
-    return <article className="plugin-discover-row" key={`${source.name}:${plugin.id}`} aria-busy={installing}>
-      <button type="button" className="plugin-catalog-open" aria-label={t("查看插件详情 {pluginName}", { pluginName: plugin.id })} onClick={() => openDetail({ id: plugin.id, catalog: plugin, source })}>
+    return <article className="plugin-discover-row" key={`${source.name}:${plugin.id}`} aria-busy={installing} data-enabled={installedEntry ? installedEntry.enabled : undefined}>
+      <button type="button" className="plugin-catalog-open" aria-label={t("查看插件详情 {pluginName}", { pluginName: plugin.id })} onClick={() => openDetail({ id: plugin.id, installed: installedEntry, catalog: plugin, source })}>
         <span className="plugin-catalog-logo">{catalogLogo(plugin, 34)}</span>
-        <span className="plugin-catalog-copy"><span className="plugin-catalog-title"><span>{title}</span>{catalogOrigin(source)}</span>
+        <span className="plugin-catalog-copy">
+          <span className="plugin-catalog-title">
+            <span>{title}</span>
+            {catalogOrigin(source)}
+            {installedEntry && !installedEntry.enabled && (
+              <span data-testid={`plugin-catalog-disabled-badge-${plugin.id}`} style={{ fontSize: 11, color: "var(--text-muted)", marginLeft: 4 }}>
+                {t("已停用")}
+              </span>
+            )}
+          </span>
           <span className="plugin-catalog-description" title={plugin.load_error || plugin.installation?.reason || plugin.description}>{plugin.load_error || plugin.interface?.shortDescription || plugin.description}</span>
         </span>
       </button>
-      <button type="button" className="plugin-catalog-install skills-icon-button" disabled={busy || installed || Boolean(plugin.load_error) || plugin.installation?.available === false}
-        title={plugin.installation?.reason || plugin.load_error || (installed ? t("已安装") : t("安装插件"))}
-        onClick={() => void installPlugin(plugin, source.name)} aria-label={t("安装插件 {pluginName}", { pluginName: plugin.id })}>{installing ? <LoaderCircle className="settings-spin" /> : installed ? <Check /> : <Plus />}</button>
+      <div style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+        <button type="button" className="plugin-catalog-install skills-icon-button" disabled={busy || installed || Boolean(plugin.load_error) || plugin.installation?.available === false}
+          title={plugin.installation?.reason || plugin.load_error || (installed ? t("已安装") : t("安装插件"))}
+          onClick={() => setInstallModalTarget({ plugin, source })} aria-label={t("安装插件 {pluginName}", { pluginName: plugin.id })}>{installing ? <LoaderCircle className="settings-spin" /> : installed ? <Check /> : <Plus />}</button>
+        {installedEntry && (
+          <button
+            type="button"
+            className="skills-icon-button"
+            data-testid={`plugin-card-actions-${plugin.id}`}
+            aria-label={isEn ? `Plugin actions ${plugin.id}` : `插件操作 ${plugin.id}`}
+            aria-haspopup="menu"
+            aria-expanded={cardMenu?.plugin.id === installedEntry.id && cardMenu?.plugin.name === installedEntry.name}
+            disabled={busy}
+            onClick={(event) => {
+              event.stopPropagation();
+              const anchor = event.currentTarget;
+              setCardMenu((prev) => ((prev?.plugin.id || prev?.plugin.name) === (installedEntry.id || installedEntry.name) ? null : { plugin: installedEntry, anchor }));
+            }}
+          >
+            <MoreHorizontal size={16} />
+          </button>
+        )}
+      </div>
     </article>;
   };
 
@@ -720,6 +1062,18 @@ export const PluginsTab = ({ catalog = false, toolbarHost, active = true, loadIn
     pushToast(t("已移除插件市场：{name}", { name: marketplaceName(source) }), "success");
   };
 
+  if (hostMismatch && selectedHost) {
+    return (
+      <RemoteHostMismatchCard
+        selectedHost={selectedHost}
+        windowHost={windowHost}
+        locale={locale}
+        sectionLabel={isEn ? "plugins" : "插件"}
+        onSelectHost={selectHost}
+      />
+    );
+  }
+
   return (
     <div className={catalog ? "plugins-catalog" : "plugins-settings"} onScroll={catalog ? event => {
       const page = event.currentTarget;
@@ -732,6 +1086,76 @@ export const PluginsTab = ({ catalog = false, toolbarHost, active = true, loadIn
     } : undefined}>
       {managedView === "marketplaces" ? <MarketplaceSettings marketplaces={marketplaces} search={search || ""} loading={marketplacesLoading}
         error={marketplaceError} busy={busy} upgrading={upgradingMarketplace} onRetry={() => void loadMarketplaces()} onUpgrade={source => void upgradeMarketplace(source.name)} onRemove={openMarketplaceRemoval} /> : <>
+      {onboardingCard && (
+        <div
+          className="plugin-detail-issues"
+          role="status"
+          data-testid="plugin-onboarding-card"
+          style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, marginBottom: 12 }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <Sparkles size={16} aria-hidden="true" />
+            <div>
+              <strong>
+                {isEn
+                  ? `${onboardingCard.displayName} is ready`
+                  : `${onboardingCard.displayName} 已准备就绪`}
+              </strong>
+              <p style={{ margin: "2px 0 0", fontSize: 12 }}>
+                {isEn
+                  ? `Start a guided setup conversation with the ${onboardingCard.skillName} skill.`
+                  : `点击即可使用 ${onboardingCard.skillName} 技能帮助你完成插件配置。`}
+              </p>
+            </div>
+          </div>
+          <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+            <button
+              type="button"
+              className="plugin-primary-button"
+              data-testid="plugin-onboarding-start"
+              onClick={() => {
+                const card = onboardingCard;
+                setOnboardingCard(null);
+                const prompt = isEn
+                  ? `Help me set up ${card.displayName} using the ${card.skillName} skill`
+                  : `用 ${card.skillName} 技能帮助我设置 ${card.displayName}`;
+                tryPlugin(card.plugin, card.displayName, prompt);
+              }}
+            >
+              {isEn ? "Set up now" : "开始设置"}
+            </button>
+            <button
+              type="button"
+              className="skills-icon-button"
+              aria-label={t("关闭")}
+              onClick={() => setOnboardingCard(null)}
+            >
+              <X size={14} />
+            </button>
+          </div>
+        </div>
+      )}
+      {!detail && catalog && active && requestedPluginId && !loading && marketplacesLoaded && !marketplacesLoading && (
+        <section className="plugin-detail-page" data-testid="plugin-detail-not-found" role="status" aria-label={isEn ? "Plugin not found" : "未找到插件"}>
+          <nav className="plugin-detail-breadcrumb" aria-label={t("插件位置")}>
+            <button type="button" className="plugin-detail-back" aria-label={t("返回插件列表")} onClick={returnToDirectory}>{t("插件")}<ChevronRight size={14} /></button>
+            <span>{requestedPluginId}</span>
+          </nav>
+          <div className="plugin-empty">
+            <span className="plugin-empty-icon"><Blocks aria-hidden="true" /></span>
+            <strong>{isEn ? "Plugin not found" : "未找到插件"}</strong>
+            <p>
+              {isEn
+                ? `Could not find "${requestedPluginId}" in your installed plugins or configured marketplaces.`
+                : `在已安装插件与已配置插件市场中未找到 “${requestedPluginId}”。`}
+            </p>
+            <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+              <button type="button" className="plugin-primary-button" onClick={returnToDirectory}>{t("返回插件列表")}</button>
+              <button type="button" className="settings-action-button" onClick={() => { void refresh(); void loadMarketplaces(); }}>{t("重试")}</button>
+            </div>
+          </div>
+        </section>
+      )}
       {detail && (() => {
         const installed = plugins.find((plugin) => (plugin.id || plugin.name) === detail.id);
         const entry = detail.catalog;
@@ -778,8 +1202,8 @@ export const PluginsTab = ({ catalog = false, toolbarHost, active = true, loadIn
             {catalog && categoryTitle && <button type="button" className="plugin-detail-back" onClick={closeDetail}>{categoryTitle}<ChevronRight size={14} /></button>}<span>{name}</span></nav>
           <div className="plugin-detail-heading"><div className="plugin-detail-identity">{installed ? pluginLogo(installed, 48) : entry ? catalogLogo(entry, 48) : null}<div><h2>{name}</h2>{shortDescription && <span>{shortDescription}</span>}{installed && <span>{status}{installed.version ? ` · ${installed.version}` : ""}</span>}</div></div>
             {installed ? <button type="button" className="plugin-primary-button plugin-detail-try" disabled={busy || installed.feature_disabled || Boolean((installed.policy_managed || installed.user_config_writable === false) && !installed.enabled)} onClick={() => installed.enabled ? tryPlugin(installed, name) : void setPluginEnabled(installed, true)}>{installed.enabled ? t("立即试用") : t("启用插件")}</button>
-              : entry && detail.source && <button type="button" className="plugin-primary-button plugin-detail-try" disabled={busy || Boolean(entry.load_error) || entry.installation?.available === false}
-                title={entry.installation?.reason || entry.load_error} onClick={() => void installPlugin(entry, detail.source!.name)}>{savingName === entry.id ? <LoaderCircle size={16} className="settings-spin" /> : <Plus size={16} />}{savingName === entry.id ? t("安装中…") : t("安装插件")}</button>}</div>
+              : entry && detail.source && <button ref={installButtonRef} type="button" className="plugin-primary-button plugin-detail-try" disabled={busy || Boolean(entry.load_error) || entry.installation?.available === false}
+                title={entry.installation?.reason || entry.load_error} onClick={() => setInstallModalTarget({ plugin: entry, source: detail.source! })}>{savingName === entry.id ? <LoaderCircle size={16} className="settings-spin" /> : <Plus size={16} />}{savingName === entry.id ? t("安装中…") : t("安装插件")}</button>}</div>
           {starterPrompts.length ? <div className="plugin-starter-prompts" aria-label={t("插件起始提示")}>
             <div className="plugin-starter-prompt-list">
             {starterPrompts.map(prompt => <button key={prompt} type="button" aria-label={prompt} disabled={busy || (installed ? !installed.enabled : Boolean(entry?.load_error) || entry?.installation?.available === false)}
@@ -837,9 +1261,55 @@ export const PluginsTab = ({ catalog = false, toolbarHost, active = true, loadIn
               ? <a href={link.url} onClick={event => { event.preventDefault(); void openPreferredWebLink(link.url!); }}>{link.url}</a>
               : t("插件信息不可用")}</dd></div>)}
           </dl></section>}
+          {(declaredMcp.length > 0 || Boolean(installed?.mcp_server_count) || Boolean(entry?.mcp_server_names?.length) || Boolean(entry?.mcpServers)) && (
+            <section className="plugin-detail-registration" data-testid="plugin-detail-settings" aria-label={isEn ? "Plugin MCP Settings" : "插件 MCP 扩展设置"}>
+              <h3>{isEn ? "Settings" : "扩展设置"}</h3>
+              <p style={{ margin: "0 0 8px", fontSize: 12.5, color: "var(--text-muted)" }}>
+                {isEn
+                  ? "Configure authentication, environment variables, and tool enablement for MCP servers bundled with this plugin."
+                  : "配置此插件附带 MCP 服务器的授权凭据、环境变量与工具开关。"}
+              </p>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  className="settings-action-button"
+                  data-testid="plugin-detail-open-mcp-settings"
+                  onClick={() => openConfiguration("connectors")}
+                >
+                  {isEn ? "Open MCP settings" : "打开 MCP 设置"}
+                </button>
+                {installed && (
+                  <button
+                    type="button"
+                    className="settings-action-button"
+                    data-testid="plugin-detail-app-tools"
+                    onClick={() => setToolsDialogPlugin(installed)}
+                  >
+                    <Wrench size={14} aria-hidden="true" /> {isEn ? "Inspect tools & config" : "检查工具与 config.toml"}
+                  </button>
+                )}
+              </div>
+            </section>
+          )}
+          {installed && !(declaredMcp.length > 0 || Boolean(installed.mcp_server_count)) && Boolean(installed.app_count) && (
+            <section className="plugin-detail-registration" data-testid="plugin-detail-settings" aria-label={isEn ? "App Tools" : "应用工具"}>
+              <button
+                type="button"
+                className="settings-action-button"
+                data-testid="plugin-detail-app-tools"
+                onClick={() => setToolsDialogPlugin(installed)}
+              >
+                <Wrench size={14} aria-hidden="true" /> {isEn ? "Inspect App Tools & config.toml" : "检查应用工具与 config.toml"}
+              </button>
+            </section>
+          )}
           {entry?.installation?.available === false && !installed && <p className="plugin-section-description" role="status">{entry.installation.reason}</p>}
-          <div className="plugin-detail-actions">{installed?.enabled && !installed.policy_managed && installed.user_config_writable !== false ? <button type="button" className="skills-text-button" disabled={busy} onClick={() => void setPluginEnabled(installed, false)}>{t("停用插件")}</button> : null}
-            {installed?.managed && !installed.policy_managed && <button type="button" className="skills-text-button" disabled={busy} onClick={() => void removePlugin(installed)}>{t("卸载插件")}</button>}
+          <div className="plugin-detail-actions">
+            {installed && <button type="button" className="skills-text-button" data-testid="plugin-detail-edit" disabled={busy} onClick={() => openPluginEditor({ pluginId: installed.id || installed.name, pluginPath: installed.path, pluginName: name, mode: "edit" })}>{locale === "en-US" ? "Edit plugin" : "编辑插件"}</button>}
+            {installed && installed.marketplace && <button type="button" className="skills-text-button" data-testid="plugin-detail-upgrade" disabled={busy} onClick={() => void upgradeInstalledPlugin(installed)}>{isEn ? "Upgrade plugin" : "更新插件"}</button>}
+            {installed && <button type="button" className="skills-text-button" data-testid="plugin-detail-export-zip" disabled={busy} onClick={() => void packagePluginArchive(installed)}><Download size={14} aria-hidden="true" /> {isEn ? "Export ZIP" : "导出 ZIP"}</button>}
+            {installed?.enabled && !installed.policy_managed && installed.user_config_writable !== false ? <button type="button" className="skills-text-button" disabled={busy} onClick={() => void setPluginEnabled(installed, false)}>{t("停用插件")}</button> : null}
+            {installed?.managed && !installed.policy_managed && <button type="button" className="skills-text-button" disabled={busy} onClick={() => void confirmAndRemovePlugin(installed)}>{t("卸载插件")}</button>}
           </div>
           {installed && <details className="plugin-detail-location"><summary>{t("本地文件")}</summary><code>{installed.path}</code>{installed.manifest_path && <code>{installed.manifest_path}</code>}</details>}
           {skillDetailPath && (() => {
@@ -875,9 +1345,9 @@ export const PluginsTab = ({ catalog = false, toolbarHost, active = true, loadIn
           />}
         </section>;
       })()}
-      <div className="plugin-list-page" hidden={Boolean(detail)}>
+      <div className="plugin-list-page" hidden={Boolean(detail) || Boolean(catalog && active && requestedPluginId && !loading && marketplacesLoaded && !marketplacesLoading)}>
       {!catalog && !managedToolbar && (!toolbarHost || active) && !detail && (() => {
-        const toolbar = <PluginSettingsToolbar busy={busy} onAddMarketplace={() => setMarketplaceDialogOpen(true)} onAddMcpServer={() => openSettings("connectors")} />;
+        const toolbar = <PluginSettingsToolbar busy={busy} onCreatePlugin={() => startCreatePluginConversation(workingDirectory, locale)} onImportPlugin={() => void importPluginArchive("folder")} onImportPluginArchive={() => void importPluginArchive("archive")} onAddMarketplace={() => setMarketplaceDialogOpen(true)} onAddMcpServer={() => openSettings("connectors")} />;
         return toolbarHost ? createPortal(toolbar, toolbarHost) : toolbar;
       })()}
       {catalog && <>
@@ -998,7 +1468,15 @@ export const PluginsTab = ({ catalog = false, toolbarHost, active = true, loadIn
         aria-label={q || selectedCategoryId !== null ? categoryTitle || t("插件目录") : undefined}>
         {loadError && <div className="plugin-load-error" role="alert"><div><strong>{t("插件设置加载失败。")}</strong><code>{loadError}</code></div><button type="button" onClick={() => void refresh({ showToast: true })} disabled={busy}>{t("重试")}</button></div>}
         {marketplaceError && <div className="plugin-load-error" role="alert" aria-label={t("插件来源加载失败")}><span>{marketplaceError}</span><button type="button" onClick={() => void loadMarketplaces()}>{t("重试来源")}</button></div>}
-        {directorySources.filter(source => source.error).map(source => <div className="plugin-load-error" role="alert" key={source.name}><span>{marketplaceName(source)}：{source.error}</span><button type="button" disabled={busy} onClick={() => void upgradeMarketplace(source.name)}>{t("重试")}</button></div>)}
+        {directorySources.filter(source => source.error).map(source => {
+          const isGitSource = ["git", "github"].includes(source.source?.source || "");
+          return <div className="plugin-load-error" role="alert" key={source.name}>
+            <span>{marketplaceName(source)}：{source.error}</span>
+            <button type="button" disabled={busy} onClick={() => void (isGitSource ? upgradeMarketplace(source.name) : loadMarketplaces())}>
+              {isGitSource ? t("重试") : (isEn ? "Reload" : "重新加载")}
+            </button>
+          </div>;
+        })}
         {marketplacesLoading && marketplaces.length === 0 && <div className="plugin-empty" role="status">{t("正在加载插件…")}</div>}
         {q || selectedCategoryId !== null ? <div className="plugin-discover-grid">{catalogItems.map(renderCatalogPlugin)}</div> : catalogSections.map(section => {
           const remaining = section.items.slice(6);
@@ -1020,8 +1498,37 @@ export const PluginsTab = ({ catalog = false, toolbarHost, active = true, loadIn
       </section></div>}
 
       {active && addMenu && <ContextMenu position={{ x: 0, y: 0 }} anchor={addMenu} className="plugin-add-menu" itemFontSize="var(--text-chrome)" ariaLabel={t("添加插件")} onClose={() => setAddMenu(null)} items={[
-        { label: t("创建插件"), icon: <Plugin />, disabled: true },
+        { label: t("创建插件"), icon: <Plugin />, onClick: () => startCreatePluginConversation(workingDirectory, locale) },
+        { label: isEn ? "Import plugin folder" : "导入插件文件夹", icon: <Folder size={15} />, onClick: () => void importPluginArchive("folder") },
+        { label: isEn ? "Import plugin .zip archive" : "导入插件 .zip 压缩包", icon: <Upload size={15} />, onClick: () => void importPluginArchive("archive") },
         { label: t("添加插件市场"), icon: <Plus />, onClick: () => setMarketplaceDialogOpen(true) },
+        { label: t("添加 MCP 服务器"), icon: <McpSourceIcon />, onClick: () => { useAppStore.setState({ skillsMarketplaceOpen: false }); openSettings("connectors"); } },
+      ]} />}
+      {active && cardMenu && <ContextMenu position={{ x: 0, y: 0 }} anchor={cardMenu.anchor} className="plugin-add-menu" itemFontSize="var(--text-chrome)" ariaLabel={isEn ? "Plugin actions" : "插件操作"} onClose={() => setCardMenu(null)} items={[
+        {
+          label: cardMenu.plugin.enabled ? t("停用插件") : t("启用插件"),
+          disabled: busy || cardMenu.plugin.policy_managed || cardMenu.plugin.user_config_writable === false || cardMenu.plugin.feature_disabled,
+          onClick: () => void setPluginEnabled(cardMenu.plugin, !cardMenu.plugin.enabled),
+        },
+        ...(cardMenu.plugin.marketplace ? [{
+          label: isEn ? "Upgrade plugin" : "更新插件",
+          icon: <RefreshCw size={14} />,
+          disabled: busy,
+          onClick: () => void upgradeInstalledPlugin(cardMenu.plugin),
+        }] : []),
+        {
+          label: isEn ? "Export ZIP" : "导出 ZIP",
+          icon: <Download size={14} />,
+          disabled: busy,
+          onClick: () => void packagePluginArchive(cardMenu.plugin),
+        },
+        ...(cardMenu.plugin.managed && !cardMenu.plugin.policy_managed ? [{
+          label: t("卸载插件"),
+          icon: <Trash2 size={14} />,
+          danger: true,
+          disabled: busy,
+          onClick: () => void confirmAndRemovePlugin(cardMenu.plugin),
+        }] : []),
       ]} />}
       </div>
       </>}
@@ -1029,6 +1536,37 @@ export const PluginsTab = ({ catalog = false, toolbarHost, active = true, loadIn
         onUninstall={uninstallMarketplacePlugin} onRefreshRuntime={refreshMarketplaceRuntime}
         onRemove={() => removeMarketplace(removingMarketplace.source)} onClose={() => setRemovingMarketplace(undefined)} />}
       {marketplaceDialogOpen && <PluginMarketplaceDialog active={active || (managedToolbar && loadInventory)} onAdd={addMarketplace} onClose={() => { setMarketplaceDialogOpen(false); onMarketplaceDialogClose?.(); }} />}
+      {installModalTarget && (
+        <Suspense fallback={null}>
+          <PluginInstallModal
+            mode="install"
+            plugin={installModalTarget.plugin}
+            source={installModalTarget.source}
+            workspaceRoot={workingDirectory}
+            installing={activeOperation === "install"}
+            onConfirmInstall={async () => installPlugin(installModalTarget.plugin, installModalTarget.source.name, installModalTarget.prompt)}
+            onOpenConnectors={() => {
+              useAppStore.setState({ skillsMarketplaceOpen: false });
+              openSettings("connectors");
+            }}
+            onClose={() => setInstallModalTarget(null)}
+          />
+        </Suspense>
+      )}
+      {toolsDialogPlugin && (
+        <Suspense fallback={null}>
+          <PluginInstallModal
+            mode="tools"
+            plugin={toolsDialogPlugin}
+            workspaceRoot={workingDirectory}
+            onOpenConnectors={() => {
+              useAppStore.setState({ skillsMarketplaceOpen: false });
+              openSettings("connectors");
+            }}
+            onClose={() => setToolsDialogPlugin(null)}
+          />
+        </Suspense>
+      )}
     </div>
   );
 };

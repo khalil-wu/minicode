@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import codecs
 from dataclasses import dataclass
+import logging
 import os
 import time
 from uuid import uuid4
@@ -13,6 +14,8 @@ from backend.subprocesses import terminate_process_tree
 from backend.terminal.pty_process import spawn_pty
 from backend.terminal.session import TerminalSession
 from fastapi import HTTPException
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -61,6 +64,12 @@ class NativeTerminals:
             terminal.reader_task = asyncio.create_task(self._read(terminal), name=f"remote-{session_id}")
             return record.snapshot()
 
+    async def _emit_safe(self, window_id: str, channel: str, payload: dict) -> None:
+        try:
+            await self.emit(window_id, channel, payload)
+        except (ConnectionError, BrokenPipeError, OSError, ValueError, RuntimeError) as exc:
+            logger.debug("Remote terminal emit dropped (%s): %s", channel, exc)
+
     async def _read(self, terminal: _Terminal) -> None:
         record, process = terminal.record, terminal.process
 
@@ -70,7 +79,7 @@ class NativeTerminals:
             start = record.snapshot(max_chars=0)["output_end_cursor"]
             record.append_external_output(data)
             end = record.snapshot(max_chars=0)["output_end_cursor"]
-            await self.emit(terminal.window_id, "minicode:pty:data", {
+            await self._emit_safe(terminal.window_id, "minicode:pty:data", {
                 "sessionId": record.session_id, "conversationId": record.conversation_id,
                 "data": data, "startCursor": start, "endCursor": end,
             })
@@ -87,24 +96,32 @@ class NativeTerminals:
                 group.create_task(pump(process.stderr))
         code = await process.wait()
         record.update_external_metadata(is_alive=False, exit_code=code, exited_at=time.time() * 1000)
-        await self.emit(terminal.window_id, "minicode:pty:exit", {
+        await self._emit_safe(terminal.window_id, "minicode:pty:exit", {
             "sessionId": record.session_id, "conversationId": record.conversation_id, "exitCode": code,
             "exitSignal": None, "exitedAt": record.info.exited_at,
         })
 
     async def kill(self, terminal: _Terminal, *, preserve: bool = False) -> bool:
-        if terminal.record.is_alive:
-            reaped = await terminate_process_tree(terminal.process)
-            if not reaped:
-                raise RuntimeError(f"remote terminal process tree has not exited: {terminal.process.pid}")
-        await terminal.reader_task
-        if not preserve:
-            del self.sessions[terminal.record.session_id]
+        try:
+            if terminal.record.is_alive:
+                reaped = await terminate_process_tree(terminal.process)
+                if not reaped:
+                    raise RuntimeError(f"remote terminal process tree has not exited: {terminal.process.pid}")
+            if terminal.reader_task is not None:
+                try:
+                    await terminal.reader_task
+                except (ConnectionError, BrokenPipeError, OSError, ValueError, RuntimeError) as exc:
+                    logger.debug("Remote terminal reader ended with transport error during kill: %s", exc)
+        finally:
+            if not preserve:
+                self.sessions.pop(terminal.record.session_id, None)
         return True
 
     async def request(self, action: str, args: list, window_id: str):
         if action == "spawn":
-            cwd, conversation_id = args
+            if len(args) < 2:
+                raise HTTPException(422, "remote terminal cwd and conversation owner are required")
+            cwd, conversation_id = args[0], args[1]
             return await self.spawn(cwd, conversation_id, window_id)
         if action in {"list", "killConversation"}:
             conversation_id = args[0]
@@ -112,9 +129,18 @@ class NativeTerminals:
                 if item.window_id == window_id and item.record.conversation_id == conversation_id]
             if action == "list":
                 return [item.record.snapshot(max_chars=8000) for item in terminals]
-            preserve = args[1]
-            results = await asyncio.gather(*(self.kill(item, preserve=preserve) for item in terminals))
-            return sum(results)
+            preserve = bool(args[1]) if len(args) > 1 else False
+            results = await asyncio.gather(
+                *(self.kill(item, preserve=preserve) for item in terminals),
+                return_exceptions=True,
+            )
+            killed = 0
+            for result in results:
+                if isinstance(result, Exception):
+                    logger.warning("Remote terminal cleanup failed for conversation %s: %s", conversation_id, result)
+                elif result:
+                    killed += 1
+            return killed
         conversation_index = {"write": 2, "resize": 3, "snapshot": 2}.get(action, 1)
         terminal = self.owned(args[0], args[conversation_index], window_id)
         if action == "write":
@@ -147,7 +173,19 @@ class NativeTerminals:
         raise ValueError(f"unknown remote terminal operation: {action}")
 
     async def release_window(self, window_id: str) -> None:
-        await asyncio.gather(*(self.kill(item) for item in tuple(self.sessions.values()) if item.window_id == window_id))
+        results = await asyncio.gather(
+            *(self.kill(item) for item in tuple(self.sessions.values()) if item.window_id == window_id),
+            return_exceptions=True,
+        )
+        for result in results:
+            if isinstance(result, Exception):
+                logger.warning("Remote terminal cleanup failed on window release %s: %s", window_id, result)
 
     async def close(self) -> None:
-        await asyncio.gather(*(self.kill(item) for item in tuple(self.sessions.values())))
+        results = await asyncio.gather(
+            *(self.kill(item) for item in tuple(self.sessions.values())),
+            return_exceptions=True,
+        )
+        for result in results:
+            if isinstance(result, Exception):
+                logger.warning("Remote terminal cleanup failed on close: %s", result)

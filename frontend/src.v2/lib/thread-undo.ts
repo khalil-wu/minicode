@@ -71,12 +71,25 @@ export async function executePinWithUndo({
   }
   if (!eligible) return result;
 
-  const previousSectionId = typeof result.data?.previous_section_id === "string"
+  let lastPinnedIds = previousPinnedIds;
+  let lastPinnedIndex = previousIndex;
+  let lastSectionId = typeof result.data?.previous_section_id === "string"
     ? result.data.previous_section_id
     : undefined;
-  const previousSectionItemKeys = Array.isArray(result.data?.previous_section_item_keys)
+  let lastSectionItemKeys = Array.isArray(result.data?.previous_section_item_keys)
     ? result.data.previous_section_item_keys.filter((item): item is string => typeof item === "string")
     : undefined;
+
+  const captureSectionSnapshot = (event: CommandResultEvent) => {
+    if (typeof event.data?.previous_section_id === "string") {
+      lastSectionId = event.data.previous_section_id;
+    }
+    if (Array.isArray(event.data?.previous_section_item_keys)) {
+      lastSectionItemKeys = event.data.previous_section_item_keys.filter(
+        (item): item is string => typeof item === "string",
+      );
+    }
+  };
 
   recordQueuedMessageUndo({
     ownerId: conversationId,
@@ -85,12 +98,20 @@ export async function executePinWithUndo({
     undoToast: tr(pinned ? "已取消固定聊天" : "已固定聊天"),
     undo: async () => {
       const latest = useAppStore.getState().conversations.find((item) => item.id === conversationId);
-      if (latest?.archived) {
+      if (!latest || latest.archived) {
         throw new Error(tr("无法撤销固定状态，请重试。"));
       }
+      if (pinned) {
+        const snapshotIds = currentPinnedIdsFromStore();
+        const snapshotIndex = snapshotIds.indexOf(conversationId);
+        if (snapshotIndex >= 0) {
+          lastPinnedIds = snapshotIds;
+          lastPinnedIndex = snapshotIndex;
+        }
+      }
       let undoCommand: ConversationPinSetCommand;
-      if (!pinned && previousIndex >= 0) {
-        const beforeId = survivingBeforeId(previousPinnedIds, previousIndex, currentPinnedIdsFromStore());
+      if (!pinned && lastPinnedIndex >= 0) {
+        const beforeId = survivingBeforeId(lastPinnedIds, lastPinnedIndex, currentPinnedIdsFromStore());
         undoCommand = {
           type: "conversation.pin.set",
           conversation_id: conversationId,
@@ -102,10 +123,10 @@ export async function executePinWithUndo({
           type: "conversation.pin.set",
           conversation_id: conversationId,
           pinned: !pinned,
-          ...(pinned && previousSectionId
+          ...(pinned && lastSectionId
             ? {
-                restore_section_id: previousSectionId,
-                ...(previousSectionItemKeys ? { previous_section_item_keys: previousSectionItemKeys } : {}),
+                restore_section_id: lastSectionId,
+                ...(lastSectionItemKeys ? { previous_section_item_keys: lastSectionItemKeys } : {}),
               }
             : {}),
         };
@@ -114,16 +135,48 @@ export async function executePinWithUndo({
       if (!isSucceeded(undoResult)) {
         throw new Error(undoResult.message || tr("无法撤销固定状态，请重试。"));
       }
+      captureSectionSnapshot(undoResult);
     },
     redo: async () => {
-      const redoResult = await sendPinCommand({
-        type: "conversation.pin.set",
-        conversation_id: conversationId,
-        pinned,
-      });
+      const latest = useAppStore.getState().conversations.find((item) => item.id === conversationId);
+      if (!latest || latest.archived) {
+        throw new Error(tr("无法重做固定状态，请重试。"));
+      }
+      if (!pinned) {
+        const snapshotIds = currentPinnedIdsFromStore();
+        const snapshotIndex = snapshotIds.indexOf(conversationId);
+        if (snapshotIndex >= 0) {
+          lastPinnedIds = snapshotIds;
+          lastPinnedIndex = snapshotIndex;
+        }
+      }
+      let redoCommand: ConversationPinSetCommand;
+      if (pinned && lastPinnedIndex >= 0) {
+        const beforeId = survivingBeforeId(lastPinnedIds, lastPinnedIndex, currentPinnedIdsFromStore());
+        redoCommand = {
+          type: "conversation.pin.set",
+          conversation_id: conversationId,
+          pinned: true,
+          ...(beforeId ? { before_conversation_id: beforeId } : {}),
+        };
+      } else {
+        redoCommand = {
+          type: "conversation.pin.set",
+          conversation_id: conversationId,
+          pinned,
+          ...(!pinned && lastSectionId
+            ? {
+                restore_section_id: lastSectionId,
+                ...(lastSectionItemKeys ? { previous_section_item_keys: lastSectionItemKeys } : {}),
+              }
+            : {}),
+        };
+      }
+      const redoResult = await sendPinCommand(redoCommand);
       if (!isSucceeded(redoResult)) {
         throw new Error(redoResult.message || tr("无法重做固定状态，请重试。"));
       }
+      captureSectionSnapshot(redoResult);
     },
   });
   return result;
@@ -144,10 +197,10 @@ export async function executeArchiveWithUndo({
 }): Promise<CommandResultEvent | undefined> {
   const initial = useAppStore.getState();
   const target = initial.conversations.find((item) => item.id === conversationId);
-  const wasActive = initial.conversationId === conversationId;
-  const wasPinned = Boolean(target?.pinned);
-  const previousPinnedIds = currentPinnedIdsFromStore();
-  const previousPinnedIndex = previousPinnedIds.indexOf(conversationId);
+  let wasActive = initial.conversationId === conversationId;
+  let wasPinned = Boolean(target?.pinned);
+  let previousPinnedIds = currentPinnedIdsFromStore();
+  let previousPinnedIndex = previousPinnedIds.indexOf(conversationId);
   const eligible = Boolean(target && !target.archived && target.conversationType !== "side_chat");
 
   const result = await archiveCommand(conversationId, true, archiveNavigation);
@@ -157,16 +210,35 @@ export async function executeArchiveWithUndo({
   }
   if (!eligible) return result;
 
-  // Track whether the user actively navigated to a different chat after archiving.
+  // Track whether the user actively navigated to a different chat (including Home / New Chat) after archiving.
   let landingConversationId: string | null | undefined;
   let userNavigatedElsewhere = false;
   let unsubscribeNavigation: (() => void) | undefined;
-  if (wasActive) {
+  const armNavigationTracker = () => {
+    unsubscribeNavigation?.();
+    unsubscribeNavigation = undefined;
+    userNavigatedElsewhere = false;
+    if (!wasActive) {
+      landingConversationId = undefined;
+      return;
+    }
     landingConversationId = useAppStore.getState().conversationId;
     unsubscribeNavigation = useAppStore.subscribe((next, previous) => {
-      if (next.conversationId === previous.conversationId) return;
+      if (next.conversationId === previous.conversationId) {
+        if (
+          next.conversationId === null
+          && next.activeConversationDraftId !== previous.activeConversationDraftId
+        ) {
+          userNavigatedElsewhere = true;
+        }
+        return;
+      }
       if (next.conversationId === null) {
-        if (landingConversationId === conversationId) landingConversationId = null;
+        if (landingConversationId === conversationId) {
+          landingConversationId = null;
+        } else if (landingConversationId !== null) {
+          userNavigatedElsewhere = true;
+        }
         return;
       }
       if (landingConversationId === conversationId && next.conversationId !== conversationId) {
@@ -177,7 +249,8 @@ export async function executeArchiveWithUndo({
         userNavigatedElsewhere = true;
       }
     });
-  }
+  };
+  armNavigationTracker();
 
   recordQueuedMessageUndo({
     ownerId: conversationId,
@@ -186,6 +259,7 @@ export async function executeArchiveWithUndo({
     undoToast: tr("已恢复聊天"),
     onFinalize: () => {
       unsubscribeNavigation?.();
+      unsubscribeNavigation = undefined;
     },
     undo: async () => {
       const beforeId = wasPinned && previousPinnedIndex >= 0
@@ -207,6 +281,8 @@ export async function executeArchiveWithUndo({
       }
     },
     onUndoSuccess: () => {
+      unsubscribeNavigation?.();
+      unsubscribeNavigation = undefined;
       if (wasActive && !userNavigatedElsewhere) {
         const current = useAppStore.getState();
         if (!current.pendingConversationSwitchId && current.conversationId !== conversationId) {
@@ -215,10 +291,17 @@ export async function executeArchiveWithUndo({
       }
     },
     redo: async () => {
+      const current = useAppStore.getState();
+      const latest = current.conversations.find((item) => item.id === conversationId);
+      wasActive = current.conversationId === conversationId;
+      wasPinned = Boolean(latest?.pinned);
+      previousPinnedIds = currentPinnedIdsFromStore();
+      previousPinnedIndex = previousPinnedIds.indexOf(conversationId);
       const redoResult = await archiveCommand(conversationId, true, archiveNavigation);
       if (!isSucceeded(redoResult)) {
         throw new Error(redoResult.message || tr("无法重新归档聊天，请重试。"));
       }
+      armNavigationTracker();
     },
   });
   return result;

@@ -55,8 +55,30 @@ async def _send_git_action_result(
 
 
 def _resolve_git_scope(session, data, *, require_conversation=False):
-    return resolve_command_scope(session, data, require_conversation=require_conversation,
-        require_workspace=True, allow_executor_uri=True)
+    explicit_conv = str(
+        data.get("owner_conversation_id")
+        or data.get("ownerConversationId")
+        or data.get("conversation_id")
+        or ""
+    ).strip()
+    has_explicit_workspace = any(
+        str(data.get(key) or "").strip()
+        for key in ("execution_cwd", "workspace_root", "workspace")
+    )
+    standalone = (
+        not require_conversation
+        and not explicit_conv
+        and has_explicit_workspace
+        and str(data.get("snapshot_generation") or "").strip() == "standalone"
+    )
+    return resolve_command_scope(
+        session,
+        data,
+        require_conversation=require_conversation,
+        require_workspace=True,
+        allow_executor_uri=True,
+        allow_standalone_workspace=standalone,
+    )
 
 
 @asynccontextmanager
@@ -68,10 +90,30 @@ async def _git_execution(session, scope, data, identity):
     environment_id = data.get("environment_id")
     if environment_id is not None:
         identity["environment_id"] = environment_id
+    # Standalone workspace Git operations intentionally carry no conversation
+    # owner; never call capture_workspace_execution("") which 404s when
+    # session.environment_manager is initialized in production.
+    if not scope.conversation_id and environment_id is None and not scope.workspace_root.startswith("file:"):
+        from pathlib import Path
+        from backend.workspace.trust import is_workspace_trusted
+
+        local_root = Path(scope.workspace_root).expanduser().resolve()
+        if not local_root.is_dir():
+            raise ValueError("Workspace folder does not exist.")
+        if not is_workspace_trusted(local_root):
+            raise PermissionError("Workspace folder is not trusted")
+        yield None
+        return
     async with capture_workspace_execution(session, scope.conversation_id, environment_id=environment_id) as context:
         if context is None:
             if scope.workspace_root.startswith("file:"):
                 raise ValueError("No usable execution environment is attached to this workspace URI")
+            from pathlib import Path
+            from backend.workspace.trust import is_workspace_trusted
+
+            local_root = Path(scope.workspace_root).expanduser().resolve()
+            if not is_workspace_trusted(local_root):
+                raise PermissionError("Workspace folder is not trusted")
             yield None
             return
         async with ExecutorEditorService(context, application_config=session.config) as service:
@@ -92,7 +134,7 @@ async def handle_diff_git_working_tree(session: "WebSocketSession", data: dict[s
     from backend.diff.git_integration import (StructuredDiff, get_working_tree_diff, get_uncommitted_diff, get_untracked_files,
         get_untracked_file_diffs, get_comparison_diff, is_git_worktree)
     from backend.diff.comparison import ComparisonUnavailable, branch_comparison, commit_comparison
-    from backend.diff.review import begin_snapshot, prepare_snapshot, repository_state
+    from backend.diff.review import commit_snapshot, create_pending_snapshot, prepare_snapshot, repository_state
     from backend.services.diff_service import working_tree_diff_event
 
     try:
@@ -107,7 +149,7 @@ async def handle_diff_git_working_tree(session: "WebSocketSession", data: dict[s
         return True
     identity: dict[str, Any] = {}
     hide_whitespace = data.get("hide_whitespace", False)
-    snapshot = begin_snapshot(session, scope.conversation_id, source, hide_whitespace)
+    snapshot = create_pending_snapshot(source, hide_whitespace)
     status, reason = "success", None
     try:
         async with _git_execution(session, scope, data, identity) as service:
@@ -142,6 +184,7 @@ async def handle_diff_git_working_tree(session: "WebSocketSession", data: dict[s
                 result.total_additions = sum(file.additions for file in result.files)
                 result.total_deletions = sum(file.deletions for file in result.files)
             await prepare_snapshot(snapshot, scope.workspace_root, service, result, untracked_files, repo_state=state)
+            commit_snapshot(session, scope.conversation_id, snapshot)
     except Exception as exc:
         await _emit_git_error(session, "diff.git_working_tree", exc, scope=scope, identity=identity)
         return True
@@ -154,7 +197,7 @@ async def handle_diff_git_working_tree(session: "WebSocketSession", data: dict[s
 async def handle_diff_git_staged(session: "WebSocketSession", data: dict[str, Any]) -> bool:
     from backend.diff.git_integration import StructuredDiff, get_staged_diff, is_git_worktree
     from backend.services.diff_service import staged_diff_event
-    from backend.diff.review import begin_snapshot, prepare_snapshot, repository_state
+    from backend.diff.review import commit_snapshot, create_pending_snapshot, prepare_snapshot, repository_state
 
     try:
         scope = _resolve_git_scope(session, data)
@@ -163,7 +206,7 @@ async def handle_diff_git_staged(session: "WebSocketSession", data: dict[str, An
         return True
     identity: dict[str, Any] = {}
     hide_whitespace = data.get("hide_whitespace", False)
-    snapshot = begin_snapshot(session, scope.conversation_id, "staged", hide_whitespace)
+    snapshot = create_pending_snapshot("staged", hide_whitespace)
     try:
         async with _git_execution(session, scope, data, identity) as service:
             is_git_repo = await is_git_worktree(scope.workspace_root, service=service)
@@ -171,6 +214,7 @@ async def handle_diff_git_staged(session: "WebSocketSession", data: dict[str, An
             result = await get_staged_diff(scope.workspace_root, service=service,
                 hide_whitespace=hide_whitespace) if is_git_repo else StructuredDiff()
             await prepare_snapshot(snapshot, scope.workspace_root, service, result, [], repo_state=state)
+            commit_snapshot(session, scope.conversation_id, snapshot)
     except Exception as exc:
         await _emit_git_error(session, "diff.git_staged", exc, scope=scope, identity=identity)
         return True
@@ -216,7 +260,23 @@ async def handle_diff_git_revert_all(session: "WebSocketSession", data: dict[str
 
 
 async def _handle_git_review_action(session, data, *, command, action, all_files=False, hunk_mode=False):
-    from backend.diff.review import StaleGitSnapshot, apply_action, current_snapshot
+    from backend.diff.git_integration import (
+        StructuredDiff,
+        get_staged_diff,
+        get_untracked_file_diffs,
+        get_untracked_files,
+        get_working_tree_diff,
+        is_git_worktree,
+    )
+    from backend.diff.review import (
+        StaleGitSnapshot,
+        apply_action,
+        commit_snapshot,
+        create_pending_snapshot,
+        current_snapshot,
+        prepare_snapshot,
+        repository_state,
+    )
     from backend.services.diff_service import git_all_action_event, git_file_action_event
 
     scope = None
@@ -225,7 +285,7 @@ async def _handle_git_review_action(session, data, *, command, action, all_files
     hunk_index: int | None = None
     hunk_header: str | None = None
     try:
-        scope = _resolve_git_scope(session, data, require_conversation=True)
+        scope = _resolve_git_scope(session, data, require_conversation=False)
         path = None if all_files else session.validate_git_relative_path(str(data.get("path", "")))
         if hunk_mode:
             raw_hunk_index = data.get("hunk_index")
@@ -241,15 +301,36 @@ async def _handle_git_review_action(session, data, *, command, action, all_files
             raise ValueError("Reverting discards the displayed changes. Re-send with confirmed=true to proceed.")
         if source not in {"staged", "unstaged"}:
             raise ValueError("Git actions require an explicit staged or unstaged review source")
-        if not isinstance(generation, str) or not generation:
+        is_standalone_workspace = not scope.conversation_id and generation in (None, "", "standalone")
+        if not is_standalone_workspace and (not isinstance(generation, str) or not generation):
             raise ValueError("Git actions require the displayed snapshot_generation")
-        snapshot = current_snapshot(session, scope.conversation_id, source, generation)
+        snapshot_owner = scope.conversation_id or f"workspace:{scope.workspace_root}"
+        snapshot = None if is_standalone_workspace else current_snapshot(session, snapshot_owner, source, generation)
+        if not is_standalone_workspace and snapshot is None and not scope.conversation_id:
+            snapshot = current_snapshot(session, "", source, generation)
         async with _git_execution(session, scope, data, identity) as service:
-            if snapshot is None:
+            if is_standalone_workspace:
+                is_git_repo = await is_git_worktree(scope.workspace_root, service=service)
+                if not is_git_repo:
+                    raise ValueError("Workspace is not a Git repository")
+                state = await repository_state(scope.workspace_root, service)
+                hide_whitespace = bool(data.get("hide_whitespace", False))
+                snapshot = create_pending_snapshot(source, hide_whitespace)
+                if source == "staged":
+                    diff_result = await get_staged_diff(scope.workspace_root, service=service, hide_whitespace=hide_whitespace)
+                    untracked_files = []
+                else:
+                    diff_result = await get_working_tree_diff(scope.workspace_root, service=service, hide_whitespace=hide_whitespace)
+                    untracked = await get_untracked_files(scope.workspace_root, service=service)
+                    untracked_files = await get_untracked_file_diffs(scope.workspace_root, untracked, service=service) if untracked else []
+                await prepare_snapshot(snapshot, scope.workspace_root, service, diff_result, untracked_files, repo_state=state)
+                commit_snapshot(session, snapshot_owner, snapshot)
+                generation = snapshot.generation
+            elif snapshot is None:
                 raise StaleGitSnapshot()
             result = await apply_action(
                 session,
-                scope.conversation_id,
+                snapshot_owner if is_standalone_workspace else scope.conversation_id,
                 snapshot,
                 scope.workspace_root,
                 service,
@@ -277,8 +358,14 @@ async def _handle_git_review_action(session, data, *, command, action, all_files
     return True
 
 
-async def handle_diff_git_revert_patch(session: "WebSocketSession", data: dict[str, Any]) -> bool:
-    from backend.diff.git_integration import revert_patch
+async def _handle_turn_patch_command(
+    session: "WebSocketSession",
+    data: dict[str, Any],
+    *,
+    command: str,
+    reverse: bool,
+) -> bool:
+    from backend.diff.git_integration import apply_turn_patch_with_diagnostics
 
     scope = None
     identity: dict[str, Any] = {}
@@ -286,19 +373,67 @@ async def handle_diff_git_revert_patch(session: "WebSocketSession", data: dict[s
         scope = _resolve_git_scope(session, data, require_conversation=True)
         patch = data.get("patch")
         if not isinstance(patch, str) or not patch.strip():
-            raise ValueError("The displayed patch is required to undo this edit")
+            raise ValueError(
+                "The displayed patch is required to undo this edit"
+                if reverse
+                else "The displayed patch is required to reapply this edit"
+            )
         if data.get("confirmed") is not True:
-            raise ValueError("Confirm undoing the displayed edit before applying its reverse patch")
+            raise ValueError(
+                "Confirm undoing the displayed edit before applying its reverse patch"
+                if reverse
+                else "Confirm reapplying the displayed edit before applying its patch"
+            )
         async with _git_execution(session, scope, data, identity) as service:
-            await revert_patch(scope.workspace_root, patch, service=service)
+            outcome = await apply_turn_patch_with_diagnostics(
+                scope.workspace_root,
+                patch,
+                reverse=reverse,
+                allow_partial=bool(data.get("allow_partial", False)),
+                service=service,
+            )
     except Exception as exc:
-        await _emit_git_error(session, "diff.git_revert_patch", exc, scope=scope, identity=identity)
+        await _emit_git_error(session, command, exc, scope=scope, identity=identity)
+        return True
+    if not outcome.get("ok"):
+        err_msg = outcome.get("message") or ("Failed to revert displayed patch." if reverse else "Failed to reapply displayed patch.")
+        extra = {
+            "status": outcome.get("status", "conflict"),
+            "ok": False,
+            "applied": outcome.get("applied", []),
+            "applicable": outcome.get("applicable", []),
+            "partial_available": bool(outcome.get("partial_available", False)),
+            "skipped": outcome.get("skipped", []),
+            "conflicts": outcome.get("conflicts", []),
+        }
+        if outcome.get("exit_code") is not None:
+            extra["exit_code"] = outcome["exit_code"]
+        if outcome.get("stderr"):
+            extra["stderr"] = outcome["stderr"]
+        await emit_command_error(session, command, RuntimeError(err_msg), data=scope.apply({**identity, **extra}))
         return True
     await session.emit_command_result(
-        "diff.git_revert_patch", "Displayed changes reverted.", level="success",
-        data=scope.apply(identity),
+        command,
+        "Displayed changes reverted." if reverse else "Displayed changes reapplied.",
+        level="success",
+        data=scope.apply({
+            **identity,
+            "status": "success",
+            "ok": True,
+            "applied": outcome.get("applied", []),
+            "skipped": outcome.get("skipped", []),
+            "conflicts": [],
+        }),
     )
     return True
+
+
+async def handle_diff_git_revert_patch(session: "WebSocketSession", data: dict[str, Any]) -> bool:
+    return await _handle_turn_patch_command(session, data, command="diff.git_revert_patch", reverse=True)
+
+
+async def handle_diff_git_reapply_patch(session: "WebSocketSession", data: dict[str, Any]) -> bool:
+    return await _handle_turn_patch_command(session, data, command="diff.git_reapply_patch", reverse=False)
 
 
 async def handle_diff_git_file_contents(session: "WebSocketSession", data: dict[str, Any]) -> bool:
@@ -312,8 +447,8 @@ async def handle_diff_git_file_contents(session: "WebSocketSession", data: dict[
         if source not in {"unstaged", "staged", "uncommitted", "branch", "commit"} or not isinstance(generation, str):
             raise ValueError("Git contents require source and snapshot_generation")
         requests = data.get("requests")
-        if not isinstance(requests, list) or len(requests) > 4:
-            raise ValueError("Git contents requests must contain at most four items")
+        if not isinstance(requests, list) or len(requests) > 4 or any(not isinstance(item, dict) for item in requests):
+            raise ValueError("Git contents requests must be a list of at most four request objects")
         snapshot = current_snapshot(session, scope.conversation_id, source, generation)
         async with _git_execution(session, scope, data, identity) as service:
             try:
@@ -324,8 +459,15 @@ async def handle_diff_git_file_contents(session: "WebSocketSession", data: dict[
                 status = "success"
             except StaleGitSnapshot:
                 status = "stale-snapshot"
-                results = [{"type": "error", "path": item["path"], "side": item["side"],
-                    "error": {"type": "stale-snapshot"}} for item in requests]
+                results = [
+                    {
+                        "type": "error",
+                        "path": item.get("path", "") if isinstance(item, dict) else "",
+                        "side": item.get("side", "") if isinstance(item, dict) else "",
+                        "error": {"type": "stale-snapshot"},
+                    }
+                    for item in requests
+                ]
         await session.emit_command_result("diff.git_file_contents", "", level="success",
             data=scope.apply({**identity, "status": status, "source": source,
                 "snapshot_generation": generation, "results": results}))
@@ -389,6 +531,7 @@ HANDLERS: dict[str, Any] = {
     "diff.git_revert_hunk": handle_diff_git_revert_hunk,
     "diff.git_revert_all": handle_diff_git_revert_all,
     "diff.git_revert_patch": handle_diff_git_revert_patch,
+    "diff.git_reapply_patch": handle_diff_git_reapply_patch,
     "diff.git_file_contents": handle_diff_git_file_contents,
     "diff.git_review_options": handle_diff_git_review_options,
     "diff.git_review_patch": handle_diff_git_review_patch,

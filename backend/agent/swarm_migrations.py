@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 from dataclasses import dataclass
 from hashlib import sha256
@@ -10,8 +11,108 @@ from typing import Any, Sequence
 
 from backend.agent.runtime_records import epoch_ms
 
+logger = logging.getLogger(__name__)
+
 MIGRATION_KEY = "legacy_json_import_v1"
 MIGRATION_REPORT_KEY = "legacy_json_import_report_v1"
+_LEGACY_SWARM_KEYS = frozenset({"messages", "tasks", "teams", "task_outputs", "seq"})
+
+
+def _is_legacy_swarm_payload(data: Any) -> bool:
+    if not isinstance(data, dict):
+        return False
+    return not data or bool(set(data.keys()) & _LEGACY_SWARM_KEYS)
+
+
+def _split_sql_statements(sql: str) -> list[str]:
+    """Split a migration SQL script into executable statements, ignoring trailing comments/whitespace."""
+    statements: list[str] = []
+    buf: list[str] = []
+    has_code = False
+    i = 0
+    n = len(sql)
+    in_single = False
+    in_double = False
+    in_line_comment = False
+    in_block_comment = False
+    while i < n:
+        ch = sql[i]
+        nxt = sql[i + 1] if i + 1 < n else ""
+        if in_line_comment:
+            buf.append(ch)
+            if ch == "\n":
+                in_line_comment = False
+            i += 1
+            continue
+        if in_block_comment:
+            buf.append(ch)
+            if ch == "*" and nxt == "/":
+                buf.append(nxt)
+                in_block_comment = False
+                i += 2
+                continue
+            i += 1
+            continue
+        if in_single:
+            buf.append(ch)
+            if ch == "'":
+                if nxt == "'":
+                    buf.append(nxt)
+                    i += 2
+                    continue
+                in_single = False
+            i += 1
+            continue
+        if in_double:
+            buf.append(ch)
+            if ch == '"':
+                if nxt == '"':
+                    buf.append(nxt)
+                    i += 2
+                    continue
+                in_double = False
+            i += 1
+            continue
+        if ch == "-" and nxt == "-":
+            buf.append(ch)
+            buf.append(nxt)
+            in_line_comment = True
+            i += 2
+            continue
+        if ch == "/" and nxt == "*":
+            buf.append(ch)
+            buf.append(nxt)
+            in_block_comment = True
+            i += 2
+            continue
+        if ch == "'":
+            in_single = True
+            has_code = True
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == '"':
+            in_double = True
+            has_code = True
+            buf.append(ch)
+            i += 1
+            continue
+        buf.append(ch)
+        if not ch.isspace() and ch != ";":
+            has_code = True
+        if ch == ";":
+            candidate = "".join(buf)
+            if has_code and sqlite3.complete_statement(candidate):
+                statements.append(candidate.strip())
+                buf.clear()
+                has_code = False
+            elif not has_code:
+                buf.clear()
+        i += 1
+    tail = "".join(buf).strip()
+    if tail and has_code:
+        statements.append(tail)
+    return statements
 
 
 def _json(value: Any) -> str:
@@ -39,10 +140,39 @@ class LegacySwarmMigrator:
                     "SELECT 1 FROM metadata WHERE key = ?",
                     (MIGRATION_REPORT_KEY,),
                 ).fetchone():
+                    unverified_legacy = False
+                    for path in sorted(self.store.root.glob("*.json")):
+                        try:
+                            parsed = json.loads(path.read_bytes().decode("utf-8"))
+                        except Exception:
+                            unverified_legacy = True
+                            break
+                        if not _is_legacy_swarm_payload(parsed):
+                            continue
+                        # Verify any legacy records from retained JSON files already exist in SQLite.
+                        for table, key_name, id_field in (
+                            ("messages", "messages", "message_id"),
+                            ("tasks", "tasks", "task_id"),
+                            ("teams", "teams", "team_id"),
+                        ):
+                            for raw_entry in parsed.get(key_name) or []:
+                                if not isinstance(raw_entry, dict):
+                                    continue
+                                record_id = str(raw_entry.get(id_field) or "").strip()
+                                if record_id and not connection.execute(
+                                    f"SELECT 1 FROM {table} WHERE {id_field} = ?",
+                                    (record_id,),
+                                ).fetchone():
+                                    unverified_legacy = True
+                                    break
+                            if unverified_legacy:
+                                break
+                        if unverified_legacy:
+                            break
                     empty_report = {
                         "version": 1,
                         "completed_at": epoch_ms(),
-                        "verified": not any(self.store.root.glob("*.json")),
+                        "verified": not unverified_legacy,
                         "totals": {
                             "messages": 0,
                             "tasks": 0,
@@ -71,8 +201,12 @@ class LegacySwarmMigrator:
                     state = json.loads(source_bytes.decode("utf-8"))
                 except Exception as error:
                     raise RuntimeError(f"Failed to import legacy swarm store {path}: {error}") from error
-                if not isinstance(state, dict):
-                    raise RuntimeError(f"Failed to import legacy swarm store {path}: root must be an object")
+                if not _is_legacy_swarm_payload(state):
+                    logger.debug(
+                        "Skipping non-legacy JSON file in swarm store directory: %s",
+                        path.name,
+                    )
+                    continue
                 fallback_scope = "" if path.stem == "global" else path.stem
                 imported = self.store._import_legacy_state(
                     connection,
@@ -141,6 +275,13 @@ class SchemaMigrationRunner:
             ).fetchone()
             current_version = int(row["value"]) if row is not None else 0
 
+        max_version = self.migrations[-1].version if self.migrations else 0
+        if current_version > max_version:
+            raise RuntimeError(
+                f"database schema_version v{current_version} is newer than supported v{max_version}; "
+                "downgrading is not supported"
+            )
+
         for migration in self.migrations:
             checksum = migration.checksum
             key = f"migration_checksum_v{migration.version}"
@@ -159,13 +300,7 @@ class SchemaMigrationRunner:
                 # executescript commits the caller's transaction before DDL.
                 # Execute complete SQL statements within the store's existing
                 # transaction so schema and version/checksum advance together.
-                statement = ""
-                for fragment in migration.sql.split(";"):
-                    statement += fragment + ";"
-                    if sqlite3.complete_statement(statement):
-                        connection.execute(statement)
-                        statement = ""
-                if statement.strip():
+                for statement in _split_sql_statements(migration.sql):
                     connection.execute(statement)
                 has_metadata = True
                 current_version = migration.version

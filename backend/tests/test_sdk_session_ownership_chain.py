@@ -405,9 +405,10 @@ def test_app_server_preserves_multi_turn_resumed_context_isolation_and_model_pri
                 # Turn 2 on A: explicit override uses turn-explicit-model and keeps prior context.
                 r2 = await service.handle_turn_start({"threadId": tid_a, "model": "turn-explicit-model", "input": [{"type": "text", "text": "ALPHA_TURN_2"}]}, rpc_session)
                 await asyncio.wait_for(service._active_turns[(tid_a, r2["turn"]["id"])].task, 10)
-                # Resume A then Turn 3: still uses thread-a-model and retains complete A history.
+                # Resume A then Turn 3: Codex turn/start model overrides persist on the thread
+                # while keeping A isolated from B and retaining complete A history.
                 resumed_a = await service.handle_thread_resume({"threadId": tid_a}, rpc_session)
-                assert resumed_a["thread"]["modelSelection"]["model"] == "thread-a-model"
+                assert resumed_a["thread"]["modelSelection"]["model"] == "turn-explicit-model"
                 r3 = await service.handle_turn_start({"threadId": tid_a, "input": [{"type": "text", "text": "ALPHA_TURN_3"}]}, rpc_session)
                 await asyncio.wait_for(service._active_turns[(tid_a, r3["turn"]["id"])].task, 10)
                 # Turn 1 on B: uses config-default-model and must not see anything from A.
@@ -417,7 +418,7 @@ def test_app_server_preserves_multi_turn_resumed_context_isolation_and_model_pri
             assert seen_models == [
                 "thread-a-model",
                 "turn-explicit-model",
-                "thread-a-model",
+                "turn-explicit-model",
                 "config-default-model",
             ]
             rendered = [
@@ -481,10 +482,19 @@ def test_app_server_tool_projection_and_turn_history_follow_v2_schema(tmp_path) 
                 active_turn=active,
             )
 
+        reasoning_events = [
+            e for e in rpc_session.events
+            if e["method"] in {"item/started", "item/completed"}
+            and e["params"]["item"]["type"] == "reasoning"
+        ]
+        assert len(reasoning_events) == 2
+        assert reasoning_events[0]["params"]["item"]["id"] == "reason-1"
+        assert reasoning_events[1]["params"]["item"]["content"] == ["THINKING_SUMMARY_STEP"]
+
         tool_events = [
             e for e in rpc_session.events
             if e["method"] in {"item/started", "item/completed"}
-            and e["params"]["item"]["type"] != "agentMessage"
+            and e["params"]["item"]["type"] not in {"agentMessage", "reasoning"}
         ]
         started_by_id = {e["params"]["item"]["id"]: e["params"]["item"] for e in tool_events if e["method"] == "item/started"}
         completed_by_id = {e["params"]["item"]["id"]: e["params"]["item"] for e in tool_events if e["method"] == "item/completed"}
@@ -755,14 +765,16 @@ def test_app_server_compact_executes_real_compaction_before_notifying_and_report
                 rendered_post = "\n".join(str(getattr(m, "content", "")) for m in compact_llm.stream_calls[-1])
                 assert "COMPACTED_SUMMARY_SENTINEL" in rendered_post and "POST_COMPACT_Q" in rendered_post
 
-                # Failing compaction must reject and never emit thread/compacted.
+                # Failing compaction must reject, emit failed turn/completed, and never emit thread/compacted.
                 failing_service = AppServerService(
                     repository=repo, default_workspace=workspace, llm_factory=lambda _: _CompactLLM(fail_compact=True),
                 )
                 fail_events = _RpcSessionRecorder()
                 with pytest.raises(JsonRpcError):
                     await failing_service.handle_thread_compact_start({"threadId": tid}, fail_events)
-                assert fail_events.events == []
+                assert not any(e["method"] == "thread/compacted" for e in fail_events.events)
+                fail_turns = [e["params"]["turn"] for e in fail_events.events if e["method"] == "turn/completed"]
+                assert len(fail_turns) == 1 and fail_turns[0]["status"] == "failed"
 
                 # Empty thread rejects cleanly.
                 empty_tid = (await failing_service.handle_thread_start({"cwd": str(workspace)}, fail_events))["thread"]["id"]
@@ -1032,7 +1044,15 @@ def test_app_server_resume_and_fork_apply_cwd_and_sandbox_overrides_on_real_exec
             assert resumed_ro["thread"]["permissionMode"] == "plan"
 
             # Execute real turn on fork_ro (using real permissions/tool_registry, NO approval requests).
-            real_cfg = AppConfig(llm=LLMSettings(api_key=""), permissions=permission_settings_from_config({}))
+            from dataclasses import replace as dc_replace
+            from backend.config import load_config_layer_stack
+
+            trusted_stack = dc_replace(load_config_layer_stack(cwd=ws_new), project_trusted=True)
+            real_cfg = AppConfig(
+                llm=LLMSettings(api_key=""),
+                permissions=permission_settings_from_config({}),
+                config_layer_stack=trusted_stack,
+            )
             with patch("backend.config.load_config", return_value=real_cfg), patch(
                 "backend.app_server.service.load_config", return_value=real_cfg
             ):
@@ -2354,15 +2374,15 @@ for line in sys.stdin:
                 "description": "desc-v1",
                 "mimeType": "text/plain",
             }]
-            assert srv_a["resourcesError"] is None
+            assert "resourcesError" not in srv_a
             assert srv_a["resourceTemplates"] == []
-            assert srv_a["resourceTemplatesError"] is None
+            assert "resourceTemplatesError" not in srv_a
 
             assert srv_b["runtimeStatus"] == "connected"
             assert srv_b["serverInfo"] == {"name": "peer-srv-b", "version": "v1"}
             assert "echo_srv-b_v1" in srv_b["tools"]
             assert srv_b["resources"] == []
-            assert srv_b["resourcesError"] is None
+            assert "resourcesError" not in srv_b
 
             read_a = await service.handle_mcp_resource_read({"server": "srv-a", "uri": "res://srv-a/item"}, session)
             assert read_a["contents"][0]["text"] == "HELLO_srv-a_v1"
@@ -2408,7 +2428,7 @@ for line in sys.stdin:
             assert after_reload["srv-a"]["resources"][0]["name"] == "item-v2"
             assert after_reload["srv-b"]["serverInfo"]["version"] == "v1"
 
-            # 6. Add srv-err whose resources/list fails -> resourcesError distinguishes failure from empty inventory.
+            # 6. Add srv-err whose resources/list fails -> resources stays empty without non-protocol error keys.
             write_mcp_config({
                 "srv-a": {"rev": "v2", "mode": "with_resource"},
                 "srv-b": {"rev": "v1", "mode": "empty_resources"},
@@ -2420,10 +2440,10 @@ for line in sys.stdin:
             }
             assert set(with_err) == {"srv-a", "srv-b", "srv-err"}
             assert with_err["srv-b"]["resources"] == []
-            assert with_err["srv-b"]["resourcesError"] is None
+            assert "resourcesError" not in with_err["srv-b"]
             assert with_err["srv-err"]["runtimeStatus"] == "connected"
             assert with_err["srv-err"]["resources"] == []
-            assert "R53 resource inventory broken" in str(with_err["srv-err"]["resourcesError"])
+            assert "resourcesError" not in with_err["srv-err"]
         finally:
             await manager.stop_all()
 

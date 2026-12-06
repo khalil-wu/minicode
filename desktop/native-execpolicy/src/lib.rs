@@ -63,6 +63,11 @@ pub enum Request {
         path: PathBuf,
         prefix: Vec<String>,
     },
+    PreservesManagedRequirements {
+        #[serde(flatten)]
+        policy: PolicyInput,
+        managed_requirements: source_requirements::RequirementsExecPolicyToml,
+    },
     Identity,
 }
 
@@ -173,6 +178,14 @@ pub fn execute(request: Request) -> Result<Value, Error> {
             codex_execpolicy::blocking_append_allow_prefix_rule(&path, &prefix)?;
             Ok(json!({"ok": true, "path": path, "prefix": prefix}))
         }
+        Request::PreservesManagedRequirements {policy, managed_requirements} => {
+            let loaded = load_policy(policy)?;
+            let managed = managed_requirements.to_requirements_policy()?;
+            Ok(json!({
+                "ok": true,
+                "preserves_managed_requirements": loaded.preserves_managed_requirements(&managed),
+            }))
+        }
         Request::Evaluate {policy, environment_sources, commands, ignore_allow_prefix_rules, prefix_rule} => {
             if commands.is_empty() {
                 return Err(Error::EmptyCommands);
@@ -193,7 +206,7 @@ pub fn execute(request: Request) -> Result<Value, Error> {
             let parsed = commands.iter().map(|input| input.argv.clone()).collect::<Vec<_>>();
             let amendment = if ignore_allow_prefix_rules { None } else {
                 match evaluation.decision {
-                    Decision::Forbidden => None,
+                    Decision::Forbidden | Decision::PromptUser => None,
                     Decision::Prompt => source_amendment::derive_requested_execpolicy_amendment_from_prefix_rule(
                         prefix_rule.as_ref(), &evaluation.matched_rules, &policy, &parsed, &fallback, &options)
                         .or_else(|| source_amendment::try_derive_execpolicy_amendment_for_prompt_rules(&evaluation.matched_rules)),

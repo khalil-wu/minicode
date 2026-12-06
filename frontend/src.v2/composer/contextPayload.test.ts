@@ -180,4 +180,65 @@ describe("contextPayload native attachments", () => {
     expect(mocks.uploadAttachment).toHaveBeenCalledTimes(100);
     expect(native.notes).toContain("capped at 100");
   });
+
+  it("W5FE1-03: uses explicit workspaceOwner for SideChat reads, propagates returned owner across multi-file new-chat uploads, and preserves per-ref workspaceRoot/environment_id", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue({
+      ok: true,
+      blob: async () => new Blob(["png"], { type: "image/png" }),
+    } as Response);
+    mocks.uploadAttachment.mockImplementation(async (_sessionId, convId, file: File) => ({
+      conversation_id: convId || "conv-new-1",
+      artifact_id: `art-${file.name}`,
+      doc_id: `doc-${file.name}`,
+      attachment: {
+        id: `att-${file.name}`,
+        kind: "image",
+        file_name: file.name,
+        media_type: "image/png",
+        artifact_id: `art-${file.name}`,
+        doc_id: `doc-${file.name}`,
+        size_bytes: 3,
+      },
+    }));
+
+    // 1. SideChat passes explicit workspaceOwner = main active conversation (not sideChatId)
+    await buildContextNativeAttachments(
+      [{ kind: "file", path: "docs/side.png", name: "side.png" }],
+      "session-1",
+      "side-chat-99",
+      "/workspace/main",
+      { workspaceOwner: { session_id: "session-1", conversation_id: "main-conv-1" }, environmentId: "env-remote" },
+    );
+    const sideFetchUrl = fetchMock.mock.calls[0][0] as URL;
+    expect(sideFetchUrl.searchParams.get("conversation_id")).toBe("main-conv-1");
+    expect(sideFetchUrl.searchParams.get("environment_id")).toBe("env-remote");
+    expect(mocks.uploadAttachment).toHaveBeenLastCalledWith("session-1", "side-chat-99", expect.any(File), { workspaceRoot: "/workspace/main" });
+
+    fetchMock.mockClear();
+    mocks.uploadAttachment.mockClear();
+
+    // 2. Multi-file upload in new conversation updates fetch owner after first upload returns ownerConversationId,
+    // and preserves per-ref workspaceRoot
+    await buildContextNativeAttachments(
+      [
+        { kind: "file", path: "a.png", name: "a.png" },
+        { kind: "file", path: "b.png", name: "b.png" },
+        { kind: "file", path: "c.png", name: "c.png", workspaceRoot: "/other/workspace" },
+      ],
+      "session-1",
+      "",
+      "/workspace/main",
+    );
+    const urlA = fetchMock.mock.calls[0][0] as URL;
+    const urlB = fetchMock.mock.calls[1][0] as URL;
+    const urlC = fetchMock.mock.calls[2][0] as URL;
+    expect(urlA.searchParams.get("conversation_id")).toBeNull();
+    expect(urlB.searchParams.get("conversation_id")).toBe("conv-new-1");
+    expect(urlC.searchParams.get("workspace_root")).toBe("/other/workspace");
+    expect(urlC.searchParams.get("conversation_id")).toBeNull();
+    // W10FW5-01: cross-workspace ref reads from candidateWorkspaceRoot (/other/workspace),
+    // but uploads under the target conversation's owning workspaceRoot (/workspace/main)
+    // so POST /api/uploads does not return HTTP 409.
+    expect(mocks.uploadAttachment).toHaveBeenNthCalledWith(3, "session-1", "conv-new-1", expect.any(File), { workspaceRoot: "/workspace/main" });
+  });
 });

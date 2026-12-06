@@ -14,7 +14,12 @@ export function FileViewerBreadcrumbs({ owner, path, connected, version }: {
   const { t } = useI18n();
   const visible = usePanelVisible();
   const nav = useRef<HTMLElement>(null);
-  const segments = useMemo(() => [owner.browserRoot.split(/[\\/]/).filter(Boolean).at(-1)!, ...path.split("/")], [owner.browserRoot, path]);
+  const segments = useMemo(() => {
+    const rootLabel = owner.browserRoot.split(/[\\/]/).filter(Boolean).at(-1) || "/";
+    const normalized = path.replace(/\\/g, "/").replace(/^\/+/, "");
+    const relativeParts = normalized ? normalized.split("/").filter(Boolean) : [];
+    return [rootLabel, ...relativeParts];
+  }, [owner.browserRoot, path]);
   const [picker, setPicker] = useState<{ index: number; trigger: HTMLButtonElement } | null>(null);
   const fileKey = JSON.stringify([owner.scopeId, owner.conversationId, owner.executionCwd, owner.browserRoot, owner.environmentId, path]);
   useEffect(() => { setPicker(null); }, [fileKey]);

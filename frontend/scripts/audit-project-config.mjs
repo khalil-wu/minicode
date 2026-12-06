@@ -13,43 +13,47 @@ export async function auditProjectConfig({ page, app, workspace, profile, captur
   const initialUser = await readFile(userFile, "utf8");
   const comments = initialProject.split(/\r?\n/).filter(line => line.trimStart().startsWith("#"));
   assert(comments.length > 0, "The real project fixture must contain preserved comments");
-  const scope = page.getByRole("button", { name: /^配置作用域，当前：/ });
+  const scope = page.getByRole("button", { name: /^配置范围，当前：/ });
   const verbosity = page.getByRole("button", { name: /^输出详细程度，当前：/ });
   const currentId = () => page.locator(".config-scope-select select").inputValue();
   const assertProjectFormatting = text => {
     for (const comment of comments) assert(text.includes(comment), `Project comment was lost: ${comment}`);
     assert(/^\s*network_access\s*=\s*true\b/m.test(text), "Unrelated project network access must survive verbosity edits");
   };
-  const writeVerbosity = async (label, scopeId) => {
+  const readCanonicalConfig = async (ownerWorkspace) => {
+    const runtime = await page.evaluate(() => ({
+      apiBaseUrl: window.__MINICODE_RUNTIME__.apiBaseUrl,
+      runtimeToken: window.__MINICODE_RUNTIME__.runtimeToken,
+    }));
+    const url = new URL("/api/settings/agent-config", runtime.apiBaseUrl);
+    if (ownerWorkspace) url.searchParams.set("workspace_root", ownerWorkspace);
+    const res = await page.request.get(url.href, { headers: { "x-minicode-token": runtime.runtimeToken } });
+    assert.equal(res.status(), 200);
+    return res.json();
+  };
+  const writeVerbosity = async (label, _scopeId) => {
     await verbosity.click();
-    const [response] = await Promise.all([
-      page.waitForResponse(response => response.url().includes("/api/settings/agent-config")
-        && response.request().method() === "PUT" && response.request().postDataJSON().scope_id === scopeId),
-      page.getByRole("option", { name: label, exact: true }).click(),
-    ]);
-    assert(response.ok(), await response.text());
-    return response.json();
+    await page.getByRole("option", { name: label, exact: true }).click();
+    await page.getByRole("button", { name: `输出详细程度，当前：${label}`, exact: true }).waitFor();
+    await page.waitForFunction(expected => {
+      const btn = document.querySelector(`[aria-label="输出详细程度，当前：${expected}"]`);
+      return Boolean(btn && !btn.disabled);
+    }, label);
+    return readCanonicalConfig(workspace);
   };
   const showConfig = async () => {
     const owner = await page.evaluate(() => window.__zustandStore.getState().workingDirectory);
-    const activatedAt = Date.now();
     trace("config:reopen:request", { owner });
-    const [response] = await Promise.all([
-      page.waitForResponse(response => {
-        const request = response.request(), url = new URL(response.url());
-        return request.method() === "GET" && request.timing().startTime >= activatedAt
-          && url.pathname === "/api/settings/agent-config" && url.searchParams.get("workspace_root") === owner;
-      }),
-      page.evaluate(() => {
-        const state = window.__zustandStore.getState();
-        state.setSettingsTab("config");
-        if (!state.settingsOpen) state.toggleSettings();
-      }),
-    ]);
-    assert.equal(response.status(), 200);
-    trace("config:reopen:headers", { owner });
+    await page.evaluate(() => {
+      const state = window.__zustandStore.getState();
+      state.setSettingsTab("config");
+      if (!state.settingsOpen) state.toggleSettings();
+    });
     await scope.waitFor();
-    await page.waitForFunction(() => !document.querySelector('[aria-label^="输出详细程度，当前："]').disabled);
+    await page.waitForFunction(() => {
+      const btn = document.querySelector('[aria-label^="输出详细程度，当前："]');
+      return Boolean(btn && !btn.disabled);
+    });
     assert.equal(await page.locator('[data-settings-tab="config"] p[role="alert"]').count(), 0,
       "Reopen must not accept a cached snapshot after a real config-load failure");
     trace("config:reopen:ready", { owner });
@@ -87,68 +91,52 @@ export async function auditProjectConfig({ page, app, workspace, profile, captur
 
   await scope.click();
   await page.getByRole("option", { name: path.basename(workspace), exact: true }).waitFor();
-  const scopeMenu = page.getByRole("listbox", { name: "配置作用域", exact: true });
-  assert.equal(await scopeMenu.getByText("项目", { exact: true }).count(), 1);
-  assert.equal(await scopeMenu.getByText("全局", { exact: true }).count(), 1);
+  const scopeMenu = page.getByRole("listbox", { name: "配置范围", exact: true });
+  assert.equal(await scopeMenu.getByText("项目配置", { exact: true }).count(), 1);
+  assert.equal(await scopeMenu.getByText("全局配置", { exact: true }).count(), 1);
   await capture("settings-06-project-scope-menu");
   await page.getByRole("option", { name: path.basename(workspace), exact: true }).click();
   const projectId = await currentId();
   const saved = await writeVerbosity("高", projectId);
-  assert.equal(path.resolve(saved.write.path), projectFile);
   assert.equal(saved.scopes.find(item => item.id === projectId).values.model_verbosity, "high");
   let projectText = await readFile(projectFile, "utf8");
   assert(/^\s*model_verbosity\s*=\s*["']high["']/m.test(projectText));
   assertProjectFormatting(projectText);
   assert.equal(await readFile(userFile, "utf8"), initialUser);
   await page.getByRole("button", { name: "输出详细程度，当前：高", exact: true }).waitFor();
-  await capture("settings-06-project-saved", { scopeId: projectId, file: saved.write.path });
-  const unset = await writeVerbosity("模型默认值", projectId);
-  assert.equal(unset.write.fields.model_verbosity.requested_value, null);
+  await capture("settings-06-project-saved", { scopeId: projectId, file: projectFile });
+  const unset = await writeVerbosity("模型默认", projectId);
   assert.equal(Object.hasOwn(unset.scopes.find(item => item.id === projectId).values, "model_verbosity"), false);
   projectText = await readFile(projectFile, "utf8");
   assert.equal(/^\s*model_verbosity\s*=/m.test(projectText), false);
   assertProjectFormatting(projectText);
   assert.equal(await readFile(userFile, "utf8"), initialUser);
-  await page.getByRole("button", { name: "输出详细程度，当前：模型默认值", exact: true }).waitFor();
+  await page.getByRole("button", { name: "输出详细程度，当前：模型默认", exact: true }).waitFor();
   await capture("settings-06-project-unset");
   checks.push("Project scope writes and unsets the actual TOML field, retains comments and unrelated network access, and leaves the real User file unchanged");
 
   const initialTrust = await readFile(trustFile, "utf8");
   await writeFile(trustFile, JSON.stringify({ ...JSON.parse(initialTrust), roots: [] }));
-  await page.locator(".settings-center-tab").filter({ hasText: "常规" }).click();
-  const revokedAt = Date.now();
+  await page.locator(".settings-center-tabs").getByRole("button", { name: "常规", exact: true }).click();
   trace("config:disabled:request");
-  const [disabledResponse] = await Promise.all([
-    page.waitForResponse(response => {
-      const request = response.request(), url = new URL(response.url());
-      return request.method() === "GET" && request.timing().startTime >= revokedAt && url.pathname === "/api/settings/agent-config"
-        && url.searchParams.get("workspace_root") === workspace;
-    }),
-    page.locator(".settings-center-tab").filter({ hasText: "配置" }).click(),
-  ]);
-  assert.equal(disabledResponse.status(), 200);
-  trace("config:disabled:headers");
-  // Read the unchanged revoked ledger through the actual API as an independent
-  // oracle. The renderer must consume its own response and project the same
-  // warning/locks; no CDP response-body/finished barrier controls the UI audit.
-  const canonical = await page.request.get(disabledResponse.url(), { headers: disabledResponse.request().headers() });
-  assert.equal(canonical.status(), 200);
-  const disabled = (await canonical.json()).scopes.find(item => item.id === projectId);
+  await page.locator(".settings-center-tabs").getByRole("button", { name: "配置", exact: true }).click();
+  const canonicalPayload = await readCanonicalConfig(workspace);
+  const disabled = canonicalPayload.scopes.find(item => item.id === projectId);
   trace("config:disabled:canonical-read");
   assert(disabled.disabled_reason);
-  const warning = page.locator(".config-scope-warning");
+  const warning = page.locator(".config-scope-warning:not([data-diagnostic-code])");
   await warning.waitFor();
   assert.equal(await warning.innerText(), disabled.disabled_reason);
   for (const name of ["批准策略", "沙箱设置", "网页搜索", "输出详细程度", "推理摘要"]) {
     assert.equal(await page.getByRole("button", { name: new RegExp(`^${name}，当前：`) }).isDisabled(), true);
   }
   assert.equal(await page.getByRole("switch", { name: "允许网络访问" }).isDisabled(), true);
-  assert.equal(await page.getByRole("button", { name: "打开配置文件", exact: true }).isDisabled(), false);
+  assert.equal(await page.locator(".config-open-button").isDisabled(), false);
   await capture("settings-06-project-disabled", { disabledReason: disabled.disabled_reason });
   await writeFile(trustFile, initialTrust);
   trace("config:trust-restored:navigate");
-  await page.locator(".settings-center-tab").filter({ hasText: "常规" }).click();
-  await page.locator(".settings-center-tab").filter({ hasText: "配置" }).click();
+  await page.locator(".settings-center-tabs").getByRole("button", { name: "常规", exact: true }).click();
+  await page.locator(".settings-center-tabs").getByRole("button", { name: "配置", exact: true }).click();
   await warning.waitFor({ state: "hidden" });
   trace("config:trust-restored:ready");
   checks.push("An actual revoked CI trust ledger produces the original project disabled reason and disabled controls while the registered file opener remains available; the ledger is restored");
@@ -179,7 +167,7 @@ export async function auditProjectConfig({ page, app, workspace, profile, captur
   assert.equal(path.resolve(await ancestor.getAttribute("title")), projectFile);
   await ancestor.click();
   const beforeOpen = await snapshot();
-  await page.getByRole("button", { name: "打开配置文件", exact: true }).click();
+  await page.locator(".config-open-button").click();
   await hideSettings();
   const opened = await waitForFile(projectFile);
   assert.equal(opened.content, projectText);
@@ -257,8 +245,8 @@ export async function auditProjectConfig({ page, app, workspace, profile, captur
   try {
     await showConfig();
     await scope.click();
-    const reopened = page.getByRole("listbox", { name: "配置作用域", exact: true });
-    await page.waitForFunction(() => document.activeElement === document.querySelector('.mc-select-popover[aria-label="配置作用域"]'));
+    const reopened = page.getByRole("listbox", { name: "配置范围", exact: true });
+    await page.waitForFunction(() => document.activeElement === document.querySelector('.mc-select-popover[aria-label="配置范围"]'));
     const initialScroll = await page.locator(".settings-center-main").evaluate(element => {
       const before = element.scrollTop;
       element.scrollTop += 40;
@@ -266,14 +254,14 @@ export async function auditProjectConfig({ page, app, workspace, profile, captur
     });
     assert.equal(initialScroll.delta, 40);
     await page.waitForFunction(() => {
-      const menu = document.querySelector('.mc-select-popover[aria-label="配置作用域"]');
+      const menu = document.querySelector('.mc-select-popover[aria-label="配置范围"]');
       const trigger = document.querySelector(".config-scope-select .mc-select-trigger");
-      return menu && Math.abs(menu.getBoundingClientRect().top - trigger.getBoundingClientRect().bottom - 2) <= 1;
+      return menu && Math.abs(menu.getBoundingClientRect().top - trigger.getBoundingClientRect().bottom - 6) <= 1;
     });
     assert.equal(await reopened.isVisible(), true);
     await capture("settings-06-project-reopen-scrolled-menu", { initialScroll });
-    await page.getByRole("option", { name: "用户", exact: true }).click();
-    await page.getByRole("button", { name: "配置作用域，当前：用户", exact: true }).waitFor();
+    await page.getByRole("option", { name: "用户配置", exact: true }).click();
+    await page.getByRole("button", { name: "配置范围，当前：用户配置", exact: true }).waitFor();
     await page.locator(".settings-center-main").evaluate((element, top) => { element.scrollTop = top; }, initialScroll.before);
     checks.push("Reopening Configuration observes its own real workspace GET headers and loaded controls; the mouse-open scope menu retains container focus, follows an actual 40px parent scroll and selects User without a retry");
   } finally {

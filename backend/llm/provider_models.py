@@ -6,6 +6,7 @@ from backend.async_cleanup import to_thread_cancel_safe
 
 import asyncio
 import json
+import logging
 from collections.abc import Callable, Mapping
 from contextlib import nullcontext
 from pathlib import Path
@@ -13,6 +14,8 @@ from typing import Any
 
 from backend.atomic_io import atomic_write_text, file_mutation_locks
 from backend.config import STATE_ROOT
+
+logger = logging.getLogger(__name__)
 
 
 PROVIDER_MODELS_FILE = STATE_ROOT / ".minicode" / "models-store.json"
@@ -68,24 +71,35 @@ class ProviderModelsStorage:
     def __init__(self, path: Path | None = None) -> None:
         self._path = Path(path or PROVIDER_MODELS_FILE)
 
-    def _read_all_unlocked(self) -> dict[str, Any]:
+    def _read_all_unlocked(self, *, recover_corrupt: bool = False) -> tuple[dict[str, Any], bool]:
         if not self._path.exists():
-            return {}
-        if self._path.stat().st_size > _MAX_MODELS_STORE_BYTES:
-            raise ValueError("provider models store exceeds the 64 MiB limit")
+            return {}, False
         try:
-            payload = json.loads(self._path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
-            raise ValueError(
-                f"provider models store is unreadable: {self._path}"
-            ) from exc
-        if not isinstance(payload, Mapping):
-            raise ValueError("provider models store root must be an object")
-        return dict(payload)
+            if self._path.stat().st_size > _MAX_MODELS_STORE_BYTES:
+                raise ValueError("provider models store exceeds the 64 MiB limit")
+            try:
+                payload = json.loads(self._path.read_text(encoding="utf-8"))
+            except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+                raise ValueError(
+                    f"provider models store is unreadable: {self._path}"
+                ) from exc
+            if not isinstance(payload, Mapping):
+                raise ValueError("provider models store root must be an object")
+            return dict(payload), False
+        except ValueError as exc:
+            if not recover_corrupt:
+                raise
+            logger.warning(
+                "Resetting corrupted provider models store at %s during write/delete: %s",
+                self._path,
+                exc,
+            )
+            return {}, True
 
     def _read(self, provider_id: str) -> dict[str, Any] | None:
         with file_mutation_locks([self._path]):
-            value = self._read_all_unlocked().get(provider_id)
+            payload, _ = self._read_all_unlocked(recover_corrupt=False)
+            value = payload.get(provider_id)
             return _clone_entry(value) if value is not None else None
 
     async def read(self, provider_id: str) -> dict[str, Any] | None:
@@ -99,7 +113,7 @@ class ProviderModelsStorage:
             with mutation_lock if mutation_lock is not None else nullcontext():
                 if assert_current is not None:
                     assert_current()
-                payload = self._read_all_unlocked()
+                payload, _ = self._read_all_unlocked(recover_corrupt=True)
                 payload[provider_id] = entry
                 rendered = json.dumps(payload, ensure_ascii=False, allow_nan=False, indent=2)
                 if len(rendered.encode("utf-8")) > _MAX_MODELS_STORE_BYTES:
@@ -116,8 +130,8 @@ class ProviderModelsStorage:
             with mutation_lock if mutation_lock is not None else nullcontext():
                 if assert_current is not None:
                     assert_current()
-                payload = self._read_all_unlocked()
-                if provider_id not in payload:
+                payload, recovered = self._read_all_unlocked(recover_corrupt=True)
+                if provider_id not in payload and not recovered:
                     return
                 payload.pop(provider_id, None)
                 atomic_write_text(self._path, json.dumps(payload, ensure_ascii=False, allow_nan=False, indent=2))

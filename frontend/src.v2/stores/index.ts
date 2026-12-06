@@ -6,7 +6,7 @@ import { activeDraftStorageKey, conversationDraftTargetKey, draftSelectionView, 
 
 import { createUISlice } from "./ui-slice";
 import { createWorkspaceSlice } from "./workspace-slice";
-import { createChatSlice } from "./chat-slice";
+import { createChatSlice, cleanupEvictedConversationMaps, stripInactiveTranscriptBase64Images } from "./chat-slice";
 import { createComposerSlice } from "./composer-slice";
 import { createAgentSlice } from "./agent-slice";
 import { createApprovalSlice } from "./approval-slice";
@@ -16,10 +16,10 @@ import { createInspectorSlice } from "./inspector-slice";
 import { createEditorSlice } from "./editor-slice";
 import { applyWorkbenchPreferences, migrateWorkbenchPreferences, dictationPreferencesOf, usesDesktopDictationPreferences, type WorkbenchPreferences } from "../lib/workbench-preferences";
 import { getDiffCommentScope, transferDiffComments } from "../lib/diff-comment-storage";
-import { applyCodeTextScale, applyReducedMotion, applyPointerCursors, applyDiffMarkerStyle, applyTheme, applyTextScale, initialTheme, readAppearancePreferences, reducedMotionFor, LS, readLS, writeLS, persistEditorTabs, restoreWorkspaceEditorDrafts, reconcileRestoredEditorTabs, editorWorkspaceKey, editorWorkspaceRecoveryLocation } from "./shared-helpers";
+import { applyCodeTextScale, applyReducedMotion, applyPointerCursors, applyDiffMarkerStyle, applyTheme, applyTextScale, initialAppearanceState, initialTheme, readAppearancePreferences, reducedMotionFor, LS, readLS, writeLS, persistEditorTabs, restoreWorkspaceEditorDrafts, reconcileRestoredEditorTabs, editorWorkspaceKey, editorWorkspaceRecoveryLocation } from "./shared-helpers";
 import { initialShortcutKeymap } from "./shared-helpers";
 import { resolveShortcutKeymap } from "../lib/shortcut-keymap";
-import { isAppearanceStorageKey, readAppearanceStorage } from "../lib/appearance-storage";
+import { isAppearanceStorageKey } from "../lib/appearance-storage";
 import { safeJsonParse } from "../lib/safe-parse";
 import { flushEditorDrafts, hasPendingEditorDrafts, cachedEditorDrafts } from "./editor-drafts";
 import { workspaceRootsEqual } from "../lib/workspace-path";
@@ -172,7 +172,16 @@ const composerRecovery = loadComposerDrafts().then(records => {
           state.requestConversationSwitch(context.conversationId!);
         });
       }
-    } else void recovered.refreshConversationDraftSelection(recoveredId);
+    } else if (recovered.isConnected) {
+      void recovered.refreshConversationDraftSelection(recoveredId);
+    } else {
+      const stop = useAppStore.subscribe(state => {
+        if (state.activeConversationDraftId !== recoveredId) { stop(); return; }
+        if (!state.isConnected) return;
+        stop();
+        void state.refreshConversationDraftSelection(recoveredId);
+      });
+    }
   }
 }).catch(error => {
   const message = error instanceof Error ? error.message : String(error);
@@ -290,7 +299,7 @@ useAppStore.subscribe(
     const inactive = Object.keys(state.conversationMessages).filter(
       (id) => id !== state.conversationId && !state.conversationStreaming[id],
     );
-    if (inactive.length <= MAX_INACTIVE_CONVERSATION_TRANSCRIPTS) return;
+    if (inactive.length === 0) return;
 
     const conversationUpdatedAt = new Map(
       state.conversations.map((conversation) => [
@@ -298,26 +307,42 @@ useAppStore.subscribe(
         Date.parse(conversation.updatedAt || "") || 0,
       ]),
     );
-    const evict = inactive
-      .sort((left, right) => {
-        const leftAccess = conversationTranscriptAccess.get(left) ?? 0;
-        const rightAccess = conversationTranscriptAccess.get(right) ?? 0;
-        if (leftAccess !== rightAccess) return leftAccess - rightAccess;
-        return (conversationUpdatedAt.get(left) ?? 0) - (conversationUpdatedAt.get(right) ?? 0);
-      })
-      .slice(0, inactive.length - MAX_INACTIVE_CONVERSATION_TRANSCRIPTS);
-    if (!evict.length) return;
+    const evict = inactive.length > MAX_INACTIVE_CONVERSATION_TRANSCRIPTS
+      ? inactive
+        .sort((left, right) => {
+          const leftAccess = conversationTranscriptAccess.get(left) ?? 0;
+          const rightAccess = conversationTranscriptAccess.get(right) ?? 0;
+          if (leftAccess !== rightAccess) return leftAccess - rightAccess;
+          return (conversationUpdatedAt.get(left) ?? 0) - (conversationUpdatedAt.get(right) ?? 0);
+        })
+        .slice(0, inactive.length - MAX_INACTIVE_CONVERSATION_TRANSCRIPTS)
+      : [];
 
-    const next = { ...state.conversationMessages };
-    const historyPages = { ...useAppStore.getState().conversationHistoryPages };
+    const fullState = useAppStore.getState();
+    const patch = evict.length > 0
+      ? cleanupEvictedConversationMaps(fullState, evict, { preserveDrafts: true })
+      : {};
+    const baseMessages = patch.conversationMessages ?? fullState.conversationMessages;
+    let strippedAny = false;
+    const compactedMessages: typeof baseMessages = { ...baseMessages };
+    for (const [id, messages] of Object.entries(compactedMessages)) {
+      if (id === state.conversationId || state.conversationStreaming[id]) continue;
+      const compacted = stripInactiveTranscriptBase64Images(messages);
+      if (compacted !== messages) {
+        compactedMessages[id] = compacted;
+        strippedAny = true;
+      }
+    }
+    if (!evict.length && !strippedAny) return;
     for (const id of evict) {
-      delete next[id];
-      delete historyPages[id];
       conversationTranscriptAccess.delete(id);
     }
     pruningConversationTranscripts = true;
     try {
-      useAppStore.setState({ conversationMessages: next, conversationHistoryPages: historyPages });
+      useAppStore.setState({
+        ...patch,
+        conversationMessages: strippedAny ? compactedMessages : (patch.conversationMessages ?? fullState.conversationMessages),
+      });
     } finally {
       pruningConversationTranscripts = false;
     }
@@ -333,7 +358,12 @@ if (typeof window !== "undefined") {
       useAppStore.setState({ shortcutKeymap, shortcutBindings: resolveShortcutKeymap(shortcutKeymap) });
     }
     if (event.key === null || event.key === "minicode.workbench.preferences") {
-      const stored = migrateWorkbenchPreferences(safeJsonParse<Partial<WorkbenchPreferences> & { speechVocabulary?: string }>(localStorage.getItem("minicode.workbench.preferences") ?? "{}", {}));
+      const rawStored = safeJsonParse<unknown>(readLS("minicode.workbench.preferences") ?? "{}", {});
+      const stored = migrateWorkbenchPreferences(
+        rawStored && typeof rawStored === "object" && !Array.isArray(rawStored)
+          ? rawStored as Partial<WorkbenchPreferences> & { speechVocabulary?: string }
+          : {},
+      );
       const workbenchPreferences = usesDesktopDictationPreferences() ? { ...stored, ...dictationPreferencesOf(useAppStore.getState().workbenchPreferences) } : stored;
       useAppStore.setState({ workbenchPreferences });
       applyWorkbenchPreferences(workbenchPreferences);
@@ -350,7 +380,7 @@ if (typeof window !== "undefined") {
     if (!isAppearanceStorageKey(event.key)) return;
     // Read the complete latest snapshot rather than replaying an older event
     // payload after multiple windows have written their separate variants.
-    const appearance = readAppearanceStorage();
+    const appearance = initialAppearanceState();
     const themeMode = initialTheme();
     const resolvedTheme = applyTheme(themeMode, appearance);
     useAppStore.setState({ ...appearance, themeMode, resolvedTheme });

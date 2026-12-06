@@ -1,6 +1,7 @@
 "use strict";
 
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const { BrowserWindow, Menu, app, ipcMain, screen, shell } = require("electron");
 const { atomicWriteTextSync } = require("./utils");
@@ -66,18 +67,42 @@ function readCustomPet(directory, folder) {
   const displayName = manifest.displayName ?? manifest.id ?? folder;
   if (typeof displayName !== "string" || !displayName.trim()) throw new Error("Pet displayName must be a non-empty string.");
   if (manifest.description != null && typeof manifest.description !== "string") throw new Error("Pet description must be a string.");
-  return { pet: { id: `custom:${folder}`, displayName, description: manifest.description ?? "", spriteVersionNumber: version,
-    updatedAt: Math.max(fs.statSync(manifestPath).mtimeMs, fs.statSync(spritePath).mtimeMs) }, spritePath };
+  const pet = {
+    id: `custom:${folder}`,
+    displayName,
+    description: manifest.description ?? "",
+    spriteVersionNumber: version,
+    updatedAt: Math.max(fs.statSync(manifestPath).mtimeMs, fs.statSync(spritePath).mtimeMs),
+    ...(version === 1 ? { upgradeDirectoryPath: petRoot, needsUpgrade: true, targetSpriteVersionNumber: 2 } : {}),
+  };
+  return { pet, spritePath, petRoot, manifestPath };
 }
 
-function createPetManager({ configRoot, builtinAssetRoot, getMainWindow, onOpenSettings, onOpenMain, onOpenTask, onTaskAction, onTaskFollowup, onStateChanged, getLocale = () => app.getLocale() }) {
+const PET_VISIBILITY_MODES = new Set(["always-visible", "on-demand"]);
+
+function createPetManager({ configRoot, builtinAssetRoot, getMainWindow, onOpenSettings, onOpenMain, onOpenTask, onTaskAction, onTaskFollowup, onStateChanged, onNotificationMutedChanged = null, globalShortcut = null, initialPetVisibility = null, initialOpenAvatarOverlayShortcut = null, onShortcutPersisted = null, getLocale = () => app.getLocale(), platform = (typeof process === "object" && process ? process.platform : os.platform()) }) {
   const petDirectory = path.join(configRoot, "pets");
   const preferencesFile = path.join(configRoot, "pets-settings.json");
   const animations = JSON.parse(fs.readFileSync(path.join(builtinAssetRoot, "animations.json"), "utf8"));
-  let preferences = { selectedPetId: "codex", size: 112, petVisible: true, miniOpen: false, position: null, mutedConversationIds: [] };
+  let preferences = {
+    selectedPetId: "codex",
+    size: 112,
+    petVisible: true,
+    petVisibility: PET_VISIBILITY_MODES.has(initialPetVisibility) ? initialPetVisibility : "always-visible",
+    openAvatarOverlayShortcut: typeof initialOpenAvatarOverlayShortcut === "string" && initialOpenAvatarOverlayShortcut.trim()
+      ? initialOpenAvatarOverlayShortcut.trim()
+      : null,
+    miniOpen: false,
+    position: null,
+    mutedConversationIds: [],
+  };
   let pets = BUILTIN_PETS;
   let customSpritePaths = new Map();
+  let customPetDirs = new Map();
   let issues = [];
+  let recoveryIssues = [];
+  let registeredAvatarShortcut = null;
+  let avatarShortcutError = "";
   const activityFlags = ["running", "waiting", "failed", "review"];
   let activity = { running: false, waiting: false, failed: false, review: false, tasks: [] };
   const activityOwners = new Map();
@@ -89,7 +114,26 @@ function createPetManager({ configRoot, builtinAssetRoot, getMainWindow, onOpenS
   let drag = null;
   let disposed = false;
   let expiryTimer = null;
+  let displayListenersAttached = false;
   const dismissedTurns = new Map();
+  const handleDisplayChange = () => {
+    if (disposed || drag || !miniWindow || miniWindow.isDestroyed()) return;
+    positionMini();
+  };
+  const attachDisplayListeners = () => {
+    if (displayListenersAttached || typeof screen?.on !== "function") return;
+    displayListenersAttached = true;
+    screen.on("display-added", handleDisplayChange);
+    screen.on("display-removed", handleDisplayChange);
+    screen.on("display-metrics-changed", handleDisplayChange);
+  };
+  const detachDisplayListeners = () => {
+    if (!displayListenersAttached || typeof screen?.removeListener !== "function") return;
+    displayListenersAttached = false;
+    screen.removeListener("display-added", handleDisplayChange);
+    screen.removeListener("display-removed", handleDisplayChange);
+    screen.removeListener("display-metrics-changed", handleDisplayChange);
+  };
   const save = (next = preferences) => {
     atomicWriteTextSync(preferencesFile, `${JSON.stringify(next, null, 2)}\n`);
     preferences = next;
@@ -110,8 +154,22 @@ function createPetManager({ configRoot, builtinAssetRoot, getMainWindow, onOpenS
       return zh ? { ...pet, displayName: zh[0], description: zh[1] } : pet;
     });
   };
-  const getState = () => ({ pets: localizedPets(), selectedPetId: preferences.selectedPetId, size: preferences.size, petVisible: preferences.petVisible,
-    miniOpen: Boolean(miniWindow && !miniWindow.isDestroyed() && miniWindow.isVisible()), petDirectory, activity, reducedMotion, issues, mutedConversationIds: [...preferences.mutedConversationIds] });
+  const getState = () => ({
+    pets: localizedPets(),
+    selectedPetId: preferences.selectedPetId,
+    size: preferences.size,
+    petVisible: preferences.petVisible,
+    petVisibility: preferences.petVisibility,
+    openAvatarOverlayShortcut: preferences.openAvatarOverlayShortcut,
+    openAvatarOverlayShortcutActive: Boolean(registeredAvatarShortcut),
+    openAvatarOverlayShortcutError: avatarShortcutError,
+    miniOpen: Boolean(miniWindow && !miniWindow.isDestroyed() && miniWindow.isVisible()),
+    petDirectory,
+    activity,
+    reducedMotion,
+    issues,
+    mutedConversationIds: [...preferences.mutedConversationIds],
+  });
   const notify = () => {
     const state = getState();
     if (miniWindow && !miniWindow.isDestroyed()) { if (!drag) positionMini(); miniWindow.webContents.send(MINI_STATE, { ...state, locale: getLocale(), animations, layout: miniLayout() }); }
@@ -130,16 +188,21 @@ function createPetManager({ configRoot, builtinAssetRoot, getMainWindow, onOpenS
     await fs.promises.mkdir(petDirectory, { recursive: true });
     const custom = [];
     const paths = new Map();
+    const dirs = new Map();
     const nextIssues = [];
     for (const entry of await fs.promises.readdir(petDirectory, { withFileTypes: true })) {
       if (!entry.isDirectory()) continue;
       try {
-        const { pet, spritePath } = readCustomPet(petDirectory, entry.name);
-        custom.push(pet); paths.set(pet.id, spritePath);
+        const { pet, spritePath, petRoot, manifestPath } = readCustomPet(petDirectory, entry.name);
+        custom.push(pet);
+        paths.set(pet.id, spritePath);
+        dirs.set(pet.id, { folder: entry.name, petRoot, manifestPath, spritePath });
       } catch (error) { nextIssues.push(`${path.join(petDirectory, entry.name, "pet.json")}: ${error.message}`); }
     }
     pets = [...custom.sort((left, right) => right.updatedAt - left.updatedAt), ...BUILTIN_PETS];
-    customSpritePaths = paths; issues = nextIssues;
+    customSpritePaths = paths;
+    customPetDirs = dirs;
+    issues = [...recoveryIssues, ...nextIssues];
     return notify();
   };
   const positionMini = () => {
@@ -158,7 +221,7 @@ function createPetManager({ configRoot, builtinAssetRoot, getMainWindow, onOpenS
     if (miniWindow && !miniWindow.isDestroyed()) { miniWindow.setIgnoreMouseEvents(true, { forward: true }); miniWindow.hide(); }
     return notify();
   };
-  const showMini = async (basePreferences = preferences, nextMotion = undefined) => {
+  const showMini = async (basePreferences = preferences, nextMotion = undefined, { focusForOnDemand = false } = {}) => {
     if (disposed) throw new Error("Pet manager has been disposed.");
     const nextSelected = basePreferences.selectedPetId;
     if (nextSelected !== null && !pets.some(pet => pet.id === nextSelected)) throw new Error(`Selected pet is unavailable: ${nextSelected}`);
@@ -166,21 +229,106 @@ function createPetManager({ configRoot, builtinAssetRoot, getMainWindow, onOpenS
     save(nextPreferences);
     if (nextMotion !== undefined) reducedMotion = nextMotion;
     if (!miniWindow || miniWindow.isDestroyed()) {
+      const platformOptions = platform === "darwin"
+        ? { type: "panel", enableLargerThanScreen: true, visualEffectState: "active" }
+        : platform === "win32"
+          ? { accentColor: false, roundedCorners: false, thickFrame: false }
+          : {};
       miniWindow = new BrowserWindow({ width: preferences.size + 24, height: Math.ceil(preferences.size * 208 / 192) + 24,
         title: "Mini", transparent: true, backgroundColor: "#00000000", frame: false, resizable: false, hasShadow: false,
         alwaysOnTop: true, skipTaskbar: true, show: false, focusable: false, maximizable: false, minimizable: false, fullscreenable: false,
+        ...platformOptions,
         webPreferences: { preload: path.join(__dirname, "pet-preload.js"), contextIsolation: true, nodeIntegration: false, sandbox: true } });
       miniWindow.setMenuBarVisibility(false);
+      miniWindow.setAlwaysOnTop?.(true, "floating");
+      if (platform === "darwin") {
+        miniWindow.setVisibleOnAllWorkspaces?.(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
+      } else {
+        miniWindow.setVisibleOnAllWorkspaces?.(true);
+      }
       miniWindow.setIgnoreMouseEvents(true, { forward: true });
       miniWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
       miniWindow.webContents.on("will-navigate", event => event.preventDefault());
-      miniWindow.on("blur", () => miniWindow.setFocusable(false));
+      miniWindow.on("blur", () => {
+        miniWindow.setFocusable(false);
+        if (!disposed && !drag && preferences.petVisibility === "on-demand" && miniWindow && !miniWindow.isDestroyed() && miniWindow.isVisible()) {
+          hideMini();
+        }
+      });
       miniWindow.on("closed", () => { miniWindow = null; drag = null; if (!disposed) { try { save({ ...preferences, miniOpen: false }); } catch { preferences = { ...preferences, miniOpen: false }; } notify(); } });
+      attachDisplayListeners();
       positionMini();
       miniReady = miniWindow.loadFile(path.join(__dirname, "pet-window.html"));
     } else positionMini();
     await miniReady;
-    miniWindow.showInactive();
+    if (focusForOnDemand || preferences.petVisibility === "on-demand") {
+      miniWindow.setFocusable(true);
+      if (typeof miniWindow.show === "function") miniWindow.show();
+      else miniWindow.showInactive();
+      if (typeof miniWindow.focus === "function") miniWindow.focus();
+    } else {
+      miniWindow.showInactive();
+    }
+    return notify();
+  };
+  const invokeAvatarOverlay = async () => {
+    if (disposed) return getState();
+    const isVisible = Boolean(miniWindow && !miniWindow.isDestroyed() && miniWindow.isVisible());
+    if (isVisible) {
+      return hideMini();
+    }
+    return showMini(preferences, undefined, { focusForOnDemand: preferences.petVisibility === "on-demand" });
+  };
+  const unregisterAvatarShortcut = () => {
+    if (registeredAvatarShortcut && globalShortcut && typeof globalShortcut.unregister === "function") {
+      try { globalShortcut.unregister(registeredAvatarShortcut); } catch { /* ignore */ }
+    }
+    registeredAvatarShortcut = null;
+  };
+  const applyOpenAvatarOverlayShortcut = (rawShortcut, { persistChange = true } = {}) => {
+    if (rawShortcut !== null && rawShortcut !== undefined && typeof rawShortcut !== "string") {
+      throw new Error("Open avatar overlay shortcut must be a string or null.");
+    }
+    const next = rawShortcut === null || rawShortcut === undefined ? null : rawShortcut.trim() || null;
+    if (next === registeredAvatarShortcut && next === preferences.openAvatarOverlayShortcut) {
+      avatarShortcutError = "";
+      return getState();
+    }
+    const previousRegistered = registeredAvatarShortcut;
+    if (next && next !== previousRegistered && globalShortcut && typeof globalShortcut.register === "function") {
+      let registered = false;
+      try {
+        registered = Boolean(globalShortcut.register(next, () => { void invokeAvatarOverlay().catch(() => {}); }));
+      } catch (error) {
+        avatarShortcutError = error instanceof Error ? error.message : String(error);
+        throw error;
+      }
+      if (!registered) {
+        const error = new Error(`Open avatar overlay shortcut is already in use: ${next}`);
+        avatarShortcutError = error.message;
+        throw error;
+      }
+    }
+    if (persistChange) {
+      try {
+        save({ ...preferences, openAvatarOverlayShortcut: next });
+        if (typeof onShortcutPersisted === "function") {
+          onShortcutPersisted({ openAvatarOverlayShortcut: next, petVisibility: preferences.petVisibility });
+        }
+      } catch (error) {
+        if (next && next !== previousRegistered && globalShortcut && typeof globalShortcut.unregister === "function") {
+          try { globalShortcut.unregister(next); } catch { /* ignore */ }
+        }
+        throw error;
+      }
+    } else {
+      preferences = { ...preferences, openAvatarOverlayShortcut: next };
+    }
+    if (previousRegistered && previousRegistered !== next && globalShortcut && typeof globalShortcut.unregister === "function") {
+      try { globalShortcut.unregister(previousRegistered); } catch { /* ignore */ }
+    }
+    registeredAvatarShortcut = next && globalShortcut && typeof globalShortcut.register === "function" ? next : null;
+    avatarShortcutError = "";
     return notify();
   };
   const update = async patch => {
@@ -188,16 +336,119 @@ function createPetManager({ configRoot, builtinAssetRoot, getMainWindow, onOpenS
       if (key === "selectedPetId" && (value === null || typeof value === "string" && pets.some(pet => pet.id === value))) continue;
       if (key === "size" && Number.isInteger(value) && value >= 80 && value <= 224) continue;
       if ((key === "petVisible" || key === "reducedMotion") && typeof value === "boolean") continue;
+      if (key === "petVisibility" && PET_VISIBILITY_MODES.has(value)) continue;
+      if (key === "openAvatarOverlayShortcut" && (value === null || (typeof value === "string" && value.trim().length > 0))) continue;
       throw new Error(`Unsupported pet preference: ${key}`);
     }
-    const { reducedMotion: nextMotion, ...savedPatch } = patch;
+    const { reducedMotion: nextMotion, openAvatarOverlayShortcut: nextShortcut, ...savedPatch } = patch;
+    const hasShortcutUpdate = Object.hasOwn(patch, "openAvatarOverlayShortcut");
+    if (hasShortcutUpdate) {
+      applyOpenAvatarOverlayShortcut(nextShortcut, { persistChange: true });
+    }
     const nextPreferences = { ...preferences, ...savedPatch };
     if (savedPatch.petVisible === false) return hideMini(nextPreferences, nextMotion);
     if (savedPatch.petVisible === true) return showMini(nextPreferences, nextMotion);
+    if (Object.hasOwn(savedPatch, "petVisibility")) {
+      save(nextPreferences);
+      if (nextMotion !== undefined) reducedMotion = nextMotion;
+      if (savedPatch.petVisibility === "on-demand" && miniWindow && !miniWindow.isDestroyed() && miniWindow.isVisible()) {
+        return hideMini(nextPreferences, nextMotion);
+      }
+      if (savedPatch.petVisibility === "always-visible" && nextPreferences.petVisible && (!miniWindow || miniWindow.isDestroyed() || !miniWindow.isVisible())) {
+        return showMini(nextPreferences, nextMotion);
+      }
+      if (miniWindow && !miniWindow.isDestroyed()) positionMini();
+      return notify();
+    }
     if (Object.keys(savedPatch).length > 0) save(nextPreferences);
     if (nextMotion !== undefined) reducedMotion = nextMotion;
     if (miniWindow && !miniWindow.isDestroyed()) positionMini();
     return notify();
+  };
+  const updateCustomPet = async (request) => {
+    const payload = typeof request === "string" ? { id: request } : (request && typeof request === "object" ? request : {});
+    const id = typeof payload.id === "string" ? payload.id.trim() : "";
+    if (!id || !id.startsWith("custom:")) {
+      throw new Error("Custom pet upgrade requires a custom pet id.");
+    }
+    let meta = customPetDirs.get(id);
+    if (!meta) {
+      await refresh();
+      meta = customPetDirs.get(id);
+    }
+    if (!meta) {
+      throw new Error(`Custom pet is unavailable: ${id}`);
+    }
+    const manifest = JSON.parse(await fs.promises.readFile(meta.manifestPath, "utf8"));
+    const currentVersion = manifest.spriteVersionNumber ?? 1;
+    const currentPet = pets.find((item) => item.id === id) || null;
+    if (currentVersion === 2) {
+      return {
+        upgraded: false,
+        alreadyLatest: true,
+        id,
+        pet: currentPet,
+        state: getState(),
+      };
+    }
+
+    let nextSpriteBytes = null;
+    if (Buffer.isBuffer(payload.spritesheetBytes) || payload.spritesheetBytes instanceof Uint8Array) {
+      nextSpriteBytes = Buffer.from(payload.spritesheetBytes);
+    } else if (typeof payload.spritesheetDataUrl === "string" && payload.spritesheetDataUrl.trim()) {
+      const match = payload.spritesheetDataUrl.trim().match(/^data:image\/(?:png|webp);base64,([A-Za-z0-9+/=]+)$/i);
+      if (!match) throw new Error("Custom pet upgrade spritesheet data URL must be base64 PNG or WebP.");
+      nextSpriteBytes = Buffer.from(match[1], "base64");
+    } else if (typeof payload.spritesheetPath === "string" && payload.spritesheetPath.trim()) {
+      const resolvedSource = path.resolve(meta.petRoot, payload.spritesheetPath.trim());
+      const rel = path.relative(meta.petRoot, resolvedSource);
+      if (!rel || rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+        throw new Error("Upgrade spritesheet path must stay inside the custom pet folder.");
+      }
+      nextSpriteBytes = await fs.promises.readFile(resolvedSource);
+    }
+
+    const inspectBytes = nextSpriteBytes || await fs.promises.readFile(meta.spritePath);
+    const dims = imageDimensions(inspectBytes);
+    if (dims.width !== 1536 || dims.height !== 2288) {
+      if (nextSpriteBytes) {
+        throw new Error(`Pet v2 requires a 1536×2288 spritesheet (received ${dims.width}×${dims.height}).`);
+      }
+      return {
+        upgraded: false,
+        requiresSpritesheetRegeneration: true,
+        id,
+        upgradeDirectoryPath: meta.petRoot,
+        manifestPath: meta.manifestPath,
+        currentVersion,
+        targetVersion: 2,
+        expectedDimensions: { width: 1536, height: 2288 },
+        actualDimensions: { width: dims.width, height: dims.height },
+      };
+    }
+
+    if (nextSpriteBytes) {
+      const tempSprite = `${meta.spritePath}.upgrade-${Date.now()}.tmp`;
+      await fs.promises.writeFile(tempSprite, nextSpriteBytes);
+      await fs.promises.rename(tempSprite, meta.spritePath);
+    }
+    const nextManifest = {
+      ...manifest,
+      ...(typeof payload.displayName === "string" && payload.displayName.trim() ? { displayName: payload.displayName.trim() } : {}),
+      ...(typeof payload.description === "string" ? { description: payload.description } : {}),
+      spriteVersionNumber: 2,
+      upgradedFromVersion: currentVersion,
+      upgradedAt: new Date().toISOString(),
+    };
+    atomicWriteTextSync(meta.manifestPath, `${JSON.stringify(nextManifest, null, 2)}\n`);
+    const nextState = await refresh();
+    const updatedPet = nextState.pets.find((item) => item.id === id) || null;
+    return {
+      upgraded: true,
+      id,
+      pet: updatedPet,
+      state: nextState,
+    };
   };
   const requireMini = event => {
     if (!miniWindow || miniWindow.isDestroyed() || event.sender !== miniWindow.webContents) throw new Error("Pet action requires the Mini window.");
@@ -210,6 +461,9 @@ function createPetManager({ configRoot, builtinAssetRoot, getMainWindow, onOpenS
     const next = { ...preferences, mutedConversationIds: [...ids] };
     atomicWriteTextSync(preferencesFile, `${JSON.stringify(next, null, 2)}\n`);
     preferences = next;
+    if (typeof onNotificationMutedChanged === "function") {
+      try { onNotificationMutedChanged({ conversationId, muted, mutedConversationIds: [...next.mutedConversationIds] }); } catch { /* ignore */ }
+    }
     return publishOwners(true);
   };
   ipcMain.handle(MINI_GET, event => { requireMini(event); return { ...getState(), locale: getLocale(), animations, layout: miniLayout() }; });
@@ -217,6 +471,10 @@ function createPetManager({ configRoot, builtinAssetRoot, getMainWindow, onOpenS
   ipcMain.handle(MINI_ACTION, (event, action, point) => {
     requireMini(event);
     if (action === "open-main") return onOpenMain();
+    if (action === "dismiss-on-demand") {
+      if (preferences.petVisibility === "on-demand") return hideMini();
+      return getState();
+    }
     if (action === "pointer-interaction") {
       if (!point || typeof point.enabled !== "boolean") throw new Error("Mini pointer interaction requires a boolean.");
       miniWindow.setIgnoreMouseEvents(!point.enabled, { forward: true }); return;
@@ -316,14 +574,75 @@ function createPetManager({ configRoot, builtinAssetRoot, getMainWindow, onOpenS
     activity = next; return notify();
   };
   return {
-    getState, getSprite, refresh, update, setNotificationMuted,
+    getState,
+    getSprite,
+    refresh,
+    update,
+    updateCustomPet,
+    setNotificationMuted,
+    setOpenAvatarOverlayShortcut: (shortcut) => applyOpenAvatarOverlayShortcut(shortcut, { persistChange: true }),
+    invokeAvatarOverlay,
+    syncLocale() { return notify(); },
     async initialize() {
-      if (fs.existsSync(preferencesFile)) preferences = { ...preferences, ...JSON.parse(await fs.promises.readFile(preferencesFile, "utf8")) };
-      if (!Array.isArray(preferences.mutedConversationIds) || preferences.mutedConversationIds.some(id => typeof id !== "string")) throw new Error("Mini muted conversation preferences must contain conversation ids.");
+      if (fs.existsSync(preferencesFile)) {
+        try {
+          const parsed = JSON.parse(await fs.promises.readFile(preferencesFile, "utf8"));
+          if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+            throw new Error("Invalid pet preferences JSON root.");
+          }
+          const next = { ...preferences, ...parsed };
+          if (!Array.isArray(next.mutedConversationIds) || next.mutedConversationIds.some(id => typeof id !== "string")) {
+            next.mutedConversationIds = [];
+          }
+          if (!Number.isInteger(next.size) || next.size < 80 || next.size > 224) {
+            next.size = preferences.size;
+          }
+          if (typeof next.petVisible !== "boolean") next.petVisible = true;
+          if (!PET_VISIBILITY_MODES.has(next.petVisibility)) next.petVisibility = "always-visible";
+          if (next.openAvatarOverlayShortcut !== null && (typeof next.openAvatarOverlayShortcut !== "string" || !next.openAvatarOverlayShortcut.trim())) {
+            next.openAvatarOverlayShortcut = null;
+          }
+          if (typeof next.miniOpen !== "boolean") next.miniOpen = false;
+          if (next.selectedPetId !== null && typeof next.selectedPetId !== "string") next.selectedPetId = "codex";
+          preferences = next;
+          recoveryIssues = [];
+        } catch (error) {
+          // DTX-09: Recover gracefully from corrupt pets-settings.json so all minicode:pets:* IPCs remain functional.
+          recoveryIssues = [`${preferencesFile}: recovered from corrupt settings (${error?.message || error})`];
+          issues = [...recoveryIssues];
+          try {
+            fs.renameSync(preferencesFile, `${preferencesFile}.corrupt-${Date.now()}`);
+          } catch { /* ignore quarantine error */ }
+          preferences = { selectedPetId: "codex", size: 112, petVisible: true, petVisibility: "always-visible", openAvatarOverlayShortcut: null, miniOpen: false, position: null, mutedConversationIds: [] };
+        }
+      }
+      if (preferences.openAvatarOverlayShortcut) {
+        try {
+          applyOpenAvatarOverlayShortcut(preferences.openAvatarOverlayShortcut, { persistChange: false });
+        } catch (error) {
+          avatarShortcutError = error instanceof Error ? error.message : String(error);
+        }
+      }
       return refresh();
     },
-    restoreMini: () => preferences.miniOpen ? showMini() : Promise.resolve(getState()),
-    toggleMini: () => getState().miniOpen ? Promise.resolve(hideMini()) : showMini(),
+    openMini: async (context = null) => {
+      const state = await showMini(preferences);
+      if (context?.conversationId && miniWindow && !miniWindow.isDestroyed()) {
+        miniWindow.webContents.send(MINI_STATE, {
+          ...state,
+          locale: getLocale(),
+          animations,
+          layout: miniLayout(),
+          pipContext: {
+            conversationId: context.conversationId,
+            title: typeof context.frame?.title === "string" ? context.frame.title : "",
+          },
+        });
+      }
+      return state;
+    },
+    restoreMini: () => (preferences.miniOpen && preferences.petVisibility !== "on-demand") ? showMini() : Promise.resolve(getState()),
+    toggleMini: () => getState().miniOpen ? Promise.resolve(hideMini()) : showMini(preferences, undefined, { focusForOnDemand: preferences.petVisibility === "on-demand" }),
     async openFolder() { await fs.promises.mkdir(petDirectory, { recursive: true }); const error = await shell.openPath(petDirectory); if (error) throw new Error(error); return getState(); },
     publishActivity(next, ownerId) {
       for (const key of activityFlags) if (typeof next[key] !== "boolean") throw new Error(`Pet activity requires ${key}.`);
@@ -336,8 +655,8 @@ function createPetManager({ configRoot, builtinAssetRoot, getMainWindow, onOpenS
       activityOwners.set(ownerId, next); return publishOwners();
     },
     releaseActivity(ownerId) { activityOwners.delete(ownerId); return publishOwners(); },
-    dispose() { disposed = true; if (expiryTimer !== null) clearTimeout(expiryTimer); ipcMain.removeHandler(MINI_GET); ipcMain.removeHandler(MINI_SPRITE); ipcMain.removeHandler(MINI_ACTION); if (miniWindow && !miniWindow.isDestroyed()) miniWindow.destroy(); },
+    dispose() { disposed = true; unregisterAvatarShortcut(); detachDisplayListeners(); if (expiryTimer !== null) clearTimeout(expiryTimer); ipcMain.removeHandler(MINI_GET); ipcMain.removeHandler(MINI_SPRITE); ipcMain.removeHandler(MINI_ACTION); if (miniWindow && !miniWindow.isDestroyed()) miniWindow.destroy(); },
   };
 }
 
-module.exports = { createPetManager, BUILTIN_PETS, imageDimensions, readCustomPet };
+module.exports = { createPetManager, BUILTIN_PETS, PET_VISIBILITY_MODES, imageDimensions, readCustomPet };

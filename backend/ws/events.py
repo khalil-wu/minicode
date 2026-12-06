@@ -100,6 +100,10 @@ ServerEventType = Literal[
     "agent.item.delta",
     "guardian_assessment",
     "guardian_warning",
+    "network_approval_resolved",
+    "elicitation_abandoned",
+    "patch_apply_updated",
+    "private_session_event",
     "agent.progress",
     "runtime.span",
     "task.update",
@@ -388,6 +392,7 @@ ClientCommandType = Literal[
     "diff.git_revert_all",
     # MCP / Environment / Git status
     "diff.git_revert_patch",
+    "diff.git_reapply_patch",
     "diff.git_file_contents",
     "diff.git_review_options",
     "diff.git_review_patch",

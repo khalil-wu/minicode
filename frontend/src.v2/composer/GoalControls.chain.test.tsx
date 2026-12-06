@@ -1,9 +1,9 @@
 /* @vitest-environment jsdom */
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { FooterRow } from "./FooterRow";
+import { FooterRow, loadComposerAddMenu, loadModelPickerMenu } from "./FooterRow";
 import { GoalBar } from "./GoalBar";
 import { GoalPanel } from "../panels/GoalPanel";
 import { useAppStore } from "../stores";
@@ -46,6 +46,10 @@ const tr = (key: Parameters<typeof translate>[1], values?: Parameters<typeof tra
 const reply = (id: string, text: string, status = "active", revision = 10): CommandResultEvent => ({ type: "command.result", command: "goal",
   level: "success", message: "Updated", data: { conversation_id: id, revision,
     goal: text ? { text, status, id: `goal-${id}`, updated_at: new Date().toISOString() } : {} } });
+
+beforeAll(async () => {
+  await Promise.all([loadComposerAddMenu(), loadModelPickerMenu()]);
+});
 
 beforeEach(() => {
   wsState.current = null;
@@ -746,6 +750,75 @@ it("keeps long replacement previews separate from the confirmation message and s
       action: "set",
       text: "Read /mock/goal-objective.md",
     }),
+    "goal",
+  );
+});
+
+it("FE8-08: renders GoalPanel loadError with working Retry button and prompts before sending a chat message with a paused goal", async () => {
+  wsState.current = { sessionId: "session-goal-fe8-08" };
+  const refObjective = "Read the Codex goal objective file at /tmp/goal.md before continuing.";
+  let resolveCalls = 0;
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes("/api/goal-attachments/resolve")) {
+      resolveCalls += 1;
+      if (resolveCalls === 1) {
+        return new Response("Objective file missing", { status: 404 });
+      }
+      return new Response(JSON.stringify({ objective: "Recovered goal body" }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ plugins: [] }), { status: 200 });
+  }));
+
+  const goal = { text: refObjective, status: "paused" as const };
+  useAppStore.setState({
+    activeGoal: goal,
+    runtimeCapabilities: { feature_flags: { goals: { enabled: true } } } as never,
+  });
+  prepareGoalEditor(owner, goal);
+
+  const panelView = render(<GoalPanel active onClose={() => {}} />);
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toContain("Objective file missing");
+
+  fireEvent.click(screen.getByRole("button", { name: "重试" }));
+  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+  expect(readGoalEditor(owner)?.draft).toBe("Recovered goal body");
+  expect(resolveCalls).toBe(2);
+  panelView.unmount();
+
+  // Resumable goal confirmation when sending an ordinary user message via sendChatMessage.
+  const { sendChatMessage } = await import("../chat/sendChatMessage");
+  const sendSpy = vi.fn(() => true);
+  vi.mocked(showConfirm).mockResolvedValueOnce(false);
+  await sendChatMessage({
+    conversationId: owner,
+    displayContent: "Just asking a side question",
+    backendContent: "Just asking a side question",
+    transport: { send: sendSpy, sessionId: "session-goal-fe8-08" } as never,
+  });
+  expect(showConfirm).toHaveBeenCalledWith(expect.objectContaining({
+    title: "继续已暂停的目标？",
+    confirmLabel: tr("继续目标"),
+    cancelLabel: "保持暂停",
+  }));
+  expect(sendClientCommandAwaitResult).not.toHaveBeenCalledWith(
+    expect.objectContaining({ type: "conversation.goal.set", action: "resume" }),
+    "goal",
+  );
+  expect(sendSpy).toHaveBeenCalledTimes(1);
+
+  // Changing goal status to blocked re-enables confirmation; confirming resumes the goal.
+  useAppStore.setState({ activeGoal: { text: refObjective, status: "blocked" } });
+  vi.mocked(showConfirm).mockResolvedValueOnce(true);
+  await sendChatMessage({
+    conversationId: owner,
+    displayContent: "Continue the task",
+    backendContent: "Continue the task",
+    transport: { send: sendSpy, sessionId: "session-goal-fe8-08" } as never,
+  });
+  expect(sendClientCommandAwaitResult).toHaveBeenCalledWith(
+    expect.objectContaining({ type: "conversation.goal.set", conversation_id: owner, action: "resume" }),
     "goal",
   );
 });

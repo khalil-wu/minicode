@@ -5,7 +5,9 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAppStore } from "../stores";
 import { useDesktopTerminalMirror } from "./useDesktopTerminalMirror";
 import { sendClientCommand } from "../protocol/ws-outbox";
-import { ptySnapshot } from "../desktop/runtime";
+import { ptyList, ptySnapshot } from "../desktop/runtime";
+import { pushToast } from "../overlays/ToastContainer";
+import { LanguageProvider } from "../i18n";
 
 const native = vi.hoisted(() => ({
   onData: new Set<(event: { sessionId: string; conversationId: string; data: string; startCursor: number; endCursor: number }) => void>(),
@@ -89,4 +91,52 @@ it("does not publish a pending capture from a disconnected renderer generation",
   await act(async () => finish(snapshot()));
   expect(sendClientCommand).not.toHaveBeenCalled();
   expect(native.onData.size).toBe(0);
+});
+
+it("W6FE2-12: updates terminal exited state across WS disconnects, avoids O(N) historical ptyList storms, and localizes errors", async () => {
+  const historical = Array.from({ length: 60 }, (_, idx) => ({
+    id: `hist-${idx}`,
+    title: `Hist ${idx}`,
+    updatedAt: "",
+  }));
+  useAppStore.setState({
+    isConnected: true,
+    conversationId: "owner",
+    conversations: historical as never,
+  });
+  vi.mocked(ptySnapshot).mockRejectedValueOnce(new Error("transient failure"));
+
+  render(<LanguageProvider locale="en-US"><RendererOwner /></LanguageProvider>);
+  await waitFor(() => expect(pushToast).toHaveBeenCalledWith("Terminal sync failed: transient failure", "error", 5000));
+  // Only queries active owner instead of all 60 historical conversations
+  expect(vi.mocked(ptyList).mock.calls.map(([owner]) => owner)).toEqual(["owner"]);
+
+  // Disconnect WS and emit native pty.onExit during the outage
+  act(() => useAppStore.setState({ isConnected: false }));
+  act(() => {
+    for (const callback of native.onExit) {
+      callback({ sessionId: "term-native", conversationId: "owner", exitCode: 137, exitedAt: 9999 });
+    }
+  });
+  expect(useAppStore.getState().terminalSessions[0]).toMatchObject({
+    status: "exited",
+    exitCode: 137,
+    exitedAt: 9999,
+  });
+
+  // Reconnect replays authoritative exited snapshot to backend
+  vi.mocked(sendClientCommand).mockClear();
+  vi.mocked(ptySnapshot).mockResolvedValue({
+    ...snapshot("done\r\n", 6),
+    isAlive: false,
+    exitCode: 137,
+    exitedAt: 9999,
+  } as never);
+  act(() => useAppStore.setState({ isConnected: true }));
+  await waitFor(() =>
+    expect(sendClientCommand).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "terminal.mirror.created", is_alive: false, exit_code: 137 }),
+      { silent: true },
+    ),
+  );
 });

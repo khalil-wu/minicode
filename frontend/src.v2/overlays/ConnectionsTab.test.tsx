@@ -8,7 +8,20 @@ import { hasActiveFocusTrap, useEscapeKey, useFocusTrap } from "../hooks/useFocu
 import { LanguageProvider, translate } from "../i18n";
 import { useAppStore } from "../stores";
 
-const api = vi.hoisted(() => ({ list: vi.fn(), discover: vi.fn(), save: vi.fn(), saveMany: vi.fn(), connect: vi.fn(), open: vi.fn(), remove: vi.fn(), disconnect: vi.fn(), onChanged: vi.fn() }));
+const api = vi.hoisted(() => ({
+  list: vi.fn(),
+  discover: vi.fn(),
+  save: vi.fn(),
+  saveMany: vi.fn(),
+  connect: vi.fn(),
+  open: vi.fn(),
+  remove: vi.fn(),
+  disconnect: vi.fn(),
+  logout: vi.fn(),
+  authStatus: vi.fn(),
+  validatePath: vi.fn(),
+  onChanged: vi.fn(),
+}));
 const clipboard = vi.hoisted(() => ({ copyText: vi.fn(), pushToast: vi.fn() }));
 vi.mock("../desktop/runtime", () => ({ desktop: () => ({ preferences: sidebarWidthHost, connections: api, platformInfo: { platform: "win32" } }) }));
 vi.mock("../lib/clipboard", () => ({ copyText: clipboard.copyText }));
@@ -852,5 +865,158 @@ describe("desktop remote connection controls", () => {
     } finally {
       errSpy.mockRestore();
     }
+  });
+
+  it("shows SSH authentication paused status and allows removing auth-paused connections across status/disconnectReason/authPaused", async () => {
+    api.list.mockResolvedValue([
+      { id: "paused-status", displayName: "Paused Status Box", kind: "ssh", source: "manual", sshHost: "a.example.com", status: "ssh_authentication_paused" },
+      { id: "paused-reason", displayName: "Paused Reason Box", kind: "ssh", source: "manual", sshHost: "b.example.com", status: "disconnected", disconnectReason: "ssh_authentication_paused" },
+      { id: "paused-flag", displayName: "Paused Flag Box", kind: "ssh", source: "manual", sshHost: "c.example.com", status: "disconnected", authPaused: true },
+    ]);
+    api.remove.mockResolvedValue(undefined);
+
+    render(<ConnectionsTab active />);
+    await screen.findByText("Paused Status Box");
+
+    const pausedBadges = screen.getAllByText("SSH 鉴权已暂停");
+    expect(pausedBadges).toHaveLength(3);
+
+    fireEvent.click(screen.getByRole("button", { name: "Paused Status Box的连接操作" }));
+    const removeItem = await screen.findByRole("menuitem", { name: "移除连接" }) as HTMLButtonElement;
+    expect(removeItem.disabled).toBe(false);
+    fireEvent.click(removeItem);
+    await waitFor(() => expect(api.remove).toHaveBeenCalledWith("paused-status"));
+  });
+
+  it("W10FW3-02: consumes devices/remoteControl deep-link intent with pairingCode and projectPath", async () => {
+    const onHandled = vi.fn();
+    const { container } = render(
+      <ConnectionsTab
+        active
+        deepLinkIntent={{
+          section: "connections",
+          subpath: "devices/remoteControl/add",
+          params: { pairingCode: "PAIR-999", projectPath: "/repo/demo", activate: "true" },
+        }}
+        onDeepLinkHandled={onHandled}
+      />,
+    );
+    await screen.findByText("Build server");
+    const banner = container.querySelector('[data-connections-devices-deeplink="true"]');
+    expect(banner).toBeTruthy();
+    expect(banner?.textContent).toContain("PAIR-999");
+    expect(banner?.textContent).toContain("/repo/demo");
+    expect(onHandled).toHaveBeenCalled();
+  });
+
+  it("AUDIT261204-W11SET-08: renders inline CLI upgrade & WSL guidance, Login required dialog, Logout flow, validatePath feedback, and busy/failed states", async () => {
+    api.list.mockResolvedValue([
+      {
+        id: "ssh-outdated",
+        displayName: "Outdated SSH",
+        kind: "ssh",
+        source: "manual",
+        sshHost: "old.example.com",
+        status: "disconnected",
+        updateRequired: true,
+        upgradeGuidance: {
+          currentVersion: "0.1.0",
+          minRequiredVersion: "0.2.4",
+          upgradeCommand: "minicode-host upgrade",
+          versionTooltip: "Remote app-server version 0.1.0 is below minimum required 0.2.4.",
+        },
+      },
+      {
+        id: "ssh-connected",
+        displayName: "Active SSH",
+        kind: "ssh",
+        source: "manual",
+        sshHost: "active.example.com",
+        status: "connected",
+        appServerVersion: "0.2.4",
+      },
+      {
+        id: "ssh-failed",
+        displayName: "Broken SSH",
+        kind: "ssh",
+        source: "manual",
+        sshHost: "broken.example.com",
+        status: "disconnected",
+        connectionFailed: true,
+        error: "Connection refused on port 22",
+      },
+      {
+        id: "ssh-busy",
+        displayName: "Busy SSH",
+        kind: "ssh",
+        source: "manual",
+        sshHost: "busy.example.com",
+        status: "disconnected",
+        busy: true,
+        busyOperation: "disconnect",
+      },
+      {
+        id: "wsl-outdated",
+        displayName: "Ubuntu-24.04",
+        kind: "wsl",
+        distribution: "Ubuntu-24.04",
+        status: "disconnected",
+        updateRequired: true,
+        upgradeGuidance: {
+          currentVersion: "0.1.5",
+          minRequiredVersion: "0.2.4",
+          upgradeCommand: "wsl.exe -d Ubuntu-24.04 -- minicode-host upgrade",
+          wslTooltip: "Open the Ubuntu-24.04 distribution and upgrade MiniCode CLI to 0.2.4 or newer.",
+        },
+      },
+    ]);
+    api.logout.mockResolvedValue({ id: "ssh-connected", loggedOut: true, authStatus: "login_required" });
+    api.authStatus.mockResolvedValueOnce({ id: "ssh-connected", connected: true, loginRequired: true, message: "Still not logged in on remote host." });
+    api.validatePath
+      .mockResolvedValueOnce({ valid: false, code: "connect_first", error: "Connect first" })
+      .mockResolvedValueOnce({ valid: true, normalizedPath: "/home/dev/repo" });
+
+    render(<ConnectionsTab active />);
+    await screen.findByText("Outdated SSH");
+
+    // 1. Outdated SSH shows update required status + upgrade command
+    expect(screen.getByText("需要升级")).toBeTruthy();
+    expect(screen.getByText("minicode-host upgrade")).toBeTruthy();
+
+    // 2. Connection failed & busy states rendered distinctly
+    expect(screen.getByText("连接失败")).toBeTruthy();
+    expect(screen.getByText("Connection refused on port 22")).toBeTruthy();
+    expect(screen.getByText("正在断开…")).toBeTruthy();
+
+    // 3. Connected SSH exposes Logout action -> transitions to Login required without fake success
+    fireEvent.click(screen.getByRole("button", { name: "Active SSH的连接操作" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "登出" }));
+    await waitFor(() => expect(api.logout).toHaveBeenCalledWith("ssh-connected"));
+    const loginTriggers = await screen.findAllByRole("button", { name: "需要登录" });
+    fireEvent.click(loginTriggers[0]);
+    const loginDialog = await screen.findByRole("dialog", { name: "需要登录" });
+    expect(loginDialog.textContent).toContain('ssh active.example.com "minicode-host login"');
+
+    // Retry while still unauthenticated stays in dialog with honest error
+    fireEvent.click(within(loginDialog).getByRole("button", { name: "验证并连接" }));
+    expect(await within(loginDialog).findByRole("alert")).toHaveProperty("textContent", "Still not logged in on remote host.");
+    expect(api.open).not.toHaveBeenCalled();
+    fireEvent.click(within(loginDialog).getByRole("button", { name: "取消" }));
+
+    // 4. ConnectionDetails validates remote project path with connect_first and valid feedback
+    fireEvent.click(screen.getByRole("button", { name: "Broken SSH的连接操作" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "详情" }));
+    const detailsDialog = await screen.findByRole("dialog", { name: "Broken SSH" });
+    const pathInput = within(detailsDialog).getByLabelText("远程项目路径校验");
+    fireEvent.change(pathInput, { target: { value: "/home/dev/repo" } });
+    fireEvent.click(within(detailsDialog).getByRole("button", { name: "校验路径" }));
+    expect(await within(detailsDialog).findByRole("alert")).toHaveProperty("textContent", "请先连接到此远程主机，再选择远程项目路径。");
+    fireEvent.click(within(detailsDialog).getByRole("button", { name: "校验路径" }));
+    await waitFor(() => expect(detailsDialog.querySelector('[data-path-validation="valid"]')?.textContent).toContain("/home/dev/repo"));
+    fireEvent.click(within(detailsDialog).getByRole("button", { name: "关闭" }));
+
+    // 5. WSL tab renders WSL-specific upgrade tooltip guidance
+    fireEvent.click(screen.getByRole("button", { name: "WSL", exact: true }));
+    expect(await screen.findByText(/Open the Ubuntu-24\.04 distribution/)).toBeTruthy();
   });
 });

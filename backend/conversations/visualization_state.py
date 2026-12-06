@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 import re
 from typing import Any
@@ -14,6 +15,7 @@ from backend.atomic_io import atomic_write_text, file_mutation_locks
 _json_value = TypeAdapter(JsonValue)
 _drive = re.compile(r"^[A-Za-z]:[\\/]")
 _unc = re.compile(r"^\\\\[^\\]+\\[^\\]+|^//[^/]+/[^/]+")
+_MAX_JS_ARRAY_INDEX = (1 << 32) - 2
 
 
 def is_absolute_visualization_path(path: str) -> bool:
@@ -41,16 +43,141 @@ def canonical_widget_path(path: str) -> str:
     return canonical if canonical == "/" else canonical.rstrip("/")
 
 
+def _js_number_to_string(value: int | float) -> str:
+    """ECMA-262 Number::toString(x, 10) for finite IEEE-754 float64 values."""
+    if isinstance(value, bool):
+        raise TypeError("bool is not a JS number")
+    try:
+        num = float(value)
+    except OverflowError as exc:
+        raise ValueError("JSON number exceeds IEEE-754 float64 range") from exc
+    if not math.isfinite(num):
+        raise ValueError("JSON number must be finite")
+    if num == 0.0:
+        return "0"
+    sign = "-" if num < 0 else ""
+    if num < 0:
+        num = -num
+    # Python repr(float) produces the shortest round-trip IEEE-754 decimal
+    # representation (ties to even), matching ECMA-262 Number::toString.
+    raw = repr(num)
+    if "e" in raw or "E" in raw:
+        mantissa, exp_str = raw.lower().split("e", 1)
+        exp = int(exp_str)
+    else:
+        mantissa = raw
+        exp = 0
+    if "." in mantissa:
+        int_part, frac_part = mantissa.split(".", 1)
+        combined = int_part + frac_part
+        stripped = combined.lstrip("0")
+        leading_zeros = len(combined) - len(stripped)
+        digits = stripped.rstrip("0")
+        n = len(int_part) - leading_zeros + exp
+    else:
+        stripped = mantissa.lstrip("0")
+        digits = stripped.rstrip("0")
+        n = len(stripped) + exp
+    k = len(digits)
+    if k <= n <= 21:
+        return sign + digits + ("0" * (n - k))
+    if 0 < n <= 21:
+        return sign + digits[:n] + "." + digits[n:]
+    if -6 < n <= 0:
+        return sign + "0." + ("0" * (-n)) + digits
+    exponent = n - 1
+    exp_sign = "+" if exponent > 0 else "-"
+    if k == 1:
+        return f"{sign}{digits}e{exp_sign}{abs(exponent)}"
+    return f"{sign}{digits[0]}.{digits[1:]}e{exp_sign}{abs(exponent)}"
+
+
+def _js_string(value: str) -> str:
+    # JSON.stringify escapes unpaired UTF-16 surrogates while keeping Unicode.
+    return json.dumps(value, ensure_ascii=False).encode("utf-8", errors="backslashreplace").decode("utf-8")
+
+
+def _js_object_keys(mapping: dict[Any, Any]) -> list[str]:
+    """ECMA-262 OrdinaryOwnPropertyKeys: array indices ascending, then insertion order."""
+    indexed: list[tuple[int, str]] = []
+    regular: list[str] = []
+    for key in mapping:
+        if not isinstance(key, str):
+            raise TypeError("JSON object keys must be strings")
+        if key == "0":
+            indexed.append((0, key))
+        elif key.isascii() and key.isdigit() and not key.startswith("0"):
+            idx = int(key)
+            if idx <= _MAX_JS_ARRAY_INDEX:
+                indexed.append((idx, key))
+            else:
+                regular.append(key)
+        else:
+            regular.append(key)
+    if indexed:
+        indexed.sort(key=lambda item: item[0])
+        return [key for _, key in indexed] + regular
+    return regular
+
+
+def _serialize_js_json(value: Any, *, indent: int | None, depth: int, seen: set[int]) -> str:
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return _js_number_to_string(value)
+    if isinstance(value, str):
+        return _js_string(value)
+    if isinstance(value, (list, tuple)):
+        if not value:
+            return "[]"
+        obj_id = id(value)
+        if obj_id in seen:
+            raise ValueError("Circular reference detected")
+        seen.add(obj_id)
+        try:
+            next_depth = depth + 1
+            items = [_serialize_js_json(item, indent=indent, depth=next_depth, seen=seen) for item in value]
+        finally:
+            seen.remove(obj_id)
+        if indent is None:
+            return "[" + ",".join(items) + "]"
+        inner_pad = " " * (indent * (depth + 1))
+        outer_pad = " " * (indent * depth)
+        return "[\n" + inner_pad + (",\n" + inner_pad).join(items) + "\n" + outer_pad + "]"
+    if isinstance(value, dict):
+        if not value:
+            return "{}"
+        obj_id = id(value)
+        if obj_id in seen:
+            raise ValueError("Circular reference detected")
+        seen.add(obj_id)
+        try:
+            keys = _js_object_keys(value)
+            next_depth = depth + 1
+            sep = ":" if indent is None else ": "
+            pairs = [
+                f"{_js_string(key)}{sep}{_serialize_js_json(value[key], indent=indent, depth=next_depth, seen=seen)}"
+                for key in keys
+            ]
+        finally:
+            seen.remove(obj_id)
+        if indent is None:
+            return "{" + ",".join(pairs) + "}"
+        inner_pad = " " * (indent * (depth + 1))
+        outer_pad = " " * (indent * depth)
+        return "{\n" + inner_pad + (",\n" + inner_pad).join(pairs) + "\n" + outer_pad + "}"
+    raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
+
+
 def state_key(host_id: str, thread_id: str, *, interaction: bool = False) -> str:
     prefix = "visualization-interaction-state-v1" if interaction else "visualization-state-v3"
-    return prefix + ":" + json.dumps([host_id, thread_id], ensure_ascii=False, separators=(",", ":"))
+    return prefix + ":" + _json_text([host_id, thread_id])
 
 
 def _json_text(value: Any, *, pretty: bool = False) -> str:
-    text = json.dumps(value, ensure_ascii=False, allow_nan=False,
-        indent=2 if pretty else None, separators=None if pretty else (",", ":"))
-    # JSON.stringify escapes unpaired UTF-16 surrogates while keeping Unicode.
-    return text.encode("utf-8", errors="backslashreplace").decode("utf-8")
+    return _serialize_js_json(value, indent=2 if pretty else None, depth=0, seen=set())
 
 
 def normalize_widget_state(value: Any) -> dict[str, Any]:
@@ -108,7 +235,7 @@ class VisualizationStateStore:
     def _read(path: Path) -> dict[str, Any]:
         try:
             value = json.loads(path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
+        except (FileNotFoundError, json.JSONDecodeError, UnicodeDecodeError, OSError):
             return {}
         return value if isinstance(value, dict) else {}
 
@@ -155,6 +282,8 @@ class VisualizationStateStore:
         return result
 
     def save(self, host_id: str, thread_id: str, widget_path: str, state: Any, *, interaction: bool = False) -> dict[str, Any]:
+        if not isinstance(widget_path, str) or not is_absolute_visualization_path(widget_path):
+            return {"ok": False, "reason": "invalid_path"}
         normalized = normalize_interaction_state(state) if interaction else normalize_widget_state(state)
         if not normalized["ok"]:
             return normalized

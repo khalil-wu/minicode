@@ -80,6 +80,7 @@ from backend.api.routes_health import router as health_router
 from backend.api.routes_mcp_apps import router as mcp_apps_router
 from backend.api.routes_computer_use import router as computer_use_router
 from backend.api.routes_visualizations import router as visualizations_router
+from backend.api.routes_app_tools import router as app_tools_router
 from backend.mcp.app_ui import is_app_sandbox_hostname, is_app_sandbox_origin
 from backend.api import _state
 
@@ -194,6 +195,9 @@ async def _broadcast_mcp_oauth_login_completed(manager: Any, payload: dict[str, 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Application lifecycle - delegates to AppBootstrap."""
+    from backend.security.process_hardening import pre_main_hardening
+
+    pre_main_hardening()
 
     bootstrap = AppBootstrap(
         build_tool_registry=build_tool_registry,
@@ -210,6 +214,17 @@ async def lifespan(app: FastAPI):
         await start_import_sync()
         warmup_task: asyncio.Task[None] | None = None
         if not os.environ.get("PYTEST_CURRENT_TEST"):
+            try:
+                from backend.artifact.store import ArtifactStore
+                from backend.services.tool_registry_factory import get_attachment_store
+
+                await asyncio.to_thread(
+                    get_attachment_store().prune_unreferenced_drafts,
+                    max_age_seconds=86_400.0,
+                    artifact_store=ArtifactStore(),
+                )
+            except Exception as exc:
+                logger.debug("Startup draft attachment prune skipped: %s", exc)
             from backend.services.official_agents_service import get_official_agents_service
             warmup_task = asyncio.create_task(
                 get_official_agents_service().warm_enabled_connections(),
@@ -225,6 +240,8 @@ async def lifespan(app: FastAPI):
             await stop_import_sync()
             from backend.services.official_agents_service import close_official_agents_service
             await close_official_agents_service()
+            from backend.workspace.dap_debugger import get_dap_session_manager
+            await get_dap_session_manager().aclose_all()
     finally:
         bootstrap.begin_drain()
         bootstrap_closed = False
@@ -306,8 +323,7 @@ def _build_cors_origins() -> list[str]:
 def _build_cors_origin_regex() -> str | None:
     if os.environ.get("MINICODE_DISABLE_DEV_CORS") == "1":
         return None
-    is_source_checkout = (PROJECT_ROOT / "frontend" / "vite.config.ts").is_file()
-    if IS_PRODUCTION and not is_source_checkout:
+    if IS_PRODUCTION:
         return None
     return r"https?://(localhost|127\.0\.0\.1):(5[1-2][0-9]{2}|80[0-9]{2})"
 
@@ -338,7 +354,7 @@ def _websocket_origin_allowed(websocket: WebSocket) -> bool:
         # Chromium uses this Origin for the unpackaged Electron renderer on
         # Windows. Keep it behind the same runtime-token check as packaged
         # Electron instead of rejecting an otherwise authenticated desktop.
-        return _is_websocket_authorized(websocket)
+        return _runtime_token_configured() and _is_websocket_authorized(websocket)
     # The HTTP server also serves the production UI. Its own loopback origin
     # remains valid when the backend uses a port outside the dev-server range.
     scheme = "https" if websocket.url.scheme == "wss" else "http"
@@ -437,6 +453,7 @@ app.include_router(health_router)
 app.include_router(mcp_apps_router)
 app.include_router(computer_use_router)
 app.include_router(visualizations_router)
+app.include_router(app_tools_router)
 
 
 # ── Workspace router ──
@@ -547,9 +564,14 @@ async def get_ui_preferences(session_id: str = Query(..., min_length=1)) -> dict
     """Get user UI preferences (layout, panel sizes, theme overrides)."""
     store = UIPreferencesStore(DATA_ROOT / "ui_preferences")
     try:
-        prefs = store.get(session_id)
+        prefs = await asyncio.to_thread(store.get, session_id)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except TimeoutError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="UI preferences store is temporarily busy; please retry.",
+        ) from exc
     return prefs.to_dict()
 
 
@@ -561,9 +583,14 @@ async def update_ui_preferences(
     """Save UI preferences."""
     store = UIPreferencesStore(DATA_ROOT / "ui_preferences")
     try:
-        updated = store.update(session_id, preferences)
+        updated = await asyncio.to_thread(store.update, session_id, preferences)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except TimeoutError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="UI preferences store is temporarily busy; please retry.",
+        ) from exc
     return {"status": "ok", "preferences": updated.to_dict()}
 
 

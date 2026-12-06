@@ -63,8 +63,6 @@ def _make_schema_strict(schema: Any) -> dict[str, Any] | None:
             return None
         converted_variants = []
         for variant in variants:
-            if isinstance(variant, dict) and str(variant.get("type") or "") in {"object", "array"}:
-                return None
             converted = _make_schema_strict(variant)
             if converted is None:
                 return None
@@ -79,8 +77,16 @@ def _make_schema_strict(schema: Any) -> dict[str, Any] | None:
             return None
         normalized["items"] = converted_items
 
-    if schema.get("type") != "object":
+    raw_type = schema.get("type")
+    is_object_type = (
+        raw_type == "object"
+        or (isinstance(raw_type, list) and "object" in raw_type)
+        or (raw_type is None and isinstance(schema.get("properties"), dict))
+    )
+    if not is_object_type:
         return normalized
+    if isinstance(raw_type, list) and any(t not in {"object", "null"} for t in raw_type):
+        return None
     if normalized.get("additionalProperties") not in (None, False):
         return None
     properties = schema.get("properties")
@@ -102,6 +108,8 @@ def _make_schema_strict(schema: Any) -> dict[str, Any] | None:
     for key, converted in property_map.items():
         if key not in required and not _schema_allows_null(converted):
             property_map[key] = {"anyOf": [converted, {"type": "null"}]}
+    if raw_type is None:
+        normalized["type"] = "object"
     normalized["properties"] = property_map
     normalized["required"] = list(property_map)
     normalized["additionalProperties"] = False

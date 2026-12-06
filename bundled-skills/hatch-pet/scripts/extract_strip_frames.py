@@ -376,8 +376,31 @@ def main() -> None:
             )
         )
 
-    frame_manifest: dict[str, object] = {"ok": True, "rows": manifest}
-    (output_dir / "frames-manifest.json").write_text(
+    manifest_path = output_dir / "frames-manifest.json"
+    merged_rows = manifest
+    if args.states.strip().lower() != "all" and manifest_path.is_file():
+        try:
+            existing = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            existing = None
+        if isinstance(existing, dict) and isinstance(existing.get("rows"), list):
+            by_state: dict[str, dict[str, object]] = {}
+            order: list[str] = []
+            for row in existing["rows"]:
+                if isinstance(row, dict) and isinstance(row.get("state"), str):
+                    st = row["state"]
+                    if st not in by_state:
+                        order.append(st)
+                    by_state[st] = row
+            for row in manifest:
+                st = str(row.get("state") or "")
+                if st and st not in by_state:
+                    order.append(st)
+                if st:
+                    by_state[st] = row
+            merged_rows = [by_state[st] for st in order if st in by_state]
+    frame_manifest: dict[str, object] = {"ok": True, "rows": merged_rows}
+    manifest_path.write_text(
         json.dumps(frame_manifest, indent=2) + "\n",
         encoding="utf-8",
     )
