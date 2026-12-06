@@ -171,7 +171,7 @@ it("W10CHK-09: hides desktop-shell-only shortcuts in Web mode while exposing the
   }
 });
 
-it("W10APP-12: exposes category filter tabs, recentChats preset, sendShortcutPreset, voiceDictationMode, and toggleChatFocus", async () => {
+it("W10APP-12: exposes category filter sections, recentChats preset, sendShortcutPreset, voiceDictationMode, and toggleChatFocus", async () => {
   const prevRuntime = window.__MINICODE_RUNTIME__;
   window.__MINICODE_RUNTIME__ = {
     desktop: {
@@ -186,13 +186,21 @@ it("W10APP-12: exposes category filter tabs, recentChats preset, sendShortcutPre
 
   try {
     const { container } = render(<ShortcutsTab active />);
+    const categories = screen.getByRole("group", { name: "快捷键分类" });
+    const panelsFilter = within(categories).getByTestId("shortcuts-group-tab-panels");
+    const allFilter = within(categories).getByTestId("shortcuts-group-tab-all");
+    expect(within(categories).getByRole("button", { pressed: true })).toBe(allFilter);
 
-    // toggleChatFocus is listed in Navigation and filtered out when selecting Panels tab
+    // toggleChatFocus is listed in Navigation and filtered out when selecting Panels.
     expect(container.querySelector('[data-shortcut-id="toggleChatFocus"]')).toBeTruthy();
-    fireEvent.click(screen.getByTestId("shortcuts-group-tab-panels"));
+    fireEvent.click(panelsFilter);
+    expect(within(categories).getByRole("button", { pressed: true })).toBe(panelsFilter);
+    expect(allFilter.getAttribute("aria-pressed")).toBe("false");
     expect(container.querySelector('[data-shortcut-id="toggleChatFocus"]')).toBeNull();
     expect(container.querySelector('[data-shortcut-id="openReviewTab"]')).toBeTruthy();
-    fireEvent.click(screen.getByTestId("shortcuts-group-tab-all"));
+    fireEvent.click(allFilter);
+    expect(within(categories).getByRole("button", { pressed: true })).toBe(allFilter);
+    expect(panelsFilter.getAttribute("aria-pressed")).toBe("false");
 
     // 3rd number preset recentChats persists
     const numBtn = await screen.findByRole("button", { name: /^数字快捷键，当前：/ });

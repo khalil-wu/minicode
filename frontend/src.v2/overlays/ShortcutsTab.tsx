@@ -469,15 +469,14 @@ export const ShortcutsTab = ({ searchTarget, active = true, toolbarHost }: { sea
             aria-pressed={byKeystrokes} onMouseDown={event => event.preventDefault()}
             onClick={() => { cancelCapture(); setQuery(""); setByKeystrokes(!byKeystrokes); searchRef.current!.focus(); }}><SettingsHotkeySourceIcon icon="record" size={16} /></button>
         </label>
-        <div role="tablist" aria-label={locale === "en-US" ? "Shortcut categories" : "快捷键分类"} style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
+        <div role="group" aria-label={locale === "en-US" ? "Shortcut sections" : "快捷键分类"} className="settings-shortcut-category-pills">
           {groupTabs.map(tab => (
             <button
               key={tab.id}
               type="button"
-              role="tab"
-              aria-selected={groupFilter === tab.id}
+              aria-pressed={groupFilter === tab.id}
               data-testid={`shortcuts-group-tab-${tab.id}`}
-              className="settings-segment"
+              className="settings-shortcut-category-pill"
               data-active={groupFilter === tab.id}
               onClick={() => setGroupFilter(tab.id)}
             >

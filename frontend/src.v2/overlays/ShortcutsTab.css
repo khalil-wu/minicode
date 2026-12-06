@@ -2,13 +2,41 @@
   container-type: inline-size;
   container-name: keyboard-shortcuts;
 }
-.settings-shortcuts [role="tablist"] > button:not([data-active="true"]) {
-  border: 1px solid var(--app-color-border, light-dark(color-mix(in oklab, var(--text-primary) 8%, transparent), color-mix(in oklab, #fff 8%, transparent)));
-}
 
 .settings-shortcuts > .settings-section-heading { margin-bottom: 28px; }
 .settings-shortcuts > .settings-shortcut-preference + .settings-shortcuts-card { margin-top: 40px; }
 .settings-shortcuts .settings-shortcut-search { border-radius: 999px; }
+.settings-shortcuts .settings-shortcut-category-pills { display: flex; flex-wrap: wrap; gap: 8px; }
+.settings-shortcuts .settings-shortcut-category-pill {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--app-color-border, light-dark(color-mix(in oklab, var(--text-primary) 8%, transparent), color-mix(in oklab, #fff 8%, transparent)));
+  border-radius: 9999px;
+  background: var(--app-color-background-elevated-secondary, light-dark(color-mix(in oklab, var(--text-primary) 2%, transparent), color-mix(in oklab, #fff 3%, transparent)));
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--text-sm);
+  font-weight: var(--font-ui-weight);
+  line-height: 18px;
+  white-space: nowrap;
+  user-select: none;
+  cursor: pointer;
+}
+#root .settings-shortcuts .settings-shortcut-category-pill { font-size: var(--text-sm); }
+.settings-shortcuts .settings-shortcut-category-pill:hover:not(:disabled):not([aria-disabled="true"]) {
+  background: var(--app-color-background-button-secondary-hover, light-dark(color-mix(in oklab, var(--text-primary) 5%, transparent), color-mix(in oklab, #fff 8%, transparent)));
+}
+.settings-shortcuts .settings-shortcut-category-pill[aria-pressed="true"] {
+  background: var(--color-background-primary-solid, var(--text-primary));
+  color: var(--color-text-primary-solid, var(--app-color-text-primary-solid, var(--surface-base)));
+}
+.settings-shortcuts .settings-shortcut-category-pill[aria-pressed="true"]:hover:not(:disabled):not([aria-disabled="true"]) {
+  background: var(--color-background-primary-solid-hover, var(--codex-background-primary-solid-hover));
+}
 .settings-shortcuts .settings-shortcut-row {
   position: relative;
   display: flex;
