@@ -295,3 +295,151 @@ def test_legacy_public_paths_keep_nested_parent_edges(tmp_path):
         assert AgentControlPlane(context).public_tree_paths() == {"branch": "/root/branch", "nested": "/root/branch/nested"}
     finally:
         runtime.close(release_lease=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("boundary", ["idle", "completion", "disabled", "plan", "stopped", "archived", "child", "workspace", "permission"])
+async def test_idle_root_mail_wake_preserves_controls_and_real_mailbox_input(tmp_path, monkeypatch, boundary):
+    from backend.agent import parent_notification_outbox
+    from backend.agent.context import ContextBuilder
+    from backend.agent.mailbox_delivery import inject_parent_notifications, inject_subagent_mailbox_updates
+    from backend.agent.state import AgentState
+    from backend.feature_flags import FeatureFlags
+    from backend.tools.swarm_tools import SendMessageTool
+    from backend.ws.run_manager import SessionRunManager
+
+    runtime = _runtime(tmp_path)
+    monkeypatch.setattr(parent_notification_outbox, "OUTBOX_ROOT", runtime._outbox_root)
+    config = AppConfig(llm=LLMSettings(api_key=""), feature_flags=FeatureFlags(flags={"wake_on_agent_messages": boundary != "disabled"}))
+    monkeypatch.setattr("backend.config.load_config", lambda **_kwargs: config)
+    conversation = SimpleNamespace(id="conversation", archived=boundary == "archived",
+        conversation_type="subagent" if boundary == "child" else "main",
+        agent_mode="plan" if boundary == "plan" else "build", workspace_root=str(tmp_path),
+        execution_cwd="file:/untrusted" if boundary == "permission" else "")
+    starts, injected = [], []
+    lock = asyncio.Lock()
+
+    async def validate_workspace(*_args, **_kwargs):
+        return boundary != "permission"
+
+    async def start(content, *, attachments, conversation_id, metadata):
+        starts.append((content, attachments, metadata))
+        ctx, state = ContextBuilder(), AgentState(user_message="")
+        owner = RunContext(agent_runtime=runtime)
+        await inject_subagent_mailbox_updates(ctx=ctx, state=state, metadata={"run_id": "root"},
+            conversation_id=conversation_id, run_context=owner)
+        await inject_parent_notifications(ctx=ctx, state=state, metadata={"run_id": "root"},
+            conversation_id=conversation_id, parent_run_id="root", runtime=runtime, run_context=owner)
+        injected.extend(message.content for message in ctx._history)
+        return "wake-run"
+
+    session = SimpleNamespace(session_id="session", ws_manager=None, start_agent_run=start,
+        conversation_lifecycle_lock=lambda: lock,
+        conversation_repo=SimpleNamespace(_base_dir=tmp_path / "conversations",
+            get_conversation=lambda _cid: conversation, get_conversation_summary=lambda _cid: conversation),
+        session_lifecycle=SimpleNamespace(recovered_input_workspace_ready=lambda _cid: boundary != "workspace",
+            workspace_root_for_conversation=lambda _record: str(tmp_path)),
+        command_dispatcher=SimpleNamespace(_validate_executor_input_workspace=validate_workspace))
+    manager = SessionRunManager(session)
+    try:
+        if boundary == "stopped":
+            session.turn_wait_state.interrupted_conversation_ids.add("conversation")
+        manager.watch_conversation_notifications("conversation")
+        await asyncio.gather(*manager.notification_tasks_for("conversation"))
+        runtime.start_run(run_id="root", conversation_id="conversation", session_id="session")
+        child = runtime.start_subagent(subagent_id="worker", parent_run_id="root", agent_type="default", background=True)
+        if boundary == "completion":
+            runtime.store_subagent_result("worker", status="completed", content="Actual deferred worker update",
+                agent_path=child.agent_path, mailbox_epoch=child.mailbox_epoch)
+            runtime.complete_subagent("worker", agent_path=child.agent_path, mailbox_epoch=child.mailbox_epoch)
+        else:
+            context = _context(runtime, "worker", child=True)
+            context.feature_flags = config.feature_flags
+            context.metadata["mailbox_epoch"] = child.mailbox_epoch
+            result = await SendMessageTool().execute({"target": "/root", "message": "Actual deferred worker update"}, context)
+            assert not result.is_error
+        manager.recheck_watched_parent_notifications()
+        await asyncio.gather(*manager.notification_tasks_for("conversation"))
+        if boundary != "completion":
+            message, = runtime.list_swarm_messages(participant_id="parent", conversation_id="conversation")
+            assert message.delivery_mode == "queue_only"
+        if boundary in {"idle", "completion"}:
+            assert len(starts) == 1
+            assert starts[0][0:2] == ("", [])
+            assert starts[0][2]["_parent_notification_only"] is True
+            assert any("Actual deferred worker update" in text for text in injected)
+            assert not any("mailbox_wake" in text for text in injected)
+        else:
+            assert starts == [] and injected == []
+            claims = runtime.claim_swarm_messages(participant_id="parent", mailbox_epoch=0,
+                conversation_id="conversation")
+            assert [claim.message.content for claim in claims] == ["Actual deferred worker update"]
+    finally:
+        await manager.shutdown_notification_wakes()
+        manager.close_durable_queue()
+        await runtime.aclose(release_lease=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("boundary", ["user_queue", "registered_turn", "cleanup", "plan_during_admission", "stop_during_admission"])
+async def test_agent_mail_wake_waits_for_owned_work_and_rechecks_admission(tmp_path, monkeypatch, boundary):
+    from unittest.mock import AsyncMock
+    from backend.agent import parent_notification_outbox
+    from backend.feature_flags import FeatureFlags
+    from backend.ws.run_manager import SessionRunManager
+
+    monkeypatch.setattr(parent_notification_outbox, "OUTBOX_ROOT", tmp_path / "outbox")
+    monkeypatch.setattr("backend.config.load_config", lambda **_kwargs:
+        AppConfig(llm=LLMSettings(api_key=""), feature_flags=FeatureFlags(flags={"wake_on_agent_messages": True})))
+    conversation = SimpleNamespace(id="conversation", archived=False, conversation_type="main", agent_mode="build",
+        workspace_root=str(tmp_path), execution_cwd="file:/workspace")
+    start = AsyncMock(return_value="wake-run")
+    lock = asyncio.Lock()
+    session = SimpleNamespace(session_id="session", ws_manager=None, start_agent_run=start,
+        conversation_lifecycle_lock=lambda: lock,
+        conversation_repo=SimpleNamespace(_base_dir=tmp_path / "conversations",
+            get_conversation=lambda _cid: conversation, get_conversation_summary=lambda _cid: conversation),
+        session_lifecycle=SimpleNamespace(recovered_input_workspace_ready=lambda _cid: True,
+            workspace_root_for_conversation=lambda _record: str(tmp_path)))
+    manager = SessionRunManager(session)
+
+    async def validate_workspace(*_args, **_kwargs):
+        if boundary == "plan_during_admission":
+            conversation.agent_mode = "plan"
+        elif boundary == "stop_during_admission":
+            session.turn_wait_state.interrupted_conversation_ids.add("conversation")
+        return True
+
+    session.command_dispatcher = SimpleNamespace(_validate_executor_input_workspace=validate_workspace)
+    cleanup = None
+    try:
+        manager.watch_conversation_notifications("conversation")
+        await asyncio.gather(*manager.notification_tasks_for("conversation"))
+        if boundary == "user_queue":
+            manager.enqueue_user_message("conversation", UserCommand("user_message", {"content": "User goes first"}))
+        elif boundary == "registered_turn":
+            completed = asyncio.get_running_loop().create_future()
+            completed.set_result(None)
+            manager.run_tasks["conversation"] = completed
+        elif boundary == "cleanup":
+            cleanup = asyncio.create_task(asyncio.Event().wait())
+            manager._lifecycle_cleanup_tasks["conversation"] = {cleanup}
+        parent_notification_outbox.enqueue_parent_notification(parent_run_id="root", conversation_id="conversation",
+            session_id="session", subagent_id="worker", kind="mailbox_wake",
+            payload={"delivery_mode": "queue_only", "message_id": "mail"})
+        await asyncio.gather(*manager.notification_tasks_for("conversation"))
+        start.assert_not_awaited()
+        notification, = parent_notification_outbox.load_parent_outbox(conversation_id="conversation").replayable()
+        assert notification.status == "pending" and notification.attempts == 0
+        if boundary in {"registered_turn", "cleanup"}:
+            manager.run_tasks.clear()
+            manager._lifecycle_cleanup_tasks.clear()
+            manager.recheck_parent_notification_wake("conversation")
+            await asyncio.gather(*manager.notification_tasks_for("conversation"))
+            start.assert_awaited_once()
+    finally:
+        if cleanup is not None:
+            cleanup.cancel()
+            await asyncio.gather(cleanup, return_exceptions=True)
+        await manager.shutdown_notification_wakes()
+        manager.close_durable_queue()
