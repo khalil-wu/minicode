@@ -36,6 +36,7 @@ import { currentNewConversationOptions } from "../lib/new-conversation";
 import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
 import { useArchivedPreviewStore } from "../chat/archivedPreviewStore";
 import { useWorkbenchStatusStore } from "./workbenchStatusStore";
+import { isCodeWorkbenchPage, useCodeWorkbenchPage } from "./workbench-page";
 
 interface HeaderBarProps {
   nativeTitlebar?: boolean;
@@ -96,7 +97,7 @@ export const HeaderBar = ({
   const openBottomTab = useAppStore((s) => s.openBottomTab);
   const closeBottomDock = useAppStore((s) => s.closeBottomDock);
   const terminalVisible = !rightPanelExpanded && !mainPanelMaximized && !dockCollapsed && activeBottomTab === "terminal";
-  const isCodeChrome = appMode === "code" && !settingsOpen;
+  const isCodeChrome = useCodeWorkbenchPage();
   const quickOpenShortcut = formatShortcutForDisplay((shortcutBindings.globalSearch ?? ["Mod+P"]).filter(Boolean));
 
   const connection = getConnectionPresentation({
@@ -149,7 +150,7 @@ export const HeaderBar = ({
   useEffect(() => {
     const back = () => {
       const state = useAppStore.getState();
-      const isCode = state.appMode === "code" && !(state.settingsOpen || state.modelsOpen);
+      const isCode = isCodeWorkbenchPage(state);
       if (isCode && useWorkbenchStatusStore.getState().editorSnapshot?.canGoBack) {
         window.dispatchEvent(new Event("editor:navigate-back"));
         return;
@@ -158,7 +159,7 @@ export const HeaderBar = ({
     };
     const forward = () => {
       const state = useAppStore.getState();
-      const isCode = state.appMode === "code" && !(state.settingsOpen || state.modelsOpen);
+      const isCode = isCodeWorkbenchPage(state);
       if (isCode && useWorkbenchStatusStore.getState().editorSnapshot?.canGoForward) {
         window.dispatchEvent(new Event("editor:navigate-forward"));
         return;

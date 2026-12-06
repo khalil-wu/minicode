@@ -12,6 +12,7 @@ import { ComposerTextarea } from "../composer/ComposerTextarea";
 import { richComposerSchema as schema, richDocumentState } from "../composer/rich-composer-document";
 import { NavigationRail } from "./NavigationRail";
 import { closeAutomations } from "../lib/automations-navigation";
+import { publishWorkbenchEditorStatus } from "./workbenchStatusStore";
 vi.mock("../hooks/useDesktopPreferences", () => ({ useDesktopPreferences: () => ({ preferences: null }) }));
 vi.mock("../protocol/api", async load => ({ ...await load<typeof import("../protocol/api")>(), fetchDraftModelSelection: vi.fn(async () => ({
   current_model: "fixture", available_models: ["fixture"], available_permission_modes: ["confirm"], feature_flags: {}, composer_commands: [],
@@ -32,6 +33,37 @@ beforeEach(async () => {
     skillsMarketplaceSelectedCategoryId: null });
 });
 afterEach(async () => { cleanup(); await flushComposerDrafts(); });
+
+it("uses plugin page history from buttons and navigation shortcuts while editor history remains available", () => {
+  act(() => useAppStore.getState().setAppMode("code"));
+  navigation();
+  const onEditorBack = vi.fn();
+  const onEditorForward = vi.fn();
+  window.addEventListener("editor:navigate-back", onEditorBack);
+  window.addEventListener("editor:navigate-forward", onEditorForward);
+  act(() => publishWorkbenchEditorStatus({ fileName: "app.ts", filePath: "C:/project/app.ts", dirty: true, readOnly: false,
+    cursorText: "Ln 1, Col 1", canGoToLine: true, canGoBack: true, canGoForward: true, indentLabel: "Spaces: 2",
+    encoding: "UTF-8", eol: "LF", languageLabel: "TypeScript", saveStatus: "idle", errorCount: 0, warningCount: 0,
+    predictionLabel: "", predictionPending: false, predictionError: false }));
+  try {
+    fireEvent.click(screen.getByRole("button", { name: "插件", exact: true }));
+    act(() => useAppStore.setState({ skillsMarketplaceSelectedPluginId: "real-plugin" }));
+    fireEvent.click(screen.getByRole("button", { name: "后退" }));
+    expect(useAppStore.getState().skillsMarketplaceSelectedPluginId).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "前进" }));
+    expect(useAppStore.getState().skillsMarketplaceSelectedPluginId).toBe("real-plugin");
+    act(() => window.dispatchEvent(new Event("navigate-back")));
+    expect(useAppStore.getState().skillsMarketplaceSelectedPluginId).toBeNull();
+    act(() => window.dispatchEvent(new Event("navigate-forward")));
+    expect(useAppStore.getState().skillsMarketplaceSelectedPluginId).toBe("real-plugin");
+    expect(onEditorBack).not.toHaveBeenCalled();
+    expect(onEditorForward).not.toHaveBeenCalled();
+  } finally {
+    window.removeEventListener("editor:navigate-back", onEditorBack);
+    window.removeEventListener("editor:navigate-forward", onEditorForward);
+    act(() => publishWorkbenchEditorStatus(null));
+  }
+});
 
 function DraftInput() {
   const draft = useAppStore(state => state.draft);

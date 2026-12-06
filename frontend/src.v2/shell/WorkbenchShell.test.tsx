@@ -64,7 +64,7 @@ import { HeaderBar } from "./HeaderBar";
 import { WorkbenchShell } from "./WorkbenchShell";
 import { publishWorkbenchEditorStatus } from "./workbenchStatusStore";
 import { SettingsCenter } from "../overlays/SettingsCenter";
-import { closeAutomations, getAutomationsPageState } from "../lib/automations-navigation";
+import { closeAutomations, getAutomationsPageState, openAutomations } from "../lib/automations-navigation";
 
 const leftSidebar = () => document.querySelector<HTMLElement>(".mc-sidebar-left");
 const chooseMode = (name: "代码" | "协作") => {
@@ -114,6 +114,7 @@ describe("WorkbenchShell narrow navigation", () => {
       availableSkills: [],
       projectsOpen: false,
       settingsOpen: false,
+      modelsOpen: false,
       settingsTab: "general",
       appMode: "code",
       compactPanel: null,
@@ -826,7 +827,7 @@ describe("WorkbenchShell narrow navigation", () => {
     expect(useAppStore.getState().workbenchLayout).toBe("tabs");
   });
 
-  it("W10VSC-01 / W10VSC-05: mounts global bottom status bar and centered Command Center in Code mode", () => {
+  it("W10VSC-01 / W10VSC-05: mounts global bottom status bar and centered Command Center in Code mode", async () => {
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
     useAppStore.setState({
       appMode: "code",
@@ -837,13 +838,50 @@ describe("WorkbenchShell narrow navigation", () => {
     render(<WorkbenchShell />);
 
     expect(screen.getByTestId("code-command-center")).toBeTruthy();
-    const statusBar = screen.getByTestId("workbench-global-statusbar");
+    const statusBar = await screen.findByTestId("workbench-global-statusbar");
     expect(statusBar.textContent).toContain("codex/parity");
 
     act(() => useAppStore.setState({ appMode: "cowork" }));
     expect(screen.queryByTestId("workbench-global-statusbar")).toBeNull();
     expect(screen.queryByTestId("code-command-center")).toBeNull();
   });
+
+  it.each(["settings", "models", "projects", "plugins", "automations"] as const)(
+    "hides editor chrome on the %s page and restores the same workspace and unfinished input",
+    async page => {
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
+      const dirtyTab = { path: "/workspace/app.ts", content: "unsaved code", dirty: true };
+      useAppStore.setState({ appMode: "code", editorTabs: [dirtyTab as never], activeTabPath: dirtyTab.path, draft: "unfinished draft" });
+      const { container } = render(<WorkbenchShell />);
+      await screen.findByTestId("workbench-global-statusbar");
+      const shell = container.querySelector(".mc-desktop-shell")!;
+      const input = screen.getByRole("textbox", { name: "主对话输入" });
+      fireEvent.change(input, { target: { value: "unfinished input" } });
+      expect(screen.getByTestId("code-command-center")).toBeTruthy();
+      act(() => {
+        if (page === "automations") openAutomations();
+        else useAppStore.setState({
+          settingsOpen: page === "settings", modelsOpen: page === "models",
+          projectsOpen: page === "projects", skillsMarketplaceOpen: page === "plugins",
+        });
+      });
+      expect(screen.queryByTestId("code-command-center")).toBeNull();
+      expect(screen.queryByTestId("workbench-global-statusbar")).toBeNull();
+      expect(shell.hasAttribute("data-workbench")).toBe(false);
+      expect(input.isConnected).toBe(true);
+      expect(useAppStore.getState().editorTabs[0]).toBe(dirtyTab);
+      expect(useAppStore.getState().draft).toBe("unfinished draft");
+      act(() => {
+        closeAutomations();
+        useAppStore.setState({ settingsOpen: false, modelsOpen: false, projectsOpen: false, skillsMarketplaceOpen: false });
+      });
+      expect(screen.getByRole("textbox", { name: "主对话输入" })).toBe(input);
+      expect((input as HTMLTextAreaElement).value).toBe("unfinished input");
+      expect(screen.getByTestId("code-command-center")).toBeTruthy();
+      expect(screen.getByTestId("workbench-global-statusbar")).toBeTruthy();
+      expect(shell.getAttribute("data-workbench")).toBe("code");
+    },
+  );
 
   it("W10FW2-04 (UI13-01): clamps macOS HeaderBar leadingWidth <= 230px at 850px with leftSidebarWidth=520 and rightPanelOpen", () => {
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 850 });
