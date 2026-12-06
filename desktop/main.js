@@ -895,16 +895,22 @@ function normalizeDeepLinkTarget(target) {
 
 function extractLaunchFileTarget(argv = []) {
   if (!Array.isArray(argv)) return null;
-  const startIndex = process.defaultApp ? 2 : 1;
-  for (let i = startIndex; i < argv.length; i += 1) {
+  const selfEntries = new Set([path.resolve(process.execPath), path.resolve(__filename)]);
+  if (require.main?.filename) selfEntries.add(path.resolve(require.main.filename));
+  let skippedDefaultAppEntry = !process.defaultApp;
+  for (let i = 1; i < argv.length; i += 1) {
     const arg = argv[i];
     if (typeof arg !== "string") continue;
     const trimmed = arg.trim();
     if (!trimmed || trimmed.startsWith("-") || isLocalDeepLinkUrl(trimmed)) continue;
+    if (!skippedDefaultAppEntry) {
+      skippedDefaultAppEntry = true;
+      continue;
+    }
     if (i === 1 && /\.c?js$/i.test(trimmed)) continue;
     if (!path.isAbsolute(trimmed)) continue;
     const resolved = path.resolve(trimmed);
-    if (resolved === path.resolve(process.execPath)) continue;
+    if (selfEntries.has(resolved)) continue;
     try {
       if (fs.existsSync(resolved) && fs.statSync(resolved).isFile()) {
         return { kind: "file", path: resolved };
