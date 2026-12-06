@@ -29,9 +29,13 @@ import { executeExtendedShortcutAction } from "../hooks/useKeyboardShortcuts";
 import { formatNumberedShortcut, numberedShortcut } from "../lib/shortcut-navigation";
 import { dispatchQueuedMessageHistory, queuedMessageHistorySnapshot, subscribeQueuedMessageHistory } from "../composer/queued-message-undo";
 import { useConversationSearch } from "../hooks/useConversationSearch";
-import { getWebSocket } from "../hooks/useWebSocket";
-import { searchResultConversation } from "../protocol/conversation-search";
-import { revealConversationMessage } from "../chat/revealConversationMessage";
+import {
+  currentSearchHost,
+  searchResultCompositeKey,
+  searchResultConversation,
+  type ConversationSearchResult,
+} from "../protocol/conversation-search";
+import { navigateToHostConversation, resolveCatalogHostDisplayName } from "../desktop/threadCatalogSync";
 import { WorkspaceSearchPanel } from "../panels/WorkspaceSearchPanel";
 import { currentFileWorkspaceOwner, fileWorkspaceScope, searchFileWorkspace } from "../protocol/file-workspace";
 import { searchWorkspaceText, type WorkspaceSearchFile } from "../protocol/workspace-search";
@@ -340,7 +344,7 @@ const CommandPaletteActions = ({
   const lastPointerRef = useRef<{ x: number; y: number } | null>(null);
   const paneFocusRef = useRef<{ kind: "chat" | "editor"; slotId: string; scope: string } | null>(null);
   const pendingEditorCommandRef = useRef<{ scope: string; workspaceRoot: string; path: string; commandId: string; slotId: string | null } | null>(null);
-  const bodySearch = useConversationSearch({ query, enabled: commandPaletteOpen && globalSearchEnabled });
+  const bodySearch = useConversationSearch({ query, enabled: commandPaletteOpen && globalSearchEnabled, includeCrossHost: true });
   // Closing the palette never dismisses a pending approval; the approval lives
   // in the composer. Esc and outside clicks must return to it.
   const closePaletteIfIdle = () => {
@@ -454,6 +458,7 @@ const CommandPaletteActions = ({
   }));
 
   const trimmedQuery = query.trim().toLowerCase();
+  const currentHostId = currentSearchHost().hostId;
   const conversationCandidates = conversations.filter(
     (c) => !c.archived && !c.attachedToThreadId && c.conversationType !== "side_chat",
   );
@@ -462,31 +467,85 @@ const CommandPaletteActions = ({
         `${c.title ?? ""} ${c.goal?.text ?? ""}`.toLowerCase().includes(trimmedQuery),
       )
     : conversationCandidates.filter(c => c.id !== conversationId).slice(0, 9);
-  const contentMatches = new Map(bodySearch.results.filter(result => !result.conversation.archived && result.conversation.conversation_type !== "side_chat"
-    && !conversations.some(c => c.id === result.conversation.id && c.archived))
-    .map(result => [result.conversation.id, result]));
-  const matchedConversations = trimmedQuery && globalSearchEnabled
-    ? [...new Map([...metadataMatches, ...[...contentMatches.values()].map(result =>
-      conversationCandidates.find(c => c.id === result.conversation.id) || searchResultConversation(result))]
-      .map(c => [c.id, c])).values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-    : metadataMatches;
-  const recentConversationActions: PaletteAction[] = matchedConversations.map((c, i) => {
+  const contentMatches = new Map<string, ConversationSearchResult>(
+    bodySearch.results
+      .filter((result) => {
+        if (result.conversation.archived || result.conversation.conversation_type === "side_chat") return false;
+        const resultHostId = result.host_id?.trim() || currentHostId;
+        if (resultHostId === currentHostId && conversations.some(c => c.id === result.conversation.id && c.archived)) {
+          return false;
+        }
+        return true;
+      })
+      .map(result => [searchResultCompositeKey(result, currentHostId), result]),
+  );
+  type MatchedConversationEntry = {
+    key: string;
+    conversation: (typeof conversationCandidates)[number];
+    hostId: string;
+    hostName?: string;
+    match?: ConversationSearchResult;
+  };
+  const matchedEntries: MatchedConversationEntry[] = (() => {
+    if (!(trimmedQuery && globalSearchEnabled)) {
+      return metadataMatches.map(c => ({
+        key: `${currentHostId}:${c.id}`,
+        conversation: c,
+        hostId: currentHostId,
+      }));
+    }
+    const merged = new Map<string, MatchedConversationEntry>();
+    for (const c of metadataMatches) {
+      const compositeKey = `${currentHostId}:${c.id}`;
+      const match = contentMatches.get(compositeKey);
+      merged.set(compositeKey, {
+        key: compositeKey,
+        conversation: c,
+        hostId: currentHostId,
+        hostName: match?.host_name,
+        match,
+      });
+    }
+    for (const [compositeKey, result] of contentMatches.entries()) {
+      if (merged.has(compositeKey)) continue;
+      const resultHostId = result.host_id?.trim() || currentHostId;
+      const existing = resultHostId === currentHostId
+        ? conversationCandidates.find(c => c.id === result.conversation.id)
+        : undefined;
+      merged.set(compositeKey, {
+        key: compositeKey,
+        conversation: existing || searchResultConversation(result),
+        hostId: resultHostId,
+        hostName: result.host_name,
+        match: result,
+      });
+    }
+    return [...merged.values()].sort((a, b) => b.conversation.updatedAt.localeCompare(a.conversation.updatedAt));
+  })();
+  const recentConversationActions: PaletteAction[] = matchedEntries.map((entry, i) => {
+    const c = entry.conversation;
+    const isForeignHost = entry.hostId !== currentHostId;
+    const hostLabel = entry.hostName || resolveCatalogHostDisplayName(entry.hostId);
     const shortcut = trimmedQuery || i >= 9 ? "" : formatNumberedShortcut("sidebar", primaryNumberShortcutTarget, i + 1);
     const goal = c.goal?.text ?? "";
     const goalStart = Math.max(0, goal.toLowerCase().indexOf(trimmedQuery) - 20);
     const goalHint = trimmedQuery && goal
       ? `${goalStart ? "…" : ""}${goal.slice(goalStart, goalStart + 80)}` : "";
-    const match = contentMatches.get(c.id);
+    const match = entry.match;
     return {
-      id: `conversation.switch.${c.id}`,
+      id: isForeignHost ? `conversation.switch.${entry.hostId}.${c.id}` : `conversation.switch.${c.id}`,
       label: c.title || tr("未命名会话"),
-      hint: shortcut,
+      hint: isForeignHost ? hostLabel : shortcut,
       preview: match?.snippet || goalHint,
       group: "最近会话",
       run: () => {
-        if (match) {
-          if (getWebSocket()?.sessionId === bodySearch.sessionId) revealConversationMessage(c.id, match.message_id);
-        } else useAppStore.getState().requestConversationSwitch(c.id);
+        void navigateToHostConversation({
+          conversationId: c.id,
+          hostId: entry.hostId,
+          hostName: hostLabel,
+          messageId: match?.message_id || undefined,
+          expectedSessionId: match && !isForeignHost ? bodySearch.sessionId : undefined,
+        });
       },
     };
   });
@@ -1433,7 +1492,20 @@ const CommandPaletteActions = ({
             ))
           )}
           {(bodySearch.loading || scopeSearchLoading) && <div role="status" className="command-palette-state">{tr("正在搜索…")}</div>}
-          {(bodySearch.error || scopeSearchError) && <div role="alert" style={{ padding: "8px 16px", color: "var(--text-secondary)" }}>{scopeSearchError || bodySearch.error}</div>}
+          {(bodySearch.error || scopeSearchError) && (
+            <div role="alert" style={{ padding: "8px 16px", color: "var(--text-secondary)", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+              <span>{scopeSearchError || bodySearch.error}</span>
+              {!scopeSearchError && bodySearch.error && (
+                <button
+                  type="button"
+                  className="command-palette-mask-chip"
+                  onClick={() => bodySearch.retry()}
+                >
+                  {locale === "en-US" ? "Retry" : "重试"}
+                </button>
+              )}
+            </div>
+          )}
         </div>
         <div
           aria-hidden="true"

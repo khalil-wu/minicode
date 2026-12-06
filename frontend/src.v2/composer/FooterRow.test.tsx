@@ -39,8 +39,10 @@ vi.hoisted(() => {
   });
 });
 
+const wsFixture = vi.hoisted(() => ({ sessionId: undefined as string | undefined }));
+
 vi.mock("../hooks/useWebSocket", () => ({
-  getWebSocket: () => ({ send: vi.fn() }),
+  getWebSocket: () => ({ send: vi.fn(), ...(wsFixture.sessionId ? { sessionId: wsFixture.sessionId } : {}) }),
 }));
 
 vi.mock("../protocol/ws-outbox", () => ({
@@ -1833,6 +1835,111 @@ describe("FooterRow permission picker", () => {
         agentAutoCompactLimitOverride: null,
       });
       useAppStore.setState({ settingsOpen: false });
+    }
+  });
+
+  it("AUDIT261205-FE-028: rolls back official account reasoning effort on PATCH failure, allows immediate retry, and disables/blocks changes while streaming", async () => {
+    const { resetOfficialSelectionCacheForTests } = await import("../hooks/useOfficialAgentSelection");
+    resetOfficialSelectionCacheForTests();
+    wsFixture.sessionId = "footer-official-sess-1";
+    let authoritativeEffort = "low";
+    let patchCalls = 0;
+    let rejectNextPatch = true;
+
+    const makeSnapshot = () => ({
+      binding: {
+        connection_id: "conn-codex",
+        provider: "codex",
+        label: "Codex",
+        model: "gpt-5.4",
+        reasoning_effort: authoritativeEffort,
+      },
+      models: [
+        { id: "gpt-5.4", name: "GPT-5.4", reasoning_efforts: ["low", "medium", "high"], default_reasoning_effort: "medium" },
+      ],
+      connection: { id: "conn-codex", name: "Codex", enabled: true, can_run: true, state: "ready" },
+      unavailable_reason: null,
+    });
+
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (url.includes("/api/official-agents/conversations/conv-official-fe028")) {
+        if (method === "PATCH") {
+          patchCalls += 1;
+          const body = JSON.parse(String(init?.body || "{}")) as { reasoning_effort?: string };
+          if (rejectNextPatch) {
+            rejectNextPatch = false;
+            return new Response(JSON.stringify({ detail: "Official agent update rejected" }), { status: 409 });
+          }
+          authoritativeEffort = body.reasoning_effort ?? authoritativeEffort;
+          return new Response(JSON.stringify(makeSnapshot()), { status: 200 });
+        }
+        return new Response(JSON.stringify(makeSnapshot()), { status: 200 });
+      }
+      if (url.includes("/api/official-agents")) {
+        return new Response(JSON.stringify({
+          providers: [{ id: "codex", name: "Codex", login_mode: "browser" }],
+          connections: [{
+            id: "conn-codex", provider: "codex", name: "Codex", binary_path: "codex",
+            enabled: true, can_run: true, state: "ready", runtime: { available: true },
+            auth: { status: "signed_in" },
+            models: [{ id: "gpt-5.4", name: "GPT-5.4", reasoning_efforts: ["low", "medium", "high"], default_reasoning_effort: "medium" }],
+          }],
+        }), { status: 200 });
+      }
+      return new Response("{}", { status: 404 });
+    }));
+
+    try {
+      useAppStore.setState({
+        isConnected: true,
+        isStreaming: false,
+        conversationId: "conv-official-fe028",
+        activeConversationDraftId: null,
+        pendingConversationSwitchId: null,
+        composerDraftsReady: true,
+      });
+
+      render(<FooterRow sendState="idle" onSend={() => {}} />);
+
+      // Wait for official selection binding (5.4 + 轻度) to hydrate
+      const trigger = await screen.findByRole("button", { name: /模型与推理强度：5\.4，轻度/ });
+      fireEvent.click(trigger);
+
+      // 1) Move slider to index 2 ("high"), PATCH returns 409 -> UI immediately rolls back to "low" (0)!
+      const slider = reasoningThumb();
+      expect(slider.getAttribute("aria-valuenow")).toBe("0");
+      chooseEffortIndex(2);
+      fireEvent.pointerUp(slider);
+
+      await waitFor(() => expect(patchCalls).toBe(1));
+      await waitFor(() => expect(screen.getByRole("button", { name: /模型与推理强度：5\.4，轻度/ })).toBeTruthy());
+      expect(screen.queryByRole("button", { name: /模型与推理强度：5\.4，高/ })).toBeNull();
+      expect(reasoningThumb().getAttribute("aria-valuenow")).toBe("0");
+
+      // 2) Retrying index 2 ("high") is NOT skipped as duplicate, fires 2nd PATCH and commits "高"
+      chooseEffortIndex(2);
+      fireEvent.pointerUp(reasoningThumb());
+      await waitFor(() => expect(patchCalls).toBe(2));
+      await waitFor(() => expect(screen.getByRole("button", { name: /模型与推理强度：5\.4，高/ })).toBeTruthy());
+      expect(reasoningThumb().getAttribute("aria-valuenow")).toBe("2");
+
+      // 3) While streaming: effort control is disabled and step shortcut does NOT fake a new effort or PATCH
+      act(() => useAppStore.setState({ isStreaming: true }));
+      expect(reasoningThumb().getAttribute("aria-disabled")).toBe("true");
+      expect(document.querySelector(".composer-effort-control")?.getAttribute("data-disabled")).toBe("true");
+
+      act(() => {
+        window.dispatchEvent(new CustomEvent("composer:step-reasoning-effort", { detail: { direction: -1, wrap: false } }));
+      });
+      await act(async () => {});
+      expect(patchCalls).toBe(2);
+      expect(screen.getByRole("button", { name: /模型与推理强度：5\.4，高/ })).toBeTruthy();
+    } finally {
+      wsFixture.sessionId = undefined;
+      resetOfficialSelectionCacheForTests();
+      vi.unstubAllGlobals();
     }
   });
 });

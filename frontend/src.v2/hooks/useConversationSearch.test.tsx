@@ -6,7 +6,10 @@ import { useConversationSearch } from "./useConversationSearch";
 
 const { search, connection } = vi.hoisted(() => ({ search: vi.fn(), connection: { sessionId: "owner-A" } }));
 vi.mock("./useWebSocket", () => ({ getWebSocket: () => connection }));
-vi.mock("../protocol/conversation-search", () => ({ searchConversations: search }));
+vi.mock("../protocol/conversation-search", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../protocol/conversation-search")>(),
+  searchConversations: search,
+}));
 
 const hit = (id: string) => ({ conversation: { id, title: id, archived: false }, message_id: `message-${id}`, snippet: "body needle" });
 const tick = async () => { await act(async () => { await vi.advanceTimersByTimeAsync(200); }); };
@@ -139,4 +142,138 @@ it("W7FE4-05: clamps oversized queries to 512 chars and blocks search when disco
   await tick();
   expect(search).not.toHaveBeenCalled();
   expect(disconnected.result.current.error).toBeTruthy();
+});
+
+it("AUDIT261205-FE-016: integrates desktop cross-host chatSearch worker chunks, hostId dedupe, offset pagination, and error retry", async () => {
+  let chunkListener: ((payload: { searchId?: string; items?: Array<Record<string, unknown>> }) => void) | null = null;
+  let resolveWorkerPage1!: (value: unknown) => void;
+  const workerQuery = vi.fn()
+    .mockImplementationOnce(() => new Promise((resolve) => { resolveWorkerPage1 = resolve; }))
+    .mockResolvedValueOnce({
+      query: "cluster",
+      results: [
+        {
+          hostId: "ssh-gpu",
+          hostKind: "ssh",
+          hostName: "GPU Box",
+          threadId: "gpu-page-2",
+          title: "GPU Page 2 Thread",
+          snippet: "cluster page 2 snippet",
+          updatedAt: Date.parse("2026-12-05T11:00:00Z"),
+          archived: false,
+        },
+      ],
+      total: 3,
+      hasMore: false,
+      nextOffset: null,
+      cancelled: false,
+    });
+  const onChunk = vi.fn((cb: (payload: { searchId?: string; items?: Array<Record<string, unknown>> }) => void) => {
+    chunkListener = cb;
+    return () => { if (chunkListener === cb) chunkListener = null; };
+  });
+
+  const prevRuntime = window.__MINICODE_RUNTIME__;
+  window.__MINICODE_RUNTIME__ = {
+    ...(prevRuntime ?? {}),
+    desktop: {
+      ...(prevRuntime?.desktop ?? {}),
+      chatSearch: { query: workerQuery, onChunk },
+    } as never,
+  };
+
+  try {
+    search.mockResolvedValueOnce({
+      data: [{
+        conversation: { id: "shared-id", title: "Local Shared", archived: false, updated_at: "2026-12-05T12:00:00Z" },
+        message_id: "msg-local-99",
+        snippet: "exact local body needle",
+      }],
+      next_cursor: null,
+    });
+
+    const view = renderHook(() => useConversationSearch({ query: "cluster", enabled: true }));
+    await tick();
+
+    expect(workerQuery).toHaveBeenCalledTimes(1);
+    const firstCall = workerQuery.mock.calls[0][0] as { query: string; streamChunks: boolean; searchId: string; offset: number };
+    expect(firstCall.query).toBe("cluster");
+    expect(firstCall.streamChunks).toBe(true);
+    expect(firstCall.offset).toBe(0);
+    expect(typeof firstCall.searchId).toBe("string");
+
+    // Incremental chunk from matching searchId streams Host B hit immediately before worker resolves;
+    // mismatched searchId chunk is ignored.
+    act(() => {
+      chunkListener?.({
+        searchId: "stale-other-search",
+        items: [{ hostId: "ssh-stale", threadId: "stale-1", title: "Stale", snippet: "ignore me" }],
+      });
+      chunkListener?.({
+        searchId: firstCall.searchId,
+        items: [{
+          hostId: "ssh-gpu",
+          hostKind: "ssh",
+          hostName: "GPU Box",
+          threadId: "shared-id",
+          title: "Remote GPU Shared",
+          snippet: "cluster training logs",
+          updatedAt: Date.parse("2026-12-05T11:30:00Z"),
+          archived: false,
+        }],
+      });
+    });
+    expect(view.result.current.results.some((r) => r.host_id === "ssh-gpu" && r.conversation.id === "shared-id")).toBe(true);
+    expect(view.result.current.results.some((r) => r.host_id === "ssh-stale")).toBe(false);
+
+    // Final worker page 1 resolves with same threadId on both local & ssh-gpu + hasMore=true
+    await act(async () => {
+      resolveWorkerPage1({
+        query: "cluster",
+        results: [
+          {
+            hostId: "local",
+            hostKind: "local",
+            hostName: "Local",
+            threadId: "shared-id",
+            title: "Local Shared",
+            snippet: "catalog preview",
+            updatedAt: Date.parse("2026-12-05T12:00:00Z"),
+            archived: false,
+          },
+          {
+            hostId: "ssh-gpu",
+            hostKind: "ssh",
+            hostName: "GPU Box",
+            threadId: "shared-id",
+            title: "Remote GPU Shared",
+            snippet: "cluster training logs",
+            updatedAt: Date.parse("2026-12-05T11:30:00Z"),
+            archived: false,
+          },
+        ],
+        total: 3,
+        hasMore: true,
+        nextOffset: 2,
+        cancelled: false,
+      });
+    });
+
+    // Both local:shared-id (keeping exact REST message_id) and ssh-gpu:shared-id are retained with host_id!
+    expect(view.result.current.results).toHaveLength(2);
+    const localHit = view.result.current.results.find((r) => r.host_id === "local");
+    const remoteHit = view.result.current.results.find((r) => r.host_id === "ssh-gpu");
+    expect(localHit?.message_id).toBe("msg-local-99");
+    expect(remoteHit?.host_name).toBe("GPU Box");
+    expect(view.result.current.hasMore).toBe(true);
+
+    // loadMore fetches worker offset=2 without re-running completed REST lane
+    await act(async () => { view.result.current.loadMore(); });
+    expect(workerQuery).toHaveBeenCalledTimes(2);
+    expect(workerQuery.mock.calls[1][0]).toMatchObject({ offset: 2 });
+    expect(view.result.current.results.some((r) => r.conversation.id === "gpu-page-2" && r.host_id === "ssh-gpu")).toBe(true);
+    expect(view.result.current.hasMore).toBe(false);
+  } finally {
+    window.__MINICODE_RUNTIME__ = prevRuntime;
+  }
 });

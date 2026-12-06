@@ -1166,4 +1166,65 @@ describe("CommandPalette pending user action guard", () => {
     expect(within(reopened).queryByTestId("command-palette-recent-searches")).toBeNull();
     view.unmount();
   });
+
+  it("AUDIT261205-FE-016: surfaces cross-host desktop worker hits in CommandPalette and opens target remote host on selection", async () => {
+    const openConnection = vi.fn(async () => {});
+    const workerQuery = vi.fn(async () => ({
+      query: "terraform",
+      results: [
+        {
+          hostId: "ssh-ops",
+          hostKind: "ssh",
+          hostName: "Ops Bastion",
+          threadId: "remote-ops-42",
+          title: "Terraform State Plan",
+          snippet: "terraform apply prod cluster",
+          updatedAt: Date.parse("2026-12-05T15:00:00Z"),
+          archived: false,
+        },
+      ],
+      total: 1,
+      hasMore: false,
+      nextOffset: null,
+      cancelled: false,
+    }));
+    const onChunk = vi.fn(() => () => {});
+    const switchSpy = vi.fn();
+    const originalSwitch = useAppStore.getState().requestConversationSwitch;
+    const prevRuntime = window.__MINICODE_RUNTIME__;
+    window.__MINICODE_RUNTIME__ = {
+      ...(prevRuntime ?? {}),
+      desktop: {
+        ...(prevRuntime?.desktop ?? {}),
+        chatSearch: { query: workerQuery, onChunk },
+        connections: { open: openConnection },
+      } as never,
+    };
+
+    try {
+      useAppStore.setState({
+        isConnected: true,
+        conversationId: "local-active",
+        commandPaletteOpen: true,
+        conversations: [],
+        slashCommands: [],
+        requestConversationSwitch: switchSpy,
+      });
+
+      render(<CommandPalette />);
+      const dialog = screen.getByRole("dialog", { name: "命令面板" });
+      fireEvent.click(within(dialog).getByRole("tab", { name: "聊天" }));
+      fireEvent.change(within(dialog).getByRole("combobox"), { target: { value: "terraform" } });
+
+      const remoteOption = await within(dialog).findByRole("option", { name: /Terraform State Plan/ });
+      expect(remoteOption.textContent).toContain("Ops Bastion");
+
+      fireEvent.click(remoteOption);
+      await waitFor(() => expect(openConnection).toHaveBeenCalledWith("ssh-ops"));
+      expect(switchSpy).not.toHaveBeenCalled();
+    } finally {
+      window.__MINICODE_RUNTIME__ = prevRuntime;
+      useAppStore.setState({ requestConversationSwitch: originalSwitch });
+    }
+  });
 });

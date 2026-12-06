@@ -600,6 +600,18 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
   const switchEffort = async (level: EffortLevel) => {
     if (level === displayedEffort) return;
     const owner = useAppStore.getState();
+    if (activeOfficialBinding && owner.conversationId) {
+      if (officialSelection.busy) return;
+      if (officialSelection.blocked || officialUnavailableReason) {
+        if (owner.isStreaming) {
+          pushToast(
+            pick("正在生成回复，完成后再调整推理强度", "Finish the active response before changing reasoning effort"),
+            "warning",
+          );
+        }
+        return;
+      }
+    }
     const request = ++effortRequest.current;
     const draft = { level, model: activeModelKey, owner: composerOwnerId, accepted: false };
     setEffortDraft(draft);
@@ -612,8 +624,25 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
         if (request === effortRequest.current) setEffortDraft({ ...draft, accepted: true });
         return;
       }
-      await officialSelection.select(activeOfficialBinding.model, level);
-      if (request === effortRequest.current) setEffortDraft({ ...draft, accepted: true });
+      let accepted = false;
+      try {
+        accepted = Boolean(await officialSelection.select(activeOfficialBinding.model, level));
+      } catch {
+        accepted = false;
+      }
+      const after = useAppStore.getState();
+      const sameOwner = after.conversationId === owner.conversationId
+        && after.activeConversationDraftId === owner.activeConversationDraftId
+        && workspaceRootsEqual(after.workingDirectory, owner.workingDirectory);
+      if (request === effortRequest.current) {
+        setEffortDraft(accepted && sameOwner ? { ...draft, accepted: true } : null);
+      }
+      if (!accepted && sameOwner && after.isStreaming) {
+        pushToast(
+          pick("正在生成回复，完成后再调整推理强度", "Finish the active response before changing reasoning effort"),
+          "warning",
+        );
+      }
       return;
     }
     if (!await confirmUltraWithFullAccess(level, owner)) {
@@ -805,6 +834,11 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
   const effortTitle = tr("选择推理强度");
   const effortLabel = selectedEffort.label;
   const canShowEffortPanel = supportsReasoningEffort && effortIsDeclared && modelEffortLevels.length > 1 && effortOptions.length > 0;
+  const officialEffortDisabled = Boolean(
+    activeOfficialBinding
+    && conversationId
+    && (officialSelection.blocked || officialSelection.busy || officialUnavailableReason),
+  );
   const activeModelView = canShowEffortPanel ? modelView : "advanced";
   shortcutHandlersRef.current = {
     togglePlanMode,
@@ -1116,6 +1150,7 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
             effortOptions={effortOptions}
             selectedEffort={selectedEffort}
             canSlide={canShowEffortPanel}
+            effortDisabled={officialEffortDisabled}
             effortOwner={`${activeModelKey}:${composerOwnerId}:${composerEffortLevels.join(",")}`}
             officialAccounts={readyOfficialAccounts}
             onOfficialModelSelect={(conn, modelId) => void selectOfficialModel(conn, modelId)}

@@ -127,19 +127,26 @@ export function useOfficialAgentSelection(visible: boolean) {
         setSnapshot({ owner, selection });
         writeSelectionCache(conversationId, selection);
         onSuccess?.();
+        return true;
       }
-      return true;
+      return false;
     } catch (error) {
       if (owned()) pushToast(error instanceof Error ? error.message : String(error), "error");
       return false;
     } finally { if (owned()) { mutation.current = undefined; setBusy(false); } }
-  }, [active, blocked, owner, route]);
+  }, [active, blocked, conversationId, owner, route]);
 
-  const select = async (model: string, reasoning_effort?: string | null) => {
-    if (!active || blocked || mutation.current || !current?.selection?.binding || current.selection.unavailable_reason
-      || (model === current.selection.binding.model && (reasoning_effort ?? undefined) === current.selection.binding.reasoning_effort)) return;
-    await mutate("PATCH", { model, ...(reasoning_effort !== undefined ? { reasoning_effort } : {}) }, notifyOfficialAgentsChanged);
-  };
+  const select = useCallback(async (model: string, reasoning_effort?: string | null): Promise<boolean> => {
+    if (!active || blocked || mutation.current || !current?.selection?.binding || current.selection.unavailable_reason) {
+      return false;
+    }
+    const currentEffort = current.selection.binding.reasoning_effort ?? undefined;
+    const requestedEffort = reasoning_effort === undefined ? currentEffort : (reasoning_effort ?? undefined);
+    if (model === current.selection.binding.model && requestedEffort === currentEffort) {
+      return true;
+    }
+    return mutate("PATCH", { model, ...(reasoning_effort !== undefined ? { reasoning_effort } : {}) }, notifyOfficialAgentsChanged);
+  }, [active, blocked, current?.selection?.binding, current?.selection?.unavailable_reason, mutate]);
 
   const rebind = useCallback(async (connectionId: string, model: string, reasoning_effort?: string | null) => {
     return mutate("PUT", {

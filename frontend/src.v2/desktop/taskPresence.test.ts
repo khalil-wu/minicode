@@ -169,3 +169,58 @@ it("W8DT1-05: hydrates cold-start conversations from sidebar.getInitialBootstrap
   }));
   stopCatalog();
 });
+
+it("AUDIT261205-FE-016: preserves cross-host catalog rows and routes cross-host navigation without switching current host to foreign id", async () => {
+  const {
+    hydrateConversationsFromThreadCatalog,
+    listCrossHostCatalogThreads,
+    navigateToHostConversation,
+    resetCrossHostCatalogForTests,
+    resolveCatalogHostDisplayName,
+  } = await import("./threadCatalogSync");
+  resetCrossHostCatalogForTests();
+  const openConnection = vi.fn(async () => {});
+  const switchSpy = vi.fn();
+  const originalSwitch = useAppStore.getState().requestConversationSwitch;
+  bridge.bootstrapThreads = [
+    { hostId: "local", hostKind: "local", hostName: "Local", threadId: "local-1", title: "Local Chat", updatedAt: Date.parse("2026-12-05T10:00:00Z") },
+    { hostId: "ssh-prod", hostKind: "ssh", hostName: "Prod Box", threadId: "remote-7", title: "Prod Chat", updatedAt: Date.parse("2026-12-05T11:00:00Z") },
+  ];
+  useAppStore.setState({
+    conversations: [],
+    pinnedConversationIds: [],
+    conversationInventoryRevision: 0,
+    requestConversationSwitch: switchSpy,
+  });
+
+  // Hydrate: store.conversations stays scoped to local host, cross-host catalog keeps both hosts.
+  expect(hydrateConversationsFromThreadCatalog()).toBe(1);
+  expect(useAppStore.getState().conversations.map((c) => c.id)).toEqual(["local-1"]);
+  expect(listCrossHostCatalogThreads().map((t) => `${t.hostId}:${t.conversation.id}`)).toEqual(["local:local-1", "ssh-prod:remote-7"]);
+  expect(resolveCatalogHostDisplayName("ssh-prod")).toBe("Prod Box");
+
+  // Same-host navigation switches locally.
+  const localNav = await navigateToHostConversation({ conversationId: "local-1", hostId: "local" });
+  expect(localNav).toMatchObject({ ok: true, crossHost: false, hostId: "local" });
+  expect(switchSpy).toHaveBeenCalledWith("local-1");
+  switchSpy.mockClear();
+
+  // Cross-host navigation emits event & does not call requestConversationSwitch on Host A.
+  const events: Array<Record<string, unknown>> = [];
+  const onOpenHost = (ev: Event) => events.push((ev as CustomEvent).detail as Record<string, unknown>);
+  window.addEventListener("desktop:open-host-conversation", onOpenHost);
+  try {
+    // Patch desktop() bridge dynamically through runtime mock not needed when verifying event;
+    // verify non-connections fallback doesn't leak foreign ID into Host A store.
+    const crossNav = await navigateToHostConversation({ conversationId: "remote-7", hostId: "ssh-prod", hostName: "Prod Box" });
+    expect(crossNav.crossHost).toBe(true);
+    expect(crossNav.hostId).toBe("ssh-prod");
+    expect(switchSpy).not.toHaveBeenCalled();
+    expect(events).toEqual([expect.objectContaining({ hostId: "ssh-prod", hostName: "Prod Box", conversationId: "remote-7" })]);
+    void openConnection;
+  } finally {
+    window.removeEventListener("desktop:open-host-conversation", onOpenHost);
+    useAppStore.setState({ requestConversationSwitch: originalSwitch });
+    resetCrossHostCatalogForTests();
+  }
+});

@@ -1,8 +1,35 @@
 import { useAppStore } from "../stores";
 import type { ConversationMeta } from "../stores/types";
+import { getWebSocket } from "../hooks/useWebSocket";
+import { revealConversationMessage } from "../chat/revealConversationMessage";
+import { pushToast } from "../overlays/ToastContainer";
 import { desktop, runtime } from "./runtime";
 
-function currentCatalogHost(): { hostId: string; hostKind: string; displayName: string } {
+export interface CatalogHostInfo {
+  hostId: string;
+  hostKind: string;
+  displayName: string;
+}
+
+export interface CrossHostCatalogThread {
+  hostId: string;
+  hostKind: string;
+  hostName: string;
+  conversation: ConversationMeta;
+  preview?: string;
+}
+
+interface CrossHostCatalogState {
+  hosts: Map<string, CatalogHostInfo>;
+  threads: Map<string, CrossHostCatalogThread>;
+}
+
+const crossHostCatalog: CrossHostCatalogState = {
+  hosts: new Map(),
+  threads: new Map(),
+};
+
+export function currentCatalogHost(): CatalogHostInfo {
   const remote = runtime()?.remoteHost;
   if (remote?.id) {
     return {
@@ -12,6 +39,143 @@ function currentCatalogHost(): { hostId: string; hostKind: string; displayName: 
     };
   }
   return { hostId: "local", hostKind: "local", displayName: "Local" };
+}
+
+function recordCrossHostCatalogRows(
+  rows: ReadonlyArray<Record<string, unknown>>,
+  hosts?: ReadonlyArray<{ hostId: string; hostKind?: string; displayName?: string }>,
+): void {
+  if (Array.isArray(hosts)) {
+    for (const host of hosts) {
+      const hostId = String(host?.hostId || "").trim();
+      if (!hostId) continue;
+      crossHostCatalog.hosts.set(hostId, {
+        hostId,
+        hostKind: String(host.hostKind || (hostId === "local" ? "local" : "ssh")).trim() || "local",
+        displayName: String(host.displayName || (hostId === "local" ? "Local" : hostId)).trim() || hostId,
+      });
+    }
+  }
+  for (const row of rows) {
+    if (!row || typeof row !== "object") continue;
+    const mapped = mapCatalogRowToConversationMeta(row);
+    if (!mapped) continue;
+    const rowHostId = String(row.hostId ?? row.host_id ?? "local").trim() || "local";
+    const knownHost = crossHostCatalog.hosts.get(rowHostId);
+    const hostKind = String(row.hostKind ?? row.host_kind ?? knownHost?.hostKind ?? (rowHostId === "local" ? "local" : "ssh")).trim() || "local";
+    const hostName = String(row.hostName ?? row.host_name ?? knownHost?.displayName ?? (rowHostId === "local" ? "Local" : rowHostId)).trim() || rowHostId;
+    if (!knownHost) {
+      crossHostCatalog.hosts.set(rowHostId, { hostId: rowHostId, hostKind, displayName: hostName });
+    }
+    const preview = String(row.preview ?? row.snippet ?? mapped.summary ?? "").trim() || undefined;
+    crossHostCatalog.threads.set(`${rowHostId}:${mapped.id}`, {
+      hostId: rowHostId,
+      hostKind,
+      hostName,
+      conversation: mapped,
+      preview,
+    });
+  }
+}
+
+export function listCrossHostCatalogThreads(): CrossHostCatalogThread[] {
+  return [...crossHostCatalog.threads.values()];
+}
+
+export function resolveCatalogHostDisplayName(hostId: string | null | undefined): string {
+  const clean = String(hostId || "").trim();
+  if (!clean || clean === "local") return "Local";
+  return crossHostCatalog.hosts.get(clean)?.displayName || clean;
+}
+
+export function resetCrossHostCatalogForTests(): void {
+  crossHostCatalog.hosts.clear();
+  crossHostCatalog.threads.clear();
+}
+
+export interface HostConversationNavigationTarget {
+  conversationId: string;
+  hostId?: string;
+  hostName?: string;
+  messageId?: string;
+  expectedSessionId?: string;
+}
+
+export interface HostConversationNavigationResult {
+  ok: boolean;
+  crossHost: boolean;
+  hostId: string;
+  error?: string;
+}
+
+/**
+ * Navigate to a conversation search hit while preserving its owning host identity.
+ * Same-host hits switch/reveal inside the current window; cross-host hits route
+ * through desktop host/deep-link bridges without sending a foreign ID to the current host.
+ */
+export async function navigateToHostConversation(
+  target: HostConversationNavigationTarget,
+): Promise<HostConversationNavigationResult> {
+  const conversationId = String(target.conversationId || "").trim();
+  const currentHost = currentCatalogHost();
+  const targetHostId = String(target.hostId || "").trim() || currentHost.hostId;
+  if (!conversationId) {
+    return { ok: false, crossHost: targetHostId !== currentHost.hostId, hostId: targetHostId };
+  }
+
+  if (targetHostId === currentHost.hostId) {
+    if (target.messageId) {
+      if (!target.expectedSessionId || getWebSocket()?.sessionId === target.expectedSessionId) {
+        revealConversationMessage(conversationId, target.messageId);
+      } else {
+        return { ok: false, crossHost: false, hostId: targetHostId };
+      }
+    } else {
+      useAppStore.getState().requestConversationSwitch(conversationId);
+    }
+    return { ok: true, crossHost: false, hostId: targetHostId };
+  }
+
+  const hostLabel = String(target.hostName || "").trim() || resolveCatalogHostDisplayName(targetHostId);
+  const deepLinkUrl = `minicode://threads/${encodeURIComponent(conversationId)}?hostId=${encodeURIComponent(targetHostId)}`;
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("desktop:open-host-conversation", {
+      detail: {
+        hostId: targetHostId,
+        hostName: hostLabel,
+        conversationId,
+        ...(target.messageId ? { messageId: target.messageId } : {}),
+        deepLinkUrl,
+      },
+    }));
+  }
+
+  const native = desktop() as (ReturnType<typeof desktop> & {
+    openDeepLink?: (url: string) => Promise<boolean>;
+  }) | null;
+
+  try {
+    if (targetHostId !== "local" && typeof native?.connections?.open === "function") {
+      await native.connections.open(targetHostId);
+      return { ok: true, crossHost: true, hostId: targetHostId };
+    }
+    if (targetHostId === "local" && typeof native?.windowControls?.returnToMain === "function") {
+      const returned = await native.windowControls.returnToMain({ conversationId });
+      if (returned) return { ok: true, crossHost: true, hostId: targetHostId };
+    }
+    if (typeof native?.openDeepLink === "function") {
+      const opened = await native.openDeepLink(deepLinkUrl);
+      if (opened !== false) return { ok: true, crossHost: true, hostId: targetHostId };
+    }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    pushToast(message, "error");
+    return { ok: false, crossHost: true, hostId: targetHostId, error: message };
+  }
+
+  const unavailable = `无法切换到目标主机（${hostLabel}）打开会话，请在桌面端连接该主机后重试。`;
+  pushToast(unavailable, "warning");
+  return { ok: false, crossHost: true, hostId: targetHostId, error: unavailable };
 }
 
 function toIsoTimestamp(raw: unknown): string {
@@ -131,6 +295,7 @@ export function hydrateConversationsFromThreadCatalog(): number {
   try {
     const bootstrap = native.sidebar?.getInitialBootstrap?.();
     if (bootstrap && Array.isArray(bootstrap.threads) && bootstrap.threads.length > 0) {
+      recordCrossHostCatalogRows(bootstrap.threads, bootstrap.hosts);
       const applied = applyBootstrapRows(bootstrap.threads, hostId);
       if (applied > 0) return applied;
     }
@@ -138,12 +303,16 @@ export function hydrateConversationsFromThreadCatalog(): number {
     console.warn("[thread-catalog] initial bootstrap failed", error);
   }
   const current = useAppStore.getState();
-  if (current.conversations.length === 0 && current.conversationInventoryRevision === 0 && native.threadCatalog?.list) {
+  if (native.threadCatalog?.list) {
+    const shouldHydrateCurrentHost = current.conversations.length === 0 && current.conversationInventoryRevision === 0;
     void native.threadCatalog
-      .list({ hostId, includeArchived: true, limit: 200 })
+      .list({ includeArchived: true, limit: 200 })
       .then((rows) => {
         if (Array.isArray(rows) && rows.length > 0) {
-          applyBootstrapRows(rows, hostId);
+          recordCrossHostCatalogRows(rows);
+          if (shouldHydrateCurrentHost) {
+            applyBootstrapRows(rows, hostId);
+          }
         }
       })
       .catch((error) => console.warn("[thread-catalog] async list fallback failed", error));

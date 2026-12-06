@@ -51,6 +51,7 @@ export interface ModelPickerMenuProps {
   effortOptions: EffortOption[];
   selectedEffort: EffortOption;
   canSlide: boolean;
+  effortDisabled?: boolean;
   effortOwner: string;
   officialAccounts?: OfficialAgentConnection[];
   onOfficialModelSelect?: (connection: OfficialAgentConnection, modelId: string) => void;
@@ -77,6 +78,7 @@ export function ModelPickerMenu({
   effortOptions,
   selectedEffort,
   canSlide,
+  effortDisabled = false,
   effortOwner,
   officialAccounts = [],
   onOfficialModelSelect,
@@ -259,7 +261,7 @@ export function ModelPickerMenu({
           </div>
           <div className="composer-effort-motion" data-active={!advanced}>
             {canSlide && <EffortControl key={effortOwner} options={effortOptions} selected={selectedEffort}
-              active={!advanced} onSelect={onEffortSelect} onConfirm={onClose} modelLabel={modelLabel} />}
+              active={!advanced && !effortDisabled} disabled={effortDisabled} onSelect={onEffortSelect} onConfirm={onClose} modelLabel={modelLabel} />}
             {!activeOfficialBinding && onServiceTierSelect && (
               <div
                 role="group"
@@ -551,10 +553,11 @@ export function ModelPickerMenu({
   </div>;
 }
 
-function EffortControl({ options, selected, active, onSelect, onConfirm, modelLabel }: {
+function EffortControl({ options, selected, active, disabled = false, onSelect, onConfirm, modelLabel }: {
   options: EffortOption[];
   selected: EffortOption;
   active: boolean;
+  disabled?: boolean;
   onSelect: (level: EffortLevel) => void;
   onConfirm: () => void;
   modelLabel: string;
@@ -591,10 +594,18 @@ function EffortControl({ options, selected, active, onSelect, onConfirm, modelLa
   const thumbLeft = useTransform(percent, effortPosition);
   const fillTransform = useTransform(percent, value => effortRangeTransform(value));
   const effectsTransform = useTransform(percent, value => effortRangeTransform(value, -0.9));
+  if (!pointerDown) {
+    selectedRef.current = selectedIndex;
+  }
   useEffect(() => {
     selectedRef.current = selectedIndex;
     if (!maximum) setMaxBurstKey(0);
   }, [selectedIndex, maximum]);
+  useEffect(() => {
+    if (!active && pointer.current) {
+      endPointer();
+    }
+  }, [active]);
   useLayoutEffect(() => {
     const target = Math.max(0, dragValue ?? selectedIndex) / positionDivisor;
     if (!active || reducedMotion) {
@@ -617,6 +628,7 @@ function EffortControl({ options, selected, active, onSelect, onConfirm, modelLa
     const interaction = pointer.current;
     pointer.current = null;
     if (interaction?.element.hasPointerCapture(interaction.id)) interaction.element.releasePointerCapture(interaction.id);
+    selectedRef.current = selectedIndex;
     setDragValue(null);
     setDragging(false);
     setPointerDown(false);
@@ -624,7 +636,7 @@ function EffortControl({ options, selected, active, onSelect, onConfirm, modelLa
     setEndpointLabelsVisible(false);
   };
   const selectIndex = (value: number, revealMaximum = false) => {
-    if (!Number.isFinite(value) || options.length === 0) return;
+    if (!active || !Number.isFinite(value) || options.length === 0) return;
     const next = Math.max(0, Math.min(Math.round(value), lastIndex));
     const previous = selectedRef.current;
     if (next === previous) return;
@@ -674,7 +686,7 @@ function EffortControl({ options, selected, active, onSelect, onConfirm, modelLa
     const multiplier = event.key.startsWith("Page") || event.shiftKey ? 10 : 1;
     selectIndex(event.key === "Home" ? 0 : event.key === "End" ? lastIndex : selectedRef.current + direction * multiplier, true);
   };
-  return <div className="composer-effort-control">
+  return <div className="composer-effort-control" data-disabled={disabled ? "true" : undefined}>
     <span className="composer-effort-keyboard-announcement" id={announcementId} aria-live="polite" role="status">
       {hasSelection ? tr("{value}，第 {position} 档，共 {total} 档", { value: `${modelLabel} ${selected.label}`, position: selectedIndex + 1, total: options.length }) : `${modelLabel} ${selected.label}`}
     </span>
@@ -767,7 +779,7 @@ function EffortControl({ options, selected, active, onSelect, onConfirm, modelLa
             </motion.span>
           </div>
           <motion.span ref={thumbRef} role="slider" aria-hidden="true" tabIndex={-1} className="composer-effort-thumb-input"
-            aria-label={tr("推理强度")} aria-valuemin={0} aria-valuemax={lastIndex} aria-valuenow={hasSelection ? selectedIndex : undefined}
+            aria-label={tr("推理强度")} aria-disabled={!active || undefined} aria-valuemin={0} aria-valuemax={lastIndex} aria-valuenow={hasSelection ? selectedIndex : undefined}
             aria-valuetext={selected.label} style={{ left: thumbLeft }} onKeyDown={handleThumbKeyDown}
             onBlur={endPointer} onPointerMove={() => { if (active) setThumbHovered(true); }} onPointerLeave={() => setThumbHovered(false)} />
         </div>

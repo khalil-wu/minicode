@@ -81,4 +81,31 @@ describe("return to producing message", () => {
     expect(await loadRevealMessage(pendingTarget)).toBe("found");
     expect(useAppStore.getState().messageRevealTarget?.messageId).toBe("assistant-msg-7");
   });
+
+  it("AUDIT261205-FE-015: preserves matchIndex, query, snippet, and turnCursor metadata on reveal locator", async () => {
+    const { clearRevealMessageLocator, getRevealMessageLocator } = await import("./revealConversationMessage");
+    const requestId = revealConversationMessage("owner", {
+      messageId: "old-msg-2",
+      turnId: "turn-2",
+      itemId: "item-2",
+      matchIndex: 2,
+      query: "needle",
+      snippet: "... third needle occurrence ...",
+      snippetMatchRange: { start: 10, end: 16 },
+      turnCursor: "cursor-turn-2",
+    });
+    expect(requestId).toBeTruthy();
+    expect(getRevealMessageLocator(requestId!)).toEqual({
+      messageId: "old-msg-2",
+      turnId: "turn-2",
+      itemId: "item-2",
+      matchIndex: 2,
+      query: "needle",
+      snippet: "... third needle occurrence ...",
+      snippetMatchRange: { start: 10, end: 16 },
+      turnCursor: "cursor-turn-2",
+    });
+    clearRevealMessageLocator(requestId!);
+    expect(getRevealMessageLocator(requestId!)).toBeUndefined();
+  });
 });

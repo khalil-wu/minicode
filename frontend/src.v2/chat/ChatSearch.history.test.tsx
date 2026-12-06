@@ -979,4 +979,135 @@ describe("loaded transcript search", () => {
     }
   });
 
+  it("AUDIT261205-FE-015: includes all returned history hits (>8) in main count, Enter/Up/Down navigation, and anchors same-item matchIndex across hydration", async () => {
+    const { getRevealMessageLocator } = await import("./revealConversationMessage");
+    const containerRef = createRef<HTMLDivElement>();
+    const historyOccurrences = [
+      ...Array.from({ length: 8 }, (_, idx) => ({
+        turnId: `turn-h-${idx}`,
+        itemId: `item-h-${idx}`,
+        messageId: `msg-h-${idx}`,
+        snippet: `history match #${idx + 1} with needle`,
+      })),
+      // 9th and 10th occurrences live inside the SAME item/message
+      {
+        turnId: "turn-multi",
+        itemId: "item-multi",
+        messageId: "msg-multi",
+        snippet: "first needle in shared item",
+      },
+      {
+        turnId: "turn-multi",
+        itemId: "item-multi",
+        messageId: "msg-multi",
+        snippet: "second needle in shared item",
+      },
+      {
+        turnId: "turn-h-11",
+        itemId: "item-h-11",
+        messageId: "msg-h-11",
+        snippet: "eleventh history needle",
+      },
+      {
+        turnId: "turn-h-12",
+        itemId: "item-h-12",
+        messageId: "msg-h-12",
+        snippet: "twelfth history needle",
+      },
+    ];
+    const rpc = vi.fn(async () => ({ data: historyOccurrences, nextCursor: null }));
+    act(() => {
+      useAppStore.setState({
+        conversationId: "A",
+        messages: [],
+        conversationHistoryPages: { A: { beforeMessageId: "old-cursor", hasMore: true, loading: false } },
+      });
+    });
+
+    const view = render(
+      <>
+        <ChatSearch containerRef={containerRef} onClose={() => {}} searchOccurrencesRpc={rpc} />
+        <main ref={containerRef}>
+          <article data-message-id="loaded-1"><p>unrelated currently loaded message</p></article>
+        </main>
+      </>,
+    );
+
+    const input = view.getByLabelText("搜索对话内容");
+    fireEvent.change(input, { target: { value: "needle" } });
+
+    // All 12 returned history hits are rendered (no 8-item truncation) and counted in main status bar.
+    await waitFor(() => expect(view.getAllByRole("listitem")).toHaveLength(12));
+    expect(view.getByText("twelfth history needle")).toBeTruthy();
+    expect(document.querySelector(".chat-search-status-row")?.textContent).toBe("0 个结果，共 12 个结果");
+
+    const prevBtn = view.getByRole("button", { name: "上一个匹配项" }) as HTMLButtonElement;
+    const nextBtn = view.getByRole("button", { name: "下一个匹配项" }) as HTMLButtonElement;
+    expect(prevBtn.disabled).toBe(false);
+    expect(nextBtn.disabled).toBe(false);
+
+    // Enter navigates into the 1st history hit, Shift+Enter wraps to the 12th history hit.
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(document.querySelector(".chat-search-status-row")?.textContent).toBe("1 个结果，共 12 个结果");
+    expect(useAppStore.getState().messageRevealTarget).toMatchObject({ conversationId: "A", messageId: "msg-h-0" });
+
+    fireEvent.keyDown(input, { key: "Enter", shiftKey: true });
+    expect(document.querySelector(".chat-search-status-row")?.textContent).toBe("12 个结果，共 12 个结果");
+    expect(useAppStore.getState().messageRevealTarget).toMatchObject({ conversationId: "A", messageId: "msg-h-12" });
+
+    // Clicking the 10th hit (2nd occurrence inside msg-multi) passes matchIndex=1 through revealConversationMessage.
+    fireEvent.click(view.getByText("second needle in shared item"));
+    expect(document.querySelector(".chat-search-status-row")?.textContent).toBe("10 个结果，共 12 个结果");
+    const revealTarget = useAppStore.getState().messageRevealTarget!;
+    expect(revealTarget).toMatchObject({ conversationId: "A", messageId: "msg-multi" });
+    expect(getRevealMessageLocator(revealTarget.requestId)).toMatchObject({
+      messageId: "msg-multi",
+      itemId: "item-multi",
+      matchIndex: 1,
+      query: "needle",
+    });
+
+    // Simulate async hydration of msg-multi into DOM + store: the 2nd <mark> in msg-multi becomes active (not 1st).
+    const hydratedArticle = document.createElement("article");
+    hydratedArticle.dataset.messageId = "msg-multi";
+    hydratedArticle.dataset.turnId = "turn-multi";
+    hydratedArticle.innerHTML = `<div data-item-id="item-multi"><p>first needle in shared item and second needle in shared item</p></div>`;
+    containerRef.current!.prepend(hydratedArticle);
+    act(() => {
+      useAppStore.setState({
+        messages: [
+          {
+            id: "msg-multi",
+            role: "assistant",
+            turnId: "turn-multi",
+            content: "first needle in shared item and second needle in shared item",
+            timestamp: 1,
+            artifacts: [],
+          },
+        ],
+      });
+    });
+
+    await waitFor(() => {
+      const marks = searchMarks(hydratedArticle);
+      expect(marks).toHaveLength(2);
+      expect(marks[0].hasAttribute("data-active")).toBe(false);
+      expect(marks[1].hasAttribute("data-active")).toBe(true);
+    });
+
+    // A later DOM recomputation prepending an earlier message must keep msg-multi's 2nd match active (no snap to 1st).
+    const earlierArticle = document.createElement("article");
+    earlierArticle.dataset.messageId = "msg-earlier";
+    earlierArticle.innerHTML = `<p>another earlier needle hit</p>`;
+    containerRef.current!.prepend(earlierArticle);
+
+    await waitFor(() => {
+      const allMarks = searchMarks(containerRef.current!);
+      expect(allMarks).toHaveLength(3);
+      const multiMarks = searchMarks(hydratedArticle);
+      expect(multiMarks[0].hasAttribute("data-active")).toBe(false);
+      expect(multiMarks[1].hasAttribute("data-active")).toBe(true);
+    });
+  });
+
 });

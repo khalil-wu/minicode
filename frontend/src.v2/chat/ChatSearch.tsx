@@ -10,7 +10,7 @@ import type { ChatMessage } from "../stores/types";
 import { browserOwnerId, readBrowserWorkbench } from "../stores/browser-workbench";
 import { programmaticScrollBehavior } from "../stores/shared-helpers";
 import { loadEarlierConversationMessages, loadEarlierToolItems } from "./historyPagination";
-import { resolveRevealedMessage, revealConversationMessage } from "./revealConversationMessage";
+import { messageContainsItemId, resolveRevealedMessage, revealConversationMessage } from "./revealConversationMessage";
 import "./ChatSearch.css";
 
 export const MAX_DOM_SEARCH_MATCHES = 250;
@@ -26,6 +26,10 @@ export interface ThreadSearchOccurrence {
   snippet: string;
   snippetMatchRange?: { start: number; end: number };
   turnCursor?: string;
+  /** 0-based occurrence index within the same message/item. */
+  matchIndex?: number;
+  /** 0-based ordinal in the returned persisted-search occurrence list. */
+  ordinal?: number;
 }
 
 export interface ThreadSearchOccurrencesResult {
@@ -51,6 +55,7 @@ export type ThreadSearchOccurrencesRpc = (
     snippet?: string;
     snippetMatchRange?: { start: number; end: number };
     turnCursor?: string;
+    matchIndex?: number;
   }>;
   nextCursor?: string | null;
 }>;
@@ -63,21 +68,36 @@ const normalizeOccurrenceItems = (
     snippet?: string;
     snippetMatchRange?: { start: number; end: number };
     turnCursor?: string;
+    matchIndex?: number;
   }>,
   limit: number,
   nextCursor: string | null,
 ): ThreadSearchOccurrencesResult => {
-  const occurrences: ThreadSearchOccurrence[] = rawItems
-    .slice(0, limit)
-    .map((item) => ({
-      turnId: item.turnId ? String(item.turnId).trim() : undefined,
-      itemId: item.itemId ? String(item.itemId).trim() : undefined,
-      messageId: item.messageId ? String(item.messageId).trim() : undefined,
-      snippet: String(item.snippet || "").trim(),
+  const perItemCounters = new Map<string, number>();
+  const occurrences: ThreadSearchOccurrence[] = [];
+  for (const item of rawItems.slice(0, limit)) {
+    const turnId = item.turnId ? String(item.turnId).trim() : undefined;
+    const itemId = item.itemId ? String(item.itemId).trim() : undefined;
+    const messageId = item.messageId ? String(item.messageId).trim() : undefined;
+    const snippet = String(item.snippet || "").trim();
+    if (!snippet || !(messageId || itemId || turnId)) continue;
+    const itemKey = `${turnId ?? ""}::${itemId ?? ""}::${messageId ?? ""}`;
+    const seen = perItemCounters.get(itemKey) ?? 0;
+    const explicitIndex = typeof item.matchIndex === "number" && Number.isFinite(item.matchIndex) && item.matchIndex >= 0
+      ? Math.floor(item.matchIndex)
+      : seen;
+    perItemCounters.set(itemKey, Math.max(seen + 1, explicitIndex + 1));
+    occurrences.push({
+      turnId,
+      itemId,
+      messageId,
+      snippet,
       snippetMatchRange: item.snippetMatchRange,
       turnCursor: item.turnCursor,
-    }))
-    .filter((item) => Boolean(item.snippet && (item.messageId || item.itemId || item.turnId)));
+      matchIndex: explicitIndex,
+      ordinal: occurrences.length,
+    });
+  }
   return {
     occurrences,
     nextCursor,
@@ -222,6 +242,129 @@ function walkAncestorsToContainer(startNode: Node | null, container: HTMLElement
   return chain;
 }
 
+interface DomMatchLocator {
+  itemId?: string;
+  messageId?: string;
+  turnId?: string;
+}
+
+interface MatchDomAnchor extends DomMatchLocator {
+  conversationId: string | null;
+  query: string;
+  matchIndex: number;
+  snippet?: string;
+}
+
+function extractDomMatchLocator(mark: HTMLElement | undefined, container: HTMLElement | null): DomMatchLocator {
+  if (!mark) return {};
+  const locator: DomMatchLocator = {};
+  for (const node of walkAncestorsToContainer(mark, container)) {
+    if (!(node instanceof HTMLElement)) continue;
+    if (!locator.itemId) {
+      const itemId = node.dataset.itemId || node.dataset.toolCallId || node.dataset.cellId;
+      if (itemId) locator.itemId = itemId;
+    }
+    if (!locator.messageId && node.dataset.messageId) {
+      locator.messageId = node.dataset.messageId;
+    }
+    if (!locator.turnId && node.dataset.turnId) {
+      locator.turnId = node.dataset.turnId;
+    }
+    if (locator.itemId && locator.messageId && locator.turnId) break;
+  }
+  return locator;
+}
+
+function normalizeSnippetNeedle(snippet: string | undefined): string {
+  if (!snippet) return "";
+  return snippet.replace(/^\.{3}\s*/, "").replace(/\s*\.{3}$/, "").replace(/\s+/g, " ").trim().toLowerCase();
+}
+
+function findDomMatchIndexForAnchor(
+  matchGroups: readonly HTMLElement[][],
+  container: HTMLElement | null,
+  anchor: MatchDomAnchor,
+  messages: readonly ChatMessage[],
+): number {
+  if (matchGroups.length === 0) return -1;
+  const resolvedMessage = resolveRevealedMessage(
+    messages,
+    { messageId: anchor.messageId ?? anchor.itemId ?? anchor.turnId ?? "" },
+    { messageId: anchor.messageId, turnId: anchor.turnId, itemId: anchor.itemId },
+  );
+  const resolvedMessageId = resolvedMessage?.id;
+  const locators = matchGroups.map((marks) => extractDomMatchLocator(marks[0], container));
+
+  let candidates: number[] = [];
+  if (anchor.itemId) {
+    candidates = locators
+      .map((loc, idx) => (loc.itemId === anchor.itemId || loc.messageId === anchor.itemId ? idx : -1))
+      .filter((idx) => idx >= 0);
+  }
+  if (candidates.length === 0 && (resolvedMessageId || anchor.messageId)) {
+    candidates = locators
+      .map((loc, idx) => (
+        (resolvedMessageId && loc.messageId === resolvedMessageId)
+        || (anchor.messageId && loc.messageId === anchor.messageId)
+          ? idx
+          : -1
+      ))
+      .filter((idx) => idx >= 0);
+  }
+  if (candidates.length === 0 && anchor.turnId) {
+    candidates = locators
+      .map((loc, idx) => (loc.turnId === anchor.turnId ? idx : -1))
+      .filter((idx) => idx >= 0);
+  }
+  if (candidates.length === 0 && anchor.snippet) {
+    const snippetNeedle = normalizeSnippetNeedle(anchor.snippet);
+    if (snippetNeedle) {
+      candidates = matchGroups
+        .map((marks, idx) => {
+          const mark = marks[0];
+          if (!mark) return -1;
+          const block = walkAncestorsToContainer(mark, container).find(
+            (node): node is HTMLElement => node instanceof HTMLElement && node.matches(searchBlock),
+          ) ?? mark.parentElement;
+          const blockText = (block?.textContent || "").replace(/\s+/g, " ").trim().toLowerCase();
+          return blockText && blockText.includes(snippetNeedle) ? idx : -1;
+        })
+        .filter((idx) => idx >= 0);
+    }
+  }
+  if (candidates.length === 0) return -1;
+  const bounded = Math.max(0, Math.min(anchor.matchIndex, candidates.length - 1));
+  return candidates[bounded];
+}
+
+function buildAnchorForDomMatch(
+  matchIndex: number,
+  matchGroups: readonly HTMLElement[][],
+  container: HTMLElement | null,
+  conversationId: string | null,
+  query: string,
+): MatchDomAnchor | null {
+  const marks = matchGroups[matchIndex];
+  if (!marks || marks.length === 0) return null;
+  const loc = extractDomMatchLocator(marks[0], container);
+  if (!loc.itemId && !loc.messageId && !loc.turnId) return null;
+  let localOrdinal = 0;
+  for (let i = 0; i < matchIndex; i += 1) {
+    const prev = extractDomMatchLocator(matchGroups[i]?.[0], container);
+    if (loc.itemId ? prev.itemId === loc.itemId : loc.messageId ? prev.messageId === loc.messageId : prev.turnId === loc.turnId) {
+      localOrdinal += 1;
+    }
+  }
+  return {
+    conversationId,
+    query,
+    messageId: loc.messageId,
+    turnId: loc.turnId,
+    itemId: loc.itemId,
+    matchIndex: localOrdinal,
+  };
+}
+
 interface HighlightRecord {
   origNode: Text;
   originalData: string;
@@ -331,17 +474,47 @@ export const ChatSearch = forwardRef<ChatSearchHandle, ChatSearchProps>(function
   } | null>(null);
   const activeExternalScopeRef = useRef<"file" | "browser" | null>(null);
   const [historySearching, setHistorySearching] = useState(false);
-  const [historyMatches, setHistoryMatches] = useState<ThreadSearchOccurrence[]>([]);
+  const [rawHistoryMatches, setRawHistoryMatches] = useState<ThreadSearchOccurrence[]>([]);
   const [historyMatchesCapped, setHistoryMatchesCapped] = useState(false);
   const [historySearchError, setHistorySearchError] = useState("");
+  const [activeHistoryIndex, setActiveHistoryIndex] = useState<number | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const historyListRef = useRef<HTMLDivElement>(null);
   const highlightRecordsRef = useRef<HighlightRecord[]>([]);
   const matchGroupsRef = useRef<HTMLElement[][]>([]);
   const activeMarksRef = useRef<HTMLElement[]>([]);
   const currentIndexRef = useRef(0);
+  const activeHistoryIndexRef = useRef<number | null>(null);
+  const pendingHydrationTargetRef = useRef<MatchDomAnchor | null>(null);
+  const activeDomAnchorRef = useRef<MatchDomAnchor | null>(null);
   const composingRef = useRef(false);
   const observerRef = useRef<MutationObserver | null>(null);
   const temporarilyOpenedDetailsRef = useRef<Set<HTMLDetailsElement>>(new Set());
+
+  const historyMatches = useMemo<ThreadSearchOccurrence[]>(() => {
+    if (rawHistoryMatches.length === 0) return rawHistoryMatches;
+    const unloadedToolIds = new Set(
+      loadedMessages.filter((msg) => (msg.toolPage?.remaining ?? 0) > 0).map((msg) => msg.id),
+    );
+    return rawHistoryMatches.filter((item) => {
+      const loadedMatch = resolveRevealedMessage(
+        loadedMessages,
+        { messageId: item.messageId ?? item.itemId ?? item.turnId ?? "" },
+        { messageId: item.messageId, turnId: item.turnId, itemId: item.itemId },
+      );
+      if (!loadedMatch) return true;
+      if (!unloadedToolIds.has(loadedMatch.id)) return false;
+      if (item.itemId && messageContainsItemId(loadedMatch, item.itemId)) return false;
+      return true;
+    });
+  }, [rawHistoryMatches, loadedMessages]);
+
+  useEffect(() => {
+    if (activeHistoryIndex !== null && activeHistoryIndex >= historyMatches.length) {
+      activeHistoryIndexRef.current = null;
+      setActiveHistoryIndex(null);
+    }
+  }, [activeHistoryIndex, historyMatches.length]);
 
   const openRightFileTab = useMemo(() => {
     if (rightStackTab.startsWith("file:")) {
@@ -581,6 +754,8 @@ export const ChatSearch = forwardRef<ChatSearchHandle, ChatSearchProps>(function
       mark.setAttribute("data-active", "");
     }
     activeMarksRef.current = marks;
+    activeHistoryIndexRef.current = null;
+    setActiveHistoryIndex(null);
 
     const firstMark = marks[0];
     // Expand any closed ancestor <details> containing this hit so mark and scroll are visible.
@@ -601,7 +776,14 @@ export const ChatSearch = forwardRef<ChatSearchHandle, ChatSearchProps>(function
     }
     currentIndexRef.current = index + 1;
     setCurrentIndex(index + 1);
-  }, [resolveActiveSearchContainer]);
+    activeDomAnchorRef.current = buildAnchorForDomMatch(
+      index,
+      matchGroupsRef.current,
+      activeContainer,
+      conversationId ?? null,
+      query,
+    );
+  }, [resolveActiveSearchContainer, conversationId, query]);
 
   const collectMatches = useCallback(
     (text: string, resetSelection = true) => {
@@ -790,6 +972,47 @@ export const ChatSearch = forwardRef<ChatSearchHandle, ChatSearchProps>(function
       setMatchCount(matchGroups.length);
       setCapped(isCapped);
 
+      const storeState = useAppStore.getState();
+      const currentMessages = conversationId && storeState.conversationId === conversationId
+        ? storeState.messages
+        : (conversationId ? (storeState.conversationMessages[conversationId] ?? EMPTY_MESSAGES) : EMPTY_MESSAGES);
+
+      const pendingTarget = pendingHydrationTargetRef.current;
+      if (
+        pendingTarget
+        && pendingTarget.conversationId === (conversationId ?? null)
+        && pendingTarget.query === text
+      ) {
+        const resolvedIdx = findDomMatchIndexForAnchor(matchGroups, targetContainer, pendingTarget, currentMessages);
+        if (resolvedIdx >= 0) {
+          pendingHydrationTargetRef.current = null;
+          selectMatch(resolvedIdx, true);
+          return roots;
+        }
+        if (activeHistoryIndexRef.current !== null) {
+          currentIndexRef.current = 0;
+          setCurrentIndex(0);
+          return roots;
+        }
+      }
+
+      if (!resetSelection && activeHistoryIndexRef.current !== null) {
+        currentIndexRef.current = 0;
+        setCurrentIndex(0);
+        return roots;
+      }
+
+      if (!resetSelection && matchGroups.length > 0) {
+        const anchor = activeDomAnchorRef.current;
+        if (anchor && anchor.conversationId === (conversationId ?? null) && anchor.query === text) {
+          const anchoredIdx = findDomMatchIndexForAnchor(matchGroups, targetContainer, anchor, currentMessages);
+          if (anchoredIdx >= 0) {
+            selectMatch(anchoredIdx, false);
+            return roots;
+          }
+        }
+      }
+
       if (matchGroups.length > 0) {
         const nextIndex = resetSelection
           ? 0
@@ -801,12 +1024,16 @@ export const ChatSearch = forwardRef<ChatSearchHandle, ChatSearchProps>(function
       }
       return roots;
     },
-    [clearHighlights, resolveActiveSearchContainer, restoreOpenedDetails, selectMatch],
+    [clearHighlights, resolveActiveSearchContainer, restoreOpenedDetails, selectMatch, conversationId],
   );
 
   // Synchronous layout effect cleanup ensures highlights are restored before
   // React tears down the search bar or switches conversations.
   useLayoutEffect(() => {
+    pendingHydrationTargetRef.current = null;
+    activeDomAnchorRef.current = null;
+    activeHistoryIndexRef.current = null;
+    setActiveHistoryIndex(null);
     const roots = collectMatches(query);
     if (!resolveActiveSearchContainer() || !query) {
       return () => {
@@ -840,7 +1067,16 @@ export const ChatSearch = forwardRef<ChatSearchHandle, ChatSearchProps>(function
       clearHighlights();
       restoreOpenedDetails();
     };
-  }, [query, targetScope, collectMatches, clearHighlights, restoreOpenedDetails, resolveActiveSearchContainer]);
+  }, [query, targetScope, conversationId, collectMatches, clearHighlights, restoreOpenedDetails, resolveActiveSearchContainer]);
+
+  // If messages hydrate into the store after a history hit was selected, re-sync
+  // DOM selection so the exact target occurrence activates and stays anchored.
+  useLayoutEffect(() => {
+    if (targetScope !== "chat" || !query) return;
+    const pending = pendingHydrationTargetRef.current;
+    if (!pending || pending.conversationId !== (conversationId ?? null) || pending.query !== query) return;
+    collectMatches(query, false);
+  }, [loadedMessages, targetScope, conversationId, query, collectMatches]);
 
   // Search unloaded persisted history via backend paginated `search-occurrences`
   // endpoint (or optional RPC override) without ever eagerly loading full history into memory.
@@ -857,16 +1093,15 @@ export const ChatSearch = forwardRef<ChatSearchHandle, ChatSearchProps>(function
     );
     if (!canSearchHistory) {
       setHistorySearching(false);
-      setHistoryMatches([]);
+      setRawHistoryMatches([]);
       setHistoryMatchesCapped(false);
       setHistorySearchError("");
+      activeHistoryIndexRef.current = null;
+      setActiveHistoryIndex(null);
       return;
     }
 
     const controller = new AbortController();
-    const unloadedToolIds = new Set(
-      loadedMessages.filter((msg) => (msg.toolPage?.remaining ?? 0) > 0).map((msg) => msg.id),
-    );
     const timer = window.setTimeout(() => {
       setHistorySearching(true);
       setHistorySearchError("");
@@ -879,21 +1114,12 @@ export const ChatSearch = forwardRef<ChatSearchHandle, ChatSearchProps>(function
       })
         .then((result) => {
           if (controller.signal.aborted) return;
-          const unloadedOnly = result.occurrences.filter((item) => {
-            const loadedMatch = resolveRevealedMessage(
-              loadedMessages,
-              { messageId: item.messageId ?? item.itemId ?? item.turnId ?? "" },
-              { messageId: item.messageId, turnId: item.turnId, itemId: item.itemId },
-            );
-            if (!loadedMatch) return true;
-            return unloadedToolIds.has(loadedMatch.id);
-          });
-          setHistoryMatches(unloadedOnly);
+          setRawHistoryMatches(result.occurrences);
           setHistoryMatchesCapped(result.capped);
         })
         .catch((error: unknown) => {
           if (controller.signal.aborted) return;
-          setHistoryMatches([]);
+          setRawHistoryMatches([]);
           setHistoryMatchesCapped(false);
           // When the backend endpoint is unavailable (404 / 501 / offline), stay cleanly in bounded DOM search.
           if (
@@ -914,22 +1140,79 @@ export const ChatSearch = forwardRef<ChatSearchHandle, ChatSearchProps>(function
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [isShown, targetScope, conversationId, query, hasMoreScope, loadedMessages, searchOccurrencesRpc]);
+  }, [isShown, targetScope, conversationId, query, hasMoreScope, searchOccurrencesRpc]);
+
+  const activateHistoryMatch = useCallback((index: number) => {
+    const hit = historyMatches[index];
+    if (!hit || !conversationId) return;
+    for (const prev of activeMarksRef.current) {
+      prev.removeAttribute("data-active");
+    }
+    activeMarksRef.current = [];
+    currentIndexRef.current = 0;
+    setCurrentIndex(0);
+    activeHistoryIndexRef.current = index;
+    setActiveHistoryIndex(index);
+    activeDomAnchorRef.current = null;
+    pendingHydrationTargetRef.current = {
+      conversationId,
+      query,
+      messageId: hit.messageId,
+      turnId: hit.turnId,
+      itemId: hit.itemId,
+      matchIndex: hit.matchIndex ?? 0,
+      snippet: hit.snippet,
+    };
+    revealConversationMessage(conversationId, {
+      messageId: hit.messageId,
+      turnId: hit.turnId,
+      itemId: hit.itemId,
+      matchIndex: hit.matchIndex ?? 0,
+      query: query.trim(),
+      snippet: hit.snippet,
+      snippetMatchRange: hit.snippetMatchRange,
+      turnCursor: hit.turnCursor,
+    });
+    const itemBtn = historyListRef.current?.querySelector<HTMLElement>(`[data-history-hit-index="${index}"]`);
+    itemBtn?.scrollIntoView?.({ block: "nearest" });
+  }, [historyMatches, conversationId, query]);
 
   const isExternalScope = targetScope === "file" || targetScope === "browser";
+  const chatHistoryCount = targetScope === "chat" ? historyMatches.length : 0;
+  const activeUnifiedIndex = targetScope === "chat"
+    ? (activeHistoryIndex !== null && activeHistoryIndex < chatHistoryCount
+      ? activeHistoryIndex
+      : (matchCount > 0 && currentIndex > 0 ? chatHistoryCount + (currentIndex - 1) : null))
+    : (matchCount > 0 && currentIndex > 0 ? currentIndex - 1 : null);
   const effectiveMatchCount = isExternalScope
     ? (externalMatchState?.scope === targetScope ? externalMatchState.total : 0)
-    : matchCount;
+    : chatHistoryCount + matchCount;
   const effectiveCurrentIndex = isExternalScope
     ? (externalMatchState?.scope === targetScope ? externalMatchState.current : 0)
-    : currentIndex;
-  const effectiveCapped = isExternalScope ? false : capped;
+    : (activeUnifiedIndex !== null ? activeUnifiedIndex + 1 : 0);
+  const effectiveCapped = isExternalScope ? false : (capped || (targetScope === "chat" && historyMatchesCapped));
 
   const findNext = useCallback(
     (backwards = false) => {
       if (!query) return;
       if (targetScope === "file" || targetScope === "browser") {
         dispatchExternalFind(targetScope, { query, direction: backwards ? "prev" : "next" });
+        return;
+      }
+      if (targetScope === "chat") {
+        const total = historyMatches.length + matchCount;
+        if (total === 0) return;
+        const nextUnified = activeUnifiedIndex === null
+          ? (backwards ? total - 1 : 0)
+          : backwards
+            ? (activeUnifiedIndex - 1 + total) % total
+            : (activeUnifiedIndex + 1) % total;
+        if (nextUnified < historyMatches.length) {
+          activateHistoryMatch(nextUnified);
+        } else {
+          pendingHydrationTargetRef.current = null;
+          selectMatch(nextUnified - historyMatches.length, true);
+        }
         return;
       }
       if (matchCount === 0) return;
@@ -939,7 +1222,7 @@ export const ChatSearch = forwardRef<ChatSearchHandle, ChatSearchProps>(function
         : (current + 1) % matchCount;
       selectMatch(next);
     },
-    [query, targetScope, dispatchExternalFind, matchCount, currentIndex, selectMatch],
+    [query, targetScope, dispatchExternalFind, historyMatches.length, matchCount, activeUnifiedIndex, activateHistoryMatch, currentIndex, selectMatch],
   );
 
   useEffect(() => {
@@ -1118,22 +1401,25 @@ export const ChatSearch = forwardRef<ChatSearchHandle, ChatSearchProps>(function
               )}
             </div>
             {historyMatches.length > 0 && conversationId && (
-              <div className="chat-search-history-list" role="list">
-                {historyMatches.slice(0, 8).map((hit, idx) => (
-                  <button
-                    key={`${hit.messageId ?? hit.turnId ?? "hit"}-${hit.itemId ?? idx}-${idx}`}
-                    type="button"
-                    role="listitem"
-                    className="chat-search-history-hit"
-                    onClick={() => revealConversationMessage(conversationId, {
-                      messageId: hit.messageId,
-                      turnId: hit.turnId,
-                      itemId: hit.itemId,
-                    })}
-                  >
-                    <span className="chat-search-history-snippet">{hit.snippet}</span>
-                  </button>
-                ))}
+              <div ref={historyListRef} className="chat-search-history-list" role="list">
+                {historyMatches.map((hit, idx) => {
+                  const isActive = activeHistoryIndex === idx;
+                  return (
+                    <button
+                      key={`${hit.messageId ?? hit.turnId ?? "hit"}-${hit.itemId ?? "item"}-${hit.matchIndex ?? idx}-${idx}`}
+                      type="button"
+                      role="listitem"
+                      className="chat-search-history-hit"
+                      data-history-hit-index={idx}
+                      data-active={isActive ? "true" : undefined}
+                      aria-current={isActive ? "true" : undefined}
+                      style={isActive ? { background: "var(--surface-active, var(--surface-hover))", fontWeight: 500 } : undefined}
+                      onClick={() => activateHistoryMatch(idx)}
+                    >
+                      <span className="chat-search-history-snippet">{hit.snippet}</span>
+                    </button>
+                  );
+                })}
               </div>
             )}
           </div>
