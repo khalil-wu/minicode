@@ -3400,6 +3400,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         cloud_skill_provider: Any | None = None,
         project_store: Any | None = None,
         time_provider: Any | None = None,
+        remote_control_handle: Any | None = None,
     ) -> None:
         self.repository = repository or ConversationRepository()
         self.mcp_manager = mcp_manager
@@ -3462,6 +3463,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         self._import_histories: list[dict[str, Any]] = []
         self._project_store_cache: Any | None = project_store
         self.time_provider: Any | None = time_provider
+        self._remote_control_handle = remote_control_handle
         self._draining: bool = False
         self._explicit_gateway_oauth: bool = False
         from backend.mcp.event_stream import ACTIVATION_TIMEOUT_SECONDS, McpEventStreamManager
@@ -4717,6 +4719,18 @@ class AppServerService(AppServerExtendedHandlersMixin):
             "account/bedrock/checkGovCloudRequirements": self.handle_account_bedrock_check_gov_cloud_requirements,
             "account/gcp/setup": self.handle_account_gcp_setup,
             "thread/listForks": self.handle_thread_list_forks,
+            "remoteControl/enable": self.handle_remote_control_enable,
+            "remoteControl/disable": self.handle_remote_control_disable,
+            "remoteControl/status/read": self.handle_remote_control_status_read,
+            "remoteControl/pairing/start": self.handle_remote_control_pairing_start,
+            "remoteControl/pairing/status": self.handle_remote_control_pairing_status,
+            "remoteControl/client/list": self.handle_remote_control_client_list,
+            "remoteControl/client/revoke": self.handle_remote_control_client_revoke,
+            "userVerification/status": self.handle_user_verification_status,
+            "userVerification/enroll": self.handle_user_verification_enroll,
+            "userVerification/verify": self.handle_user_verification_verify,
+            "userVerification/delete": self.handle_user_verification_delete,
+            "userVerification/cancel": self.handle_user_verification_cancel,
         }
         for method, handler in handlers.items():
             session.register_request(method, handler)

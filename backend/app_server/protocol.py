@@ -22,6 +22,17 @@ _CURRENT_REQUEST_ID: ContextVar[str | int | None] = ContextVar(
     default=None,
 )
 
+_CURRENT_USER_VERIFICATION: ContextVar[tuple[Any, asyncio.Event] | None] = ContextVar(
+    "_current_user_verification", default=None,
+)
+USER_VERIFICATION_CANCELLABLE_METHODS = frozenset({
+    "userVerification/status", "userVerification/enroll", "userVerification/delete", "userVerification/verify",
+})
+_REQUIRED_CONTROL_PARAMS = USER_VERIFICATION_CANCELLABLE_METHODS | frozenset({
+    "userVerification/cancel", "remoteControl/pairing/start", "remoteControl/pairing/status",
+    "remoteControl/client/list", "remoteControl/client/revoke",
+})
+
 
 def current_request_id() -> str | int | None:
     """Return the active JSON-RPC request id for the currently executing handler."""
@@ -57,6 +68,18 @@ EXPERIMENTAL_RPC_METHODS: frozenset[str] = frozenset({
     "thread/prediction/request",
     "mcpServer/event/stream/start",
     "mcpServer/event/stream/stop",
+    "remoteControl/enable",
+    "remoteControl/disable",
+    "remoteControl/status/read",
+    "remoteControl/pairing/start",
+    "remoteControl/pairing/status",
+    "remoteControl/client/list",
+    "remoteControl/client/revoke",
+    "userVerification/status",
+    "userVerification/enroll",
+    "userVerification/verify",
+    "userVerification/delete",
+    "userVerification/cancel",
 })
 
 NON_1P_CODEX_ERROR_INFO_VARIANTS: tuple[str, ...] = (
@@ -712,6 +735,7 @@ class JsonRpcSession:
         *,
         on_disconnect: Callable[[], Awaitable[None] | None] | None = None,
         max_concurrent_requests: int = 256,
+        connection_origin: str | None = None,
     ) -> None:
         self._transport = transport
         self._on_disconnect = on_disconnect
@@ -721,6 +745,12 @@ class JsonRpcSession:
         self._experimental_methods: set[str] = set(EXPERIMENTAL_RPC_METHODS)
         self._pending_outbound: dict[str, asyncio.Future[Any]] = {}
         self._inbound_tasks: set[asyncio.Task[None]] = set()
+        self._user_verification_requests: dict[tuple[type, str | int], set[asyncio.Event]] = {}
+        if connection_origin is None:
+            connection_origin = "stdio" if isinstance(transport, StdioJsonRpcTransport) else "websocket" if isinstance(transport, (FastAPIWebSocketTransport, WebSocketServerTransport)) else "inProcess"
+        if connection_origin not in {"stdio", "websocket", "remoteControl", "inProcess"}:
+            raise ValueError("Invalid app-server connection origin")
+        self._connection_origin = connection_origin
         self._gate = _ConnectionGate()
         self._counter = 0
         self._closed = False
@@ -736,6 +766,20 @@ class JsonRpcSession:
 
     def register_request(self, method: str, handler: RequestHandler) -> None:
         self._request_handlers[method] = handler
+
+    @property
+    def connection_origin(self) -> str:
+        return self._connection_origin
+
+    def user_verification_cancellation(self) -> asyncio.Event | None:
+        context = _CURRENT_USER_VERIFICATION.get()
+        return context[1] if context is not None and context[0] is self else None
+
+    def cancel_user_verification_request(self, request_id: str | int) -> None:
+        if type(request_id) not in {str, int}:
+            return
+        for cancellation in tuple(self._user_verification_requests.get((type(request_id), request_id), ())):
+            cancellation.set()
 
     def register_notification(self, method: str, handler: NotificationHandler) -> None:
         self._notification_handlers[method] = handler
@@ -869,12 +913,17 @@ class JsonRpcSession:
         req_id = message["id"]
         method = str(message.get("method") or "")
         params = message.get("params")
+        if (method in _REQUIRED_CONTROL_PARAMS and not isinstance(params, dict)) or (
+            method == "remoteControl/status/read" and params is not None
+        ):
+            await self._send_response(req_id, error=JsonRpcError(INVALID_REQUEST, f"Invalid request: {method} params do not match the protocol"))
+            return
         if params is None:
             params = {}
         if not isinstance(params, dict):
             await self._send_response(
                 req_id,
-                error=JsonRpcError(INVALID_PARAMS, "Request params must be a JSON object"),
+                error=JsonRpcError(INVALID_REQUEST if method.startswith("remoteControl/") else INVALID_PARAMS, "Invalid request: Request params must be a JSON object" if method.startswith("remoteControl/") else "Request params must be a JSON object"),
             )
             return
 
@@ -920,16 +969,38 @@ class JsonRpcSession:
             )
             return
 
+        cancellation: asyncio.Event | None = None
+        verification_key: tuple[type, str | int] | None = None
+        if method in USER_VERIFICATION_CANCELLABLE_METHODS:
+            if type(req_id) not in {str, int} or type(req_id) is int and not -(1 << 63) <= req_id < (1 << 63):
+                await self._send_response(req_id, error=JsonRpcError(INVALID_REQUEST, "Invalid request: verification request id must be a string or integer"))
+                return
+            verification_key = (type(req_id), req_id)
+            cancellation = asyncio.Event()
+            self._user_verification_requests.setdefault(verification_key, set()).add(cancellation)
+
+        def release_verification() -> None:
+            if verification_key is not None:
+                requests = self._user_verification_requests.get(verification_key)
+                if requests is not None:
+                    requests.discard(cancellation)
+                    if not requests:
+                        self._user_verification_requests.pop(verification_key, None)
+
         hooks: list[Callable[[], Awaitable[None] | None]] = []
         token = _AFTER_RESPONSE_HOOKS.set(hooks)
         req_id_token = _CURRENT_REQUEST_ID.set(req_id)
+        verification_token = _CURRENT_USER_VERIFICATION.set((self, cancellation) if cancellation is not None else None)
         try:
             outcome = handler(params, self)
             if inspect.isawaitable(outcome):
                 outcome = await outcome
+            if cancellation is not None and cancellation.is_set():
+                raise JsonRpcError(INTERNAL_ERROR, "User verification was cancelled.", {"type": "cancelled", "reason": "interrupted"})
             if method == "initialize":
                 self.mark_initialize_completed()
             await self._send_response(req_id, result=outcome)
+            release_verification()
             for callback in hooks:
                 try:
                     await self._run_after_callback(callback)
@@ -943,6 +1014,8 @@ class JsonRpcSession:
             logger.exception("Unhandled error executing app-server method %s", method)
             await self._send_response(req_id, error=JsonRpcError(INTERNAL_ERROR, str(exc)))
         finally:
+            release_verification()
+            _CURRENT_USER_VERIFICATION.reset(verification_token)
             _CURRENT_REQUEST_ID.reset(req_id_token)
             _AFTER_RESPONSE_HOOKS.reset(token)
 
@@ -1016,6 +1089,10 @@ class JsonRpcSession:
         if self._closed:
             return
         self._closed = True
+        for requests in self._user_verification_requests.values():
+            for cancellation in requests:
+                cancellation.set()
+        self._user_verification_requests.clear()
         for fut in list(self._pending_outbound.values()):
             if not fut.done():
                 fut.set_exception(JsonRpcError(INTERNAL_ERROR, "Session closed"))
