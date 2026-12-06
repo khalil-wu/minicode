@@ -2509,10 +2509,14 @@ describe("BrowserPanel", () => {
     ]);
     const pageACapture = pending<Awaited<ReturnType<typeof runtimeMocks.capture>>>();
     const pageBCapture = pending<Awaited<ReturnType<typeof runtimeMocks.capture>>>();
-    runtimeMocks.capture
-      .mockReturnValueOnce(pageACapture.promise)
-      .mockReturnValueOnce(pageBCapture.promise);
-
+    const otherOwnerCapture = pending<Awaited<ReturnType<typeof runtimeMocks.capture>>>();
+    const defaultCaptureImpl = runtimeMocks.capture.getMockImplementation();
+    runtimeMocks.capture.mockImplementation(({ expectedUrl }: { expectedUrl: string }) => {
+      if (expectedUrl === "https://page-a.example/") return pageACapture.promise;
+      if (expectedUrl === "https://page-b.example/") return pageBCapture.promise;
+      return otherOwnerCapture.promise;
+    });
+    try {
     render(<BrowserPanel />);
     await screen.findByRole("tab", { name: "Page A" });
     const menuOverlay = render(<div role="dialog" aria-modal="true">菜单遮挡</div>);
@@ -2544,7 +2548,10 @@ describe("BrowserPanel", () => {
     expect(toastSpy).not.toHaveBeenCalled();
 
     menuOverlay.unmount();
-    toastSpy.mockRestore();
+    } finally {
+      if (defaultCaptureImpl) runtimeMocks.capture.mockImplementation(defaultCaptureImpl);
+      toastSpy.mockRestore();
+    }
   });
 
   it("blocks explicit annotation submission on real page changes and strips raw IPC method prefixes", async () => {
