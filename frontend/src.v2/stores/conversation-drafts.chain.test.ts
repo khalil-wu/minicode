@@ -2,7 +2,8 @@
 import { File as NativeFile } from "node:buffer";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAppStore, waitComposerDraftRecovery } from "./index";
-import { discardConversationDraftsForOwner, invalidateConversationDraftSelection } from "./conversation-drafts";
+import { discardConversationDraftsForOwner, getDraftExtendedOptions, invalidateConversationDraftSelection } from "./conversation-drafts";
+import { applyServiceTierSetting, getServiceTier, resetServiceTierStateForTests } from "../composer/serviceTierState";
 import { emptyConversationWorkbenchState } from "./ui-slice";
 import type { AppStore } from "./types";
 import { collectComposerDrafts, deleteConversationComposerDrafts, emptyComposerDraft, flushComposerDrafts,
@@ -91,6 +92,41 @@ const expectWaiterReleased = (stopState: ReturnType<typeof vi.fn>) => {
   expect(wire.stops).toHaveLength(1); expect(wire.stops[0]).toHaveBeenCalledTimes(1);
   expect(stopState).toHaveBeenCalledTimes(1);
 };
+
+it.each(["EnterpriseCapacity", null])("materializes the draft speed selection (%s) with a scoped config write after model selection", async tier => {
+  resetServiceTierStateForTests();
+  const id = currentDraft();
+  const selected = await applyServiceTierSetting(tier);
+  expect(selected.ok).toBe(true);
+  expect(getDraftExtendedOptions(id)?.serviceTier).toBe(tier ?? "");
+  expect(wire.rpc).not.toHaveBeenCalled();
+  const owner = await useAppStore.getState().materializeConversationDraft(id);
+  expect(owner).toBeTruthy();
+  expect(commandOfType("llm.config.set")).toEqual({ type: "llm.config.set", conversation_id: owner, service_tier: tier });
+  expect(wire.order).toEqual(["conversation.create", "llm.model.set", "llm.config.set", "conversation.switch"]);
+  expect(getDraftExtendedOptions(id)).toBeUndefined();
+  expect(getServiceTier(null)).toBe("");
+});
+
+it("keeps a rejected speed write on the created draft owner and blocks the first user message", async () => {
+  resetServiceTierStateForTests();
+  const id = currentDraft();
+  useAppStore.getState().setDraft("keep pending draft");
+  await applyServiceTierSetting("EnterpriseCapacity");
+  wire.rpc.mockImplementation(async (command: ClientCommand, expected: string) => {
+    if (command.type !== "llm.config.set") return defaultRpc(command, expected);
+    wire.order.push(command.type);
+    return { ...ok(expected), level: "error", message: "Catalog rejected" };
+  });
+  expect(await sendChatMessage({ displayContent: "keep pending draft" })).toBe(false);
+  const owner = commandOfType("conversation.create").conversation_id;
+  expect(commandOfType("llm.config.set")).toMatchObject({ conversation_id: owner, service_tier: "EnterpriseCapacity" });
+  expect(getDraftExtendedOptions(id)?.serviceTier).toBe("EnterpriseCapacity");
+  expect(useAppStore.getState().activeConversationDraftId).toBe(id);
+  expect(useAppStore.getState().draft).toBe("keep pending draft");
+  expect(wire.sent.some(command => command.type === "user_message")).toBe(false);
+  expect(useAppStore.getState().conversationDrafts[id].selectionError).toBe("Catalog rejected");
+});
 
 it.each([undefined, "high"])("materializes native draft reasoning without API selection (%s)", async effort => {
   const id = useAppStore.getState().startConversationDraft({ workspaceRoot: root, bindWorkspace: true,

@@ -15,12 +15,19 @@ import { showChoice, showConfirm } from "../overlays/DialogService";
 import { handleSessionEvent } from "../chat/sessionEvents";
 import { handleRuntimeEvent } from "../chat/runtimeEvents";
 import { normalizeInboundServerEvent } from "../protocol/server-event-validation";
+import { LanguageProvider } from "../i18n";
+import { pushToast } from "../overlays/ToastContainer";
+import { getDraftExtendedOptions, setDraftExtendedOptions } from "../stores/conversation-drafts";
+import type { ModelServiceTier } from "../protocol/capabilities";
 import {
   applyServiceTierSetting,
   getServiceTier,
   normalizeServiceTier,
   resetServiceTierStateForTests,
   setProjectedServiceTier,
+  resolveModelServiceTiers,
+  selectedServiceTier,
+  serviceTierOptions,
 } from "./serviceTierState";
 
 const reasoningPreference = vi.hoisted(() => ({ enabled: ["low", "medium", "high", "xhigh", "max", "ultra"] as string[] | null }));
@@ -97,6 +104,12 @@ function chooseEffortIndex(index: number) {
   const clientX = bounds.left + bounds.width * index / Number(thumb.getAttribute("aria-valuemax"));
   fireEvent.pointerDown(root, { pointerId: 1, button: 0, buttons: 1, clientX, clientY: bounds.top + bounds.height / 2 });
   fireEvent.pointerUp(root, { pointerId: 1, button: 0, buttons: 0, clientX });
+}
+
+function provideServiceTierCatalog(tiers: ModelServiceTier[]) {
+  useAppStore.setState({ activeConversationDraftId: null, composerDraftsReady: true, currentModel: "gpt-5",
+    availableModels: ["gpt-5"], availableModelOptions: [{ model: "gpt-5", reasoningEffortLevels: [], defaultReasoningEffort: "off", serviceTiers: tiers }],
+    runtimeCapabilities: { provider_capabilities: { model: "gpt-5", reasoning_effort: false, reasoning_effort_levels: [] } } });
 }
 
 describe("FooterRow permission picker", () => {
@@ -187,6 +200,7 @@ describe("FooterRow permission picker", () => {
     await waitFor(() => expect(sendClientCommand).toHaveBeenCalledWith({ type: "git.pr_automation.set", conversation_id: "conv-footer", workspace_root: "C:/project", auto_fix: true }));
   });
   beforeEach(() => {
+    resetServiceTierStateForTests();
     vi.stubGlobal("PointerEvent", class extends MouseEvent {
       pointerId: number;
       pointerType: string;
@@ -1730,11 +1744,11 @@ describe("FooterRow permission picker", () => {
     await waitFor(() => expect(document.activeElement).toBe(trigger));
   });
 
-  it("normalizes OpenAI priority to fast, isolates fallbackTier from existing conversations, and guards concurrent tier writes", async () => {
+  it("retains catalog ids, isolates fallback tiers and guards concurrent tier writes", async () => {
     resetServiceTierStateForTests();
     try {
-      expect(normalizeServiceTier("priority")).toBe("fast");
-      expect(normalizeServiceTier("FAST")).toBe("fast");
+      expect(normalizeServiceTier("priority")).toBe("priority");
+      expect(normalizeServiceTier("FAST")).toBe("FAST");
       expect(normalizeServiceTier("flex")).toBe("flex");
       expect(normalizeServiceTier("default")).toBe("");
 
@@ -1774,30 +1788,200 @@ describe("FooterRow permission picker", () => {
       await first;
       expect(getServiceTier("conv-race")).toBe("flex");
 
-      // Speed selector in FooterRow exposes only Standard / Fast / Flex (never a 4th Priority tier).
+      // A real Fast catalog uses the simple header checkbox and preserves priority on the wire.
       useAppStore.setState({
         conversationId: "conv-speed-ui",
         currentProvider: "openai",
         currentProviderId: "openai",
         currentModel: "gpt-5.4",
         availableModels: ["gpt-5.4"],
+        availableModelOptions: [{ model: "gpt-5.4", reasoningEffortLevels: [], defaultReasoningEffort: "off",
+          serviceTiers: [{ id: "priority", name: "Fast" }] }],
       });
       setProjectedServiceTier("conv-speed-ui", "priority");
-      expect(getServiceTier("conv-speed-ui")).toBe("fast");
+      expect(getServiceTier("conv-speed-ui")).toBe("priority");
       render(<FooterRow sendState="idle" onSend={() => {}} />);
       const activeChip = screen.getByRole("button", { name: /关闭 快速 速度档位/ });
-      expect(activeChip.getAttribute("data-service-tier")).toBe("fast");
+      expect(activeChip.getAttribute("data-service-tier")).toBe("priority");
       fireEvent.click(screen.getByRole("button", { name: "5.4" }));
-      const speedGroups = screen.getAllByRole("group", { name: "速度档位" });
-      expect(speedGroups.length).toBeGreaterThanOrEqual(1);
-      for (const speedGroup of speedGroups) {
-        expect(speedGroup.textContent).toContain("快速");
-        expect(speedGroup.textContent).toContain("Flex");
-        expect(speedGroup.textContent).not.toMatch(/Priority|优先/i);
-      }
+      expect(screen.getByRole("menuitemcheckbox", { name: "启用标准模式" }).getAttribute("aria-checked")).toBe("true");
+      expect(screen.queryByRole("radiogroup", { name: "速度档位" })).toBeNull();
     } finally {
       resetServiceTierStateForTests();
     }
+  });
+
+  it("restores the project default from the header and omits invented recent configurations", async () => {
+    const storageKey = "minicode:recent-model-configs:v1";
+    const previous = localStorage.getItem(storageKey);
+    try {
+      localStorage.setItem(storageKey, JSON.stringify([{ model: "model-a", effort: "low" }]));
+      useAppStore.setState({ currentModel: "model-b", modelSelectionMode: "model", effortLevel: "high",
+        availableModels: ["model-a", "model-b"], availableModelOptions: [],
+        defaultModelSelection: { provider: "openai", model: "model-a", reasoningEffort: "low",
+          conversationId: "conv-footer", workingDirectory: useAppStore.getState().workingDirectory },
+        runtimeCapabilities: { provider_capabilities: { reasoning_effort: true, reasoning_effort_levels: ["low", "high"] } } });
+      render(<FooterRow sendState="idle" onSend={() => {}} />);
+      fireEvent.click(screen.getByRole("button", { name: /模型与推理强度：/ }));
+      fireEvent.click(screen.getByRole("menuitem", { name: "恢复默认" }));
+      await waitFor(() => expect(sendClientCommandAwaitResult).toHaveBeenCalledWith(
+        { type: "llm.model.set", selection_mode: "default", conversation_id: "conv-footer" }, "model.set"));
+      expect(sendClientCommandAwaitResult).not.toHaveBeenCalledWith(expect.objectContaining({ type: "llm.config.set" }), "effort");
+      fireEvent.click(screen.getByRole("menuitem", { name: "选择模型" }));
+      expect(screen.queryByTestId("composer-recent-model-configs")).toBeNull();
+      expect(screen.getByRole("menuitemradio", { name: "model-a", exact: true })).toBeTruthy();
+      expect(screen.getByRole("menuitemradio", { name: "model-b", exact: true })).toBeTruthy();
+    } finally {
+      if (previous === null) localStorage.removeItem(storageKey);
+      else localStorage.setItem(storageKey, previous);
+    }
+  });
+
+  it("uses Standard without inventing a Fast, Flex or Ultrafast option when the selected model has no catalog", () => {
+    provideServiceTierCatalog([]);
+    setProjectedServiceTier("conv-footer", "priority");
+    const view = render(<FooterRow sendState="idle" onSend={() => {}} />);
+    fireEvent.click(view.container.querySelector(".composer-model-select")!);
+    expect(view.container.querySelector("[data-speed-control]")).toBeNull();
+    expect(screen.queryByTestId("composer-service-tier-chip")).toBeNull();
+    expect(screen.queryByRole("radiogroup", { name: "速度档位" })).toBeNull();
+    fireEvent(window, new Event("composer:toggle-fast-mode"));
+    expect(sendClientCommandAwaitResult).not.toHaveBeenCalled();
+    expect(serviceTierOptions([], "en-US")).toEqual([{ value: null, label: "Standard", description: "Default speed", iconKind: null }]);
+    expect(resolveModelServiceTiers("other", [], { model: "gpt-5", service_tiers: [{ id: "priority" }] })).toEqual([]);
+    expect(resolveModelServiceTiers("gpt-5", [{ model: "gpt-5", serviceTiers: [] }], { model: "gpt-5", service_tiers: [{ id: "priority" }] })).toEqual([]);
+  });
+
+  it("opens the real simple header catalog, renders source labels and descriptions, and selects through portalled mouse/focus events", async () => {
+    provideServiceTierCatalog([{ id: "priority", name: "Catalog Fast" }, { id: "ultrafast", description: "" },
+      { id: "EnterpriseCapacity", name: "Tenant speed", description: "Tenant description" }, { id: "unnamed" }]);
+    setProjectedServiceTier("conv-footer", "EnterpriseCapacity");
+    const view = render(<LanguageProvider locale="en-US"><FooterRow sendState="idle" onSend={() => {}} /></LanguageProvider>);
+    const trigger = view.container.querySelector<HTMLButtonElement>(".composer-model-select")!;
+    fireEvent.click(trigger);
+    const speed = screen.getByRole("menuitem", { name: "Speed Tenant speed" });
+    fireEvent.keyDown(speed, { key: "ArrowRight" });
+    const menu = screen.getByRole("menu", { name: "Speed", exact: true });
+    expect(menu.style.width).toBe("233px");
+    const items = Array.from(menu.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]'));
+    expect(items.map(item => item.querySelector(".mc-menu-content")?.textContent)).toEqual([
+      "StandardDefault speed", "Fast1.5x speed, more usage", "UltrafastThe fastest available responses for latency-sensitive work",
+      "Tenant speedTenant description", "StandardDefault speed",
+    ]);
+    expect(items.map(item => Boolean(item.querySelector("svg")))).toEqual([false, false, false, true, false]);
+    expect(document.activeElement).toBe(items[0]);
+    fireEvent.keyDown(items[0], { key: "ArrowLeft" });
+    expect(screen.queryByRole("menu", { name: "Speed", exact: true })).toBeNull();
+    expect(document.activeElement).toBe(speed);
+    fireEvent.click(speed);
+    const fast = screen.getByRole("menuitem", { name: /^Fast1\.5/ });
+    fireEvent.mouseDown(fast); fast.focus(); fireEvent.click(fast);
+    await waitFor(() => expect(sendClientCommandAwaitResult).toHaveBeenCalledWith({ type: "llm.config.set", conversation_id: "conv-footer", service_tier: "priority" }, "llm.config.set"));
+    expect(view.container.querySelector(".composer-model-menu")).toBeTruthy();
+    expect(screen.queryByRole("menu", { name: "Speed", exact: true })).toBeNull();
+    expect(getServiceTier("conv-footer")).toBe("priority");
+    fireEvent.click(screen.getByRole("menuitem", { name: "Speed Fast" }));
+    const custom = screen.getByRole("menuitem", { name: /^Tenant speedTenant description/ });
+    fireEvent.mouseDown(custom); custom.focus(); fireEvent.click(custom);
+    await waitFor(() => expect(sendClientCommandAwaitResult).toHaveBeenLastCalledWith({ type: "llm.config.set", conversation_id: "conv-footer", service_tier: "EnterpriseCapacity" }, "llm.config.set"));
+    expect(getServiceTier("conv-footer")).toBe("EnterpriseCapacity");
+    fireEvent.click(screen.getByRole("menuitem", { name: "Speed Tenant speed" }));
+    fireEvent.keyDown(screen.getAllByRole("menuitem", { name: /^StandardDefault/ })[0], { key: "Escape" });
+    expect(view.container.querySelector(".composer-model-menu")).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+  });
+
+  it("disables the real Fast toggle while pending and restores Standard after a rejected write", async () => {
+    provideServiceTierCatalog([{ id: "priority", name: "Fast" }]);
+    let finish!: (result: unknown) => void;
+    vi.mocked(sendClientCommandAwaitResult).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }) as never);
+    const view = render(<FooterRow sendState="idle" onSend={() => {}} />);
+    fireEvent.click(view.container.querySelector(".composer-model-select")!);
+    fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "启用快速模式" }));
+    expect(sendClientCommandAwaitResult).toHaveBeenCalledWith({ type: "llm.config.set", conversation_id: "conv-footer", service_tier: "priority" }, "llm.config.set");
+    expect((screen.getByRole("menuitemcheckbox", { name: "启用标准模式" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent(window, new Event("composer:toggle-fast-mode"));
+    expect(sendClientCommandAwaitResult).toHaveBeenCalledOnce();
+    await act(async () => { finish({ level: "error", message: "Catalog rejected" }); });
+    expect(getServiceTier("conv-footer")).toBe("");
+    expect((screen.getByRole("menuitemcheckbox", { name: "启用快速模式" }) as HTMLButtonElement).disabled).toBe(false);
+    expect(pushToast).toHaveBeenCalledWith("Catalog rejected", "error");
+  });
+
+  it("rejects a retired catalog gesture through A-to-B-to-A and rechecks catalog ids at selection", async () => {
+    provideServiceTierCatalog([{ id: "EnterpriseCapacity", name: "Tenant" }]);
+    const view = render(<FooterRow sendState="idle" onSend={() => {}} />);
+    const open = () => {
+      fireEvent.click(view.container.querySelector(".composer-model-select")!);
+      fireEvent.click(screen.getByRole("menuitem", { name: "速度 标准" }));
+      return screen.getByRole("menuitem", { name: /^Tenant默认速度/ });
+    };
+    const retired = open();
+    retired.addEventListener("click", () => {
+      useAppStore.setState({ conversationId: "other" }); useAppStore.setState({ conversationId: "conv-footer" });
+    }, { once: true });
+    fireEvent.mouseDown(retired); fireEvent.click(retired);
+    expect(sendClientCommandAwaitResult).not.toHaveBeenCalled();
+    expect(screen.queryByRole("menu", { name: "速度" })).toBeNull();
+    const staleCatalog = open();
+    staleCatalog.addEventListener("click", () => provideServiceTierCatalog([]), { once: true });
+    fireEvent.click(staleCatalog);
+    expect(sendClientCommandAwaitResult).not.toHaveBeenCalled();
+    expect(getServiceTier("conv-footer")).toBe("");
+  });
+
+  it("keeps a draft catalog selection local across draft switches without creating a conversation or changing the global tier", async () => {
+    provideServiceTierCatalog([{ id: "EnterpriseCapacity", name: "Tenant" }]);
+    const context = (id: string) => ({ id, workspaceRoot: "C:/speed", bindWorkspace: true, appMode: "cowork" as const,
+      permissionMode: "confirm" as const, modelSelection: { mode: "model" as const, model: "gpt-5" } });
+    useAppStore.setState({ conversationId: null, activeConversationDraftId: "speed-draft-a", workingDirectory: "C:/speed",
+      conversationDrafts: { "speed-draft-a": context("speed-draft-a"), "speed-draft-b": context("speed-draft-b") } });
+    setProjectedServiceTier(null, "priority");
+    setDraftExtendedOptions("speed-draft-b", { serviceTier: "" });
+    const view = render(<FooterRow sendState="idle" onSend={() => {}} />);
+    fireEvent.click(view.container.querySelector(".composer-model-select")!);
+    fireEvent.click(screen.getByRole("menuitem", { name: "速度 标准" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /^Tenant默认速度/ }));
+    await act(async () => {});
+    expect(getDraftExtendedOptions("speed-draft-a")?.serviceTier).toBe("EnterpriseCapacity");
+    expect(getServiceTier(null)).toBe("priority");
+    expect(sendClientCommandAwaitResult).not.toHaveBeenCalled();
+    act(() => useAppStore.setState({ activeConversationDraftId: "speed-draft-b" }));
+    expect(screen.queryByTestId("composer-service-tier-chip")).toBeNull();
+    act(() => useAppStore.setState({ activeConversationDraftId: "speed-draft-a" }));
+    expect(screen.getByTestId("composer-service-tier-chip").textContent).toBe("Tenant");
+    expect(selectedServiceTier([{ id: "priority", name: "Fast" }], "fast")?.id).toBe("priority");
+    expect(selectedServiceTier([{ id: "FAST" }], "FAST")?.id).toBe("FAST");
+  });
+
+  it("projects the real catalog through llm.model.updated while ignoring a different conversation", () => {
+    useAppStore.setState({ activeConversationDraftId: null });
+    const catalog = [{ id: "EnterpriseCapacity", name: "Tenant", description: "Real catalog" }];
+    const buffers = { textStreamBuffer: { destroy: vi.fn() }, thinkingStreamBuffer: { destroy: vi.fn() } } as Parameters<typeof handleSessionEvent>[1];
+    const event = { type: "llm.model.updated" as const, conversation_id: "conv-footer", model: "gpt-5", service_tier: "EnterpriseCapacity",
+      available_model_options: [{ model: "gpt-5", reasoning_effort_levels: [], default_reasoning_effort: "off", service_tiers: catalog, default_service_tier: "EnterpriseCapacity" }] };
+    expect(handleSessionEvent(event, buffers)).toBe(true);
+    expect(useAppStore.getState().availableModelOptions[0]).toMatchObject({ serviceTiers: catalog, defaultServiceTier: "EnterpriseCapacity" });
+    expect(getServiceTier("conv-footer")).toBe("EnterpriseCapacity");
+    expect(handleSessionEvent({ ...event, conversation_id: "other", available_model_options: [], service_tier: null }, buffers)).toBe(true);
+    expect(useAppStore.getState().availableModelOptions[0]?.serviceTiers).toEqual(catalog);
+    expect(getServiceTier("conv-footer")).toBe("EnterpriseCapacity");
+  });
+
+  it("keeps a pending speed result on its original conversation when navigation moves to another owner", async () => {
+    provideServiceTierCatalog([{ id: "priority", name: "Fast" }]);
+    let finish!: (result: unknown) => void;
+    vi.mocked(sendClientCommandAwaitResult).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }) as never);
+    const view = render(<FooterRow sendState="idle" onSend={() => {}} />);
+    fireEvent.click(view.container.querySelector(".composer-model-select")!);
+    fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "启用快速模式" }));
+    act(() => useAppStore.setState({ conversationId: "other" }));
+    expect(screen.queryByTestId("composer-service-tier-chip")).toBeNull();
+    await act(async () => { finish({ level: "success", data: { service_tier: "priority" } }); });
+    expect(getServiceTier("conv-footer")).toBe("priority");
+    expect(getServiceTier("other")).toBe("");
+    expect(screen.queryByTestId("composer-service-tier-chip")).toBeNull();
+    expect(pushToast).not.toHaveBeenCalled();
   });
 
   it("W15A-HOLD-01 consumers: exposes Custom permissions option when workbenchPreferences.showCustomPermissions is enabled and applies contextWindow override in UsageRing", async () => {

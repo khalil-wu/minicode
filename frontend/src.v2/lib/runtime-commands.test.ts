@@ -1,5 +1,13 @@
+/* @vitest-environment jsdom */
 import { describe, expect, it, vi } from "vitest";
 import type { SlashCommand } from "../stores/types";
+import { useAppStore } from "../stores";
+import { getDraftExtendedOptions } from "../stores/conversation-drafts";
+import { getServiceTier, resetServiceTierStateForTests, setProjectedServiceTier } from "../composer/serviceTierState";
+
+const tierWire = vi.hoisted(() => ({ apply: vi.fn(), toast: vi.fn() }));
+vi.mock("../protocol/ws-outbox", async load => ({ ...await load<typeof import("../protocol/ws-outbox")>(), sendClientCommandAwaitResult: tierWire.apply }));
+vi.mock("../overlays/ToastContainer", () => ({ pushToast: tierWire.toast }));
 
 const handoffMocks = vi.hoisted(() => ({
   handoffConversationWorktree: vi.fn(async () => true),
@@ -47,6 +55,66 @@ const makeDeps = (state: RuntimeCommandState = {}) => {
 };
 
 describe("executeRuntimeSlashCommand", () => {
+  it("resolves Fast against the real catalog and preserves custom ids and Standard in the wire request", async () => {
+    resetServiceTierStateForTests(); tierWire.toast.mockClear();
+    tierWire.apply.mockReset().mockImplementation(async command => ({ level: "success", data: { service_tier: command.service_tier } }));
+    const state = { conversationId: "runtime-speed", activeConversationDraftId: null, currentModel: "catalog-model", workingDirectory: "/workspace",
+      availableModelOptions: [{ model: "catalog-model", serviceTiers: [{ id: "priority", name: "Fast" }, { id: "EnterpriseCapacity", name: "Tenant" }] }] };
+    useAppStore.setState({ ...state, isStreaming: false });
+    const deps = makeDeps(state);
+    await executeRuntimeSlashCommand("/fast", deps);
+    expect(tierWire.apply).toHaveBeenLastCalledWith({ type: "llm.config.set", conversation_id: "runtime-speed", service_tier: "priority" }, "llm.config.set");
+    expect(getServiceTier("runtime-speed")).toBe("priority");
+    expect(tierWire.toast).toHaveBeenLastCalledWith("已开启快速模式 (Fast)", "success", 2500);
+    await executeRuntimeSlashCommand("/fast", deps);
+    expect(tierWire.apply).toHaveBeenLastCalledWith({ type: "llm.config.set", conversation_id: "runtime-speed", service_tier: "default" }, "llm.config.set");
+    expect(tierWire.toast).toHaveBeenLastCalledWith("已恢复默认速度档位", "info", 2500);
+    const toastCount = tierWire.toast.mock.calls.length;
+    await executeRuntimeSlashCommand("/fast EnterpriseCapacity", deps);
+    expect(tierWire.apply).toHaveBeenLastCalledWith({ type: "llm.config.set", conversation_id: "runtime-speed", service_tier: "EnterpriseCapacity" }, "llm.config.set");
+    expect(tierWire.toast.mock.calls).toHaveLength(toastCount);
+    const count = tierWire.apply.mock.calls.length;
+    await executeRuntimeSlashCommand("/fast flex", deps);
+    await executeRuntimeSlashCommand("/fast enterprisecapacity", deps);
+    expect(tierWire.apply.mock.calls).toHaveLength(count);
+    expect(deps.sendChatMessage).not.toHaveBeenCalled();
+  });
+
+  it("does not infer a Fast tier and keeps a draft speed command in its local owner", async () => {
+    resetServiceTierStateForTests(); tierWire.apply.mockClear();
+    const deps = makeDeps({ conversationId: "runtime-no-catalog", currentModel: "catalog-model", availableModelOptions: [] });
+    await executeRuntimeSlashCommand("/fast on", deps);
+    expect(tierWire.apply).not.toHaveBeenCalled();
+    const draftId = "runtime-speed-draft";
+    const modelOptions = [{ model: "catalog-model", serviceTiers: [{ id: "priority", name: "Fast" }] }];
+    useAppStore.setState({ conversationId: null, activeConversationDraftId: draftId, currentModel: "catalog-model",
+      availableModelOptions: modelOptions.map(option => ({ ...option, reasoningEffortLevels: [], defaultReasoningEffort: "off" })),
+      conversationDrafts: { [draftId]: { id: draftId, workspaceRoot: "/workspace", bindWorkspace: true, appMode: "cowork", permissionMode: "confirm",
+        permissionEdited: false, selectionLoading: false, selectionError: null, modelSelection: { mode: "model", model: "catalog-model" } } } });
+    deps.state = { conversationId: null, activeConversationDraftId: draftId, currentModel: "catalog-model", availableModelOptions: modelOptions };
+    await executeRuntimeSlashCommand("/fast on", deps);
+    expect(getDraftExtendedOptions(draftId)?.serviceTier).toBe("priority");
+    expect(getServiceTier(null)).toBe("");
+    expect(tierWire.apply).not.toHaveBeenCalled();
+  });
+
+  it("keeps a pending command result and toast on the conversation that requested it", async () => {
+    resetServiceTierStateForTests(); tierWire.toast.mockClear();
+    let finish!: (value: unknown) => void;
+    tierWire.apply.mockReset().mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const state = { conversationId: "runtime-original", activeConversationDraftId: null, currentModel: "catalog-model",
+      availableModelOptions: [{ model: "catalog-model", serviceTiers: [{ id: "priority", name: "Fast" }] }] };
+    useAppStore.setState({ ...state, isStreaming: false });
+    const deps = makeDeps(state);
+    const command = executeRuntimeSlashCommand("/fast on", deps);
+    deps.state = { ...state, conversationId: "runtime-new" };
+    finish({ level: "success", data: { service_tier: "priority" } });
+    await command;
+    expect(getServiceTier("runtime-original")).toBe("priority");
+    expect(getServiceTier("runtime-new")).toBe("");
+    expect(tierWire.toast).not.toHaveBeenCalled();
+    setProjectedServiceTier("runtime-original", "");
+  });
   it("forwards slash commands to the authoritative backend command dispatcher", async () => {
     const deps = makeDeps();
 

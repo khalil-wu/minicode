@@ -56,36 +56,9 @@ function LazyComposerAddMenu(props: ComposerAddMenuProps) {
 }
 
 const APPSHOT_CONSENT_KEY = "minicode:appshot-consent:v1";
-const RECENT_MODEL_CONFIGS_KEY = "minicode:recent-model-configs:v1";
 const NON_VISION_MODEL_RE = /^(?:deepseek-reasoner|o1-mini|o3-mini|codex-mini|gpt-3\.5)/i;
 
-type RecentModelConfig = { model: string; effort?: EffortLevel };
-
-function readRecentModelConfigs(): RecentModelConfig[] {
-  try {
-    const raw = typeof localStorage !== "undefined" ? localStorage.getItem(RECENT_MODEL_CONFIGS_KEY) : null;
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter((item): item is RecentModelConfig => typeof item?.model === "string" && item.model.trim().length > 0).slice(0, 4);
-  } catch {
-    return [];
-  }
-}
-
-function recordRecentModelConfig(model: string, effort?: EffortLevel): void {
-  const normalized = model.trim();
-  if (!normalized) return;
-  try {
-    if (typeof localStorage === "undefined") return;
-    const prev = readRecentModelConfigs().filter((item) => item.model !== normalized);
-    const next = [{ model: normalized, ...(effort ? { effort } : {}) }, ...prev].slice(0, 4);
-    localStorage.setItem(RECENT_MODEL_CONFIGS_KEY, JSON.stringify(next));
-  } catch {
-    // ignore storage errors
-  }
-}
-import { applyServiceTierSetting, useServiceTier, type ServiceTierValue } from "./serviceTierState";
+import { applyServiceTierSetting, resolveModelServiceTiers, selectedServiceTier, serviceTierDisplayLabel, serviceTierIconKind, useServiceTier, type ServiceTierValue } from "./serviceTierState";
 import type { SendButtonState } from "../lib/send-state";
 import { useAppStore } from "../stores";
 import { RealtimeComposerActions } from "./RealtimeComposerActions";
@@ -164,8 +137,8 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
   const setAgentMode = useAppStore((s) => s.setAgentMode);
   const effortLevel = useAppStore((s) => s.effortLevel);
   const conversationId = useAppStore((s) => s.conversationId);
-  const serviceTier = useServiceTier(conversationId);
   const activeDraftId = useAppStore(s => s.activeConversationDraftId);
+  const serviceTier = useServiceTier(conversationId, activeDraftId);
   const composerDraftsReady = useAppStore(s => s.composerDraftsReady);
   const draftContext = useAppStore(s => s.activeConversationDraftId ? s.conversationDrafts[s.activeConversationDraftId] : undefined);
   const materializing = useAppStore(isConversationDraftMaterializing);
@@ -190,16 +163,21 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
   const defaultModelSelection = projectedDefaultModel && projectedDefaultModel.conversationId === (conversationId || "")
     && workspaceRootsEqual(projectedDefaultModel.workingDirectory, workingDirectory) ? projectedDefaultModel : null;
   const currentProvider = useAppStore((s) => s.currentProvider);
+  const currentProviderId = useAppStore((s) => s.currentProviderId);
   const availableModels = useAppStore((s) => s.availableModels);
   const availableModelLabels = useAppStore((s) => s.availableModelLabels);
   const modelsSource = useAppStore((s) => s.modelsSource);
   const runtimeCapabilities = useAppStore((s) => s.runtimeCapabilities);
+  const modelServiceTiers = useMemo(() => resolveModelServiceTiers(currentModel, availableModelOptions,
+    runtimeCapabilities?.provider_capabilities), [currentModel, availableModelOptions, runtimeCapabilities?.provider_capabilities]);
+  const selectedModelServiceTier = selectedServiceTier(modelServiceTiers, serviceTier);
   const prMonitor = useAppStore((s) => s.prMonitor);
   const prStatusIssue = useAppStore((s) => s.prStatusIssue);
   const setPermissionMode = useAppStore((s) => s.setPermissionMode);
   const setEffortLevel = useAppStore((s) => s.setEffortLevel);
   const setModelSelection = useAppStore((s) => s.setModelSelection);
   const fileInputId = useId();
+  const modelSpeedMenuId = useId();
   const fileRef = useRef<HTMLInputElement>(null);
   const filePickerActive = useRef(false);
   useEffect(() => useAppStore.subscribe((state, previous) => {
@@ -214,6 +192,22 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
   useEffect(() => () => { filePickerActive.current = false; pickerController.current?.abort(); }, []);
   const remoteHost = window.__MINICODE_RUNTIME__?.remoteHost;
   const [modelOpen, setModelOpen] = useState(false);
+  const modelPickerEpoch = useRef(0);
+  const serviceTierRequest = useRef(0);
+  const serviceTierPendingRef = useRef(false);
+  const [serviceTierPending, setServiceTierPending] = useState(false);
+  const renderedModelPickerEpoch = modelPickerEpoch.current;
+  useEffect(() => useAppStore.subscribe((state, previous) => {
+    if (state.conversationId === previous.conversationId && state.activeConversationDraftId === previous.activeConversationDraftId
+      && workspaceRootsEqual(state.workingDirectory, previous.workingDirectory)
+      && state.pendingConversationSwitchId === previous.pendingConversationSwitchId
+      && state.pendingConversationCreateId === previous.pendingConversationCreateId) return;
+    modelPickerEpoch.current += 1;
+    serviceTierRequest.current += 1;
+    serviceTierPendingRef.current = false;
+    setServiceTierPending(false);
+    setModelOpen(false);
+  }), []);
   const [modelView, setModelView] = useState<ModelPickerView>("simple");
   const [permissionOpen, setPermissionOpen] = useState(false);
   const [localAddOpen, setLocalAddOpen] = useState(false);
@@ -309,17 +303,19 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
   const permissionRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    const insideModelPicker = (target: EventTarget | null) => target instanceof Node && (
+      dropdownRef.current?.contains(target) || document.getElementById(modelSpeedMenuId)?.contains(target));
     const close = (e: MouseEvent) => {
       const addOwner = contextSuggestionsRef.current ? footerRef.current?.closest(".composer-container") : footerRef.current;
       if (addOpen && !addOwner?.contains(e.target as Node)) setAddOpen(false);
-      if (modelOpen && dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
+      if (modelOpen && dropdownRef.current && !insideModelPicker(e.target)) {
         setModelOpen(false);
       }
       if (permissionOpen && permissionRef.current && !permissionRef.current.contains(e.target as Node)) setPermissionOpen(false);
     };
     document.addEventListener("mousedown", close);
     const closeModelOnFocusOutside = (event: FocusEvent) => {
-      if (modelOpen && dropdownRef.current && !dropdownRef.current.contains(event.target as Node)) setModelOpen(false);
+      if (modelOpen && dropdownRef.current && !insideModelPicker(event.target)) setModelOpen(false);
     };
     const closeModelOnWindowBlur = () => { if (modelOpen) setModelOpen(false); };
     document.addEventListener("focusin", closeModelOnFocusOutside);
@@ -329,7 +325,7 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
       document.removeEventListener("focusin", closeModelOnFocusOutside);
       window.removeEventListener("blur", closeModelOnWindowBlur);
     };
-  }, [modelOpen, permissionOpen, addOpen]);
+  }, [modelOpen, permissionOpen, addOpen, modelSpeedMenuId]);
 
   useEffect(() => {
     const root = permissionOpen ? permissionRef.current : null;
@@ -469,19 +465,35 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
     window.dispatchEvent(new Event("composer:focus"));
   };
 
-  const selectServiceTier = async (nextTier: ServiceTierValue) => {
-    if (activeOfficialBinding) return;
-    const ownerId = useAppStore.getState().conversationId;
-    const result = await applyServiceTierSetting(nextTier, ownerId);
-    if (!result.ok && result.message) {
-      pushToast(result.message, "error");
+  const selectServiceTier = async (nextTier: ServiceTierValue | null) => {
+    const owner = useAppStore.getState();
+    const activeDraft = owner.activeConversationDraftId ? owner.conversationDrafts[owner.activeConversationDraftId] : undefined;
+    if (activeOfficialBinding || modeControlsBusy || serviceTierPendingRef.current
+      || renderedModelPickerEpoch !== modelPickerEpoch.current
+      || owner.conversationId !== conversationId || owner.activeConversationDraftId !== activeDraftId
+      || !workspaceRootsEqual(owner.workingDirectory, workingDirectory)
+      || owner.currentModel !== currentModel || owner.currentProviderId !== currentProviderId
+      || owner.pendingConversationSwitchId || owner.pendingConversationCreateId || !owner.composerDraftsReady
+      || isConversationDraftMaterializing(owner) || activeDraft?.selectionLoading || activeDraft?.preferencesLoading
+      || (owner.conversationId && isConversationMessageAwaitingReceipt(owner.conversationId))) return;
+    const catalog = resolveModelServiceTiers(owner.currentModel, owner.availableModelOptions, owner.runtimeCapabilities?.provider_capabilities);
+    if (nextTier !== null && !catalog.some(tier => tier.id === nextTier)) return;
+    const request = ++serviceTierRequest.current;
+    serviceTierPendingRef.current = true;
+    setServiceTierPending(true);
+    try {
+      const result = await applyServiceTierSetting(nextTier, owner.conversationId);
+      if (request === serviceTierRequest.current && !result.ok && result.message) pushToast(result.message, "error");
+    } finally {
+      if (request === serviceTierRequest.current) { serviceTierPendingRef.current = false; setServiceTierPending(false); }
     }
   };
 
   const toggleFastMode = () => {
     if (activeOfficialBinding || Boolean(pendingConversationSwitchId) || draftControlsBusy) return;
-    const nextTier: ServiceTierValue = serviceTier === "fast" ? "" : "fast";
-    void selectServiceTier(nextTier);
+    const fastTier = modelServiceTiers.find(tier => serviceTierIconKind(tier) === "fast");
+    if (!fastTier) return;
+    void selectServiceTier(selectedModelServiceTier && serviceTierIconKind(selectedModelServiceTier) === "fast" ? null : fastTier.id);
   };
 
   const shortcutHandlersRef = useRef<{
@@ -570,7 +582,6 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
         }
       }
       if (!await setModelSelection(selection)) return;
-      if (selection.mode === "model") recordRecentModelConfig(selection.model, nextEffort);
       if (owner.conversationId && owner.messages.length > 0) {
         pushToast(
           pick(
@@ -839,7 +850,7 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
     && conversationId
     && (officialSelection.blocked || officialSelection.busy || officialUnavailableReason),
   );
-  const activeModelView = canShowEffortPanel ? modelView : "advanced";
+  const activeModelView = canShowEffortPanel || (!activeOfficialBinding && modelServiceTiers.length > 0) ? modelView : "advanced";
   shortcutHandlersRef.current = {
     togglePlanMode,
     toggleFastMode,
@@ -857,11 +868,7 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
       }
     },
   };
-  const serviceTierLabel = serviceTier === "fast"
-    ? pick("快速", "Fast")
-    : serviceTier === "flex"
-      ? "Flex"
-      : "";
+  const serviceTierLabel = serviceTierDisplayLabel(selectedModelServiceTier, locale);
   const closeModelMenu = () => {
     setModelOpen(false);
     queueMicrotask(() => dropdownRef.current?.querySelector<HTMLButtonElement>(':scope > button')?.focus({ preventScroll: true }));
@@ -1034,16 +1041,16 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
           {agentMode === "plan" && <button type="button" className="composer-plan-chip" disabled={modeControlsBusy} aria-label={tr("关闭计划模式")} title={tr("计划模式")} onClick={() => setAgentMode("build")}><ListChecks size={15} /><span>{tr("计划")}</span><X size={13} /></button>}
           {goalMode && <button type="button" className="composer-goal-mode" disabled={modeControlsBusy} aria-label={tr("清除目标")} title={tr("清除目标")}
             onClick={clearGoalMode}><Target className="goal-mode-target" size={14} /><X className="goal-mode-clear" size={14} />{tr("目标")}</button>}
-          {!activeOfficialBinding && serviceTier && (
+          {!activeOfficialBinding && selectedModelServiceTier && (
             <button
               type="button"
               className="composer-plan-chip"
               data-testid="composer-service-tier-chip"
               data-service-tier={serviceTier}
-              disabled={Boolean(pendingConversationSwitchId) || draftControlsBusy}
               aria-label={pick(`关闭 ${serviceTierLabel} 速度档位`, `Clear ${serviceTierLabel} speed tier`)}
               title={pick(`当前速度档位：${serviceTierLabel}（点击恢复默认）`, `Service tier: ${serviceTierLabel} (click to reset)`)}
-              onClick={() => void selectServiceTier("")}
+              disabled={modeControlsBusy || serviceTierPending}
+              onClick={() => void selectServiceTier(null)}
             >
               <Zap size={14} />
               <span>{serviceTierLabel}</span>
@@ -1157,6 +1164,9 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
             onModelSelect={switchModel}
             onEffortSelect={switchEffort}
             serviceTier={serviceTier}
+            serviceTiers={modelServiceTiers}
+            serviceTierDisabled={modeControlsBusy || serviceTierPending}
+            speedMenuId={modelSpeedMenuId}
             onServiceTierSelect={(tier) => void selectServiceTier(tier)}
             modelLoadError={officialAccounts.error}
             onRetryModels={() => {

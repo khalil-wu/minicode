@@ -758,6 +758,31 @@
 .composer-effort-reset-content { display: flex; align-items: center; justify-content: center; width: 26px; height: 26px; margin-inline: auto; border-radius: 7px; }
 .composer-effort-reset:is(:hover, :focus) .composer-effort-reset-content { background: var(--workbench-hover); }
 
+/* erx1 -> y5s7.eT -> ew: the speed control lives in the simple header. */
+.composer-service-tier-toggle {
+  position: absolute;
+  inset-inline-start: 0;
+  top: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  min-height: 26px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  outline: none;
+  cursor: pointer;
+}
+.composer-service-tier-toggle:disabled { opacity: 0.5; cursor: default; }
+.composer-service-tier-toggle-content { display: flex; align-items: center; justify-content: center; width: 26px; height: 26px; border-radius: 7px; }
+.composer-service-tier-toggle:has([data-fast-mode-enabled="true"]) { color: var(--accent-primary); }
+.composer-service-tier-toggle:is(:hover, :focus, [data-state="open"]):not(:disabled) .composer-service-tier-toggle-content { background: var(--workbench-hover); }
+.composer-service-tier-menu .mc-menu-content { min-width: 0; }
+
 .composer-effort-keyboard-control { display: block; margin: 0; padding: 0; outline: none; }
 .composer-effort-keyboard-announcement {
   position: absolute;

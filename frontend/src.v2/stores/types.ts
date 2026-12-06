@@ -520,7 +520,8 @@ export interface UISlice {
   currentModel: string;
   modelSelectionMode: "default" | "model" | null;
   defaultModelSelection: { provider: string; model: string; reasoningEffort: EffortLevel; conversationId: string; workingDirectory: string } | null;
-  availableModelOptions: { model: string; reasoningEffortLevels: EffortLevel[]; defaultReasoningEffort: EffortLevel }[];
+  availableModelOptions: { model: string; reasoningEffortLevels: EffortLevel[]; defaultReasoningEffort: EffortLevel;
+    serviceTiers?: import("../protocol/capabilities").ModelServiceTier[]; defaultServiceTier?: string | null }[];
   currentProvider: string;
   currentProviderId: string;
   currentProviderBaseUrl: string;

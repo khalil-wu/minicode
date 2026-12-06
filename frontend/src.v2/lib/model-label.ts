@@ -36,3 +36,18 @@ export const formatModelLabel = (
 
   return stripGptPrefix ? formatted.replace(/^GPT-/iu, "") : formatted;
 };
+
+export const resolveModelDisplayLabel = (
+  modelId: string | null | undefined,
+  catalogLabels?: Readonly<Record<string, string>> | null,
+  fallback = "--",
+  options: FormatModelLabelOptions = {},
+): string => {
+  const key = String(modelId || "").trim();
+  if (!key) return fallback;
+  const catalogName = catalogLabels?.[key]?.trim();
+  if (catalogName) {
+    return formatModelLabel(catalogName, fallback, options);
+  }
+  return formatModelLabel(key, fallback, options);
+};

@@ -28,6 +28,8 @@ export const modelSelectionPatch = (selection?: SelectionProjection): Partial<Se
   if (selection.available_model_options !== undefined) patch.availableModelOptions = selection.available_model_options.map(option => ({
     model: option.model, reasoningEffortLevels: option.reasoning_effort_levels as EffortLevel[],
     defaultReasoningEffort: option.default_reasoning_effort as EffortLevel,
+    ...(option.service_tiers !== undefined ? { serviceTiers: option.service_tiers } : {}),
+    ...(option.default_service_tier !== undefined ? { defaultServiceTier: option.default_service_tier } : {}),
   }));
   const effort = typeof selection.effective_reasoning_effort === "string"
     ? selection.effective_reasoning_effort.trim().toLowerCase() : "";

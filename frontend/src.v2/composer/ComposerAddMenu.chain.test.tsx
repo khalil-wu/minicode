@@ -29,6 +29,7 @@ import { TextSelection } from "prosemirror-state";
 import { documentPosition } from "./rich-composer-document";
 import { __clearMentionFileCacheForTests } from "./mentionCache";
 import { composerSuggestionMatcher, rankComposerSuggestions } from "./composer-suggestion-match";
+import { LanguageProvider } from "../i18n";
 const remote = vi.hoisted(() => ({ pick: vi.fn(), upload: vi.fn(), list: vi.fn(), desktop: false, nativePick: vi.fn(), addPicked: vi.fn(),
   actualEditor: false, tree: vi.fn(), search: vi.fn() }));
 
@@ -269,6 +270,38 @@ it("opens the real add menu from a source-card request",()=>{
   expect(screen.getByRole("menuitem",{name:"文件和文件夹"}).getAttribute("data-highlighted")).toBe("true");
 });
 
+it.each([
+  ["zh-CN", "draw", "绘图", "绘制草图"],
+  ["en-US", "drawing", "Sketch", "Draw a sketch"],
+] as const)("renders the registered Sketch action and alias in %s", async (locale, query, label, description) => {
+  const onSketch = vi.fn(), onClose = vi.fn();
+  render(<LanguageProvider locale={locale}><ComposerAddMenu workspaceRoot="C:/menu-project" planMode={false} planAvailable
+    showGoal={false} goalAvailable={false} query={query} onFiles={vi.fn()} onSketch={onSketch}
+    onGoal={vi.fn()} onPlan={vi.fn()} onPlugin={vi.fn()} onClose={onClose} /></LanguageProvider>);
+  const sketch = await screen.findByRole("menuitem", { name: `${label} ${description}` });
+  expect(sketch.getAttribute("data-add-menu-item")).toBe("sketch");
+  expect(screen.getAllByRole("menuitem")).toEqual([sketch]);
+  fireEvent.keyDown(window, { key: "Enter" });
+  expect(onSketch).toHaveBeenCalledOnce();
+  expect(onClose).toHaveBeenCalledWith(false);
+  expect(useAppStore.getState().draft).toBe("Keep this draft");
+});
+
+it("dispatches the actual Sketch composer event from FooterRow", async () => {
+  const openSketch = vi.fn();
+  window.addEventListener("composer:open-sketch", openSketch);
+  try {
+    render(<FooterRow sendState="idle" onSend={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "添加文件等内容" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "绘图 绘制草图" }));
+    expect(openSketch).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(useAppStore.getState().draft).toBe("Keep this draft");
+  } finally {
+    window.removeEventListener("composer:open-sketch", openSketch);
+  }
+});
+
 it("keeps composer focus while suggestion arrows loop and Enter activates the highlighted action", async () => {
   const submit = vi.fn();
   const view = render(<><ComposerTextarea value="Keep this draft" onChange={() => {}} onSubmit={submit} /><FooterRow sendState="idle" onSend={submit} /></>);
@@ -356,7 +389,10 @@ it.each(["client", "canonical", "submitting"] as const)("disables plan/goal mous
   const goal = screen.getByRole("menuitem", { name: /^目标/ }) as HTMLButtonElement;
   expect(plan.disabled).toBe(true); expect(goal.disabled).toBe(true);
   const plugin = await screen.findByRole("menuitem", { name: /Notes/ });
-  fireEvent.keyDown(window, { key: "ArrowDown" });
+  for (let index = 0; index < screen.getAllByRole("menuitem").length && plugin.getAttribute("data-highlighted") !== "true"; index++) {
+    fireEvent.keyDown(window, { key: "ArrowDown" });
+    expect(plan.getAttribute("aria-current")).toBeNull(); expect(goal.getAttribute("aria-current")).toBeNull();
+  }
   expect(plugin.getAttribute("data-highlighted")).toBe("true");
   expect(plan.getAttribute("aria-current")).toBeNull(); expect(goal.getAttribute("aria-current")).toBeNull();
   fireEvent.click(plan); fireEvent.click(goal);

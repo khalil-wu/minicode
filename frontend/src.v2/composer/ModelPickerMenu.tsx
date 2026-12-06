@@ -2,7 +2,8 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "re
 import { animate, AnimatePresence, motion, useMotionValue, useTransform } from "motion/react";
 import { useI18n } from "../i18n";
 import { ChevronDown, ChevronRight, RefreshCw, SlidersHorizontal, Zap } from "../lib/icons";
-import { CheckmarkLarge } from "../lib/codex-source-icons";
+import { BoltFillIcon, CheckmarkLarge } from "../lib/codex-source-icons";
+import { ContextMenu } from "../components/ContextMenu";
 import { OfficialAccountIcon } from "../components/OfficialAccountIcon";
 import { useAppStore } from "../stores";
 import { desktop } from "../desktop/runtime";
@@ -10,10 +11,10 @@ import { formatModelLabel } from "../lib/model-label";
 import { formatQuotaInlineChip, quotaDisplayPercent, quotaWindowLabel, useQuotaDisplayMode } from "../lib/official-quota";
 import type { OfficialAgentConnection } from "../protocol/official-agents";
 import type { EffortLevel } from "../stores/types";
-import type { ServiceTierValue } from "./serviceTierState";
+import { selectedServiceTier, serviceTierDisplayLabel, serviceTierIconKind, serviceTierOptions, type ServiceTierValue } from "./serviceTierState";
+import type { ModelServiceTier } from "../protocol/capabilities";
 import { EffortBurst, EffortMaximumFill, EffortTrackParticles } from "./EffortTrackEffects";
 
-const RECENT_MODEL_CONFIGS_KEY = "minicode:recent-model-configs:v1";
 const LEGACY_MODEL_RE = /^(?:gpt-3\.5|gpt-4-0|gpt-4-32k|gpt-4-turbo-preview|claude-2|claude-3-opus|claude-3-sonnet|o1-preview|o1-mini)/i;
 
 export type ModelPickerView = "simple" | "advanced";
@@ -23,20 +24,6 @@ export type EffortOption = {
   label: string;
   description: string;
 };
-
-type RecentModelConfig = { model: string; effort?: EffortLevel };
-
-function readRecentModelConfigs(): RecentModelConfig[] {
-  try {
-    const raw = typeof localStorage !== "undefined" ? localStorage.getItem(RECENT_MODEL_CONFIGS_KEY) : null;
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter((item): item is RecentModelConfig => typeof item?.model === "string" && item.model.trim().length > 0).slice(0, 4);
-  } catch {
-    return [];
-  }
-}
 
 export interface ModelPickerMenuProps {
   view: ModelPickerView;
@@ -58,7 +45,10 @@ export interface ModelPickerMenuProps {
   onModelSelect: (selection: { mode: "model"; model: string } | { mode: "default" }) => void;
   onEffortSelect: (level: EffortLevel) => void;
   serviceTier?: ServiceTierValue;
-  onServiceTierSelect?: (tier: ServiceTierValue) => void;
+  serviceTiers?: readonly ModelServiceTier[];
+  serviceTierDisabled?: boolean;
+  speedMenuId?: string;
+  onServiceTierSelect?: (tier: ServiceTierValue | null) => void;
   modelLoadError?: string;
   onRetryModels?: () => void;
   onClose: () => void;
@@ -85,6 +75,9 @@ export function ModelPickerMenu({
   onModelSelect,
   onEffortSelect,
   serviceTier = "",
+  serviceTiers = [],
+  serviceTierDisabled = false,
+  speedMenuId,
   onServiceTierSelect,
   modelLoadError,
   onRetryModels,
@@ -97,11 +90,6 @@ export function ModelPickerMenu({
   const [showLegacyModels, setShowLegacyModels] = useState(false);
   const primaryModels = useMemo(() => models.filter((m) => !LEGACY_MODEL_RE.test(m)), [models]);
   const legacyModels = useMemo(() => models.filter((m) => LEGACY_MODEL_RE.test(m)), [models]);
-  const recentConfigs = useMemo(() => {
-    if (models.length <= 1) return [];
-    const available = new Set(models);
-    return readRecentModelConfigs().filter((item) => available.has(item.model) && item.model !== currentModel).slice(0, 3);
-  }, [models, currentModel]);
   const reducedMotion = useAppStore(state => state.reducedMotion);
   const menuRef = useRef<HTMLDivElement>(null);
   const simpleRef = useRef<HTMLDivElement>(null);
@@ -112,6 +100,16 @@ export function ModelPickerMenu({
   const [placement, setPlacement] = useState<{ side: "top" | "bottom"; availableHeight: number;
     availableWidth: number; horizontalShift: number } | null>(null);
   const advanced = view === "advanced";
+  const [speedAnchor, setSpeedAnchor] = useState<HTMLButtonElement | null>(null);
+  const selectedTier = selectedServiceTier(serviceTiers, serviceTier);
+  const speedOptions = serviceTierOptions(serviceTiers, locale);
+  const fastTier = serviceTiers.find(tier => serviceTierIconKind(tier) === "fast");
+  const hasSpeedCatalog = serviceTiers.some(tier => serviceTierIconKind(tier) !== "fast");
+  const hasSpeedControl = !activeOfficialBinding && Boolean(onServiceTierSelect) && serviceTiers.length > 0;
+  const fastEnabled = Boolean(selectedTier && serviceTierIconKind(selectedTier) === "fast");
+  const speedEnabled = hasSpeedCatalog ? Boolean(selectedTier) : fastEnabled;
+  const selectedSpeedLabel = serviceTierDisplayLabel(selectedTier, locale);
+  useEffect(() => { setSpeedAnchor(null); }, [advanced, effortOwner, currentModel]);
   const activeOfficialAgentId = activeOfficialBinding
     ? officialAccounts.find(item => item.id === activeOfficialBinding.connection_id)?.registry_agent_id
     : undefined;
@@ -188,7 +186,8 @@ export function ModelPickerMenu({
     const target = advanced
       ? panel?.querySelector<HTMLElement>('[role="menuitemradio"][aria-checked="true"]')
         ?? panel?.querySelector<HTMLElement>('[role^="menuitem"]:not(:disabled)')
-      : panel?.querySelector<HTMLElement>('[data-reasoning-slider]');
+      : panel?.querySelector<HTMLElement>('[data-reasoning-slider]')
+        ?? panel?.querySelector<HTMLElement>('[role^="menuitem"]:not(:disabled)');
     target?.focus({ preventScroll: !advanced });
     if (advanced) target?.scrollIntoView({ block: "nearest" });
   }, [advanced, currentModel, selectionMode, placementReady]);
@@ -243,7 +242,7 @@ export function ModelPickerMenu({
                     />
                   )}
                   <span className="composer-model-view-model">{modelLabel}</span>
-                  <span className="composer-effort-value" data-effort={selectedEffort.id}>{selectedEffort.label}</span>
+                  {canSlide && <span className="composer-effort-value" data-effort={selectedEffort.id}>{selectedEffort.label}</span>}
                   <svg className="composer-model-view-chevron" width={12} height={12} viewBox="0 0 12 12" fill="none" aria-hidden="true" data-source-icon="chevron-right-md-light-12">
                     <path d="M4.21677 8.71677C4.06056 8.87298 4.06056 9.12696 4.21677 9.28317C4.37298 9.43938 4.62696 9.43938 4.78317 9.28317L7.60642 6.45993C7.86023 6.20609 7.86023 5.79384 7.60642 5.54001L4.78317 2.71677C4.62696 2.56056 4.37298 2.56056 4.21677 2.71677C4.06056 2.87298 4.06056 3.12696 4.21677 3.28317L6.93356 5.99997L4.21677 8.71677Z" fill="currentColor" />
                   </svg>
@@ -257,58 +256,32 @@ export function ModelPickerMenu({
                   </svg>
                 </span>
               </button>}
+              {hasSpeedControl && (hasSpeedCatalog || fastTier) && <button type="button"
+                className="composer-service-tier-toggle" role={hasSpeedCatalog ? "menuitem" : "menuitemcheckbox"}
+                aria-checked={hasSpeedCatalog ? undefined : fastEnabled}
+                aria-label={hasSpeedCatalog ? pick(`速度 ${selectedSpeedLabel}`, `Speed ${selectedSpeedLabel}`)
+                  : fastEnabled ? pick("启用标准模式", "Enable standard mode") : pick("启用快速模式", "Enable fast mode")}
+                title={hasSpeedCatalog ? pick(`速度 ${selectedSpeedLabel}`, `Speed ${selectedSpeedLabel}`) : pick("1.5 倍速度，用量更多", "1.5x speed, more usage")}
+                aria-haspopup={hasSpeedCatalog ? "menu" : undefined} aria-expanded={hasSpeedCatalog ? Boolean(speedAnchor) : undefined}
+                disabled={serviceTierDisabled} data-speed-control data-state={speedAnchor ? "open" : "closed"}
+                onKeyDown={event => {
+                  if (!hasSpeedCatalog || event.nativeEvent.isComposing || event.keyCode === 229) return;
+                  const rtl = getComputedStyle(event.currentTarget).direction === "rtl";
+                  if (event.key === (rtl ? "ArrowLeft" : "ArrowRight")) { event.preventDefault(); event.stopPropagation(); setSpeedAnchor(event.currentTarget); }
+                }}
+                onClick={event => {
+                  if (hasSpeedCatalog) setSpeedAnchor(speedAnchor ? null : event.currentTarget);
+                  else onServiceTierSelect?.(fastEnabled ? null : fastTier!.id);
+                }}>
+                <span className="composer-service-tier-toggle-content" data-fast-mode-enabled={speedEnabled}>
+                  <ServiceTierIcon kind={selectedTier && serviceTierIconKind(selectedTier) === "ultrafast" ? "ultrafast" : speedEnabled ? "fast" : "standard"} />
+                </span>
+              </button>}
             </div>
           </div>
           <div className="composer-effort-motion" data-active={!advanced}>
             {canSlide && <EffortControl key={effortOwner} options={effortOptions} selected={selectedEffort}
               active={!advanced && !effortDisabled} disabled={effortDisabled} onSelect={onEffortSelect} onConfirm={onClose} modelLabel={modelLabel} />}
-            {!activeOfficialBinding && onServiceTierSelect && (
-              <div
-                role="group"
-                aria-label={pick("速度档位", "Speed tier")}
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: 6,
-                  padding: "6px 10px 4px",
-                  borderTop: "1px solid var(--border-subtle)",
-                  marginTop: 4,
-                  fontSize: "var(--text-xs)",
-                }}
-              >
-                <span style={{ display: "inline-flex", alignItems: "center", gap: 4, color: "var(--text-secondary)" }}>
-                  <Zap size={12} aria-hidden="true" />
-                  <span>{pick("速度", "Speed")}</span>
-                </span>
-                <div style={{ display: "inline-flex", alignItems: "center", gap: 3 }}>
-                  {([
-                    { id: "" as ServiceTierValue, label: pick("默认", "Default") },
-                    { id: "fast" as ServiceTierValue, label: pick("快速", "Fast") },
-                    { id: "flex" as ServiceTierValue, label: "Flex" },
-                  ]).map((option) => (
-                    <button
-                      key={option.id || "default"}
-                      type="button"
-                      aria-pressed={serviceTier === option.id}
-                      data-service-tier-option={option.id || "default"}
-                      onClick={() => onServiceTierSelect(option.id)}
-                      style={{
-                        border: "1px solid var(--border-subtle)",
-                        borderRadius: "var(--radius-sm, 4px)",
-                        padding: "2px 6px",
-                        fontSize: "11px",
-                        cursor: "pointer",
-                        background: serviceTier === option.id ? "var(--surface-active)" : "transparent",
-                        color: serviceTier === option.id ? "var(--text-primary)" : "var(--text-muted)",
-                      }}
-                    >
-                      {option.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
           </div>
         </div>
       </div>
@@ -355,35 +328,6 @@ export function ModelPickerMenu({
                     <RefreshCw size={11} aria-hidden="true" />
                     <span>{tr("重试")}</span>
                   </button>
-                </div>
-              )}
-              {recentConfigs.length > 0 && (
-                <div className="composer-model-group" data-testid="composer-recent-model-configs" style={{ paddingBottom: 4 }}>
-                  <div className="composer-model-group-header">
-                    <span className="composer-model-group-label">{pick("最近使用配置", "Recent configurations")}</span>
-                  </div>
-                  <div style={{ display: "flex", flexWrap: "wrap", gap: 4, padding: "2px 8px" }}>
-                    {recentConfigs.map((cfg) => (
-                      <button
-                        key={`recent:${cfg.model}`}
-                        type="button"
-                        onClick={() => onModelSelect({ mode: "model", model: cfg.model })}
-                        style={{
-                          border: "1px solid var(--border-subtle)",
-                          borderRadius: "var(--radius-sm, 6px)",
-                          background: "var(--surface-page)",
-                          color: "var(--text-secondary)",
-                          fontSize: 11,
-                          padding: "2px 7px",
-                          cursor: "pointer",
-                        }}
-                        title={cfg.model}
-                      >
-                        {formatModelLabel(labels[cfg.model] || cfg.model)}
-                        {cfg.effort ? ` · ${cfg.effort}` : ""}
-                      </button>
-                    ))}
-                  </div>
                 </div>
               )}
               {officialAccounts.map(conn => {
@@ -495,53 +439,6 @@ export function ModelPickerMenu({
                 </div>
               )}
               {models.length === 0 && officialAccounts.length === 0 && <div className="composer-menu-empty">{tr("尚未配置模型")}</div>}
-              {!activeOfficialBinding && onServiceTierSelect && !canSlide && models.length > 0 && (
-                <div
-                  role="group"
-                  aria-label={pick("速度档位", "Speed tier")}
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: 6,
-                    padding: "6px 10px 4px",
-                    borderTop: "1px solid var(--border-subtle)",
-                    marginTop: 4,
-                    fontSize: "var(--text-xs)",
-                  }}
-                >
-                  <span style={{ display: "inline-flex", alignItems: "center", gap: 4, color: "var(--text-secondary)" }}>
-                    <Zap size={12} aria-hidden="true" />
-                    <span>{pick("速度", "Speed")}</span>
-                  </span>
-                  <div style={{ display: "inline-flex", alignItems: "center", gap: 3 }}>
-                    {([
-                      { id: "" as ServiceTierValue, label: pick("默认", "Default") },
-                      { id: "fast" as ServiceTierValue, label: pick("快速", "Fast") },
-                      { id: "flex" as ServiceTierValue, label: "Flex" },
-                    ]).map((option) => (
-                      <button
-                        key={option.id || "default"}
-                        type="button"
-                        aria-pressed={serviceTier === option.id}
-                        data-service-tier-option={option.id || "default"}
-                        onClick={() => onServiceTierSelect(option.id)}
-                        style={{
-                          border: "1px solid var(--border-subtle)",
-                          borderRadius: "var(--radius-sm, 4px)",
-                          padding: "2px 6px",
-                          fontSize: "11px",
-                          cursor: "pointer",
-                          background: serviceTier === option.id ? "var(--surface-active)" : "transparent",
-                          color: serviceTier === option.id ? "var(--text-primary)" : "var(--text-muted)",
-                        }}
-                      >
-                        {option.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
               {models.length === 0 && <div className="composer-model-menu-footer">
                 <button type="button" role="menuitem" className="composer-model-option" onClick={onConfigure}>{tr("配置模型…")}</button>
               </div>}
@@ -550,7 +447,30 @@ export function ModelPickerMenu({
         </div>
       </div>
     </div>
+    {speedAnchor && !advanced && <div onKeyDownCapture={event => {
+      const rtl = getComputedStyle(speedAnchor).direction === "rtl";
+      if (!event.nativeEvent.isComposing && event.keyCode !== 229 && event.key === (rtl ? "ArrowRight" : "ArrowLeft")) {
+        event.preventDefault(); event.stopPropagation(); setSpeedAnchor(null); speedAnchor.focus({ preventScroll: true });
+      }
+    }}>
+      <ContextMenu id={speedMenuId} anchor={speedAnchor} side="top" align="start" position={{ x: 0, y: 0 }}
+        style={{ width: 233 }} className="composer-service-tier-menu" ariaLabel={pick("速度", "Speed")} focusFirst
+        onClose={() => setSpeedAnchor(null)} onEscape={onClose}
+        items={speedOptions.map(option => ({ id: option.value ?? "standard", label: option.label, description: option.description,
+          disabled: serviceTierDisabled, rightIcon: (selectedTier?.id ?? null) === option.value ? <CheckmarkLarge size={16} /> : undefined,
+          onClick: () => { if (!serviceTierDisabled) onServiceTierSelect?.(option.value); } }))} />
+    </div>}
   </div>;
+}
+
+function ServiceTierIcon({ kind }: { kind: "standard" | "fast" | "ultrafast" }) {
+  if (kind === "fast") return <BoltFillIcon size={16} aria-hidden="true" />;
+  if (kind === "ultrafast") return <svg width={16} height={16} viewBox="-1 -1 22 22" fill="none" aria-hidden="true" data-source-icon="ultrafast-kQ0u">
+    <path d="M12.496 1.55042C13.3266 0.810781 14.6664 1.57948 14.3945 2.70277L13.3867 6.86097H18.0634C19.0535 6.86124 19.5922 8.01841 18.955 8.77601L11.248 17.9284C11.0114 18.2091 10.5914 18.2449 10.3105 18.0084C10.0297 17.7718 9.99389 17.3518 10.2304 17.0709L17.7089 8.19105H15.206C15.199 8.46403 15.1069 8.74127 14.9043 8.98206L7.24312 18.0797C6.45061 19.0208 4.92981 18.25 5.21968 17.0543L6.1689 13.1383H1.7607C0.663874 13.1383 0.0668853 11.8562 0.773392 11.0172L8.43453 1.91956C9.22701 0.978906 10.7474 1.74955 10.458 2.94495L9.50874 6.86097H12.0175L12.956 2.98987L12.7773 3.17933C12.5246 3.44588 12.1034 3.45737 11.8369 3.20472C11.5706 2.95204 11.5599 2.53172 11.8125 2.26527L12.4169 1.62659L12.496 1.55042Z" fill="currentColor" />
+  </svg>;
+  return <svg width={16} height={16} viewBox="0 0 16 16" fill="none" aria-hidden="true" data-source-icon="bolt-light-16">
+    <path d="M8.3375 1.7125c0.7-0.7 1.9125-0.0375 1.675 0.95l-0.6875 2.8375h3.275c0.975 0 1.5 1.1375 0.875 1.8875l-5.75 6.825c-0.6875 0.8125-1.9875 0.15-1.7375-0.875l0.6875-2.8375h-3.2625c-0.9875 0-1.5125-1.1375-0.8875-1.8875l5.75-6.825 0.0625-0.075zM3.325 9.2875c-0.05 0.0625 0 0.1625 0.0875 0.1625h3.6125c0.5 0 0.8625 0.475 0.75 0.9625l-0.7125 2.9625 5.6125-6.6625c0.05-0.0625 0-0.1625-0.075-0.1625h-3.625c-0.5 0-0.8625-0.475-0.75-0.9625l0.7125-2.9625-5.6125 6.6625z" fill="currentColor" />
+  </svg>;
 }
 
 function EffortControl({ options, selected, active, disabled = false, onSelect, onConfirm, modelLabel }: {
