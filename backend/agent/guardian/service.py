@@ -330,6 +330,20 @@ class GuardianReviewService:
             from backend.agent.guardian.config import resolve_auto_review_config
 
             auto_review_cfg = resolve_auto_review_config(settings)
+            from backend.agent.guardian.elastic import ElasticBudgetConfig, TranscriptFormat
+
+            transcript_format = TranscriptFormat.parse(
+                settings.get("guardian_transcript_mode")
+                if settings.get("guardian_transcript_mode") is not None
+                else auto_review_cfg.transcript_mode,
+                default=TranscriptFormat.LINE,
+            )
+            raw_elastic_budget = settings.get("guardian_elastic_budget")
+            if raw_elastic_budget is not None:
+                elastic_budget = ElasticBudgetConfig.from_mapping(raw_elastic_budget)
+                elastic_budget.validate()
+            else:
+                elastic_budget = auto_review_cfg.elastic_budget
             history_prompt = (
                 (
                     auto_review_cfg.experimental_conversation_history_prompt
@@ -343,6 +357,7 @@ class GuardianReviewService:
                 settings,
                 review_model.model_info,
                 conversation_history_prompt=history_prompt,
+                transcript_format=transcript_format,
             )
             node_repl_policy_eligible = bool(
                 node_repl_auto_review_required(parent.model_info)
@@ -373,7 +388,9 @@ class GuardianReviewService:
                 "features": config.feature_flags.flags, "context_window": supported,
                 "model_auto_compact_token_limit": config.context_window_config.model_auto_compact_token_limit if config.context_window_config is not None else None,
                 "instructions": config.developer_instructions, "config_fingerprint": parent.config.config_layer_stack.fingerprint if parent.config.config_layer_stack is not None else None,
-                "root_reset": self._root_reset(evidence)}, sort_keys=True).encode()).hexdigest()
+                "root_reset": self._root_reset(evidence),
+                "transcript_format": transcript_format.value,
+                "elastic_budget": elastic_budget.to_dict() if elastic_budget is not None else None}, sort_keys=True).encode()).hexdigest()
             root_version = ((evidence.root_versions[0], self._root_auth(evidence), self._root_review(evidence))
                 if context_policy.uses_root_review_version and evidence.root_versions is not None else None)
             key = GuardianReviewerReuseKey(signature, evidence.history_version,
@@ -390,7 +407,8 @@ class GuardianReviewService:
                 return build_guardian_prompt(node_evidence, action, permissions, session_id=context.conversation_id,
                     previous_cursor=cursor, reason=reason, max_input_tokens=maximum, existing_context_tokens=existing,
                     loaded_parent_checkpoint=loaded, node_repl_mode=evidence_mode(parent),
-                    reviewed_node_repl_sequence=builder.last_admitted_node_repl_response_sequence)
+                    reviewed_node_repl_sequence=builder.last_admitted_node_repl_response_sequence,
+                    transcript_format=transcript_format, elastic_budget=elastic_budget)
             try:
                 pool_arguments = {"key": key, "runtime_arguments": runtime_arguments, "prompt_factory": prompt_factory,
                     "cancel_event": context.cancel_event or asyncio.Event(), "parent_context": context, "deadline": deadline,

@@ -40,6 +40,18 @@ from backend.conversations.compression import (
     HistoryCompressionError, compressed_history_path, compress_history_file,
     history_exists, history_stat, is_history_path, is_history_temporary, physical_history_path, read_history_bytes,
 )
+from backend.conversations.rollout_lineage import (
+    HistoryBasePointer,
+    LINEAGE_HISTORY_DELTA_KEY,
+    LINEAGE_SNAPSHOT_BASE_COUNT_KEY,
+    LineageResolutionMode,
+    RolloutLineage,
+    RolloutLineageError,
+    compute_transcript_prefix_bytes,
+    merge_lineage_context_snapshot,
+    merge_lineage_transcript,
+    resolve_rollout_lineage as _resolve_rollout_lineage,
+)
 from backend.config import DATA_ROOT
 from backend.workspace.executor_paths import ExecutorPath
 
@@ -117,6 +129,20 @@ class AttachedThreadsExistError(ValueError):
     def __init__(self, child_id: str):
         self.child_id = child_id
         super().__init__(f"cannot delete thread while attached thread {child_id} exists; delete the attached thread first")
+
+
+class LineageReferentsExistError(AttachedThreadsExistError):
+    """Raised when deleting an ancestor thread still referenced by shallow-fork `history_base` pointers."""
+
+    def __init__(self, child_id: str, *, ancestor_id: str = "", referent_ids: tuple[str, ...] = ()) -> None:
+        self.child_id = child_id
+        self.ancestor_id = ancestor_id
+        self.referent_ids = tuple(referent_ids) or (child_id,)
+        joined = ", ".join(self.referent_ids)
+        ValueError.__init__(
+            self,
+            f"cannot delete ancestor thread {ancestor_id or 'source'} while shallow fork lineage referent(s) [{joined}] exist; delete or materialize them first",
+        )
 
 
 class ConversationLifecycleBusyError(RuntimeError):
@@ -681,6 +707,7 @@ class ConversationRepository:
         activate: bool = False,
         attach_to_source: bool = False,
         ephemeral: bool = False,
+        shallow: bool = False,
         thread_source: str | None = None,
         transcript_override: list[dict[str, Any]] | None = None,
         context_snapshot_override: dict[str, Any] | None = None,
@@ -694,15 +721,16 @@ class ConversationRepository:
     ) -> ConversationRecord | None:
         """Create an independent, replayable copy of a conversation.
 
-        The copy is deep (transcript, tool blocks, and context snapshot are not
-        shared in memory) and never owns the source's protected worktree. A
-        clone can therefore be resumed safely without allowing either session
-        to delete the same worktree.
+        When `shallow=True`, writes a Codex-aligned copy-on-write `history_base`
+        lineage pointer instead of duplicating the ancestor's full transcript and
+        context snapshot history on disk.
         """
         if not isinstance(attach_to_source, bool):
             raise ValueError("attach_to_source must be boolean")
         if not isinstance(ephemeral, bool):
             raise ValueError("ephemeral must be boolean")
+        if not isinstance(shallow, bool):
+            raise ValueError("shallow must be boolean")
         if attach_to_source and ephemeral:
             raise ValueError("Cannot specify both attach_to_source and ephemeral")
         if idempotency_key:
@@ -711,6 +739,8 @@ class ConversationRepository:
             request = {"source": conversation_id, "title": title, "branch_kind": branch_kind, "activate": activate}
             if attach_to_source:
                 request["attach_to_source"] = True
+            if shallow:
+                request["shallow"] = True
             request = json.dumps(request,
                                  ensure_ascii=False, sort_keys=True, separators=(",", ":"))
             creation_command_id = identity + ":" + hashlib.sha256(request.encode("utf-8")).hexdigest()
@@ -765,6 +795,15 @@ class ConversationRepository:
             clone.parent_message_index = len(clone.transcript) - 1 if clone.transcript else None
             clone.fork_id = f"fork_{uuid.uuid4().hex[:16]}"
             clone.branch_kind = branch_kind
+            clone.history_base = None
+            if shallow:
+                clone.history_base = self._build_shallow_history_base(
+                    source,
+                    kept_transcript=clone.transcript,
+                    kept_snapshot=clone.context_snapshot,
+                    transcript_overridden=transcript_override is not None,
+                    attach_to_source=attach_to_source,
+                )
             from backend.agent.extension_history import DELIVERY_KEYS
             for key in DELIVERY_KEYS:
                 clone.context_snapshot.get("extension_state", {}).pop(key, None)
@@ -1103,9 +1142,60 @@ class ConversationRepository:
                 if summary is not None and summary.attached_to_thread_id == conversation_id:
                     raise AttachedThreadsExistError(summary.id)
 
+    def find_lineage_referents(self, conversation_id: str) -> list[str]:
+        """Return surviving conversation IDs whose `history_base` references `conversation_id`."""
+        referents: list[str] = []
+        with self._process_lock:
+            for identifier, stamp in self._discover_summary_stamps().items():
+                if identifier == conversation_id:
+                    continue
+                summary = (
+                    self._summary_index.get(identifier)
+                    if self._summary_index_stamps.get(identifier) == stamp
+                    else self._load_summary(identifier, disk_stamp=stamp)
+                )
+                if summary is None or not isinstance(summary.history_base, dict):
+                    continue
+                if str(summary.history_base.get("thread_id") or "").strip() == conversation_id:
+                    referents.append(summary.id)
+        return sorted(referents)
+
+    def ensure_no_lineage_referents(self, conversation_id: str) -> None:
+        """Block deletion of any ancestor conversation still referenced by a shallow fork."""
+        referents = self.find_lineage_referents(conversation_id)
+        if referents:
+            raise LineageReferentsExistError(
+                referents[0],
+                ancestor_id=conversation_id,
+                referent_ids=tuple(referents),
+            )
+
+    def resolve_rollout_lineage(
+        self,
+        conversation_id: str,
+        *,
+        mode: LineageResolutionMode = LineageResolutionMode.EXISTING,
+    ) -> RolloutLineage:
+        return _resolve_rollout_lineage(self, conversation_id, mode=mode)
+
+    def materialize_lineage(self, conversation_id: str) -> ConversationRecord | None:
+        """Materialize a shallow-forked conversation into a self-contained copy and detach `history_base`."""
+        with self._store_lock(conversation_id):
+            record = self._load_record_for_mutation(conversation_id)
+            if record is None:
+                return None
+            if record.history_base is None:
+                return record
+            record.history_base = None
+            record.updated_at = utc_now_iso()
+            self._commit_record(record)
+            self._cache_record(record)
+            return copy.deepcopy(record)
+
     def delete_conversation(self, conversation_id: str, *, lifecycle_lock: FileLock | None = None) -> bool:
         with self.conversation_lifecycle(conversation_id, lock=lifecycle_lock), self._store_lock(conversation_id):
             self.ensure_no_attached_threads(conversation_id)
+            self.ensure_no_lineage_referents(conversation_id)
             safe_id = self._safe_id(conversation_id)
             manifest_path = self._manifest_path_for(conversation_id)
             manifest = self._read_manifest(conversation_id, log_errors=False)
@@ -3248,6 +3338,29 @@ class ConversationRepository:
                 current=current_revision,
             )
 
+        if record.history_base is not None:
+            base_ptr = HistoryBasePointer.from_dict(record.history_base)
+            if base_ptr is not None:
+                # Copy-on-write check: if caller modified/truncated into the inherited
+                # ancestor prefix, materialize the full history and clear `history_base`.
+                if (
+                    len(record.transcript) < base_ptr.end_ordinal_exclusive
+                    or (normalized_prefix is not None and normalized_prefix < base_ptr.end_ordinal_exclusive)
+                ):
+                    record.history_base = None
+                elif readable_record is not None and base_ptr.end_ordinal_exclusive > 0:
+                    if len(readable_record.transcript) >= base_ptr.end_ordinal_exclusive and any(
+                        not self._messages_equal(a, b)
+                        for a, b in zip(
+                            readable_record.transcript[: base_ptr.end_ordinal_exclusive],
+                            record.transcript[: base_ptr.end_ordinal_exclusive],
+                        )
+                    ):
+                        record.history_base = None
+            # Always commit lineage-backed records via lightweight delta generation writes
+            # instead of partial projections so delta bounds stay atomic with manifest metadata.
+            normalized_prefix = None
+
         if normalized_prefix is not None and manifest is not None and not current_generation_corrupt:
             content_changed = (
                 len(readable_record.transcript) != len(record.transcript)
@@ -3325,6 +3438,7 @@ class ConversationRepository:
         manifest_path = self._manifest_path_for(record.id)
         try:
             self._write_generation(record, next_generation)
+            manifest_payload["metadata"] = record.to_meta_dict()
             with self._store_lock():
                 store_revision = self._advance_store_revision_unlocked(sync_parent=False)
                 self._safe_write_text(
@@ -3365,6 +3479,7 @@ class ConversationRepository:
             keep={
                 next_generation,
                 *({previous_generation} if previous_generation is not None else set()),
+                *self._referenced_source_generations(record.id),
                 # Keep damaged generation files as forensic evidence when a
                 # readable predecessor was used for recovery. They are no
                 # longer authoritative, but deleting them would hide the
@@ -3373,12 +3488,258 @@ class ConversationRepository:
             },
         )
 
+    def _build_shallow_history_base(
+        self,
+        source: ConversationRecord,
+        *,
+        kept_transcript: list[dict[str, Any]],
+        kept_snapshot: dict[str, Any],
+        transcript_overridden: bool,
+        attach_to_source: bool,
+    ) -> dict[str, Any] | None:
+        """Build a validated `HistoryBasePointer` dict for a shallow copy-on-write fork."""
+        kept_count = len(kept_transcript)
+        if transcript_overridden:
+            if kept_count > len(source.transcript):
+                return None
+            # Only share lineage when the override is a strict prefix of source.transcript.
+            if any(
+                not self._messages_equal(a, b)
+                for a, b in zip(source.transcript[:kept_count], kept_transcript)
+            ):
+                return None
+
+        source_lineage = _resolve_rollout_lineage(
+            self,
+            source.id,
+            mode=LineageResolutionMode.PLAIN_FOR_REFERENCE,
+        )
+
+        source_history = (
+            source.context_snapshot.get("history")
+            if isinstance(source.context_snapshot, dict)
+            and isinstance(source.context_snapshot.get("history"), list)
+            else None
+        )
+        kept_history = (
+            kept_snapshot.get("history")
+            if isinstance(kept_snapshot, dict)
+            and isinstance(kept_snapshot.get("history"), list)
+            else None
+        )
+        snapshot_history_count: int | None = None
+        if (
+            source_history is not None
+            and kept_history is not None
+            and len(kept_history) <= len(source_history)
+            and all(
+                self._messages_equal(a, b)
+                for a, b in zip(source_history[: len(kept_history)], kept_history)
+            )
+        ):
+            snapshot_history_count = len(kept_history)
+
+        # If fork cutoff falls inside an earlier ancestor segment (multi-level fork
+        # truncated before the immediate parent's start), compress the pointer directly
+        # onto that ancestor segment (matching Codex `RolloutLineage::truncate_at`).
+        target_seg = source_lineage.segments[-1]
+        if kept_count < target_seg.start_ordinal:
+            for seg in source_lineage.segments:
+                seg_end = seg.end_ordinal_exclusive
+                if kept_count >= seg.start_ordinal and (seg_end is None or kept_count <= seg_end):
+                    target_seg = seg
+                    break
+
+        if target_seg.rollout_id != source.id:
+            target_local = self._read_lineage_local_transcript(
+                target_seg.rollout_id,
+                generation=target_seg.source_generation,
+            )
+            local_prefix_count = max(0, kept_count - target_seg.start_ordinal)
+            prefix_bytes = compute_transcript_prefix_bytes(target_local, local_prefix_count)
+            snap_count_for_target = (
+                snapshot_history_count
+                if snapshot_history_count is not None
+                and (
+                    target_seg.snapshot_end_exclusive is None
+                    or snapshot_history_count <= target_seg.snapshot_end_exclusive
+                )
+                and snapshot_history_count >= target_seg.snapshot_base_offset
+                else None
+            )
+            pointer = HistoryBasePointer(
+                thread_id=target_seg.rollout_id,
+                end_ordinal_exclusive=kept_count,
+                end_byte_offset=prefix_bytes,
+                source_generation=target_seg.source_generation,
+                snapshot_history_count=snap_count_for_target,
+                hides_parent=attach_to_source,
+            )
+            source_lineage.truncate_at(pointer)
+            return pointer.to_dict()
+
+        local_prefix_count = max(0, kept_count - target_seg.start_ordinal)
+        source_local = self._read_lineage_local_transcript(
+            source.id,
+            generation=target_seg.source_generation,
+        )
+        prefix_bytes = compute_transcript_prefix_bytes(source_local, local_prefix_count)
+        pointer = HistoryBasePointer(
+            thread_id=source.id,
+            end_ordinal_exclusive=kept_count,
+            end_byte_offset=prefix_bytes,
+            source_generation=target_seg.source_generation,
+            snapshot_history_count=snapshot_history_count,
+            hides_parent=attach_to_source,
+        )
+        return pointer.to_dict()
+
+    def _referenced_source_generations(self, conversation_id: str) -> set[int]:
+        """Collect immutable `source_generation` numbers pinned by live shallow forks."""
+        pinned: set[int] = set()
+        with self._process_lock:
+            for identifier, stamp in self._discover_summary_stamps().items():
+                if identifier == conversation_id:
+                    continue
+                try:
+                    summary = (
+                        self._summary_index.get(identifier)
+                        if self._summary_index_stamps.get(identifier) == stamp
+                        else self._load_summary(identifier, disk_stamp=stamp)
+                    )
+                except Exception:
+                    continue
+                if summary is None or not isinstance(summary.history_base, dict):
+                    continue
+                if str(summary.history_base.get("thread_id") or "").strip() == conversation_id:
+                    raw_gen = summary.history_base.get("source_generation")
+                    if isinstance(raw_gen, int) and not isinstance(raw_gen, bool) and raw_gen > 0:
+                        pinned.add(raw_gen)
+        return pinned
+
+    def _resolve_generation_for_lineage(
+        self,
+        conversation_id: str,
+        *,
+        generation: int | None = None,
+    ) -> tuple[int | None, Path | None, Path | None, Path | None]:
+        manifest = self._read_manifest(conversation_id, log_errors=False)
+        if manifest is not None:
+            if self._manifest_is_deleted(manifest):
+                return None, None, None, None
+            if generation is not None and generation > 0:
+                meta_p, trans_p, snap_p = self._generation_paths(conversation_id, generation)
+                if meta_p.exists() and history_exists(trans_p) and history_exists(snap_p):
+                    return generation, meta_p, trans_p, snap_p
+            gens = self._manifest_generations(manifest)
+            for gen in gens:
+                meta_p, trans_p, snap_p = self._generation_paths(conversation_id, gen)
+                if meta_p.exists() and history_exists(trans_p) and history_exists(snap_p):
+                    return gen, meta_p, trans_p, snap_p
+            return None, None, None, None
+        meta_p = self._meta_path_for(conversation_id)
+        trans_p = self._transcript_path_for(conversation_id)
+        snap_p = self._snapshot_path_for(conversation_id)
+        if meta_p.exists():
+            return 0, meta_p, trans_p, snap_p
+        return None, None, None, None
+
+    def _read_lineage_segment_info(
+        self,
+        conversation_id: str,
+        *,
+        generation: int | None = None,
+    ) -> dict[str, Any] | None:
+        gen, meta_p, trans_p, _snap_p = self._resolve_generation_for_lineage(
+            conversation_id,
+            generation=generation,
+        )
+        if gen is None or meta_p is None:
+            return None
+        if gen > 0:
+            meta_payload = self._read_generation_metadata(conversation_id, gen)
+        else:
+            meta_payload = json.loads(self._safe_read_text(meta_p, encoding="utf-8"))
+        local_count = meta_payload.get("local_message_count")
+        if local_count is None and not meta_payload.get("history_base"):
+            local_count = meta_payload.get("message_count")
+        return {
+            "generation": gen if gen > 0 else None,
+            "history_base": meta_payload.get("history_base"),
+            "local_message_count": int(local_count) if isinstance(local_count, int) else None,
+            "transcript_path": trans_p,
+        }
+
+    def _read_lineage_local_transcript(
+        self,
+        conversation_id: str,
+        *,
+        generation: int | None = None,
+    ) -> list[dict[str, Any]]:
+        gen, _meta_p, trans_p, _snap_p = self._resolve_generation_for_lineage(
+            conversation_id,
+            generation=generation,
+        )
+        if gen is None or trans_p is None or not history_exists(trans_p):
+            raise RolloutLineageError(
+                "missing_ancestor",
+                f"missing local transcript for lineage segment {conversation_id}",
+                ancestor_id=conversation_id,
+            )
+        return _normalize_loaded_transcript(self._read_transcript_path(trans_p, strict=True))
+
+    def _read_lineage_local_snapshot_history(
+        self,
+        conversation_id: str,
+        *,
+        generation: int | None = None,
+    ) -> list[Any]:
+        gen, _meta_p, _trans_p, snap_p = self._resolve_generation_for_lineage(
+            conversation_id,
+            generation=generation,
+        )
+        if gen is None or snap_p is None or not history_exists(snap_p):
+            return []
+        snap = self._read_snapshot_path(snap_p, strict=True)
+        if LINEAGE_HISTORY_DELTA_KEY in snap and isinstance(snap.get(LINEAGE_HISTORY_DELTA_KEY), list):
+            return list(snap[LINEAGE_HISTORY_DELTA_KEY])
+        history = snap.get("history")
+        return list(history) if isinstance(history, list) else []
+
     def _write_generation(self, record: ConversationRecord, generation: int) -> None:
         meta_path, transcript_path, snapshot_path = self._generation_paths(record.id, generation)
-        transcript_text, transcript_index = encode_transcript(record.transcript)
-        metadata = {**record.to_meta_dict(), "transcript_index_version": 1,
-                    "transcript_index": transcript_index,
-                    "public_context_snapshot": project_public_conversation(record, include_transcript=False)["context_snapshot"]}
+        transcript_to_write = record.transcript
+        snapshot_to_write = copy.deepcopy(record.context_snapshot or {})
+        local_message_count: int | None = None
+
+        if record.history_base is not None:
+            base_ptr = HistoryBasePointer.from_dict(record.history_base)
+            if base_ptr is not None and len(record.transcript) >= base_ptr.end_ordinal_exclusive:
+                transcript_to_write = record.transcript[base_ptr.end_ordinal_exclusive :]
+                local_message_count = len(transcript_to_write)
+                if (
+                    base_ptr.snapshot_history_count is not None
+                    and isinstance(snapshot_to_write.get("history"), list)
+                    and len(snapshot_to_write["history"]) >= base_ptr.snapshot_history_count
+                ):
+                    delta_history = list(snapshot_to_write["history"][base_ptr.snapshot_history_count :])
+                    snapshot_to_write["history"] = []
+                    snapshot_to_write[LINEAGE_HISTORY_DELTA_KEY] = delta_history
+                    snapshot_to_write[LINEAGE_SNAPSHOT_BASE_COUNT_KEY] = base_ptr.snapshot_history_count
+            else:
+                # Copy-on-write fallback: full materialization.
+                record.history_base = None
+
+        transcript_text, transcript_index = encode_transcript(transcript_to_write)
+        metadata = {
+            **record.to_meta_dict(),
+            "public_context_snapshot": project_public_conversation(record, include_transcript=False)["context_snapshot"],
+        }
+        if local_message_count is not None:
+            metadata["local_message_count"] = local_message_count
+        else:
+            metadata["transcript_index_version"] = 1
+            metadata["transcript_index"] = transcript_index
         with self._write_options(sync_parent=False):
             self._safe_write_text(
                 meta_path,
@@ -3388,7 +3749,7 @@ class ConversationRepository:
             self._safe_write_text(transcript_path, transcript_text, encoding="utf-8")
             self._safe_write_text(
                 snapshot_path,
-                json.dumps(record.context_snapshot or {}, ensure_ascii=False, separators=(",", ":")),
+                json.dumps(snapshot_to_write, ensure_ascii=False, separators=(",", ":")),
                 encoding="utf-8",
             )
 
@@ -3406,6 +3767,34 @@ class ConversationRepository:
             meta_payload = self._read_generation_metadata(conversation_id, generation)
             transcript = self._read_transcript_path(transcript_path, strict=True)
             snapshot = self._read_snapshot_path(snapshot_path, strict=True)
+            raw_history_base = meta_payload.get("history_base")
+            if raw_history_base is not None:
+                if "local_message_count" in meta_payload and int(meta_payload["local_message_count"]) != len(transcript):
+                    raise ValueError("generation local message count mismatch")
+                lineage = _resolve_rollout_lineage(
+                    self,
+                    conversation_id,
+                    mode=LineageResolutionMode.EXISTING,
+                    leaf_history_base=raw_history_base,
+                    leaf_generation=generation,
+                )
+                merged_transcript = merge_lineage_transcript(
+                    self,
+                    lineage,
+                    leaf_delta_transcript=_normalize_loaded_transcript(transcript),
+                )
+                merged_snapshot = merge_lineage_context_snapshot(self, lineage, snapshot)
+                if "message_count" in meta_payload and int(meta_payload["message_count"]) != len(merged_transcript):
+                    raise ValueError("generation merged message count mismatch")
+                record = ConversationRecord.from_dict(
+                    {
+                        **meta_payload,
+                        "transcript": _normalize_loaded_transcript(merged_transcript),
+                        "context_snapshot": merged_snapshot,
+                    }
+                )
+                record.revision = generation
+                return record
             if "message_count" in meta_payload and int(meta_payload["message_count"]) != len(transcript):
                 raise ValueError("generation message count mismatch")
             record = ConversationRecord.from_dict(
@@ -3417,6 +3806,8 @@ class ConversationRepository:
             )
             record.revision = generation
             return record
+        except RolloutLineageError:
+            raise
         except Exception as exc:
             if log_errors:
                 logger.warning(
@@ -3782,6 +4173,8 @@ class ConversationRepository:
                     record = self._read_committed_generation(
                         conversation_id, manifest, index, log_errors=attempt > 0,
                     )
+                except RolloutLineageError:
+                    raise
                 except (ConversationStorageCorruptError, ValueError, TypeError, KeyError) as exc:
                     generation_errors.append(str(exc))
                     continue

@@ -5116,9 +5116,36 @@ class AppServerService(AppServerExtendedHandlersMixin):
         }
 
     async def handle_model_list(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
+        from types import SimpleNamespace
+        from backend.llm.provider_contracts import ModelDefinition
+        from backend.services.llm_provider_service import (
+            RefreshStrategy,
+            load_cached_models_for_provider_settings,
+            refresh_llm_models,
+        )
+
         cwd_override, requested_provider, include_hidden, start, limit = _resolve_model_list_params(params)
+        raw_strategy_camel = params.get("refreshStrategy")
+        raw_strategy_snake = params.get("refresh_strategy")
+        if (
+            raw_strategy_camel is not None
+            and raw_strategy_snake is not None
+            and str(raw_strategy_camel).strip().lower() != str(raw_strategy_snake).strip().lower()
+        ):
+            raise JsonRpcError(INVALID_PARAMS, "Conflicting refreshStrategy and refresh_strategy parameters")
+        raw_strategy = raw_strategy_camel if raw_strategy_camel is not None else raw_strategy_snake
+        try:
+            refresh_strategy = RefreshStrategy.parse(raw_strategy, default=RefreshStrategy.OFFLINE)
+        except ValueError as exc:
+            raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
+        raw_originator = params.get("originator")
+        if raw_originator is not None and (not isinstance(raw_originator, str) or not raw_originator.strip()):
+            raise JsonRpcError(INVALID_PARAMS, f"Invalid originator: {raw_originator!r}")
+        originator = raw_originator.strip() if isinstance(raw_originator, str) else None
+
         cwd = Path(cwd_override).expanduser() if cwd_override is not None else self.default_workspace
-        cfg = await to_thread_cancel_safe(load_config, cwd=cwd, resolve_credentials=False)
+        need_credentials = refresh_strategy in {RefreshStrategy.ONLINE, RefreshStrategy.ONLINE_IF_UNCACHED}
+        cfg = await to_thread_cancel_safe(load_config, cwd=cwd, resolve_credentials=need_credentials)
         settings = cfg.config_layer_stack.effective_config()
         runtime = await to_thread_cancel_safe(lambda: ModelRuntime(settings_snapshot=settings, cwd=cwd))
         active_provider = get_active_provider_id(settings) or str(getattr(cfg.llm, "provider", "") or "openai")
@@ -5126,7 +5153,98 @@ class AppServerService(AppServerExtendedHandlersMixin):
         provider_def = runtime.get_provider(provider_id)
         if requested_provider is not None and provider_def is None:
             raise JsonRpcError(INVALID_PARAMS, f"Unknown model provider: {provider_id}")
-        definitions = provider_def.models if provider_def is not None else ()
+        definitions = list(provider_def.models) if provider_def is not None else []
+
+        # Integrate 4-state RefreshStrategy + models_cache.json + ETag 304 renewal.
+        if provider_id in {"openai", "anthropic", "custom", "gcp", "ollama", "lmstudio"}:
+            llm_section = settings.get("llm") if isinstance(settings, Mapping) else {}
+            provider_settings = (
+                dict(llm_section.get(provider_id) or {})
+                if isinstance(llm_section, Mapping) and isinstance(llm_section.get(provider_id), Mapping)
+                else {}
+            )
+            if not provider_settings.get("api_key") and getattr(cfg.llm, "provider", "") == provider_id:
+                cfg_key = str(getattr(cfg.llm, "api_key", "") or "").strip()
+                if cfg_key:
+                    provider_settings["api_key"] = cfg_key
+            if not provider_settings.get("base_url") and provider_def is not None and provider_def.base_url:
+                provider_settings["base_url"] = provider_def.base_url
+            cached_models: list[str] = []
+            cached_meta: dict[str, dict[str, Any]] = {}
+            if refresh_strategy in {RefreshStrategy.IN_MEMORY, RefreshStrategy.OFFLINE}:
+                cache_entry = await to_thread_cancel_safe(
+                    load_cached_models_for_provider_settings,
+                    provider_id,
+                    provider_settings,
+                    refresh_strategy=refresh_strategy,
+                    originator=originator,
+                )
+                if cache_entry is not None:
+                    cached_models = list(cache_entry.models)
+                    cached_meta = dict(cache_entry.model_metadata)
+            else:
+                section_ns = SimpleNamespace(
+                    api_key=str(provider_settings.get("api_key") or ""),
+                    base_url=str(provider_settings.get("base_url") or ""),
+                    model=str(provider_settings.get("model") or ""),
+                    wire_api=str(provider_settings.get("wire_api") or ""),
+                    proxy_mode=str(provider_settings.get("proxy_mode") or "inherit"),
+                    headers=dict(provider_settings.get("default_headers") or provider_settings.get("headers") or {}),
+                    auth_header=bool(provider_settings.get("auth_header", False)),
+                    available_models=list(provider_settings.get("available_models") or []),
+                    model_metadata=dict(provider_settings.get("model_metadata") or {}),
+                    reasoning_effort=str(provider_settings.get("reasoning_effort") or ""),
+                )
+                draft_req = SimpleNamespace(
+                    provider=provider_id,
+                    refresh_strategy=refresh_strategy.value,
+                    originator=originator,
+                    openai=section_ns,
+                    anthropic=section_ns,
+                    custom=section_ns,
+                    gcp=section_ns,
+                    ollama=section_ns,
+                    lmstudio=section_ns,
+                )
+                try:
+                    refreshed = await refresh_llm_models(
+                        draft_req,
+                        refresh_strategy=refresh_strategy,
+                        originator=originator,
+                    )
+                    if refreshed.get("source") == "live":
+                        cached_models = [str(m) for m in (refreshed.get("models") or []) if str(m).strip()]
+                        cached_meta = dict(refreshed.get("model_metadata") or {})
+                except Exception as exc:
+                    logger.warning("handle_model_list refresh failed for provider=%s: %s", provider_id, exc)
+
+            if cached_models:
+                existing_by_id = {item.id: idx for idx, item in enumerate(definitions)}
+                base_url_for_def = str(provider_settings.get("base_url") or (provider_def.base_url if provider_def else "") or "")
+                wire_api_for_def = str(provider_settings.get("wire_api") or (provider_def.api if provider_def else "") or "responses")
+                for model_id in cached_models:
+                    meta = cached_meta.get(model_id) if isinstance(cached_meta.get(model_id), Mapping) else {}
+                    if model_id in existing_by_id:
+                        continue
+                    efforts = tuple(str(e) for e in (meta.get("reasoning_effort_levels") or ()) if str(e).strip())
+                    modalities = tuple(str(m) for m in (meta.get("input_modalities") or ("text",)) if str(m).strip()) or ("text",)
+                    definitions.append(
+                        ModelDefinition(
+                            provider=provider_id,
+                            id=model_id,
+                            name=model_id,
+                            api=wire_api_for_def,
+                            base_url=base_url_for_def,
+                            reasoning=bool(efforts),
+                            input=modalities,
+                            context_window=int(meta.get("context_window") or 0),
+                            max_context_window=int(meta.get("max_context_window") or 0),
+                            max_tokens=int(meta.get("max_output_tokens") or 0),
+                            reasoning_effort_levels=efforts,
+                            default_reasoning_effort=str(meta.get("default_reasoning_effort") or ""),
+                            default_reasoning_summary=str(meta.get("default_reasoning_summary") or ""),
+                        )
+                    )
         configured_default_model, configured_effort = _provider_default_selection(
             provider_id,
             cfg,
@@ -6454,6 +6572,31 @@ class AppServerService(AppServerExtendedHandlersMixin):
         ephemeral = raw_ephemeral
         if attach_to_source and ephemeral:
             raise JsonRpcError(INVALID_PARAMS, "Cannot specify both attachToSource and ephemeral")
+        raw_shallow = params.get("shallow")
+        raw_cow_camel = params.get("copyOnWrite")
+        raw_cow_snake = params.get("copy_on_write")
+        raw_history_mode = params.get("historyMode") if "historyMode" in params else params.get("history_mode")
+        for flag_name, flag_val in (
+            ("shallow", raw_shallow),
+            ("copyOnWrite", raw_cow_camel),
+            ("copy_on_write", raw_cow_snake),
+        ):
+            if flag_val is not None and not isinstance(flag_val, bool):
+                raise JsonRpcError(INVALID_PARAMS, f"{flag_name} must be a boolean")
+        explicit_shallow_flags = [v for v in (raw_shallow, raw_cow_camel, raw_cow_snake) if v is not None]
+        if len(set(explicit_shallow_flags)) > 1:
+            raise JsonRpcError(INVALID_PARAMS, "Conflicting shallow / copyOnWrite parameters")
+        if raw_history_mode is not None:
+            if not isinstance(raw_history_mode, str) or raw_history_mode.strip().lower() not in {"full", "paginated"}:
+                raise JsonRpcError(INVALID_PARAMS, "historyMode must be 'full' or 'paginated'")
+        shallow = (
+            explicit_shallow_flags[0]
+            if explicit_shallow_flags
+            else (
+                isinstance(raw_history_mode, str)
+                and raw_history_mode.strip().lower() == "paginated"
+            )
+        )
         raw_thread_source = params.get("threadSource")
         thread_source: str | None = None
         if raw_thread_source is not None:
@@ -6550,23 +6693,29 @@ class AppServerService(AppServerExtendedHandlersMixin):
         }
         if sandbox_policy is not None:
             fork_policy["sandbox_policy"] = sandbox_policy
-        cloned = await to_thread_cancel_safe(
-            self.repository.clone_conversation,
-            tid,
-            branch_kind="fork",
-            attach_to_source=attach_to_source,
-            ephemeral=ephemeral,
-            thread_source=thread_source,
-            transcript_override=transcript_override,
-            context_snapshot_override=snapshot_override,
-            clear_compaction=clear_compaction,
-            cwd_override=raw_cwd or None,
-            permission_mode_override=mode,
-            app_server_policy_override=fork_policy,
-            app_server_settings_override=fork_settings_updates or None,
-            app_server_dynamic_tools_override=fork_dynamic_tools_override,
-            model_selection_override=merged_selection,
-        )
+        from backend.conversations.rollout_lineage import RolloutLineageError
+
+        try:
+            cloned = await to_thread_cancel_safe(
+                self.repository.clone_conversation,
+                tid,
+                branch_kind="fork",
+                attach_to_source=attach_to_source,
+                ephemeral=ephemeral,
+                shallow=shallow,
+                thread_source=thread_source,
+                transcript_override=transcript_override,
+                context_snapshot_override=snapshot_override,
+                clear_compaction=clear_compaction,
+                cwd_override=raw_cwd or None,
+                permission_mode_override=mode,
+                app_server_policy_override=fork_policy,
+                app_server_settings_override=fork_settings_updates or None,
+                app_server_dynamic_tools_override=fork_dynamic_tools_override,
+                model_selection_override=merged_selection,
+            )
+        except RolloutLineageError as exc:
+            raise JsonRpcError(INVALID_REQUEST, str(exc)) from exc
         if cloned is None:
             raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
         self._loaded_threads.add(cloned.id)
@@ -6576,6 +6725,28 @@ class AppServerService(AppServerExtendedHandlersMixin):
         turns_cursor, items_cursor = _thread_pagination_cursors(cloned.id, turns, entries)
         instruction_sources = await to_thread_cancel_safe(_discover_instruction_sources, effective_cwd, cfg)
         thread = self._serialize_thread_for_service(cloned, include_turns=not exclude_turns)
+        if isinstance(cloned.history_base, dict):
+            hb = cloned.history_base
+            thread["historyBase"] = {
+                "threadId": hb.get("thread_id"),
+                "endOrdinalExclusive": hb.get("end_ordinal_exclusive"),
+                **(
+                    {"endByteOffset": hb["end_byte_offset"]}
+                    if hb.get("end_byte_offset") is not None
+                    else {}
+                ),
+                **(
+                    {"sourceGeneration": hb["source_generation"]}
+                    if hb.get("source_generation") is not None
+                    else {}
+                ),
+                **(
+                    {"snapshotHistoryCount": hb["snapshot_history_count"]}
+                    if hb.get("snapshot_history_count") is not None
+                    else {}
+                ),
+                **({"hidesParent": True} if hb.get("hides_parent") else {}),
+            }
         response = _build_thread_lifecycle_response(
             thread,
             config=cfg,
@@ -8358,9 +8529,14 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 )
                 return {}
             else:
+                from backend.conversations.repository import AttachedThreadsExistError, LineageReferentsExistError
+
                 self._cancel_post_turn_dispatch(tid)
                 prior_record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
-                deleted = await to_thread_cancel_safe(self.repository.delete_conversation, tid)
+                try:
+                    deleted = await to_thread_cancel_safe(self.repository.delete_conversation, tid)
+                except (LineageReferentsExistError, AttachedThreadsExistError) as exc:
+                    raise JsonRpcError(INVALID_REQUEST, str(exc)) from exc
                 if not deleted:
                     raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
                 try:

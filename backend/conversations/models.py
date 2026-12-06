@@ -10,6 +10,7 @@ from typing import Any, Literal
 from backend.config_requirements import normalize_string_array
 from backend.permissions.patterns import normalize_tool_patterns as normalize_permission_deny_rules
 from backend.conversations.read_state import initial_read_state
+from backend.conversations.rollout_lineage import normalize_history_base
 
 
 ConversationMemoryMode = Literal["enabled", "disabled", "polluted"]
@@ -218,6 +219,7 @@ class ConversationSummary:
     parent_message_index: int | None = None
     fork_id: str = ""
     branch_kind: str = ""
+    history_base: dict[str, Any] | None = None
     merged_into_conversation_id: str = ""
     merged_at: str = ""
 
@@ -300,6 +302,7 @@ class ConversationSummary:
             ),
             fork_id=str(payload.get("fork_id") or ""),
             branch_kind=str(payload.get("branch_kind") or ""),
+            history_base=normalize_history_base(payload.get("history_base")),
             merged_into_conversation_id=str(payload.get("merged_into_conversation_id") or ""),
             merged_at=str(payload.get("merged_at") or ""),
         )
@@ -364,6 +367,7 @@ class ConversationRecord:
     parent_message_index: int | None = None
     fork_id: str = ""
     branch_kind: str = ""
+    history_base: dict[str, Any] | None = None
     merged_into_conversation_id: str = ""
     merged_at: str = ""
 
@@ -424,6 +428,7 @@ class ConversationRecord:
             parent_message_index=self.parent_message_index,
             fork_id=self.fork_id,
             branch_kind=self.branch_kind,
+            history_base=deepcopy(self.history_base) if isinstance(self.history_base, dict) else None,
             merged_into_conversation_id=self.merged_into_conversation_id,
             merged_at=self.merged_at,
         )
@@ -534,6 +539,7 @@ class ConversationRecord:
             ),
             fork_id=str(payload.get("fork_id") or ""),
             branch_kind=str(payload.get("branch_kind") or ""),
+            history_base=normalize_history_base(payload.get("history_base")),
             merged_into_conversation_id=str(payload.get("merged_into_conversation_id") or ""),
             merged_at=str(payload.get("merged_at") or ""),
         )

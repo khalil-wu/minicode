@@ -5,6 +5,7 @@ from dataclasses import dataclass, replace
 from typing import Any, Literal, Mapping
 
 from backend.agent.guardian.contract import GUARDIAN_OUTPUT_SCHEMA
+from backend.agent.guardian.elastic import ElasticBudgetConfig, TranscriptFormat
 from backend.config import AppConfig, PermissionSettings
 from backend.agent.context_window import ContextWindowConfig
 from backend.feature_flags import FeatureFlags
@@ -32,6 +33,8 @@ class AutoReviewConfig:
     experimental_policy_template: str | None = None
     experimental_conversation_history_prompt: str | None = None
     conversation_history_max_output_tokens: int = DEFAULT_CONVERSATION_HISTORY_MAX_OUTPUT_TOKENS
+    transcript_mode: Literal["line", "json"] | None = None
+    elastic_budget: ElasticBudgetConfig | None = None
 
     @classmethod
     def from_mapping(cls, raw: Any) -> "AutoReviewConfig":
@@ -68,6 +71,18 @@ class AutoReviewConfig:
         else:
             resolved_max_tokens = max_tokens
 
+        raw_transcript_mode = raw.get("transcript_mode")
+        transcript_mode: Literal["line", "json"] | None = None
+        if raw_transcript_mode is not None:
+            parsed_mode = TranscriptFormat.parse(raw_transcript_mode)
+            transcript_mode = parsed_mode.value  # type: ignore[assignment]
+
+        raw_elastic = raw.get("elastic_budget")
+        elastic_budget: ElasticBudgetConfig | None = None
+        if raw_elastic is not None:
+            elastic_budget = ElasticBudgetConfig.from_mapping(raw_elastic)
+            elastic_budget.validate()
+
         return cls(
             timeout_ms=timeout_ms,
             circuit_break_action=action,
@@ -76,6 +91,8 @@ class AutoReviewConfig:
             experimental_policy_template=_opt_str("experimental_policy_template"),
             experimental_conversation_history_prompt=_opt_str("experimental_conversation_history_prompt"),
             conversation_history_max_output_tokens=resolved_max_tokens,
+            transcript_mode=transcript_mode,
+            elastic_budget=elastic_budget,
         )
 
 
