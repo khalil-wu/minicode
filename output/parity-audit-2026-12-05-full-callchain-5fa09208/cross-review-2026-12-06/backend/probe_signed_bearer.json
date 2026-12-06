@@ -1,0 +1,62 @@
+{
+  "source": "backend/app_server/__main__.py",
+  "source_sha256": "91786ed6ba27be76d5357138bc17d833f642598ef226057b41eee9da62c71b85",
+  "ast_ranges": {
+    "WebsocketAuthPolicy": [
+      35,
+      40
+    ],
+    "_verify_signed_bearer_token": [
+      53,
+      89
+    ],
+    "authorize_ws_upgrade": [
+      92,
+      114
+    ]
+  },
+  "clock": 1800000000,
+  "cases": [
+    {
+      "case": "valid_future_exp",
+      "accepted": true,
+      "reason": ""
+    },
+    {
+      "case": "missing_exp",
+      "accepted": true,
+      "reason": ""
+    },
+    {
+      "case": "other_issuer_and_audience",
+      "accepted": true,
+      "reason": ""
+    },
+    {
+      "case": "expired_within_reference_default_skew",
+      "accepted": false,
+      "reason": "Invalid or expired signed bearer token"
+    },
+    {
+      "case": "nbf_within_reference_default_skew",
+      "accepted": false,
+      "reason": "Invalid or expired signed bearer token"
+    },
+    {
+      "case": "wrong_signature_control",
+      "accepted": false,
+      "reason": "Invalid or expired signed bearer token"
+    },
+    {
+      "case": "expired_beyond_skew_control",
+      "accepted": false,
+      "reason": "Invalid or expired signed bearer token"
+    }
+  ],
+  "limits": [
+    "Actual Python auth policy/functions; no WebSocket server started.",
+    "No real tokens, signing secrets, files, network, or user configuration accessed.",
+    "Expected issuer/audience cannot be configured in current local policy; other-issuer acceptance is not proof that a configured local issuer was bypassed.",
+    "Rust source requires integer exp, checks issuer/audience only when configured, and defaults to 30 seconds skew. Rust not executed."
+  ]
+}

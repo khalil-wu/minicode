@@ -1,0 +1,98 @@
+{
+  "afterFullClearIndependentCase": {
+    "timeRange": "lastHour",
+    "afterFullClear": true,
+    "returned": true,
+    "storageTrackingSince": 1806999340000,
+    "originFirstSeenAt": {
+      "https://fresh-app.example": 1806999400000
+    },
+    "sessionCalls": []
+  },
+  "issueId": "AUDIT261205-DESK-023",
+  "regressionFrom": "AUDIT261205-DESK-017",
+  "files": {
+    "desktop/embedded-browser-manager.js": "3aab6c4e054db142dabd9b6efe64819f7cda4f6aa271dd41791e944683665ccf",
+    "reference:26.1201.41126:early-bootstrap-916-3539fd2a37f1bebe.js": "315d06c7a77bd4adee6d2c04041650e051449a239bd7bb04624a1dda36f26db2"
+  },
+  "referenceOffsets": {
+    "lCHelperStart": 490085,
+    "lCHelperEnd": 490679,
+    "browsingHistoryServiceStart": 1222729,
+    "browsingHistoryServiceEnd": 1225196
+  },
+  "referenceLastHourCalls": [
+    {
+      "dataTypes": [
+        "siteData",
+        "cache"
+      ],
+      "timeRange": "lastHour"
+    }
+  ],
+  "localBoundedResults": {
+    "lastHour": {
+      "timeRange": "lastHour",
+      "afterFullClear": false,
+      "returned": true,
+      "storageTrackingSince": 1806999400000,
+      "originFirstSeenAt": {
+        "https://fresh-app.example": 1806999400000
+      },
+      "sessionCalls": []
+    },
+    "lastDay": {
+      "timeRange": "lastDay",
+      "afterFullClear": false,
+      "returned": true,
+      "storageTrackingSince": 1806999400000,
+      "originFirstSeenAt": {
+        "https://fresh-app.example": 1806999400000
+      },
+      "sessionCalls": []
+    },
+    "lastWeek": {
+      "timeRange": "lastWeek",
+      "afterFullClear": false,
+      "returned": true,
+      "storageTrackingSince": 1806999400000,
+      "originFirstSeenAt": {
+        "https://fresh-app.example": 1806999400000
+      },
+      "sessionCalls": []
+    },
+    "lastMonth": {
+      "timeRange": "lastMonth",
+      "afterFullClear": false,
+      "returned": true,
+      "storageTrackingSince": 1806999400000,
+      "originFirstSeenAt": {
+        "https://fresh-app.example": 1806999400000
+      },
+      "sessionCalls": []
+    }
+  },
+  "localAllTimePositiveControlCalls": [
+    {
+      "method": "clearData",
+      "options": {
+        "dataTypes": [
+          "fileSystems",
+          "indexedDB",
+          "localStorage",
+          "webSQL",
+          "serviceWorkers",
+          "cache"
+        ]
+      }
+    },
+    {
+      "method": "clearStorageData",
+      "options": {
+        "storages": [
+          "cachestorage"
+        ]
+      }
+    }
+  ]
+}

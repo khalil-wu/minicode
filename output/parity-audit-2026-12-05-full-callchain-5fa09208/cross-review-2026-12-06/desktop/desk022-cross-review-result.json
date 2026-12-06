@@ -1,0 +1,54 @@
+{
+  "issueId": "AUDIT261205-DESK-022",
+  "files": {
+    "desktop/artifact-session-host.js": "314e6deb01edadc01461f15d9b48ad2d7047c0c63ec1c4d0c048a6221e9100bb",
+    "desktop/ipc-handlers.js": "7405f564529d69580173c06731d3770859a68864434a3f028bcd779b3bcf0286",
+    "desktop/security.js": "fa524856039ce8fd1141a2ff01729fd8fd583703e586f2e4fdbbb2644e222014",
+    "reference:26.1201.41126:early-bootstrap-916-3539fd2a37f1bebe.js": "315d06c7a77bd4adee6d2c04041650e051449a239bd7bb04624a1dda36f26db2"
+  },
+  "referencePositiveControl": {
+    "classOffsets": {
+      "start": 3337121,
+      "end": 3344331
+    },
+    "unauthorizedRootError": "Artifact workspace root is not authorized",
+    "escapedFileError": "Artifact file must stay within its workspace root",
+    "authorizedResult": {
+      "status": "ok",
+      "value": null
+    }
+  },
+  "independentBoundaryControls": {
+    "viewerCreateDenied": {
+      "code": "ERR_FORBIDDEN",
+      "message": "Method 'session.create' requires admin token (caller role: viewer)."
+    },
+    "missingParentDenied": {
+      "code": "ERR_SAVE_FAILED",
+      "message": "Target directory does not exist: /uncreated-parent"
+    },
+    "realMainFrameIdentityFixture": true
+  },
+  "standardFsIpcPositiveControl": {
+    "fsReadBlockedError": "File is outside the trusted workspace, MiniCode read-only data, and safe user output folders. Target: /untrusted/secret/payroll.csv",
+    "fsMutationBlockedError": "Path is outside the trusted workspace."
+  },
+  "artifactSessionBypassResults": {
+    "arbitraryReadOutsideTrustedRoots": {
+      "targetPath": "/untrusted/secret/payroll.csv",
+      "leakedHeaderA1": "employee",
+      "leakedValueB2": 250000
+    },
+    "ipcMarkSavedArbitraryWriteOutsideTrustedRoots": {
+      "targetPath": "/untrusted/outside/ipc-created.xlsx",
+      "writtenMagicHex": "504b0304",
+      "writtenByteLength": 2002
+    },
+    "viewerTokenSocketForceOverwriteExistingUntrustedFile": {
+      "targetPath": "/untrusted/outside/victim.xlsx",
+      "originalContent": "ORIGINAL_HOST_FILE_DO_NOT_OVERWRITE",
+      "overwrittenMagicHex": "504b0304",
+      "overwrittenByteLength": 2002
+    }
+  }
+}

@@ -1,0 +1,36 @@
+{
+  "independentReview": {
+    "productionDiffCallbacksExecuted": true,
+    "previewReads": [
+      "src/new-name.ts"
+    ],
+    "line": 2,
+    "queriedLineText": "// Added banner line 3",
+    "fixtureBoundary": "identifier hit test, workspace owner and backend preview/LSP response are fixture; production context-menu/navigation/query/hydration/panel methods execute.",
+    "referenceBoundary": "Codex Desktop reference source only; this is not a Cursor UI verification."
+  },
+  "issueId": "AUDIT261205-FE-035",
+  "hashes": {
+    "frontend/src.v2/panels/DiffPanel.tsx": "b8f254b2622ca01b5b145877ecababc62647e4ba2933a33bf9dea74ef3179c04",
+    "frontend/src.v2/panels/file-viewer-extras.ts": "36398913dd58c51acb7e31d1bd4ba2801e6cea7bc6cf0abb14fdce2a23f9b3e7",
+    "frontend/src.v2/panels/FileViewerLspReferences.tsx": "4a66f57e3869c6df4c877711e334c1f1d7a6900ab1584c25a0c68be7be860fa7",
+    "webview/assets/async/674193.d0196a3384.js": "3576c56dda88fc06246c0f6c3a795d9b7f335d20054141522c2d49b3375461c3"
+  },
+  "reference": {
+    "asarMember": "webview/assets/async/674193.d0196a3384.js",
+    "filterGateOffset": 19566,
+    "filterGateSnippet": ")},ec[5]=eB,ec[6]=i):i=ec[6],eK.sort(i);let eV=\"references\"===ex.kind,eQ=eV&&eK.length>1,eW=eQ&&eK.includes(eL)?eL:\"\";ec[7]!==eW||ec[8]!==eH?(a=\"\"===eW?eH:eH?.f"
+  },
+  "findings": {
+    "leftSideOldLine": 3,
+    "intendedOldSymbol": "legacyHelper",
+    "actualNewLine3AtSameLineNumber": "// Added banner line 3",
+    "mismatchedSymbolResolvedOnNewContent": "banner line ",
+    "sentLspPayloadLine": 2,
+    "sentLspPayloadFirstLineOfContent": "// Added banner line 1",
+    "diffNavUsesOldPath": false,
+    "fabricatedReferenceKindForDestructuringWithoutServerType": "read",
+    "renderedFilterTabCountOnDefinitionAction": 5
+  },
+  "limitations": "Executed production file-viewer-extras.ts and FileViewerLspReferences.tsx in Node VM with in-memory LSP response and verified DiffPanel.tsx lines 1942-2021 plus Codex 26.1201.41126 (build 33981) 674193.d0196a3384.js in memory. No browser DOM or live language server process."
+}
