@@ -209,3 +209,16 @@
 - 主分配未记录frontend1924/2166、core296/545、services1716/1827、desktop0/383；desktop主分配文本全文368，3大文本仅结构、12binary仅资源。4921项仍远未核尽，全文和逐参考行为完成分别统计。
 - 最新coverage SHA、必填字段、行范围全通过；68份JSON可解析，276个真实Markdown本地链接存在，主表计数/优先级对账通过。第三方form-feed按既有Unicode splitlines口径，行内代码正则不误判链接。只读审计不跑无关产品构建。
 - 精确提交本审计目录14个既有文档/coverage和12个新增已确认探针/结果，共26文件；所有临时repo/config fixtures均自动清理。提交前后核对cwd/branch/HEAD/工作树/暂存区，保留产品WIP、旧账修改、他人测试与运行数据。三域提交后解冻继续，不推送、不创建PR。
+
+## 第十一批根独立复核：交接编排、记忆卡权威值、热键生命周期与实时语音旁路
+
+- 本批补记上一会话（`01a246d9` 接续 `01a24523`）在快照 `ef054c79` 上已完成的6项独立复核；对应 `ISSUES.md`（103处）与四域 `coverage.jsonl` 已在提交 `87155817` 落盘，此处补齐主审复核记录与12个被 `.gitignore` 忽略的受控探针/结果文件登记。
+- SVC016：主审读取 `routes_app_tools.py:39–67,114–136`、`codex_app_tools_service.py:910–953`、`conversation_worktree_handoff_service.py` 全文与 `ws/handlers/conversation.py:2666–2950,3000–3170`，对照现装 `400187.2ef54b8a93.js` 完整 `QDwu` UTF-16 `[2641670,2655074)`、`DKhY` `[5756518,5762293)`、`f5n5` `[2640879,2641669)`。`probe_handoff_dispatch.py/.json` 与 `probe_handoff_reference.cjs/.json` 确认本地 HTTP/MCP/self 仅返回 `ready` 而0执行、标准 `operationId` 查询返回 none，参考完整编排经执行消费者结算并拒绝 self；前端 agent 已完成独立交叉复核。参考原生 Git、跨 host 与 UI 未声称动态实测。
+- FE033：独立读 `ComposerExtendedModals.tsx:70–150,225–280`、`ws-outbox.ts`、`ws/handlers/conversation.py:178–194,3950–4030` 及 `probe_memory_card_authority.cjs/.json`，核对现装 `852088.3d517e9177.js` 字符 `256634–263158` 与 `337991.769b9ee7ca.js` 字符 `162235–162556`。确认既有会话 authoritative `disabled` 时卡片仍按全局开关显示 `enabled`，离线发送失败与运行中后端拒绝（0 writes）后仍保留错误乐观显示；草稿正控有效。仅内存 hooks/store/handler fixture，非端到端 WS/DOM 验收。
+- DESK019/020：独立读 `mini-quick-chat.js:247–256,350–470,500–512`、`GeneralTab.tsx:765–835`、`main.js:2184–2190,2669–2701`、`window-manager.js:450–503` 及两份内存探针 `desk019-memory-probe.cjs`/`desk019-memory-result.json`、`desk020-memory-probe.cjs`/`desk020-memory-result.json`；对照现装 `main` SHA `8cf69aecc1b09a8796ae3608ae5843594b2cce7bf2e3a9682527273f20774520` 的 `eta` UTF-16 `[1694629,1695950)` 与 `before-quit` `[4105614,4106506)`。确认显式 `Alt+Space` 被默认冲突回退改绑为 `CommandOrControl+Shift+Space`，以及 `before-quit` 提前注销热键后取消退出未重新注册；窗口、对话框与系统快捷键为内存 fixture。
+- CORE018/019：独立核对 `realtime/runtime.py:83–120,164–170,218–219,394–401`、`realtime/transport.py:178–208,303–310`、`app_server/service.py` 实时入口与前端 `realtime-controller.ts:376–389`，全文阅读 `.tmp/codex-src/codex-rs/core/src/realtime_conversation/sideband.rs`（226行）与 `existing_call.rs`（108行），核对 `realtime_conversation.rs:2880–3093` 及 `realtime_websocket/methods.rs:457–498`。复核 `probe_realtime_transport_lifecycle.py/.json` 八组用例：V2 语音打断停了本地播放但未向上游发送 `conversation.item.truncate`（3个控制组正常）；V3 `existingCall` 停止误发 `session.close` 关闭前端自有通话，且 1011 短暂断连直接终结无退避重连。基于 loopback WS 与合成帧，未连接外部语音服务。
+
+## 第十一批基线快照说明与工作树推进记录
+
+- 当时快照（`87155817` 审计部分）汇总主表103处：32旧遗漏、3漏子场景、68旧项部分重开；6 P1、94 P2、3 P3。四域 coverage 当时记录数为 frontend 319/251、backend-core 403/296、backend-services 194/172、desktop 563/478（跨域去重1118路径，含参考与局部，不代表全量对齐）。
+- 此后当前分支推进至 `HEAD 14611bba`（合入 `4c67cc42..14611bba` 多批修复提交），使已登记 coverage 中270个路径的内容 SHA-256 发生变化（frontend 78、backend-core 65、backend-services 48、desktop 79）。按 `AUDIT_PLAN.md` 规定，源码变更文件不沿用旧 SHA 覆盖率，已登记的103处差距及历史账本未处理项均须在当前 `HEAD 14611bba` 上重新核对真实代码与验收边界，同时继续推进4921项全量清单的逐文件与真实调用链对照。

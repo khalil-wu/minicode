@@ -1,0 +1,57 @@
+{
+  "scope": "Real HTTP/MCP handlers, preflight and repository against a disposable Git repo.\n\nAuth, repository ownership and user preference file paths are fixture boundaries.\nNo real chat, configured worktree, runtime execution or external service is changed.\n",
+  "cases": [
+    {
+      "case": "http_handoff",
+      "status": "ready",
+      "allowed": true,
+      "preflight_called": true,
+      "runtime_calls": [],
+      "new_async_tasks": 0,
+      "destination_created": false,
+      "binding_changed": false,
+      "transcript_messages": 0,
+      "worktree_count": 1,
+      "canonical_operation_id_lookup": "none"
+    },
+    {
+      "case": "mcp_handoff",
+      "status": "ready",
+      "allowed": true,
+      "preflight_called": true,
+      "runtime_calls": [],
+      "new_async_tasks": 0,
+      "destination_created": false,
+      "binding_changed": false,
+      "transcript_messages": 0,
+      "worktree_count": 1,
+      "canonical_operation_id_lookup": "none"
+    },
+    {
+      "case": "self_handoff",
+      "status": "ready",
+      "allowed": true,
+      "preflight_called": true,
+      "runtime_calls": [],
+      "new_async_tasks": 0,
+      "destination_created": false,
+      "binding_changed": false,
+      "transcript_messages": 0,
+      "worktree_count": 1,
+      "canonical_operation_id_lookup": "none"
+    },
+    {
+      "case": "missing_workspace_negative_control",
+      "status": "blocked",
+      "check_codes": [
+        "source.missing"
+      ]
+    }
+  ],
+  "hashes": {
+    "backend/services/codex_app_tools_service.py": "c5bc8bcf5044f716b6bc58eedd22b9c5dc21dac4781e8d3e7892515341286c09",
+    "backend/services/conversation_worktree_handoff_service.py": "dc893a295c6bc94f07c16181c5fab6b9e9e67146bcfbe5863213fccaca05f154",
+    "backend/api/routes_app_tools.py": "69e3edc3b46de4ab6d26281f4c970a1017d8e7acb445d7e455352e0f42fbb702",
+    "backend/plugins/bundled/codex-app-tools/server.mjs": "7cf88f08d7845ed6473461a004596ea94cdbac304c299b76edcc434590e7be4a"
+  }
+}

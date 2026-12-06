@@ -114,3 +114,10 @@
 - SVC015通过真实隔离repo、HTTP handler、运行注册、approval_handler和部分投影提交验证；参考完整等待类内存事件验证。正文例从初版append样本加强为实际commit_turn_projection(partial=True)，复跑仍提前唤醒；没有以手塞record.status制造差异。6本地/5参考情形的验证边界见ISSUES。
 - 继续读取交接WS preflight/execute2666–2785与runtime blocker220–267；服务只做preflight的候选仍需真实执行参考与受控入口确认，尚未登记。run_manager、approval_runtime、agent_runner只计实际片段，run_manager cleanup定义漏的一行已补读，不虚计全文。
 - 第十批根复核FE032、DESK018、model_catalog归属、CORE017两端消费者及probe已读后复跑。源码、内存React/JSX/原生session边界与真实HTTP分开记录；无真实UI截图、用户会话、书签或设置变更。详根REVIEW_LOG。
+
+## 批次 15：跨会话交接执行核验、十一项服务全文与第十一批交叉复核
+
+- 完整逐段读取 `agent_editor_service`（166行）、`projectless_directory_service`（119行）、`git_settings_service`（91行）、`env_vault_service`（51行）、`dictation_history`（84行）、`misc_command_service`（38行）、`replay_service`（199行）、`bedrock_service`（245行）、`llm_settings_service`（154行）、`preview_service`（117行）、`scheduler_service`（241行）共11个服务文件；全部保留 `read-not-compared`，未在逐分支参考核对前宣称已对齐，也没有运行会写入用户设置或调度的生产方法。
+- 合并并登记实际局部阅读范围：`ws/handlers/conversation.py`（220–267、2666–2950、3000–3170、3950–4030）核实已有 UI 交接执行器与记忆模式设置拒绝分支；跨域局部阅读 `ComposerExtendedModals.tsx`（70–150、225–280）、`GeneralTab.tsx`（765–835）、`mini-quick-chat.js`（350–470）用于独立复核 FE033 与 DESK019/020；既有全文 `codex_app_tools_service.py` 与 `conversation_worktree_handoff_service.py` 补充 SVC016 参考与受控验证关联。
+- SVC016 确认：HTTP/MCP 入口经 `codex_app_tools_service.py` 仅调用 `build_handoff_preflight` 并写内存 `_HANDOFF_STATUS`，返回 `ready` 但不调用已有执行链、不消费 `followUpPrompt`、不拒绝 self handoff，标准 `get_handoff_status({operationId})` 也无法查询。现装 26.1123 `400187.2ef54b8a93.js` 的完整 `QDwu`、`DKhY`、`f5n5` 模块已全文读取并在内存 fixture 边界执行对照；前端责任 agent 已独立交叉复核本地与参考两份探针。
+- 主审完成第十一批 FE033、DESK019、DESK020、CORE018、CORE019 的两端消费者源码核对与探针结果复核，详根 `REVIEW_LOG.md`。上一会话中断前 `coverage.jsonl`（累计194条/172唯一路径）与各域 `ISSUES.md` 已在检查点 `87155817` 落盘，本节补齐对应阅读日志及12个受控探针入库登记；随后工作树推进至 `14611bba`，本域过期 SHA 文件与既有问题闭合状态转入下一批逐项重核。
