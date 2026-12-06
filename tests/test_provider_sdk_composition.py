@@ -19,6 +19,7 @@ from backend.config import (
     get_models_source,
 )
 from backend.config_layers import ConfigLayer, ConfigLayerSource, ConfigLayerStack
+from backend.feature_flags import FeatureFlags
 from backend.llm.anthropic_adapter import AnthropicAdapter
 from backend.llm.base import LLMAdapter
 from backend.services import tool_registry_factory
@@ -78,7 +79,8 @@ def test_builtin_anthropic_provider_uses_messages_transport(monkeypatch) -> None
     assert adapter._messages_url() == "https://api.anthropic.com/v1/messages"
 
 
-def test_tool_registry_freezes_workspace_and_config_snapshot(monkeypatch, tmp_path) -> None:
+@pytest.mark.parametrize("version", ["v1", "v2"])
+def test_tool_registry_freezes_workspace_and_config_snapshot(monkeypatch, tmp_path, version) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     foreign_cwd = tmp_path / "foreign"
@@ -87,6 +89,7 @@ def test_tool_registry_freezes_workspace_and_config_snapshot(monkeypatch, tmp_pa
         permissions=PermissionSettings(auto_allow=["read_file"]),
         agent=AgentSettings(max_iterations=17),
         token_budget=TokenBudget(total=91_000),
+        feature_flags=FeatureFlags({"multi_agent_v2": version == "v2"}),
     )
     monkeypatch.chdir(foreign_cwd)
 
@@ -96,20 +99,26 @@ def test_tool_registry_freezes_workspace_and_config_snapshot(monkeypatch, tmp_pa
         config=config,
     )
 
-    task_tool = registry.get_tool("task")
+    spawn_tool = registry.get_tool("spawn_agent" if version == "v2" else "multi_agent_v1__spawn_agent")
+    task_tool = spawn_tool.task_tool
     assert task_tool._resolve_permission_checker()._workspace_root == workspace.resolve()
     assert task_tool._resolve_agent_settings() is config.agent
     assert task_tool._resolve_token_budget() is config.token_budget
-    assert registry.get_tool("fuzzy_search").workspace_root == workspace.resolve()
-    assert registry.get_tool("git_status")._workspace_root == workspace.resolve()
-    assert registry.get_tool("preview_server")._workspace_root == str(workspace.resolve())
     assert task_tool._schema_workspace_root == workspace.resolve()
+    legacy_registry = build_tool_registry(
+        ArtifactStore(storage_dir=tmp_path / "legacy-artifacts"),
+        workspace_root=workspace, config=config, include_legacy_tools=True,
+    )
+    assert legacy_registry.get_tool("fuzzy_search").workspace_root == workspace.resolve()
+    assert legacy_registry.get_tool("git_status")._workspace_root == workspace.resolve()
+    assert legacy_registry.get_tool("preview_server")._workspace_root == str(workspace.resolve())
 
 
-def test_tool_registry_loads_config_once_for_the_composed_workspace(monkeypatch, tmp_path) -> None:
+@pytest.mark.parametrize("version", ["v1", "v2"])
+def test_tool_registry_loads_config_once_for_the_composed_workspace(monkeypatch, tmp_path, version) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    config = _config()
+    config = _config(feature_flags=FeatureFlags({"multi_agent_v2": version == "v2"}))
     loaded: list[object] = []
 
     def load_snapshot(*, cwd=None):
@@ -122,7 +131,8 @@ def test_tool_registry_loads_config_once_for_the_composed_workspace(monkeypatch,
         ArtifactStore(storage_dir=tmp_path / "artifacts"),
         workspace_root=workspace,
     )
-    task_tool = registry.get_tool("task")
+    spawn_tool = registry.get_tool("spawn_agent" if version == "v2" else "multi_agent_v1__spawn_agent")
+    task_tool = spawn_tool.task_tool
     task_tool._resolve_permission_checker()
     task_tool._resolve_agent_settings()
     task_tool._resolve_token_budget()
@@ -306,20 +316,23 @@ def test_ws_model_selection_uses_active_conversation_config(monkeypatch, tmp_pat
     assert session.models_source == "workspace"
 
 
-def test_sdk_session_keeps_commands_across_turns_and_closes_them(tmp_path, monkeypatch):
+@pytest.mark.parametrize("conversation_id", ["", "sdk-conversation-owner"])
+def test_sdk_session_keeps_commands_across_turns_and_closes_them(tmp_path, monkeypatch, conversation_id):
     import shlex
     import sys
     from backend.llm.base import LLMAdapter, StreamEvent, StreamEventType, ToolCallEvent
     from backend.permissions.checker import PermissionChecker
     from backend.tools.command_tool import RunCommandTool
 
-    code = "import time; print('SESSION_PROCESS', flush=True); time.sleep(30)"
+    code = "import sys,time; print('SESSION_STARTED', flush=True); sys.stdin.readline(); print('SESSION_PROCESS', flush=True); time.sleep(30)"
     command = ("& '" + sys.executable.replace("'", "''") + "' -u -c '" + code.replace("'", "''") + "'") if sys.platform == "win32" else shlex.quote(sys.executable) + " -u -c " + shlex.quote(code)
     command_ids = []
+    session_ids = []
     execute = RunCommandTool.execute
     async def capture(self, args, context=None):
         result = await execute(self, args, context)
         command_ids.append(result.runtime_metadata["command_id"])
+        session_ids.append(result.runtime_metadata["unified_exec_output"]["session_id"])
         return result
     monkeypatch.setattr(RunCommandTool, "execute", capture)
 
@@ -329,11 +342,11 @@ def test_sdk_session_keeps_commands_across_turns_and_closes_them(tmp_path, monke
             self.calls += 1
             if self.calls == 1:
                 yield StreamEvent(type=StreamEventType.TOOL_CALL, tool_calls=[ToolCallEvent(
-                    id="sdk-launch", name="run_command", arguments={"command": command, "yield_time_ms": 0},
+                    id="sdk-launch", name="exec_command", arguments={"cmd": command, "tty": True, "yield_time_ms": 0},
                 )])
             elif self.calls == 3:
                 yield StreamEvent(type=StreamEventType.TOOL_CALL, tool_calls=[ToolCallEvent(
-                    id="sdk-monitor", name="monitor", arguments={"command_id": command_ids[0], "cursor": 0, "yield_time_ms": 10000},
+                    id="sdk-monitor", name="write_stdin", arguments={"session_id": session_ids[0], "chars": "continue\n", "yield_time_ms": 250},
                 )])
             else:
                 yield StreamEvent(type=StreamEventType.TEXT_CHUNK, content="Observed session command.")
@@ -354,15 +367,18 @@ def test_sdk_session_keeps_commands_across_turns_and_closes_them(tmp_path, monke
             config=config, workspace_root=tmp_path,
             artifact_store=ArtifactStore(storage_dir=tmp_path / "artifacts"),
             permission_context=permission,
+            metadata={"source": "sdk", "conversation_id": conversation_id},
         ) as session:
             started = await _collect(session.query("Start a command."))
             assert any(event.type == "tool_result" and not event.data["is_error"] for event in started), started
             command_id = command_ids[0]
-            assert session._commands.get_status(command_id, conversation_id="sdk-command-owner").status == "running"
-            events = await _collect(session.query("Read the existing command."))
+            owner = conversation_id or "sdk-command-owner"
+            assert session._commands.get_status(command_id, conversation_id=owner).status == "running"
+            events = await _collect(session.query("Continue the existing command."))
             results = [e.data for e in events if e.type == "tool_result"]
-            assert any("SESSION_PROCESS" in r["summary"] for r in results)
+            assert any("SESSION_PROCESS" in r["summary"] for r in results), results
             assert len(command_ids) == 1
+            assert session._commands.get_status(command_id, conversation_id=owner).status == "running"
         assert not session._commands._processes
-        assert session._commands.list_commands(include_completed=True, conversation_id="sdk-command-owner") == []
+        assert session._commands.list_commands(include_completed=True, conversation_id=owner) == []
     asyncio.run(scenario())
