@@ -254,6 +254,8 @@ async def stream_provider_response(
                     retry_budget_boundary = error_branch.retry_budget_boundary
                     stream_recovery_attempted = error_branch.stream_recovery_attempted
                     if error_branch.action == "retry":
+                        if error_branch.injected_messages:
+                            messages = [*messages, *error_branch.injected_messages]
                         finish_reason = provider_response_phase = ""
                         awaiting_trailing_tool_done = False
                         should_retry = True

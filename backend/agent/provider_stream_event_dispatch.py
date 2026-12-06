@@ -158,6 +158,9 @@ async def dispatch_provider_event(
                 process_event_factory=model_process_text_event,
             ):
                 yield projected
+            mark_completed = getattr(stream_text, "mark_provider_item_completed", None)
+            if callable(mark_completed):
+                mark_completed(item_id=event.item_id)
             if event.provider_items:
                 turn_kernel.observe_completed_assistant_item(event.provider_items[0])
         steer_result = None

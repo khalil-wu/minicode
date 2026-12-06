@@ -57,8 +57,11 @@ from backend.agent.prompting import (
     split_sys_prompt_prefix,
 )
 from backend.llm.errors import (
+    LLMErrorType,
     ProviderErrorType,
+    RESPONSES_CONTENT_FILTER_INCOMPLETE_CODE,
     classify_llm_error,
+    retry_after_from_headers,
     retry_after_from_message,
     retry_after_seconds,
     llm_error_raw as _adapter_error_raw,
@@ -1338,13 +1341,11 @@ def _responses_error_details(
         headers = layer.get("headers")
         if not isinstance(headers, dict):
             continue
-        raw_delay = headers.get("Retry-After", headers.get("retry-after"))
-        if raw_delay is None:
+        header_delay = retry_after_from_headers(headers, default=None)
+        if header_delay is None:
             continue
-        try:
-            details["retry_after_seconds"] = max(0.0, float(str(raw_delay).strip()))
-        except (TypeError, ValueError):
-            continue
+        details["retry_after_seconds"] = header_delay
+        details["retry_after_source"] = "header"
         break
 
     message = str(details.get("message") or "").strip()
@@ -1357,12 +1358,11 @@ def _responses_error_details(
     details["message"] = message
     if "retry_after_seconds" not in details:
         code_norm = str(details.get("code") or "").strip().lower()
-        if code_norm in {"rate_limit_exceeded", "slow_down"} or "try again in" in message.lower():
-            from backend.llm.errors import retry_after_from_message
-
+        if code_norm in {"rate_limit_exceeded", "slow_down"}:
             stated = retry_after_from_message(message, default=None)
             if stated is not None:
                 details["retry_after_seconds"] = stated
+                details["retry_after_source"] = "rate_limit_message"
     return message, details
 
 
@@ -1370,7 +1370,12 @@ _RESPONSES_TERMINAL_FAILURE_CODES = frozenset({
     "context_length_exceeded", "insufficient_quota", "credit_balance_exhausted",
     "organization_spend_limit_exceeded", "project_spend_limit_exceeded", "usage_not_included",
     "budget_reached", "flex_unavailable",
-    "cyber_policy", "bio_policy", "misalignment_policy_violation", "invalid_prompt",
+    "cyber_policy", "bio_policy", "misalignment_policy_violation", "content_policy_violation",
+    "inference_hook_denied", "invalid_prompt",
+    "invalid_access_program", "unsupported_access_program", "access_program_not_enabled",
+    "model_not_found",
+    "audio_too_large", "audio_too_short", "invalid_audio", "invalid_audio_data",
+    "invalid_audio_format", "missing_audio_sample_rate",
 })
 
 
@@ -1382,50 +1387,149 @@ def _responses_error_event_raw(
     provider: str = "openai_responses",
 ) -> tuple[str, dict[str, Any]]:
     message, details = _responses_error_details(error, fallback=fallback)
-    classification_parts = [
-        str(details.get(key) or "") for key in ("message", "code", "type")
-    ]
-    for key in ("status", "status_code"):
-        value = details.get(key)
-        if value is not None:
-            classification_parts.append(f"status={value}")
-    classification_input = " ".join(classification_parts)
-    classification = classify_llm_error(classification_input)
-    provider_error_type = classification.provider_error_type
-    if (event_type == "response.failed" and not classification.fatal
-            and provider_error_type is ProviderErrorType.UNKNOWN
-            and str(details.get("code") or "").strip() not in _RESPONSES_TERMINAL_FAILURE_CODES):
-        # A failed response with an unrecognized or missing code is a stream
-        # failure the provider may not repeat; retry it with backoff rather
-        # than ending the turn.
-        provider_error_type = ProviderErrorType.NETWORK
-    raw: dict[str, Any] = {
-        "provider": provider,
-        "event_type": event_type,
-        "provider_error_type": provider_error_type,
-        "error_type": classification.error_type,
-    }
     provider_error_code = str(details.get("code") or "").strip()
+    code_norm = provider_error_code.lower()
     provider_error_schema_type = str(details.get("type") or "").strip()
     status_value = details.get("status_code")
     if status_value is None:
         status_value = details.get("status")
+    parsed_status: int | None = None
     try:
-        if status_value is not None:
-            raw["status_code"] = int(status_value)
+        if status_value is not None and not isinstance(status_value, bool):
+            parsed_status = int(status_value)
     except (TypeError, ValueError):
-        pass
+        parsed_status = None
+
+    # Codex `responses_error.rs` classifies `response.failed` strictly by its
+    # structured error code rather than letting prose ("Rate limit reached.
+    # Please try again in 1s.") change type or fabricate server retry delays.
+    structured_override: tuple[ProviderErrorType, LLMErrorType, bool] | None = None
+    if code_norm == "policy_capacity_unavailable":
+        structured_override = (ProviderErrorType.POLICY_CAPACITY_UNAVAILABLE, LLMErrorType.API, False)
+    elif code_norm == "server_is_overloaded":
+        structured_override = (ProviderErrorType.BUSY, LLMErrorType.API, False)
+    elif code_norm in {"rate_limit_exceeded", "slow_down"}:
+        structured_override = (ProviderErrorType.RATE_LIMIT, LLMErrorType.API, False)
+    elif code_norm == "flex_unavailable":
+        structured_override = (ProviderErrorType.FLEX_UNAVAILABLE, LLMErrorType.API, True)
+    elif code_norm == "context_length_exceeded":
+        structured_override = (ProviderErrorType.PROMPT_TOO_LONG, LLMErrorType.PROMPT_TOO_LONG, True)
+    elif code_norm in {
+        "insufficient_quota",
+        "credit_balance_exhausted",
+        "organization_spend_limit_exceeded",
+        "project_spend_limit_exceeded",
+        "usage_not_included",
+        "budget_reached",
+        "usage_limit_reached",
+        "billing_error",
+    }:
+        structured_override = (ProviderErrorType.BILLING, LLMErrorType.BILLING, True)
+    elif code_norm in {
+        "invalid_api_key",
+        "authentication_error",
+        "unauthorized",
+        "auth_error",
+    }:
+        structured_override = (ProviderErrorType.AUTH, LLMErrorType.AUTH, True)
+    elif code_norm in {
+        "convert_request_failed",
+        "tool_schema_invalid",
+    }:
+        structured_override = (ProviderErrorType.PROTOCOL, LLMErrorType.PROVIDER_PROTOCOL, True)
+    elif code_norm in {
+        "cyber_policy",
+        "bio_policy",
+        "misalignment_policy_violation",
+        "content_policy_violation",
+        "inference_hook_denied",
+        "access_program_not_enabled",
+    }:
+        structured_override = (ProviderErrorType.BLOCKED, LLMErrorType.BLOCKED, True)
+    elif code_norm in {
+        "invalid_prompt",
+        "invalid_access_program",
+        "unsupported_access_program",
+        "audio_too_large",
+        "audio_too_short",
+        "invalid_audio",
+        "invalid_audio_data",
+        "invalid_audio_format",
+        "missing_audio_sample_rate",
+    }:
+        structured_override = (ProviderErrorType.BLOCKED, LLMErrorType.API, True)
+    elif code_norm in {"model_not_found", "invalid_model"}:
+        structured_override = (ProviderErrorType.MODEL, LLMErrorType.MODEL, True)
+    elif code_norm in {"content_filter", "safety_filter"}:
+        structured_override = (ProviderErrorType.CONTENT_FILTER, LLMErrorType.BLOCKED, True)
+    elif code_norm in {
+        "server_error",
+        "internal_error",
+        "service_unavailable",
+        "websocket_connection_limit_reached",
+    }:
+        structured_override = (ProviderErrorType.NETWORK, LLMErrorType.API, False)
+
+    is_terminal_override = False
+    if structured_override is not None:
+        provider_error_type, error_type, is_terminal_override = structured_override
+    elif event_type == "response.failed" and code_norm and parsed_status not in {401, 402, 403, 407}:
+        # Unknown structured codes on response.failed remain retryable stream
+        # errors (Codex ApiError::Retryable); prose inside `message` must not
+        # reclassify them into rate_limit or busy. Still honor fatal schema
+        # types or codes recognized without relying on free-form prose.
+        structural_parts = [code_norm, provider_error_schema_type]
+        if parsed_status is not None:
+            structural_parts.append(f"status={parsed_status}")
+        structural_classification = classify_llm_error(" ".join(p for p in structural_parts if p))
+        if structural_classification.fatal:
+            provider_error_type = structural_classification.provider_error_type
+            error_type = structural_classification.error_type
+            is_terminal_override = True
+        else:
+            provider_error_type = ProviderErrorType.NETWORK
+            error_type = LLMErrorType.API
+    else:
+        classification_parts = [
+            str(details.get(key) or "") for key in ("message", "code", "type")
+        ]
+        if parsed_status is not None:
+            classification_parts.append(f"status={parsed_status}")
+        classification_input = " ".join(classification_parts)
+        classification = classify_llm_error(classification_input)
+        provider_error_type = classification.provider_error_type
+        error_type = classification.error_type
+        if (
+            event_type == "response.failed"
+            and not classification.fatal
+            and provider_error_type is ProviderErrorType.UNKNOWN
+            and code_norm not in _RESPONSES_TERMINAL_FAILURE_CODES
+        ):
+            # A failed response with an unrecognized or missing code is a stream
+            # failure the provider may not repeat; retry it with backoff rather
+            # than ending the turn.
+            provider_error_type = ProviderErrorType.NETWORK
+
+    raw: dict[str, Any] = {
+        "provider": provider,
+        "event_type": event_type,
+        "provider_error_type": provider_error_type,
+        "error_type": error_type,
+    }
+    if parsed_status is not None:
+        raw["status_code"] = parsed_status
     if provider_error_code:
         raw["provider_error_code"] = provider_error_code
     if provider_error_schema_type:
         raw["provider_error_schema_type"] = provider_error_schema_type
     if message:
         raw["provider_error_message"] = message
-    stated_delay = details.get("retry_after_seconds")
-    if stated_delay is None and message:
-        stated_delay = retry_after_from_message(message, default=None)
+    stated_delay = None if is_terminal_override else details.get("retry_after_seconds")
     if stated_delay is not None:
         raw["retry_after_seconds"] = stated_delay
+        retry_source = str(details.get("retry_after_source") or "").strip()
+        if retry_source:
+            raw["retry_after_source"] = retry_source
     raw["provider_error"] = details
     return message, raw
 
@@ -2544,6 +2648,7 @@ class OpenAIAdapter(LLMAdapter):
         self._retain_client_developer_messages = False
         self._retain_client_tool_outputs = True
         self._interrupt_on_cancel = False
+        self._interrupt_on_cancel_configured = False
         self._session_warmups: dict[tuple[str, ...], tuple[asyncio.Task, float, str]] = {}
         self._session_warmup_tasks: dict[asyncio.Task, tuple[str, ...]] = {}
         self._http_client: httpx.AsyncClient | None = http_client
@@ -2577,11 +2682,19 @@ class OpenAIAdapter(LLMAdapter):
 
     def configure_interrupt_on_cancel(self, enabled: bool) -> None:
         self._interrupt_on_cancel = bool(enabled)
+        self._interrupt_on_cancel_configured = True
 
     def _interrupt_on_cancel_enabled(self, metadata: Mapping[str, Any] | None = None) -> bool:
         if isinstance(metadata, Mapping) and isinstance(metadata.get("interrupt_on_cancel"), bool):
             return bool(metadata["interrupt_on_cancel"])
         return bool(self._interrupt_on_cancel)
+
+    def _ws_interrupt_on_cancel_enabled(self, metadata: Mapping[str, Any] | None = None) -> bool:
+        if isinstance(metadata, Mapping) and isinstance(metadata.get("interrupt_on_cancel"), bool):
+            return bool(metadata["interrupt_on_cancel"])
+        if self._interrupt_on_cancel_configured:
+            return bool(self._interrupt_on_cancel)
+        return True
 
     async def _cancel_responses_http_in_flight(
         self,
@@ -3819,6 +3932,7 @@ class OpenAIAdapter(LLMAdapter):
             self._remember_responses_turn_state(metadata, response_headers)
             await emit_provider_lifecycle_response(metadata, status, response_headers)
         if not request.pool.http_only:
+            interrupt_on_cancel = self._ws_interrupt_on_cancel_enabled(metadata)
             events = request.events(
                 sent_payload, url=ws_url, headers=headers,
                 proxy=None,
@@ -3826,6 +3940,7 @@ class OpenAIAdapter(LLMAdapter):
                     destination.replace("wss://", "https://", 1).replace("ws://", "http://", 1), self._settings.proxy_mode) or None,
                 wire_payload_sink=wire_payload_sink, on_handshake=handshake,
                 open_timeout=self._websocket_connect_timeout_seconds,
+                interrupt_on_cancel=interrupt_on_cancel,
             )
             response_completed = False
             try:
@@ -3839,7 +3954,7 @@ class OpenAIAdapter(LLMAdapter):
                 return
             except asyncio.CancelledError:
                 if not response_completed:
-                    if self._interrupt_on_cancel_enabled(metadata):
+                    if interrupt_on_cancel:
                         try:
                             await asyncio.shield(request.interrupt(ack_timeout=1.0))
                         except BaseException:
@@ -4652,7 +4767,12 @@ class OpenAIAdapter(LLMAdapter):
             recovered: list[StreamEvent] = []
             consumed_chars = len(full_text)
             terminal_offset = 0
-            for segment in segments:
+            last_index_by_item: dict[str, int] = {}
+            for seg_index, segment in enumerate(segments):
+                seg_item_id = str(segment["item_id"] or "")
+                if seg_item_id:
+                    last_index_by_item[seg_item_id] = seg_index
+            for seg_index, segment in enumerate(segments):
                 text = str(segment["text"])
                 segment_end = terminal_offset + len(text)
                 if consumed_chars >= segment_end:
@@ -4663,6 +4783,7 @@ class OpenAIAdapter(LLMAdapter):
                 if not missing:
                     continue
                 phase = str(segment["phase"] or "")
+                seg_item_id = str(segment["item_id"] or "")
                 raw_text = _raw_text_delta_metadata(
                     "openai_responses",
                     message_phase=phase,
@@ -4677,7 +4798,7 @@ class OpenAIAdapter(LLMAdapter):
                         content=missing,
                         raw=raw_text,
                         phase=phase,
-                        item_id=str(segment["item_id"] or ""),
+                        item_id=seg_item_id,
                         content_index=(
                             segment["content_index"]
                             if isinstance(segment["content_index"], int)
@@ -4686,6 +4807,20 @@ class OpenAIAdapter(LLMAdapter):
                         content_kind=content_kind,
                     )
                 )
+                if (
+                    len(last_index_by_item) > 1
+                    and seg_item_id
+                    and last_index_by_item.get(seg_item_id) == seg_index
+                ):
+                    recovered.append(
+                        StreamEvent(
+                            type=StreamEventType.TEXT_CHUNK,
+                            phase=phase,
+                            item_id=seg_item_id,
+                            content_kind=content_kind,
+                            lifecycle="item_completed",
+                        )
+                    )
             return recovered
 
         def terminal_response_reasoning_events(
@@ -4765,6 +4900,7 @@ class OpenAIAdapter(LLMAdapter):
                 )
             return recovered
 
+        expected_response_id = ""
         try:
             async for event in stream:
                 # Hooks and continuation selection have run in the transport.
@@ -4802,7 +4938,45 @@ class OpenAIAdapter(LLMAdapter):
                         yield StreamEvent(type=StreamEventType.ERROR, content=message, raw=raw)
                         return
                     continue
-                response_usage = _get_attr_or_item(_get_attr_or_item(event, "response", None), "usage", None)
+                event_response_obj = _get_attr_or_item(event, "response", None)
+                event_response_id = str(
+                    _get_attr_or_item(event_response_obj, "id", "") or ""
+                ).strip()
+                if event_response_id:
+                    if event_type in {"response.created", "response.in_progress"}:
+                        if not expected_response_id:
+                            expected_response_id = event_response_id
+                        elif expected_response_id != event_response_id:
+                            yield StreamEvent(
+                                type=StreamEventType.ERROR,
+                                content="Responses API stream switched response_id mid-response.",
+                                raw={
+                                    "provider": "openai_responses",
+                                    "provider_error_type": "network",
+                                    "error_type": "api",
+                                    "event_type": event_type,
+                                    "protocol_error_code": "response_id_mismatch",
+                                },
+                            )
+                            return
+                    elif (
+                        event_type in {"response.completed", "response.incomplete", "response.failed"}
+                        and expected_response_id
+                        and event_response_id != expected_response_id
+                    ):
+                        yield StreamEvent(
+                            type=StreamEventType.ERROR,
+                            content="Responses API terminal event response_id did not match the active response.",
+                            raw={
+                                "provider": "openai_responses",
+                                "provider_error_type": "network",
+                                "error_type": "api",
+                                "event_type": event_type,
+                                "protocol_error_code": "response_id_mismatch",
+                            },
+                        )
+                        return
+                response_usage = _get_attr_or_item(event_response_obj, "usage", None)
                 if response_usage is not None:
                     usage = usage_info_from_openai(response_usage)
                     raw_done["usage"] = _raw_usage_metadata(response_usage)
@@ -5390,10 +5564,59 @@ class OpenAIAdapter(LLMAdapter):
                         completed_message = _responses_provider_items_from_response(
                             {"output": [item]}, include_messages=True,
                         )[0]
+                        msg_item_id = str(_get_attr_or_item(item, "id", "") or "").strip()
+                        msg_phase = str(_get_attr_or_item(item, "phase", "") or "").strip()
+                        msg_content = _get_attr_or_item(item, "content", []) or []
+                        if isinstance(msg_content, list):
+                            for content_index, part in enumerate(msg_content):
+                                part_type = str(_get_attr_or_item(part, "type", "") or "")
+                                if part_type in {"output_text", "text"}:
+                                    part_text = _get_attr_or_item(part, "text", "")
+                                    part_kind = "text"
+                                elif part_type == "refusal":
+                                    part_text = _get_attr_or_item(part, "refusal", "")
+                                    part_kind = "refusal"
+                                else:
+                                    continue
+                                if not isinstance(part_text, str) or not part_text:
+                                    continue
+                                part_key = (
+                                    f"item:{msg_item_id}:content:{content_index}"
+                                    if msg_item_id
+                                    else (
+                                        f"output:{output_index_value}:content:{content_index}"
+                                        if output_index_value is not None
+                                        else f"content:{content_index}"
+                                    )
+                                )
+                                recovered_text = reconcile_terminal_text(
+                                    part_key,
+                                    part_text,
+                                    event_type=event_type,
+                                    terminal=True,
+                                )
+                                if recovered_text:
+                                    full_text += recovered_text
+                                    raw_text = _raw_text_delta_metadata(
+                                        "openai_responses",
+                                        message_phase=msg_phase,
+                                    )
+                                    raw_text["recovered_from"] = event_type
+                                    if part_kind == "refusal":
+                                        raw_text["provider_refusal"] = True
+                                    yield StreamEvent(
+                                        type=StreamEventType.TEXT_CHUNK,
+                                        content=recovered_text,
+                                        raw=raw_text,
+                                        phase=msg_phase,
+                                        item_id=msg_item_id,
+                                        content_index=content_index,
+                                        content_kind=part_kind,
+                                    )
                         yield StreamEvent(
                             type=StreamEventType.TEXT_CHUNK,
-                            phase=str(_get_attr_or_item(item, "phase", "") or ""),
-                            item_id=str(_get_attr_or_item(item, "id", "") or ""),
+                            phase=msg_phase,
+                            item_id=msg_item_id,
                             content_kind="text",
                             lifecycle="item_completed",
                             provider_items=[completed_message],
@@ -5720,19 +5943,28 @@ class OpenAIAdapter(LLMAdapter):
                             full_text += recovered_event.content
                             yield recovered_event
                         break
+                    incomplete_raw: dict[str, Any] = {
+                        "provider": "openai_responses",
+                        "model": raw_done["model"],
+                        "event_type": event_type,
+                        "finish_reason": finish_reason,
+                        "output_items": output_items,
+                        "safety": _provider_trace_safety(output_items),
+                    }
+                    if finish_reason.strip().lower() == "content_filter":
+                        incomplete_raw.update(
+                            {
+                                "provider_error_type": ProviderErrorType.CONTENT_FILTER.value,
+                                "provider_error_code": RESPONSES_CONTENT_FILTER_INCOMPLETE_CODE,
+                                "error_type": LLMErrorType.BLOCKED.value,
+                            }
+                        )
                     yield StreamEvent(
                         type=StreamEventType.ERROR,
                         content=(
                             f"Incomplete response returned, reason: {finish_reason}"
                         ),
-                        raw={
-                            "provider": "openai_responses",
-                            "model": raw_done["model"],
-                            "event_type": event_type,
-                            "finish_reason": finish_reason,
-                            "output_items": output_items,
-                            "safety": _provider_trace_safety(output_items),
-                        },
+                        raw=incomplete_raw,
                     )
                     return
                 elif event_type == "response.failed":
@@ -7083,6 +7315,7 @@ class OpenAIAdapter(LLMAdapter):
                     for key in (
                         "status_code",
                         "retry_after_seconds",
+                        "retry_after_source",
                         "provider_error_type",
                         "provider_error_code",
                         "provider_error_schema_type",

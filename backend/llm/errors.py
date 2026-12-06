@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import math
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
@@ -140,6 +142,7 @@ class ProviderErrorType(StrEnum):
     UNSUPPORTED_CAPABILITY = "unsupported_capability"
     RATE_LIMIT = "rate_limit"
     FLEX_UNAVAILABLE = "flex_unavailable"
+    POLICY_CAPACITY_UNAVAILABLE = "policy_capacity_unavailable"
     BUSY = "busy"
     NETWORK = "network"
     APPLICATION_NETWORK = "application_network"
@@ -208,6 +211,62 @@ def is_context_overflow_text(message: str | BaseException | None) -> bool:
         return False
     return any(pattern.search(text) for pattern in _CONTEXT_OVERFLOW_PATTERNS)
 
+RESPONSES_CONTENT_FILTER_INCOMPLETE_CODE = "response_incomplete_content_filter"
+_RATE_LIMIT_MESSAGE_CODES = frozenset({"rate_limit_exceeded", "slow_down"})
+_TERMINAL_POLICY_ERROR_CODES = frozenset(
+    {
+        "content_policy_violation",
+        "cyber_policy",
+        "bio_policy",
+        "misalignment_policy_violation",
+        "inference_hook_denied",
+        "access_program_not_enabled",
+    }
+)
+_TERMINAL_REQUEST_ERROR_CODES = frozenset(
+    {
+        "invalid_prompt",
+        "invalid_access_program",
+        "unsupported_access_program",
+        "audio_too_large",
+        "audio_too_short",
+        "invalid_audio",
+        "invalid_audio_data",
+        "invalid_audio_format",
+        "missing_audio_sample_rate",
+    }
+)
+_QUOTA_TERMINAL_ERROR_CODES = frozenset(
+    {
+        "insufficient_quota",
+        "credit_balance_exhausted",
+        "organization_spend_limit_exceeded",
+        "project_spend_limit_exceeded",
+        "usage_not_included",
+        "quota_exceeded",
+        "billing_error",
+        "usage_limit_reached",
+        "budget_reached",
+    }
+)
+
+
+def is_responses_content_filter_incomplete_text(
+    message: str | BaseException | None,
+) -> bool:
+    """Whether the failure is specifically a Responses ``response.incomplete`` content_filter."""
+    status_codes = _extract_status_codes(message)
+    if 400 in status_codes or 403 in status_codes:
+        return False
+    text = _normalize_error_text(message)
+    if not text:
+        return False
+    return (
+        f"provider_error_code={RESPONSES_CONTENT_FILTER_INCOMPLETE_CODE}" in text
+        or "incomplete response returned, reason: content_filter" in text
+    )
+
+
 def classify_llm_error(message: str | BaseException | None) -> LLMErrorClassification:
     text = _normalize_error_text(message)
     if "provider_error_type=application_network" in text:
@@ -225,6 +284,60 @@ def classify_llm_error(message: str | BaseException | None) -> LLMErrorClassific
     # Subscription/workspace exhaustion is terminal even with transport 429.
     if re.search(r"\b(?:workspace_(?:owner|member)_)?usage_limit_reached\b", text):
         return LLMErrorClassification(True, False, "billing", "billing")
+
+    # Structured capacity codes take precedence over generic HTTP 5xx->network
+    # classification, matching Codex's api_bridge (503 + capacity code stays a
+    # capacity failure that only retries with server Retry-After).
+    if (
+        "provider_error_code=policy_capacity_unavailable" in text
+        or "provider_error_type=policy_capacity_unavailable" in text
+        or re.search(r"\bpolicy_capacity_unavailable\b", text)
+    ):
+        return LLMErrorClassification(
+            fatal=False,
+            retryable=True,
+            error_type="api",
+            provider_error_type="policy_capacity_unavailable",
+        )
+    if "provider_error_code=server_is_overloaded" in text:
+        return LLMErrorClassification(
+            fatal=False,
+            retryable=True,
+            error_type="api",
+            provider_error_type="busy",
+        )
+
+    # Specific Responses `response.incomplete` with `reason="content_filter"`
+    # maps to Codex `ApiError::ContentFilter` (bounded retry with safety
+    # guidance), distinct from terminal policy denials (400/403/policy codes).
+    if is_responses_content_filter_incomplete_text(message):
+        return LLMErrorClassification(
+            fatal=False,
+            retryable=True,
+            error_type="blocked",
+            provider_error_type="content_filter",
+        )
+
+    if re.search(
+        r"\b(?:content_policy_violation|cyber_policy|bio_policy|misalignment_policy_violation|inference_hook_denied|access_program_not_enabled)\b",
+        text,
+    ):
+        return LLMErrorClassification(
+            fatal=True,
+            retryable=False,
+            error_type="blocked",
+            provider_error_type="blocked",
+        )
+    if re.search(
+        r"\b(?:invalid_prompt|invalid_access_program|unsupported_access_program)\b",
+        text,
+    ):
+        return LLMErrorClassification(
+            fatal=True,
+            retryable=False,
+            error_type="api",
+            provider_error_type="blocked",
+        )
 
     if (
         "provider_error_type=protocol" in text
@@ -504,6 +617,130 @@ def retry_after_from_message(text: str | None, *, maximum: float = float("inf"),
     return max(0.0, min(value, max(0.0, float(maximum))))
 
 
+def _parse_retry_after_header_value(
+    raw: Any,
+    *,
+    limit: float = float("inf"),
+) -> float | None:
+    if raw is None or isinstance(raw, bool):
+        return None
+    while isinstance(raw, list):
+        raw = raw[0] if raw else None
+    if raw is None or isinstance(raw, bool):
+        return None
+    text = str(raw).strip()
+    if not text:
+        return None
+    try:
+        seconds = float(text)
+    except (TypeError, ValueError):
+        try:
+            target = parsedate_to_datetime(text)
+            if target.tzinfo is None:
+                target = target.replace(tzinfo=UTC)
+            delay = (target - datetime.now(UTC)).total_seconds()
+            if not math.isfinite(delay):
+                return None
+            return max(0.0, min(delay, limit))
+        except (TypeError, ValueError, OverflowError):
+            return None
+    if not math.isfinite(seconds):
+        return None
+    return max(0.0, min(seconds, limit))
+
+
+def retry_after_from_headers(
+    headers: Any,
+    *,
+    maximum: float = float("inf"),
+    default: float | None = None,
+) -> float | None:
+    """Extract an RFC 9110 ``Retry-After`` delay from a header mapping."""
+    if headers is None:
+        return default
+    limit = max(0.0, float(maximum))
+    raw = None
+    if isinstance(headers, Mapping):
+        for key, value in headers.items():
+            if isinstance(key, str) and key.lower() == "retry-after":
+                raw = value
+                break
+    else:
+        getter = getattr(headers, "get", None)
+        if callable(getter):
+            try:
+                raw = getter("retry-after")
+                if raw is None:
+                    raw = getter("Retry-After")
+            except (AttributeError, TypeError):
+                raw = None
+    parsed = _parse_retry_after_header_value(raw, limit=limit)
+    return parsed if parsed is not None else default
+
+
+def _item_allows_message_retry_after(item: str | BaseException, details: dict[str, Any]) -> bool:
+    """Only rate-limit codes (or HTTP 429) may derive retry delays from prose."""
+    code = str(details.get("code") or "").strip().casefold()
+    if code:
+        return code in _RATE_LIMIT_MESSAGE_CODES
+    if isinstance(item, BaseException):
+        for attr in ("provider_error_code", "code"):
+            attr_code = str(getattr(item, attr, "") or "").strip().casefold()
+            if attr_code:
+                return attr_code in _RATE_LIMIT_MESSAGE_CODES
+        provider_kind = str(getattr(item, "provider_error_type", "") or "").strip().casefold()
+        if provider_kind:
+            return provider_kind == ProviderErrorType.RATE_LIMIT.value
+        status = llm_error_status_code(item, allow_text=False)
+        if status is not None:
+            return status == 429
+    return False
+
+
+def retry_after_with_source(
+    message: str | BaseException | None,
+    *,
+    maximum: float = float("inf"),
+    default: float | None = None,
+) -> tuple[float | None, str]:
+    """Return ``(delay_seconds, source)`` honoring Codex Retry-After provenance.
+
+    ``source`` is one of ``"header"``, ``"rate_limit_message"``, ``"direct"``,
+    or ``""`` when no valid advice is present.
+    """
+    limit = max(0.0, float(maximum))
+    for item in _error_chain(message):
+        direct = getattr(item, "retry_after_seconds", None)
+        if direct is not None and not isinstance(direct, bool):
+            try:
+                seconds = float(direct)
+                if math.isfinite(seconds):
+                    source = str(getattr(item, "retry_after_source", "") or "header").strip() or "header"
+                    return max(0.0, min(seconds, limit)), source
+            except (TypeError, ValueError):
+                pass
+        response = getattr(item, "response", None)
+        headers = getattr(response, "headers", None)
+        if headers is None:
+            headers = getattr(item, "headers", None)
+        header_delay = retry_after_from_headers(headers, maximum=limit, default=None)
+        if header_delay is not None:
+            return header_delay, "header"
+    for item in _error_chain(message):
+        body = _provider_response_body(item) if isinstance(item, BaseException) else str(item or "")
+        details = _provider_error_body_details(body)
+        if not _item_allows_message_retry_after(item, details):
+            continue
+        stated = retry_after_from_message(
+            details.get("message") or body,
+            maximum=limit,
+            default=None,
+        )
+        if stated is not None:
+            return stated, "rate_limit_message"
+    return default, ""
+
+
 def retry_after_seconds(
     message: str | BaseException | None,
     *,
@@ -514,52 +751,11 @@ def retry_after_seconds(
 
     Both the delay-seconds and HTTP-date forms from RFC 9110 are supported.
     Absence and an expired/zero deadline remain distinct when default=None.
+    Prose fallback ("try again in ...") is restricted to rate-limit errors.
     The request owner's existing turn deadline bounds the selected wait.
     """
-
-    limit = max(0.0, float(maximum))
-    for item in _error_chain(message):
-        direct = getattr(item, "retry_after_seconds", None)
-        if direct is not None:
-            try:
-                return max(0.0, min(float(direct), limit))
-            except (TypeError, ValueError):
-                pass
-        response = getattr(item, "response", None)
-        headers = getattr(response, "headers", None)
-        if headers is None:
-            headers = getattr(item, "headers", None)
-        raw = None
-        if headers is not None:
-            try:
-                raw = headers.get("retry-after")
-                if raw is None:
-                    raw = headers.get("Retry-After")
-            except (AttributeError, TypeError):
-                raw = None
-        if raw is None:
-            continue
-        try:
-            return max(0.0, min(float(raw), limit))
-        except (TypeError, ValueError):
-            try:
-                target = parsedate_to_datetime(str(raw))
-                if target.tzinfo is None:
-                    target = target.replace(tzinfo=UTC)
-                delay = (target - datetime.now(UTC)).total_seconds()
-                return max(0.0, min(delay, limit))
-            except (TypeError, ValueError, OverflowError):
-                continue
-    for item in _error_chain(message):
-        body = _provider_response_body(item) if isinstance(item, BaseException) else str(item or "")
-        stated = retry_after_from_message(
-            _provider_error_body_details(body).get("message") or body,
-            maximum=limit,
-            default=None,
-        )
-        if stated is not None:
-            return stated
-    return default
+    delay, _ = retry_after_with_source(message, maximum=maximum, default=default)
+    return delay
 
 _PROVIDER_SECRET_TEXT_RE = re.compile(
     r"(?i)"
@@ -646,13 +842,39 @@ def _structured_provider_error_signal(
         code = str(details.get("code") or "").strip().casefold()
         schema_type = str(details.get("type") or "").strip().casefold()
         signal = f"{code} {schema_type}"
+        if code == "policy_capacity_unavailable":
+            return LLMErrorClassification(
+                False,
+                True,
+                "api",
+                "policy_capacity_unavailable",
+            )
+        if code == "server_is_overloaded":
+            return LLMErrorClassification(False, True, "api", "busy")
+        if code in _TERMINAL_POLICY_ERROR_CODES:
+            return LLMErrorClassification(True, False, "blocked", "blocked")
+        if code in _TERMINAL_REQUEST_ERROR_CODES:
+            return LLMErrorClassification(True, False, "api", "blocked")
         if any(token in signal for token in ("convert_request_failed", "tool_schema_invalid")):
             return LLMErrorClassification(True, False, "provider_protocol", "protocol")
         if any(token in signal for token in ("invalid_api_key", "authentication_error", "unauthorized")):
             return LLMErrorClassification(True, False, "auth", "auth")
         if any(token in signal for token in ("flex_unavailable",)):
             return LLMErrorClassification(True, False, "api", "flex_unavailable")
-        if any(token in signal for token in ("insufficient_quota", "quota_exceeded", "billing_error", "usage_limit_reached", "budget_reached")):
+        if code in _QUOTA_TERMINAL_ERROR_CODES or any(
+            token in signal
+            for token in (
+                "insufficient_quota",
+                "credit_balance_exhausted",
+                "organization_spend_limit_exceeded",
+                "project_spend_limit_exceeded",
+                "usage_not_included",
+                "quota_exceeded",
+                "billing_error",
+                "usage_limit_reached",
+                "budget_reached",
+            )
+        ):
             return LLMErrorClassification(True, False, "billing", "billing")
         if any(token in signal for token in ("rate_limit", "rate_limited", "too_many_requests", "slow_down")):
             return LLMErrorClassification(False, True, "api", "rate_limit")
@@ -697,12 +919,14 @@ def llm_error_raw(exc: BaseException, provider: str) -> dict[str, Any]:
     status = llm_error_status_code(exc, allow_text=False)
     if status is not None:
         raw["status_code"] = status
-    retry_after = retry_after_seconds(
+    retry_after, retry_after_source = retry_after_with_source(
         exc,
         default=None,
     )
     if retry_after is not None:
         raw["retry_after_seconds"] = retry_after
+        if retry_after_source:
+            raw["retry_after_source"] = retry_after_source
     body_details = _provider_error_body_details(_provider_response_body(exc))
     provider_error_code = str(body_details.get("code") or "").strip()
     provider_error_schema_type = str(body_details.get("type") or "").strip()
@@ -862,6 +1086,8 @@ def sanitize_llm_error_message(
     if kind == "unknown" and status_code == 400 and provider_error_message:
         return f"模型请求被拒绝（HTTP 400）：{provider_error_message}"
     suffix = _safe_provider_error_suffix(message, kind) if include_provider_details else ""
+    if kind == "policy_capacity_unavailable":
+        return "策略受限路由当前容量不可用，请稍后重试或切换模型。" + suffix
     if kind in {"busy", "rate_limit"}:
         return "\u6a21\u578b\u6682\u65f6\u7e41\u5fd9\u6216\u8fbe\u5230\u5e76\u53d1\u9650\u5236\uff0c\u8bf7\u7a0d\u540e\u91cd\u8bd5\u6216\u5207\u6362\u6a21\u578b\u3002" + suffix
     if kind == "auth":
