@@ -693,6 +693,7 @@ export interface PanelSlot {
 export interface TerminalSessionInfo {
   id: string;
   conversationId: string;
+  workspaceRoot?: string;
   pid?: number;
   shell: string;
   cwd: string;
@@ -720,6 +721,7 @@ export interface TerminalRemovalFeedback {
 export interface TerminalSnapshotInfo {
   id: string;
   conversationId: string;
+  workspaceRoot?: string;
   pid?: number | null;
   shell: string;
   cwd: string;

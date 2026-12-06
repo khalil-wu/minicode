@@ -2342,6 +2342,7 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
       state.upsertTerminalSnapshot({
         id: session.id,
         conversationId: session.conversationId,
+        workspaceRoot: session.workspaceRoot,
         pid: session.pid,
         shell: session.shell,
         cwd: session.cwd,
