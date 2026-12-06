@@ -5028,9 +5028,9 @@ class SessionAgentRunnerMixin:
                 ))
             has_explicit_service_tier = "service_tier" in task_selection or hasattr(self, "_service_tier_override")
             selected_service_tier = (
-                str(task_selection.get("service_tier") or "").strip().lower()
+                str(task_selection.get("service_tier") or "").strip()
                 if "service_tier" in task_selection
-                else str(getattr(self, "_service_tier_override", "") or "").strip().lower()
+                else str(getattr(self, "_service_tier_override", "") or "").strip()
             )
             effective_service_tier = (
                 None if selected_service_tier in {"", "default"} else selected_service_tier

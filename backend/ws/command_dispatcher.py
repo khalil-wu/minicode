@@ -2202,6 +2202,10 @@ class SessionCommandDispatcher:
                                   if f"/{item['command']}".casefold() == cmd_name.casefold()), None)
                     builtin_review = entry is not None and cmd_name == "/review" and entry.get("source") == "builtin"
                     handler = build_slash_command_handler(entry) if entry is not None else None
+                    if entry is None:
+                        from backend.commands.slash_commands import runtime_slash_command_handler
+
+                        handler = runtime_slash_command_handler(self._session, cmd_name, target_conversation_id)
                 if handler is not None:
                     from backend.agent.side_conversation import (
                         is_side_chat_record,
