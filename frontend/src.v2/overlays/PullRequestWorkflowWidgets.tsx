@@ -21,6 +21,7 @@ import {
 import type {
   PullRequestMutationResult,
   WorkspacePullRequestCheck,
+  WorkspacePullRequestComment,
   WorkspacePullRequestDetail,
 } from "../protocol/workspace-prs";
 import { showConfirm } from "./DialogService";
@@ -80,6 +81,8 @@ export function PullRequestSidePanel({
   }, [labels, labelFilter]);
 
   const normalizedState = String(detail.state || "OPEN").toUpperCase();
+  const isGitLab = detail.provider === "gitlab";
+  const itemLabel = isGitLab ? "MR" : "PR";
 
   return (
     <aside className="mc-cr-sidepanel" aria-label={isEn ? "Pull request side panel" : "Pull Request 侧栏"} data-testid="pr-side-panel">
@@ -114,7 +117,7 @@ export function PullRequestSidePanel({
               disabled={Boolean(busyAction)}
               onClick={() => onUpdateState(normalizedState === "OPEN" ? "close" : "reopen")}
             >
-              {normalizedState === "OPEN" ? (isEn ? "Close PR" : "关闭 PR") : (isEn ? "Reopen PR" : "重新打开")}
+              {normalizedState === "OPEN" ? (isEn ? `Close ${itemLabel}` : `关闭 ${itemLabel}`) : (isEn ? `Reopen ${itemLabel}` : "重新打开")}
             </button>
           )}
         </div>
@@ -351,6 +354,7 @@ export function PullRequestSidePanel({
 export function PullRequestMergeModal({
   open,
   detail,
+  targetSummary,
   onClose,
   onMerge,
   onToggleAutoMerge,
@@ -358,13 +362,16 @@ export function PullRequestMergeModal({
 }: {
   open: boolean;
   detail: WorkspacePullRequestDetail;
+  targetSummary?: string;
   onClose: () => void;
   onMerge: (options: { method: "merge" | "squash" | "rebase"; headSha?: string }) => Promise<PullRequestMutationResult>;
-  onToggleAutoMerge: (options: { enabled: boolean; method: "merge" | "squash" | "rebase" }) => Promise<PullRequestMutationResult>;
+  onToggleAutoMerge: (options: { enabled: boolean; method: "merge" | "squash" | "rebase"; headSha?: string }) => Promise<PullRequestMutationResult>;
   onSendCliToChat: (command: string, reason: string) => void;
 }) {
   const { t: tr, locale } = useI18n();
   const isEn = locale === "en-US";
+  const isGitLab = detail.provider === "gitlab";
+  const numberPrefix = isGitLab ? "!" : "#";
   const allowMergeCommit = detail.allowMergeCommit !== false;
   const [method, setMethod] = useState<"merge" | "squash" | "rebase">(allowMergeCommit ? "merge" : "squash");
   const [expectedSha, setExpectedSha] = useState(detail.headRefOid ?? "");
@@ -374,16 +381,32 @@ export function PullRequestMergeModal({
   useEffect(() => {
     setExpectedSha(detail.headRefOid ?? "");
     setResultError(null);
-  }, [detail.number, detail.headRefOid, open]);
+  }, [detail.number, detail.headRefOid, detail.provider, open]);
 
-  const eligibility = useMemo(
-    () => evaluatePullRequestMergeEligibility(detail, {
+  const eligibility = useMemo(() => {
+    const base = evaluatePullRequestMergeEligibility(detail, {
       expectedHeadSha: expectedSha,
       allowMergeCommit,
       selectedMethod: method,
-    }),
-    [detail, expectedSha, allowMergeCommit, method],
-  );
+    });
+    if (detail.verifiedRemote === false) {
+      return {
+        allowed: false,
+        canAutoMerge: false,
+        reasons: [
+          ...base.reasons,
+          {
+            code: "blocked" as const,
+            severity: "blocking" as const,
+            message: isEn
+              ? "Remote PR/MR details have not been verified; merging is disabled to prevent targeting the wrong repository."
+              : "尚未验证远端 PR/MR 真实详情，已禁止合并以防止误操作其他仓库。",
+          },
+        ],
+      };
+    }
+    return base;
+  }, [detail, expectedSha, allowMergeCommit, method, isEn]);
 
   if (!open) return null;
 
@@ -403,11 +426,15 @@ export function PullRequestMergeModal({
   };
 
   const handleAutoMerge = async () => {
-    if (busy) return;
+    if (busy || !eligibility.canAutoMerge) return;
     setBusy(true);
     setResultError(null);
     try {
-      const res = await onToggleAutoMerge({ enabled: !autoMergeEnabled, method });
+      const res = await onToggleAutoMerge({
+        enabled: !autoMergeEnabled,
+        method,
+        headSha: expectedSha.trim() || undefined,
+      });
       if (res.ok) onClose();
       else setResultError(res);
     } finally {
@@ -421,16 +448,21 @@ export function PullRequestMergeModal({
         className="mc-cr-modal"
         role="dialog"
         aria-modal="true"
-        aria-label={isEn ? `Merge pull request #${detail.number}` : `合并 Pull Request #${detail.number}`}
+        aria-label={isEn ? `Merge ${isGitLab ? "merge request" : "pull request"} ${numberPrefix}${detail.number}` : `合并 ${isGitLab ? "Merge Request" : "Pull Request"} ${numberPrefix}${detail.number}`}
         data-testid="pr-merge-modal"
         onClick={(event) => event.stopPropagation()}
       >
         <header className="mc-cr-modal-head">
-          <h3><GitMerge size={16} aria-hidden="true" /> {isEn ? `Merge #${detail.number}` : `合并 #${detail.number}`}</h3>
+          <h3><GitMerge size={16} aria-hidden="true" /> {isEn ? `Merge ${numberPrefix}${detail.number}` : `合并 ${numberPrefix}${detail.number}`}</h3>
           <button type="button" className="mc-icon-btn" aria-label={tr("关闭")} onClick={onClose}><X size={15} /></button>
         </header>
 
         <div className="mc-cr-modal-body">
+          {targetSummary && (
+            <div className="mc-cr-muted" data-testid="pr-merge-target-identity" style={{ fontSize: "var(--text-xs)" }}>
+              {isEn ? "Target:" : "目标仓库："} <code>{targetSummary}</code>
+            </div>
+          )}
           <div className="mc-cr-strategy-list" role="radiogroup" aria-label={isEn ? "Merge strategy" : "合并策略"}>
             {(
               [
@@ -537,36 +569,91 @@ export function PullRequestMergeModal({
 export function PullRequestSubmitReviewModal({
   open,
   detail,
+  targetSummary,
   observedHeadSha,
   pendingCommentsCount,
+  pendingComments = [],
+  summary: controlledSummary,
+  onSummaryChange,
   onClose,
   onSubmit,
   onDiscardPending,
+  onRefreshDetail,
+  onAcknowledgeHead,
   onSendCliToChat,
 }: {
   open: boolean;
   detail: WorkspacePullRequestDetail;
+  targetSummary?: string;
   observedHeadSha?: string;
   pendingCommentsCount: number;
+  pendingComments?: WorkspacePullRequestComment[];
+  summary?: string;
+  onSummaryChange?: (next: string) => void;
   onClose: () => void;
   onSubmit: (payload: { event: "APPROVE" | "REQUEST_CHANGES" | "COMMENT"; body: string }) => Promise<PullRequestMutationResult>;
-  onDiscardPending: () => void;
+  onDiscardPending: () => Promise<boolean> | boolean | void;
+  onRefreshDetail?: () => Promise<void>;
+  onAcknowledgeHead?: (headSha: string) => void;
   onSendCliToChat: (command: string, reason: string) => void;
 }) {
   const { t: tr, locale } = useI18n();
   const isEn = locale === "en-US";
   const [decision, setDecision] = useState<"COMMENT" | "APPROVE" | "REQUEST_CHANGES">("COMMENT");
-  const [summary, setSummary] = useState("");
+  const [localSummary, setLocalSummary] = useState("");
   const [busy, setBusy] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [resultError, setResultError] = useState<PullRequestMutationResult | null>(null);
+
+  const summary = controlledSummary !== undefined ? controlledSummary : localSummary;
+  const setSummary = (next: string) => {
+    if (onSummaryChange) onSummaryChange(next);
+    else setLocalSummary(next);
+  };
+
+  useEffect(() => {
+    if (!open) {
+      setResultError(null);
+    }
+  }, [open, detail.number, detail.provider]);
 
   if (!open) return null;
 
   const headChanged = Boolean(observedHeadSha && detail.headRefOid && observedHeadSha !== detail.headRefOid);
+  const remoteHeadChangedError = Boolean(
+    resultError && !resultError.ok && (
+      resultError.code === "head_changed"
+      || /head changed/i.test(resultError.message)
+    ),
+  );
+  const activeHeadSha = observedHeadSha || detail.headRefOid;
+
+  const handleRefresh = async () => {
+    if (!onRefreshDetail || refreshing) return;
+    setRefreshing(true);
+    try {
+      await onRefreshDetail();
+      setResultError(null);
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
     if (busy) return;
+    if (headChanged) {
+      setResultError({
+        ok: false,
+        code: "head_changed",
+        expectedHeadSha: observedHeadSha,
+        currentHeadSha: detail.headRefOid,
+        message: isEn
+          ? `Head commit changed (${observedHeadSha?.slice(0, 7)} → ${detail.headRefOid?.slice(0, 7)}). Re-review the latest diff and confirm the new head before submitting.`
+          : `Head 提交已变更（${observedHeadSha?.slice(0, 7)} → ${detail.headRefOid?.slice(0, 7)}），请核对最新代码并确认采用新 Head 后再提交。`,
+      });
+      return;
+    }
     if (decision === "REQUEST_CHANGES" && !summary.trim() && pendingCommentsCount === 0) {
       setResultError({
         ok: false,
@@ -590,6 +677,7 @@ export function PullRequestSubmitReviewModal({
   };
 
   const handleDiscard = async () => {
+    if (busy) return;
     const confirmed = await showConfirm({
       title: isEn ? "Discard pending review?" : "放弃待提交的审阅草稿？",
       message: isEn
@@ -598,10 +686,17 @@ export function PullRequestSubmitReviewModal({
       confirmLabel: isEn ? "Discard review" : "确认放弃",
       danger: true,
     });
-    if (confirmed) {
-      setSummary("");
-      onDiscardPending();
-      onClose();
+    if (!confirmed) return;
+    setBusy(true);
+    try {
+      const discarded = await onDiscardPending();
+      if (discarded !== false) {
+        setSummary("");
+        setResultError(null);
+        onClose();
+      }
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -629,14 +724,64 @@ export function PullRequestSubmitReviewModal({
         </header>
 
         <div className="mc-cr-modal-body">
+          {(targetSummary || activeHeadSha) && (
+            <div className="mc-cr-muted" data-testid="pr-review-target-meta" style={{ fontSize: "var(--text-xs)", display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+              {targetSummary && <span>{isEn ? "Target:" : "目标："} <code>{targetSummary}</code></span>}
+              {activeHeadSha && <span>{isEn ? "Reviewed head:" : "绑定版本："} <code>{activeHeadSha.slice(0, 7)}</code></span>}
+            </div>
+          )}
+
           {headChanged && (
-            <div className="mc-cr-reason" data-severity="warning" role="alert" data-testid="pr-review-head-stale">
+            <div className="mc-cr-reason" data-severity="blocking" role="alert" data-testid="pr-review-head-stale">
               <AlertTriangle size={13} aria-hidden="true" />
-              <span>
-                {isEn
-                  ? `New commits arrived since you started reviewing (${observedHeadSha?.slice(0, 7)} → ${detail.headRefOid?.slice(0, 7)}). Re-check changed files before approving.`
-                  : `自开始审阅以来 PR 已有新提交（${observedHeadSha?.slice(0, 7)} → ${detail.headRefOid?.slice(0, 7)}），请确认最新变更后再批准。`}
-              </span>
+              <div style={{ display: "grid", gap: 6 }}>
+                <span>
+                  {isEn
+                    ? `New commits arrived since you started reviewing (${observedHeadSha?.slice(0, 7)} → ${detail.headRefOid?.slice(0, 7)}). Re-check changed files before submitting.`
+                    : `自开始审阅以来 PR 已有新提交（${observedHeadSha?.slice(0, 7)} → ${detail.headRefOid?.slice(0, 7)}），请确认最新变更后再提交。`}
+                </span>
+                <div className="mc-cr-inline-actions">
+                  {onRefreshDetail && (
+                    <button type="button" className="mc-cr-btn" disabled={refreshing} onClick={() => { void handleRefresh(); }}>
+                      {isEn ? "Refresh details" : "刷新最新详情"}
+                    </button>
+                  )}
+                  {onAcknowledgeHead && detail.headRefOid && (
+                    <button
+                      type="button"
+                      className="mc-cr-btn"
+                      data-testid="pr-review-ack-head-btn"
+                      onClick={() => {
+                        onAcknowledgeHead(detail.headRefOid!);
+                        setResultError(null);
+                      }}
+                    >
+                      {isEn ? `Confirm reviewed ${detail.headRefOid.slice(0, 7)}` : `确认已审阅 ${detail.headRefOid.slice(0, 7)}`}
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {pendingComments.length > 0 && (
+            <div className="mc-cr-list-stack" data-testid="pr-review-pending-preview" style={{ maxHeight: 140, overflow: "auto", padding: 8, border: "1px solid var(--border-subtle)", borderRadius: 8 }}>
+              <strong style={{ fontSize: "var(--text-xs)" }}>
+                {isEn ? "Pending review comments to publish" : "即将随本次审查发布的待提交评论"}
+              </strong>
+              {pendingComments.map((item) => {
+                const anchor = item.path
+                  ? (typeof item.line === "number"
+                    ? `${item.path}:${item.line} (${item.side ?? "RIGHT"})`
+                    : `${item.path} (${isEn ? "file" : "文件级"})`)
+                  : (isEn ? "Summary comment" : "总评");
+                return (
+                  <div key={item.id} style={{ fontSize: "var(--text-xs)", display: "flex", gap: 6, alignItems: "baseline", justifyContent: "space-between" }}>
+                    <code>{anchor}</code>
+                    <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1, textAlign: "right" }}>{item.body}</span>
+                  </div>
+                );
+              })}
             </div>
           )}
 
@@ -674,22 +819,35 @@ export function PullRequestSubmitReviewModal({
           </label>
 
           {resultError && !resultError.ok && (
-            <div className="mc-cr-reason" data-severity="blocking" role="alert">
+            <div className="mc-cr-reason" data-severity="blocking" role="alert" data-testid="pr-review-submit-error">
               <div style={{ display: "grid", gap: 6 }}>
                 <span>{resultError.message}</span>
-                {resultError.suggestedCliCommand && (
-                  <button
-                    type="button"
-                    className="mc-cr-btn"
-                    onClick={() => {
-                      onSendCliToChat(resultError.suggestedCliCommand!, resultError.message);
-                      onClose();
-                    }}
-                  >
-                    <Sparkles size={12} aria-hidden="true" />
-                    <span>{isEn ? "Submit via Agent in chat" : "交给智能体执行提交"}</span>
-                  </button>
-                )}
+                <div className="mc-cr-inline-actions">
+                  {remoteHeadChangedError && onRefreshDetail && (
+                    <button
+                      type="button"
+                      className="mc-cr-btn"
+                      data-testid="pr-review-refresh-after-stale"
+                      disabled={refreshing}
+                      onClick={() => { void handleRefresh(); }}
+                    >
+                      {isEn ? "Refresh latest PR head" : "刷新最新提交"}
+                    </button>
+                  )}
+                  {resultError.suggestedCliCommand && !remoteHeadChangedError && (
+                    <button
+                      type="button"
+                      className="mc-cr-btn"
+                      onClick={() => {
+                        onSendCliToChat(resultError.suggestedCliCommand!, resultError.message);
+                        onClose();
+                      }}
+                    >
+                      <Sparkles size={12} aria-hidden="true" />
+                      <span>{isEn ? "Submit via Agent in chat" : "交给智能体执行提交"}</span>
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
           )}
@@ -697,12 +855,12 @@ export function PullRequestSubmitReviewModal({
 
         <footer className="mc-cr-modal-footer">
           {(pendingCommentsCount > 0 || summary.trim()) && (
-            <button type="button" className="mc-cr-btn" data-danger="true" onClick={() => { void handleDiscard(); }}>
+            <button type="button" className="mc-cr-btn" data-danger="true" disabled={busy} onClick={() => { void handleDiscard(); }}>
               {isEn ? "Discard review" : "放弃草稿"}
             </button>
           )}
           <button type="button" className="mc-cr-btn" onClick={onClose} disabled={busy}>{tr("取消")}</button>
-          <button type="submit" className="mc-cr-btn" data-primary="true" disabled={busy}>
+          <button type="submit" className="mc-cr-btn" data-primary="true" data-testid="pr-submit-review-confirm" disabled={busy || headChanged}>
             {busy ? <LoaderCircle size={13} className="animate-spin" aria-hidden="true" /> : null}
             <span>{isEn ? "Submit review" : "提交审查"}</span>
           </button>

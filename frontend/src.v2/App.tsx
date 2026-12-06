@@ -140,9 +140,11 @@ const AppContent = () => {
   const [settingsVisited, setSettingsVisited] = useState(settingsOpen);
   const [modelsVisited, setModelsVisited] = useState(modelsOpen);
   const [agentEditorVisited, setAgentEditorVisited] = useState(agentEditorOpen && agentEditorEnabled);
+  const [codeReviewVisited, setCodeReviewVisited] = useState(codeReviewRoute.open);
   useEffect(() => { if (settingsOpen) setSettingsVisited(true); }, [settingsOpen]);
   useEffect(() => { if (modelsOpen) setModelsVisited(true); }, [modelsOpen]);
   useEffect(() => { if (agentEditorOpen && agentEditorEnabled) setAgentEditorVisited(true); }, [agentEditorOpen, agentEditorEnabled]);
+  useEffect(() => { if (codeReviewRoute.open) setCodeReviewVisited(true); }, [codeReviewRoute.open]);
   useEffect(() => {
     registerHandoffStoreSnapshotGetter(() => useAppStore.getState());
     bindGitPreferencesEventListener();
@@ -296,13 +298,13 @@ const AppContent = () => {
           </Suspense>
         </ChunkErrorBoundary>
       )}
-      {codeReviewRoute.open && (
-        <ChunkErrorBoundary resetKey={`code-review:${codeReviewRoute.prRef?.url || codeReviewRoute.initialNumber || "list"}`}>
+      <div hidden={!codeReviewRoute.open} style={{ display: codeReviewRoute.open ? "contents" : "none" }}>
+        <ChunkErrorBoundary resetKey="code-review-workspace">
           <Suspense fallback={<RouteLoading label={isEn ? "Loading code review workspace" : "正在加载代码审查工作区"} />}>
-            <CodeReviewPage route={codeReviewRoute} />
+            {(codeReviewVisited || codeReviewRoute.open) && <CodeReviewPage route={codeReviewRoute} />}
           </Suspense>
         </ChunkErrorBoundary>
-      )}
+      </div>
       {feedbackDiagnosticsState.open && (
         <ChunkErrorBoundary resetKey="feedback-diagnostics">
           <Suspense fallback={<RouteLoading label={isEn ? "Loading feedback dialog" : "正在加载反馈与诊断窗口"} />}>
