@@ -1607,7 +1607,8 @@ class WebSocketSession(
                                 and not self.running_agent_task_for(conversation_id)
                             ):
                                 self.schedule_next_queued_user_message(conversation_id)
-                    task = asyncio.create_task(continue_goal())
+                    with self.event_outbox.bind_client_command("", ""), bind_response_origin(None, ""):
+                        task = asyncio.create_task(continue_goal())
                     self.command_dispatcher.track_execution_command_task(task, conversation_id=conversation_id)
                     adopted = True
                 return

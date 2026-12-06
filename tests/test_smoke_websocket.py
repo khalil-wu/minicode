@@ -29,11 +29,26 @@ def _receive_json(ws, *, timeout: float = 5.0) -> dict[str, object]:
     send_queue = getattr(ws, "_send_queue", None)
     raise_on_close = getattr(ws, "_raise_on_close", None)
     if send_queue is None:
-        return ws.receive_json()
-    try:
-        message = send_queue.get(timeout=timeout)
-    except Empty as exc:
-        raise AssertionError(f"timed out waiting for websocket event after {timeout:.1f}s") from exc
+        send_rx = getattr(ws, "_send_rx", None)
+        portal = getattr(ws, "portal", None)
+        if send_rx is not None and portal is not None:
+            import anyio
+
+            async def _recv_with_timeout():
+                with anyio.fail_after(timeout):
+                    return await send_rx.receive()
+
+            try:
+                message = portal.call(_recv_with_timeout)
+            except TimeoutError as exc:
+                raise AssertionError(f"timed out waiting for websocket event after {timeout:.1f}s") from exc
+        else:
+            return ws.receive_json()
+    else:
+        try:
+            message = send_queue.get(timeout=timeout)
+        except Empty as exc:
+            raise AssertionError(f"timed out waiting for websocket event after {timeout:.1f}s") from exc
     if isinstance(message, BaseException):
         raise message
     if callable(raise_on_close):
@@ -62,11 +77,18 @@ def _receive_next_non_task_update(ws, *, max_attempts: int = 20) -> dict[str, ob
 
 
 def _receive_next_type(ws, event_type: str, *, max_attempts: int = 20, **fields: object) -> dict[str, object]:
+    seen: list[tuple[object, object, object]] = []
     for _ in range(max_attempts):
-        payload = _receive_next_non_task_update(ws)
+        try:
+            payload = _receive_next_non_task_update(ws)
+        except AssertionError as exc:
+            raise AssertionError(
+                f"did not receive websocket event type {event_type!r} matching {fields!r}; seen={seen!r}: {exc}"
+            ) from exc
         if payload.get("type") == event_type and all(payload.get(key) == value for key, value in fields.items()):
             return payload
-    raise AssertionError(f"did not receive websocket event type {event_type!r} in time")
+        seen.append((payload.get("type"), payload.get("conversation_id"), payload.get("client_command_id")))
+    raise AssertionError(f"did not receive websocket event type {event_type!r} in time; seen={seen!r}")
 
 
 def _receive_control_request(ws, request_id: str, *, max_attempts: int = 20) -> dict[str, object]:

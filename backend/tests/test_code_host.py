@@ -109,7 +109,12 @@ async def test_unresponsive_host_timeout_reaps_process_and_fails_other_live_cell
         connection = session.host._connection
         lost = asyncio.create_task(right.wait_failure())
         process = psutil.Process(connection.process.pid)
-        process.suspend()
+        suspended = [process, *process.children(recursive=True)]
+        for proc in suspended:
+            try:
+                proc.suspend()
+            except psutil.Error:
+                pass
         monkeypatch.setattr(module, "HOST_REQUEST_TIMEOUT_SECONDS", .1)
         with pytest.raises(CodeHostDisconnected, match="timed out"):
             await asyncio.wait_for(left.step("deliver", []), 8)

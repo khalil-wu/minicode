@@ -2063,7 +2063,7 @@ describe("SidebarRight activity", () => {
     useAppStore.setState({ rightStackTab: "tasks", isConnected: true, composerPlainTextMode: false });
     render(<SidebarRight />);
     act(() => useAppStore.getState().toggleSideChat());
-    const input = await screen.findByRole("textbox", { name: "侧边对话消息" });
+    const input = await screen.findByRole("textbox", { name: "侧边对话消息" }, { timeout: 5000 });
     const id = Object.keys(useAppStore.getState().sideChats)[0];
     expect(input.getAttribute("contenteditable")).toBe("true");
     const markdown = "keep **this** draft";

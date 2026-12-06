@@ -87,6 +87,43 @@ if (typeof window !== "undefined") {
   ensureFunctionalStorage("sessionStorage");
 }
 
+// Node 22 undici's `new Response(blob)` calls `blob.stream()`, which jsdom's
+// Blob implementation does not define. Provide a standard ReadableStream
+// wrapper so Response/Blob tests run identically across Node 22+ and jsdom.
+if (
+  typeof Blob !== "undefined"
+  && typeof Blob.prototype.stream !== "function"
+  && typeof ReadableStream !== "undefined"
+) {
+  Object.defineProperty(Blob.prototype, "stream", {
+    configurable: true,
+    writable: true,
+    value(this: Blob) {
+      const blob = this;
+      return new ReadableStream<Uint8Array>({
+        async start(controller) {
+          try {
+            const buffer = typeof blob.arrayBuffer === "function"
+              ? await blob.arrayBuffer()
+              : await new Promise<ArrayBuffer>((resolve, reject) => {
+                  const reader = new FileReader();
+                  reader.onload = () => resolve(reader.result as ArrayBuffer);
+                  reader.onerror = () => reject(reader.error ?? new Error("Failed to read Blob"));
+                  reader.readAsArrayBuffer(blob);
+                });
+            if (buffer.byteLength > 0) {
+              controller.enqueue(new Uint8Array(buffer));
+            }
+            controller.close();
+          } catch (error) {
+            controller.error(error);
+          }
+        },
+      });
+    },
+  });
+}
+
 // JSDOM has no module Worker. Component tests exercise the real tokenizer;
 // the worker transport has separate tests and real Electron verification.
 vi.mock("../src.v2/lib/code-highlighting-worker-client", () => ({

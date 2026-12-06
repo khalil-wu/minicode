@@ -2345,10 +2345,45 @@ describe("BrowserPanel", () => {
       new URL("../../../desktop/embedded-browser-manager.js", import.meta.url).pathname.replace(/^\/@fs/, ""),
     );
     const desktopRequire = createRequire(managerPath);
-    const desktopManager = desktopRequire(managerPath) as {
+    const nodeModule = desktopRequire("node:module") as { _load: (request: string, parent: unknown, isMain: boolean) => unknown };
+    const nodeFs = desktopRequire("node:fs") as typeof import("node:fs");
+    const nodeOs = desktopRequire("node:os") as typeof import("node:os");
+    const origLoad = nodeModule._load;
+    nodeModule._load = function (request: string, parent: unknown, isMain: boolean) {
+      if (request === "electron") {
+        return {
+          BrowserWindow: class {},
+          WebContentsView: class {},
+          app: { getPath: () => nodeOs.tmpdir(), getLocale: () => "zh-CN" },
+          clipboard: {},
+          dialog: {},
+          ipcMain: {},
+          session: {},
+          shell: {},
+          Menu: {},
+        };
+      }
+      if (request === "write-file-atomic") {
+        try {
+          return origLoad.call(this, request, parent, isMain);
+        } catch {
+          return { sync: (filePath: string, data: string) => nodeFs.writeFileSync(filePath, data) };
+        }
+      }
+      return origLoad.call(this, request, parent, isMain);
+    };
+    let desktopManager!: {
       assertViewId: (value: unknown) => string;
       ID_PATTERN: RegExp;
     };
+    try {
+      desktopManager = desktopRequire(managerPath) as {
+        assertViewId: (value: unknown) => string;
+        ID_PATTERN: RegExp;
+      };
+    } finally {
+      nodeModule._load = origLoad;
+    }
 
     const nativeTargets = new Map<string, EmbeddedBrowserState>();
     let failNextNavigate = false;
@@ -2658,33 +2693,52 @@ describe("BrowserPanel", () => {
       contentView: { addChildView() {}, removeChildView() {} },
     };
     const managerBox = { exports: {} as Record<string, (...args: unknown[]) => unknown> };
-    nodeVm.runInNewContext(nodeFs.readFileSync(managerPath, "utf8"), {
-      module: managerBox,
-      exports: managerBox.exports,
-      __dirname: nodePath.dirname(managerPath),
-      __filename: managerPath,
-      process,
-      console,
-      URL,
-      Buffer,
-      AbortController,
-      Date,
-      setTimeout,
-      clearTimeout,
-      require(name: string) {
-        if (name === "electron") {
-          return {
-            WebContentsView: MockWebContentsView,
-            app: { getPath: () => nodeOs.tmpdir(), getLocale: () => "zh-CN" },
-            dialog: {},
-            Menu: {},
-            shell: {},
-            session: { fromPartition: () => mockSession },
-          };
+    const nodeModule = desktopRequire("node:module") as { _load: (request: string, parent: unknown, isMain: boolean) => unknown };
+    const electronStub = {
+      BrowserWindow: class {},
+      WebContentsView: MockWebContentsView,
+      app: { getPath: () => nodeOs.tmpdir(), getLocale: () => "zh-CN" },
+      clipboard: {},
+      dialog: {},
+      ipcMain: {},
+      Menu: {},
+      shell: {},
+      session: { fromPartition: () => mockSession },
+    };
+    const origLoad = nodeModule._load;
+    nodeModule._load = function (request: string, parent: unknown, isMain: boolean) {
+      if (request === "electron") return electronStub;
+      if (request === "write-file-atomic") {
+        try {
+          return origLoad.call(this, request, parent, isMain);
+        } catch {
+          return { sync: (filePath: string, data: string) => nodeFs.writeFileSync(filePath, data) };
         }
-        return desktopRequire(name);
-      },
-    }, { filename: managerPath });
+      }
+      return origLoad.call(this, request, parent, isMain);
+    };
+    try {
+      nodeVm.runInNewContext(nodeFs.readFileSync(managerPath, "utf8"), {
+        module: managerBox,
+        exports: managerBox.exports,
+        __dirname: nodePath.dirname(managerPath),
+        __filename: managerPath,
+        process,
+        console,
+        URL,
+        Buffer,
+        AbortController,
+        Date,
+        setTimeout,
+        clearTimeout,
+        require(name: string) {
+          if (name === "electron") return electronStub;
+          return desktopRequire(name);
+        },
+      }, { filename: managerPath });
+    } finally {
+      nodeModule._load = origLoad;
+    }
 
     const manager = managerBox.exports as {
       init: (opts: unknown) => void;
