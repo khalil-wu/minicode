@@ -422,3 +422,198 @@ def test_private_reviewer_uses_existing_harness_schema_and_source_policy_without
         finally:
             await runtime.aclose()
     asyncio.run(scenario())
+
+
+@pytest.mark.asyncio
+async def test_auto_review_timeout_ms_enforces_small_zero_and_parent_deadlines(tmp_path):
+    """Regression for AUDIT261205-CORE-016: auto_review.timeout_ms reaches real review & QueryEngine deadlines."""
+    import time
+    from backend.agent.guardian.config import AutoReviewConfig
+    from backend.config_layers import ConfigLayer, ConfigLayerSource, ConfigLayerStack
+
+    async def run_case(timeout_ms, *, parent_deadline_s=None, delay_s=0.1, cancel_after_s=None):
+        ctx, action = guardian_context(tmp_path / f"case-{timeout_ms}-{parent_deadline_s}-{cancel_after_s}")
+        raw = {} if timeout_ms is None else {"timeout_ms": timeout_ms}
+        layers = ConfigLayerStack((ConfigLayer(ConfigLayerSource("user"), {"auto_review": raw}),))
+        cfg = replace(
+            ctx.model_execution.config,
+            auto_review=AutoReviewConfig.from_mapping(raw),
+            config_layer_stack=layers,
+        )
+        ctx.model_execution = replace(ctx.model_execution, config=cfg)
+        ctx.run_context.model_execution = ctx.model_execution
+        if parent_deadline_s is not None:
+            ctx.deadline_monotonic = time.monotonic() + parent_deadline_s
+
+        observed_deadlines = []
+        observed_max_turn_seconds = []
+
+        class DelayedModel(FixtureModel):
+            async def stream_chat(self, messages, tools=None, metadata=None):
+                self.calls.append((messages, tools, metadata))
+                await asyncio.sleep(delay_s)
+                yield StreamEvent(StreamEventType.TEXT_CHUNK, content='{"outcome":"allow"}', phase="final_answer")
+                yield StreamEvent(StreamEventType.DONE)
+
+        class ObservedRuntime(GuardianRuntime):
+            async def run(self, prompt, *, cancel_event, parent_context, deadline):
+                observed_deadlines.append(deadline)
+                observed_max_turn_seconds.append(self.config.agent.max_turn_seconds)
+                return await super().run(
+                    prompt, cancel_event=cancel_event, parent_context=parent_context, deadline=deadline
+                )
+
+        events = []
+
+        async def emit(kind, payload):
+            events.append({"kind": kind, "payload": payload})
+
+        ctx.emit_event = emit
+        service = GuardianReviewService(
+            GuardianEvidenceOwner().snapshot,
+            runtime_factory=lambda **kwargs: ObservedRuntime(**kwargs, llm_factory=lambda c, **kw: DelayedModel(c)),
+        )
+        canceller = None
+        if cancel_after_s is not None:
+            async def _cancel():
+                await asyncio.sleep(cancel_after_s)
+                ctx.cancel_event.set()
+            canceller = asyncio.create_task(_cancel())
+        try:
+            receipt = await service.decide(action, ctx, required=True)
+            final_status = [e["payload"]["status"] for e in events if e["kind"] == "guardian_assessment"][-1]
+            return receipt, final_status, observed_deadlines, observed_max_turn_seconds
+        finally:
+            if canceller is not None and not canceller.done():
+                canceller.cancel()
+                await asyncio.gather(canceller, return_exceptions=True)
+            await service.aclose()
+
+    # 1. Omitted -> default 90s budget, 100ms response approved.
+    receipt, final_status, deadlines, max_turns = await run_case(None)
+    assert receipt.status == final_status == "approved"
+    assert deadlines and deadlines[0] is not None and 80 < deadlines[0] - time.monotonic() <= 90
+    assert max_turns == [90.0]
+
+    # 2. Small finite budget (20ms) -> times out before 100ms delayed reply.
+    receipt, final_status, deadlines, max_turns = await run_case(20)
+    assert receipt.status == final_status == "timed_out"
+    assert deadlines and deadlines[0] is not None
+    assert max_turns == [0.02]
+
+    # 3. timeout_ms=0 disables review deadline (Unlimited -> deadline=None, max_turn_seconds=0).
+    receipt, final_status, deadlines, max_turns = await run_case(0)
+    assert receipt.status == final_status == "approved"
+    assert deadlines == [None]
+    assert max_turns == [0]
+
+    # 4. timeout_ms=0 still honors parent deadline.
+    receipt, final_status, deadlines, max_turns = await run_case(0, parent_deadline_s=0.02)
+    assert receipt.status == final_status == "timed_out"
+    assert deadlines and deadlines[0] is not None
+    assert max_turns == [0]
+
+    # 5. timeout_ms=0 still honors parent cancellation.
+    receipt, final_status, deadlines, max_turns = await run_case(0, delay_s=0.5, cancel_after_s=0.02)
+    assert receipt.status == final_status == "aborted"
+    assert deadlines == [None]
+
+    # 6. Positive timeout_ms + tighter parent deadline takes minimum.
+    receipt, final_status, deadlines, max_turns = await run_case(500, parent_deadline_s=0.02)
+    assert receipt.status == final_status == "timed_out"
+
+
+@pytest.mark.asyncio
+async def test_sender_evidence_900_byte_utf8_budget_in_real_reviewer_prompt(tmp_path):
+    """Regression for AUDIT261204-W10APP-02: sender evidence gate counts UTF-8 bytes <= 900."""
+    from backend.agent.guardian.retained import INCOMPLETE_ASSISTANTS, RetainedMessage, role_lines
+    from backend.agent.guardian.sender_context import capture_sender_user_messages
+    from backend.agent.guardian.sender_evidence import (
+        SENDER_MESSAGES_END,
+        SENDER_MESSAGES_START,
+        SENDER_UNAVAILABLE_BUDGET_NOTICE,
+    )
+
+    async def inspect_prompt(name, user_text, assistant_text=None):
+        source = GuardianEvidenceOwner()
+        if assistant_text is not None:
+            source.retained.record_message(
+                "assistant", RetainedMessage("sender-turn", "sender-a", assistant_text), acceptance_order=0
+            )
+        source.retained.record_message(
+            "user", RetainedMessage("sender-turn", "sender-u", user_text), acceptance_order=1
+        )
+        sender_id = "f63b5f00-1111-4111-8111-111111111111"
+        receiver_id = "f63b5f00-2222-4222-8222-222222222222"
+        delivery = {
+            "type": "function_call_output",
+            "id": "host-delivery",
+            "call_id": None,
+            "namespace": "codex_app",
+            "name": "send_message_to_thread",
+            "output": f"<codex_delegation><source_thread_id>{sender_id}</source_thread_id><input>review</input></codex_delegation>",
+        }
+        fragment = await capture_sender_user_messages(
+            delivery, receiver_id, active_context_lookup=lambda tid: source.retained if tid == sender_id else None
+        )
+        assert fragment is not None
+        receiver = GuardianEvidenceOwner()
+        receiver.record_sender_messages(fragment)
+        ctx, action = guardian_context(tmp_path / name)
+        models = []
+
+        def model_factory(config, **kwargs):
+            model = FixtureModel(config)
+            models.append(model)
+            return model
+
+        service = GuardianReviewService(
+            receiver.snapshot,
+            runtime_factory=lambda **kwargs: GuardianRuntime(**kwargs, llm_factory=model_factory),
+        )
+        try:
+            receipt = await service.decide(action, ctx, required=True)
+            assert receipt.status == "approved"
+            prompt_text = "\n".join(m.content for m in models[0].calls[0][0] if isinstance(m.content, str))
+            return prompt_text.split(SENDER_MESSAGES_START, 1)[1].split(SENDER_MESSAGES_END, 1)[0]
+        finally:
+            await service.aclose()
+
+    # Exact UTF-8 boundary: "user: " (6 bytes) + "\n" (1 byte) = 7 bytes overhead.
+    # 893 ASCII bytes -> total 900 bytes -> kept; 894 -> 901 bytes -> omitted.
+    exact_900_user = "a" * 893
+    assert len(role_lines("user", exact_900_user).encode("utf-8")) == 900
+    sec_900 = await inspect_prompt("exact-900", exact_900_user)
+    assert exact_900_user in sec_900 and SENDER_UNAVAILABLE_BUDGET_NOTICE not in sec_900
+
+    over_901_user = "a" * 894
+    assert len(role_lines("user", over_901_user).encode("utf-8")) == 901
+    sec_901 = await inspect_prompt("over-901", over_901_user)
+    assert over_901_user not in sec_901 and SENDER_UNAVAILABLE_BUDGET_NOTICE in sec_901
+
+    # Chinese 400 chars: 400 <= 900 chars, but 1207 UTF-8 bytes > 900 -> omitted.
+    cn_user = "中" * 400
+    assert len(role_lines("user", cn_user).encode("utf-8")) == 1207
+    sec_cn = await inspect_prompt("cn-400", cn_user)
+    assert cn_user not in sec_cn and SENDER_UNAVAILABLE_BUDGET_NOTICE in sec_cn
+
+    # Emoji 230 chars: 230 <= 900 chars, but 927 UTF-8 bytes > 900 -> omitted.
+    emoji_user = "🙂" * 230
+    assert len(role_lines("user", emoji_user).encode("utf-8")) == 927
+    sec_emoji = await inspect_prompt("emoji-230", emoji_user)
+    assert emoji_user not in sec_emoji and SENDER_UNAVAILABLE_BUDGET_NOTICE in sec_emoji
+
+    # Exact 900 UTF-8 bytes with multi-byte Chinese: 6 + 297*3 + 2 + 1 = 900 bytes -> kept.
+    cn_900 = "中" * 297 + "ab"
+    assert len(role_lines("user", cn_900).encode("utf-8")) == 900
+    sec_cn_900 = await inspect_prompt("cn-exact-900", cn_900)
+    assert cn_900 in sec_cn_900 and SENDER_UNAVAILABLE_BUDGET_NOTICE not in sec_cn_900
+
+    # Short user ("yes" -> 10 bytes) + Chinese assistant 300 chars (912 bytes) -> user kept, assistant omitted.
+    cn_asst = "前" * 300
+    assert len(role_lines("user", "yes").encode("utf-8")) == 10
+    assert len(role_lines("assistant", cn_asst).encode("utf-8")) == 912
+    sec_pair = await inspect_prompt("cn-asst-pair", "yes", cn_asst)
+    assert "user: yes\n" in sec_pair
+    assert cn_asst not in sec_pair
+    assert INCOMPLETE_ASSISTANTS in sec_pair

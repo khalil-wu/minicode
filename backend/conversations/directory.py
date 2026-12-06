@@ -480,13 +480,19 @@ class ConversationDirectory:
             self.repository._safe_id(attached_to)
             if query.get("parent_thread_id") is not None or query.get("ancestor_thread_id") is not None:
                 raise ValueError("attached_to_thread_id cannot be combined with parent_thread_id or ancestor_thread_id")
+        include_attached_threads = bool(query.get("include_attached_threads", False))
+        if include_attached_threads and not str(query.get("search_term") or "").strip():
+            raise ValueError("include_attached_threads requires a non-empty search_term")
         if not query.get("use_state_db_only", False):
             self._repair()
         with self.repository._store_lock(), self.connect() as connection:
             state = connection.execute("SELECT * FROM directory_state WHERE singleton=1").fetchone()
             if state is None:
                 raise ValueError("Conversation directory is not initialized; perform a normal directory read first")
-            clauses, params = ["archived=?", ATTACHED_PARENT + "=?", NOT_EPHEMERAL], [bool(query.get("archived")), attached_to or ""]
+            if include_attached_threads and attached_to is None and not query.get("parent_thread_id") and not query.get("ancestor_thread_id"):
+                clauses, params = ["archived=?", NOT_EPHEMERAL], [bool(query.get("archived"))]
+            else:
+                clauses, params = ["archived=?", ATTACHED_PARENT + "=?", NOT_EPHEMERAL], [bool(query.get("archived")), attached_to or ""]
             if query.get("conversation_type") is not None:
                 clauses.append("conversation_type=?")
                 params.append(query["conversation_type"])
@@ -517,8 +523,14 @@ class ConversationDirectory:
                 clauses.append("cwd IN (" + ",".join("?" for _ in paths) + ")")
                 params.extend(path if path.startswith("file:") else os.path.abspath(path) for path in paths)
             if query.get("search_term"):
-                clauses.append("instr(lower(json_extract(payload, '$.title')),lower(?))>0")
-                params.append(query["search_term"])
+                clauses.append(
+                    "("
+                    "(coalesce(json_extract(payload, '$.title'),'') NOT IN ('','New thread','New chat') "
+                    "AND instr(lower(coalesce(json_extract(payload, '$.title'),'')),lower(?))>0) "
+                    "OR instr(lower(coalesce(json_extract(payload, '$.summary'),'')),lower(?))>0"
+                    ")"
+                )
+                params.extend((query["search_term"], query["search_term"]))
             if query.get("parent_thread_id"):
                 clauses.append("parent_id=?")
                 params.append(query["parent_thread_id"])
@@ -579,11 +591,16 @@ class ConversationDirectory:
         if not current:
             self._repair()
 
-    def all_summaries(self, conversation_type=None, *, include_attached=False):
+    def all_summaries(self, conversation_type=None, *, include_attached=False, use_state_db_only=False):
         """Legacy full-list consumers share the same scan/publication boundary."""
-        self._repair()
+        if not use_state_db_only:
+            self._repair()
+        elif not self.path.exists():
+            raise ValueError("Conversation directory is not initialized; perform a normal directory read first")
         with self.repository._store_lock(), self.connect() as connection:
             state = connection.execute("SELECT instance_id,revision FROM directory_state WHERE singleton=1").fetchone()
+            if state is None:
+                raise ValueError("Conversation directory is not initialized; perform a normal directory read first")
             rows = connection.execute("SELECT payload FROM threads WHERE " + (NOT_EPHEMERAL if include_attached else ATTACHED_PARENT + "='' AND " + NOT_EPHEMERAL)
                 + (" AND conversation_type=?" if conversation_type is not None else "")
                 + " ORDER BY created_at DESC,id DESC", (conversation_type,) if conversation_type is not None else ()).fetchall()

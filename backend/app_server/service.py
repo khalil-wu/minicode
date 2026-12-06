@@ -137,29 +137,9 @@ def _file_sha256(path: Path) -> str:
 
 
 def _extract_item_search_text(item: dict[str, Any]) -> str:
-    item_type = str(item.get("type") or "")
-    parts: list[str] = []
-    if item_type == "userMessage":
-        for block in item.get("content") or []:
-            if isinstance(block, dict) and isinstance(block.get("text"), str) and block["text"]:
-                parts.append(block["text"])
-        return "\n".join(parts)
-    if item_type in {"agentMessage", "plan"}:
-        return str(item.get("text") or "")
-    if item_type == "reasoning":
-        for key in ("summary", "content"):
-            for entry in item.get(key) or []:
-                if isinstance(entry, str) and entry:
-                    parts.append(entry)
-        return "\n".join(parts)
-    for key in ("command", "query", "text", "aggregatedOutput", "output"):
-        value = item.get(key)
-        if isinstance(value, str) and value:
-            parts.append(value)
-    error = item.get("error")
-    if isinstance(error, dict) and isinstance(error.get("message"), str) and error["message"]:
-        parts.append(error["message"])
-    return "\n".join(parts)
+    from backend.conversations.search import extract_item_search_text
+
+    return extract_item_search_text(item)
 
 
 def _truncate_summary_text(value: Any, *, limit: int = _TURN_SUMMARY_TEXT_LIMIT) -> Any:
@@ -449,6 +429,81 @@ _THREAD_LIST_SORT_KEYS = {
     "section_position": "section_position",
     "sectionposition": "section_position",
 }
+_THREAD_LIST_SOURCE_KINDS = frozenset({
+    "cli",
+    "vscode",
+    "exec",
+    "appServer",
+    "subAgent",
+    "subAgentReview",
+    "subAgentCompact",
+    "subAgentThreadSpawn",
+    "subAgentOther",
+    "unknown",
+})
+_INTERACTIVE_THREAD_SOURCES = frozenset({
+    "",
+    "user",
+    "cli",
+    "vscode",
+    "appserver",
+    "app_server",
+    "mcp",
+    "atlas",
+    "chatgpt",
+})
+_UUID_THREAD_ID_RE = re.compile(
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+)
+
+
+def _validate_relation_thread_id(raw: Any, *, field_name: str) -> str | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, str) or not raw.strip():
+        raise JsonRpcError(INVALID_PARAMS, f"{field_name} must be a non-empty string")
+    return raw.strip()
+
+
+def _ensure_valid_relation_thread_id_format(value: str, *, label: str) -> str:
+    from backend.conversations.models import CONVERSATION_ID_PATTERN
+
+    if _UUID_THREAD_ID_RE.fullmatch(value) or CONVERSATION_ID_PATTERN.fullmatch(value):
+        return value
+    raise JsonRpcError(INVALID_REQUEST, f"invalid {label}: {value}")
+
+
+def _thread_source_matches_kinds(row: Any, allowed_kinds: set[str]) -> bool:
+    src = str(getattr(row, "thread_source", "") or "").strip().lower()
+    if src == "cli":
+        return "cli" in allowed_kinds
+    if src == "vscode":
+        return "vscode" in allowed_kinds
+    if src == "exec":
+        return "exec" in allowed_kinds
+    if src in {"", "user", "appserver", "app_server", "mcp"}:
+        return "appServer" in allowed_kinds
+    if src in {"subagent", "sub_agent"}:
+        if "subAgent" in allowed_kinds:
+            return True
+        has_parent = bool(str(getattr(row, "parent_conversation_id", "") or "").strip())
+        return ("subAgentThreadSpawn" in allowed_kinds) if has_parent else ("subAgentOther" in allowed_kinds)
+    if src in {"subagentreview", "subagent_review", "subagent:review", "review"}:
+        return "subAgent" in allowed_kinds or "subAgentReview" in allowed_kinds
+    if src in {"subagentcompact", "subagent_compact", "subagent:compact"}:
+        return "subAgent" in allowed_kinds or "subAgentCompact" in allowed_kinds
+    if src in {"subagentthreadspawn", "subagent_thread_spawn", "subagent:thread_spawn"}:
+        return "subAgent" in allowed_kinds or "subAgentThreadSpawn" in allowed_kinds
+    if src in {"subagentother", "subagent_other", "subagent:other"} or src.startswith("subagent"):
+        return "subAgent" in allowed_kinds or "subAgentOther" in allowed_kinds
+    if src == "unknown":
+        return "unknown" in allowed_kinds
+    return "unknown" in allowed_kinds
+
+
+def _is_interactive_thread_source(row: Any) -> bool:
+    src = str(getattr(row, "thread_source", "") or "").strip().lower()
+    return src in _INTERACTIVE_THREAD_SOURCES
 
 
 def _extract_thread_name(summary_or_record: Any) -> str | None:
@@ -7053,16 +7108,98 @@ class AppServerService(AppServerExtendedHandlersMixin):
         raw_list_forks = params.get("listForks", False)
         if not isinstance(raw_list_forks, bool):
             raise JsonRpcError(INVALID_PARAMS, "listForks must be a boolean")
+        is_fork_listing = listing_scope == "forkSource" or raw_list_forks
         fork_source_id = str(
             params.get("forkSourceThreadId")
             or params.get("sourceThreadId")
-            or params.get("parentThreadId")
+            or (params.get("parentThreadId") if is_fork_listing else "")
             or ""
         ).strip()
-        if (listing_scope == "forkSource" or raw_list_forks) and not fork_source_id:
+        if is_fork_listing and not fork_source_id:
             raise JsonRpcError(
                 INVALID_PARAMS,
                 "forkSourceThreadId (or sourceThreadId) is required when listingScope='forkSource' or listForks=true",
+            )
+
+        raw_originators = params.get("originators")
+        if raw_originators is not None:
+            if not isinstance(raw_originators, list) or not all(isinstance(v, str) for v in raw_originators):
+                raise JsonRpcError(INVALID_PARAMS, "originators must be an array of strings")
+            if raw_originators:
+                raise JsonRpcError(
+                    INVALID_PARAMS,
+                    "originator filtering is not supported by the local app-server",
+                )
+
+        raw_source_kinds = params.get("sourceKinds")
+        source_kinds_provided = raw_source_kinds is not None
+        source_kinds_filter: set[str] | None = None
+        if raw_source_kinds is not None:
+            if not isinstance(raw_source_kinds, list):
+                raise JsonRpcError(INVALID_PARAMS, "sourceKinds must be an array of strings")
+            parsed_source_kinds: set[str] = set()
+            for entry in raw_source_kinds:
+                if not isinstance(entry, str) or entry not in _THREAD_LIST_SOURCE_KINDS:
+                    raise JsonRpcError(INVALID_PARAMS, f"invalid sourceKind: {entry!r}")
+                parsed_source_kinds.add(entry)
+            if parsed_source_kinds:
+                source_kinds_filter = parsed_source_kinds
+
+        raw_use_state_db_only = params.get("useStateDbOnly", False)
+        if raw_use_state_db_only is None:
+            use_state_db_only = False
+        elif isinstance(raw_use_state_db_only, bool):
+            use_state_db_only = raw_use_state_db_only
+        else:
+            raise JsonRpcError(INVALID_PARAMS, "useStateDbOnly must be a boolean")
+
+        raw_include_attached = params.get("includeAttachedThreads", False)
+        if raw_include_attached is None:
+            include_attached_threads = False
+        elif isinstance(raw_include_attached, bool):
+            include_attached_threads = raw_include_attached
+        else:
+            raise JsonRpcError(INVALID_PARAMS, "includeAttachedThreads must be a boolean")
+
+        parent_thread_id: str | None = (
+            None
+            if is_fork_listing
+            else _validate_relation_thread_id(params.get("parentThreadId"), field_name="parentThreadId")
+        )
+        ancestor_thread_id = _validate_relation_thread_id(
+            params.get("ancestorThreadId"), field_name="ancestorThreadId"
+        )
+        attached_to_thread_id = _validate_relation_thread_id(
+            params.get("attachedToThreadId"), field_name="attachedToThreadId"
+        )
+        if attached_to_thread_id is not None and (
+            parent_thread_id is not None or ancestor_thread_id is not None or is_fork_listing
+        ):
+            raise JsonRpcError(
+                INVALID_REQUEST,
+                "attachedToThreadId cannot be combined with parentThreadId or ancestorThreadId",
+            )
+        if parent_thread_id is not None and ancestor_thread_id is not None:
+            raise JsonRpcError(
+                INVALID_REQUEST,
+                "parentThreadId and ancestorThreadId are mutually exclusive",
+            )
+        if is_fork_listing and ancestor_thread_id is not None:
+            raise JsonRpcError(
+                INVALID_REQUEST,
+                "parentThreadId and ancestorThreadId are mutually exclusive",
+            )
+        if parent_thread_id is not None:
+            parent_thread_id = _ensure_valid_relation_thread_id_format(
+                parent_thread_id, label="parent thread id"
+            )
+        if ancestor_thread_id is not None:
+            ancestor_thread_id = _ensure_valid_relation_thread_id_format(
+                ancestor_thread_id, label="ancestor thread id"
+            )
+        if attached_to_thread_id is not None:
+            attached_to_thread_id = _ensure_valid_relation_thread_id_format(
+                attached_to_thread_id, label="attached thread parent id"
             )
 
         raw_excluded = params.get("excludedThreadIds")
@@ -7113,6 +7250,12 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 raise JsonRpcError(INVALID_PARAMS, "searchTerm must be a string")
             search_needle = raw_search_term.strip().lower()
 
+        if include_attached_threads and not search_needle:
+            raise JsonRpcError(
+                INVALID_REQUEST,
+                "includeAttachedThreads requires a non-empty searchTerm",
+            )
+
         raw_sort_key = params.get("sortKey")
         if raw_sort_key is None:
             sort_key = "created_at"
@@ -7139,11 +7282,56 @@ class AppServerService(AppServerExtendedHandlersMixin):
             else None
         )
 
+        parent_scoped = bool(
+            parent_thread_id is not None
+            or ancestor_thread_id is not None
+            or attached_to_thread_id is not None
+            or is_fork_listing
+            or included_ids is not None
+        )
+
         def _list_filtered() -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]], str | None, str | None]:
             if included_ids is not None and not included_ids:
                 return [], {}, None, None
-            include_attached = bool(listing_scope == "forkSource" or raw_list_forks or included_ids is not None)
-            rows = list(self.repository.list_conversations(include_attached=include_attached))
+            include_attached = bool(
+                is_fork_listing
+                or included_ids is not None
+                or attached_to_thread_id is not None
+                or include_attached_threads
+            )
+            list_fn = self.repository.list_conversations
+            try:
+                if use_state_db_only:
+                    try:
+                        rows = list(list_fn(include_attached=include_attached, use_state_db_only=True))
+                    except TypeError:
+                        rows = list(list_fn(include_attached=include_attached))
+                else:
+                    rows = list(list_fn(include_attached=include_attached))
+            except ValueError as exc:
+                raise JsonRpcError(INTERNAL_ERROR, str(exc)) from exc
+
+            ancestor_descendant_ids: set[str] | None = None
+            if ancestor_thread_id is not None:
+                children_by_parent: dict[str, list[str]] = {}
+                for row in rows:
+                    if bool(getattr(row, "ephemeral", False)):
+                        continue
+                    if str(getattr(row, "attached_to_thread_id", "") or "").strip():
+                        continue
+                    row_parent = str(getattr(row, "parent_conversation_id", "") or "").strip()
+                    if row_parent:
+                        children_by_parent.setdefault(row_parent, []).append(str(row.id))
+                descendants: set[str] = set()
+                queue: list[str] = list(children_by_parent.get(ancestor_thread_id, ()))
+                while queue:
+                    current_id = queue.pop()
+                    if current_id == ancestor_thread_id or current_id in descendants:
+                        continue
+                    descendants.add(current_id)
+                    queue.extend(children_by_parent.get(current_id, ()))
+                ancestor_descendant_ids = descendants
+
             section_member_ids: set[str] | None = None
             assigned_ids: set[str] = set()
             section_rank_by_id: dict[str, int] = {}
@@ -7172,7 +7360,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 if direct:
                     preview_cache[rid] = direct
                     return direct
-                if int(getattr(row, "message_count", 0) or 0) > 0:
+                if not use_state_db_only and int(getattr(row, "message_count", 0) or 0) > 0:
                     full_record = self.repository.get_conversation(rid)
                     direct = _extract_thread_preview(row, fallback_record=full_record)
                 preview_cache[rid] = direct
@@ -7187,11 +7375,32 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     continue
                 if rid in excluded_ids:
                     continue
-                if listing_scope == "forkSource" or raw_list_forks:
-                    row_parent = str(getattr(row, "parent_conversation_id", "") or "").strip()
+                row_attached_parent = str(getattr(row, "attached_to_thread_id", "") or "").strip()
+                row_parent = str(getattr(row, "parent_conversation_id", "") or "").strip()
+                if is_fork_listing:
                     row_fork_id = str(getattr(row, "fork_id", "") or "").strip()
                     if row_parent != fork_source_id and row_fork_id != fork_source_id:
                         continue
+                elif attached_to_thread_id is not None:
+                    if row_attached_parent != attached_to_thread_id:
+                        continue
+                elif parent_thread_id is not None:
+                    if row_attached_parent or row_parent != parent_thread_id or rid == parent_thread_id:
+                        continue
+                elif ancestor_thread_id is not None:
+                    if row_attached_parent or ancestor_descendant_ids is None or rid not in ancestor_descendant_ids:
+                        continue
+                elif not include_attached_threads and included_ids is None:
+                    if row_attached_parent:
+                        continue
+
+                if source_kinds_filter is not None:
+                    if not _thread_source_matches_kinds(row, source_kinds_filter):
+                        continue
+                elif not parent_scoped or source_kinds_provided:
+                    if not _is_interactive_thread_source(row):
+                        continue
+
                 if bool(getattr(row, "archived", False)) is not archived_filter:
                     continue
                 is_pinned = bool(getattr(row, "pinned", False))
@@ -7222,9 +7431,12 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     if row_provider not in provider_filter:
                         continue
                 if search_needle:
-                    row_name = _extract_thread_name(row)
-                    haystack = row_name if row_name is not None else _preview_for_row(row)
-                    if search_needle not in haystack.lower():
+                    row_name = _extract_thread_name(row) or ""
+                    row_preview = _preview_for_row(row) or ""
+                    if (
+                        search_needle not in row_name.lower()
+                        and search_needle not in row_preview.lower()
+                    ):
                         continue
                 matched_rows.append(row)
 
@@ -7390,6 +7602,12 @@ class AppServerService(AppServerExtendedHandlersMixin):
         )
 
     async def handle_thread_search_occurrences(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
+        from backend.conversations.search import (
+            OccurrencesCursorError,
+            decode_occurrences_cursor,
+            search_turn_occurrences,
+        )
+
         tid = str(params.get("threadId") or "").strip()
         if not tid:
             raise JsonRpcError(INVALID_PARAMS, "threadId is required")
@@ -7404,13 +7622,16 @@ class AppServerService(AppServerExtendedHandlersMixin):
             maximum=_THREAD_OCCURRENCES_MAX_LIMIT,
         )
         raw_cursor = params.get("cursor")
-        offset = 0
         if raw_cursor is not None:
-            cursor_payload = _decode_pagination_cursor(raw_cursor, expected_kind="occurrences", thread_id=tid)
-            raw_offset = cursor_payload.get("offset")
-            if isinstance(raw_offset, bool) or not isinstance(raw_offset, int) or raw_offset < 0:
-                raise JsonRpcError(INVALID_PARAMS, "Invalid occurrences cursor offset")
-            offset = raw_offset
+            try:
+                decode_occurrences_cursor(
+                    raw_cursor,
+                    thread_id=tid,
+                    search_term=search_term,
+                    case_sensitive=case_sensitive,
+                )
+            except OccurrencesCursorError as exc:
+                raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
 
         record = await to_thread_cancel_safe(self.repository.get_conversation, tid)
         if record is None:
@@ -7419,60 +7640,28 @@ class AppServerService(AppServerExtendedHandlersMixin):
             record.transcript,
             active_turn_ids=self._active_turn_ids_for(tid),
         )
-        needle = search_term if case_sensitive else search_term.lower()
-        needle_len = len(needle)
-        occurrences: list[dict[str, Any]] = []
-        for turn in turns:
-            turn_id = str(turn.get("id") or "")
-            turn_cursor = _encode_pagination_cursor({
+
+        def _turn_cursor(turn_id: str) -> str:
+            return _encode_pagination_cursor({
                 "v": 1,
                 "kind": "turns",
                 "threadId": tid,
                 "turnId": turn_id,
                 "includeAnchor": True,
             })
-            for item in turn.get("items") or []:
-                if not isinstance(item, dict):
-                    continue
-                item_id = str(item.get("id") or "")
-                text = _extract_item_search_text(item)
-                if not text:
-                    continue
-                haystack = text if case_sensitive else text.lower()
-                start_at = 0
-                while True:
-                    idx = haystack.find(needle, start_at)
-                    if idx < 0:
-                        break
-                    win_start = max(0, idx - 60)
-                    win_end = min(len(text), idx + needle_len + 60)
-                    prefix = "…" if win_start > 0 else ""
-                    suffix = "…" if win_end < len(text) else ""
-                    snippet = f"{prefix}{text[win_start:win_end]}{suffix}"
-                    match_start = len(prefix) + (idx - win_start)
-                    occurrences.append({
-                        "turnId": turn_id,
-                        "itemId": item_id,
-                        "snippet": snippet,
-                        "snippetMatchRange": {"start": match_start, "end": match_start + needle_len},
-                        "turnCursor": turn_cursor,
-                    })
-                    start_at = idx + max(1, needle_len)
 
-        if offset > len(occurrences):
-            raise JsonRpcError(INVALID_PARAMS, "Occurrences cursor exceeds result set")
-        page = occurrences[offset : offset + page_size]
-        next_cursor = (
-            _encode_pagination_cursor({
-                "v": 1,
-                "kind": "occurrences",
-                "threadId": tid,
-                "offset": offset + len(page),
-            })
-            if offset + len(page) < len(occurrences)
-            else None
-        )
-        return {"data": page, "nextCursor": next_cursor}
+        try:
+            return search_turn_occurrences(
+                thread_id=tid,
+                turns=turns,
+                search_term=search_term,
+                case_sensitive=case_sensitive,
+                cursor=raw_cursor,
+                limit=page_size,
+                turn_cursor_builder=_turn_cursor,
+            )
+        except OccurrencesCursorError as exc:
+            raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
 
     async def handle_thread_background_terminals_clean(self, params: dict[str, Any], _session: JsonRpcSession) -> dict[str, Any]:
         tid = str(params.get("threadId") or "").strip()

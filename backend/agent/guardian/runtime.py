@@ -590,7 +590,7 @@ class GuardianRuntime:
     def committed_context(self):
         return clone_context_builder(self.context_builder)
 
-    async def run(self, prompt: GuardianPrompt, *, cancel_event, parent_context, deadline: float) -> str:
+    async def run(self, prompt: GuardianPrompt, *, cancel_event, parent_context, deadline: float | None) -> str:
         from backend.agent.query_engine import QueryEngine, QuerySubmission
 
         self.context_builder.pending_parts = prompt.items
@@ -641,11 +641,14 @@ class GuardianRuntime:
         self.context_builder.pending_node_repl_evidence_admission = (
             (metadata["run_id"], prompt.node_repl_evidence_sequence)
             if prompt.node_repl_evidence_sequence > self.context_builder.last_admitted_node_repl_response_sequence else None)
-        remaining_seconds = float(deadline) - time.monotonic()
-        if remaining_seconds <= 0.0:
-            raise GuardianReviewError("timeout", "guardian review timed out before starting")
-        base_limit = float(getattr(self.config.agent, "max_turn_seconds", 0.0) or 0.0)
-        effective_limit = min(base_limit, remaining_seconds) if base_limit > 0.0 else remaining_seconds
+        if deadline is None:
+            effective_limit = 0.0
+        else:
+            remaining_seconds = float(deadline) - time.monotonic()
+            if remaining_seconds <= 0.0:
+                raise GuardianReviewError("timeout", "guardian review timed out before starting")
+            base_limit = float(getattr(self.config.agent, "max_turn_seconds", 0.0) or 0.0)
+            effective_limit = min(base_limit, remaining_seconds) if base_limit > 0.0 else remaining_seconds
         previous_settings = self.session.agent_settings
         self.session.agent_settings = replace(self.config.agent, max_turn_seconds=effective_limit)
         terminal = None

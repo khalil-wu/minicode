@@ -112,12 +112,14 @@ def conversation_search_occurrences_page(
     limit: int = 50,
 ) -> dict[str, Any]:
     """Paged in-conversation match lookup aligned with App-Server ``thread/searchOccurrences``."""
-    from backend.app_server.protocol import JsonRpcError
     from backend.app_server.service import (
-        _decode_pagination_cursor,
         _encode_pagination_cursor,
-        _extract_item_search_text,
         _extract_transcript_turns,
+    )
+    from backend.conversations.search import (
+        OccurrencesCursorError,
+        decode_occurrences_cursor,
+        search_turn_occurrences,
     )
 
     cid = str(conversation_id or "").strip()
@@ -128,21 +130,17 @@ def conversation_search_occurrences_page(
     if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1 or limit > 200:
         raise ChatApiServiceError(422, "limit must be an integer between 1 and 200.")
 
-    offset = 0
     clean_cursor = str(cursor or "").strip()
     if clean_cursor:
         try:
-            cursor_payload = _decode_pagination_cursor(
+            decode_occurrences_cursor(
                 clean_cursor,
-                expected_kind="occurrences",
                 thread_id=cid,
+                search_term=query,
+                case_sensitive=case_sensitive,
             )
-        except JsonRpcError as exc:
-            raise ChatApiServiceError(400, exc.message) from exc
-        raw_offset = cursor_payload.get("offset")
-        if isinstance(raw_offset, bool) or not isinstance(raw_offset, int) or raw_offset < 0:
-            raise ChatApiServiceError(400, "Invalid occurrences cursor offset.")
-        offset = raw_offset
+        except OccurrencesCursorError as exc:
+            raise ChatApiServiceError(400, str(exc)) from exc
 
     repository = session.conversation_repo
     record = repository.get_conversation(cid)
@@ -150,62 +148,30 @@ def conversation_search_occurrences_page(
         raise ChatApiServiceError(404, f"Conversation not found: {cid}")
 
     turns, _entries, turn_messages = _extract_transcript_turns(record.transcript)
-    needle = query if case_sensitive else query.lower()
-    needle_len = len(needle)
-    occurrences: list[dict[str, Any]] = []
-    for turn_idx, turn in enumerate(turns):
-        turn_id = str(turn.get("id") or "")
-        turn_cursor = _encode_pagination_cursor({
+
+    def _turn_cursor(turn_id: str) -> str:
+        return _encode_pagination_cursor({
             "v": 1,
             "kind": "turns",
             "threadId": cid,
             "turnId": turn_id,
             "includeAnchor": True,
         })
-        msgs_for_turn = turn_messages[turn_idx] if turn_idx < len(turn_messages) else []
-        for item in turn.get("items") or ():
-            if not isinstance(item, dict):
-                continue
-            item_id = str(item.get("id") or "")
-            text = _extract_item_search_text(item)
-            if not text:
-                continue
-            message_id = _message_id_for_turn_item(item, msgs_for_turn)
-            haystack = text if case_sensitive else text.lower()
-            start_at = 0
-            while True:
-                idx = haystack.find(needle, start_at)
-                if idx < 0:
-                    break
-                win_start = max(0, idx - 60)
-                win_end = min(len(text), idx + needle_len + 60)
-                prefix = "…" if win_start > 0 else ""
-                suffix = "…" if win_end < len(text) else ""
-                snippet = f"{prefix}{text[win_start:win_end]}{suffix}"
-                match_start = len(prefix) + (idx - win_start)
-                entry: dict[str, Any] = {
-                    "turnId": turn_id,
-                    "itemId": item_id,
-                    "snippet": snippet,
-                    "snippetMatchRange": {"start": match_start, "end": match_start + needle_len},
-                    "turnCursor": turn_cursor,
-                }
-                if message_id:
-                    entry["messageId"] = message_id
-                occurrences.append(entry)
-                start_at = idx + max(1, needle_len)
 
-    if offset > len(occurrences):
-        raise ChatApiServiceError(400, "Occurrences cursor exceeds result set.")
-    page = occurrences[offset : offset + limit]
-    next_cursor = (
-        _encode_pagination_cursor({
-            "v": 1,
-            "kind": "occurrences",
-            "threadId": cid,
-            "offset": offset + len(page),
-        })
-        if offset + len(page) < len(occurrences)
-        else None
-    )
-    return {"data": page, "nextCursor": next_cursor}
+    def _resolve_msg_id(item: dict[str, Any], turn_idx: int) -> str | None:
+        msgs_for_turn = turn_messages[turn_idx] if turn_idx < len(turn_messages) else []
+        return _message_id_for_turn_item(item, msgs_for_turn)
+
+    try:
+        return search_turn_occurrences(
+            thread_id=cid,
+            turns=turns,
+            search_term=query,
+            case_sensitive=case_sensitive,
+            cursor=clean_cursor or None,
+            limit=limit,
+            turn_cursor_builder=_turn_cursor,
+            message_id_resolver=_resolve_msg_id,
+        )
+    except OccurrencesCursorError as exc:
+        raise ChatApiServiceError(400, str(exc)) from exc

@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from backend.app_server.protocol import INVALID_PARAMS, JsonRpcSession
+from backend.app_server.protocol import INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST, JsonRpcSession
 from backend.app_server.service import AppServerService
 from backend.conversations.repository import ConversationRepository
 
@@ -374,5 +374,240 @@ async def test_thread_list_row_schema_for_desktop_search_rendering(tmp_path: Pat
         assert desktop_title(named_row) == "Release Audit"
         assert desktop_title(msg_row) == "First prompt preview line"
         assert desktop_title(empty_row) == ws
+    finally:
+        await rpc.close()
+
+
+@pytest.mark.asyncio
+async def test_thread_list_canonical_sources_relations_attached_originators_and_state_db_only(tmp_path: Path) -> None:
+    """Regressions for AUDIT261205-SVC-008: sourceKinds, parent/ancestor/attached, originators, useStateDbOnly."""
+    service, repo = _make_service(tmp_path)
+    rpc = _RpcHarness(service)
+    try:
+        await rpc.init()
+        ws = str(tmp_path)
+        parent = repo.create_conversation(title="Parent CLI", workspace_root=ws, execution_cwd=ws, thread_source="cli")
+        await asyncio.sleep(0.002)
+        child = repo.create_conversation(
+            title="Child Subagent",
+            workspace_root=ws,
+            execution_cwd=ws,
+            thread_source="subagent",
+            parent_conversation_id=parent.id,
+        )
+        await asyncio.sleep(0.002)
+        grandchild = repo.create_conversation(
+            title="Grandchild Subagent",
+            workspace_root=ws,
+            execution_cwd=ws,
+            thread_source="subagent",
+            parent_conversation_id=child.id,
+        )
+        await asyncio.sleep(0.002)
+        review_sub = repo.create_conversation(
+            title="Review Subagent",
+            workspace_root=ws,
+            execution_cwd=ws,
+            thread_source="subagent_review",
+        )
+        await asyncio.sleep(0.002)
+        unrelated = repo.create_conversation(
+            title="Unrelated VSCode", workspace_root=ws, execution_cwd=ws, thread_source="vscode"
+        )
+        await asyncio.sleep(0.002)
+        attached = repo.clone_conversation(parent.id, attach_to_source=True)
+        repo.rename_conversation(attached.id, "Attached Helper")
+
+        # 1. useStateDbOnly=True before state DB initialization fails without calling _repair.
+        repair_called = False
+        orig_repair = repo.directory._repair
+
+        def _spy_repair():
+            nonlocal repair_called
+            repair_called = True
+            return orig_repair()
+
+        repo.directory._repair = _spy_repair
+        uninit_err = await rpc.rpc_raw("thread/list", {"useStateDbOnly": True})
+        assert uninit_err["error"]["code"] == INTERNAL_ERROR
+        assert repair_called is False
+
+        # Normal read initializes state DB via _repair.
+        default_listing = await rpc.rpc("thread/list", {})
+        assert repair_called is True
+        # Default listing returns interactive sources only, excluding subagents & attached threads.
+        assert {row["id"] for row in default_listing["data"]} == {parent.id, unrelated.id}
+
+        # After initialization, useStateDbOnly=True succeeds without invoking _repair or get_conversation.
+        repair_called = False
+        orig_get_conv = repo.get_conversation
+        get_conv_calls = 0
+
+        def _spy_get_conv(*args, **kwargs):
+            nonlocal get_conv_calls
+            get_conv_calls += 1
+            return orig_get_conv(*args, **kwargs)
+
+        repo.get_conversation = _spy_get_conv
+        state_only_listing = await rpc.rpc("thread/list", {"useStateDbOnly": True})
+        assert repair_called is False
+        assert get_conv_calls == 0
+        assert {row["id"] for row in state_only_listing["data"]} == {parent.id, unrelated.id}
+        repo.get_conversation = orig_get_conv
+
+        # 2. Explicit sourceKinds filtering & invalid sourceKinds validation.
+        assert [row["id"] for row in (await rpc.rpc("thread/list", {"sourceKinds": ["cli"]}))["data"]] == [parent.id]
+        assert [row["id"] for row in (await rpc.rpc("thread/list", {"sourceKinds": ["vscode"]}))["data"]] == [unrelated.id]
+        assert {row["id"] for row in (await rpc.rpc("thread/list", {"sourceKinds": ["subAgent"]}))["data"]} == {
+            child.id,
+            grandchild.id,
+            review_sub.id,
+        }
+        assert [row["id"] for row in (await rpc.rpc("thread/list", {"sourceKinds": ["subAgentReview"]}))["data"]] == [
+            review_sub.id
+        ]
+        assert {
+            row["id"] for row in (await rpc.rpc("thread/list", {"sourceKinds": ["subAgentThreadSpawn"]}))["data"]
+        } == {child.id, grandchild.id}
+        bad_source = await rpc.rpc_raw("thread/list", {"sourceKinds": ["not-a-source"]})
+        assert bad_source["error"]["code"] == INVALID_PARAMS
+
+        # 3. Direct parent, ancestor descendants, and attached threads filters (applied before pagination).
+        assert [row["id"] for row in (await rpc.rpc("thread/list", {"parentThreadId": parent.id}))["data"]] == [
+            child.id
+        ]
+        anc_page1 = await rpc.rpc(
+            "thread/list",
+            {"ancestorThreadId": parent.id, "limit": 1, "sortKey": "created_at", "sortDirection": "asc"},
+        )
+        anc_page2 = await rpc.rpc(
+            "thread/list",
+            {
+                "ancestorThreadId": parent.id,
+                "limit": 1,
+                "sortKey": "created_at",
+                "sortDirection": "asc",
+                "cursor": anc_page1["nextCursor"],
+            },
+        )
+        assert [row["id"] for row in anc_page1["data"] + anc_page2["data"]] == [child.id, grandchild.id]
+        assert anc_page2["nextCursor"] is None
+
+        assert [row["id"] for row in (await rpc.rpc("thread/list", {"attachedToThreadId": parent.id}))["data"]] == [
+            attached.id
+        ]
+
+        # 4. includeAttachedThreads requires non-empty searchTerm and surfaces matching attached threads.
+        attached_search = await rpc.rpc(
+            "thread/list",
+            {"includeAttachedThreads": True, "searchTerm": "Attached Helper"},
+        )
+        assert [row["id"] for row in attached_search["data"]] == [attached.id]
+        missing_term = await rpc.rpc_raw("thread/list", {"includeAttachedThreads": True})
+        assert missing_term["error"]["code"] == INVALID_REQUEST
+
+        # 5. originators rejection (non-empty rejected; empty list allowed).
+        bad_orig = await rpc.rpc_raw("thread/list", {"originators": ["hosted-client"]})
+        assert bad_orig["error"]["code"] == INVALID_PARAMS
+        empty_orig = await rpc.rpc("thread/list", {"originators": []})
+        assert {row["id"] for row in empty_orig["data"]} == {parent.id, unrelated.id}
+
+        # 6. Mutually exclusive relation combinations & invalid relation IDs are rejected.
+        for bad_params in (
+            {"parentThreadId": parent.id, "ancestorThreadId": parent.id},
+            {"attachedToThreadId": parent.id, "parentThreadId": parent.id},
+            {"attachedToThreadId": parent.id, "ancestorThreadId": parent.id},
+            {"parentThreadId": "not-a-valid-thread-id"},
+            {"ancestorThreadId": "../escape"},
+            {"attachedToThreadId": "bad id"},
+        ):
+            res = await rpc.rpc_raw("thread/list", bad_params)
+            assert res["error"]["code"] == INVALID_REQUEST, bad_params
+
+        # 7. Existing includedIds and listingScope='forkSource' controls continue working.
+        inc = await rpc.rpc("thread/list", {"includedIds": [attached.id]})
+        assert [row["id"] for row in inc["data"]] == [attached.id]
+        forks = await rpc.rpc("thread/list", {"listingScope": "forkSource", "forkSourceThreadId": parent.id})
+        assert {row["id"] for row in forks["data"]} == {child.id, attached.id}
+    finally:
+        await rpc.close()
+
+
+@pytest.mark.asyncio
+async def test_thread_list_search_matches_named_thread_preview_and_title_or_predicate(tmp_path: Path) -> None:
+    """Regression for AUDIT261205-SVC-009: searchTerm matches name/title OR preview even on named threads."""
+    service, repo = _make_service(tmp_path)
+    rpc = _RpcHarness(service)
+    try:
+        await rpc.init()
+        ws = str(tmp_path)
+        named_with_preview = repo.create_conversation(
+            title="Roadmap",
+            workspace_root=ws,
+            execution_cwd=ws,
+            thread_source="cli",
+        )
+        named_with_preview.summary = "needle-preview-472"
+        repo.save_conversation(named_with_preview)
+
+        title_only = repo.create_conversation(
+            title="Alpha Milestone",
+            workspace_root=ws,
+            execution_cwd=ws,
+            thread_source="cli",
+        )
+        title_only.summary = "unrelated body"
+        repo.save_conversation(title_only)
+
+        unnamed = repo.create_conversation(
+            title="New thread",
+            workspace_root=ws,
+            execution_cwd=ws,
+            thread_source="cli",
+        )
+        unnamed.summary = "shared-both-token"
+        repo.save_conversation(unnamed)
+
+        named_both = repo.create_conversation(
+            title="shared-both-token title",
+            workspace_root=ws,
+            execution_cwd=ws,
+            thread_source="cli",
+        )
+        named_both.summary = "shared-both-token summary"
+        repo.save_conversation(named_both)
+
+        # Warm the directory index once, then test both normal and useStateDbOnly=True.
+        await rpc.rpc("thread/list", {})
+        for state_only in (False, True):
+            preview_hit = await rpc.rpc(
+                "thread/list",
+                {"searchTerm": "needle-preview-472", "useStateDbOnly": state_only},
+            )
+            assert [row["id"] for row in preview_hit["data"]] == [named_with_preview.id]
+
+            title_hit = await rpc.rpc(
+                "thread/list",
+                {"searchTerm": "Roadmap", "useStateDbOnly": state_only},
+            )
+            assert [row["id"] for row in title_hit["data"]] == [named_with_preview.id]
+
+            both_hit = await rpc.rpc(
+                "thread/list",
+                {"searchTerm": "shared-both-token", "useStateDbOnly": state_only},
+            )
+            assert {row["id"] for row in both_hit["data"]} == {unnamed.id, named_both.id}
+
+            placeholder_miss = await rpc.rpc(
+                "thread/list",
+                {"searchTerm": "New thread", "useStateDbOnly": state_only},
+            )
+            assert placeholder_miss["data"] == []
+
+        # State DB directory.page() also uses title OR preview predicate.
+        dir_preview = repo.directory.page({"search_term": "needle-preview-472", "use_state_db_only": True})
+        assert [row["id"] for row in dir_preview["data"]] == [named_with_preview.id]
+        dir_title = repo.directory.page({"search_term": "Roadmap", "use_state_db_only": True})
+        assert [row["id"] for row in dir_title["data"]] == [named_with_preview.id]
     finally:
         await rpc.close()

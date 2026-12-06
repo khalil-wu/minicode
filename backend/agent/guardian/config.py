@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from typing import Any, Literal, Mapping
 
-from backend.agent.guardian.contract import GUARDIAN_OUTPUT_SCHEMA
+from backend.agent.guardian.contract import GUARDIAN_OUTPUT_SCHEMA, GUARDIAN_REVIEW_TIMEOUT
 from backend.agent.guardian.elastic import ElasticBudgetConfig, TranscriptFormat
 from backend.config import AppConfig, PermissionSettings
 from backend.agent.context_window import ContextWindowConfig
@@ -95,6 +95,18 @@ class AutoReviewConfig:
             elastic_budget=elastic_budget,
         )
 
+    def review_timeout_seconds(self) -> float | None:
+        """1:1 Codex `guardian_review_timeout` (`core/src/config/mod.rs:4758-4764`).
+
+        Omitted defaults to 90s (`GUARDIAN_REVIEW_TIMEOUT`); 0 disables the
+        overall review deadline (`None`); positive integers convert from ms to s.
+        """
+        if self.timeout_ms is None:
+            return GUARDIAN_REVIEW_TIMEOUT
+        if self.timeout_ms == 0:
+            return None
+        return self.timeout_ms / 1000.0
+
 
 def resolve_auto_review_config(settings_or_config: Any) -> AutoReviewConfig:
     """Resolve `AutoReviewConfig` from AppConfig, ConfigLayerStack, or settings dict."""
@@ -102,6 +114,13 @@ def resolve_auto_review_config(settings_or_config: Any) -> AutoReviewConfig:
         return settings_or_config
     direct = getattr(settings_or_config, "auto_review", None)
     if isinstance(direct, AutoReviewConfig):
+        if direct != AutoReviewConfig():
+            return direct
+        stack = getattr(settings_or_config, "config_layer_stack", None)
+        if stack is not None and callable(getattr(stack, "effective_config", None)):
+            effective = stack.effective_config()
+            if isinstance(effective, Mapping) and effective.get("auto_review") is not None:
+                return AutoReviewConfig.from_mapping(effective.get("auto_review"))
         return direct
     if isinstance(settings_or_config, Mapping):
         raw = settings_or_config.get("auto_review")
@@ -339,8 +358,16 @@ def build_reviewer_config(parent: AppConfig, review_model: ReviewModel) -> AppCo
         flags[feature] = False
     request_policy = resolve_model_request_policy(parent, model=review_model.model, definition=review_model.model_info)
     request_policy = replace(request_policy, final_output_json_schema=GUARDIAN_OUTPUT_SCHEMA, final_output_json_schema_strict=False)
-    settings = replace(parent.agent, max_turn_seconds=90, turn_error_budget=1, stream_max_attempts=1,
-        stream_connection_retries_enabled=False)
+    auto_review_cfg = resolve_auto_review_config(parent)
+    review_timeout = auto_review_cfg.review_timeout_seconds()
+    reviewer_max_turn_seconds = 0 if review_timeout is None else review_timeout
+    settings = replace(
+        parent.agent,
+        max_turn_seconds=reviewer_max_turn_seconds,
+        turn_error_budget=1,
+        stream_max_attempts=1,
+        stream_connection_retries_enabled=False,
+    )
     parent_window = parent.context_window_config or ContextWindowConfig()
     same_model = review_model.model == parent.llm.model
     reviewer_window = ContextWindowConfig(

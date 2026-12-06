@@ -198,3 +198,119 @@ def test_non_matching_scan_is_bounded_and_cursor_advances_before_later_match():
     third = conversation_search_page(owner, session_id="owner", query="needle", limit=1, cursor=second["next_cursor"])
     assert third["data"][0]["conversation"]["id"] == summaries[103].id
     assert len(scanned) == 104
+
+
+@pytest.mark.asyncio
+async def test_search_occurrences_unicode_utf16_ranges_query_bound_cursor_and_markdown_projection():
+    """Regressions for AUDIT261205-SVC-005, SVC-006, and SVC-007 across REST and AppServer."""
+    from backend.app_server.protocol import INVALID_PARAMS, JsonRpcError
+    from backend.app_server.service import AppServerService
+    from backend.services.conversation_search_service import conversation_search_occurrences_page
+
+    record = SimpleNamespace(transcript=[])
+    repository = SimpleNamespace(get_conversation=lambda cid: record if cid == "audit-thread" else None)
+    owner = SimpleNamespace(conversation_repo=repository)
+    rpc_service = SimpleNamespace(repository=repository, _active_turn_ids_for=lambda _: ())
+
+    async def query(endpoint: str, term: str, *, limit: int = 50, cursor: str | None = None, case_sensitive: bool = False):
+        if endpoint == "rest":
+            return conversation_search_occurrences_page(
+                owner,
+                conversation_id="audit-thread",
+                query=term,
+                case_sensitive=case_sensitive,
+                limit=limit,
+                cursor=cursor or "",
+            )
+        params: dict[str, object] = {
+            "threadId": "audit-thread",
+            "searchTerm": term,
+            "limit": limit,
+            "caseSensitive": case_sensitive,
+        }
+        if cursor is not None:
+            params["cursor"] = cursor
+        return await AppServerService.handle_thread_search_occurrences(rpc_service, params, None)
+
+    def slice_utf16(snippet: str, span: dict[str, int]) -> str:
+        encoded = snippet.encode("utf-16-le")
+        return encoded[2 * span["start"] : 2 * span["end"]].decode("utf-16-le")
+
+    for endpoint in ("rest", "rpc"):
+        # SVC-005: Non-BMP surrogate pairs & Unicode case-expansion (`İ` -> `i\u0307`) produce exact UTF-16 ranges.
+        for text, needle, expected_range, expected_slice in (
+            ("😀 target", "target", {"start": 3, "end": 9}, "target"),
+            ("İ target", "target", {"start": 2, "end": 8}, "target"),
+            ("😀 target", "😀", {"start": 0, "end": 2}, "😀"),
+            ("😀" * 60 + " İ " + "Target" + " tail" * 40, "target", None, "Target"),
+        ):
+            record.transcript = [{"id": "user-1", "turn_id": "turn-1", "role": "user", "content": text}]
+            res = await query(endpoint, needle)
+            assert len(res["data"]) == 1
+            hit = res["data"][0]
+            if expected_range is not None:
+                assert hit["snippetMatchRange"] == expected_range
+            assert slice_utf16(hit["snippet"], hit["snippetMatchRange"]) == expected_slice
+
+        # SVC-006: Cursor is bound to query + caseSensitive; reusing on another query is rejected.
+        record.transcript = [{"id": "user-1", "turn_id": "turn-1", "role": "user", "content": "alpha beta alpha beta"}]
+        alpha_page1 = await query(endpoint, "alpha", limit=1)
+        assert len(alpha_page1["data"]) == 1 and alpha_page1["nextCursor"]
+        alpha_page2 = await query(endpoint, "alpha", limit=1, cursor=alpha_page1["nextCursor"])
+        assert len(alpha_page2["data"]) == 1 and alpha_page2["nextCursor"] is None
+        assert alpha_page1["data"][0]["snippetMatchRange"] == {"start": 0, "end": 5}
+        assert alpha_page2["data"][0]["snippetMatchRange"] == {"start": 11, "end": 16}
+
+        if endpoint == "rest":
+            with pytest.raises(ChatApiServiceError) as exc_info:
+                await query(endpoint, "beta", limit=1, cursor=alpha_page1["nextCursor"])
+            assert exc_info.value.status_code == 400
+            with pytest.raises(ChatApiServiceError) as exc_info:
+                await query(endpoint, "alpha", limit=1, cursor=alpha_page1["nextCursor"], case_sensitive=True)
+            assert exc_info.value.status_code == 400
+        else:
+            with pytest.raises(JsonRpcError) as exc_info:
+                await query(endpoint, "beta", limit=1, cursor=alpha_page1["nextCursor"])
+            assert exc_info.value.code == INVALID_PARAMS
+            with pytest.raises(JsonRpcError) as exc_info:
+                await query(endpoint, "alpha", limit=1, cursor=alpha_page1["nextCursor"], case_sensitive=True)
+            assert exc_info.value.code == INVALID_PARAMS
+
+        # SVC-007: Visible Markdown projection matches across inline formatting and excludes hidden link/image URLs.
+        record.transcript = [
+            {"id": "user-1", "turn_id": "turn-1", "role": "user", "content": "Find the reply"},
+            {
+                "id": "assistant-1",
+                "turn_id": "turn-1",
+                "role": "assistant",
+                "terminal_status": "completed",
+                "content": (
+                    "Hello **world**. _Italic_ ~~strike~~ `code_span` "
+                    "[Link **text**](https://fixture.invalid/hidden-token \"hidden-title\") "
+                    "![Chart alt](https://fixture.invalid/hidden-img.png)\n\n"
+                    "[RefLink][r1]\n\n[r1]: https://fixture.invalid/hidden-ref"
+                ),
+            },
+        ]
+        visible_phrase = await query(endpoint, "Hello world")
+        assert len(visible_phrase["data"]) == 1
+        assert slice_utf16(
+            visible_phrase["data"][0]["snippet"],
+            visible_phrase["data"][0]["snippetMatchRange"],
+        ) == "Hello world"
+
+        cross_inline = await query(endpoint, "Italic strike code_span Link text")
+        assert len(cross_inline["data"]) == 1
+        assert slice_utf16(
+            cross_inline["data"][0]["snippet"],
+            cross_inline["data"][0]["snippetMatchRange"],
+        ) == "Italic strike code_span Link text"
+
+        alt_hit = await query(endpoint, "Chart alt")
+        assert len(alt_hit["data"]) == 1
+
+        ref_hit = await query(endpoint, "RefLink")
+        assert len(ref_hit["data"]) == 1
+
+        for hidden in ("hidden-token", "hidden-title", "hidden-img", "hidden-ref", "fixture.invalid"):
+            assert (await query(endpoint, hidden))["data"] == []

@@ -18,12 +18,17 @@ from backend.agent.guardian.retained import (
 SENDER_MESSAGES_CONTENT_KIND = "guardian.sender_messages"
 SENDER_MESSAGES_START = ">>> SENDER USER MESSAGES START\n"
 SENDER_MESSAGES_END = ">>> SENDER USER MESSAGES END\n"
-SENDER_MESSAGE_BUDGET_CHARS = 900
+SENDER_MESSAGE_BUDGET_BYTES = 900
+SENDER_MESSAGE_BUDGET_CHARS = SENDER_MESSAGE_BUDGET_BYTES
 MAX_SENDER_EXCHANGES = 3
 SENDER_UNAVAILABLE_BUDGET_NOTICE = (
     "Host: A sender user message is unavailable within the evidence budget. "
     "Do not infer permission from missing evidence.\n"
 )
+
+
+def _utf8_byte_len(text: str) -> int:
+    return len(text.encode("utf-8"))
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,14 +94,20 @@ class GuardianSenderMessages:
                 if exchange.user is not None
                 else None
             )
-            if rendered_user is None or len(rendered_user) > SENDER_MESSAGE_BUDGET_CHARS:
+            if (
+                rendered_user is None
+                or _utf8_byte_len(rendered_user) > SENDER_MESSAGE_BUDGET_BYTES
+            ):
                 rendered_user = SENDER_UNAVAILABLE_BUDGET_NOTICE
             if exchange.assistant is not None or exchange.assistant_incomplete:
                 if exchange.assistant_incomplete or exchange.assistant is None:
                     rendered_assistant = INCOMPLETE_ASSISTANTS
                 else:
                     rendered_assistant = role_lines("assistant", exchange.assistant)
-                if len(rendered_assistant) + len(rendered_user) <= SENDER_MESSAGE_BUDGET_CHARS:
+                if (
+                    _utf8_byte_len(rendered_assistant) + _utf8_byte_len(rendered_user)
+                    <= SENDER_MESSAGE_BUDGET_BYTES
+                ):
                     parts.append(rendered_assistant)
                 else:
                     assistant_omitted = True

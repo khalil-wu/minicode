@@ -1077,10 +1077,12 @@ class ConversationRepository:
         *,
         conversation_type: ConversationType | None = None,
         include_attached: bool = False,
+        use_state_db_only: bool = False,
     ) -> list[ConversationSummary]:
         _, _, conversations = self.list_conversations_with_revision(
             conversation_type=conversation_type,
             include_attached=include_attached,
+            use_state_db_only=use_state_db_only,
         )
         return conversations
 
@@ -1089,10 +1091,13 @@ class ConversationRepository:
         *,
         conversation_type: ConversationType | None = None,
         include_attached: bool = False,
+        use_state_db_only: bool = False,
     ) -> tuple[str, int, list[ConversationSummary]]:
         return self.directory.all_summaries(
             normalize_conversation_type(conversation_type) if conversation_type is not None else None,
-            include_attached=include_attached)
+            include_attached=include_attached,
+            use_state_db_only=use_state_db_only,
+        )
 
     def store_instance_id(self) -> str:
         """Read the atomically published identity without waiting on history writers."""
