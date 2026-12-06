@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { ChevronRight, Pencil, Plus, Bug, FlaskConical, Play, Settings2, Trash2 } from "../lib/icons";
 import { useI18n } from "../i18n";
 import { useAppStore } from "../stores";
@@ -7,15 +7,11 @@ import { showConfirm } from "./DialogService";
 import { environmentRequest, isEnvironmentConflictError, type EnvironmentDocument, type EnvironmentScript, type LocalEnvironment, type LocalEnvironmentAction, type ProjectEnvironments } from "../protocol/local-environments";
 import { openPreferredWebLink } from "../lib/open-preferred-target";
 import { SettingsSourceIcon } from "./SettingsSourceIcon";
-import { consumePendingSettingsDeepLink, type SettingsDeepLinkIntent } from "../lib/settings-navigation";
+import type { SettingsDeepLinkIntent } from "../lib/settings-navigation";
 import { currentSettingsHost } from "../protocol/settings-host";
 import { useSettingsHost } from "../hooks/useSettingsHost";
 import { RemoteHostMismatchCard } from "./settingsShared";
 import "./SourceEnvironmentsTab.css";
-
-const LazyAdvancedTab = lazy(() =>
-  import("./AdvancedTab").then((m) => ({ default: m.AdvancedTab })),
-);
 
 type Project = { path: string; name: string; owner?: string | null };
 type ProjectEnvironmentEntry = EnvironmentDocument & {
@@ -86,8 +82,6 @@ export function SourceEnvironmentsTab({
   const effectiveActive = active && !hostMismatch;
   const currentRoot = useAppStore(state => state.workingDirectory);
   const recent = useAppStore(state => state.recentWorkspaces);
-  const [vaultIntent, setVaultIntent] = useState<{ type?: string; name?: string } | null>(null);
-  const [vaultExpanded, setVaultExpanded] = useState(false);
   const [projects, setProjects] = useState<Project[]>([]);
   const [projectsStatus, setProjectsStatus] = useState<"loading" | "ready" | "error">("loading");
   const [projectsError, setProjectsError] = useState("");
@@ -107,27 +101,8 @@ export function SourceEnvironmentsTab({
   const saveHintId = useId();
   const draft = editPath ? drafts[editPath] : null;
   useEffect(() => {
-    if (!active) return;
-    const applyDeepLink = (intent: SettingsDeepLinkIntent | null | undefined) => {
-      if (!intent || intent.section !== "advanced") return;
-      if (intent.params?.view === "personal-vault") {
-        setVaultIntent({ type: intent.params.type, name: intent.params.name });
-        setVaultExpanded(true);
-        onDeepLinkHandled?.();
-      }
-    };
-    if (deepLinkIntent?.section === "advanced") {
-      applyDeepLink(deepLinkIntent);
-    } else {
-      const pending = consumePendingSettingsDeepLink();
-      if (pending?.section === "advanced") applyDeepLink(pending);
-    }
-    const onDeepLink = (event: Event) => {
-      const detail = (event as CustomEvent<SettingsDeepLinkIntent>).detail ?? null;
-      if (detail?.section === "advanced") applyDeepLink(detail);
-    };
-    window.addEventListener("settings:deep-link", onDeepLink);
-    return () => window.removeEventListener("settings:deep-link", onDeepLink);
+    if (!active || !deepLinkIntent || deepLinkIntent.section !== "advanced") return;
+    onDeepLinkHandled?.();
   }, [active, deepLinkIntent, onDeepLinkHandled]);
 
   useEffect(() => {
@@ -280,33 +255,6 @@ export function SourceEnvironmentsTab({
     );
   }
   return <section className={`source-environments${project ? " source-environment-detail" : ""}${draft ? " source-environment-editor" : ""}`} aria-label={t("本地环境")} data-settings-anchor="local-environments">
-    {vaultIntent && (
-      <div
-        role="status"
-        data-personal-vault-banner="true"
-        data-settings-anchor="personal-vault"
-        className="settings-card"
-        style={{ padding: "10px 12px", marginBottom: "12px", display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px", fontSize: "12px" }}
-      >
-        <div>
-          <div style={{ fontWeight: 600 }}>
-            {isEn ? "Personal vault & local environment secrets" : "个人保险库与本地环境变量"}
-          </div>
-          <div style={{ color: "var(--text-muted)", marginTop: "2px" }}>
-            {vaultIntent.name
-              ? (isEn
-                ? `Requested ${vaultIntent.type || "entry"}: ${vaultIntent.name}. Manage local environment variables below.`
-                : `定位条目（${vaultIntent.type || "凭据"}）：${vaultIntent.name}。请在下方高级环境工具中管理本地环境变量。`)
-              : (isEn
-                ? "Manage local environment variables and secrets in the expanded panel below."
-                : "已在下方展开高级环境与环境变量面板，可管理本地凭据与配置。")}
-          </div>
-        </div>
-        <button type="button" className="settings-action-button" onClick={() => setVaultIntent(null)}>
-          {isEn ? "Dismiss" : "关闭"}
-        </button>
-      </div>
-    )}
     {project && <nav className="source-environment-breadcrumb" aria-label={t("设置导航")}><button type="button" disabled={busy} onClick={() => { if (draft) { void navigateFromEditor("root"); } else { setEditPath(null); setProject(null); setInfo(null); } }}>{t("环境")}</button><ChevronRight size={14} /><button type="button" disabled={busy} onClick={() => { if (draft) { void navigateFromEditor("project"); } else { setEditPath(null); } }}>{project.name}</button>{draft && <><ChevronRight size={14} /><span>{t("编辑")}</span></>}</nav>}
     {displayedError && <p className="source-environment-error" role="alert">{displayedError}</p>}
     {!project ? <>
@@ -316,7 +264,6 @@ export function SourceEnvironmentsTab({
         : projectsStatus === "error" ? <div className="settings-card source-environment-project-state"><div role="alert"><span>{t("无法加载项目")}</span><p>{projectsError}</p></div><button type="button" className="settings-action-button" onClick={() => setProjectsRevision(value => value + 1)}>{t("重试")}</button></div>
         : projects.length === 0 ? <div className="settings-card source-environment-project-state source-environment-project-empty"><p>{t("尚无项目。添加项目以配置本地环境。")}</p><button type="button" className="settings-action-button" data-primary="true" onClick={() => useAppStore.setState({ projectEditTarget: "create" })}>{t("添加项目")}</button></div>
         : <div className="source-environment-projects" role="list" aria-label={t("可用项目")}>{projects.map(item => <ProjectEnvironmentGroup key={item.path} project={item} active={active} executionRoot={currentRoot} onOpen={(discovery, configPath, create) => navigate(item, discovery, configPath, create)} />)}</div>}
-      <EnvironmentAdvancedTools active={active} forceExpanded={vaultExpanded} />
     </> : draft ? <div key={`${draft.config_path}:${editorInstanceKey}`}>
       <header className="settings-page-heading"><h2>{t("编辑本地环境")}</h2></header>
       {draft.parseError && (
@@ -351,34 +298,6 @@ export function SourceEnvironmentsTab({
 
     </> : !error && <p className="source-environment-loading" role="status">{t("正在读取本地环境…")}</p>}
   </section>;
-}
-
-function EnvironmentAdvancedTools({ active, forceExpanded = false }: { active: boolean; forceExpanded?: boolean }) {
-  const { t } = useI18n();
-  const [expanded, setExpanded] = useState(forceExpanded);
-  useEffect(() => {
-    if (forceExpanded) setExpanded(true);
-  }, [forceExpanded]);
-  return (
-    <details
-      className="settings-import-history"
-      data-settings-anchor="personal-vault"
-      open={expanded || undefined}
-      onToggle={(event) => {
-        setExpanded((event.currentTarget as HTMLDetailsElement).open);
-      }}
-    >
-      <summary>
-        <span>{t("高级环境与诊断工具")}</span>
-        <span>{t("环境变量、诊断包、沙箱与连接工具")}</span>
-      </summary>
-      {expanded && (
-        <Suspense fallback={null}>
-          <LazyAdvancedTab active={active} />
-        </Suspense>
-      )}
-    </details>
-  );
 }
 
 function ProjectEnvironmentGroup({ project, active, executionRoot, onOpen }: { project: Project; active: boolean; executionRoot: string; onOpen: (info: ProjectEnvironmentsWithDiscovery, path: string, create?: boolean) => void }) {
