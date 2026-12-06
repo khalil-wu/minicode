@@ -6,7 +6,8 @@ import { useAppStore } from "../stores";
 import { useFocusTrap } from "../hooks/useFocusTrap";
 import { pushToast } from "./ToastContainer";
 import { apiBase, authHeaders, errorMessageFromResponseText, fetchWithTimeout } from "../protocol/api";
-import { appendWorkspaceOwner, workspaceRequestOwner } from "../protocol/workspace-owner";
+import { appendWorkspaceOwner } from "../protocol/workspace-owner";
+import { captureWorkspaceGitRefreshOwner, isWorkspaceGitRefreshCurrent, refreshWorkspaceGitSnapshot } from "../lib/refreshWorkspaceGitSnapshot";
 import {
   fetchWorkspaceGitStatus,
   fetchWorkspaceGitWorktree,
@@ -87,6 +88,10 @@ export function GitBranchSwitcherModal({
   const { locale } = useI18n();
   const isEn = locale === "en-US";
   const dialogRef = useFocusTrap(true);
+  const refreshOwner = useMemo(() => captureWorkspaceGitRefreshOwner(workspaceRoot), [workspaceRoot]);
+  useEffect(() => useAppStore.subscribe(() => {
+    if (!isWorkspaceGitRefreshCurrent(refreshOwner)) onClose();
+  }), [onClose, refreshOwner]);
 
   const [mode, setMode] = useState<GitBranchSwitcherMode | "dirty-conflict">(initialMode);
   const [loading, setLoading] = useState(true);
@@ -112,38 +117,25 @@ export function GitBranchSwitcherModal({
     if (extraParams) {
       for (const [k, v] of Object.entries(extraParams)) url.searchParams.set(k, v);
     }
-    appendWorkspaceOwner(url, workspaceRequestOwner());
+    appendWorkspaceOwner(url, refreshOwner.owner);
     return url;
-  }, [workspaceRoot]);
+  }, [refreshOwner, workspaceRoot]);
 
   const refreshGlobalGitSnapshot = useCallback(async (targetRoot = workspaceRoot) => {
     const resolvedRoot = targetRoot || workspaceRoot;
-    try {
-      const status = await fetchWorkspaceGitStatus(resolvedRoot);
-      if (status) {
-        const previous = useAppStore.getState().workspaceGit;
-        useAppStore.getState().setWorkspaceGit({
-          isGitRepo: status.is_git_repo,
-          branch: status.branch || "",
-          isWorktree: previous?.isWorktree ?? false,
-          currentPath: resolvedRoot,
-          mainRepoPath: previous?.mainRepoPath,
-          worktreeCount: previous?.worktreeCount,
-          isolatedCount: previous?.isolatedCount,
-        });
-      }
-    } catch {
-      // Fall back to requestGitChanges below.
-    }
-    useAppStore.getState().requestGitChanges();
-    onChanged?.();
-  }, [onChanged, workspaceRoot]);
+    const refreshed = await refreshWorkspaceGitSnapshot(resolvedRoot, {
+      captured: resolvedRoot === workspaceRoot ? refreshOwner : undefined,
+      invalidateFiles: true, ignoreError: true,
+    });
+    if (refreshed) onChanged?.();
+    return refreshed;
+  }, [onChanged, refreshOwner, workspaceRoot]);
 
   useEffect(() => {
     let alive = true;
     setLoading(true);
     setError("");
-    const owner = workspaceRequestOwner();
+    const owner = refreshOwner.owner;
     const branchesUrl = new URL("/api/workspace/git/branches", apiBase());
     branchesUrl.searchParams.set("workspace_root", workspaceRoot);
     appendWorkspaceOwner(branchesUrl, owner);
@@ -154,9 +146,9 @@ export function GitBranchSwitcherModal({
     void Promise.all([
       fetchWithTimeout(branchesUrl, { headers: authHeaders() }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
       fetchWithTimeout(deliveryUrl, { headers: authHeaders() }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
-      fetchWorkspaceGitWorktree(workspaceRoot).catch(() => null),
+      fetchWorkspaceGitWorktree(workspaceRoot, "", owner).catch(() => null),
     ]).then(([branchData, deliveryData, worktreeData]) => {
-      if (!alive) return;
+      if (!alive || !isWorkspaceGitRefreshCurrent(refreshOwner)) return;
       const list = Array.isArray((branchData as { branches?: unknown } | null)?.branches)
         ? (branchData as { branches: string[] }).branches.filter((item): item is string => typeof item === "string" && item.trim().length > 0)
         : [];
@@ -183,7 +175,7 @@ export function GitBranchSwitcherModal({
       if (alive) setLoading(false);
     });
     return () => { alive = false; };
-  }, [workspaceRoot]);
+  }, [refreshOwner, workspaceRoot]);
 
   const filteredBranches = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -197,14 +189,16 @@ export function GitBranchSwitcherModal({
   );
 
   const executeSwitchTarget = async (targetBranch: string) => {
+    if (!isWorkspaceGitRefreshCurrent(refreshOwner)) return;
     const worktreePath = worktreeByBranch[targetBranch];
     if (worktreePath) {
-      const switched = await switchWorkspaceGitWorktree(workspaceRoot, worktreePath);
+      const switched = await switchWorkspaceGitWorktree(workspaceRoot, worktreePath, refreshOwner.owner);
+      if (!isWorkspaceGitRefreshCurrent(refreshOwner)) return;
       const nextRoot = switched?.project?.root_path || worktreePath;
       if (nextRoot) {
         useAppStore.getState().setWorkingDirectory(nextRoot);
       }
-      await refreshGlobalGitSnapshot(nextRoot || workspaceRoot);
+      if (!await refreshGlobalGitSnapshot(nextRoot || workspaceRoot)) return;
       pushToast(isEn ? `Switched to branch ${targetBranch}` : `已切换到分支 ${targetBranch}`, "success");
       onClose();
       return;
@@ -217,7 +211,7 @@ export function GitBranchSwitcherModal({
 
   const inspectDirtyFiles = async (): Promise<{ files: DirtyConflictFile[]; unstagedOrUntracked: boolean }> => {
     const [statusData, diffData] = await Promise.all([
-      fetchWorkspaceGitStatus(workspaceRoot).catch(() => null),
+      fetchWorkspaceGitStatus(workspaceRoot, "", refreshOwner.owner).catch(() => null),
       fetchWithTimeout(buildWorkspaceUrl("/api/workspace/git/diff", { source: "uncommitted" }), { headers: authHeaders() })
         .then((r) => (r.ok ? r.json() : null))
         .catch(() => null),
@@ -256,7 +250,7 @@ export function GitBranchSwitcherModal({
   };
 
   const handleSelectBranch = async (targetBranch: string) => {
-    if (!targetBranch || targetBranch === currentBranch || busy) return;
+    if (!targetBranch || targetBranch === currentBranch || busy || !isWorkspaceGitRefreshCurrent(refreshOwner)) return;
     setBusy(true);
     setError("");
     try {
@@ -266,6 +260,7 @@ export function GitBranchSwitcherModal({
         return;
       }
       const { files, unstagedOrUntracked } = await inspectDirtyFiles();
+      if (!isWorkspaceGitRefreshCurrent(refreshOwner)) return;
       if (files.length > 0) {
         setPendingTargetBranch(targetBranch);
         setDirtyFiles(files);
@@ -283,6 +278,7 @@ export function GitBranchSwitcherModal({
   };
 
   const handleCreateBranch = async () => {
+    if (!isWorkspaceGitRefreshCurrent(refreshOwner)) return;
     const trimmed = newBranchName.trim();
     const validation = validateGitBranchName(trimmed, branches, isEn);
     if (validation) {
@@ -309,7 +305,7 @@ export function GitBranchSwitcherModal({
       if (!response.ok) {
         throw new Error(errorMessageFromResponseText(await response.text(), response.statusText));
       }
-      await refreshGlobalGitSnapshot();
+      if (!await refreshGlobalGitSnapshot()) return;
       pushToast(isEn ? `Created and checked out ${trimmed}` : `已创建并检出分支 ${trimmed}`, "success");
       onClose();
     } catch (reason) {
@@ -321,7 +317,7 @@ export function GitBranchSwitcherModal({
 
   const handleCommitAndSwitch = async () => {
     const trimmedMsg = commitMessage.trim();
-    if (!trimmedMsg || !pendingTargetBranch || busy) return;
+    if (!trimmedMsg || !pendingTargetBranch || busy || !isWorkspaceGitRefreshCurrent(refreshOwner)) return;
     setBusy(true);
     setError("");
     try {
@@ -372,7 +368,7 @@ export function GitBranchSwitcherModal({
   };
 
   const handleStashAndSwitch = async () => {
-    if (!pendingTargetBranch || busy) return;
+    if (!pendingTargetBranch || busy || !isWorkspaceGitRefreshCurrent(refreshOwner)) return;
     setBusy(true);
     setError("");
     try {

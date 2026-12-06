@@ -17,7 +17,7 @@ import {
 import { showConfirm } from "./DialogService";
 import { pushToast } from "./ToastContainer";
 import { apiBase, authHeaders, errorMessageFromResponseText, fetchWithTimeout } from "../protocol/api";
-import { fetchWorkspaceGitStatus } from "../protocol/workspace";
+import { captureWorkspaceGitRefreshOwner, isWorkspaceGitRefreshCurrent, refreshWorkspaceGitSnapshot } from "../lib/refreshWorkspaceGitSnapshot";
 import { appendWorkspaceOwner, workspaceRequestOwner } from "../protocol/workspace-owner";
 import {
   checkoutWorkspacePullRequest,
@@ -365,6 +365,8 @@ export function PullRequestsModal({
 
   const handleCheckout = async (prNumber: number) => {
     if (!workingDirectory || checkingOut) return;
+    const captured = captureWorkspaceGitRefreshOwner(workingDirectory);
+    if (!isWorkspaceGitRefreshCurrent(captured)) return;
     const storeBefore = useAppStore.getState();
     const dirtyTabs = (storeBefore.editorTabs ?? []).filter((tab) => tab.content !== tab.original);
     const prItem = items.find((item) => item.number === prNumber) ?? (detail?.number === prNumber ? detail : null);
@@ -388,35 +390,17 @@ export function PullRequestsModal({
       cancelLabel: tr("取消"),
       danger: dirtyTabs.length > 0,
     });
-    if (!confirmed) return;
+    if (!confirmed || !isWorkspaceGitRefreshCurrent(captured)) return;
 
     setCheckingOut(true);
     try {
       await checkoutWorkspacePullRequest(workingDirectory, prNumber);
-      const store = useAppStore.getState();
-      try {
-        const status = await fetchWorkspaceGitStatus(workingDirectory);
-        const latestStore = useAppStore.getState();
-        if (status && workspaceRootsEqual(latestStore.workingDirectory, workingDirectory)) {
-          const previous = latestStore.workspaceGit;
-          latestStore.setWorkspaceGit({
-            isGitRepo: status.is_git_repo,
-            branch: status.branch || prItem?.headRefName || previous?.branch || "",
-            isWorktree: previous?.isWorktree ?? false,
-            currentPath: workingDirectory,
-            mainRepoPath: previous?.mainRepoPath,
-            worktreeCount: previous?.worktreeCount,
-            isolatedCount: previous?.isolatedCount,
-          });
-        }
-      } catch {
-        // Fall back to requestGitChanges / invalidateGitOverview below.
-      }
-      store.requestGitChanges();
-      store.invalidateGitOverview(workingDirectory);
-      store.bumpFileTreeVersion();
+      if (!await refreshWorkspaceGitSnapshot(workingDirectory, {
+        captured, invalidateFiles: true, ignoreError: true,
+      })) return;
       pushToast(tr("已检出 PR #{v0} 分支", { v0: prNumber }), "success");
     } catch (err) {
+      if (!isWorkspaceGitRefreshCurrent(captured)) return;
       pushToast(err instanceof Error ? err.message : String(err), "error");
     } finally {
       setCheckingOut(false);

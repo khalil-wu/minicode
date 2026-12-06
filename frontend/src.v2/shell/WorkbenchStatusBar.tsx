@@ -3,7 +3,7 @@ import { CircleAlert, CircleX, GitBranch, GitCompare, LockKeyhole, RefreshCw, Sp
 import { formatBytes } from "../lib/format-bytes";
 import { useI18n } from "../i18n";
 import { useAppStore } from "../stores";
-import { fetchWorkspaceGitStatus } from "../protocol/workspace";
+import { refreshWorkspaceGitSnapshot } from "../lib/refreshWorkspaceGitSnapshot";
 import { pushToast } from "../overlays/ToastContainer";
 import { setGlobalStatusBarMounted, useWorkbenchStatusStore } from "./workbenchStatusStore";
 
@@ -31,20 +31,7 @@ export function WorkbenchStatusBar() {
     if (!workingDirectory || syncingGit) return;
     setSyncingGit(true);
     try {
-      const status = await fetchWorkspaceGitStatus(workingDirectory);
-      if (status) {
-        const previous = useAppStore.getState().workspaceGit;
-        useAppStore.getState().setWorkspaceGit({
-          isGitRepo: status.is_git_repo,
-          branch: status.branch || "",
-          isWorktree: previous?.isWorktree ?? false,
-          currentPath: previous?.currentPath || workingDirectory,
-          mainRepoPath: previous?.mainRepoPath,
-          worktreeCount: previous?.worktreeCount,
-          isolatedCount: previous?.isolatedCount,
-        });
-      }
-      useAppStore.getState().requestGitChanges();
+      await refreshWorkspaceGitSnapshot(workingDirectory);
     } catch (reason) {
       pushToast(reason instanceof Error ? reason.message : (isEn ? "Git sync failed" : "Git 状态刷新失败"), "error");
     } finally {
