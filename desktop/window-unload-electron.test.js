@@ -114,7 +114,9 @@ if (process.env.MINICODE_UNLOAD_TEST_CHILD === "1") {
       dictationHotkeys: { async dispose() {}, releaseWindow() {} }, updater: { unregisterWindow() {} },
       petActionBridge: { release() {} }, pendingDeepLink: null,
       generalMaintenance: null, petManager: pets, petInitialization: null,
-      browserHistory, miniQuickChat,
+      dictationSetup: { dispose() {} },
+      browserHistory, browserBookmarks: { flushSync() {} }, miniQuickChat,
+      utils: { flushDesktopLogSync() {} },
       windowCleanupTasks, ptyManager: { async killAllSessions() {} },
       releaseWindowResources(record) {
         const task = Promise.resolve().then(() => { releasedWindowIds.push(record.windowInstanceId); });
@@ -126,7 +128,7 @@ if (process.env.MINICODE_UNLOAD_TEST_CHILD === "1") {
         assert.equal(closedCount, 1); assert.equal(releasedWindowIds.length, 1); assert.equal(miniWindow.isDestroyed(), true);
         if (!reading) assert.deepEqual(commits.at(-1), { text: "native-close-content", size: 2 * 1024 * 1024 });
         backendStopped = true; process.stdout.write("[unload] committed window released before backend stop\n"); server.close();
-      }, getBackendProcess: () => null }, embeddedBrowserBridge: { async stop() {} }, embeddedBrowserManager: { disposeAll() {} },
+      }, getBackendProcess: () => null }, embeddedBrowserBridge: { async stop() {} }, embeddedBrowserManager: { disposeAll() {}, persistWindowSnapshots() {} },
       appendDesktopLog(message) { throw new Error(message); },
       async createStartupFailureWindow(error) { throw error; }, serializeError: error => error,
     });
