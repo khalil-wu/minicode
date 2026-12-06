@@ -273,6 +273,7 @@ export default defineConfig(async ({ command, mode }) => {
                     normalized.endsWith("/src.v2/chat/components/user-attachment-artwork.json")
                     || normalized.endsWith("/src.v2/lib/file-tree-icons.tsx")
                     || normalized.endsWith("/src.v2/lib/codex-source-icons.tsx")
+                    || normalized.endsWith("/src.v2/lib/source-icon.tsx")
                   );
                 },
                 priority: 44,
