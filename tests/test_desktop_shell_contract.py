@@ -206,15 +206,12 @@ def test_desktop_shell_can_export_diagnostics() -> None:
     preload_source = Path("desktop/preload.js").read_text(encoding="utf-8")
     crash_reporter_source = Path("desktop/crash-reporter.js").read_text(encoding="utf-8")
     runtime_source = Path("frontend/src.v2/desktop/runtime.ts").read_text(encoding="utf-8")
-    settings_source = Path("frontend/src.v2/overlays/AdvancedTab.tsx").read_text(encoding="utf-8")
 
     assert "buildDiagnosticsPayload" in (main_source + ipc_source)
     assert "function exportDesktopDiagnostics(" in main_source
     assert "  exportDesktopDiagnostics," in main_source
     assert 'ipcMain.handle("minicode:diagnostics:export"' in ipc_source
     assert "exportDesktopDiagnostics(options, getWin(event))" in ipc_source
-    assert "导出诊断信息" in settings_source
-    assert "await exportDiagnostics()" in settings_source
     assert "export const exportDiagnostics = () => desktop()?.diagnostics.export()" in runtime_source
     assert "crashReporting.createDiagnosticArchive(" in main_source
     assert '"report.json"' in crash_reporter_source

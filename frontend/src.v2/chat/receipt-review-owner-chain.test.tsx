@@ -18,7 +18,6 @@ import { handleDiffEvent } from "./diffEvents";
 import { useTurnChanges } from "./useTurnChanges";
 import { ActivityCell } from "./cells/ActivityCell";
 import { ExecCell } from "./cells/ExecCell";
-import { ToolCallCard } from "./tool-calls/ToolCallCard";
 import { InlineDiff } from "./diff/InlineDiff";
 import { useWorkspaceGit } from "../hooks/useWorkspaceGit";
 import { fetchWorkspaceGitWorktree } from "../protocol/workspace";
@@ -77,10 +76,9 @@ it("fills missing cleanup facts on an unsequenced terminal replay without replac
   expect(next.cleanupReceipt).toEqual(capture.result.cleanup_receipt);
 });
 
-it.each(["activity", "card"])("shows the actual unresolved process receipt in collapsed %s UI", (kind) => {
+it("shows the actual unresolved process receipt in collapsed activity UI", () => {
   const tool = record();
-  if (kind === "activity") render(<ActivityCell cell={{ kind: "activity", id: "pending-process", activityKind: "workspaceSearch", title: "Search", status: "failed", collapsed: true, toolCallRecords: [tool], startedAt: 1 }} conversationId="receipt-owner" />);
-  else render(<ToolCallCard record={{ ...tool, status: "cancelled" }} viewMode="concise" conversationId="receipt-owner" />);
+  render(<ActivityCell cell={{ kind: "activity", id: "pending-process", activityKind: "workspaceSearch", title: "Search", status: "failed", collapsed: true, toolCallRecords: [tool], startedAt: 1 }} conversationId="receipt-owner" />);
   expect(screen.getByText(/资源清理尚未确认（PID 4242）/)).toBeTruthy();
   expect(screen.queryByRole("button", { name: /kill|终止进程|停止进程/i })).toBeNull();
 });
@@ -98,12 +96,13 @@ it("keeps the unresolved receipt visible through actual command cell projection"
 it("does not retain a pending notice after a sequenced proof of completion", () => {
   const prior = { ...record(), seq: 1 };
   const settled = reduceToolCallResult(new Map([[prior.id, prior]]), { ...capture.result, seq: 2, cleanup_receipt: { completed: true, pending: 0 } }).get(prior.id)!;
-  render(<ToolCallCard record={settled} conversationId="receipt-owner" />);
+  render(<ActivityCell cell={{ kind: "activity", id: "settled-process", activityKind: "workspaceSearch", title: "Search", status: "failed", collapsed: true, toolCallRecords: [settled], startedAt: 1 }} conversationId="receipt-owner" />);
   expect(screen.queryByText(/资源清理尚未确认/)).toBeNull();
 });
 
 it("shows the same actual process identity when its producer receipt is unwrapped", () => {
-  render(<ToolCallCard record={{ ...record(), cleanupReceipt: capture.result.cleanup_receipt?.resource_cleanup as Record<string, unknown> }} conversationId="receipt-owner" />);
+  const tool = { ...record(), cleanupReceipt: capture.result.cleanup_receipt?.resource_cleanup as Record<string, unknown> };
+  render(<ActivityCell cell={{ kind: "activity", id: "unwrapped-process", activityKind: "workspaceSearch", title: "Search", status: "failed", collapsed: true, toolCallRecords: [tool], startedAt: 1 }} conversationId="receipt-owner" />);
   expect(screen.getByText(/资源清理尚未确认（PID 4242）/)).toBeTruthy();
 });
 

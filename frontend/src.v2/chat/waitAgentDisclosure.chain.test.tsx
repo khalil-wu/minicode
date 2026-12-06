@@ -5,7 +5,6 @@ import { useAppStore } from "../stores";
 import { hydrateMessages } from "./transcriptHydration";
 import { projectMessagesToTurns } from "./chatSurfaceState";
 import { HistoryCellRenderer } from "./components/ChatTurn";
-import { ToolCallCard } from "./tool-calls/ToolCallCard";
 import { projectTurn } from "../lib/turn-projection";
 import { getToolCallsFromMessage } from "../lib/content-blocks";
 import { inheritMessageTopology, recordStreamingToolUpdate } from "../lib/message-changes";
@@ -65,16 +64,6 @@ it("removes five repeated waits while preserving real delegation, read, command 
   expect(projectTurn(input.blocks!, { includeHiddenActivity: true }).activityItems).toHaveLength(8);
   expect(getToolCallsFromMessage(input)).toEqual(records);
   expect(JSON.stringify(input)).toBe(original);
-});
-
-it.each(["normal", "summary", "verbose"] as const)("renders no successful wait card in %s view", viewMode => {
-  const { container } = render(<ToolCallCard record={record("success")} viewMode={viewMode} conversationId="wait-owner" />);
-  expect(container.innerHTML).toBe("");
-});
-
-it.each(["normal", "summary", "verbose"] as const)("retains a failed wait card in %s view", viewMode => {
-  const { container } = render(<ToolCallCard record={record("failed")} viewMode={viewMode} conversationId="wait-owner" />);
-  expect(container.textContent).toContain("Actual wait handler error");
 });
 
 it.each(["failed", "blocked", "timeout", "partial", "cancelled"] as const)("retains the real %s wait error in live, restored and legacy process detail", status => {

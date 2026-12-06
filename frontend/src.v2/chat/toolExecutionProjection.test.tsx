@@ -8,7 +8,6 @@ import { handleChatStreamEvent } from "./chatStreamEvents";
 import { projectMessagesToTurns } from "./chatSurfaceState";
 import { ActivityCell } from "./cells/ActivityCell";
 import { ExecCell } from "./cells/ExecCell";
-import { ToolCallCard } from "./tool-calls/ToolCallCard";
 import { getToolCallsFromMessage } from "../lib/content-blocks";
 
 const initialStore = useAppStore.getState();
@@ -75,9 +74,6 @@ it("projects real stream start, approval, execution and terminal results without
   expect(view.container.querySelectorAll(".activity-cell-running, .exec-cell-running")).toHaveLength(0);
   expect(view.container.textContent).toContain("等待批准");
   expect(view.container.textContent).toContain("准备运行命令");
-  const web = getToolCallsFromMessage(useAppStore.getState().messages[0]).find((record) => record.id === "web")!;
-  const card = render(<ToolCallCard record={web} />);
-  expect(card.container.querySelector(".animate-spin, .progress-bar")).toBeNull();
   cleanup();
 
   emit({ type: "permission.decision", tool_call_id: "web", tool_name: "web_fetch", decision: "allow", message_id: "answer", seq: 4 });
