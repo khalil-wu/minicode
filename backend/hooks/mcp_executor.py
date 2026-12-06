@@ -19,11 +19,11 @@ _PLACEHOLDER = re.compile(r"\$\{([^{}]+)\}")
 def _is_builtin_lifecycle_hook_tool(server: str, tool: str, config: Any) -> bool:
     """Allow built-in hidden lifecycle hook tools (not advertised in tools/list)."""
     source = str(getattr(config, "source", "") or "")
-    return (
-        server == "node_repl"
-        and tool == "turn_ended"
-        and source.startswith(_NODE_REPL_SOURCE_PREFIX)
-    )
+    if server == "node_repl" and tool == "turn_ended" and source.startswith(_NODE_REPL_SOURCE_PREFIX):
+        return True
+    from backend.mcp.cua_repl import SOURCE_PREFIX as _CUA_REPL_SOURCE_PREFIX
+
+    return server == "cua_repl" and tool == "turn_ended" and source.startswith(_CUA_REPL_SOURCE_PREFIX)
 
 
 @dataclass(frozen=True)

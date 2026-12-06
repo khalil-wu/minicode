@@ -32,35 +32,49 @@ class MCPExecutionBinding:
     bearer_token_env_var: str | None
 
 
+MCP_STARTUP_POLICY_EAGER = "Eager"
+MCP_STARTUP_POLICY_DEFER_CACHED_STDIO = "DeferCachedStdio"
+MCP_STARTUP_POLICY_DEFER_CACHED_SERVERS = "DeferCachedServers"
+
+
 def _resolve_mcp_startup_policy(
     *,
     is_subagent: bool,
     feature_flags: Any,
     config_stack: Any,
 ) -> str:
-    """Resolve LazyWhenCached vs Eager MCP startup policy."""
+    """Resolve `McpStartupPolicy` (`codex-rs/core/src/session/mcp_runtime.rs:381-391`).
+
+    - Subagents always use ``DeferCachedServers``.
+    - ``Feature::McpLazyStdioStartup`` selects ``DeferCachedStdio`` (defer only
+      cached local stdio servers until first tool call).
+    - Explicit ``MINICODE_MCP_LAZY_STARTUP`` / legacy ``mcp_lazy_startup`` still
+      map cleanly for backward compatibility.
+    """
     if is_subagent:
-        return "LazyWhenCached"
+        return MCP_STARTUP_POLICY_DEFER_CACHED_SERVERS
     raw_env = os.environ.get("MINICODE_MCP_LAZY_STARTUP")
     if raw_env is not None:
         normalized = raw_env.strip().lower()
         if normalized in {"1", "true", "yes", "on"}:
-            return "LazyWhenCached"
+            return MCP_STARTUP_POLICY_DEFER_CACHED_SERVERS
+        if normalized in {"stdio", "defer_cached_stdio"}:
+            return MCP_STARTUP_POLICY_DEFER_CACHED_STDIO
         if normalized in {"0", "false", "no", "off"}:
-            return "Eager"
-    if feature_flags is not None and (
-        feature_flags.enabled("mcp_lazy_startup")
-        or feature_flags.enabled("mcp_connection_sharing")
-    ):
-        return "LazyWhenCached"
+            return MCP_STARTUP_POLICY_EAGER
+    if feature_flags is not None:
+        if feature_flags.enabled("mcp_lazy_stdio_startup", False):
+            return MCP_STARTUP_POLICY_DEFER_CACHED_STDIO
+        if feature_flags.enabled("mcp_lazy_startup", False):
+            return MCP_STARTUP_POLICY_DEFER_CACHED_SERVERS
     if config_stack is not None:
         try:
             effective = config_stack.effective_config()
             if isinstance(effective, dict) and effective.get("mcp_lazy_startup") is True:
-                return "LazyWhenCached"
+                return MCP_STARTUP_POLICY_DEFER_CACHED_SERVERS
         except Exception:
             pass
-    return "Eager"
+    return MCP_STARTUP_POLICY_EAGER
 
 
 def remote_mcp_environment_policy(names: tuple[str, ...], *, platform_os: str | None = None) -> dict:
@@ -253,6 +267,7 @@ class PreparedEnvironmentCapabilities:
     thread_id: str
     turn_id: str
     discovered_plugin_apps: dict[str, tuple[dict[str, str | None], ...]] = field(default_factory=dict)
+    executor_hook_sources: tuple[Any, ...] = ()
 
     def validate_required_skills(self) -> None:
         if self.runtime is not None and self.runtime.snapshot is not None:
@@ -569,6 +584,27 @@ async def prepare_environment_capabilities(*, turn_environments, host_skill_mana
             runtime.cua_repl_config = cua_configs[0]
             manager._runtime_configs = tuple(config for config in configs.values() if config is not cua_configs[0])
         await manager.start_all()
+        from backend.plugins.executor_hooks import executor_plugin_hook_sources
+
+        all_tools_by_server = manager.get_all_tools()
+
+        def _lookup_enabled_tool(server_name: str, tool_name: str) -> Any:
+            srv_cfg = manager.get_server_config(server_name)
+            if srv_cfg is None or not srv_cfg.enabled:
+                return None
+            for tool_def in all_tools_by_server.get(server_name, ()):
+                if getattr(tool_def, "name", None) == tool_name:
+                    return tool_def
+            return None
+
+        prepared.executor_hook_sources = tuple(
+            executor_plugin_hook_sources(
+                discoveries,
+                plugins_enabled=feature_flags.enabled("plugins", True),
+                disabled_plugin_ids=disabled_plugin_ids,
+                lookup_enabled_tool=_lookup_enabled_tool,
+            )
+        )
         prepared.warnings = tuple(warnings)
         return prepared
     except BaseException:

@@ -2002,7 +2002,24 @@ def _approval_decision_to_minicode(
     if not isinstance(response, dict):
         return {"action": "reject"}
     if method == "item/tool/requestUserInput":
-        return {"action": "approve", "answers": dict(response.get("answers") or {})}
+        answers = dict(response.get("answers") or {})
+        is_mcp_fallback = (
+            tool_name.startswith("mcp__")
+            or bool((spec_args or {}).get("mcp_server"))
+            or bool((spec_args or {}).get("server_name"))
+            or isinstance((spec_args or {}).get("mcp_approval"), Mapping)
+        )
+        if is_mcp_fallback:
+            from backend.mcp.approval import parse_mcp_tool_approval_answers
+
+            question_id = (
+                str((spec_args or {}).get("_mcp_approval_question_id") or "").strip()
+                or None
+            )
+            parsed = parse_mcp_tool_approval_answers(answers, question_id=question_id)
+            parsed["answers"] = answers
+            return parsed
+        return {"action": "approve", "answers": answers}
     if method == "mcpServer/elicitation/request":
         action = str(response.get("action") or "").strip().lower()
         raw_meta_obj = (
@@ -2077,6 +2094,8 @@ def _approval_decision_to_minicode(
                 result["remember_for_session"] = True
             return result
         if action == "cancel":
+            from backend.mcp.approval import extract_elicitation_cancellation_reason
+
             cancelled: dict[str, Any] = {
                 "action": "reject",
                 "elicitation_action": "cancel",
@@ -2084,6 +2103,9 @@ def _approval_decision_to_minicode(
             }
             if raw_meta is not None:
                 cancelled["_meta"] = raw_meta
+                cancel_reason = extract_elicitation_cancellation_reason(raw_meta)
+                if cancel_reason is not None:
+                    cancelled["cancellation_reason"] = cancel_reason
             return cancelled
         declined: dict[str, Any] = {"action": "reject", "elicitation_action": "decline"}
         if raw_meta is not None:
@@ -2302,12 +2324,121 @@ def _core_available_decision_to_codex_v2(decision: Any) -> Any:
     return decision
 
 
+def without_thread_item_media(item: Mapping[str, Any]) -> dict[str, Any]:
+    """Strip inline media payloads from an App-Server ThreadItem (`notification_media.rs`)."""
+    copied = copy.deepcopy(dict(item))
+    item_type = str(copied.get("type") or "").strip()
+    if item_type == "userMessage":
+        content = copied.get("content")
+        if isinstance(content, list):
+            copied["content"] = [
+                entry
+                for entry in content
+                if not (
+                    isinstance(entry, Mapping)
+                    and str(entry.get("type") or "").strip() in {"image", "audio"}
+                )
+            ]
+    elif item_type == "dynamicToolCall":
+        content_items = copied.get("contentItems")
+        if isinstance(content_items, list):
+            copied["contentItems"] = [
+                entry
+                for entry in content_items
+                if not (
+                    isinstance(entry, Mapping)
+                    and str(entry.get("type") or "").strip()
+                    in {"inputImage", "inputAudio", "input_image", "input_audio"}
+                )
+            ]
+    elif item_type == "functionCallOutput":
+        output = copied.get("output")
+        if isinstance(output, list):
+            copied["output"] = [
+                entry
+                for entry in output
+                if not (
+                    isinstance(entry, Mapping)
+                    and str(entry.get("type") or "").strip()
+                    in {"inputImage", "inputAudio", "input_image", "input_audio"}
+                )
+            ]
+    elif item_type == "mcpToolCall":
+        result = copied.get("result")
+        if isinstance(result, dict) and isinstance(result.get("content"), list):
+            result["content"] = [
+                entry
+                for entry in result["content"]
+                if not (
+                    isinstance(entry, Mapping)
+                    and (
+                        str(entry.get("type") or "").strip() in {"image", "audio"}
+                        or (
+                            isinstance(entry.get("resource"), Mapping)
+                            and entry["resource"].get("blob") is not None
+                        )
+                    )
+                )
+            ]
+    elif item_type == "imageGeneration":
+        if isinstance(copied.get("image"), dict):
+            copied["image"] = {"result": ""}
+        if "result" in copied:
+            copied["result"] = ""
+    return copied
+
+
+def without_raw_response_item_media(item: Mapping[str, Any]) -> dict[str, Any]:
+    """Strip inline media payloads from a rawResponseItem/completed item (`notification_media.rs`)."""
+    copied = copy.deepcopy(dict(item))
+    item_type = str(copied.get("type") or "").strip()
+    if item_type == "message":
+        content = copied.get("content")
+        if isinstance(content, list):
+            copied["content"] = [
+                entry
+                for entry in content
+                if not (
+                    isinstance(entry, Mapping)
+                    and str(entry.get("type") or "").strip()
+                    in {"input_image", "input_audio", "inputImage", "inputAudio"}
+                )
+            ]
+    elif item_type in {"function_call_output", "custom_tool_call_output"}:
+        output = copied.get("output")
+        if isinstance(output, list):
+            copied["output"] = [
+                entry
+                for entry in output
+                if not (
+                    isinstance(entry, Mapping)
+                    and str(entry.get("type") or "").strip()
+                    in {"input_image", "input_audio", "inputImage", "inputAudio"}
+                )
+            ]
+    elif item_type == "image_generation_call":
+        copied["result"] = ""
+    return copied
+
+
+def without_notification_media(method: str, payload: Mapping[str, Any]) -> dict[str, Any]:
+    """Strip inline media payloads from App-Server notifications per Feature::OmitAppServerNotificationMedia."""
+    copied = copy.deepcopy(dict(payload))
+    if method in {"item/started", "item/completed"} and isinstance(copied.get("item"), Mapping):
+        copied["item"] = without_thread_item_media(copied["item"])
+    elif method == "rawResponseItem/completed" and isinstance(copied.get("item"), Mapping):
+        copied["item"] = without_raw_response_item_media(copied["item"])
+    return copied
+
+
 def _minicode_approval_to_codex_request(
     thread_id: str,
     turn_id: str,
     request_id: str,
     tool_name: str,
     args: dict[str, Any],
+    *,
+    tool_call_mcp_elicitation: bool = True,
 ) -> tuple[str, dict[str, Any]]:
     raw_started = args.get("started_at_ms")
     started_at_ms = (
@@ -2390,28 +2521,75 @@ def _minicode_approval_to_codex_request(
                 raw_schema = {"type": "object", "properties": {}}
             payload["requestedSchema"] = copy.deepcopy(dict(raw_schema))
         return "mcpServer/elicitation/request", payload
-    if tool_name.startswith("mcp__") or args.get("mcp_server") or args.get("server_name"):
+    if tool_name.startswith("mcp__") or args.get("mcp_server") or args.get("server_name") or isinstance(args.get("mcp_approval"), Mapping):
+        from backend.mcp.approval import (
+            MCP_TOOL_APPROVAL_QUESTION_ID_PREFIX,
+            build_mcp_tool_approval_elicitation_request,
+            build_mcp_tool_approval_question,
+        )
+
         server_name, leaf_tool = _parse_mcp_tool_identity(tool_name, args)
-        reason = str(args.get("reason") or f"Allow MCP tool '{leaf_tool}' on server '{server_name}'?").strip()
+        mcp_snapshot = args.get("mcp_approval") if isinstance(args.get("mcp_approval"), Mapping) else {}
+        if isinstance(mcp_snapshot.get("server"), str) and mcp_snapshot["server"].strip():
+            server_name = mcp_snapshot["server"].strip()
+        if isinstance(mcp_snapshot.get("tool_name"), str) and mcp_snapshot["tool_name"].strip():
+            leaf_tool = mcp_snapshot["tool_name"].strip()
+        allow_session = bool(mcp_snapshot.get("allow_session_remember", args.get("allow_session_remember", False)))
+        allow_persistent = bool(mcp_snapshot.get("allow_persistent_approval", args.get("allow_persistent_approval", False)))
+        raw_reason = str(args.get("reason") or "").strip() or None
+        excluded_arg_keys = {
+            "reason",
+            "requested_schema",
+            "_meta",
+            "mcp_server",
+            "server_name",
+            "serverName",
+            "mcp_tool_name",
+            "mcp_tool",
+            "mcp_approval",
+            "started_at_ms",
+            "allow_session_remember",
+            "allow_persistent_approval",
+        }
+        tool_params = {
+            k: v for k, v in args.items() if k not in excluded_arg_keys
+        } or None
+        if not tool_call_mcp_elicitation:
+            question_id = f"{MCP_TOOL_APPROVAL_QUESTION_ID_PREFIX}_{request_id}"
+            args["_mcp_approval_question_id"] = question_id
+            question = build_mcp_tool_approval_question(
+                question_id=question_id,
+                server=server_name,
+                tool_name=leaf_tool,
+                connector_name=str(mcp_snapshot.get("connector_name") or "").strip() or None,
+                allow_session_remember=allow_session,
+                allow_persistent_approval=allow_persistent,
+                message_override=raw_reason,
+            )
+            return "item/tool/requestUserInput", {
+                "threadId": thread_id,
+                "turnId": turn_id,
+                "itemId": request_id,
+                "questions": [question],
+                "isBlocking": True,
+            }
         requested_schema = args.get("requested_schema")
-        if not isinstance(requested_schema, Mapping):
-            requested_schema = {"type": "object", "properties": {}}
-        meta: dict[str, Any] = {
-            "codex_approval_kind": "mcp_tool_call",
-            "tool_name": leaf_tool,
-            "tool_call_id": request_id,
-        }
-        if isinstance(args.get("_meta"), Mapping):
-            meta = {**dict(args["_meta"]), **meta}
-        return "mcpServer/elicitation/request", {
-            "threadId": thread_id,
-            "turnId": turn_id,
-            "serverName": server_name,
-            "mode": "form",
-            "message": reason,
-            "requestedSchema": copy.deepcopy(dict(requested_schema)),
-            "_meta": meta,
-        }
+        extra_meta = args.get("_meta") if isinstance(args.get("_meta"), Mapping) else None
+        payload = build_mcp_tool_approval_elicitation_request(
+            thread_id=thread_id,
+            turn_id=turn_id,
+            request_id=request_id,
+            server=server_name,
+            tool_name=leaf_tool,
+            message=raw_reason,
+            requested_schema=requested_schema if isinstance(requested_schema, Mapping) else None,
+            metadata=mcp_snapshot or None,
+            tool_params=tool_params,
+            allow_session_remember=allow_session,
+            allow_persistent_approval=allow_persistent,
+            extra_meta=extra_meta,
+        )
+        return "mcpServer/elicitation/request", payload
     raw_command = args.get("display_command") if args.get("display_command") is not None else args.get("command")
     if isinstance(raw_command, list):
         command_str = " ".join(str(part) for part in raw_command)
@@ -3098,10 +3276,25 @@ async def run_thread_turn(
     active_plan_chunks: list[str] = []
     plan_item_counter = 0
     is_plan_collaboration_mode = False
+    active_feature_flags: Any = None
+
+    def _turn_feature_enabled(key: str, default: bool = False) -> bool:
+        flags = active_feature_flags
+        checker = getattr(flags, "enabled", None)
+        if callable(checker):
+            return bool(checker(key, default))
+        if isinstance(flags, Mapping):
+            return bool(flags.get(key, default))
+        return bool(default)
 
     async def _safe_notify(method: str, payload: dict[str, Any]) -> None:
+        outgoing = (
+            without_notification_media(method, payload)
+            if _turn_feature_enabled("omit_app_server_notification_media", False)
+            else payload
+        )
         try:
-            await session.notify(method, payload)
+            await session.notify(method, outgoing)
         except Exception:
             pass
 
@@ -3143,7 +3336,12 @@ async def run_thread_turn(
         if safe:
             await _safe_notify("item/started", payload)
         else:
-            await session.notify("item/started", payload)
+            outgoing = (
+                without_notification_media("item/started", payload)
+                if _turn_feature_enabled("omit_app_server_notification_media", False)
+                else payload
+            )
+            await session.notify("item/started", outgoing)
 
     async def _emit_item_completed(item_payload: dict[str, Any], *, safe: bool = False) -> None:
         now_ms = int(time.time() * 1000)
@@ -3168,7 +3366,12 @@ async def run_thread_turn(
         if safe:
             await _safe_notify("item/completed", payload)
         else:
-            await session.notify("item/completed", payload)
+            outgoing = (
+                without_notification_media("item/completed", payload)
+                if _turn_feature_enabled("omit_app_server_notification_media", False)
+                else payload
+            )
+            await session.notify("item/completed", outgoing)
 
     async def _close_active_reasoning(*, safe: bool = False) -> None:
         nonlocal active_reasoning_item_id, active_reasoning_chunks, active_reasoning_summaries
@@ -3469,6 +3672,7 @@ async def run_thread_turn(
         active_turn.flush_persistence = _flush_turn_persistence
 
         config = await to_thread_cancel_safe(load_config, cwd=cwd)
+        active_feature_flags = getattr(config, "feature_flags", None)
 
         stored_snapshot_early = getattr(record, "context_snapshot", None)
         stored_settings_early = (
@@ -4193,7 +4397,14 @@ async def run_thread_turn(
                     fut.set_result(decision)
                 return decision
             spec = approval_specs.get(request_id) or ("run_command", {})
-            method, req_params = _minicode_approval_to_codex_request(thread_id, turn_id, request_id, spec[0], spec[1])
+            method, req_params = _minicode_approval_to_codex_request(
+                thread_id,
+                turn_id,
+                request_id,
+                spec[0],
+                spec[1],
+                tool_call_mcp_elicitation=_turn_feature_enabled("tool_call_mcp_elicitation", True),
+            )
             active_flag = "waitingOnUserInput" if method == "item/tool/requestUserInput" else "waitingOnApproval"
             active_flags_count[active_flag] = active_flags_count.get(active_flag, 0) + 1
             await _notify_thread_status({"type": "active", "activeFlags": _current_active_flags()})
@@ -5090,6 +5301,7 @@ async def run_thread_turn(
                 "serverName",
                 "mcp_tool_name",
                 "mcp_tool",
+                "mcp_approval",
                 "requested_schema",
                 "_meta",
             ):

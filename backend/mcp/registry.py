@@ -235,11 +235,21 @@ class MCPToolProxy(BaseTool):
         self.app_declaration = registered_app_declaration(meta)
         raw_connector_id = meta.get("connector_id")
         raw_connector_name = meta.get("connector_name")
+        raw_connector_description = meta.get("connector_description")
+        raw_link_id = meta.get("link_id")
         self._connector_id: str | None = (
             raw_connector_id.strip() if isinstance(raw_connector_id, str) and raw_connector_id.strip() else None
         )
         self._connector_name: str | None = (
             raw_connector_name.strip() if isinstance(raw_connector_name, str) and raw_connector_name.strip() else None
+        )
+        self._connector_description: str | None = (
+            raw_connector_description.strip()
+            if isinstance(raw_connector_description, str) and raw_connector_description.strip()
+            else None
+        )
+        self._link_id: str | None = (
+            raw_link_id.strip() if isinstance(raw_link_id, str) and raw_link_id.strip() else None
         )
         properties = tool_def.input_schema.get("properties")
         self.search_hint = " ".join(part for part in (
@@ -403,9 +413,29 @@ class MCPToolProxy(BaseTool):
         return (self._server_name, self._plugin_id, None, None, self._tool_def.name)
 
     def approval_snapshot(self) -> dict[str, Any]:
-        return {"server": self._server_name, "tool_name": self._tool_def.name,
-            "approval_mode": self._approval_mode, "allow_session_remember": self.session_approval_key() is not None,
-            "allow_persistent_approval": self.session_approval_key() is not None and self.persistent_approval_target() is not None}
+        snapshot: dict[str, Any] = {
+            "server": self._server_name,
+            "tool_name": self._tool_def.name,
+            "approval_mode": self._approval_mode,
+            "allow_session_remember": self.session_approval_key() is not None,
+            "allow_persistent_approval": self.session_approval_key() is not None and self.persistent_approval_target() is not None,
+        }
+        if getattr(self._tool_def, "title", None):
+            snapshot["tool_title"] = str(self._tool_def.title)
+        if getattr(self._tool_def, "description", None):
+            snapshot["tool_description"] = str(self._tool_def.description)
+        ann = getattr(self._tool_def, "annotations", None)
+        if isinstance(ann, dict) and ann:
+            snapshot["annotations"] = copy.deepcopy(ann)
+        if self._connector_id is not None:
+            snapshot["connector_id"] = self._connector_id
+        if self._connector_name is not None:
+            snapshot["connector_name"] = self._connector_name
+        if self._connector_description is not None:
+            snapshot["connector_description"] = self._connector_description
+        if self._link_id is not None:
+            snapshot["link_id"] = self._link_id
+        return snapshot
 
     def persistent_approval_target(self) -> dict[str, str] | None:
         config = self._approval_config
@@ -720,6 +750,13 @@ class MCPToolProxy(BaseTool):
             return error
 
         wall_time = time.monotonic() - call_started
+        if result.is_error:
+            result = await self._maybe_handle_auth_elicitation(
+                result,
+                client=client,
+                context=context,
+                request_owner=request_owner,
+            )
         if result.is_error and app_source is not None:
             await app_source.aclose()
             app_source = None
@@ -823,6 +860,116 @@ class MCPToolProxy(BaseTool):
                 "mcp_resource_artifacts": resource_artifacts,
                 "mcp_app_receipt": app_receipt,
             },
+        )
+
+    async def _maybe_handle_auth_elicitation(
+        self,
+        result: MCPCallResult,
+        *,
+        client: MCPClient,
+        context: Any | None,
+        request_owner: dict[str, Any] | None,
+    ) -> MCPCallResult:
+        """Handle `Feature::AuthElicitation` (`codex-rs/core/src/mcp_tool_call.rs:905-987`)."""
+        from backend.mcp.auth_elicitation import (
+            auth_elicitation_completed_payload,
+            build_auth_elicitation_plan,
+            should_attempt_auth_elicitation,
+        )
+
+        feature_flags = None
+        approval_policy = None
+        if context is not None:
+            run_ctx = getattr(context, "run_context", None)
+            model_exec = getattr(context, "model_execution", None) or getattr(
+                run_ctx, "model_execution", None
+            )
+            feature_flags = getattr(getattr(model_exec, "config", None), "feature_flags", None)
+            perm = getattr(context, "permission", None)
+            approval_policy = getattr(perm, "approval_policy", None) if perm is not None else None
+        if feature_flags is None and self._manager is not None:
+            feature_flags = getattr(self._manager, "_feature_flags", None)
+
+        if not should_attempt_auth_elicitation(
+            server_name=self._server_name,
+            feature_flags=feature_flags,
+            approval_policy=approval_policy,
+        ):
+            return result
+
+        call_id = (
+            str(getattr(context, "tool_call_id", "") or "").strip()
+            if context is not None
+            else ""
+        ) or self._tool_def.name
+        plan = build_auth_elicitation_plan(
+            call_id,
+            result,
+            connector_id=self._connector_id,
+            connector_name=self._connector_name,
+        )
+        if plan is None:
+            return result
+
+        elicitation_handler = getattr(client, "_elicitation_handler", None)
+        if elicitation_handler is None and self._manager is not None:
+            elicitation_handler = getattr(self._manager, "_elicitation_handler", None)
+        if not callable(elicitation_handler):
+            return result
+
+        payload: dict[str, Any] = {
+            "mode": "url",
+            "message": plan.elicitation.message,
+            "prompt": plan.elicitation.message,
+            "url": plan.elicitation.url,
+            "elicitationId": plan.elicitation.elicitation_id,
+            "elicitation_id": plan.elicitation.elicitation_id,
+            "_meta": copy.deepcopy(plan.elicitation.meta),
+            "_minicode_owner": request_owner or {},
+            "_mcp_server_name": self._server_name,
+            "_mcp_request_id": plan.elicitation.elicitation_id,
+        }
+        try:
+            response = await elicitation_handler(payload)
+        except Exception:
+            return result
+        if not isinstance(response, dict):
+            return result
+        action = str(response.get("action") or "").strip().lower()
+        if action not in {"accept", "approve", "submit"}:
+            return result
+
+        if self._manager is not None:
+            refresher = getattr(self._manager, "refresh_server", None) or getattr(
+                self._manager, "reload_config", None
+            )
+            if callable(refresher):
+                try:
+                    maybe_coro = (
+                        refresher(self._server_name)
+                        if refresher is getattr(self._manager, "refresh_server", None)
+                        else refresher()
+                    )
+                    if hasattr(maybe_coro, "__await__"):
+                        await maybe_coro
+                except Exception:
+                    logger.warning(
+                        "Failed to refresh MCP server '%s' after connector auth elicitation",
+                        self._server_name,
+                        exc_info=True,
+                    )
+
+        completed = auth_elicitation_completed_payload(plan.auth_failure, result.meta)
+        return MCPCallResult(
+            content=completed["content"],
+            is_error=True,
+            structured_content=None,
+            meta=completed["_meta"],
+            wire_result={
+                "content": copy.deepcopy(completed["content"]),
+                "isError": True,
+            },
+            transport_error=False,
         )
 
 

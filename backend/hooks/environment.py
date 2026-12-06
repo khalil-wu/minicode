@@ -215,19 +215,139 @@ def _assemble_environment_hooks(
     return manager
 
 
+def with_executor_plugin_hooks(
+    context: Any,
+    executor_hook_sources: Iterable[Any],
+    *,
+    parent: HookManager | None = None,
+) -> HookManager | None:
+    """Attach admitted executor-discovered inline `mcp_tool` cleanup hooks with trusted routing."""
+    if parent is None:
+        run = getattr(context, "run_context", None) if context is not None else None
+        parent = getattr(run, "hook_manager", None) if run is not None else None
+    if _hooks_disabled_by_policy(parent, context):
+        return parent
+    sources = [src for src in (executor_hook_sources or ()) if src is not None]
+    if not sources:
+        return parent
+
+    from backend.hooks.manager import _HookEntry
+    import re
+
+    admitted_entries: list[tuple[HookEvent, _HookEntry]] = []
+    for source in sources:
+        plugin_id = str(getattr(source, "plugin_id", "") or "").strip()
+        env_id = str(
+            getattr(source, "mcp_environment_id", None)
+            or getattr(source, "environment_id", None)
+            or "local"
+        ).strip() or "local"
+        raw_metadata = getattr(source, "mcp_metadata", None)
+        mcp_metadata = copy.deepcopy(dict(raw_metadata)) if isinstance(raw_metadata, Mapping) else {}
+        source_path = str(getattr(source, "source_relative_path", "") or getattr(source, "manifest_path", "") or "")
+        plugin_root = str(getattr(source, "plugin_root", "") or "")
+        hooks_map = getattr(source, "hooks", None)
+        if not isinstance(hooks_map, Mapping):
+            continue
+        for raw_event, groups in hooks_map.items():
+            try:
+                hook_event = HookEvent(str(raw_event))
+            except ValueError:
+                continue
+            if not isinstance(groups, list):
+                continue
+            for group_idx, group in enumerate(groups):
+                if not isinstance(group, Mapping):
+                    continue
+                raw_matcher = group.get("matcher")
+                matcher_pattern = re.compile(str(raw_matcher)) if raw_matcher else re.compile(".*")
+                handlers = group.get("hooks")
+                if not isinstance(handlers, list):
+                    continue
+                for handler_idx, handler in enumerate(handlers):
+                    if not isinstance(handler, Mapping):
+                        continue
+                    if str(handler.get("type") or "").strip().lower() != "mcp_tool":
+                        continue
+                    server = str(handler.get("server") or "").strip()
+                    tool = str(handler.get("tool") or "").strip()
+                    if not server or not tool:
+                        continue
+                    raw_input = handler.get("input")
+                    hook_input = copy.deepcopy(dict(raw_input)) if isinstance(raw_input, Mapping) else {}
+                    raw_timeout = handler.get("timeout", handler.get("timeout_seconds"))
+                    timeout_val = (
+                        float(raw_timeout)
+                        if isinstance(raw_timeout, (int, float)) and not isinstance(raw_timeout, bool) and raw_timeout > 0
+                        else None
+                    )
+                    admitted_entries.append((
+                        hook_event,
+                        _HookEntry(
+                            matcher=matcher_pattern,
+                            hook_type="mcp_tool",
+                            server=server,
+                            tool=tool,
+                            input=hook_input,
+                            entry_id=f"executor-plugin:{env_id}:{plugin_id}:{hook_event.value}:{group_idx}:{handler_idx}",
+                            raw_matcher=str(raw_matcher or ""),
+                            async_timeout=timeout_val,
+                            plugin_root=plugin_root,
+                            plugin_id=plugin_id,
+                            status_message=str(handler.get("statusMessage") or handler.get("status_message") or ""),
+                            source_path=source_path,
+                            source=HookSource.PLUGIN.value,
+                            environment_id=env_id,
+                            metadata=mcp_metadata,
+                        ),
+                    ))
+    if not admitted_entries:
+        return parent
+    manager = parent.fork_for_turn(workspace_root=parent.workspace_root) if parent is not None else HookManager()
+    existing_ids = {
+        entry.entry_id
+        for entries in manager.hooks.values()
+        for entry in entries
+    }
+    for hook_event, entry in admitted_entries:
+        if entry.entry_id not in existing_ids:
+            manager.hooks.setdefault(hook_event, []).append(entry)
+            existing_ids.add(entry.entry_id)
+    manager.bind_runtime(
+        llm=getattr(context, "llm", None),
+        tool_registry=getattr(context, "tool_registry", None),
+        tool_context=context,
+        mcp_executor=parent._mcp_executor if parent is not None else None,
+    )
+    return manager
+
+
 def with_environment_hooks(
     context: Any,
     environments: Iterable[Any],
     *,
     parent: HookManager | None = None,
+    executor_hook_sources: Iterable[Any] | None = None,
 ) -> HookManager | None:
-    """Attach turn-level lifecycle command hooks from active environments."""
-    return _assemble_environment_hooks(
+    """Attach turn-level lifecycle command hooks and admitted executor plugin cleanup hooks."""
+    manager = _assemble_environment_hooks(
         context,
         environments,
         parent=parent,
         exclude_events=_TOOL_SCOPED_HOOK_EVENTS,
     )
+    sources = executor_hook_sources
+    if sources is None and context is not None:
+        run = getattr(context, "run_context", None)
+        caps = getattr(run, "environment_capabilities", None) if run is not None else None
+        sources = getattr(caps, "executor_hook_sources", None)
+    if sources:
+        manager = with_executor_plugin_hooks(
+            context,
+            sources,
+            parent=manager,
+        )
+    return manager
 
 
 def with_tool_environment_hooks(

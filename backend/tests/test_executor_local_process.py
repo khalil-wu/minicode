@@ -43,7 +43,14 @@ async def test_local_info_reports_real_host_and_only_implemented_capabilities(tm
         assert Path(info["shell"]["path"]).is_file()
         assert info["platformOs"] == ("windows" if os.name == "nt" else "macos" if sys.platform == "darwin" else sys.platform)
         assert info["capabilities"]["sandboxedFileStreaming"]
-        assert not any(info["capabilities"][key] for key in ("windowsMxc", "networkProxyLaunch", "shellSnapshotV2", "capabilityDiscoveryV2"))
+        assert info["capabilities"]["fileWriteStreaming"]
+        assert info["capabilities"]["shellSnapshotV2"] is (os.name != "nt")
+        assert info["capabilities"]["capabilityDiscoverySandbox"] is True
+        assert info["capabilities"]["capabilityDiscoveryV2"] is True
+        assert info["capabilities"]["environmentConfigRead"] is True
+        assert info["capabilities"]["linuxRootWritePreservesDevices"] is (sys.platform == "linux")
+        assert info["capabilities"]["linuxApprovedRootWritePreservesRestrictions"] is (sys.platform == "linux")
+        assert not any(info["capabilities"][key] for key in ("windowsMxc", "networkProxyLaunch"))
         await backend.filesystem.write_file((tmp_path / "owned").as_uri(), b"owned", sandbox=None)
     finally:
         await backend.close()

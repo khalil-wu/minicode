@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import partial
 from typing import Any, Callable
@@ -199,6 +202,10 @@ def build_agent_loop_components(
         conversation_id=run_record.conversation_id,
         provider_lifecycle_runtime=bootstrap.run_context.lifecycle_runtime,
     )
+    effective_cancel = interrupt_on_cancel_enabled(bootstrap.run_context, metadata)
+    llm_request_metadata["interrupt_on_cancel"] = effective_cancel
+    if callable(getattr(bootstrap.tool_context.llm, "configure_interrupt_on_cancel", None)):
+        bootstrap.tool_context.llm.configure_interrupt_on_cancel(effective_cancel)
     bootstrap.run_context.responses_session_id = str(llm_request_metadata.get("session_id") or "")
 
     # The first iteration captures live model, permission and MCP changes
@@ -332,3 +339,77 @@ def ensure_code_execution_runtime(
         skill_manager=skill_manager,
         turn_kernel=turn_kernel,
     )
+
+
+def instant_interrupt_enabled(run_context: Any, metadata: Mapping[str, Any] | None = None) -> bool:
+    """Resolve `Feature::InstantInterrupt` (default True; `codex-rs/core/src/session/mod.rs:4599`)."""
+    if isinstance(metadata, Mapping) and isinstance(metadata.get("instant_interrupt"), bool):
+        return bool(metadata["instant_interrupt"])
+    model_exec = getattr(run_context, "model_execution", None)
+    flags = getattr(getattr(model_exec, "config", None), "feature_flags", None)
+    checker = getattr(flags, "enabled", None)
+    if callable(checker):
+        return bool(checker("instant_interrupt", True))
+    if isinstance(flags, Mapping):
+        return bool(flags.get("instant_interrupt", True))
+    return True
+
+
+def interrupt_on_cancel_enabled(run_context: Any, metadata: Mapping[str, Any] | None = None) -> bool:
+    """Resolve `Feature::InterruptOnCancel` (default False; `codex-rs/core/src/session/turn.rs:3031`)."""
+    if isinstance(metadata, Mapping) and isinstance(metadata.get("interrupt_on_cancel"), bool):
+        return bool(metadata["interrupt_on_cancel"])
+    model_exec = getattr(run_context, "model_execution", None)
+    flags = getattr(getattr(model_exec, "config", None), "feature_flags", None)
+    checker = getattr(flags, "enabled", None)
+    if callable(checker):
+        return bool(checker("interrupt_on_cancel", False))
+    if isinstance(flags, Mapping):
+        return bool(flags.get("interrupt_on_cancel", False))
+    return False
+
+
+@contextmanager
+def bind_step_preempt_token(
+    *,
+    run_context: Any,
+    tool_context: Any,
+    turn_kernel: Any,
+    metadata: Mapping[str, Any] | None = None,
+    llm: Any | None = None,
+    llm_request_metadata: dict[str, Any] | None = None,
+) -> Iterator[asyncio.Event | None]:
+    """Bind per-step `InstantInterrupt` preempt token and `InterruptOnCancel` propagation."""
+    effective_cancel = interrupt_on_cancel_enabled(run_context, metadata)
+    if isinstance(llm_request_metadata, dict):
+        llm_request_metadata["interrupt_on_cancel"] = effective_cancel
+    if llm is not None and callable(getattr(llm, "configure_interrupt_on_cancel", None)):
+        llm.configure_interrupt_on_cancel(effective_cancel)
+
+    enabled = instant_interrupt_enabled(run_context, metadata)
+    previous_preempt = getattr(tool_context, "step_preempt_event", None)
+    has_kernel_steer = hasattr(turn_kernel, "steer_wake_event")
+    original_steer_wake = getattr(turn_kernel, "steer_wake_event", None) if has_kernel_steer else None
+    preempt_event = asyncio.Event() if enabled else None
+    try:
+        setattr(tool_context, "step_preempt_event", preempt_event)
+        if not enabled and has_kernel_steer and callable(original_steer_wake):
+            @contextmanager
+            def _disabled_steer_wake() -> Iterator[None]:
+                yield None
+
+            setattr(turn_kernel, "steer_wake_event", _disabled_steer_wake)
+        elif enabled and preempt_event is not None and has_kernel_steer and callable(original_steer_wake):
+            @contextmanager
+            def _linked_steer_wake() -> Iterator[asyncio.Event]:
+                with original_steer_wake() as wake_event:
+                    if wake_event is not None and getattr(wake_event, "is_set", lambda: False)():
+                        preempt_event.set()
+                    yield wake_event
+
+            setattr(turn_kernel, "steer_wake_event", _linked_steer_wake)
+        yield preempt_event
+    finally:
+        setattr(tool_context, "step_preempt_event", previous_preempt)
+        if has_kernel_steer and original_steer_wake is not None:
+            setattr(turn_kernel, "steer_wake_event", original_steer_wake)

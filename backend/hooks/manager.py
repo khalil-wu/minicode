@@ -779,6 +779,8 @@ class _HookEntry:
     source: str = "unknown"
     display_order: int = 0
     env: dict[str, str] = field(default_factory=dict)
+    environment_id: str = ""
+    metadata: dict[str, Any] = field(default_factory=dict)
     plugin_trust: Any | None = field(default=None, repr=False)
     execution_environment: Any | None = field(default=None, repr=False)
 

@@ -19,7 +19,48 @@ NATIVE_MEDIA_COUNT_LIMIT = 100
 NATIVE_MEDIA_UNIFIED_BUDGET_BYTES = 20 * 1024 * 1024
 UNIFIED_IMAGE_BUDGET_DEFAULT_BYTES = 16 * 1024 * 1024
 
+IMAGE_PREPARATION_MODE_UNIFIED_BUDGET = "unified_budget"
+IMAGE_PREPARATION_MODE_DETAIL_BASED = "detail_based"
+UNSUPPORTED_LOW_DETAIL_PLACEHOLDER = (
+    "image content omitted because detail 'low' is not supported; use 'high', 'original', or 'auto'"
+)
+
 PDF_MEDIA_TYPE = "application/pdf"
+
+
+def image_preparation_mode(
+    feature_flags: Any = None,
+    *,
+    model_info: Any = None,
+    llm: Any = None,
+) -> str:
+    """Return Codex ImagePreparationMode (`unified_budget` or `detail_based`)."""
+    if unified_image_budget_enabled(feature_flags, model_info=model_info, llm=llm):
+        return IMAGE_PREPARATION_MODE_UNIFIED_BUDGET
+    return IMAGE_PREPARATION_MODE_DETAIL_BASED
+
+
+def resolve_image_detail(
+    raw_detail: Any,
+    *,
+    unified_budget: bool,
+) -> tuple[str | None, str | None]:
+    """Resolve effective image detail hint per `codex-rs/core/src/image_preparation.rs`.
+
+    Returns ``(effective_detail, error_placeholder)``. When ``unified_budget`` is
+    enabled, all inline images share the unified pixel/byte budget and normalize
+    their detail hint to ``"original"`` without rejecting ``"low"``. In
+    ``detail_based`` mode, explicit ``"low"`` detail is rejected with Codex's
+    unsupported-low-detail placeholder.
+    """
+    normalized = str(raw_detail or "").strip().lower() if raw_detail is not None else ""
+    if unified_budget:
+        return "original", None
+    if normalized == "low":
+        return None, UNSUPPORTED_LOW_DETAIL_PLACEHOLDER
+    if normalized in {"auto", "high", "original"}:
+        return normalized, None
+    return "high", None
 
 
 def unified_image_budget_enabled(
@@ -256,24 +297,46 @@ def build_attachment_input_plan(
                     f"unified media byte budget; use {metadata_hint} for stored metadata if needed."
                 )
             elif _fits_limit(size_bytes, NATIVE_IMAGE_LIMIT_BYTES):
-                images.append({
-                    "media_type": media_type or "image/png", "data": data,
-                    **({"artifact_id": artifact_id} if retain_native_media and payload is not None else {}),
-                })
-                total_media_bytes += max(0, size_bytes)
-                used_native = True
-                if emit_resize_notice:
-                    resized_dims = _extract_image_resize_dimensions(source_metadata, attachment)
-                    if resized_dims is not None:
-                        hints.append(
-                            format_image_resize_notice(
-                                file_name,
-                                original_width=resized_dims[0],
-                                original_height=resized_dims[1],
-                                resized_width=resized_dims[2],
-                                resized_height=resized_dims[3],
+                raw_detail = (
+                    attachment.get("detail")
+                    if attachment.get("detail") is not None
+                    else source_metadata.get("detail")
+                )
+                effective_detail, detail_error = resolve_image_detail(
+                    raw_detail,
+                    unified_budget=use_unified_budget,
+                )
+                if detail_error is not None:
+                    hints.append(f"- {file_name}: {detail_error}")
+                else:
+                    image_payload: dict[str, str] = {
+                        "media_type": media_type or "image/png",
+                        "data": data,
+                    }
+                    if retain_native_media and payload is not None:
+                        image_payload["artifact_id"] = artifact_id
+                    if not retain_native_media:
+                        if use_unified_budget:
+                            image_payload["detail"] = effective_detail or "original"
+                        elif raw_detail is not None and effective_detail:
+                            image_payload["detail"] = effective_detail
+                    elif raw_detail is not None and effective_detail:
+                        image_payload["detail"] = effective_detail
+                    images.append(image_payload)
+                    total_media_bytes += max(0, size_bytes)
+                    used_native = True
+                    if emit_resize_notice:
+                        resized_dims = _extract_image_resize_dimensions(source_metadata, attachment)
+                        if resized_dims is not None:
+                            hints.append(
+                                format_image_resize_notice(
+                                    file_name,
+                                    original_width=resized_dims[0],
+                                    original_height=resized_dims[1],
+                                    resized_width=resized_dims[2],
+                                    resized_height=resized_dims[3],
+                                )
                             )
-                        )
             else:
                 hints.append(
                     f"- {file_name}: native image input skipped because the file is too large; "

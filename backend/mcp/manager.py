@@ -1812,8 +1812,20 @@ class MCPServerManager:
             except MCPTokenStoreError as exc:
                 await self._report_credential_store_failure(config.name, exc)
                 return
-            lazy_catalog = self._startup_policy == "LazyWhenCached" or (
-                config.source.startswith(NODE_SOURCE) and (not config.required or config.startup_readiness == "catalog"))
+            allow_defer_stdio = (
+                config.transport == "stdio"
+                and config.environment_id == "local"
+                and not config.required
+                and config.name != "codex_apps"
+            )
+            lazy_catalog = (
+                self._startup_policy in {"LazyWhenCached", "DeferCachedServers"}
+                or (self._startup_policy == "DeferCachedStdio" and allow_defer_stdio)
+                or (
+                    config.source.startswith(NODE_SOURCE)
+                    and (not config.required or config.startup_readiness == "catalog")
+                )
+            )
             if lazy_catalog:
                 self._dormant_servers.add(config.name)
             cached = self._cached_startup(config)

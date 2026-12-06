@@ -654,6 +654,10 @@ def _bind_config_model_request_policy(adapter: LLMAdapter, config: "AppConfig", 
                 ),
                 stream_max_retries=stream_retries,
             )
+        if callable(getattr(adapter, "configure_interrupt_on_cancel", None)):
+            adapter.configure_interrupt_on_cancel(
+                config.feature_flags.enabled("interrupt_on_cancel", False)
+            )
     else:
         from backend.llm.anthropic_adapter import AnthropicAdapter
 

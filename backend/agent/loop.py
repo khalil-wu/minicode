@@ -29,7 +29,7 @@ from backend.agent.loop_bootstrap import (
     bootstrap_agent_loop,
     cleanup_failed_bootstrap,
 )
-from backend.agent.loop_components import build_agent_loop_components, ensure_code_execution_runtime
+from backend.agent.loop_components import bind_step_preempt_token, build_agent_loop_components, ensure_code_execution_runtime
 from backend.agent.loop_hook_projection import apply_hook_results
 from backend.agent.state import AgentState
 from backend.agent.loop_session import AgentLoopSessionContext
@@ -385,23 +385,15 @@ async def run_agent_loop(
                 iteration_id = iteration_admission_result.iteration_id
 
                 iteration_execution_result = None
-                async with aclosing(iteration_executor.execute(
-                    messages=messages,
-                    tool_schemas=tool_schemas,
-                    prompt_cache_safe_params=prompt_cache_safe_params,
-                    iteration_id=iteration_id,
-                    execution_state=iteration_execution_state,
-                )) as owned_events:
-                    async for iteration_execution_update in owned_events:
-                        if isinstance(
-                            iteration_execution_update,
-                            IterationExecutionResult,
-                        ):
-                            iteration_execution_result = iteration_execution_update
-                        elif isinstance(iteration_execution_update, TurnTerminalProjection):
-                            terminal_projection = iteration_execution_update
-                        else:
-                            yield iteration_execution_update
+                with bind_step_preempt_token(run_context=run_context, tool_context=tool_ctx, turn_kernel=turn_kernel, metadata=metadata, llm=active_llm, llm_request_metadata=components.llm_request_metadata):
+                    async with aclosing(iteration_executor.execute(messages=messages, tool_schemas=tool_schemas, prompt_cache_safe_params=prompt_cache_safe_params, iteration_id=iteration_id, execution_state=iteration_execution_state)) as owned_events:
+                        async for iteration_execution_update in owned_events:
+                            if isinstance(iteration_execution_update, IterationExecutionResult):
+                                iteration_execution_result = iteration_execution_update
+                            elif isinstance(iteration_execution_update, TurnTerminalProjection):
+                                terminal_projection = iteration_execution_update
+                            else:
+                                yield iteration_execution_update
                 if iteration_execution_result is None:
                     raise RuntimeError(
                         "iteration executor returned without a result"

@@ -2779,12 +2779,42 @@ class ContextBuilder:
                 message = replace(message, documents=[], content=self._with_attachment_text_fallback(message.content, plan))
             if message.images and supports_images:
                 valid_images, dropped_invalid = _sanitize_prompt_images(message.images)
+                use_unified_img = unified_image_budget_enabled(
+                    self._active_feature_flags,
+                    model_info=getattr(self, "_context_window_model_info", None),
+                    llm=self._llm,
+                )
+                from backend.agent.attachment_policy import resolve_image_detail
+
+                projected_images: list[dict[str, Any]] = []
+                detail_notices: list[str] = []
+                for img in valid_images:
+                    eff_detail, detail_err = resolve_image_detail(
+                        img.get("detail"),
+                        unified_budget=use_unified_img,
+                    )
+                    if detail_err is not None:
+                        detail_notices.append(f"[{detail_err}]")
+                        continue
+                    img_copy = dict(img)
+                    if use_unified_img:
+                        img_copy["detail"] = eff_detail or "original"
+                    elif img.get("detail") is not None and eff_detail:
+                        img_copy["detail"] = eff_detail
+                    projected_images.append(img_copy)
+                notes: list[str] = []
                 if dropped_invalid:
-                    note = "[omitted invalid image: image could not be decoded as a supported image]"
+                    notes.append("[omitted invalid image: image could not be decoded as a supported image]")
+                notes.extend(detail_notices)
+                if notes or projected_images != message.images:
+                    extra = "\n\n".join(notes)
+                    new_content = (
+                        (message.content + "\n\n" + extra) if message.content else extra
+                    ) if extra else message.content
                     message = replace(
                         message,
-                        images=valid_images,
-                        content=(message.content + "\n\n" + note) if message.content else note,
+                        images=projected_images,
+                        content=new_content,
                     )
             if not supports_images and message.has_image_inputs():
                 # Keep canonical pixels/refs and typed blocks in history. Like
@@ -3479,7 +3509,7 @@ class ContextBuilder:
         return f"{reminder}\n\n{user_message}" if user_message.strip() else reminder
 
     def _post_compaction_insertion_index(self) -> int | None:
-        """Codex parity (compact.rs:665-714): insert initial context before last real user, summary, or compaction item."""
+        """Codex parity (compact.rs:665-714): insert initial context before last real user or summary, never before an atomic native compaction carrier."""
         last_real_user_index: int | None = None
         last_user_or_summary_index: int | None = None
         last_compaction_index: int | None = None
@@ -3488,7 +3518,7 @@ class ContextBuilder:
             if native_compaction_windows(message):
                 if last_compaction_index is None:
                     last_compaction_index = index
-                continue
+                break
             if message.role == "user" and not message.tool_call_id and not message.tool_calls and not self._is_durable_runtime_update(message):
                 content = str(message.content or "")
                 is_summary = content.startswith(COMPACTION_SUMMARY_PREFIX)
@@ -3502,7 +3532,13 @@ class ContextBuilder:
             return last_real_user_index
         if last_user_or_summary_index is not None:
             return last_user_or_summary_index
-        return last_compaction_index
+        if last_compaction_index is not None:
+            # Provider-native compaction carriers are opaque prefix bundles whose
+            # trailing compaction checkpoint supersedes anything placed before
+            # them; re-injected post-compaction environment context must follow
+            # the native carrier so the prefix stays intact and model-visible.
+            return last_compaction_index + 1
+        return None
 
     def _refresh_active_user_runtime_context(self, state: AgentState) -> bool:
         """Refresh the active turn's trusted runtime reminder before each call."""
@@ -5987,12 +6023,40 @@ class ContextBuilder:
                 if ref["artifact_id"] not in retained_refs:
                     summary_message.attachment_refs.append(ref)
                     retained_refs[ref["artifact_id"]] = ref
+        retained_early_tools: list[LLMMessage] = []
+        if self._feature_flag_enabled("retain_client_tool_outputs", True):
+            from backend.llm.compaction_v2 import _is_retained_client_tool_output_item
+
+            retained_tool_budget = max(0, min(64_000, available // 4))
+            used_retained_tokens = 0
+            for prior in reversed(early_messages):
+                meta = prior.content_metadata if isinstance(prior.content_metadata, Mapping) else {}
+                is_retained_tool = (
+                    (bool(getattr(prior, "client_authored", False))
+                     and prior.role == "tool"
+                     and not str(getattr(prior, "tool_call_id", "") or "").strip()
+                     and bool(str(getattr(prior, "name", "") or "").strip()))
+                    or bool(meta.get("retain"))
+                    or any(
+                        isinstance(p, dict) and _is_retained_client_tool_output_item(p)
+                        for p in (getattr(prior, "provider_items", None) or ())
+                    )
+                )
+                if not is_retained_tool:
+                    continue
+                msg_tokens = self._estimate_history_message(prior)
+                if used_retained_tokens + msg_tokens > retained_tool_budget and retained_early_tools:
+                    break
+                if msg_tokens <= retained_tool_budget:
+                    retained_early_tools.append(deepcopy(prior))
+                    used_retained_tokens += msg_tokens
+            retained_early_tools.reverse()
         self.bind_budget(budget)
         self._install_compacted_history(
             # Retained requests are historical input. Put the checkpoint after
             # them so the model continues from progress instead of treating an
             # echoed original request as a newly submitted task.
-            pinned + user_messages + [summary_message] + recent,
+            pinned + user_messages + retained_early_tools + [summary_message] + recent,
             removed_prefix=recent_start, recent_count=len(recent), restore_state=restore_state,
         )
         await self._restore_executor_files_after_compaction(restore_state)
@@ -6058,6 +6122,17 @@ class ContextBuilder:
                 )
                 if has_retained_tool or has_retained_dev:
                     retained_client_messages.append(deepcopy(prior))
+            if retained_client_messages:
+                # Bound retained client messages to Codex's RETAINED_MESSAGE_TOKEN_BUDGET (64k).
+                budget_left = 64_000
+                bounded_retained: list[LLMMessage] = []
+                for msg in reversed(retained_client_messages):
+                    cost = self._estimate_history_message(msg)
+                    if cost <= budget_left:
+                        bounded_retained.append(msg)
+                        budget_left -= cost
+                bounded_retained.reverse()
+                retained_client_messages = bounded_retained
         self._history = [
             LLMMessage(role="user", content=self._render_skill_payload(payload))
             for payload in self._invoked_skill_payloads.values()

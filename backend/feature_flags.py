@@ -217,7 +217,6 @@ FEATURE_SPECS: dict[str, FeatureSpec] = {
         _spec("mcp_tool_list_changed", "underDevelopment", False),
         _spec("global_search", "stable", True),
         _spec("agent_editor", "stable", True),
-        _spec("agent_trace_export_v1", "deprecated", False),
     )
 }
 

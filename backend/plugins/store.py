@@ -233,6 +233,9 @@ class PluginStore:
         previous_selector = selector_path.read_bytes() if selector_path.exists() else None
         try:
             shutil.copytree(source_dir, temp, symlinks=False)
+            from backend.plugins.command_migration import migrate_plugin_commands
+
+            migrate_plugin_commands(temp)
             record = StoredPlugin(
                 plugin_id=plugin_id(name, marketplace),
                 marketplace=marketplace,

@@ -177,6 +177,15 @@ class TurnIterationRuntime:
             effective_feature_flags = snapshot.config.feature_flags
         else:
             effective_feature_flags = None
+        if effective_feature_flags is not None:
+            self.context._feature_flags = effective_feature_flags
+            if (
+                isinstance(self.llm_request_metadata, dict)
+                and not isinstance(self.metadata.get("interrupt_on_cancel"), bool)
+            ):
+                self.llm_request_metadata["interrupt_on_cancel"] = bool(
+                    effective_feature_flags.enabled("interrupt_on_cancel", False)
+                )
         if plugin_dirty:
             from backend.async_cleanup import to_thread_cancel_safe
             from backend.hooks.manager import load_hook_manager_for_workspace
@@ -235,6 +244,17 @@ class TurnIterationRuntime:
                     conversation_id=self.tool_context.conversation_id, turn_id=self.tool_context.turn_id,
                     mcp_optional_startup_grace_ms=snapshot.config.mcp_optional_startup_grace_ms)
                 trace.mark("refresh_environment_capabilities")
+                if getattr(prepared, "executor_hook_sources", ()) and run_context.hook_manager is not None:
+                    from backend.hooks.environment import with_executor_plugin_hooks
+
+                    updated_hooks = with_executor_plugin_hooks(
+                        self.tool_context,
+                        prepared.executor_hook_sources,
+                        parent=run_context.hook_manager,
+                    )
+                    if updated_hooks is not None:
+                        run_context.hook_manager = updated_hooks
+                        self.context.bind_hook_manager(updated_hooks)
                 from backend.network.runtime import prepare_environment_network_step
 
                 run_context.network_step = await prepare_environment_network_step(
@@ -795,8 +815,10 @@ class TurnIterationRuntime:
         if callable(take_async_context):
             self.context.append_hook_contexts(take_async_context())
 
-        skill_delta = self.context.consume_skill_catalog_delta()
-        cmd_delta = self.context.consume_command_session_delta(self.state)
+        consume_skill_delta = getattr(self.context, "consume_skill_catalog_delta", None)
+        skill_delta = consume_skill_delta() if callable(consume_skill_delta) else ""
+        consume_cmd_delta = getattr(self.context, "consume_command_session_delta", None)
+        cmd_delta = consume_cmd_delta(self.state) if callable(consume_cmd_delta) else ""
         self.state.prompt_context["runtime_deltas"] = "\n\n".join(
             part for part in (skill_delta, cmd_delta) if part
         )

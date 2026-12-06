@@ -435,6 +435,25 @@ def plugin_skill_sources(plugin_dir: Path, manifest_paths: Iterable[Path] | None
         return [], direct_children
     if not skills_dirs:
         skills_dirs.append(plugin_dir / "skills")
+    if not direct_children:
+        from backend.plugins.command_migration import (
+            legacy_migrated_command_skills_root,
+            migrated_command_skills_root,
+        )
+
+        resolved_root = plugin_dir.resolve()
+        for migrated_root in (
+            migrated_command_skills_root(plugin_dir),
+            legacy_migrated_command_skills_root(plugin_dir),
+        ):
+            if migrated_root.is_symlink() or not migrated_root.is_dir():
+                continue
+            try:
+                resolved_migrated = migrated_root.resolve()
+                resolved_migrated.relative_to(resolved_root)
+            except (OSError, ValueError):
+                continue
+            skills_dirs.append(resolved_migrated)
     return list(dict.fromkeys(skills_dirs)), direct_children
 
 

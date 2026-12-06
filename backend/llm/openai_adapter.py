@@ -2543,6 +2543,7 @@ class OpenAIAdapter(LLMAdapter):
         self._compaction_stream_max_retries: int | None = self._stream_max_retries
         self._retain_client_developer_messages = False
         self._retain_client_tool_outputs = True
+        self._interrupt_on_cancel = False
         self._session_warmups: dict[tuple[str, ...], tuple[asyncio.Task, float, str]] = {}
         self._session_warmup_tasks: dict[asyncio.Task, tuple[str, ...]] = {}
         self._http_client: httpx.AsyncClient | None = http_client
@@ -2573,6 +2574,38 @@ class OpenAIAdapter(LLMAdapter):
 
     def configure_content_item_kinds(self, enabled: bool) -> None:
         self._content_item_kinds_enabled = enabled
+
+    def configure_interrupt_on_cancel(self, enabled: bool) -> None:
+        self._interrupt_on_cancel = bool(enabled)
+
+    def _interrupt_on_cancel_enabled(self, metadata: Mapping[str, Any] | None = None) -> bool:
+        if isinstance(metadata, Mapping) and isinstance(metadata.get("interrupt_on_cancel"), bool):
+            return bool(metadata["interrupt_on_cancel"])
+        return bool(self._interrupt_on_cancel)
+
+    async def _cancel_responses_http_in_flight(
+        self,
+        response_id: str,
+        *,
+        headers: Mapping[str, str],
+        target_url: str,
+        timeout_seconds: float = 1.0,
+    ) -> bool:
+        """Issue a bounded cancellation request for an in-flight HTTP response."""
+        clean_id = str(response_id or "").strip()
+        if not clean_id or self._http_client is None:
+            return False
+        cancel_url = f"{target_url.rstrip('/')}/{clean_id}/cancel"
+        cancel_headers = {
+            k: v for k, v in headers.items()
+            if str(k).lower() not in {"accept", "content-encoding", "content-length"}
+        }
+        try:
+            async with asyncio.timeout(max(0.05, float(timeout_seconds))):
+                resp = await self._http_client.post(cancel_url, headers=cancel_headers)
+                return 200 <= resp.status_code < 300
+        except BaseException:
+            return False
 
     def try_fallback_transport(self) -> bool:
         if self._settings.wire_api != "responses" or not self._settings.responses_websocket or self._responses_websocket.http_only:
@@ -3620,27 +3653,56 @@ class OpenAIAdapter(LLMAdapter):
             await self._responses_http_raise_for_status(response)
 
             malformed_budget = SSEMalformedBudget()
-            async for raw_payload in iter_sse_data(response):
-                line = raw_payload.strip()
-                if not line or line == "[DONE]":
-                    if line == "[DONE]":
-                        break
-                    yield _RESPONSES_TRANSPORT_ACTIVITY
-                    continue
-                try:
-                    event = _json_to_namespace(json.loads(line))
-                except json.JSONDecodeError:
-                    malformed_budget.reject(line)
-                    logger.debug(
-                        "Ignoring malformed responses stream event (%d chars)",
-                        len(line),
-                    )
-                    yield _RESPONSES_TRANSPORT_ACTIVITY
-                    continue
-                malformed_budget.accept()
-                if update_turn_state and getattr(event, "type", "") == "response.metadata":
-                    self._remember_responses_turn_state(metadata, getattr(event, "headers", None))
-                yield event
+            active_response_id = ""
+            response_completed = False
+            try:
+                async for raw_payload in iter_sse_data(response):
+                    line = raw_payload.strip()
+                    if not line or line == "[DONE]":
+                        if line == "[DONE]":
+                            break
+                        yield _RESPONSES_TRANSPORT_ACTIVITY
+                        continue
+                    try:
+                        parsed = json.loads(line)
+                        event = _json_to_namespace(parsed)
+                    except json.JSONDecodeError:
+                        malformed_budget.reject(line)
+                        logger.debug(
+                            "Ignoring malformed responses stream event (%d chars)",
+                            len(line),
+                        )
+                        yield _RESPONSES_TRANSPORT_ACTIVITY
+                        continue
+                    malformed_budget.accept()
+                    ev_type = str(parsed.get("type") or "") if isinstance(parsed, dict) else ""
+                    if ev_type in {"response.created", "response.in_progress"} and isinstance(parsed.get("response"), dict):
+                        rid = parsed["response"].get("id")
+                        if isinstance(rid, str) and rid.strip():
+                            active_response_id = rid.strip()
+                    elif ev_type in {"response.completed", "response.failed", "response.incomplete"}:
+                        response_completed = True
+                    if update_turn_state and getattr(event, "type", "") == "response.metadata":
+                        self._remember_responses_turn_state(metadata, getattr(event, "headers", None))
+                    yield event
+            except asyncio.CancelledError:
+                if (
+                    not response_completed
+                    and active_response_id
+                    and self._interrupt_on_cancel_enabled(metadata)
+                ):
+                    try:
+                        await asyncio.shield(
+                            self._cancel_responses_http_in_flight(
+                                active_response_id,
+                                headers=headers,
+                                target_url=target_url,
+                                timeout_seconds=1.0,
+                            )
+                        )
+                    except BaseException:
+                        pass
+                raise
 
     async def guardian_classification_events(
         self, request: dict[str, Any], *, headers: dict[str, str],
@@ -3765,12 +3827,28 @@ class OpenAIAdapter(LLMAdapter):
                 wire_payload_sink=wire_payload_sink, on_handshake=handshake,
                 open_timeout=self._websocket_connect_timeout_seconds,
             )
+            response_completed = False
             try:
                 async for event in events:
-                    if event.get("type") == "response.metadata":
+                    ev_type = str(event.get("type") or "")
+                    if ev_type == "response.metadata":
                         self._remember_responses_turn_state(metadata, event.get("headers"))
+                    elif ev_type in {"response.completed", "response.failed", "response.incomplete"}:
+                        response_completed = True
                     yield _json_to_namespace(event)
                 return
+            except asyncio.CancelledError:
+                if not response_completed:
+                    if self._interrupt_on_cancel_enabled(metadata):
+                        try:
+                            await asyncio.shield(request.interrupt(ack_timeout=1.0))
+                        except BaseException:
+                            pass
+                    else:
+                        # Feature::InterruptOnCancel is disabled: suppress implicit
+                        # transport-level response.interrupt during iterator teardown.
+                        request.active_response_id = None
+                raise
             except InvalidStatus as exc:
                 status = exc.response.status_code
                 await handshake(status, dict(exc.response.headers))
@@ -6247,6 +6325,17 @@ class OpenAIAdapter(LLMAdapter):
                         if tc.id not in provider_function_call_ids:
                             result.append(_responses_function_call_input_item(tc))
             elif role == "tool":
+                standalone_items = [
+                    deepcopy(item)
+                    for item in (msg.provider_items or [])
+                    if isinstance(item, dict)
+                    and item.get("type") == "function_call_output"
+                    and item.get("call_id") is None
+                    and str(item.get("name") or "").strip()
+                ]
+                if standalone_items and not str(msg.tool_call_id or "").strip():
+                    result.extend(standalone_items)
+                    continue
                 output_item = _responses_function_call_output_item(msg)
                 if msg.content_kind == "code_mode.notify":
                     # Emit code_mode notifications as user messages after the
