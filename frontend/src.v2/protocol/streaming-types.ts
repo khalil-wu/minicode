@@ -96,6 +96,10 @@ export type StreamingServerEventType =
   | "agent.item.delta"
   | "guardian_assessment"
   | "guardian_warning"
+  | "network_approval_resolved"
+  | "elicitation_abandoned"
+  | "patch_apply_updated"
+  | "private_session_event"
   | "agent.progress"
   | "runtime.span"
   | "task.update"
@@ -562,6 +566,76 @@ export interface ApprovalCancelledEvent {
   conversation_id: string;
   request_ids: string[];
   reason?: string;
+}
+
+export interface NetworkApprovalResolvedEvent {
+  type: "network_approval_resolved";
+  approval_id: string;
+  reason: string;
+  execution_id?: string;
+  host?: string;
+  protocol?: "http" | "https" | "socks5_tcp" | "socks5_udp" | string;
+  port?: number;
+  conversation_id?: string;
+  turn_id?: string;
+  message_id?: string;
+}
+
+export interface ElicitationAbandonedEvent {
+  type: "elicitation_abandoned";
+  server_name: string;
+  id?: string | number;
+  request_id: string;
+  reason: string;
+  conversation_id?: string;
+  turn_id?: string;
+  message_id?: string;
+}
+
+export type PatchApplyFileChangeKind =
+  | { type: "add" }
+  | { type: "delete" }
+  | { type: "update"; move_path?: string | null };
+
+export interface PatchApplyFileChange {
+  path: string;
+  kind: PatchApplyFileChangeKind;
+  diff: string;
+}
+
+export interface PatchApplyUpdatedEvent {
+  type: "patch_apply_updated";
+  id: string;
+  call_id: string;
+  tool_call_id: string;
+  tool_name: string;
+  changes: PatchApplyFileChange[];
+  iteration_id?: string;
+  conversation_id?: string;
+  turn_id?: string;
+  message_id?: string;
+}
+
+export interface PrivateSessionAbortedPayload {
+  root_turn_id?: string | null;
+  reason?: string;
+  error?: { message: string } | null;
+  started_at?: number;
+  completed_at?: number;
+  duration_ms?: number;
+}
+
+export interface PrivateSessionEvent {
+  type: "private_session_event";
+  thread_id: string;
+  payload_type: "recorded_item" | "turn_aborted" | string;
+  turn_id?: string;
+  parent_thread_id?: string;
+  parent_turn_id?: string;
+  item?: Record<string, unknown>;
+  aborted?: PrivateSessionAbortedPayload;
+  conversation_id?: string;
+  message_id?: string;
 }
 
 export interface LifecycleCleanupReceipt {

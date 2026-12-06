@@ -10,7 +10,14 @@ vi.mock("./api", () => ({
   ApiError: class extends Error { constructor(public status: number, message: string) { super(message); } },
   errorMessageFromResponseText: (body: string) => JSON.parse(body).detail,
 }));
-import { conversationBrowserRawUrl, fetchConversationBrowserOriginal, fetchConversationBrowserPreview, fetchConversationBrowserTree } from "./conversation-browser";
+import {
+  BROWSER_RAW_CANONICAL_TOKEN_KIND,
+  BROWSER_RAW_LEGACY_COMPAT_PREFIXES,
+  conversationBrowserRawUrl,
+  fetchConversationBrowserOriginal,
+  fetchConversationBrowserPreview,
+  fetchConversationBrowserTree,
+} from "./conversation-browser";
 
 const owner = { conversationId: "localmint-a", executionCwd: "C:/tasks/a" };
 beforeEach(() => { mocks.fetch.mockReset(); mocks.sessionId = "session-a"; mocks.token = "browser-secret"; });
@@ -55,6 +62,8 @@ describe("conversation browser ownership", () => {
     expect(next.searchParams.get("session_id")).toBe("session-b");
     expect(next.searchParams.get("raw_token")).toBe(`${expires}.${expectedNext}`);
     expect(next.searchParams.get("execution_cwd")).toBe("C:/tasks/a");
+    expect(BROWSER_RAW_CANONICAL_TOKEN_KIND).toBe("browser_raw:v3");
+    expect(BROWSER_RAW_LEGACY_COMPAT_PREFIXES).toEqual(["browser_raw:v1:", "browser_raw:v2:"]);
   });
 
   it("surfaces stale owners and stops issuing reads without a connected session", async () => {

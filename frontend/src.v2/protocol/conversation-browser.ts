@@ -62,13 +62,23 @@ export async function fetchConversationBrowserOriginal(owner: ConversationBrowse
   return (await browserResponse(owner, "browser-raw", path, signal)).blob();
 }
 
+/**
+ * Canonical JSON-array HMAC kind minted for browser-raw URLs (`browser_raw:v3`),
+ * alongside legacy colon-delimited prefixes still accepted by `backend/api/auth.py`.
+ */
+export const BROWSER_RAW_CANONICAL_TOKEN_KIND = "browser_raw:v3" as const;
+export const BROWSER_RAW_LEGACY_COMPAT_PREFIXES = [
+  "browser_raw:v1:",
+  "browser_raw:v2:",
+] as const;
+
 export function conversationBrowserRawUrl(owner: ConversationBrowserOwner, path: string): string {
   const url = browserUrl(owner, "browser-raw", path);
   const secret = new Headers(authHeaders()).get("X-MiniCode-Token");
   if (secret) {
     const expiresAt = Math.floor(Date.now() / 1000) + 300;
     const payload = JSON.stringify([
-      "browser_raw:v3",
+      BROWSER_RAW_CANONICAL_TOKEN_KIND,
       url.searchParams.get("session_id") ?? "",
       owner.conversationId,
       owner.environmentId ?? "",

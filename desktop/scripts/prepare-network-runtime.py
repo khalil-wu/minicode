@@ -150,7 +150,8 @@ def main():
     compiler = run([str(cargo.parent / ("rustc.exe" if sys.platform == "win32" else "rustc")), "-Vv"],
         cwd=ROOT, environment=environment, capture=True).stdout.decode("utf-8")
     if not compiler.startswith(f"rustc {rust_toolchain} "):
-        raise RuntimeError(f"The Source network runtime requires Rust {rust_toolchain}")
+        actual = compiler.splitlines()[0] if compiler.splitlines() else compiler.strip()
+        raise RuntimeError(f"The Source network runtime requires Rust {rust_toolchain} (got: {actual})")
     workspace = source / "codex-rs"
     project = workspace / "minicode-network"
     bridge_inputs = prepare_bridge(project)
@@ -207,7 +208,11 @@ def main():
         if message != expected_identity:
             raise RuntimeError("The compiled network runtime has a different Source identity")
         if sys.platform == "linux":
-            run([str(binary), "--sandbox-policy-cwd", "/", "--help"], cwd=project,
+            help_text = run([str(binary), "--sandbox-policy-cwd", "/", "--help"], cwd=project,
+                environment=environment, capture=True).stdout.decode("utf-8", errors="replace")
+            if "--sandbox-policy-cwd" not in help_text or "--no-proc" not in help_text:
+                raise RuntimeError("The compiled Linux network runtime is missing expected sandbox helper CLI flags")
+            run([str(binary), "--sandbox-policy-cwd", "/", "--use-legacy-landlock", "--help"], cwd=project,
                 environment=environment, capture=True)
     else:
         message = expected_identity
@@ -260,9 +265,9 @@ def main():
     (output / "source-manifest.json").write_text(json.dumps(source_manifest, indent=2) + "\n", encoding="utf-8", newline="\n")
     runtime = {**message["result"], "target": target, "files": {path.name: digest(path)
         for path in output.iterdir() if path.is_file() and path.name != "runtime.json"}}
-    if sys.platform == "win32":
+    if "windows" in target:
         runtime["managed_network_ready_protocol"] = 1
-    if sys.platform == "linux":
+    if "linux" in target:
         runtime["linux_sandbox_routing_protocol"] = 1
     (output / "runtime.json").write_text(json.dumps(runtime, indent=2) + "\n", encoding="utf-8", newline="\n")
     print(json.dumps({"runtime": str(output), "identity": message["result"]}))

@@ -247,6 +247,30 @@ const hmacSha256Bytes = (key: Uint8Array, message: Uint8Array): Uint8Array => {
   return hmac(sha256, key, message);
 };
 
+/**
+ * Canonical JSON-array HMAC payload kinds minted by the renderer (W4LM-03).
+ *
+ * The backend (`backend/api/auth.py`) validates these canonical kinds first
+ * and retains backwards-compatible verification for the legacy colon-delimited
+ * prefixes listed in `SIGNED_TOKEN_LEGACY_COMPAT_PREFIXES`.
+ */
+export const SIGNED_TOKEN_CANONICAL_KINDS = {
+  workspaceRaw: "workspace_raw:v4",
+  skillAsset: "skill_asset:v2",
+  pluginAsset: "plugin_asset:v2",
+  attachmentRaw: "attachment_raw:v3",
+  artifactRaw: "artifact_raw:v2",
+} as const;
+
+export const SIGNED_TOKEN_LEGACY_COMPAT_PREFIXES = [
+  "workspace_raw:v2:",
+  "workspace_raw:v3:",
+  "skill_asset:v1:",
+  "plugin_asset:v1:",
+  "attachment_raw:v2:",
+  "artifact_raw:v1:",
+] as const;
+
 export const canonicalAssetHmac = (
   kind: string,
   fields: ReadonlyArray<string | number>,
@@ -263,7 +287,7 @@ const workspaceRawToken = (path: string, workspaceRoot: string, owner?: Workspac
   if (!token) return "";
   const expiresAt = Math.floor(Date.now() / 1000) + 300;
   const signature = canonicalAssetHmac(
-    "workspace_raw:v4",
+    SIGNED_TOKEN_CANONICAL_KINDS.workspaceRaw,
     [owner?.session_id ?? "", owner?.conversation_id ?? "", owner?.environment_id ?? "", workspaceRoot, path, expiresAt],
     token,
   );
@@ -274,7 +298,7 @@ const skillAssetToken = (skillPath: string, variant: "small" | "large"): string 
   const token = runtimeToken();
   if (!token) return "";
   const expiresAt = Math.floor(Date.now() / 1000) + 300;
-  const signature = canonicalAssetHmac("skill_asset:v2", [skillPath, variant, expiresAt], token);
+  const signature = canonicalAssetHmac(SIGNED_TOKEN_CANONICAL_KINDS.skillAsset, [skillPath, variant, expiresAt], token);
   return `${expiresAt}.${signature}`;
 };
 
@@ -282,7 +306,7 @@ const pluginAssetToken = (pluginPath: string, variant: "composer" | "logo" | "lo
   const token = runtimeToken();
   if (!token) return "";
   const expiresAt = Math.floor(Date.now() / 1000) + 300;
-  const signature = canonicalAssetHmac("plugin_asset:v2", [pluginPath, variant, expiresAt], token);
+  const signature = canonicalAssetHmac(SIGNED_TOKEN_CANONICAL_KINDS.pluginAsset, [pluginPath, variant, expiresAt], token);
   return `${expiresAt}.${signature}`;
 };
 
@@ -294,7 +318,7 @@ const attachmentAssetToken = (
   const token = runtimeToken();
   if (!token) return "";
   const expiresAt = Math.floor(Date.now() / 1000) + 300;
-  const signature = canonicalAssetHmac("attachment_raw:v3", [sessionId, conversationId, artifactId, expiresAt], token);
+  const signature = canonicalAssetHmac(SIGNED_TOKEN_CANONICAL_KINDS.attachmentRaw, [sessionId, conversationId, artifactId, expiresAt], token);
   return `${expiresAt}.${signature}`;
 };
 
@@ -306,7 +330,7 @@ const artifactAssetToken = (
   const token = runtimeToken();
   if (!token) return "";
   const expiresAt = Math.floor(Date.now() / 1000) + 300;
-  const signature = canonicalAssetHmac("artifact_raw:v2", [sessionId, conversationId, artifactId, expiresAt], token);
+  const signature = canonicalAssetHmac(SIGNED_TOKEN_CANONICAL_KINDS.artifactRaw, [sessionId, conversationId, artifactId, expiresAt], token);
   return `${expiresAt}.${signature}`;
 };
 

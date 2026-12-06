@@ -186,6 +186,22 @@ describe("api base URLs", () => {
       expect(artifactUrl.searchParams.get("asset_token")).toBe(
         sign(["artifact_raw:v2", "sess:1", "conv:2", "art:2", expires]),
       );
+
+      expect(api.SIGNED_TOKEN_CANONICAL_KINDS).toEqual({
+        workspaceRaw: "workspace_raw:v4",
+        skillAsset: "skill_asset:v2",
+        pluginAsset: "plugin_asset:v2",
+        attachmentRaw: "attachment_raw:v3",
+        artifactRaw: "artifact_raw:v2",
+      });
+      expect(api.SIGNED_TOKEN_LEGACY_COMPAT_PREFIXES).toEqual([
+        "workspace_raw:v2:",
+        "workspace_raw:v3:",
+        "skill_asset:v1:",
+        "plugin_asset:v1:",
+        "attachment_raw:v2:",
+        "artifact_raw:v1:",
+      ]);
     } finally {
       nowSpy.mockRestore();
     }

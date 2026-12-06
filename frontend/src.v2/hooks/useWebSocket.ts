@@ -1460,6 +1460,16 @@ const DIFF_EVENT_TYPES = new Set<string>([
   "diff.git_stage_all", "diff.git_unstage_all", "diff.git_revert_file", "diff.git_revert_hunk",
   "diff.git_revert_all",
 ]);
+// App-server / lifecycle bridge events that are valid on the wire and
+// acknowledged without mutating a renderer UI store (primary UI transitions
+// arrive via approval.cancelled, tool_call, or guardian_assessment, while
+// subscribers can still observe these events directly).
+const BRIDGE_PASSTHROUGH_EVENT_TYPES = new Set<string>([
+  "network_approval_resolved",
+  "elicitation_abandoned",
+  "patch_apply_updated",
+  "private_session_event",
+]);
 
 const EVENT_DISPATCHERS: ReadonlyArray<{
   types: ReadonlySet<string>;
@@ -1479,6 +1489,7 @@ const EVENT_DISPATCHERS: ReadonlyArray<{
   { types: CONTROL_PLANE_EVENT_TYPES, dispatch: (e) => handleControlPlaneProjectionEvent(e) },
   { types: NOTICE_EVENT_TYPES, dispatch: (e, cid) => handleNoticeEvent(e, cid) },
   { types: DIFF_EVENT_TYPES, dispatch: (e) => handleDiffEvent(e) },
+  { types: BRIDGE_PASSTHROUGH_EVENT_TYPES, dispatch: () => true },
 ];
 
 // Transport and replay envelopes are owned by the websocket layer itself.

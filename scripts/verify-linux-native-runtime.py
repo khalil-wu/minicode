@@ -11,10 +11,41 @@ import subprocess
 import sys
 
 
-SOURCE_COMMITS = {
-    "minicode-execpolicy": "822e58cc3d666166c7446c5b1ea2e52f5d09594c",
-    "minicode-network": "970111f6cb62cc02fe36a82ea7d71b37a2889c97",
-}
+REPO_ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_SOURCE_COMMIT = "970111f6cb62cc02fe36a82ea7d71b37a2889c97"
+DEFAULT_EXECPOLICY_STARLARK = "0.14.2"
+
+
+def _load_pinned_metadata() -> tuple[dict[str, str], str]:
+    execpolicy_commit = DEFAULT_SOURCE_COMMIT
+    execpolicy_starlark = DEFAULT_EXECPOLICY_STARLARK
+    execpolicy_manifest = REPO_ROOT / "desktop/native-execpolicy/source-manifest.json"
+    if execpolicy_manifest.is_file():
+        data = json.loads(execpolicy_manifest.read_text(encoding="utf-8"))
+        execpolicy_commit = str(data.get("commit") or execpolicy_commit)
+        execpolicy_starlark = str(data.get("starlark") or execpolicy_starlark)
+
+    network_commit = DEFAULT_SOURCE_COMMIT
+    network_script = REPO_ROOT / "desktop/scripts/prepare-network-runtime.py"
+    if network_script.is_file():
+        match = re.search(
+            r'^SOURCE_COMMIT\s*=\s*"([^"]+)"',
+            network_script.read_text(encoding="utf-8"),
+            flags=re.MULTILINE,
+        )
+        if match and match.group(1).strip():
+            network_commit = match.group(1).strip()
+
+    return (
+        {
+            "minicode-execpolicy": execpolicy_commit,
+            "minicode-network": network_commit,
+        },
+        execpolicy_starlark,
+    )
+
+
+SOURCE_COMMITS, EXECPOLICY_STARLARK = _load_pinned_metadata()
 MAX_GLIBC = (2, 31)
 ELF_MACHINE_BY_TARGET = {
     "x86_64-unknown-linux-gnu": 62,
@@ -60,14 +91,23 @@ def verify(runtime: Path, reports: Path, *, expected_target: str | None = None) 
     libraries = command("ldd", ["ldd", str(binary)])
     if engine == "minicode-execpolicy":
         identity = json.loads(command("identity", [str(binary)], '{"operation":"identity"}'))
-        expected = {"ok": True, "identity": engine, "source_commit": source_commit, "starlark": "0.14.2", "protocol": 1}
+        expected = {"ok": True, "identity": engine, "source_commit": source_commit, "starlark": EXECPOLICY_STARLARK, "protocol": 1}
         assert manifest["source_commit"] == source_commit
     else:
         identity = json.loads(command("identity", [str(binary)], '{"id":1,"method":"identity","params":{}}\n'))
         expected = {"id": 1, "result": {"identity": engine, "protocol": 1, "sourceCommit": source_commit}}
         assert manifest["sourceCommit"] == source_commit and manifest["linux_sandbox_routing_protocol"] == 1
         help_text = command("linux-helper", [str(binary), "--sandbox-policy-cwd", "/", "--help"])
-        assert "--use-legacy-landlock" in help_text, "Missing --use-legacy-landlock flag"
+        assert "--sandbox-policy-cwd" in help_text, "Missing --sandbox-policy-cwd flag in Linux sandbox helper --help"
+        assert "--no-proc" in help_text, "Missing --no-proc flag in Linux sandbox helper --help"
+        assert "bubblewrap" in help_text and "seccomp" in help_text, "Unexpected Linux sandbox helper --help banner"
+        # In codex-rs 970111f6, --use-legacy-landlock is declared with `hide = true`
+        # so clap omits it from --help output while still parsing it as a valid flag.
+        legacy_help_text = command(
+            "linux-helper-legacy-landlock",
+            [str(binary), "--sandbox-policy-cwd", "/", "--use-legacy-landlock", "--help"],
+        )
+        assert "--sandbox-policy-cwd" in legacy_help_text, "Linux sandbox helper rejected --use-legacy-landlock"
     assert identity == expected, identity
     result = {"runtime": str(runtime), "source_commit": source_commit, "target": manifest["target"],
               "binary_sha256": manifest["files"][engine], "identity": identity,

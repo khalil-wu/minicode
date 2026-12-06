@@ -33,6 +33,10 @@ const REQUIRED_ROUTING_FIELDS: Partial<
   "agent.item": { conversation_id: "string", message_id: "string", id: "string", kind: "string" },
   "guardian_assessment": { conversation_id: "string", message_id: "string", turn_id: "string", id: "string", action: "record", status: "string", started_at_ms: "number" },
   "guardian_warning": { conversation_id: "string", message_id: "string", turn_id: "string", message: "string" },
+  "network_approval_resolved": { approval_id: "string", reason: "string" },
+  "elicitation_abandoned": { server_name: "string", request_id: "string", reason: "string" },
+  "patch_apply_updated": { id: "string", call_id: "string", tool_call_id: "string", tool_name: "string", changes: "array" },
+  "private_session_event": { thread_id: "string", payload_type: "string" },
   "agent.progress": {
     conversation_id: "string",
     message_id: "string",
@@ -1361,6 +1365,55 @@ const hasValidSemanticPayload = (
   let valid = true;
   if (type === "guardian_assessment") valid = isGuardianAssessment(value);
   if (type === "guardian_warning") valid = typeof value.message === "string" && (value.interruption === undefined || typeof value.interruption === "boolean");
+  if (type === "network_approval_resolved") {
+    valid = isBoundedString(value.approval_id, 1_024)
+      && isBoundedString(value.reason, 4_096)
+      && (!("execution_id" in value) || isBoundedString(value.execution_id, 1_024))
+      && (!("host" in value) || isBoundedString(value.host, 1_024))
+      && (!("protocol" in value) || isBoundedString(value.protocol, 64))
+      && (!("port" in value) || (isNonNegativeSafeInteger(value.port) && Number(value.port) <= 65_535))
+      && (!("conversation_id" in value) || isBoundedString(value.conversation_id, 1_024, { allowEmpty: true }))
+      && (!("message_id" in value) || isBoundedString(value.message_id, 1_024, { allowEmpty: true }));
+  }
+  if (type === "elicitation_abandoned") {
+    valid = isBoundedString(value.server_name, 1_024)
+      && isBoundedString(value.request_id, 1_024)
+      && isBoundedString(value.reason, 4_096)
+      && (!("id" in value) || isBoundedString(value.id, 1_024) || Number.isSafeInteger(value.id))
+      && (!("conversation_id" in value) || isBoundedString(value.conversation_id, 1_024, { allowEmpty: true }))
+      && (!("message_id" in value) || isBoundedString(value.message_id, 1_024, { allowEmpty: true }));
+  }
+  if (type === "patch_apply_updated") {
+    const isPatchApplyChange = (entry: unknown): boolean => isRecord(entry)
+      && isBoundedString(entry.path, 32_768)
+      && isBoundedString(entry.diff, MAX_EVENT_CONTENT_CHARS, { allowEmpty: true })
+      && isRecord(entry.kind)
+      && ["add", "delete", "update"].includes(String(entry.kind.type))
+      && (!("move_path" in entry.kind) || entry.kind.move_path === null || isBoundedString(entry.kind.move_path, 32_768));
+    valid = isBoundedString(value.id, 1_024)
+      && isBoundedString(value.call_id, 1_024)
+      && isBoundedString(value.tool_call_id, 1_024)
+      && value.id === value.call_id
+      && value.call_id === value.tool_call_id
+      && isBoundedString(value.tool_name, 1_024)
+      && Array.isArray(value.changes)
+      && value.changes.length > 0
+      && value.changes.length <= 4_096
+      && value.changes.every(isPatchApplyChange)
+      && (!("iteration_id" in value) || isBoundedString(value.iteration_id, 1_024))
+      && (!("conversation_id" in value) || isBoundedString(value.conversation_id, 1_024, { allowEmpty: true }))
+      && (!("message_id" in value) || isBoundedString(value.message_id, 1_024, { allowEmpty: true }));
+  }
+  if (type === "private_session_event") {
+    valid = isBoundedString(value.thread_id, 1_024)
+      && isBoundedString(value.payload_type, 256)
+      && (!("parent_thread_id" in value) || isBoundedString(value.parent_thread_id, 1_024, { allowEmpty: true }))
+      && (!("parent_turn_id" in value) || isBoundedString(value.parent_turn_id, 1_024, { allowEmpty: true }))
+      && (!("conversation_id" in value) || isBoundedString(value.conversation_id, 1_024, { allowEmpty: true }))
+      && (!("message_id" in value) || isBoundedString(value.message_id, 1_024, { allowEmpty: true }))
+      && (!("item" in value) || (isRecord(value.item) && hasBoundedJsonShape(value.item)))
+      && (!("aborted" in value) || (isRecord(value.aborted) && hasBoundedJsonShape(value.aborted)));
+  }
   if (type === "agent.item.delta") {
     valid = isBoundedString(value.conversation_id, 1_024)
       && isBoundedString(value.item_id, 1_024)

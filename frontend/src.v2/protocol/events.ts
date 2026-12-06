@@ -44,6 +44,13 @@ export type {
   PermissionDecisionEvent,
   ApprovalFileDiffEvent,
   ApprovalCancelledEvent,
+  NetworkApprovalResolvedEvent,
+  ElicitationAbandonedEvent,
+  PatchApplyFileChangeKind,
+  PatchApplyFileChange,
+  PatchApplyUpdatedEvent,
+  PrivateSessionAbortedPayload,
+  PrivateSessionEvent,
   DoneEvent,
   ErrorEvent,
   StreamResumeEvent,
@@ -389,6 +396,10 @@ export interface UntypedServerEvent {
     | "agent.item"
     | "guardian_assessment"
     | "guardian_warning"
+    | "network_approval_resolved"
+    | "elicitation_abandoned"
+    | "patch_apply_updated"
+    | "private_session_event"
     | "agent.progress"
     | "runtime.span"
     | "permission.decision"
@@ -643,6 +654,10 @@ import type {
   PermissionDecisionEvent,
   ApprovalFileDiffEvent,
   ApprovalCancelledEvent,
+  NetworkApprovalResolvedEvent,
+  ElicitationAbandonedEvent,
+  PatchApplyUpdatedEvent,
+  PrivateSessionEvent,
   DoneEvent,
   ErrorEvent,
   StreamResumeEvent,
@@ -794,6 +809,10 @@ type ServerEventPayload =
   | PermissionDecisionEvent
   | ApprovalFileDiffEvent
   | ApprovalCancelledEvent
+  | NetworkApprovalResolvedEvent
+  | ElicitationAbandonedEvent
+  | PatchApplyUpdatedEvent
+  | PrivateSessionEvent
   | DoneEvent
   | ErrorEvent
   | StreamEventEvent
@@ -1155,6 +1174,10 @@ export const SERVER_EVENT_TYPES: ReadonlySet<ServerEventType> = new Set<ServerEv
   "agent.item",
   "guardian_assessment",
   "guardian_warning",
+  "network_approval_resolved",
+  "elicitation_abandoned",
+  "patch_apply_updated",
+  "private_session_event",
   "agent.progress",
   "runtime.span",
   "task.update",
