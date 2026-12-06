@@ -302,12 +302,14 @@ it("FE-CODE-SETTINGS-BACK-EXITS-WORKSPACE: keeps Code mode, collapsed left sideb
     codeModeAutoCollapsedLeftSidebar: true,
   });
 
-  const { back, forward } = navigation();
+  navigation();
+  const back = () => screen.getByRole("button", { name: "后退" });
+  const forward = () => screen.getByRole("button", { name: "前进" });
 
-  // 1. Open Settings in Code mode -> click Back without changing settings: preserves Code mode and auto-collapsed sidebar
+  // 1. Open Settings in Code mode -> click the visible Back without changing settings: preserves Code mode and auto-collapsed sidebar
   act(() => useAppStore.getState().toggleSettings());
   expect(useAppStore.getState().settingsOpen).toBe(true);
-  fireEvent.click(back);
+  fireEvent.click(back());
   expect(useAppStore.getState()).toMatchObject({
     settingsOpen: false,
     conversationId: "A",
@@ -325,12 +327,12 @@ it("FE-CODE-SETTINGS-BACK-EXITS-WORKSPACE: keeps Code mode, collapsed left sideb
   expect(sendClientCommand).not.toHaveBeenCalledWith(expect.objectContaining({ type: "conversation.switch" }));
 
   // 2. Forward back into Settings, change an ordinary preference on the current tab, then Back: still keeps Code mode & dirty state
-  fireEvent.click(forward);
+  fireEvent.click(forward());
   expect(useAppStore.getState().settingsOpen).toBe(true);
   act(() => {
     useAppStore.getState().setThemeMode("light");
   });
-  fireEvent.click(back);
+  fireEvent.click(back());
   expect(useAppStore.getState()).toMatchObject({
     settingsOpen: false,
     conversationId: "A",
@@ -342,13 +344,13 @@ it("FE-CODE-SETTINGS-BACK-EXITS-WORKSPACE: keeps Code mode, collapsed left sideb
   expect(sendClientCommand).not.toHaveBeenCalledWith(expect.objectContaining({ type: "conversation.switch" }));
 
   // Multi-tab settings hop (general -> appearance) then Back twice also preserves Code mode
-  fireEvent.click(forward);
+  fireEvent.click(forward());
   act(() => {
     useAppStore.getState().setSettingsTab("appearance");
   });
-  fireEvent.click(back);
+  fireEvent.click(back());
   expect(useAppStore.getState()).toMatchObject({ settingsOpen: true, settingsTab: "general", appMode: "code" });
-  fireEvent.click(back);
+  fireEvent.click(back());
   expect(useAppStore.getState()).toMatchObject({
     settingsOpen: false,
     conversationId: "A",
@@ -360,7 +362,7 @@ it("FE-CODE-SETTINGS-BACK-EXITS-WORKSPACE: keeps Code mode, collapsed left sideb
   // 3. Cowork control: opening settings in cowork and clicking Back stays cowork
   act(() => useAppStore.getState().setAppMode("cowork"));
   act(() => useAppStore.getState().toggleSettings());
-  fireEvent.click(back);
+  fireEvent.click(back());
   expect(useAppStore.getState()).toMatchObject({ settingsOpen: false, appMode: "cowork", conversationId: "A" });
 
   // 4. Cross-conversation switch from Code mode still transitions to cowork and dispatches conversation.switch
