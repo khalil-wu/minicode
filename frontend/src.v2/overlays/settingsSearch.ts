@@ -57,7 +57,7 @@ export const SETTINGS_OPTIONS: SettingsOption[] = [
     ["插件", "允许 MiniCode 使用已安装的插件。", "plugins enable feature 启用 插件"],
     ["显示上下文窗口使用情况", "在输入框上方或底部显示当前上下文用量。", "context window usage composer token 上下文 窗口 使用情况"],
     ["纯文本编辑器", "编写消息时，将代码、Markdown 和链接保留为纯文本", "plain text rich composer 纯文本输入 富文本 输入 代码 列表 链接"],
-    ["发送快捷键", "选择按 Enter 时是发送提示词还是换行", "send enter shortcut 换行 输入"],
+    ["发送消息", "选择按 Enter 时是发送提示词还是换行", "send enter shortcut 换行 输入 发送快捷键"],
     ["后续消息处理方式", "任务运行时发送新消息的方式。", "follow-up queue steer 跟进行为 队列 排队 引导 补充 消息"],
     ["弹出窗口快捷键", "为弹出窗口设置全局快捷键。不设置则保持关闭。", "popout window hotkey global shortcut 弹出 窗口 快捷键"],
     ["默认使用独立聊天", "在任何项目外开始新聊天", "popout standalone projectless chat 独立 聊天 弹出窗口"],
@@ -180,7 +180,6 @@ export const SETTINGS_OPTIONS: SettingsOption[] = [
     ["网页搜索", "选择 MiniCode 如何访问网页。", "web search internet live cached indexed 网页 搜索 联网"],
     ["回复详细程度", "选择 MiniCode 在回复中包含多少细节。", "verbosity low medium high"],
     ["推理摘要", "选择 MiniCode 如何概述推理过程。", "reasoning summary"],
-    ["智能体编辑器", "管理当前项目和用户目录中的自定义子智能体角色配置。", "agent editor custom agents subagent roles 智能体 编辑器 自定义 角色", { featureFlag: "agent_editor" }],
   ]),
   ...options("codeReview", [
     ["启用代码导航", "在编辑器中启用跳转到定义、查找引用、悬停提示与语言服务器诊断。", "code navigation review lsp language server definition references 代码导航 代码审查 语言 定义 引用"],

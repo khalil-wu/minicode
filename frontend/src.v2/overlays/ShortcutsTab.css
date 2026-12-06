@@ -2,6 +2,10 @@
   container-type: inline-size;
   container-name: keyboard-shortcuts;
 }
+.settings-shortcuts [role="tablist"] > button:not([data-active="true"]) {
+  border: 1px solid var(--app-color-border, light-dark(color-mix(in oklab, var(--text-primary) 8%, transparent), color-mix(in oklab, #fff 8%, transparent)));
+}
+
 .settings-shortcuts > .settings-section-heading { margin-bottom: 28px; }
 .settings-shortcuts > .settings-shortcut-preference + .settings-shortcuts-card { margin-top: 40px; }
 .settings-shortcuts .settings-shortcut-search { border-radius: 999px; }

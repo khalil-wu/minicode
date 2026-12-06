@@ -148,18 +148,13 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .settings-center-main {
   align-items: center;
   gap: 8px;
   margin-bottom: 12px;
-  padding: 0 11px;
+  padding: 0 12px;
   box-sizing: border-box;
-  border: 1px solid var(--codex-border-default, var(--border-subtle));
+  border: 1px solid var(--app-color-border-heavy, light-dark(color-mix(in oklab, var(--text-primary) 12%, transparent), color-mix(in oklab, #fff 16%, transparent)));
   border-radius: var(--radius-full);
-  background: var(--codex-surface-elevated-secondary, var(--surface-base));
+  background: transparent;
   color: var(--text-secondary);
-  transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
-}
-
-.settings-workspace .settings-search:focus-within {
-  border-color: var(--focus-ring);
-  box-shadow: 0 0 0 2px color-mix(in oklab, var(--focus-ring) 26%, transparent);
+  box-shadow: none;
 }
 
 .settings-search input {
@@ -171,9 +166,9 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .settings-center-main {
   background: transparent;
   color: var(--text-primary);
   font: inherit;
-  font-size: var(--text-base);
+  font-size: var(--text-sm);
   font-weight: var(--font-ui-weight);
-  line-height: 18px;
+  line-height: 20px;
 }
 
 .settings-search input::placeholder { color: var(--text-tertiary); opacity: 1; }
