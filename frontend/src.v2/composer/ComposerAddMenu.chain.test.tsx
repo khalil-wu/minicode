@@ -47,7 +47,7 @@ vi.mock("../protocol/ws-outbox", () => ({
 }));
 vi.mock("../overlays/DialogService", () => ({ showPrompt: vi.fn() }));
 vi.mock("../desktop/runtime", () => {
-  const nativeDesktop = { attachments: { pickFiles: remote.nativePick }, preferences: {
+  const nativeDesktop = { attachments: { pickFiles: remote.nativePick }, appshots: { capture: vi.fn() }, preferences: {
     get: async () => null, onChanged: () => () => {},
   } };
   return { runtime: () => (typeof window !== "undefined" ? window.__MINICODE_RUNTIME__ : undefined),
@@ -484,6 +484,7 @@ const installAudioRecorder = (deferStop = false) => {
 
 it("records from the source Audio menu action and attaches the recording through the existing composer", async () => {
   const { getUserMedia, stopTrack } = installAudioRecorder();
+  remote.desktop = true;
   const { open } = queryComposer("Keep this draft");
   const menu = open();
   const audio = screen.getByRole("menuitem", { name: /^音频/ });

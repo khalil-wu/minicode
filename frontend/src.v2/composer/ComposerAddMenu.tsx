@@ -77,14 +77,9 @@ export function ComposerAddMenu({ workspaceRoot, planMode, planAvailable, showGo
     ...onRecordAudio ? [{ type: "action" as const, key: "context-action:record-audio", id: "audio", label: isEn ? "Audio" : "音频",
       detail: isEn ? "Record and send audio" : "录制并发送音频",
       searchTerms: ["audio", "record", "dictate", "音频", "录制", "录音"], icon: <RecordAudioIcon />, action: onRecordAudio }] : [],
-    ...onSketch ? [{ type: "action" as const, key: "command:sketch", id: "sketch",
-      label: isEn ? "Sketch" : "绘图",
-      detail: isEn ? "Draw a sketch" : "绘制草图",
-      searchTerms: ["draw", "drawing", "sketch", "绘图", "绘制草图"],
-      icon: <Pencil size={15} />, action: onSketch }] : [],
     ...onRemoteFiles ? [{ type: "action" as const, key: "context-action:pick-remote-files", id: "remote-files", label: tr("添加远程文件"),
       searchTerms: ["remote files"], icon: <PromptSourceIcon icon="paperclip" />, action: onRemoteFiles }] : [],
-    ...onCaptureAppshot ? [{ type: "action" as const, key: "composer.captureAppshot", id: "appshot",
+    ...onCaptureAppshot ? [{ type: "action" as const, key: "context-action:capture-appshot", id: "appshot",
       label: isEn ? "Capture App Snapshot (Appshot)" : "截取应用窗口快照 (Appshot)",
       detail: isEn ? "Attach frontmost window context and screenshot" : "截取前台应用窗口上下文与截图",
       searchTerms: ["appshot", "screenshot", "window", "capture", "应用快照", "截屏"],
@@ -98,6 +93,11 @@ export function ComposerAddMenu({ workspaceRoot, planMode, planAvailable, showGo
       searchTerms: ["goal"], icon: <PromptSourceIcon icon="target" />, disabled: !goalAvailable, action: onGoal }] : [],
     { type: "action", key: "command:plan", id: "plan", label: tr("计划模式"), detail: planMode ? tr("关闭计划模式") : tr("开启计划模式"),
       searchTerms: ["plan"], icon: <PromptSourceIcon icon="lightbulb" />, disabled: !planAvailable, action: onPlan },
+    ...onSketch ? [{ type: "action" as const, key: "command:sketch", id: "sketch",
+      label: isEn ? "Sketch" : "绘图",
+      detail: isEn ? "Draw a sketch" : "绘制草图",
+      searchTerms: ["draw", "drawing", "sketch", "绘图", "绘制草图"],
+      icon: <Pencil size={15} />, action: onSketch }] : [],
   ];
   const selectContext = (value: string, reference?: InlineComposerReference) => {
     if (!value) { close(true); return; }
