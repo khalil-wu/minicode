@@ -61,6 +61,7 @@
 .mc-bottom-drawer-resize:focus-visible::after { opacity: 1; background: var(--accent-primary); }
 
 .mc-bottom-drawer-header {
+  position: relative;
   min-height: 38px;
   display: flex;
   align-items: center;
@@ -71,6 +72,8 @@
 }
 
 .mc-bottom-drawer-tab {
+  flex: 0 0 auto;
+  white-space: nowrap;
   min-height: 28px;
   display: inline-flex;
   align-items: center;
@@ -117,7 +120,44 @@
   color: var(--text-on-accent);
 }
 
-.mc-bottom-drawer-spacer { flex: 1; }
+.mc-bottom-drawer-tabs {
+  display: flex;
+  align-items: center;
+  flex: 1 1 auto;
+  min-width: 0;
+  gap: 4px;
+  overflow: hidden;
+}
+
+.mc-bottom-drawer-measure {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: flex;
+  width: max-content;
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.mc-bottom-drawer-overflow {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 44px;
+  width: 44px;
+  min-width: 44px;
+  height: 35px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.mc-bottom-drawer-overflow:hover { color: var(--text-primary); }
+.mc-bottom-drawer-overflow:focus-visible { outline: 1px solid var(--focus-ring); outline-offset: -2px; }
 
 .mc-bottom-drawer-actions {
   display: inline-flex;
@@ -204,7 +244,7 @@
   min-height: 0;
 }
 
-/* Code-mode VS Code / Cursor flat 35px underlined panel header (scoped strictly). */
+/* Code panel label mode and connected composite widths from VS Code 1.149.0. */
 .mc-bottom-drawer[data-app-mode="code"] .mc-bottom-drawer-header {
   height: 35px;
   min-height: 35px;
@@ -217,7 +257,7 @@
 .mc-bottom-drawer[data-app-mode="code"] .mc-bottom-drawer-tab {
   height: 35px;
   min-height: 35px;
-  padding: 0 2px;
+  padding: 0 16px;
   border: 0;
   border-radius: 0;
   background: transparent;
@@ -227,6 +267,8 @@
   letter-spacing: 0.04em;
   text-transform: uppercase;
 }
+
+.mc-bottom-drawer[data-app-mode="code"] .mc-bottom-drawer-tabs { gap: 0; }
 
 .mc-bottom-drawer[data-app-mode="code"] .mc-bottom-drawer-tab:hover {
   background: transparent;

@@ -444,8 +444,14 @@ describe("terminal lifecycle", () => {
         expect(document.activeElement).toBe(lastTerminal);
         await terminalFor("term-b"); await flushFitFrames();
         lastTerminal.focus(); fireEvent(window, new Event("next-tab"));
-        const problems = document.getElementById("bottom-dock-tab-problems")!;
-        expect(document.activeElement).toBe(problems);
+        const ports = document.getElementById("bottom-dock-tab-ports");
+        const boundary = ports ?? document.getElementById("bottom-dock-tab-problems")!;
+        expect(document.activeElement).toBe(boundary);
+        if (ports) {
+          expect(ports.getAttribute("aria-selected")).toBe("true");
+          fireEvent(window, new Event("next-tab"));
+          expect(document.activeElement?.id).toBe("bottom-dock-tab-problems");
+        }
         expect(useAppStore.getState().activeBottomTab).toBe("problems");
         const start = document.getElementById(`bottom-dock-tab-${panel}`)!;
         fireEvent.click(start); start.focus();
