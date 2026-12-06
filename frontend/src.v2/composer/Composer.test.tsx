@@ -157,6 +157,60 @@ beforeAll(async () => {
 const originalGetAnimations = Object.getOwnPropertyDescriptor(Element.prototype, "getAnimations");
 
 describe("Composer goal bar", () => {
+  it.each([undefined, null, Number.NaN, 1.25, 0, 17])("preserves the actual shell exit receipt (%s) and canonical tool identity", async (exitCode) => {
+    const toolArgs = { cmd: "echo actual", workdir: "C:/shell-owner", tty: false };
+    mocks.sendClientCommandAwaitResult.mockResolvedValueOnce({ type: "command.result", command: "terminal.exec", level: "success", message: "",
+      data: { output: "ACTUAL_OUTPUT", exit_code: exitCode, tool_name: "exec_command", tool_args: toolArgs,
+        turn_id: "shell-turn", user_message_id: "shell-user", assistant_message_id: "shell-assistant", tool_call_id: "shell-tool" } });
+    useAppStore.setState({ conversationId: "shell-owner", workingDirectory: "C:/shell-owner", appMode: "chat", draft: "!echo actual",
+      isConnected: true, isStreaming: false, currentModel: "gpt-5", messages: [], conversationMessages: {},
+      conversationStreaming: {}, sideChats: {}, attachments: [], quotedMessage: null, selectedMentions: [], selectedSkills: [],
+      slashPanelOpen: false, mentionPanelOpen: false, queuedEdit: undefined, activeGoal: null });
+    render(<Composer />);
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(mocks.sendClientCommandAwaitResult).toHaveBeenCalledWith(expect.objectContaining({
+      type: "terminal.exec", command: "echo actual", conversation_id: "shell-owner", workspace_root: "C:/shell-owner", record_transcript: true,
+    }), "terminal.exec"));
+    await waitFor(() => expect(useAppStore.getState().messages.some(message => message.id === "shell-assistant")).toBe(true));
+    const assistant = useAppStore.getState().messages.find(message => message.id === "shell-assistant")!;
+    const knownExit = typeof exitCode === "number" && Number.isInteger(exitCode);
+    expect(assistant.blocks?.[0]).toMatchObject({ type: "tool_call", record: { id: "shell-tool", name: "exec_command", args: toolArgs,
+      summary: "ACTUAL_OUTPUT", status: knownExit ? exitCode === 0 ? "success" : "failed" : "pending" } });
+    expect(assistant.terminalStatus).toBe(knownExit ? exitCode === 0 ? "completed" : "failed" : undefined);
+    const record = assistant.blocks?.[0]?.type === "tool_call" ? assistant.blocks[0].record : undefined;
+    expect(record?.exitCode).toBe(knownExit ? exitCode : undefined);
+    expect(record?.commandId).toBeUndefined();
+    if (!knownExit) {
+      expect(assistant.completedAt).toBeUndefined();
+      const block = assistant.blocks?.[0];
+      expect(block?.type === "tool_call" ? block.record.finishedAt : undefined).toBeUndefined();
+    }
+    expect(mocks.sendChatMessage).not.toHaveBeenCalled();
+  });
+
+  it("keeps a delayed shell receipt on its original chat without completing the new chat", async () => {
+    let finish!: (value: unknown) => void;
+    mocks.sendClientCommandAwaitResult.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    useAppStore.setState({ conversationId: "shell-owner", workingDirectory: "C:/shell-owner", appMode: "chat", draft: "!echo actual",
+      isConnected: true, isStreaming: false, currentModel: "gpt-5", messages: [], conversationMessages: {},
+      conversationStreaming: {}, sideChats: {}, attachments: [], quotedMessage: null, selectedMentions: [], selectedSkills: [],
+      slashPanelOpen: false, mentionPanelOpen: false, queuedEdit: undefined, activeGoal: null });
+    render(<Composer />);
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(mocks.sendClientCommandAwaitResult).toHaveBeenCalled());
+    act(() => useAppStore.setState({ conversationId: "new-owner", workingDirectory: "C:/new-owner", draft: "KEEP_NEW_DRAFT", messages: [] }));
+    await act(async () => finish({ type: "command.result", command: "terminal.exec", level: "success", message: "",
+      data: { output: "OLD_RUNNING_OUTPUT", status: "pending", tool_name: "exec_command", tool_args: { cmd: "echo actual", workdir: "C:/shell-owner" },
+        command_id: "bg-real-owner", session_id: 1000, assistant_message_id: "old-shell-assistant" } }));
+    const state = useAppStore.getState();
+    expect(state.draft).toBe("KEEP_NEW_DRAFT");
+    expect(state.messages).toEqual([]);
+    const assistant = state.conversationMessages["shell-owner"].find(message => message.id === "old-shell-assistant")!;
+    expect(assistant.terminalStatus).toBeUndefined();
+    expect(assistant.completedAt).toBeUndefined();
+    expect(assistant.blocks?.[0]).toMatchObject({ type: "tool_call", record: { status: "pending", commandId: "bg-real-owner", summary: "OLD_RUNNING_OUTPUT" } });
+  });
+
   it("routes a template through the upload fence and sends attachments and quoted context", async () => {
     const quote = { id: "template-quote", role: "assistant" as const, content: "Quoted template context" };
     const uploading = { id: "template-upload", name: "notes.txt", type: "text/plain", size: 12, status: "uploading" as const, conversationId: "template-owner" };

@@ -1640,7 +1640,13 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
       }
       const resultData = (result.data ?? {}) as Record<string, unknown>;
       const outputText = typeof resultData.output === "string" ? resultData.output : "";
-      const exitCode = typeof resultData.exit_code === "number" ? resultData.exit_code : 0;
+      const exitCode = typeof resultData.exit_code === "number" && Number.isInteger(resultData.exit_code)
+        ? resultData.exit_code : undefined;
+      const shellStatus = exitCode === undefined ? "pending" : exitCode === 0 ? "success" : "failed";
+      const toolName = typeof resultData.tool_name === "string" ? resultData.tool_name : "exec_command";
+      const toolArgs = resultData.tool_args && typeof resultData.tool_args === "object" && !Array.isArray(resultData.tool_args)
+        ? resultData.tool_args as Record<string, unknown>
+        : toolName === "exec_command" ? { cmd: shellCommand, workdir: workspaceAtSend } : { command: shellCommand, cwd: workspaceAtSend };
       const now = Date.now();
       const turnId = typeof resultData.turn_id === "string" ? resultData.turn_id : uniqueMessageId("turn");
       const userId = typeof resultData.user_message_id === "string" ? resultData.user_message_id : uniqueMessageId("u");
@@ -1666,19 +1672,22 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
             content: "",
             artifacts: [],
             timestamp: now,
-            completedAt: now,
-            terminalStatus: exitCode === 0 ? "completed" : "failed",
+            completedAt: exitCode === undefined ? undefined : now,
+            terminalStatus: exitCode === undefined ? undefined : exitCode === 0 ? "completed" : "failed",
             blocks: [{
               type: "tool_call",
               record: {
                 id: toolCallId,
-                name: "run_command",
-                args: { command: shellCommand, cwd: workspaceAtSend },
-                status: exitCode === 0 ? "success" : "failed",
+                name: toolName,
+                args: toolArgs,
+                status: shellStatus,
+                commandId: typeof resultData.command_id === "string" && resultData.command_id.trim()
+                  ? resultData.command_id : undefined,
+                exitCode,
                 summary: outputText,
                 turnId,
                 startedAt: now,
-                finishedAt: now,
+                finishedAt: exitCode === undefined ? undefined : now,
               },
             }],
           },
