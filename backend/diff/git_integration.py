@@ -264,7 +264,10 @@ async def _run_ui_git(service, args, *, env=None, output_limit=20 * 1024 * 1024,
     hooks = "NUL" if service.cwd.convention == "windows" else "/dev/null"
     local_cwd = None if getattr(getattr(service.context, "turn_environment", None), "is_remote", False) else service.cwd.to_local_path()
     fsmonitor_cfg = (
-        await detect_fsmonitor_override_async(local_cwd)
+        await detect_fsmonitor_override_async(
+            local_cwd,
+            env={**sanitized_git_env(local_cwd), **overrides},
+        )
         if local_cwd is not None
         else "core.fsmonitor=false"
     )

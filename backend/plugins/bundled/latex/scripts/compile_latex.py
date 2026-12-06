@@ -2,11 +2,15 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
+import shlex
+import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -47,6 +51,21 @@ COMPLEX_TECTONIC_COMMANDS: tuple[tuple[re.Pattern[str], str], ...] = (
     ),
 )
 MAX_PROJECT_FILES = 50
+MAX_DIRECT_PASSES = 5
+_RERUN_PATTERNS = (
+    "rerun to get cross-references right",
+    "rerun to get outlines right",
+    "rerun to get citations correct",
+    "rerun to get the",
+    "label(s) may have changed",
+    "there were undefined references",
+    "there were undefined citations",
+    "table widths have changed",
+    "please (re)run bibtex",
+    "please (re)run biber",
+    "rerun latex",
+)
+_AUX_SUFFIXES = (".aux", ".toc", ".lof", ".lot", ".out", ".bbl", ".bcf", ".nav", ".snm", ".idx", ".ind")
 
 
 def read_tex(path: Path) -> str:
@@ -161,10 +180,12 @@ def build_texlive_command(
     engine: str,
     output_directory: Path | None,
     root_file: Path,
+    use_relative_target: bool = False,
 ) -> list[str]:
     commands = detection["commands"]
     latexmk = commands["latexmk"]["path"]
     engine_path = commands[engine]["path"]
+    target_arg = root_file.name if use_relative_target else os.fspath(root_file)
     if latexmk:
         engine_flag = {
             "pdflatex": "-pdf",
@@ -177,11 +198,20 @@ def build_texlive_command(
             engine_flag,
             "-interaction=nonstopmode",
             "-halt-on-error",
+            "-file-line-error",
+            "-no-shell-escape",
+            "-recorder",
             "-synctex=1",
         ]
+        if engine_path:
+            engine_cmd = (
+                f"{shlex.quote(engine_path)} -no-shell-escape -interaction=nonstopmode "
+                f"-halt-on-error -file-line-error %O %S"
+            )
+            command.append(f"-{engine}={engine_cmd}")
         if output_directory is not None:
             command.append(f"-outdir={output_directory}")
-        command.append(os.fspath(root_file))
+        command.append(target_arg)
         return command
 
     if engine_path is None:
@@ -189,13 +219,16 @@ def build_texlive_command(
 
     command = [
         engine_path,
+        "-no-shell-escape",
         "-interaction=nonstopmode",
         "-halt-on-error",
+        "-file-line-error",
+        "-recorder",
         "-synctex=1",
     ]
     if output_directory is not None:
         command.append(f"-output-directory={output_directory}")
-    command.append(os.fspath(root_file))
+    command.append(target_arg)
     return command
 
 
@@ -224,15 +257,158 @@ def expected_pdf_path(root_file: Path, output_directory: Path | None) -> Path:
     return directory / f"{root_file.stem}.pdf"
 
 
-def run_compile_attempt(
+def _hash_aux_files(directory: Path, stem: str) -> str:
+    digest = hashlib.sha256()
+    for suffix in _AUX_SUFFIXES:
+        candidate = directory / f"{stem}{suffix}"
+        if candidate.is_file() and not candidate.is_symlink():
+            try:
+                digest.update(suffix.encode("ascii"))
+                digest.update(b"\0")
+                digest.update(candidate.read_bytes())
+                digest.update(b"\0")
+            except OSError:
+                continue
+    return digest.hexdigest()
+
+
+def _tex_log_needs_rerun(log: str) -> bool:
+    lowered = (log or "").lower()
+    return any(pattern in lowered for pattern in _RERUN_PATTERNS)
+
+
+def _read_final_log(directory: Path, stem: str, fallback: str) -> str:
+    log_path = directory / f"{stem}.log"
+    if log_path.is_file() and not log_path.is_symlink():
+        try:
+            text = log_path.read_text(encoding="utf-8", errors="replace").strip()
+            if text:
+                return text
+        except OSError:
+            pass
+    return fallback
+
+
+def _build_texlive_env(
+    *,
+    detection: dict[str, Any],
+    output_directory: Path | None,
+    root_file: Path,
+    workspace_root: Path | None = None,
+    private_dir: Path | None = None,
+) -> dict[str, str]:
+    env = {**os.environ, "PATH": detection["searchPath"]}
+    env["openout_any"] = "p"
+    env["shell_escape"] = "f"
+    env["shell_escape_commands"] = ""
+    effective_root = workspace_root.resolve() if workspace_root is not None else root_file.parent.resolve()
+    if root_file.parent.resolve() == effective_root:
+        env["openin_any"] = "p"
+    env["BIBINPUTS"] = f"{root_file.parent}{os.pathsep}{effective_root}{os.pathsep}"
+    env["BSTINPUTS"] = f"{root_file.parent}{os.pathsep}{effective_root}{os.pathsep}"
+    if private_dir is not None:
+        home = private_dir / "home"
+        cache = private_dir / "tex-cache"
+        home.mkdir(parents=True, exist_ok=True)
+        cache.mkdir(parents=True, exist_ok=True)
+        env.update(
+            {
+                "HOME": os.fspath(home),
+                "USERPROFILE": os.fspath(home),
+                "TEXMFHOME": os.fspath(home / "texmf"),
+                "TEXMFCONFIG": os.fspath(home / "texmf-config"),
+                "TEXMFVAR": os.fspath(cache),
+                "TEXMFCACHE": os.fspath(cache),
+                "TMPDIR": os.fspath(private_dir),
+                "TMP": os.fspath(private_dir),
+                "TEMP": os.fspath(private_dir),
+            }
+        )
+    return env
+
+
+def _run_subprocess_maybe_sandboxed(
     *,
     command: list[str],
-    compiler: str,
     cwd: Path,
     env: dict[str, str],
-    pdf_path: Path,
-) -> dict[str, Any]:
-    completed = subprocess.run(
+    workspace_root: Path | None,
+    writable_dirs: list[Path],
+    executable: str,
+    search_path: str = "",
+) -> subprocess.CompletedProcess[str]:
+    if workspace_root is not None:
+        # Walk upwards to locate the MiniCode repo root containing `backend/workspace/latex_compiler.py`.
+        script_path = Path(__file__).resolve()
+        repo_root = next(
+            (parent for parent in script_path.parents if (parent / "backend" / "workspace" / "latex_compiler.py").is_file()),
+            script_path.parents[5] if len(script_path.parents) > 5 else script_path.parent,
+        )
+        if str(repo_root) not in sys.path:
+            sys.path.insert(0, str(repo_root))
+        try:
+            import asyncio as _asyncio
+            from dataclasses import replace
+            from backend.sandbox import (
+                FileSystemAccessMode,
+                FileSystemPath,
+                FileSystemSandboxEntry,
+                FileSystemSandboxPolicy,
+                PermissionProfile,
+            )
+            from backend.workspace.latex_compiler import (
+                _build_latex_sandbox_policy,
+                _run_sandboxed_latex_command,
+            )
+        except Exception as exc:
+            return subprocess.CompletedProcess(
+                command,
+                1,
+                f"LaTeX filesystem sandbox could not be initialized: {exc}",
+                "",
+            )
+
+        primary_write = writable_dirs[0].resolve()
+        policy = _build_latex_sandbox_policy(
+            workspace_root=workspace_root,
+            staging_path=primary_write,
+            executable=executable,
+            env=env,
+            search_path=search_path or env.get("PATH", ""),
+        )
+        extra_entries = [
+            FileSystemSandboxEntry(FileSystemPath.path(w.resolve()), FileSystemAccessMode.WRITE)
+            for w in writable_dirs[1:]
+            if w.resolve() != primary_write
+        ]
+        if extra_entries and policy.permission_profile is not None:
+            merged_entries = (*policy.permission_profile.file_system.entries, *extra_entries)
+            policy = replace(
+                policy,
+                permission_profile=PermissionProfile.managed(
+                    FileSystemSandboxPolicy.restricted(merged_entries),
+                    network=policy.permission_profile.network,
+                ),
+            )
+        try:
+            rc, out, err = _asyncio.run(
+                _run_sandboxed_latex_command(
+                    argv=command,
+                    cwd=cwd,
+                    policy=policy,
+                    timeout_seconds=120.0,
+                )
+            )
+        except Exception as exc:
+            return subprocess.CompletedProcess(
+                command,
+                1,
+                f"LaTeX filesystem sandbox execution failed: {exc}",
+                "",
+            )
+        combined = "\n".join(part for part in (out, err) if part)
+        return subprocess.CompletedProcess(command, rc, combined, "")
+    return subprocess.run(
         command,
         check=False,
         cwd=os.fspath(cwd),
@@ -241,13 +417,36 @@ def run_compile_attempt(
         stderr=subprocess.STDOUT,
         text=True,
     )
+
+
+def run_compile_attempt(
+    *,
+    command: list[str],
+    compiler: str,
+    cwd: Path,
+    env: dict[str, str],
+    pdf_path: Path,
+    workspace_root: Path | None = None,
+    writable_dirs: list[Path] | None = None,
+    search_path: str = "",
+) -> dict[str, Any]:
+    target_writable = list(writable_dirs or [pdf_path.parent])
+    completed = _run_subprocess_maybe_sandboxed(
+        command=command,
+        cwd=cwd,
+        env=env,
+        workspace_root=workspace_root,
+        writable_dirs=target_writable,
+        executable=command[0],
+        search_path=search_path,
+    )
     return {
         "compiler": compiler,
         "command": command,
         "exitCode": completed.returncode,
         "pdfPath": os.fspath(pdf_path),
         "pdfExists": pdf_path.is_file(),
-        "log": completed.stdout[-8000:],
+        "log": (completed.stdout or "")[-8000:],
     }
 
 
@@ -271,6 +470,7 @@ def add_texlive_attempt(
     output_directory: Path | None,
     pdf_path: Path,
     root_file: Path,
+    workspace_root: Path | None = None,
 ) -> dict[str, Any] | None:
     if detection["status"] == "missing":
         attempts.append(
@@ -287,18 +487,99 @@ def add_texlive_attempt(
             engine=engine,
             output_directory=output_directory,
             root_file=root_file,
+            use_relative_target=True,
         )
     except RuntimeError as error:
         attempts.append(skipped_attempt(compiler="texlive", reason=str(error)))
         return None
 
-    attempt = run_compile_attempt(
-        command=command,
-        compiler="texlive",
-        cwd=root_file.parent,
-        env={**os.environ, "PATH": detection["searchPath"]},
-        pdf_path=pdf_path,
-    )
+    out_dir = output_directory if output_directory is not None else root_file.parent
+    used_latexmk = bool(detection["commands"]["latexmk"]["path"])
+    with tempfile.TemporaryDirectory(prefix="minicode-plugin-latex-") as private_tmp:
+        private_dir = Path(private_tmp).resolve()
+        env = _build_texlive_env(
+            detection=detection,
+            output_directory=output_directory,
+            root_file=root_file,
+            workspace_root=workspace_root,
+            private_dir=private_dir,
+        )
+        writable_dirs = [private_dir, out_dir]
+        if used_latexmk:
+            attempt = run_compile_attempt(
+                command=command,
+                compiler="texlive",
+                cwd=root_file.parent,
+                env=env,
+                pdf_path=pdf_path,
+                workspace_root=workspace_root,
+                writable_dirs=writable_dirs,
+                search_path=detection["searchPath"],
+            )
+            if attempt_succeeded(attempt):
+                attempt["log"] = _read_final_log(out_dir, root_file.stem, attempt["log"])[-8000:]
+        else:
+            prev_aux_hash = ""
+            bib_ran_for_aux = ""
+            bibtex_path = shutil.which("bibtex", path=detection["searchPath"])
+            biber_path = detection["commands"].get("biber", {}).get("path") or shutil.which("biber", path=detection["searchPath"])
+            attempt = {}
+            for pass_idx in range(1, MAX_DIRECT_PASSES + 1):
+                attempt = run_compile_attempt(
+                    command=command,
+                    compiler="texlive",
+                    cwd=root_file.parent,
+                    env=env,
+                    pdf_path=pdf_path,
+                    workspace_root=workspace_root,
+                    writable_dirs=writable_dirs,
+                    search_path=detection["searchPath"],
+                )
+                attempt["passes"] = pass_idx
+                if attempt["exitCode"] != 0:
+                    break
+                aux_hash = _hash_aux_files(out_dir, root_file.stem)
+                pass_log = _read_final_log(out_dir, root_file.stem, attempt["log"])
+                ran_bib = False
+                bcf_path = out_dir / f"{root_file.stem}.bcf"
+                aux_path = out_dir / f"{root_file.stem}.aux"
+                if bcf_path.is_file() and biber_path and bib_ran_for_aux != aux_hash:
+                    _run_subprocess_maybe_sandboxed(
+                        command=[biber_path, root_file.stem],
+                        cwd=out_dir,
+                        env=env,
+                        workspace_root=workspace_root,
+                        writable_dirs=writable_dirs,
+                        executable=biber_path,
+                        search_path=detection["searchPath"],
+                    )
+                    bib_ran_for_aux = aux_hash
+                    ran_bib = True
+                elif aux_path.is_file() and bibtex_path and bib_ran_for_aux != aux_hash:
+                    try:
+                        aux_text = aux_path.read_text(encoding="utf-8", errors="replace")
+                    except OSError:
+                        aux_text = ""
+                    if "\\bibdata{" in aux_text:
+                        _run_subprocess_maybe_sandboxed(
+                            command=[bibtex_path, root_file.stem],
+                            cwd=out_dir,
+                            env=env,
+                            workspace_root=workspace_root,
+                            writable_dirs=writable_dirs,
+                            executable=bibtex_path,
+                            search_path=detection["searchPath"],
+                        )
+                        bib_ran_for_aux = aux_hash
+                        ran_bib = True
+                if ran_bib:
+                    prev_aux_hash = aux_hash
+                    continue
+                if not _tex_log_needs_rerun(pass_log) or (pass_idx > 1 and aux_hash == prev_aux_hash):
+                    break
+                prev_aux_hash = aux_hash
+            if attempt and attempt_succeeded(attempt):
+                attempt["log"] = _read_final_log(out_dir, root_file.stem, attempt["log"])[-8000:]
     attempts.append(attempt)
     return attempt if attempt_succeeded(attempt) else None
 
@@ -312,6 +593,7 @@ def add_tectonic_attempt(
     root_file: Path,
     suitability: dict[str, Any],
     force: bool,
+    workspace_root: Path | None = None,
 ) -> dict[str, Any] | None:
     tectonic_path = detection["path"]
     if tectonic_path is None:
@@ -332,6 +614,7 @@ def add_tectonic_attempt(
         )
         return None
 
+    out_dir = output_directory if output_directory is not None else root_file.parent
     attempt = run_compile_attempt(
         command=build_tectonic_command(
             output_directory=output_directory,
@@ -342,6 +625,8 @@ def add_tectonic_attempt(
         cwd=root_file.parent,
         env={**os.environ, "TECTONIC_UNTRUSTED_MODE": "1"},
         pdf_path=pdf_path,
+        workspace_root=workspace_root,
+        writable_dirs=[out_dir],
     )
     attempts.append(attempt)
     return attempt if attempt_succeeded(attempt) else None
@@ -384,6 +669,7 @@ def main() -> int:
         help="TeX Live engine to use when compiling through latexmk or a direct engine.",
     )
     parser.add_argument("--output-directory", type=Path)
+    parser.add_argument("--workspace-root", type=Path)
     parser.add_argument("--json", action="store_true", help="Print machine-readable JSON.")
     args = parser.parse_args()
 
@@ -391,7 +677,13 @@ def main() -> int:
     if not tex_file.is_file():
         raise SystemExit(f"TeX file not found: {tex_file}")
 
+    workspace_root = args.workspace_root.expanduser().resolve() if args.workspace_root else None
+    if workspace_root is not None and tex_file != workspace_root and workspace_root not in tex_file.parents:
+        raise SystemExit(f"TeX file is outside workspace root: {tex_file}")
+
     root_file = resolve_tex_root(tex_file)
+    if workspace_root is not None and root_file != workspace_root and workspace_root not in root_file.parents:
+        root_file = tex_file
     output_directory = (
         args.output_directory.expanduser().resolve() if args.output_directory else None
     )
@@ -416,6 +708,7 @@ def main() -> int:
             root_file=root_file,
             suitability=suitability,
             force=args.compiler == "tectonic",
+            workspace_root=workspace_root,
         )
 
     if selected_attempt is None and args.compiler in {"auto", "texlive"} and texlive_detection is not None:
@@ -426,6 +719,7 @@ def main() -> int:
             output_directory=output_directory,
             pdf_path=pdf_path,
             root_file=root_file,
+            workspace_root=workspace_root,
         )
 
     last_attempt = attempts[-1] if attempts else {}

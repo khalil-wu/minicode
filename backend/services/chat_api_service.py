@@ -7,7 +7,7 @@ import logging
 import mimetypes
 from contextlib import aclosing, suppress
 from dataclasses import dataclass, field, replace
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
 from uuid import uuid4
 from pathlib import Path
 from datetime import UTC, datetime
@@ -332,6 +332,7 @@ async def run_owned_rest_chat(
     notification_policy: str | None = None,
     turn_trigger: str | None = None,
     model_selection: dict[str, str] | None = None,
+    extra_metadata: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     if conversation_id:
         active_claim = conversation_query_guards().active_claim(conversation_id)
@@ -386,20 +387,22 @@ async def run_owned_rest_chat(
     if owner is not None and automation_kind == "heartbeat" and owner.model_selection:
         selection = {key: value for key, value in owner.model_selection.items() if key in {"provider", "model", "reasoning_effort"}}
         config = replace(config, llm=replace(config.llm, **selection))
-    elif automation_kind == "cron" and model_selection:
-        config = replace(config, llm=replace(config.llm, **model_selection))
-        if owner is not None:
-            updated_owner = await to_thread_cancel_safe(
-                repository.update_model_selection,
-                owner.id,
-                provider=config.llm.provider,
-                model=config.llm.model,
-                reasoning_effort=config.llm.reasoning_effort,
-                selection_mode="model",
-            )
-            if updated_owner is not None:
-                owner = updated_owner
-                run_context.conversation_revision = owner.revision
+    elif model_selection and (automation_kind == "cron" or automation_kind is None):
+        selection = {key: value for key, value in model_selection.items() if key in {"provider", "model", "reasoning_effort"} and value}
+        if selection:
+            config = replace(config, llm=replace(config.llm, **selection))
+            if owner is not None:
+                updated_owner = await to_thread_cancel_safe(
+                    repository.update_model_selection,
+                    owner.id,
+                    provider=config.llm.provider,
+                    model=config.llm.model,
+                    reasoning_effort=config.llm.reasoning_effort,
+                    selection_mode="model",
+                )
+                if updated_owner is not None:
+                    owner = updated_owner
+                    run_context.conversation_revision = owner.revision
     run_context.active_final_output_json_schema = config.model_request_policy.final_output_json_schema if config.model_request_policy is not None else None
 
     artifact_store = ArtifactStore()
@@ -526,6 +529,7 @@ async def run_owned_rest_chat(
                 "cwd": str(workspace_root), "output_directory": owner.projectless_output_dir,
                 "browser_root": owner.projectless_browser_root,
             }} if owner is not None and not owner.workspace_root and owner.projectless_output_dir else {}),
+            **(dict(extra_metadata) if isinstance(extra_metadata, Mapping) else {}),
         },
         run_context=run_context,
     )
@@ -916,7 +920,10 @@ def _session_attachment_payload(
     if not fixed_conversation_id:
         raise ChatApiServiceError(400, "conversation_id is required.")
     conversation = session.conversation_repo.get_conversation(fixed_conversation_id)
-    if conversation is None or bool(getattr(conversation, "archived", False)):
+    # Archived threads remain viewable in read-only preview (Codex 548889/407859 parity):
+    # allow owner-scoped read of uploaded attachment previews and raw bytes without
+    # unarchiving or mutating the thread. Upload/delete endpoints stay blocked for archived threads.
+    if conversation is None:
         raise ChatApiServiceError(404, "The attachment conversation is not available.")
     workspace_root = str(
         session.session_lifecycle.workspace_root_for_conversation(conversation) or ""

@@ -582,7 +582,16 @@ def worktree_safe_git_prefix() -> tuple[str, ...]:
     )
 
 
-_GIT_FSMONITOR_DAEMON_CAPABLE_CACHE: dict[str, bool] = {}
+_GIT_FSMONITOR_DAEMON_CAPABLE_CACHE: dict[tuple[str, int, int], bool] = {}
+
+
+def _git_binary_cache_key(path_env: str | None) -> tuple[str, int, int]:
+    git_bin = shutil.which("git", path=path_env) or "git"
+    try:
+        st = Path(git_bin).resolve().stat()
+        return (str(Path(git_bin).resolve()), int(st.st_mtime_ns), int(st.st_size))
+    except OSError:
+        return (git_bin, 0, 0)
 
 
 def _git_null_hooks_path() -> str:
@@ -625,6 +634,9 @@ async def detect_fsmonitor_override_async(
         "GIT_TERMINAL_PROMPT": "0",
         "GIT_OPTIONAL_LOCKS": "0",
     }
+    # Match codex-rs/git-utils/src/info.rs:394-398: metadata probe must NOT override
+    # `core.fsmonitor` before querying it, otherwise `-c core.fsmonitor=false` shadows
+    # the repository/global setting and permanently disables the built-in daemon.
     base_probe = (
         "git",
         "--no-optional-locks",
@@ -632,8 +644,6 @@ async def detect_fsmonitor_override_async(
         "safe.bareRepository=explicit",
         "-c",
         f"core.hooksPath={_git_null_hooks_path()}",
-        "-c",
-        "core.fsmonitor=false",
     )
 
     async def _run_probe(*probe_args: str) -> bytes | None:
@@ -678,12 +688,12 @@ async def detect_fsmonitor_override_async(
     if not configured:
         return "core.fsmonitor=false"
 
-    git_bin = shutil.which("git") or "git"
-    capable = _GIT_FSMONITOR_DAEMON_CAPABLE_CACHE.get(git_bin)
+    cache_key = _git_binary_cache_key(probe_env.get("PATH"))
+    capable = _GIT_FSMONITOR_DAEMON_CAPABLE_CACHE.get(cache_key)
     if capable is None:
         build_options = await _run_probe("version", "--build-options")
         capable = bool(build_options and _git_build_options_has_fsmonitor_daemon(build_options))
-        _GIT_FSMONITOR_DAEMON_CAPABLE_CACHE[git_bin] = capable
+        _GIT_FSMONITOR_DAEMON_CAPABLE_CACHE[cache_key] = capable
     return "core.fsmonitor=true" if capable else "core.fsmonitor=false"
 
 
@@ -703,6 +713,9 @@ def detect_fsmonitor_override(
         "GIT_TERMINAL_PROMPT": "0",
         "GIT_OPTIONAL_LOCKS": "0",
     }
+    # Match codex-rs/git-utils/src/info.rs:394-398: metadata probe must NOT override
+    # `core.fsmonitor` before querying it, otherwise `-c core.fsmonitor=false` shadows
+    # the repository/global setting and permanently disables the built-in daemon.
     base_probe = (
         "git",
         "--no-optional-locks",
@@ -710,8 +723,6 @@ def detect_fsmonitor_override(
         "safe.bareRepository=explicit",
         "-c",
         f"core.hooksPath={_git_null_hooks_path()}",
-        "-c",
-        "core.fsmonitor=false",
     )
 
     def _run_probe(*probe_args: str) -> bytes | None:
@@ -755,12 +766,12 @@ def detect_fsmonitor_override(
     if not configured:
         return "core.fsmonitor=false"
 
-    git_bin = shutil.which("git") or "git"
-    capable = _GIT_FSMONITOR_DAEMON_CAPABLE_CACHE.get(git_bin)
+    cache_key = _git_binary_cache_key(probe_env.get("PATH"))
+    capable = _GIT_FSMONITOR_DAEMON_CAPABLE_CACHE.get(cache_key)
     if capable is None:
         build_options = _run_probe("version", "--build-options")
         capable = bool(build_options and _git_build_options_has_fsmonitor_daemon(build_options))
-        _GIT_FSMONITOR_DAEMON_CAPABLE_CACHE[git_bin] = capable
+        _GIT_FSMONITOR_DAEMON_CAPABLE_CACHE[cache_key] = capable
     return "core.fsmonitor=true" if capable else "core.fsmonitor=false"
 
 

@@ -7,6 +7,7 @@ from typing import Any, Mapping
 
 from fastapi import APIRouter, HTTPException, Request
 
+from backend.api import _state
 from backend.services.codex_app_tools_service import (
     AppToolError,
     codex_app_tool_catalog,
@@ -60,6 +61,8 @@ async def invoke_codex_app_tool_api(request: Request) -> dict[str, Any]:
             namespace=namespace,
             ephemeral=ephemeral,
             is_remote=is_remote,
+            ws_manager=getattr(_state, "ws_manager", None),
+            bootstrap=getattr(_state, "bootstrap", None),
         )
         return {"ok": True, "result": result}
     except AppToolError as exc:
@@ -113,6 +116,8 @@ async def streamable_http_codex_app_mcp(request: Request) -> dict[str, Any]:
                 namespace="codex_app",
                 ephemeral=ephemeral,
                 is_remote=is_remote,
+                ws_manager=getattr(_state, "ws_manager", None),
+                bootstrap=getattr(_state, "bootstrap", None),
             )
             import json
             return {

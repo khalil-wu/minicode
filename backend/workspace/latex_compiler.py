@@ -1,32 +1,145 @@
-"""Workspace LaTeX / Tectonic compilation to PDF with structured diagnostics."""
+"""Workspace LaTeX / Tectonic compilation to PDF with OS sandbox & multi-pass support."""
 from __future__ import annotations
 
 import asyncio
+import glob
+import hashlib
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
+import subprocess
+import sys
 import tempfile
+import time
 from typing import Any
 
 from backend.runtime_env import sanitized_subprocess_env
-from backend.subprocesses import communicate, spawn_exec, terminate_process_tree
+from backend.sandbox import (
+    FileSystemAccessMode,
+    FileSystemPath,
+    FileSystemSandboxEntry,
+    FileSystemSandboxPolicy,
+    FileSystemSpecialPath,
+    NetworkSandboxPolicy,
+    PermissionProfile,
+    SandboxPolicy,
+    SandboxRunner,
+    SandboxUnavailableError,
+)
+from backend.subprocesses import communicate, terminate_process_tree
 
-_COMPILER_ORDER = ("tectonic", "xelatex", "pdflatex")
+_COMPILER_ORDER = ("tectonic", "xelatex", "pdflatex", "lualatex")
+_TEXLIVE_ENGINES = frozenset({"pdflatex", "xelatex", "lualatex"})
 _DIAG_FILE_LINE_RE = re.compile(r"^([^\s:][^:]*\.(?:tex|sty|cls|bib)):(\d+):\s*(.+)$")
 _DIAG_LINE_PREFIX_RE = re.compile(r"^l\.(\d+)\s*(.*)$")
+_LATEXMK_RUN_RE = re.compile(r"Run number (\d+) of rule\b")
+_RERUN_PATTERNS = (
+    "rerun to get cross-references right",
+    "rerun to get outlines right",
+    "rerun to get citations correct",
+    "rerun to get the",
+    "label(s) may have changed",
+    "there were undefined references",
+    "there were undefined citations",
+    "table widths have changed",
+    "please (re)run bibtex",
+    "please (re)run biber",
+    "rerun latex",
+)
+_AUX_SUFFIXES = (".aux", ".toc", ".lof", ".lot", ".out", ".bbl", ".bcf", ".nav", ".snm", ".idx", ".ind")
+MAX_DIRECT_PASSES = 5
+
+_KPSEWHICH_TREES_CACHE: dict[str, tuple[Path, ...]] = {}
 
 
-def detect_latex_compiler() -> tuple[str, str] | None:
-    """Detect the preferred installed LaTeX compiler (`tectonic`, `xelatex`, or `pdflatex`)."""
+def _known_tex_bin_dirs() -> list[str]:
+    candidates: list[str] = ["/Library/TeX/texbin"]
+    candidates.extend(sorted(glob.glob("/usr/local/texlive/*/bin/*"), reverse=True))
+    home = Path.home()
+    for cache_root in (
+        home / ".cache" / "minicode-runtimes" / "minicode-texlive",
+        home / ".cache" / "codex-runtimes" / "codex-texlive",
+    ):
+        candidates.extend(sorted(glob.glob(os.fspath(cache_root / "*" / "bin" / "*")), reverse=True))
+    seen: set[str] = set()
+    existing: list[str] = []
+    for raw in candidates:
+        norm = os.path.normpath(os.path.expanduser(raw))
+        if norm not in seen and os.path.isdir(norm):
+            seen.add(norm)
+            existing.append(norm)
+    return existing
+
+
+def _tex_search_path(extra_dirs: list[str] | None = None) -> str:
+    parts: list[str] = [*(extra_dirs or [])]
+    current = os.environ.get("PATH", "")
+    if current:
+        parts.extend(current.split(os.pathsep))
+    parts.extend(_known_tex_bin_dirs())
+    seen: set[str] = set()
+    deduped: list[str] = []
+    for entry in parts:
+        norm = os.path.normpath(os.path.expanduser(entry)) if entry else ""
+        if norm and norm not in seen:
+            seen.add(norm)
+            deduped.append(norm)
+    return os.pathsep.join(deduped)
+
+
+def detect_latex_compiler(
+    *,
+    preferred_compiler: str | None = None,
+    preferred_engine: str | None = None,
+) -> tuple[str, str] | None:
+    """Detect the preferred installed LaTeX compiler (`tectonic`, `xelatex`, `pdflatex`, `lualatex`)."""
+    search_path = _tex_search_path()
+    pref_comp = str(preferred_compiler or "").strip().lower()
+    pref_eng = str(preferred_engine or "").strip().lower()
+
+    if pref_comp == "tectonic":
+        for env_key in ("MINICODE_TECTONIC_PATH", "CODEX_TECTONIC_PATH"):
+            raw = os.environ.get(env_key, "").strip()
+            if raw:
+                p = Path(raw).expanduser()
+                if p.is_file() and os.access(p, os.X_OK):
+                    return "tectonic", str(p)
+        resolved = shutil.which("tectonic", path=search_path)
+        return ("tectonic", resolved) if resolved else None
+
+    if pref_comp == "texlive" or pref_eng in _TEXLIVE_ENGINES:
+        order = (pref_eng,) if pref_eng in _TEXLIVE_ENGINES else ("pdflatex", "xelatex", "lualatex")
+        configured = os.environ.get("MINICODE_LATEX_COMPILER", "").strip()
+        if configured and pref_eng not in _TEXLIVE_ENGINES:
+            cfg_path = Path(configured).expanduser()
+            resolved_path: Path | None = None
+            if cfg_path.is_file() and os.access(cfg_path, os.X_OK):
+                resolved_path = cfg_path
+            else:
+                found = shutil.which(configured, path=search_path)
+                if found:
+                    resolved_path = Path(found)
+            if resolved_path is not None:
+                lowered = resolved_path.name.lower()
+                kind = next((c for c in ("xelatex", "pdflatex", "lualatex") if c in lowered), "")
+                if kind:
+                    return kind, str(resolved_path)
+        for name in order:
+            resolved = shutil.which(name, path=search_path)
+            if resolved:
+                return name, resolved
+        return None
+
     configured = os.environ.get("MINICODE_LATEX_COMPILER", "").strip()
     if configured:
         cfg_path = Path(configured).expanduser()
-        resolved_path: Path | None = None
+        resolved_path = None
         if cfg_path.is_file() and os.access(cfg_path, os.X_OK):
             resolved_path = cfg_path
         else:
-            found = shutil.which(configured)
+            found = shutil.which(configured, path=search_path)
             if found:
                 resolved_path = Path(found)
         if resolved_path is not None:
@@ -34,10 +147,24 @@ def detect_latex_compiler() -> tuple[str, str] | None:
             kind = next((c for c in _COMPILER_ORDER if c in lowered), "tectonic")
             return kind, str(resolved_path)
     for name in _COMPILER_ORDER:
-        resolved = shutil.which(name)
+        resolved = shutil.which(name, path=search_path)
         if resolved:
             return name, resolved
     return None
+
+
+def _detect_sibling_tool(executable: str, tool_name: str, *, search_path: str) -> str | None:
+    exec_path = Path(executable)
+    # If the configured executable does not exist on disk (e.g., mocked in unit tests),
+    # do not silently substitute a real host tool like latexmk.
+    if not exec_path.exists():
+        return None
+    for parent in dict.fromkeys((exec_path.parent, exec_path.resolve().parent)):
+        candidate = parent / tool_name
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    found = shutil.which(tool_name, path=search_path)
+    return str(found) if found else None
 
 
 def parse_latex_diagnostics(log: str) -> list[dict[str, Any]]:
@@ -79,13 +206,306 @@ def parse_latex_diagnostics(log: str) -> list[dict[str, Any]]:
     return diagnostics
 
 
+def _has_unresolved_references(log: str) -> bool:
+    lowered = (log or "").lower()
+    return (
+        "there were undefined references" in lowered
+        or "there were undefined citations" in lowered
+        or "rerun to get cross-references right" in lowered
+        or "rerun to get citations correct" in lowered
+    )
+
+
+def _tex_log_needs_rerun(log: str) -> bool:
+    lowered = (log or "").lower()
+    return any(pattern in lowered for pattern in _RERUN_PATTERNS)
+
+
+def _hash_aux_files(staging_path: Path, stem: str) -> str:
+    digest = hashlib.sha256()
+    for suffix in _AUX_SUFFIXES:
+        candidate = staging_path / f"{stem}{suffix}"
+        if candidate.is_file() and not candidate.is_symlink():
+            try:
+                digest.update(suffix.encode("ascii"))
+                digest.update(b"\0")
+                digest.update(candidate.read_bytes())
+                digest.update(b"\0")
+            except OSError:
+                continue
+    return digest.hexdigest()
+
+
+def _is_safe_compiler_read_dir(candidate: Path, *, home_dir: Path, workspace_root: Path) -> bool:
+    try:
+        resolved = candidate.expanduser().resolve()
+    except OSError:
+        return False
+    if not resolved.is_dir():
+        return False
+    # Never expose $HOME, filesystem root, /Users, /home, or shared temp directories.
+    if resolved == home_dir or resolved in home_dir.parents:
+        return False
+    forbidden_roots = {
+        Path("/"),
+        Path("/Users"),
+        Path("/home"),
+        Path("/tmp"),
+        Path("/private"),
+        Path("/private/tmp"),
+        Path("/var"),
+        Path("/private/var"),
+        Path("/var/tmp"),
+        Path("/private/var/tmp"),
+        Path("/var/folders"),
+        Path("/private/var/folders"),
+        Path("/Volumes"),
+        Path(tempfile.gettempdir()).resolve(),
+    }
+    if resolved in forbidden_roots:
+        return False
+    # Never expose an ancestor directory outside the workspace (e.g. tmp_path parent).
+    if workspace_root != resolved and resolved in workspace_root.parents:
+        return False
+    return True
+
+
+def _tex_tree_root_for_bin(bin_dir: Path) -> Path:
+    parent = bin_dir.parent
+    if bin_dir.name == "bin":
+        return parent
+    if parent.name == "bin":
+        return parent.parent
+    return bin_dir
+
+
+def _discover_kpsewhich_trees(kpsewhich_path: str | None, *, search_path: str) -> tuple[Path, ...]:
+    if not kpsewhich_path or not Path(kpsewhich_path).is_file():
+        return ()
+    cached = _KPSEWHICH_TREES_CACHE.get(kpsewhich_path)
+    if cached is not None:
+        return cached
+    env = sanitized_subprocess_env()
+    env["PATH"] = search_path
+    trees: list[Path] = []
+    for var_name in ("TEXMFROOT", "TEXMFDIST", "TEXMFMAIN"):
+        try:
+            completed = subprocess.run(
+                [kpsewhich_path, f"-var-value={var_name}"],
+                env=env,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if completed.returncode == 0:
+            raw = (completed.stdout or "").strip().splitlines()
+            if raw:
+                candidate = Path(raw[-1].strip()).expanduser()
+                if candidate.is_dir():
+                    trees.append(candidate.resolve())
+    result = tuple(dict.fromkeys(trees))
+    _KPSEWHICH_TREES_CACHE[kpsewhich_path] = result
+    return result
+
+
+def _collect_latex_sandbox_read_paths(
+    *,
+    executable: str,
+    workspace_root: Path,
+    search_path: str,
+    extra_tools: tuple[str | None, ...] = (),
+) -> tuple[list[Path], list[Path]]:
+    """Return `(read_dirs, read_files)` required for compiler execution without exposing host files."""
+    home_dir = Path.home().resolve()
+    raw_dirs: list[Path] = []
+    raw_files: list[Path] = []
+
+    def _add_tool(tool_path: str | None) -> None:
+        if not tool_path:
+            return
+        p = Path(tool_path).expanduser()
+        if not p.exists():
+            return
+        resolved = p.resolve()
+        # Always allow the specific executable file itself (supports hermetic test binaries in tmp).
+        if resolved.is_file():
+            raw_files.append(resolved)
+        if p.is_symlink():
+            raw_files.append(p)
+        for candidate_dir in (p.parent, resolved.parent, _tex_tree_root_for_bin(resolved.parent)):
+            if _is_safe_compiler_read_dir(candidate_dir, home_dir=home_dir, workspace_root=workspace_root):
+                raw_dirs.append(candidate_dir.resolve())
+
+    _add_tool(executable)
+    for tool in extra_tools:
+        _add_tool(tool)
+    for tool_name in ("latexmk", "pdflatex", "xelatex", "lualatex", "kpsewhich", "bibtex", "biber", "perl"):
+        _add_tool(shutil.which(tool_name, path=search_path))
+
+    kpsewhich = shutil.which("kpsewhich", path=search_path)
+    for tree in _discover_kpsewhich_trees(kpsewhich, search_path=search_path):
+        if _is_safe_compiler_read_dir(tree, home_dir=home_dir, workspace_root=workspace_root):
+            raw_dirs.append(tree)
+
+    standard_candidates: list[Path] = [
+        Path("/usr/local/texlive"),
+        Path("/Library/TeX"),
+        Path("/Library/TeX/texbin"),
+        Path(home_dir / ".cache" / "minicode-runtimes" / "minicode-texlive"),
+        Path(home_dir / ".cache" / "codex-runtimes" / "codex-texlive"),
+    ]
+    if sys.platform == "darwin":
+        standard_candidates.extend(
+            [
+                Path("/System/Library/Perl"),
+                Path("/opt/homebrew/opt"),
+                Path("/opt/homebrew/Cellar"),
+            ]
+        )
+    for std_dir in standard_candidates:
+        if _is_safe_compiler_read_dir(std_dir, home_dir=home_dir, workspace_root=workspace_root):
+            raw_dirs.append(std_dir.resolve())
+
+    dedup_dirs = list(dict.fromkeys(raw_dirs))
+    dedup_files = [
+        f for f in dict.fromkeys(raw_files)
+        if not any(f == d or d in f.parents for d in dedup_dirs)
+    ]
+    return dedup_dirs, dedup_files
+
+
+def _build_latex_sandbox_policy(
+    *,
+    workspace_root: Path,
+    staging_path: Path,
+    executable: str,
+    env: dict[str, str],
+    search_path: str,
+    extra_tools: tuple[str | None, ...] = (),
+) -> SandboxPolicy:
+    """Build a Codex-parity restricted filesystem sandbox policy for LaTeX compilation."""
+    root = workspace_root.resolve()
+    staging = staging_path.resolve()
+    read_dirs, read_files = _collect_latex_sandbox_read_paths(
+        executable=executable,
+        workspace_root=root,
+        search_path=search_path,
+        extra_tools=extra_tools,
+    )
+    entries: list[FileSystemSandboxEntry] = [
+        FileSystemSandboxEntry(
+            FileSystemPath.special(
+                FileSystemSpecialPath.ROOT if sys.platform == "win32" else FileSystemSpecialPath.MINIMAL
+            ),
+            FileSystemAccessMode.READ,
+        ),
+        FileSystemSandboxEntry(FileSystemPath.path(root), FileSystemAccessMode.READ),
+        FileSystemSandboxEntry(FileSystemPath.path(staging), FileSystemAccessMode.WRITE),
+    ]
+    for read_dir in read_dirs:
+        entries.append(FileSystemSandboxEntry(FileSystemPath.path(read_dir), FileSystemAccessMode.READ))
+    for read_file in read_files:
+        entries.append(FileSystemSandboxEntry(FileSystemPath.path(read_file), FileSystemAccessMode.READ))
+
+    if sys.platform != "win32":
+        # Explicitly deny sensitive host account files that minimal POSIX defaults may allow
+        # so TeX primitives like \input{/etc/passwd} or \openin=/etc/passwd can never read them.
+        deny_candidates = (
+            "/etc/passwd",
+            "/private/etc/passwd",
+            "/etc/master.passwd",
+            "/private/etc/master.passwd",
+            "/etc/shadow",
+            "/private/etc/shadow",
+        )
+        seen_denies: set[Path] = set()
+        for raw_deny in deny_candidates:
+            p = Path(raw_deny)
+            try:
+                resolved_deny = p.resolve()
+            except OSError:
+                continue
+            if resolved_deny.exists() and resolved_deny not in seen_denies:
+                seen_denies.add(resolved_deny)
+                entries.append(
+                    FileSystemSandboxEntry(FileSystemPath.path(resolved_deny), FileSystemAccessMode.DENY)
+                )
+
+    profile = PermissionProfile.managed(
+        FileSystemSandboxPolicy.restricted(entries),
+        network=NetworkSandboxPolicy.RESTRICTED,
+    )
+    return SandboxPolicy(
+        workspace_root=root,
+        permission_profile=profile,
+        captured_env=dict(env),
+        protect_workspace_metadata=False,
+    )
+
+
+async def _run_sandboxed_latex_command(
+    *,
+    argv: list[str],
+    cwd: Path,
+    policy: SandboxPolicy,
+    timeout_seconds: float,
+) -> tuple[int, str, str]:
+    runner = SandboxRunner(policy)
+    capability = runner.capability(cwd=cwd)
+    if not capability.available or not capability.filesystem_isolated:
+        raise SandboxUnavailableError(
+            capability.reason or f"LaTeX sandbox backend '{capability.backend}' cannot isolate filesystem access"
+        )
+    process = await runner.spawn_interactive(
+        argv,
+        cwd=cwd,
+        stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        stdout_bytes, stderr_bytes = await communicate(process, timeout=timeout_seconds)
+    except asyncio.CancelledError:
+        await runner.terminate(process)
+        raise
+    except Exception:
+        await runner.terminate(process)
+        raise
+    finally:
+        await runner.cleanup()
+    rc = process.returncode if process.returncode is not None else 1
+    return (
+        rc,
+        stdout_bytes.decode("utf-8", errors="replace"),
+        stderr_bytes.decode("utf-8", errors="replace"),
+    )
+
+
+def _read_final_tex_log(staging_path: Path, stem: str, fallback: str) -> str:
+    log_file = staging_path / f"{stem}.log"
+    if log_file.is_file() and not log_file.is_symlink():
+        try:
+            text = log_file.read_text(encoding="utf-8", errors="replace").strip()
+            if text:
+                return text
+        except OSError:
+            pass
+    return fallback
+
+
 async def compile_latex_file(
     workspace_root: Path,
     relative_path: str,
     *,
     timeout_seconds: float = 60.0,
+    compiler: str | None = None,
+    engine: str | None = None,
 ) -> dict[str, Any]:
-    """Compile a workspace `.tex` file to a sibling `.pdf` using Tectonic/XeLaTeX/pdfLaTeX."""
+    """Compile a workspace `.tex` file to a sibling `.pdf` inside an OS filesystem sandbox."""
     root = Path(workspace_root).resolve()
     raw_rel = str(relative_path or "").strip().replace("\\", "/")
     if not raw_rel:
@@ -98,7 +518,10 @@ async def compile_latex_file(
     if not target.is_file():
         raise ValueError(f"LaTeX source file not found: {raw_rel}")
 
-    detected = detect_latex_compiler()
+    if compiler is None and engine is None:
+        detected = detect_latex_compiler()
+    else:
+        detected = detect_latex_compiler(preferred_compiler=compiler, preferred_engine=engine)
     if detected is None:
         return {
             "ok": False,
@@ -117,52 +540,222 @@ async def compile_latex_file(
 
     kind, executable = detected
     source_dir = target.parent
-    with tempfile.TemporaryDirectory(prefix="minicode-latex-") as staging_dir:
-        staging_path = Path(staging_dir)
-        env = sanitized_subprocess_env()
-        if kind == "tectonic":
-            # Match Codex Desktop early-bootstrap @1752189: untrusted mode + isolated output dir.
-            args = [
-                "-X",
-                "compile",
-                "--outdir",
-                str(staging_path),
-                "--outfmt",
-                "pdf",
-                "--print",
-                "--untrusted",
-                str(target),
-            ]
-            env["TECTONIC_UNTRUSTED_MODE"] = "1"
-        else:
-            # Harden XeLaTeX/pdfLaTeX: disable shell-escape (both unrestricted and restricted)
-            # and restrict \openout writes strictly to the isolated output directory.
-            args = [
-                "-no-shell-escape",
-                "-interaction=nonstopmode",
-                "-halt-on-error",
-                "-file-line-error",
-                "-output-directory",
-                str(staging_path),
-                str(target),
-            ]
-            env["openout_any"] = "p"
-            env["shell_escape"] = "f"
-            env["shell_escape_commands"] = ""
+    exec_parent = str(Path(executable).parent)
+    search_path = _tex_search_path([exec_parent])
 
-        process = await spawn_exec(
-            executable,
-            *args,
-            cwd=str(source_dir),
+    with tempfile.TemporaryDirectory(prefix="minicode-latex-") as staging_dir:
+        staging_path = Path(staging_dir).resolve()
+        tex_home = staging_path / "home"
+        tex_cache = staging_path / "tex-cache"
+        tex_home.mkdir(exist_ok=True)
+        tex_cache.mkdir(exist_ok=True)
+
+        env = sanitized_subprocess_env()
+        env["PATH"] = search_path
+        env["TMPDIR"] = str(staging_path)
+        env["TMP"] = str(staging_path)
+        env["TEMP"] = str(staging_path)
+
+        latexmk_path: str | None = None
+        bibtex_path: str | None = None
+        biber_path: str | None = None
+        if kind == "tectonic":
+            env["TECTONIC_UNTRUSTED_MODE"] = "1"
+            env["TECTONIC_CACHE_DIR"] = str(tex_cache)
+            env["XDG_CACHE_HOME"] = str(tex_cache)
+        else:
+            # Harden XeLaTeX/pdfLaTeX/LuaLaTeX inside the OS sandbox:
+            # disable shell-escape, restrict writes to staging dir, isolate TeX caches,
+            # and apply paranoid openin when compiling from workspace root.
+            env.update(
+                {
+                    "HOME": str(tex_home),
+                    "USERPROFILE": str(tex_home),
+                    "TEXMFHOME": str(tex_home / "texmf"),
+                    "TEXMFCONFIG": str(tex_home / "texmf-config"),
+                    "TEXMFVAR": str(tex_cache),
+                    "TEXMFCACHE": str(tex_cache),
+                    "openout_any": "p",
+                    "shell_escape": "f",
+                    "shell_escape_commands": "",
+                    "BIBINPUTS": f"{source_dir}{os.pathsep}{root}{os.pathsep}",
+                    "BSTINPUTS": f"{source_dir}{os.pathsep}{root}{os.pathsep}",
+                }
+            )
+            if source_dir == root:
+                env["openin_any"] = "p"
+            latexmk_path = _detect_sibling_tool(executable, "latexmk", search_path=search_path)
+            bibtex_path = _detect_sibling_tool(executable, "bibtex", search_path=search_path)
+            biber_path = _detect_sibling_tool(executable, "biber", search_path=search_path)
+
+        policy = _build_latex_sandbox_policy(
+            workspace_root=root,
+            staging_path=staging_path,
+            executable=executable,
             env=env,
-            stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
+            search_path=search_path,
+            extra_tools=(latexmk_path, bibtex_path, biber_path),
         )
+
+        deadline = time.monotonic() + max(0.1, float(timeout_seconds))
+        returncode = 1
+        combined_log = ""
+        passes = 1
+        runner_mode = kind
+
         try:
-            stdout_bytes, stderr_bytes = await communicate(process, timeout=timeout_seconds)
+            if kind == "tectonic":
+                argv = [
+                    executable,
+                    "-X",
+                    "compile",
+                    "--outdir",
+                    str(staging_path),
+                    "--outfmt",
+                    "pdf",
+                    "--print",
+                    "--untrusted",
+                    target.name,
+                ]
+                returncode, stdout_text, stderr_text = await _run_sandboxed_latex_command(
+                    argv=argv,
+                    cwd=source_dir,
+                    policy=policy,
+                    timeout_seconds=max(0.1, deadline - time.monotonic()),
+                )
+                combined_log = "\n".join(part for part in (stdout_text.strip(), stderr_text.strip()) if part)
+            elif latexmk_path is not None:
+                runner_mode = "latexmk"
+                engine_flag = {
+                    "pdflatex": "-pdf",
+                    "xelatex": "-xelatex",
+                    "lualatex": "-lualatex",
+                }[kind]
+                engine_cmd = (
+                    f"{shlex.quote(executable)} -no-shell-escape -interaction=nonstopmode "
+                    f"-halt-on-error -file-line-error %O %S"
+                )
+                argv = [
+                    latexmk_path,
+                    "-norc",
+                    engine_flag,
+                    f"-{kind}={engine_cmd}",
+                    "-interaction=nonstopmode",
+                    "-halt-on-error",
+                    "-file-line-error",
+                    "-no-shell-escape",
+                    "-recorder",
+                    "-synctex=1",
+                    f"-outdir={staging_path}",
+                    target.name,
+                ]
+                returncode, stdout_text, stderr_text = await _run_sandboxed_latex_command(
+                    argv=argv,
+                    cwd=source_dir,
+                    policy=policy,
+                    timeout_seconds=max(0.1, deadline - time.monotonic()),
+                )
+                raw_output = "\n".join(part for part in (stdout_text.strip(), stderr_text.strip()) if part)
+                run_numbers = [int(m.group(1)) for m in _LATEXMK_RUN_RE.finditer(raw_output)]
+                passes = max(run_numbers) if run_numbers else 1
+                combined_log = (
+                    _read_final_tex_log(staging_path, target.stem, raw_output)
+                    if returncode == 0
+                    else raw_output
+                )
+            else:
+                runner_mode = "direct-multipass"
+                prev_aux_hash = ""
+                bib_ran_for_aux = ""
+                passes = 0
+                last_output = ""
+                for pass_idx in range(1, MAX_DIRECT_PASSES + 1):
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise TimeoutError("LaTeX compilation timed out across multi-pass execution")
+                    argv = [
+                        executable,
+                        "-no-shell-escape",
+                        "-interaction=nonstopmode",
+                        "-halt-on-error",
+                        "-file-line-error",
+                        "-output-directory",
+                        str(staging_path),
+                        target.name,
+                    ]
+                    returncode, stdout_text, stderr_text = await _run_sandboxed_latex_command(
+                        argv=argv,
+                        cwd=source_dir,
+                        policy=policy,
+                        timeout_seconds=remaining,
+                    )
+                    passes = pass_idx
+                    last_output = "\n".join(part for part in (stdout_text.strip(), stderr_text.strip()) if part)
+                    if returncode != 0:
+                        break
+
+                    aux_hash = _hash_aux_files(staging_path, target.stem)
+                    pass_log = _read_final_tex_log(staging_path, target.stem, last_output)
+                    ran_bib = False
+
+                    bcf_path = staging_path / f"{target.stem}.bcf"
+                    aux_path = staging_path / f"{target.stem}.aux"
+                    if bcf_path.is_file() and biber_path and bib_ran_for_aux != aux_hash:
+                        bib_remaining = deadline - time.monotonic()
+                        if bib_remaining > 0:
+                            await _run_sandboxed_latex_command(
+                                argv=[biber_path, target.stem],
+                                cwd=staging_path,
+                                policy=policy,
+                                timeout_seconds=bib_remaining,
+                            )
+                            bib_ran_for_aux = aux_hash
+                            ran_bib = True
+                    elif aux_path.is_file() and bibtex_path and bib_ran_for_aux != aux_hash:
+                        try:
+                            aux_text = aux_path.read_text(encoding="utf-8", errors="replace")
+                        except OSError:
+                            aux_text = ""
+                        if "\\bibdata{" in aux_text:
+                            bib_remaining = deadline - time.monotonic()
+                            if bib_remaining > 0:
+                                await _run_sandboxed_latex_command(
+                                    argv=[bibtex_path, target.stem],
+                                    cwd=staging_path,
+                                    policy=policy,
+                                    timeout_seconds=bib_remaining,
+                                )
+                                bib_ran_for_aux = aux_hash
+                                ran_bib = True
+
+                    needs_rerun = _tex_log_needs_rerun(pass_log)
+                    if ran_bib:
+                        prev_aux_hash = aux_hash
+                        continue
+                    if not needs_rerun:
+                        break
+                    if pass_idx > 1 and aux_hash == prev_aux_hash:
+                        break
+                    prev_aux_hash = aux_hash
+
+                combined_log = (
+                    _read_final_tex_log(staging_path, target.stem, last_output)
+                    if returncode == 0
+                    else last_output
+                )
+        except asyncio.CancelledError:
+            raise
+        except SandboxUnavailableError as exc:
+            return {
+                "ok": False,
+                "compiler": kind,
+                "pdf_path": None,
+                "relative_pdf_path": None,
+                "diagnostics": [],
+                "log": "",
+                "error": f"LaTeX 编译沙箱不可用: {exc}",
+            }
         except Exception as exc:
-            await terminate_process_tree(process)
             return {
                 "ok": False,
                 "compiler": kind,
@@ -173,14 +766,11 @@ async def compile_latex_file(
                 "error": f"LaTeX 编译中断或超时: {exc}",
             }
 
-        stdout_text = stdout_bytes.decode("utf-8", errors="replace")
-        stderr_text = stderr_bytes.decode("utf-8", errors="replace")
-        combined_log = "\n".join(part for part in (stdout_text.strip(), stderr_text.strip()) if part)
         diagnostics = parse_latex_diagnostics(combined_log)
 
         staged_pdf = staging_path / f"{target.stem}.pdf"
         produced_pdf = False
-        if process.returncode == 0:
+        if returncode == 0:
             if staged_pdf.is_symlink():
                 raise ValueError("Refusing to copy symlinked PDF output.")
             if staged_pdf.is_file():
@@ -208,21 +798,26 @@ async def compile_latex_file(
             elif not pdf_target.is_symlink() and pdf_target.is_file() and pdf_target.stat().st_mtime_ns != pre_mtime:
                 produced_pdf = True
 
-        if process.returncode != 0 or not produced_pdf:
+        if returncode != 0 or not produced_pdf:
             first_diag = diagnostics[0]["message"] if diagnostics else ""
             return {
                 "ok": False,
                 "compiler": kind,
+                "runner": runner_mode,
+                "passes": passes,
                 "pdf_path": None,
                 "relative_pdf_path": None,
                 "diagnostics": diagnostics,
                 "log": combined_log,
-                "error": first_diag or f"LaTeX 编译失败（退出码 {process.returncode}）。",
+                "error": first_diag or f"LaTeX 编译失败（退出码 {returncode}）。",
             }
 
     return {
         "ok": True,
         "compiler": kind,
+        "runner": runner_mode,
+        "passes": passes,
+        "unresolved_references": _has_unresolved_references(combined_log),
         "pdf_path": str(pdf_target),
         "relative_pdf_path": str(pdf_target.relative_to(root)).replace("\\", "/"),
         "diagnostics": diagnostics,

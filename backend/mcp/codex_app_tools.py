@@ -61,6 +61,9 @@ async def execute_codex_tui_tool(
     meta: Mapping[str, Any] | None = None,
     ephemeral: bool = False,
     repository=None,
+    ws_manager: Any = None,
+    bootstrap: Any = None,
+    turn_dispatcher=None,
 ) -> dict[str, Any]:
     """Execute one of the 9 `codex_tui` dynamic tools with strict 1,000-byte & self-archive guards."""
     return await execute_codex_app_tool(
@@ -71,6 +74,9 @@ async def execute_codex_tui_tool(
         ephemeral=ephemeral,
         is_remote=False,
         repository=repository,
+        ws_manager=ws_manager,
+        bootstrap=bootstrap,
+        turn_dispatcher=turn_dispatcher,
     )
 
 
