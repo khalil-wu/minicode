@@ -278,7 +278,7 @@ class ToolExecTool(BaseTool):
 
     async def execute(self, args, context: ToolExecutionContext | None = None) -> ToolResult:
         if context is None or context.run_context is None or context.run_context.code_execution is None:
-            return ToolResult("tool_exec requires a QueryEngine-owned code runtime.", is_error=True, status="failed")
+            return ToolResult(f"{self.name} requires a QueryEngine-owned code runtime.", is_error=True, status="failed")
         parsed_code, pragma_options, pragma_error = parse_exec_source(args.get("code"))
         if pragma_error:
             return ToolResult(
@@ -303,8 +303,17 @@ class ToolExecTool(BaseTool):
             context,
             yield_time_ms=merged_args.get("yield_time_ms", 10000),
             max_output_tokens=max_output_tokens,
+            tool_name=self.name,
         )
         return await _present_result(result, context, max_output_tokens, self.name)
+
+
+class ExecTool(ToolExecTool):
+    """Canonical Code Mode entry point, sharing the session runtime."""
+
+    name = "exec"
+    policy_aliases = ("tool_exec",)
+    description = ToolExecTool.description.replace("tool_wait", "wait")
 
 
 class ToolWaitTool(BaseTool):
@@ -319,8 +328,9 @@ class ToolWaitTool(BaseTool):
         return False
 
     def get_schema(self) -> ToolSchema:
+        exec_name = "exec" if self.name == "wait" else "tool_exec"
         return ToolSchema(self.name, self.description, {"type": "object", "additionalProperties": False,
-            "properties": {"cell_id": {"type": "string", "description": "Exact running cell_id returned by tool_exec or tool_wait."},
+            "properties": {"cell_id": {"type": "string", "description": f"Exact running cell_id returned by {exec_name} or {self.name}."},
                 "yield_time_ms": {"type": "integer", "minimum": 0, "maximum": 9007199254740991,
                                   "description": "Milliseconds to wait for new output; default 10000."},
                 "terminate": {"type": "boolean", "description": "Stop this cell and its pending tool calls; default false."},
@@ -330,6 +340,14 @@ class ToolWaitTool(BaseTool):
 
     async def execute(self, args, context: ToolExecutionContext | None = None) -> ToolResult:
         if context is None or context.run_context is None or context.run_context.code_execution is None:
-            return ToolResult("tool_wait requires a QueryEngine-owned code runtime.", is_error=True, status="failed")
+            return ToolResult(f"{self.name} requires a QueryEngine-owned code runtime.", is_error=True, status="failed")
         result = await context.run_context.code_execution.wait(args["cell_id"], yield_time_ms=args.get("yield_time_ms", 10000), terminate=args.get("terminate", False))
         return await _present_result(result, context, args.get("max_tokens", 10000), self.name)
+
+
+class WaitTool(ToolWaitTool):
+    """Canonical incremental wait, sharing the session runtime."""
+
+    name = "wait"
+    policy_aliases = ("tool_wait",)
+    description = ToolWaitTool.description.replace("tool_exec", "exec")

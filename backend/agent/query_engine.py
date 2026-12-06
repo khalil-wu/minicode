@@ -443,7 +443,8 @@ class QueryEngine:
         terminal_event: AgentEvent | None = None
         from backend.agent.nested_tool_events import NestedToolEvents
         nested_events = NestedToolEvents(journal, run_context=turn_ctx.run_context, llm=session.llm, background_emit=host_emit_event)
-        use_nested_stream = (session.tool_registry.get_tool("tool_exec") is not None
+        use_nested_stream = (session.tool_registry.get_tool("exec") is not None
+                or session.tool_registry.get_tool("tool_exec") is not None
                 or turn_ctx.run_context.extension_actions is not None
                 or turn_ctx.skill_manager is not None)
         turn_ctx.run_context.publish_nested_event = nested_events.publish

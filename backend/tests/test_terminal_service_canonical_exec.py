@@ -10,6 +10,48 @@ from backend.services.terminal_service import run_terminal_exec_command
 from backend.tools.base import BaseTool, ToolResult, ToolSchema
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("approved", [False, True])
+async def test_default_factory_terminal_exec_runs_real_shell_only_after_exact_approval(tmp_path, approved):
+    from backend.config import AppConfig, LLMSettings, PermissionSettings
+    from backend.agent.model_execution import ModelExecutionSnapshot
+    from backend.services.tool_registry_factory import build_tool_registry
+    from backend.terminal.manager import BackgroundCommandManager
+
+    config = AppConfig(llm=LLMSettings(api_key="offline"),
+        permissions=PermissionSettings(auto_allow=[], require_confirm=["exec_command"], require_diff_review=[]))
+    checker = PermissionChecker(config.permissions, tmp_path)
+    context = _context(tmp_path, checker)
+    context.model_execution = ModelExecutionSnapshot(config=config, llm=None, provider=config.llm.provider, model=config.llm.model)
+    context.background_manager = BackgroundCommandManager(session_id="terminal-test")
+    registry = build_tool_registry(context.artifact_store, config=config, workspace_root=tmp_path, mcp_manager=None)
+    tool = registry.get_tool("exec_command")
+    assert "run_command" not in registry.list_tools()
+    requested = []
+    events = []
+    async def approve(call_id):
+        requested.append(call_id)
+        assert any(event.type == "approval_request" and event.data["tool_call_id"] == call_id for event in events)
+        approval = next(event.data for event in events if event.type == "approval_request")
+        assert approval["tool_name"] == "exec_command" and approval["args"]["workdir"] == str(tmp_path)
+        return {"action": "approve"}
+    command = "printf canonical > terminal-marker\nprintf 'terminal native\\n'\nexit 7"
+    try:
+        payload = await run_terminal_exec_command(command, str(tmp_path), tool=tool, context=context,
+            conversation_id="conversation-test", approval_handler=approve if approved else None, event_handler=events.append)
+        if approved:
+            assert payload["exit_code"] == 7, payload
+            assert "terminal native" in payload["output"], payload
+            assert (tmp_path / "terminal-marker").read_text() == "canonical"
+            assert len(requested) == 1
+        else:
+            assert not (tmp_path / "terminal-marker").exists()
+            assert payload["exit_code"] == -1 and "requires approval" in payload["output"]
+    finally:
+        await context.background_manager.shutdown()
+        await context.artifact_store.aclose()
+
+
 class _RecordingCommandTool(BaseTool):
     name = "run_command"
 

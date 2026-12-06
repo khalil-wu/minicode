@@ -724,7 +724,9 @@ async def _handle_agent_message(session: "WebSocketSession", data: dict[str, Any
     subagent_status = str(getattr(subagent, "status", "") or "evicted")
     if trigger_turn and subagent_status in _SUBAGENT_TERMINAL_STATUSES:
         registry = session._conversation_tool_registry(target_conversation_id)
-        task_tool = registry.get_tool("task")
+        from backend.tools.registry import get_task_tool_delegate
+
+        task_tool = get_task_tool_delegate(registry)
         resume = getattr(task_tool, "resume_background_subtask", None)
         if not callable(resume):
             await session.emit_command_result(

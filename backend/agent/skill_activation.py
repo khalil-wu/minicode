@@ -26,15 +26,15 @@ def implicit_skill_for_tool(
     paths: list[tuple[str, bool]] = []
     if tool_name == "read_file":
         paths.append((str(args.get("file_path") or ""), False))
-    elif tool_name == "run_command":
+    elif tool_name in {"run_command", "exec_command"}:
         from backend.permissions.powershell_ast import parse_literal_commands as parse_powershell
         from backend.permissions.shell_ast import parse_literal_commands as parse_shell
 
-        command = str(args.get("command") or "")
+        command = str(args.get("cmd" if tool_name == "exec_command" else "command") or "")
         parsed = (parse_powershell if os.name == "nt" else parse_shell)(command)
         if parsed is None:
             return None
-        raw_cwd = str(args.get("cwd") or "").strip()
+        raw_cwd = str(args.get("workdir" if tool_name == "exec_command" else "cwd") or "").strip()
         if raw_cwd:
             cwd = Path(raw_cwd)
             root = (cwd if cwd.is_absolute() else root / cwd).resolve()

@@ -15,9 +15,8 @@ from backend.tools.contracts import ToolSpec
 # a group by omitting it; a sentinel keeps that meaning without forcing the
 # policy to enumerate groups that plugins may add at runtime.
 ALL_TOOLSETS = "*"
-CODE_MODE_DIRECT_TOOLS = frozenset({
-    "tool_exec", "tool_wait", "tool_search",
-})
+CODE_MODE_TOOLS = frozenset({"exec", "wait", "tool_exec", "tool_wait"})
+CODE_MODE_DIRECT_TOOLS = CODE_MODE_TOOLS | {"tool_search"}
 SOURCE_V1_COORDINATION_TOOLS = frozenset({
     "multi_agent_v1__spawn_agent", "send_input", "resume_agent", "multi_agent_v1__wait_agent", "close_agent",
 })
@@ -475,7 +474,7 @@ class ToolsetPolicy:
                 return False
             if spec.exposure == "code_mode_only":
                 return False
-            if not self.code_mode_enabled and spec.name in {"tool_exec", "tool_wait"}:
+            if not self.code_mode_enabled and spec.name in CODE_MODE_TOOLS:
                 return False
             if self.code_mode_only and spec.exposure not in {"direct_model_only", "deferred_model_only"} and spec.name not in CODE_MODE_DIRECT_TOOLS:
                 return False
@@ -525,7 +524,7 @@ class ToolsetPolicy:
     def is_code_mode_available(self, spec: ToolSpec) -> bool:
         spec = self.project_tool_spec(spec)
         return (self.code_mode_enabled and self.is_available(spec)
-            and spec.name not in {"tool_exec", "tool_wait"}
+            and spec.name not in CODE_MODE_TOOLS
             and spec.exposure not in {"direct_model_only", "deferred_model_only", "hidden"}
             and (spec.namespace not in self.excluded_tool_namespaces or self.strict_third_party and spec.third_party))
 

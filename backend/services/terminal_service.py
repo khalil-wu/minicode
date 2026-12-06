@@ -245,7 +245,7 @@ async def run_terminal_exec_command(
     approval_handler: Any | None = None,
     event_handler: Any | None = None,
 ) -> dict[str, Any]:
-    """Execute terminal.exec through the registered run_command tool.
+    """Execute terminal.exec through the registered shared shell tool.
 
     The desktop command bridge must share the same catastrophic-command check,
     workspace sandbox, timeout, and process-tree owner as model tool calls. A
@@ -254,12 +254,36 @@ async def run_terminal_exec_command(
     if tool is None or context is None:
         return terminal_output_payload(
             command,
-            "Error: terminal.exec requires the shared run_command runtime.",
+            "Error: terminal.exec requires the shared shell runtime.",
             -1,
             conversation_id=conversation_id,
         )
     try:
-        command_args = {"command": command, "cwd": cwd}
+        if tool.name == "exec_command":
+            from dataclasses import replace
+            from pathlib import Path
+
+            from backend.agent.model_execution import ModelExecutionSnapshot
+            from backend.agent.run_context import RunContext
+            from backend.async_cleanup import to_thread_cancel_safe
+            from backend.config import load_config, load_config_layer_stack
+            from backend.permissions.exec_policy import ExecPolicyOwner
+
+            owner = context.run_context or RunContext()
+            snapshot = context.model_execution or owner.active_model_execution or owner.model_execution
+            if snapshot is None:
+                snapshot = ModelExecutionSnapshot.capture(load_config(cwd=context.workspace_root), context.llm)
+            stack = snapshot.config.config_layer_stack or load_config_layer_stack(cwd=context.workspace_root)
+            if snapshot.config.config_layer_stack is None:
+                snapshot = replace(snapshot, config=replace(snapshot.config, config_layer_stack=stack))
+            policy_owner = owner.exec_policy_owner
+            if policy_owner is None:
+                user_file = next(layer.source.file for layer in reversed(stack.get_layers()) if layer.source.kind == "user")
+                policy_owner = await to_thread_cancel_safe(ExecPolicyOwner, home=Path(user_file).parent, stack=stack)
+            owner = replace(owner, model_execution=snapshot, active_model_execution=snapshot, exec_policy_owner=policy_owner)
+            context = replace(context, run_context=owner, model_execution=snapshot)
+        command_args = ({"cmd": command, "workdir": cwd, "yield_time_ms": 30000}
+            if tool.name == "exec_command" else {"command": command, "cwd": cwd})
         tool_call_id = f"terminal_exec_{uuid4().hex}"
         registry = ToolRegistry()
         registry.register(tool)
@@ -270,7 +294,7 @@ async def run_terminal_exec_command(
         state = AgentState(user_message=f"terminal.exec: {command}", max_iterations=1)
         result_event: AgentEvent | None = None
         async for event in execute_tool_batch(
-            [ToolCallEvent(id=tool_call_id, name="run_command", arguments=command_args)],
+            [ToolCallEvent(id=tool_call_id, name=tool.name, arguments=command_args)],
             ctx=model_context,
             state=state,
             tool_registry=registry,
@@ -287,7 +311,7 @@ async def run_terminal_exec_command(
             if event.type == "tool_result":
                 result_event = event
         output = str(result_event.data.get("summary") or "") if result_event is not None else ""
-        match = re.match(r"Exit code:\s*(-?\d+)", output, re.IGNORECASE)
+        match = re.search(r"^(?:Exit code:\s*|Process exited with code\s+)(-?\d+)", output, re.IGNORECASE | re.MULTILINE)
         exit_code = int(match.group(1)) if match else (-1 if result_event is None or result_event.data.get("is_error") else None)
         return terminal_output_payload(
             command,

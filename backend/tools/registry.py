@@ -34,6 +34,25 @@ logger = logging.getLogger(__name__)
 _SCHEMA_REVISIONS = count(1)
 
 
+def get_task_tool_delegate(registry: Any) -> Any | None:
+    """Resolve the host's subagent runner without adding a model tool."""
+    get_tool = getattr(registry, "get_tool", None)
+    if callable(get_tool):
+        legacy = get_tool("task")
+        if legacy is not None:
+            return legacy
+    delegate = getattr(registry, "_task_tool_delegate", None)
+    if delegate is not None:
+        return delegate
+    if callable(get_tool):
+        for name in ("spawn_agent", "multi_agent_v1__spawn_agent"):
+            delegate = getattr(get_tool(name), "task_tool", None)
+            if delegate is not None:
+                return delegate
+    return None
+
+
+
 def _record_goal_tool_outcome(context: ToolExecutionContext | None, tool: BaseTool | None, outcome: ToolCallOutcome) -> None:
     if context is None or context.run_context is None or context.run_context.is_subagent:
         return
@@ -60,6 +79,7 @@ class CapabilityRegistry:
         self._version = 0
         self._schema_source = object()
         self.mcp_tool_registry: Any | None = None
+        self._task_tool_delegate: Any | None = None
 
     def register(
         self,
@@ -160,6 +180,7 @@ class CapabilityRegistry:
         clone._validated_policies = set(self._validated_policies)
         clone._version = self._version
         clone._schema_source = self._schema_source
+        clone._task_tool_delegate = self._task_tool_delegate
         if self.mcp_tool_registry is not None:
             self.mcp_tool_registry.fork(clone)
         return clone
@@ -745,7 +766,7 @@ class CapabilityRegistry:
             postprocess_tool_schema(dict(v.schema), visible_tool_names=visible_names)
             for v in direct_views
         ]
-        if active_policy.code_mode_only and not active_policy.nested_surface and "tool_exec" in visible_names:
+        if active_policy.code_mode_only and not active_policy.nested_surface and visible_names & {"exec", "tool_exec"}:
             from backend.tools.schema import (
                 CODE_MODE_MCP_TYPESCRIPT_PREAMBLE,
                 code_mode_mcp_structured_content_schema,
@@ -767,7 +788,7 @@ class CapabilityRegistry:
             for nested in nested_schemas:
                 function = nested.get("function") or {}
                 raw_name = function.get("name")
-                if not raw_name or raw_name in {"tool_exec", "tool_wait"} or (raw_name == "tool_search" and raw_name in visible_names):
+                if not raw_name or raw_name in {"exec", "wait", "tool_exec", "tool_wait"} or (raw_name == "tool_search" and raw_name in visible_names):
                     continue
                 public_name = code_mode_tool_name(nested)
                 if public_name in seen_public_names:
@@ -805,11 +826,10 @@ class CapabilityRegistry:
             directory += "\n\nNested tools available through tools.name(args):\n" + "\n".join(catalog)
             directory += "\nUse ALL_TOOLS to inspect complete schemas before calling unfamiliar tools."
             for schema in schemas:
-                if schema["function"]["name"] == "tool_exec":
+                if schema["function"]["name"] in {"exec", "tool_exec"}:
                     schema["function"]["description"] += directory
                     if freeform := schema.get("_minicode_freeform"):
                         freeform["description"] += directory
-                    break
         schemas = canonicalize_tool_schemas(schemas, tool_specs=tool_specs)
 
         self._schema_cache[cache_key] = schemas

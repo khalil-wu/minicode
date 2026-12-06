@@ -377,7 +377,9 @@ class SendMessageTool(_AgentCoordinationTool):
             if registry is None and context is not None and isinstance(context.metadata, dict):
                 registry = context.metadata.pop("_tool_registry", None)
                 context.tool_registry = registry
-            task_tool = registry.get_tool("task") if registry is not None and hasattr(registry, "get_tool") else None
+            from backend.tools.registry import get_task_tool_delegate
+
+            task_tool = get_task_tool_delegate(registry)
             bind = getattr(task_tool, "bind_mailbox_resumer", None)
             if not callable(bind) and recipient_ended:
                 return self._error_result(

@@ -373,15 +373,24 @@ class ExtensionExecutionActions:
             for key, value in dict(options or {}).items()
             if str(key) not in _RESERVED_EXEC_OPTION_KEYS
         }
-        call = ToolCallEvent(id="extension_exec_" + uuid4().hex, name="run_command",
-            arguments={**safe_options, "command": command_text})
+        registry = context.tool_registry
+        tool = registry.get_tool("exec_command") or registry.get_tool("run_command")
+        if tool is None:
+            return ToolResult("Extension shell execution capability is unavailable.", is_error=True)
+        if tool.name == "exec_command":
+            if "cwd" in safe_options:
+                safe_options["workdir"] = safe_options.pop("cwd")
+            arguments = {**safe_options, "cmd": command_text}
+        else:
+            arguments = {**safe_options, "command": command_text}
+        call = ToolCallEvent(id="extension_exec_" + uuid4().hex, name=tool.name,
+            arguments=arguments)
         results = []
         source = ToolCallSource(kind="extension", parent_call_id=context.tool_call_id)
         async def publish(kind, data):
             await publish_tool_event(query.run_context, AgentEvent(kind, data), source)
         nested = replace(context, result_sink=lambda _call, result: results.append(result),
             call_sources={call.id: source}, emit_event=publish)
-        registry = context.tool_registry
         runner = ToolBatchRunner(ctx=query.context_builder, state=query.state,
             tool_registry=registry, permission_checker=query.session.permission_checker,
             approval_handler=query.session.approval_handler, skill_manager=query.skill_manager, permission_context=context.permission, tool_ctx=nested)

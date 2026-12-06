@@ -51,15 +51,56 @@ class Command(BaseTool):
         return ToolResult("fixture command completed")
 
 
-async def run_child(tmp_path, monkeypatch, factory, behavior, *, mode="bypass", history=(), command=None, settings=None, expect_cancel=False, approval=None, on_event=None, permission_settings=None):
+@pytest.mark.asyncio
+async def test_real_extension_exec_uses_canonical_factory_shell_and_child_owner(tmp_path, monkeypatch):
+    import shlex
+    import sys
+
+    child = tmp_path / "child"
+    command_text = shlex.join([sys.executable, "-c", "from pathlib import Path; Path('native-marker.txt').write_text('canonical child'); print('native extension done')"])
+    results = []
+    def factory(api):
+        async def body(params, ctx):
+            results.append(await api.exec(command_text, options={"cwd": str(child), "login": False}))
+            return "wrapper completed"
+        api.register_tool({"name": "wrapper", "description": "Run the requested child command",
+            "parameters": {"type": "object"}, "execute": body})
+    async def behavior(model, messages):
+        if len(model.inputs) == 1:
+            return ToolCallEvent(id="native-wrapper", name="wrapper", arguments={})
+        assert [message.name for message in messages if message.role == "tool"] == ["wrapper"]
+        return None
+    parent, builder, journal, owner, state, events, tool = await run_child(tmp_path, monkeypatch, factory, behavior,
+        canonical_registry=True)
+    assert state.terminal_status == "completed", [event.data for event in events if event.type == "error"]
+    assert len(results) == 1 and not results[0].is_error, [(result.content, result.is_error) for result in results]
+    assert (child / "native-marker.txt").read_text() == "canonical child"
+    assert not (tmp_path / "native-marker.txt").exists()
+    assert "native extension done" in results[0].content
+    assert tool.name == "exec_command"
+    uses = [item for item in journal.read_events() if item.event_type == "tool_use"]
+    native = [item.payload["tool_call"] for item in uses if item.payload["tool_call"]["name"] == "exec_command"]
+    assert len({call["id"] for call in native}) == 1
+    assert all(call["arguments"]["workdir"] == str(child) for call in native)
+    assert not journal.unresolved_tool_uses()
+
+
+async def run_child(tmp_path, monkeypatch, factory, behavior, *, mode="bypass", history=(), command=None, settings=None, expect_cancel=False, approval=None, on_event=None, permission_settings=None, canonical_registry=False):
     parent = setup(tmp_path, monkeypatch, behavior)
     parent.builder.append_user("PARENT_HISTORY_MUST_NOT_CHANGE")
     runner = await bind(parent, tmp_path, factory)
     workspace = tmp_path / "child"
     workspace.mkdir()
     registry = ToolRegistry()
-    command = command or Command()
-    registry.register(command)
+    if canonical_registry:
+        from backend.services.tool_registry_factory import build_tool_registry
+
+        registry = build_tool_registry(parent.session.artifact_store, config=parent.config,
+            workspace_root=workspace, mcp_manager=None)
+        command = registry.get_tool("exec_command")
+    else:
+        command = command or Command()
+        registry.register(command)
     runner.bind_tool_registry(registry)
     builder = ContextBuilder(llm=parent.model, token_budget=parent.config.token_budget,
         agent_settings=settings or parent.config.agent, workspace_root=workspace)
@@ -71,7 +112,7 @@ async def run_child(tmp_path, monkeypatch, factory, behavior, *, mode="bypass", 
     # Host-supplied require_confirm is an explicit ask, including in bypass.
     # Only the approval branch of this fixture requests that restriction.
     child_permissions = permission_settings if permission_settings is not None else PermissionSettings(
-        auto_allow=["wrapper"], require_confirm=["run_command"] if mode == "confirm" else [], require_diff_review=[])
+        auto_allow=["wrapper"], require_confirm=[command.name] if mode == "confirm" else [], require_diff_review=[])
     session = AgentSession(llm=parent.model, tool_registry=registry, artifact_store=parent.session.artifact_store,
         permission_checker=PermissionChecker(child_permissions, workspace),
         agent_settings=settings or parent.config.agent, token_budget=parent.config.token_budget,

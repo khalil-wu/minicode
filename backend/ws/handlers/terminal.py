@@ -576,12 +576,12 @@ async def handle_terminal_exec(session: "WebSocketSession", data: dict[str, Any]
         workspace_root,
         target_permission,
     )
-    tool = session.tool_registry.get_tool("run_command")
+    tool = session.tool_registry.get_tool("exec_command") or session.tool_registry.get_tool("run_command")
     if tool is None:
         await session.send_payload(
             terminal_output_payload(
                 command,
-                "run_command is unavailable in this session.",
+                "Shell execution is unavailable in this session.",
                 -1,
                 conversation_id=conversation_id,
             ),
@@ -674,8 +674,9 @@ async def handle_terminal_exec(session: "WebSocketSession", data: dict[str, Any]
                     "completedAtMs": completed_ms,
                     "tool_calls": [{
                         "id": cmd_item_id,
-                        "name": "run_command",
-                        "args": {"command": command, "cwd": cwd},
+                        "name": tool.name,
+                        "args": ({"cmd": command, "workdir": cwd}
+                            if tool.name == "exec_command" else {"command": command, "cwd": cwd}),
                         "status": "failed" if is_error else "success",
                         "summary": output_text,
                         "output": output_text,

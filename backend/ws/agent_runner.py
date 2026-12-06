@@ -3541,11 +3541,16 @@ class SessionAgentRunnerMixin:
                     else shlex.join([command_text, *argv])
                 )
             options_map = dict(options) if isinstance(options, dict) else {}
-            request_args = {"command": command_text, **options_map}
             registry = tool_context.tool_registry or tool_registry
-            tool = registry.get_tool("run_command")
+            tool = registry.get_tool("exec_command") or registry.get_tool("run_command")
             if tool is None:
-                raise RuntimeError("MiniCode run_command capability is unavailable")
+                raise RuntimeError("MiniCode shell execution capability is unavailable")
+            if tool.name == "exec_command":
+                if "cwd" in options_map:
+                    options_map["workdir"] = options_map.pop("cwd")
+                request_args = {"cmd": command_text, **options_map}
+            else:
+                request_args = {"command": command_text, **options_map}
             permission_context = getattr(tool_context, "permission", None)
             checker = getattr(tool_context, "permission_checker", None) or getattr(
                 self, "permission_checker", None
@@ -3563,7 +3568,7 @@ class SessionAgentRunnerMixin:
             call_id = f"extension_exec_{uuid4().hex}"
             result_event = None
             batch = execute_tool_batch(
-                [ToolCallEvent(id=call_id, name="run_command", arguments=request_args)],
+                [ToolCallEvent(id=call_id, name=tool.name, arguments=request_args)],
                 ctx=command_context,
                 state=command_state,
                 tool_registry=registry,

@@ -78,6 +78,32 @@ def policy_for(registry, config, *, info=None, child=False, background=False, mo
         model_execution=snapshot, is_subagent=child)
 
 
+@pytest.mark.parametrize("include_legacy", [False, True])
+def test_constrained_background_factory_keeps_equivalent_code_routes_and_shell_restrictions(tmp_path, artifacts, include_legacy):
+    from backend.services.tool_registry_factory import build_tool_registry
+    config = configured()
+    registry = build_tool_registry(artifacts, config=config, workspace_root=tmp_path, mcp_manager=None, include_legacy_tools=include_legacy)
+    profile = build_agent_execution_profile(background=True)
+    assert profile.constrained_async_surface
+    policy = effective_toolset_policy(base_policy=subagent_toolset_policy(execution_profile=profile),
+        tool_registry=registry, disabled_tools=set(), requires_explicit_workspace=False, workspace_root=tmp_path,
+        permission_mode="bypass", tool_mode="code_mode_only",
+        model_execution=ModelExecutionSnapshot(config=config, llm=None, provider="custom", model=config.llm.model), is_subagent=True)
+    names = {schema["function"]["name"] for schema in registry.get_schemas(toolset_policy=policy)}
+    assert {"exec", "wait"} <= names
+    context = ToolExecutionContext(permission=PermissionContext(mode="bypass"),
+        metadata={ACTIVE_TOOLSET_POLICY_METADATA_KEY: policy})
+    for name in ("exec", "wait", "exec_command"):
+        assert toolset_policy_guard_reason(ToolCallEvent("canonical", name, {}), registry, context) == ""
+    assert "unavailable" in toolset_policy_guard_reason(ToolCallEvent("canonical", "write_stdin", {}), registry, context)
+    if include_legacy:
+        for name in ("tool_exec", "tool_wait", "run_command"):
+            assert toolset_policy_guard_reason(ToolCallEvent("legacy", name, {}), registry, context) == ""
+        assert "unavailable" in toolset_policy_guard_reason(ToolCallEvent("legacy", "monitor", {}), registry, context)
+    else:
+        assert not {"task", "run_command", "monitor"}.intersection(registry.list_tools())
+
+
 @pytest.mark.parametrize("child", [False, True])
 @pytest.mark.parametrize("features,metadata,shell_available,patch_available", [
     ({}, {}, True, True),
@@ -240,7 +266,7 @@ def test_factory_and_next_step_register_only_the_tools_enabled_for_that_snapshot
     names = {schema["function"]["name"] for schema in registry.get_schemas(toolset_policy=policy)}
     assert {"clock__sleep", "clock__curr_time", "update_plan", "create_goal", "request_user_input_async", "send_message_to_user_async"} <= names
     assert "curr_time" not in names and "sleep" not in names
-    assert "task" in names
+    assert "multi_agent_v1__spawn_agent" in names and "task" not in names
     disabled = policy_for(registry, off, info=model_info())
     names = {schema["function"]["name"] for schema in registry.get_schemas(toolset_policy=disabled)}
     assert not {"clock__sleep", "sleep", "clock__curr_time", "curr_time", "update_plan", "create_goal", "request_user_input_async", "send_message_to_user_async"} & names

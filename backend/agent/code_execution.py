@@ -27,7 +27,7 @@ from backend.tools.registry import ToolRegistry
 from backend.tools.schema import code_mode_tool_description, code_mode_tool_name
 from backend.tools.toolsets import ACTIVE_TOOLSET_POLICY_METADATA_KEY, ToolsetPolicy
 
-CODE_TOOLS = frozenset({"tool_exec", "tool_wait"})
+CODE_TOOLS = frozenset({"exec", "wait", "tool_exec", "tool_wait"})
 
 
 @dataclass
@@ -45,6 +45,7 @@ class CodeCell:
     output: list[dict] = field(default_factory=list)
     output_segments: list[list[dict]] = field(default_factory=list)
     max_output_tokens: int = 10000
+    tool_name: str = "tool_exec"
     task: asyncio.Task | None = None
     status: str = "running"
     terminated: bool = False
@@ -95,13 +96,15 @@ class CodeExecutionRuntime:
         *,
         yield_time_ms: int,
         max_output_tokens: int = 10000,
+        tool_name: str = "tool_exec",
     ) -> ToolResult:
         if self._closed:
             return ToolResult("This turn's code runtime has closed.", is_error=True, status="cancelled")
         cell_id = self._by_call.get(parent.tool_call_id)
         if cell_id is None:
             if sum(cell.status == "running" for cell in self.store.cells.values()) >= 4:
-                return ToolResult("Four code cells are active. Use tool_wait to finish or stop one before starting another.", is_error=True, status="blocked")
+                wait_name = "wait" if tool_name == "exec" else "tool_wait"
+                return ToolResult(f"Four code cells are active. Use {wait_name} to finish or stop one before starting another.", is_error=True, status="blocked")
             registry = parent.tool_registry
             base_policy = parent.metadata[ACTIVE_TOOLSET_POLICY_METADATA_KEY]
             policy = self._policy(registry, base_policy)
@@ -128,7 +131,8 @@ class CodeExecutionRuntime:
             catalog = list(winners.values())
             names = frozenset(entry["name"] for entry in catalog)
             cell_id = "cell_" + uuid4().hex
-            cell = CodeCell(cell_id, parent, code, names, catalog, registry, base_policy, max_output_tokens=max_output_tokens)
+            cell = CodeCell(cell_id, parent, code, names, catalog, registry, base_policy,
+                max_output_tokens=max_output_tokens, tool_name=tool_name)
             self.cells[cell_id] = cell
             self.store.cells[cell_id] = cell
             self._by_call[parent.tool_call_id] = cell_id
@@ -244,6 +248,7 @@ class CodeExecutionRuntime:
                 tool_call_id=cell.parent.tool_call_id,
                 cell_id=cell.id,
                 text=text,
+                tool_name=cell.tool_name,
                 max_output_tokens=cell.max_output_tokens,
             )
 

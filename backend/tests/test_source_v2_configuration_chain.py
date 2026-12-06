@@ -31,6 +31,79 @@ from backend.tools.schema import code_mode_tool_name
 from backend.tools.swarm_tools import SendMessageTool
 from backend.tools.swarm_tools import TaskCreateTool, TeamCreateTool
 from backend.tools.toolsets import ACTIVE_TOOLSET_POLICY_METADATA_KEY, SOURCE_V2_COORDINATION_TOOLS, ToolsetPolicy
+from backend.tests.test_subagent_startup_lifecycle import startup_case
+
+
+@pytest.mark.parametrize("initial_v2", [False, True])
+def test_default_factory_hidden_delegate_survives_fork_and_receiving_step_version_changes(tmp_path, initial_v2):
+    from backend.services.tool_registry_factory import build_tool_registry
+    from backend.tools.registry import get_task_tool_delegate
+    from backend.tools.toolsets import SOURCE_V1_COORDINATION_TOOLS
+
+    config = AppConfig(llm=LLMSettings(api_key="fixture", model="configured-v2", provider="custom"),
+        feature_flags=FeatureFlags({"multi_agent_v2": initial_v2}))
+    artifacts = ArtifactStore(storage_dir=tmp_path / "artifacts")
+    try:
+        registry = build_tool_registry(artifacts, config=config, workspace_root=tmp_path, mcp_manager=None)
+        delegate = get_task_tool_delegate(registry)
+        fork = registry.fork()
+        assert get_task_tool_delegate(fork) is delegate
+        for use_v2 in (not initial_v2, initial_v2):
+            receiving = replace(config, feature_flags=FeatureFlags({"multi_agent_v2": use_v2}))
+            snapshot = ModelExecutionSnapshot(config=receiving, llm=None, provider="custom", model=config.llm.model)
+            policy = effective_toolset_policy(base_policy=None, tool_registry=fork, disabled_tools=set(),
+                requires_explicit_workspace=False, workspace_root=tmp_path, permission_mode="confirm",
+                tool_mode="code_mode", model_execution=snapshot, multi_agent_version="v2" if use_v2 else "v1")
+            names = {schema["function"]["name"] for schema in fork.get_schemas(toolset_policy=policy)}
+            expected = SOURCE_V2_COORDINATION_TOOLS if use_v2 else SOURCE_V1_COORDINATION_TOOLS
+            assert expected <= names
+            assert "task" not in names and "task" not in fork.list_tools()
+            spawn = fork.get_tool("spawn_agent" if use_v2 else "multi_agent_v1__spawn_agent")
+            assert spawn.task_tool is delegate
+            assert get_task_tool_delegate(registry) is delegate
+    finally:
+        artifacts.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_canonical_spawn_clones_child_delegate_configuration_and_preserves_owner_and_lifetime(startup_case):
+    from backend.services.tool_registry_factory import build_tool_registry
+    from backend.tools.registry import get_task_tool_delegate
+
+    case = startup_case
+    config = AppConfig(llm=LLMSettings(api_key="fixture", model="configured-child", provider="custom"),
+        feature_flags=FeatureFlags({"multi_agent_v2": True}))
+    registry = build_tool_registry(case.tool._artifact_store, config=config, workspace_root=case.workspace,
+        llm_provider=case.model, mcp_manager=None)
+    delegate = get_task_tool_delegate(registry)
+    spawn = registry.get_tool("spawn_agent")
+    registry.register(spawn, replace=True, owner="captured-host")
+    case.context.tool_registry = registry
+    result = await spawn.execute({"task_name": "canonical_child", "message": "Answer the audit question.", "fork_turns": "none"}, case.context)
+    assert not result.is_error, result.content
+    child_id = result.runtime_metadata["subagent_id"]
+    assert await case.runtime.wait_for_subagent(child_id, timeout=10)
+    await case.runtime.wait_for_subagent_execution(child_id)
+    assert case.runtime.get_subagent(child_id).status == "completed", case.runtime.get_subagent_snapshot(child_id)
+    child = case.runtime.subagent_session(child_id)
+    child_delegate = get_task_tool_delegate(child.tool_registry)
+    assert child_delegate is not delegate
+    assert child_delegate._schema_workspace_root == case.workspace
+    assert child_delegate._schema_config is not delegate._schema_config
+    assert child_delegate._schema_config.agent is child.agent_settings
+    assert child_delegate._resolve_token_budget() is child_delegate._schema_config.token_budget
+    assert child_delegate._resolve_token_budget() == child.token_budget
+    assert child_delegate._resolve_agent_settings() is child.agent_settings
+    assert child_delegate._resolve_tool_registry() is child.tool_registry
+    assert child_delegate._resolve_permission_checker()._workspace_root == case.workspace
+    assert child.llm is case.model
+    assert child_delegate._artifact_store is delegate._artifact_store
+    assert child.tool_registry.get_tool("spawn_agent").task_tool is child_delegate
+    assert child.tool_registry.get_tool_owner("spawn_agent") == "captured-host"
+    assert "task" not in child.tool_registry.list_tools() and "task" not in registry.list_tools()
+    assert delegate._schema_config.llm is config.llm
+    assert await case.runtime.close_subagent_session(child_id)
+    assert child.closed and case.runtime.subagent_session(child_id) is None
 
 
 def v2_case(tmp_path, **options):

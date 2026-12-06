@@ -13,44 +13,187 @@ from backend.commands.catalog import get_builtin_command_catalog
 from backend.config import AppConfig, load_config
 from backend.mcp import MCP_MANAGER_UNSET
 from backend.permissions.checker import PermissionChecker
-from backend.tools.agent_tools import RequestUserInputTool, BriefTool, ReadArtifactTool, TaskStatusTool, TaskStopTool, TaskTool
-from backend.tools.agent_artifact_tools import PresentFileTool
+from backend.tools.agent_tools import RequestUserInputTool, TaskTool
 from backend.tools.apply_patch import ApplyPatchTool
-from backend.tools.browser_control_tool import BrowserControlTool
-from backend.tools.command_tool import ExecCommandTool, RunCommandTool
-from backend.tools.code_execution import ToolExecTool, ToolWaitTool
+from backend.tools.command_tool import ExecCommandTool
+from backend.tools.code_execution import ExecTool, WaitTool
 from backend.tools.context_window_tools import GetContextRemainingTool, NewContextTool
-from backend.agent.context_window import ContextWindowConfig
-from backend.tools.file_tools import (
-    EditFileTool,
-    ListFilesTool,
-    ReadFileTool,
-    WriteFileTool,
-)
-from backend.tools.monitor_tool import MonitorTool, WriteStdinTool
+from backend.tools.monitor_tool import WriteStdinTool
 from backend.tools.request_permissions import RequestPermissionsTool
-from backend.tools.notebook_tool import NotebookEditTool
 from backend.tools.registry import ToolRegistry
-from backend.tools.search_tools import GrepFilesTool, GlobFilesTool
 from backend.tools.sleep_tool import CurrentTimeTool, SleepTool
 from backend.tools.swarm_tools import (
     FollowupTaskTool,
-    MessageListTool,
-    SendMessageTool,
     SourceSendMessageTool,
-    TaskCreateTool,
-    TaskGetTool,
-    TaskListTool,
-    TaskOutputTool,
-    TaskUpdateTool,
-    TeamCreateTool,
-    TeamDeleteTool,
-    TeamListTool,
 )
-from backend.tools.terminal_tools import ReadTerminalTool
 
 logger = logging.getLogger(__name__)
 _WORKSPACE_ROOT_UNSET = object()
+
+def register_legacy_compat_tools(
+    registry: ToolRegistry,
+    artifact_store: ArtifactStore,
+    *,
+    resolved_workspace_root: Path | None,
+    config_snapshot: AppConfig,
+    task_tool: Any | None = None,
+    effective_mcp_manager: Any = None,
+    llm_provider: Any | None = None,
+) -> None:
+    """Opt-in helper for legacy/internal callers explicitly requesting non-Codex tools."""
+    from backend.tools.agent_artifact_tools import PresentFileTool
+    from backend.tools.agent_tools import BriefTool, ReadArtifactTool, TaskStatusTool, TaskStopTool
+    from backend.tools.ast_tools import FindReferencesTool, GoToDefinitionTool
+    from backend.tools.browser_control_tool import BrowserControlTool
+    from backend.tools.command_tool import RunCommandTool
+    from backend.tools.code_execution import ToolExecTool, ToolWaitTool
+    from backend.tools.file_tools import EditFileTool, ListFilesTool, ReadFileTool, WriteFileTool
+    from backend.tools.fuzzy_search_tool import FuzzySearchTool
+    from backend.tools.git_tools import GitCommitTool, GitDiffTool, GitLogTool, GitStatusTool
+    from backend.tools.hatch_pet_tool import HatchPetTool
+    from backend.tools.lsp_tools import (
+        LSPDocumentSymbolsTool,
+        LSPFindReferencesTool,
+        LSPGoToDefinitionTool,
+        LSPHoverTool,
+    )
+    from backend.tools.mcp_tools import (
+        GetMcpPromptTool,
+        ListMcpPromptsTool,
+        ListMcpResourceNotificationsTool,
+        SubscribeMcpResourceTool,
+        UnsubscribeMcpResourceTool,
+    )
+    from backend.tools.monitor_tool import MonitorTool
+    from backend.tools.notebook_tool import NotebookEditTool
+    from backend.tools.plan_tool import EnterPlanModeTool, ExitPlanModeTool
+    from backend.tools.preview_tool import PreviewServerTool
+    from backend.tools.realtime_tools import (
+        CaptureScreenContextTool,
+        EndRealtimeVoiceCallTool,
+        TransferVoiceCallTool,
+    )
+    from backend.tools.schedule_cron_tool import (
+        ScheduleCronDeleteTool,
+        ScheduleCronListTool,
+        ScheduleCronTool,
+    )
+    from backend.tools.search_tools import GlobFilesTool, GrepFilesTool
+    from backend.tools.swarm_tools import (
+        MessageListTool,
+        SendMessageTool,
+        TaskCreateTool,
+        TaskGetTool,
+        TaskListTool,
+        TaskOutputTool,
+        TaskUpdateTool,
+        TeamCreateTool,
+        TeamDeleteTool,
+        TeamListTool,
+    )
+    from backend.tools.terminal_tools import ReadTerminalTool, ReadThreadTerminalTool
+    from backend.tools.thread_resource_tools import ThreadResourceTool
+    from backend.tools.web_tools import WebFetchTool, WebSearchTool
+    from backend.tools.worktree_tools import (
+        CreateWorktreeTool,
+        GetWorktreeCreationStatusTool,
+        ListWorktreesTool,
+        ListWorktreeSnapshotsTool,
+        RemoveWorktreeTool,
+        RestoreWorktreeTool,
+        SnapshotWorktreeTool,
+    )
+
+    candidates: list[Any] = [
+        ReadFileTool(artifact_store),
+        WriteFileTool(),
+        EditFileTool(),
+        ListFilesTool(),
+        NotebookEditTool(),
+        GrepFilesTool(),
+        GlobFilesTool(),
+        FuzzySearchTool(resolved_workspace_root),
+        RunCommandTool(artifact_store),
+        MonitorTool(),
+        ToolExecTool(),
+        ToolWaitTool(),
+        ReadTerminalTool(),
+        ReadThreadTerminalTool(),
+        BriefTool(),
+        ReadArtifactTool(artifact_store, attachment_store=get_attachment_store()),
+        PresentFileTool(),
+        EndRealtimeVoiceCallTool(),
+        CaptureScreenContextTool(),
+        TransferVoiceCallTool(),
+        *(
+            ThreadResourceTool(name)
+            for name in (
+                "list_artifacts",
+                "attach_artifact",
+                "remove_artifact",
+                "list_attachments",
+                "create_attachment",
+                "remove_attachment",
+            )
+        ),
+        WebFetchTool(artifact_store),
+        WebSearchTool(llm_provider),
+        HatchPetTool(),
+        GoToDefinitionTool(),
+        FindReferencesTool(),
+        LSPGoToDefinitionTool(),
+        LSPFindReferencesTool(),
+        LSPHoverTool(),
+        LSPDocumentSymbolsTool(),
+        GitStatusTool(resolved_workspace_root),
+        GitDiffTool(resolved_workspace_root),
+        GitLogTool(resolved_workspace_root),
+        GitCommitTool(resolved_workspace_root),
+        ListWorktreesTool(),
+        CreateWorktreeTool(),
+        GetWorktreeCreationStatusTool(),
+        RemoveWorktreeTool(),
+        SnapshotWorktreeTool(),
+        RestoreWorktreeTool(),
+        ListWorktreeSnapshotsTool(),
+        PreviewServerTool(
+            workspace_root=(
+                str(resolved_workspace_root)
+                if resolved_workspace_root is not None
+                else None
+            )
+        ),
+        ExitPlanModeTool(workspace_root=resolved_workspace_root),
+        EnterPlanModeTool(workspace_root=resolved_workspace_root),
+        ScheduleCronTool(),
+        ScheduleCronListTool(),
+        ScheduleCronDeleteTool(),
+        SubscribeMcpResourceTool(effective_mcp_manager),
+        UnsubscribeMcpResourceTool(effective_mcp_manager),
+        ListMcpResourceNotificationsTool(effective_mcp_manager),
+        ListMcpPromptsTool(effective_mcp_manager),
+        GetMcpPromptTool(effective_mcp_manager),
+    ]
+    from backend.agents.source_roles import source_agent_options
+
+    if source_agent_options(config_snapshot)["enabled"]:
+        candidates.extend((
+            TaskStopTool(), TaskStatusTool(), MessageListTool(),
+            TaskCreateTool(), TaskListTool(), TaskGetTool(), TaskUpdateTool(), TaskOutputTool(),
+            TeamCreateTool(), TeamListTool(), TeamDeleteTool(),
+        ))
+        if registry.get_tool("send_message") is None:
+            candidates.append(SendMessageTool())
+        if registry.get_tool("followup_task") is None:
+            candidates.append(FollowupTaskTool())
+    if task_tool is not None:
+        candidates.append(task_tool)
+    if config_snapshot.feature_flags.enabled("browser_use"):
+        candidates.append(BrowserControlTool())
+    for tool in candidates:
+        if tool.name not in registry.list_tools():
+            registry.register(tool, owner="legacy_compat")
+
 
 
 def _current_bootstrap() -> Any | None:
@@ -59,9 +202,11 @@ def _current_bootstrap() -> Any | None:
     return _state.bootstrap
 
 
+
 def get_attachment_store() -> AttachmentStore:
     """Create an attachment store from the current configured base dir."""
     return AttachmentStore()
+
 
 
 def build_tool_registry(
@@ -72,19 +217,12 @@ def build_tool_registry(
     llm_provider: Any | None = None,
     mcp_manager: Any = MCP_MANAGER_UNSET,
     skill_manager: Any | None = None,
+    include_legacy_tools: bool = False,
 ) -> ToolRegistry:
-    """
-    Build the default tool registry (DESIGN.md section 8.2).
+    """Build source core tools with explicit legacy compatibility opt-in.
 
-    Built-in tools:
-      read_file / write_file / edit_file / list_files - file operations
-      grep_files    - search
-      run_command   - command execution
-      request_user_input - structured root-thread questions
-      read_artifact - read artifact
-      memory_list / memory_read / memory_search / memory_add_ad_hoc_note
-
-    MCP tools are registered dynamically after connection.
+    The registry captures one workspace/config snapshot for canonical spawn
+    delegates and optional legacy tools. Connected MCP tools remain dynamic.
     """
     if workspace_root is _WORKSPACE_ROOT_UNSET:
         from backend.workspace.state import get_active_workspace_root
@@ -101,16 +239,18 @@ def build_tool_registry(
     utility_gates = source_utility_tool_gates(config_snapshot)
     registry = ToolRegistry()
 
-    registry.register(ReadFileTool(artifact_store))
+    # --- Core shell & patch tools (codex-rs spec_plan.rs:add_shell_tools + apply_patch) ---
+    if config_snapshot.feature_flags.enabled("shell_tool", True):
+        registry.register(ExecCommandTool(artifact_store))
+        if config_snapshot.feature_flags.enabled("unified_exec", True):
+            registry.register(WriteStdinTool())
+
+    registry.register(ApplyPatchTool())
+
     if config_snapshot.feature_flags.enabled("view_image", True):
         from backend.tools.view_image import ViewImageTool
 
         registry.register(ViewImageTool())
-    registry.register(WriteFileTool())
-    registry.register(EditFileTool())
-    registry.register(ApplyPatchTool())
-    registry.register(ListFilesTool())
-    registry.register(NotebookEditTool())
     if config_snapshot.feature_flags.enabled("multi_env_copy_file"):
         from backend.tools.multi_env_copy_file import MultiEnvCopyFileTool
 
@@ -120,23 +260,26 @@ def build_tool_registry(
 
         registry.register(WaitForEnvironmentTool())
 
-    registry.register(GrepFilesTool())
-    registry.register(GlobFilesTool())
+    # --- Canonical Code Mode tools (`exec` / `wait`, code-mode-protocol/src/lib.rs:61-62) ---
+    registry.register(ExecTool())
+    registry.register(WaitTool())
 
-    registry.register(RunCommandTool(artifact_store))
-    registry.register(ExecCommandTool(artifact_store))
-    registry.register(ToolExecTool())
-    registry.register(ToolWaitTool())
+    # --- Core utility tools (spec_plan.rs:add_core_utility_tools) ---
+    from backend.tools.plan_tool import UpdatePlanTool
+    if utility_gates["update_plan"]:
+        registry.register(UpdatePlanTool())
     if utility_gates["clock__sleep"]:
         registry.register(SleepTool())
-    registry.register(MonitorTool())
-    registry.register(WriteStdinTool())
-    from backend.tools.terminal_tools import ReadThreadTerminalTool
-    registry.register(ReadTerminalTool())
-    registry.register(ReadThreadTerminalTool())
-
+    if utility_gates["clock__curr_time"]:
+        registry.register(CurrentTimeTool())
     if utility_gates["request_user_input"]:
-        registry.register(RequestUserInputTool(default_mode_enabled=config_snapshot.feature_flags.enabled("default_mode_request_user_input")))
+        registry.register(
+            RequestUserInputTool(
+                default_mode_enabled=config_snapshot.feature_flags.enabled(
+                    "default_mode_request_user_input"
+                )
+            )
+        )
     if config_snapshot.feature_flags.enabled("request_permissions_tool"):
         registry.register(RequestPermissionsTool())
     if config_snapshot.feature_flags.enabled("token_budget"):
@@ -154,39 +297,19 @@ def build_tool_registry(
                 tool_message=resolve_context_window_tool_message(model_messages, "get_context_remaining"),
             )
         )
-    registry.register(BriefTool())
     from backend.tools.goal_tools import GoalTool
     for name in ("create_goal", "get_goal", "update_goal"):
         if utility_gates[name]:
             registry.register(GoalTool(name, config_snapshot))
     from backend.tools.agent_user_tools import RequestUserInputAsyncTool, SendMessageToUserAsyncTool
-    if utility_gates["clock__curr_time"]:
-        registry.register(CurrentTimeTool())
     if utility_gates["request_user_input_async"]:
         registry.register(RequestUserInputAsyncTool())
     if utility_gates["send_message_to_user_async"]:
         registry.register(SendMessageToUserAsyncTool())
-    registry.register(
-        ReadArtifactTool(
-            artifact_store,
-            attachment_store=get_attachment_store(),
-        )
-    )
-    registry.register(PresentFileTool())
-    from backend.tools.realtime_tools import EndRealtimeVoiceCallTool, CaptureScreenContextTool, TransferVoiceCallTool
-    registry.register(EndRealtimeVoiceCallTool())
-    registry.register(CaptureScreenContextTool())
-    registry.register(TransferVoiceCallTool())
-    from backend.tools.thread_resource_tools import ThreadResourceTool
-    for name in (
-        "list_artifacts",
-        "attach_artifact",
-        "remove_artifact",
-        "list_attachments",
-        "create_attachment",
-        "remove_attachment",
-    ):
-        registry.register(ThreadResourceTool(name))
+
+    # --- Official collaboration tools (spec_plan.rs:add_collaboration_tools) ---
+    # Keep TaskTool as the internal subagent runner delegate without exposing
+    # a non-Codex `task` model tool in the default Codex profile.
     task_tool = TaskTool(
         config_snapshot=config_snapshot,
         llm_provider=llm_provider,
@@ -200,7 +323,6 @@ def build_tool_registry(
         token_budget_provider=config_snapshot.token_budget,
         workspace_root=resolved_workspace_root,
     )
-    registry.register(task_tool)
     from backend.agents.source_roles import source_agent_options
     from backend.tools.collaboration_tools import (
         CloseAgentTool,
@@ -213,9 +335,19 @@ def build_tool_registry(
         WaitAgentTool,
         WaitAgentV1Tool,
     )
+    registry._task_tool_delegate = task_tool
     coordination = source_agent_options(config_snapshot)
     if coordination["enabled"] and coordination["version"] == "v2":
-        for tool in (SpawnAgentTool(task_tool), ListAgentsTool(), WaitAgentTool(config_snapshot), InterruptAgentTool()):
+        collaboration_tools = [
+            SpawnAgentTool(task_tool),
+            ListAgentsTool(),
+            InterruptAgentTool(),
+        ]
+        if not coordination["disable_direct_message"]:
+            collaboration_tools.extend((SourceSendMessageTool(), FollowupTaskTool()))
+        if coordination["wait_agent_enabled"]:
+            collaboration_tools.append(WaitAgentTool(config_snapshot))
+        for tool in collaboration_tools:
             registry.register(tool)
         if coordination["message_board_enabled"]:
             from backend.tools.agent_message_board_tools import SUPPORTED_BOARD_BACKENDS, message_board_tools
@@ -232,21 +364,7 @@ def build_tool_registry(
             CloseAgentTool(),
         ):
             registry.register(tool)
-    if coordination["enabled"]:
-        registry.register(TaskStopTool())
-        registry.register(TaskStatusTool())
-        send_message_tool = SourceSendMessageTool() if coordination["version"] == "v2" else SendMessageTool()
-        registry.register(send_message_tool)
-        registry.register(FollowupTaskTool())
-        registry.register(MessageListTool())
-        registry.register(TaskCreateTool())
-        registry.register(TaskListTool())
-        registry.register(TaskGetTool())
-        registry.register(TaskUpdateTool())
-        registry.register(TaskOutputTool())
-        registry.register(TeamCreateTool())
-        registry.register(TeamListTool())
-        registry.register(TeamDeleteTool())
+
     bootstrap = _current_bootstrap()
     file_memory = bootstrap.file_memory if bootstrap else None
     if file_memory and config_snapshot.feature_flags.enabled("memories"):
@@ -262,106 +380,31 @@ def build_tool_registry(
         registry.register(MemoryReadTool(file_memory))
         registry.register(MemorySearchTool(file_memory))
 
-    from backend.tools.web_tools import WebFetchTool, WebSearchTool
-    registry.register(WebFetchTool(artifact_store))
-    from backend.tools.image_generation_tool import GenerateImageTool
-    from backend.tools.hatch_pet_tool import HatchPetTool
-    registry.register(HatchPetTool())
+
+    # --- Image generation (`image_gen.imagegen`) ---
     if config_snapshot.feature_flags.enabled("image_generation"):
+        from backend.tools.image_generation_tool import GenerateImageTool
+
         registry.register(GenerateImageTool())
+
+    from backend.tools.web_tools import WebSearchTool
     registry.register(WebSearchTool(llm_provider))
-    if config_snapshot.feature_flags.enabled("browser_use"):
-        registry.register(BrowserControlTool())
 
-    from backend.tools.ast_tools import GoToDefinitionTool, FindReferencesTool
-    registry.register(GoToDefinitionTool())
-    registry.register(FindReferencesTool())
-
-    from backend.tools.lsp_tools import (
-        LSPGoToDefinitionTool,
-        LSPFindReferencesTool,
-        LSPHoverTool,
-        LSPDocumentSymbolsTool,
-    )
-    registry.register(LSPGoToDefinitionTool())
-    registry.register(LSPFindReferencesTool())
-    registry.register(LSPHoverTool())
-    registry.register(LSPDocumentSymbolsTool())
-
-    from backend.tools.git_tools import GitStatusTool, GitDiffTool, GitLogTool, GitCommitTool
-    registry.register(GitStatusTool(resolved_workspace_root))
-    registry.register(GitDiffTool(resolved_workspace_root))
-    registry.register(GitLogTool(resolved_workspace_root))
-    registry.register(GitCommitTool(resolved_workspace_root))
-
-    from backend.tools.fuzzy_search_tool import FuzzySearchTool
-    registry.register(FuzzySearchTool(resolved_workspace_root))
-
-    from backend.tools.worktree_tools import (
-        ListWorktreesTool,
-        CreateWorktreeTool,
-        GetWorktreeCreationStatusTool,
-        RemoveWorktreeTool,
-        SnapshotWorktreeTool,
-        RestoreWorktreeTool,
-        ListWorktreeSnapshotsTool,
-    )
-    registry.register(ListWorktreesTool())
-    registry.register(CreateWorktreeTool())
-    registry.register(GetWorktreeCreationStatusTool())
-    registry.register(RemoveWorktreeTool())
-    registry.register(SnapshotWorktreeTool())
-    registry.register(RestoreWorktreeTool())
-    registry.register(ListWorktreeSnapshotsTool())
-
-    from backend.tools.preview_tool import PreviewServerTool
-    registry.register(
-        PreviewServerTool(
-            workspace_root=(
-                str(resolved_workspace_root)
-                if resolved_workspace_root is not None
-                else None
-            )
-        )
-    )
-
-    from backend.tools.plan_tool import EnterPlanModeTool, ExitPlanModeTool, UpdatePlanTool
-    from backend.tools.schedule_cron_tool import (
-        ScheduleCronTool,
-        ScheduleCronListTool,
-        ScheduleCronDeleteTool,
-    )
-    if utility_gates["update_plan"]:
-        registry.register(UpdatePlanTool())
-    registry.register(ExitPlanModeTool(workspace_root=resolved_workspace_root))
-    registry.register(EnterPlanModeTool(workspace_root=resolved_workspace_root))
-    registry.register(ScheduleCronTool())
-    registry.register(ScheduleCronListTool())
-    registry.register(ScheduleCronDeleteTool())
-
+    # --- Official MCP resource tools (3 tools only: spec_plan.rs:1328-1337) ---
     effective_mcp_manager = (
         bootstrap.get_mcp_manager_for_workspace(resolved_workspace_root)
         if mcp_manager is MCP_MANAGER_UNSET and bootstrap is not None
         else None if mcp_manager is MCP_MANAGER_UNSET else mcp_manager
     )
     from backend.tools.mcp_tools import (
-        GetMcpPromptTool,
-        ListMcpResourceNotificationsTool,
         ListMcpResourceTemplatesTool,
-        ListMcpPromptsTool,
         ListMcpResourcesTool,
         ReadMcpResourceTool,
-        SubscribeMcpResourceTool,
-        UnsubscribeMcpResourceTool,
     )
     registry.register(ListMcpResourcesTool(effective_mcp_manager))
     registry.register(ReadMcpResourceTool(effective_mcp_manager, artifact_store))
     registry.register(ListMcpResourceTemplatesTool(effective_mcp_manager))
-    registry.register(SubscribeMcpResourceTool(effective_mcp_manager))
-    registry.register(UnsubscribeMcpResourceTool(effective_mcp_manager))
-    registry.register(ListMcpResourceNotificationsTool(effective_mcp_manager))
-    registry.register(ListMcpPromptsTool(effective_mcp_manager))
-    registry.register(GetMcpPromptTool(effective_mcp_manager))
+
     if skill_manager is not None:
         from backend.tools.skill_tools import bind_skill_tools
 
@@ -370,6 +413,17 @@ def build_tool_registry(
     from backend.tools.tool_search import ToolSearchTool
     tool_search = ToolSearchTool(registry)
     registry.register(tool_search)
+
+    if include_legacy_tools:
+        register_legacy_compat_tools(
+            registry,
+            artifact_store,
+            resolved_workspace_root=resolved_workspace_root,
+            config_snapshot=config_snapshot,
+            task_tool=task_tool,
+            effective_mcp_manager=effective_mcp_manager,
+            llm_provider=llm_provider,
+        )
 
     for command_definition in get_builtin_command_catalog():
         registry.register_command(command_definition["name"], command_definition)
@@ -402,6 +456,7 @@ def build_tool_registry(
         )
 
     return registry
+
 
 
 def register_mcp_tools(

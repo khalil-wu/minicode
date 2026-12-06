@@ -3,6 +3,10 @@ from __future__ import annotations
 import pytest
 
 from backend.artifact.store import ArtifactStore
+from backend.config import AppConfig, LLMSettings
+from backend.config_layers import ConfigLayer, ConfigLayerSource, ConfigLayerStack
+from backend.feature_flags import load_feature_flags
+from backend.services import tool_registry_factory
 from backend.services.tool_registry_factory import build_tool_registry
 from backend.tools.tool_search import DeferredToolCatalog
 from backend.tools.toolsets import ToolsetPolicy
@@ -16,10 +20,92 @@ class _HostedSearchProvider:
         return True
 
 
+def _source_config(data=None, *, requirements=None):
+    data = data or {}
+    return AppConfig(llm=LLMSettings(provider="custom", model="registry-fixture", api_key="offline"),
+        feature_flags=load_feature_flags(data, managed_requirements=requirements or {}),
+        config_layer_stack=ConfigLayerStack((ConfigLayer(ConfigLayerSource("session_flags"), data),)))
+
+
+@pytest.mark.parametrize("shell_enabled,unified_enabled", [(True, True), (True, False), (False, True), (False, False)])
+def test_canonical_default_registry_respects_source_shell_authority(tmp_path, shell_enabled, unified_enabled):
+    config = _source_config({"features": {"shell_tool": shell_enabled}},
+        requirements={"unified_exec": unified_enabled})
+    artifacts = ArtifactStore(storage_dir=tmp_path / "artifacts")
+    try:
+        registry = build_tool_registry(artifacts, config=config, workspace_root=tmp_path, mcp_manager=None)
+        names = set(registry.list_tools())
+        assert {"exec", "wait", "apply_patch"} <= names
+        assert ("exec_command" in names) is shell_enabled
+        assert ("write_stdin" in names) is (shell_enabled and unified_enabled)
+        assert {"task", "task_status", "task_stop", "run_command", "monitor", "tool_exec", "tool_wait",
+            "read_file", "list_files", "web_fetch", "browser_control", "git_status", "preview_server",
+            "create_worktree", "list_worktrees", "get_worktree_creation_status", "team_create",
+            "schedule_cron", "get_mcp_prompt", "subscribe_mcp_resource"}.isdisjoint(names)
+        assert registry.get_tool_owner("exec") == "builtin"
+        assert registry.get_tool_owner("apply_patch") == "builtin"
+    finally:
+        artifacts.shutdown()
+
+
+@pytest.mark.parametrize("disable_direct_message", [False, True])
+@pytest.mark.parametrize("wait_agent_enabled", [False, True])
+def test_canonical_v2_registry_respects_captured_message_and_wait_gates(tmp_path, disable_direct_message, wait_agent_enabled):
+    config = _source_config({"features": {"multi_agent_v2": {"enabled": True,
+        "disable_direct_message": disable_direct_message, "wait_agent_enabled": wait_agent_enabled}}})
+    artifacts = ArtifactStore(storage_dir=tmp_path / "artifacts")
+    try:
+        registry = build_tool_registry(artifacts, config=config, workspace_root=tmp_path, mcp_manager=None)
+        names = set(registry.list_tools())
+        assert {"spawn_agent", "list_agents", "interrupt_agent"} <= names
+        assert ("send_message" in names) is (not disable_direct_message)
+        assert ("followup_task" in names) is (not disable_direct_message)
+        assert ("wait_agent" in names) is wait_agent_enabled
+        assert "task" not in names
+        snapshot = registry.get_tool("spawn_agent").task_tool._schema_config
+        assert snapshot.llm is config.llm
+        assert snapshot.feature_flags is config.feature_flags
+    finally:
+        artifacts.shutdown()
+
+
+@pytest.mark.parametrize("version", ["v1", "v2"])
+def test_explicit_legacy_registry_keeps_one_snapshot_delegate_and_existing_owners(tmp_path, monkeypatch, version):
+    config = _source_config({"features": {"multi_agent": True, "multi_agent_v2": version == "v2", "browser_use": True}})
+    loads = []
+    def load_snapshot(*, cwd):
+        loads.append(cwd)
+        return config
+    monkeypatch.setattr(tool_registry_factory, "load_config", load_snapshot)
+    artifacts = ArtifactStore(storage_dir=tmp_path / "artifacts")
+    try:
+        registry = build_tool_registry(artifacts, workspace_root=tmp_path, mcp_manager=None, include_legacy_tools=True)
+        spawn = registry.get_tool("spawn_agent" if version == "v2" else "multi_agent_v1__spawn_agent")
+        assert loads == [tmp_path.resolve()]
+        assert spawn.task_tool is registry.get_tool("task")
+        snapshot = spawn.task_tool._schema_config
+        assert snapshot.llm is config.llm
+        assert snapshot.agent is config.agent
+        assert spawn.task_tool._resolve_token_budget() is snapshot.token_budget
+        assert spawn.task_tool._artifact_store is artifacts
+        assert registry.get_tool("fuzzy_search").workspace_root == tmp_path.resolve()
+        before = {name: (registry.get_tool(name), registry.get_tool_owner(name)) for name in registry.list_tools()}
+        tool_registry_factory.register_legacy_compat_tools(registry, artifacts,
+            resolved_workspace_root=tmp_path.resolve(), config_snapshot=snapshot, task_tool=spawn.task_tool)
+        assert {name: (registry.get_tool(name), registry.get_tool_owner(name)) for name in registry.list_tools()} == before
+        assert registry.get_tool_owner("exec") == "builtin"
+        assert registry.get_tool_owner("task") == "legacy_compat"
+        assert registry.get_tool_owner("run_command") == "legacy_compat"
+        assert {"tool_exec", "tool_wait"} <= set(registry.list_tools())
+    finally:
+        artifacts.shutdown()
+
+
 def test_cc_alignment_tools_are_registered_with_expected_visibility(tmp_path) -> None:
     registry = build_tool_registry(
         ArtifactStore(storage_dir=tmp_path / "artifacts"),
         llm_provider=_HostedSearchProvider(),
+        include_legacy_tools=True,
     )
 
     for name in {"browser_control"}:
@@ -52,7 +138,7 @@ def test_cc_alignment_tools_are_registered_with_expected_visibility(tmp_path) ->
 
 
 def test_web_search_is_available_without_a_hosted_provider(tmp_path) -> None:
-    registry = build_tool_registry(ArtifactStore(storage_dir=tmp_path / "artifacts"))
+    registry = build_tool_registry(ArtifactStore(storage_dir=tmp_path / "artifacts"), include_legacy_tools=True)
 
     assert registry.get_tool("web_search") is not None
 
@@ -202,6 +288,7 @@ def test_tool_descriptions_never_reference_a_nonexistent_tool(tmp_path) -> None:
     registry = build_tool_registry(
         ArtifactStore(storage_dir=tmp_path / "artifacts"),
         llm_provider=_HostedSearchProvider(),
+        include_legacy_tools=True,
     )
     real_tools = set(registry.list_tools())
     known_tool_names = set(real_tools)
