@@ -2,6 +2,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
+const { pathToFileURL } = require("node:url");
 const crypto = require("node:crypto");
 const { BrowserWindow, shell, dialog } = require("electron");
 const desktopPreferences = require("./preferences");
@@ -345,10 +346,10 @@ function isTrustedRendererUrl(target, candidateUrl) {
   try {
     const expected = target.type === "url"
       ? new URL(target.value)
-      : new URL(`file:///${path.resolve(target.value).replace(/\\/g, "/")}`);
+      : pathToFileURL(path.resolve(target.value));
     const candidate = new URL(candidateUrl);
     if (expected.protocol === "file:") {
-      return candidate.protocol === "file:" && candidate.pathname === expected.pathname;
+      return candidate.protocol === "file:" && candidate.host === expected.host && candidate.pathname === expected.pathname;
     }
     if (expected.protocol === "app:") {
       return candidate.protocol === "app:" && candidate.host === expected.host;

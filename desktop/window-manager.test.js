@@ -4,6 +4,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const { pathToFileURL } = require("node:url");
 const test = require("node:test");
 const { EventEmitter } = require("node:events");
 
@@ -19,11 +20,68 @@ test("renderer navigation stays on the configured development origin", () => {
 
 test("packaged renderer navigation stays on the exact local entry file", () => {
   const entry = path.resolve("frontend", "dist", "index.html");
-  const entryUrl = new URL(`file:///${entry.replace(/\\/g, "/")}`).toString();
-  const otherUrl = new URL(`file:///${path.resolve("other.html").replace(/\\/g, "/")}`).toString();
+  const entryUrl = pathToFileURL(entry).href;
+  const otherUrl = pathToFileURL(path.resolve("other.html")).href;
 
   assert.equal(isTrustedRendererUrl({ type: "file", value: entry }, entryUrl), true);
   assert.equal(isTrustedRendererUrl({ type: "file", value: entry }, otherUrl), false);
+});
+
+test("local entry navigation uses Electron file URLs and rejects other files or remote hosts", async (t) => {
+  const probeRoot = fs.mkdtempSync(path.join(os.tmpdir(), "mc-win-navigation-"));
+  const electronId = require.resolve("electron");
+  const windowManagerId = require.resolve("./window-manager");
+  const originalElectron = require.cache[electronId];
+  class FakeBrowserWindow extends EventEmitter {
+    constructor() {
+      super();
+      this.loadedFiles = [];
+      this.webContents = Object.assign(new EventEmitter(), { setWindowOpenHandler() {} });
+    }
+    loadFile(file) { this.loadedFiles.push(file); return Promise.resolve(); }
+    isDestroyed() { return false; }
+  }
+  require.cache[electronId] = { id: electronId, filename: electronId, loaded: true, exports: {
+    app: { isPackaged: false, getPath: () => probeRoot },
+    BrowserWindow: FakeBrowserWindow,
+    shell: {}, dialog: {},
+    screen: { getAllDisplays: () => [{ workArea: { x: 0, y: 0, width: 1920, height: 1080 } }] },
+  } };
+  t.after(() => {
+    delete require.cache[windowManagerId];
+    if (originalElectron) require.cache[electronId] = originalElectron;
+    else delete require.cache[electronId];
+    fs.rmSync(probeRoot, { recursive: true, force: true });
+  });
+  for (const directory of ["ordinary", "测试 空格#问号?"]) {
+    await t.test(directory, async () => {
+      delete require.cache[windowManagerId];
+      const manager = require("./window-manager");
+      const appRoot = path.join(probeRoot, directory);
+      const entry = path.join(appRoot, "frontend", "dist", "index.html");
+      fs.mkdirSync(path.dirname(entry), { recursive: true });
+      fs.writeFileSync(entry, "<html></html>");
+      manager.init({ getAppRoot: () => appRoot, preloadFile: path.join(appRoot, "preload.js") });
+      const window = await manager.createNewWindow({ windowOwnerId: "navigation-probe" });
+      assert.deepEqual(window.loadedFiles, [entry]);
+      const entryUrl = pathToFileURL(window.loadedFiles[0]);
+      const remoteFileUrl = new URL(entryUrl);
+      remoteFileUrl.host = "remote.invalid";
+      const cases = [
+        [entryUrl.href, false],
+        [`${entryUrl.href}?workspace=%2Ftmp#settings`, false],
+        [pathToFileURL(path.join(appRoot, "other.html")).href, true],
+        [remoteFileUrl.href, true],
+        ["https://example.com/", true],
+        ["http://127.0.0.1:5173/", true],
+      ];
+      for (const [url, expectedPrevented] of cases) {
+        let prevented = false;
+        window.webContents.emit("will-navigate", { preventDefault() { prevented = true; } }, url);
+        assert.equal(prevented, expectedPrevented, url);
+      }
+    });
+  }
 });
 
 test("default and minimum bounds of a standard main window align with Codex Desktop (1280x820 / min 480x600)", async () => {
