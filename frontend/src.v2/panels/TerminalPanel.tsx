@@ -621,6 +621,8 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
   const activeTerminalSessionId = useAppStore((s) => s.activeTerminalSessionId);
   const conversationId = useAppStore((s) => s.conversationId);
   const workingDirectory = useAppStore((s) => s.workingDirectory);
+  const backendConnected = useAppStore((s) => s.isConnected);
+  const terminalTransportReady = Boolean(isDesktop() && conversationId) || backendConnected;
   const resolvedTheme = useAppStore((s) => s.resolvedTheme);
   const terminalSnapshots = useAppStore(useShallow((s) => Object.values(s.terminalSnapshots)
     .filter((snapshot) => snapshot.conversationId === s.conversationId)));
@@ -873,8 +875,17 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
     // restoreWorkbenchState has already projected the target conversation's
     // cached sessions and preferred terminal. Keep them visible until the
     // authoritative list for this owner arrives and reconciles the cache.
-    void refreshSessionsRef.current();
   }, [conversationId, workingDirectory]);
+
+  useEffect(() => {
+    if (!terminalTransportReady) {
+      refreshEpochRef.current += 1;
+      setBooting(true);
+      setLoadedConversationId(null);
+      return;
+    }
+    void refreshSessionsRef.current();
+  }, [conversationId, workingDirectory, terminalTransportReady]);
 
   useEffect(() => {
     onSplitChanged?.(hasSplit);

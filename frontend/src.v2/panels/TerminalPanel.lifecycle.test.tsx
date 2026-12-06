@@ -227,6 +227,7 @@ describe("terminal lifecycle", () => {
     vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
     useAppStore.setState({
       conversationId: "conv-a", workingDirectory: "C:/conv-a", terminalSessions: [],
+      isConnected: true,
       activeTerminalSessionId: null, terminalSnapshots: {}, conversationWorkbenchStates: {},
       terminatingTerminalSessions: {}, terminalRemovalFeedbackByConversation: {},
       previewServers: [], resolvedTheme: "dark", conversations: [],
@@ -245,6 +246,34 @@ describe("terminal lifecycle", () => {
     removeThemeTokens();
     vi.unstubAllGlobals();
     document.documentElement.style.removeProperty("--font-mono");
+  });
+
+  it("waits for backend session recovery before requesting the terminal list", async () => {
+    mocks.native = false;
+    useAppStore.setState({ isConnected: false });
+    render(<TerminalPanel visible={false} />);
+    await waitFor(() => expect(mocks.instances.length).toBeGreaterThan(0));
+    expect(mocks.awaitResult).not.toHaveBeenCalled();
+    await act(async () => useAppStore.setState({ isConnected: true }));
+    await waitFor(() => expect(mocks.awaitResult).toHaveBeenCalledTimes(1));
+    expect(mocks.awaitResult.mock.calls[0][0]).toMatchObject({ type: "terminal.list", conversation_id: "conv-a" });
+  });
+
+  it("refreshes the same terminal owner after reconnection without changing the cached selection", async () => {
+    mocks.native = false;
+    useAppStore.setState({
+      terminalSessions: [{ id: "term-a", conversationId: "conv-a", cwd: "C:/conv-a", status: "running" }],
+      activeTerminalSessionId: "term-a",
+    });
+    render(<TerminalPanel visible={false} />);
+    await waitFor(() => expect(mocks.awaitResult).toHaveBeenCalledTimes(1));
+    await act(async () => useAppStore.setState({ isConnected: false }));
+    expect(mocks.awaitResult).toHaveBeenCalledTimes(1);
+    expect(useAppStore.getState().activeTerminalSessionId).toBe("term-a");
+    await act(async () => useAppStore.setState({ isConnected: true }));
+    await waitFor(() => expect(mocks.awaitResult).toHaveBeenCalledTimes(2));
+    expect(mocks.awaitResult.mock.calls[1][0]).toMatchObject({ type: "terminal.list", conversation_id: "conv-a" });
+    expect(useAppStore.getState().activeTerminalSessionId).toBe("term-a");
   });
 
   it("FE-TERMINAL-TAB-ACTIVATE-MISSES-PTY-RESIZE: fits and synchronizes each cached session when it becomes active", async () => {
