@@ -107,7 +107,8 @@ if (process.env.MINICODE_UNLOAD_TEST_CHILD === "1") {
     const closedOwner = mainSource.slice(closeStart, mainSource.indexOf("  onMainWindowCloseCancelled:", closeStart)).trim().replace(/,$/, "");
     mainWindowClosed = vm.runInNewContext(`${drain}\n${quit}\n${allClosed}\n({${closedOwner}}).onMainWindowClosed;`, {
       app, windowManager: windows, process, quitCleanupComplete: false, quitCleanupStarted: false, appQuitRequested: false,
-      rollbackPreparationInProgress: false, desktopCleanupFailed: false,
+      rollbackPreparationInProgress: false, startupRetryInFlight: false, desktopCleanupFailed: false,
+      hideTabDragPreview() {},
       popoutWindow: { dispose() { popoutDisposed = true; process.stdout.write("[unload] Popout ownership disposed\n"); } },
       dockIcon: { dispose() {} }, taskPresence: { dispose() {}, releaseOwner() {} },
       appshots: { async dispose() {}, releaseWindow() {} },
