@@ -101,3 +101,26 @@ def test_model_edit_validates_the_same_catalog_and_rejects_unavailable_choices_w
     effort = draft_catalog.client.get("/api/llm/draft-selection", params={"workspace_root": str(draft_catalog.project), "reasoning_effort": "not-a-level"})
     assert effort.status_code == 400
     assert disk_snapshot(draft_catalog.root) == before
+
+
+@pytest.mark.parametrize("declared_tiers", [[], [{"id": "ultrafast", "name": "Ultrafast", "description": "Provider-declared speed"}]])
+def test_draft_api_projects_the_declared_speed_catalog_without_writes(draft_catalog, monkeypatch, declared_tiers):
+    settings = service.load_config(cwd=draft_catalog.project, resolve_credentials=False).config_layer_stack.effective_config()
+    provider = service.get_active_provider_id(settings)
+    models_path = draft_catalog.root / "models.json"
+    models_path.write_text(json.dumps({"providers": {provider: {"models": [{
+        "id": "fixture-model", "api": "openai-completions", "base_url": "https://fixture.invalid/v1",
+        "service_tiers": declared_tiers,
+    }]}}}), encoding="utf-8")
+    monkeypatch.setattr(service, "ModelRuntime", partial(ModelRuntime, models_path=models_path))
+    before = disk_snapshot(draft_catalog.root)
+    response = draft_catalog.client.get("/api/llm/draft-selection", params={"workspace_root": str(draft_catalog.project)})
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["current_model"] == "fixture-model"
+    assert payload["service_tiers"] == declared_tiers
+    assert next(item for item in payload["available_model_options"] if item["model"] == "fixture-model")["service_tiers"] == declared_tiers
+    assert payload["default_service_tier"] is None
+    assert payload["service_tier"] == ""
+    assert "private-credential" not in response.text and "private-header" not in response.text
+    assert disk_snapshot(draft_catalog.root) == before

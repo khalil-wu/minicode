@@ -152,13 +152,124 @@ def test_owner_projection_resolves_off_without_rewriting_configuration(tmp_path,
         assert payload["reasoning_effort_levels"] == []
         assert payload["wire_reasoning_effort"] == ""
         assert payload["available_model_options"] == [{"model": "claude-sonnet-4-6",
-            "reasoning_effort_levels": ["off"], "default_reasoning_effort": "off"}]
+            "reasoning_effort_levels": ["off"], "default_reasoning_effort": "off",
+            "service_tiers": [], "default_service_tier": None}]
         assert payload["default_model_selection"]["reasoning_effort"] == "off"
         assert restored["effective_reasoning_effort"] == "off"
         assert restored["configured_reasoning_effort"] == raw_effort
         assert restored["wire_reasoning_effort"] == ""
         assert config.llm.reasoning_effort == raw_effort
         assert catalog.provider_payload("openai", "claude-sonnet-4-6")["configured_reasoning_effort"] == raw_effort
+    finally:
+        catalog.retire()
+
+
+@pytest.mark.parametrize("model_id", ["gpt-6-astra", "claude-opus-4-7", "unknown-catalog-model"])
+def test_selected_model_speed_catalog_reaches_live_options_and_runtime_restore(tmp_path, model_id):
+    from backend.llm.model_request_policy import source_model_request_capabilities
+
+    settings = {"llm": {"provider": "openai", "openai": {
+        "model": model_id, "available_models": [model_id], "wire_api": "responses",
+    }}}
+    catalog = ModelRuntime(settings_snapshot=settings, provider_configs={},
+        models_path=tmp_path / "absent-models.json", cwd=tmp_path)
+    config = AppConfig(llm=LLMSettings(api_key="", provider="openai", model=model_id, wire_api="responses"))
+    try:
+        definition = catalog.get_model("openai", model_id)
+        expected = source_model_request_capabilities(model_id, definition)["service_tiers"]
+        host = ProjectionHost(catalog, config, tmp_path)
+        payload = host._llm_selection_payload(config_snapshot=config)
+        restored = runtime_projection(payload)
+        assert payload["service_tiers"] == expected
+        assert payload["available_model_options"][0]["service_tiers"] == expected
+        assert payload["default_service_tier"] is None
+        assert payload["service_tier"] == ""
+        assert restored["service_tiers"] == expected
+        assert restored["default_service_tier"] is None
+        assert restored["service_tier"] == ""
+        if model_id == "gpt-6-astra":
+            assert expected == [{"id": "priority", "name": "Fast", "description": "2x speed, increased usage"}]
+            payload["service_tiers"][0]["name"] = "Changed in one response"
+            assert source_model_request_capabilities(model_id, definition)["service_tiers"][0]["name"] == "Fast"
+        else:
+            assert expected == []
+    finally:
+        catalog.retire()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tier_id", ["enterprise_speed", "EnterpriseCapacity"])
+async def test_speed_selection_uses_owned_model_override_and_rejects_unadvertised_ids_before_persisting(tmp_path, tier_id):
+    from backend.llm.model_request_policy import resolve_model_request_policy
+
+    tiers = [{"id": tier_id, "name": "Enterprise speed", "description": "Configured provider capacity"}]
+    settings = {"llm": {"provider": "custom", "custom": {
+        "model": "gpt-6-astra", "available_models": ["gpt-6-astra"], "wire_api": "responses",
+    }}}
+    catalog = ModelRuntime(settings_snapshot=settings, provider_configs={"custom": {"models": [{
+        "id": "gpt-6-astra", "api": "openai-responses", "base_url": "https://fixture.invalid/v1",
+        "service_tiers": tiers,
+    }]}}, models_path=tmp_path / "absent-models.json", cwd=tmp_path)
+    config = AppConfig(llm=LLMSettings(api_key="", provider="custom", model="gpt-6-astra", wire_api="responses"))
+    selection = {"provider": "custom", "model": "gpt-6-astra", "service_tier": "priority"}
+    writes = []
+    try:
+        host = ProjectionHost(catalog, config, tmp_path)
+        host.conversation_repo = SimpleNamespace(
+            get_conversation_summary=lambda _owner: SimpleNamespace(id="visible-owner", model_selection=dict(selection)),
+            update_model_selection=lambda owner, **fields: (writes.append((owner, fields)), selection.update(fields)),
+        )
+        host.run_manager = SimpleNamespace(context_for=lambda _owner: None)
+        payload = host._llm_selection_payload(config_snapshot=config)
+        assert payload["service_tiers"] == tiers
+        assert payload["service_tier"] == ""
+        assert selection["service_tier"] == "priority"
+        for rejected in ("priority", "fast", "ultrafast", "flex", "not-in-catalog"):
+            with pytest.raises(ValueError, match="not supported"):
+                await host.set_service_tier(rejected, conversation_id="visible-owner")
+            assert writes == []
+        applied = await host.set_service_tier(tier_id, conversation_id="visible-owner")
+        assert applied == tier_id
+        assert selection["service_tier"] == applied
+        assert host._llm_selection_payload(config_snapshot=config)["service_tier"] == applied
+        policy = resolve_model_request_policy(config, model="gpt-6-astra",
+            definition=catalog.get_model("custom", "gpt-6-astra"), root_service_tier=applied)
+        assert policy.service_tier_for_request(applied) == tier_id
+        assert policy.service_tier_for_request("priority") is None
+        assert await host.set_service_tier(None, conversation_id="visible-owner") == ""
+    finally:
+        catalog.retire()
+
+
+@pytest.mark.asyncio
+async def test_models_without_speed_catalog_reject_selection_even_after_target_turn_ends(tmp_path):
+    import asyncio
+
+    from backend.agent.model_activation import ModelActivationTargetUnavailable
+
+    model_id = "unknown-catalog-model"
+    settings = {"llm": {"provider": "openai", "openai": {"model": model_id, "available_models": [model_id]}}}
+    catalog = ModelRuntime(settings_snapshot=settings, provider_configs={},
+        models_path=tmp_path / "absent-models.json", cwd=tmp_path)
+    config = AppConfig(llm=LLMSettings(api_key="", provider="openai", model=model_id))
+    writes = []
+
+    def ended_turn():
+        raise ModelActivationTargetUnavailable()
+
+    try:
+        host = ProjectionHost(catalog, config, tmp_path)
+        host.conversation_repo.update_model_selection = lambda owner, **fields: writes.append((owner, fields))
+        state = SimpleNamespace(turn_id="ended-turn", updates=asyncio.Lock(), capture=ended_turn)
+        owner = SimpleNamespace(model_activation=state)
+        task = object()
+        host.run_manager = SimpleNamespace(context_for=lambda _owner: owner, running_task_for=lambda _owner: task)
+        with pytest.raises(ValueError, match="not supported"):
+            await host.set_service_tier("priority", conversation_id="visible-owner")
+        with pytest.raises(ValueError, match="not supported"):
+            await host.update_turn_model_settings("visible-owner", "ended-turn", service_tier="priority")
+        assert writes == []
+        assert await host.set_service_tier(None, conversation_id="visible-owner") == ""
     finally:
         catalog.retire()
 

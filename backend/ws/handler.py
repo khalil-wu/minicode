@@ -880,6 +880,9 @@ class WebSocketSession(
         model_controls = {key: selection[key] for key in (
             "default_model_selection", "model_selection_mode", "available_model_options", "effective_reasoning_effort",
         )}
+        model_controls.update({key: selection[key] for key in (
+            "service_tiers", "default_service_tier", "service_tier",
+        ) if key in selection})
         if selection["models_source"] == "unavailable":
             return {**ProviderCapabilities(
                 provider=selection["provider"], provider_id=selection["provider_id"], model=selection["model"],

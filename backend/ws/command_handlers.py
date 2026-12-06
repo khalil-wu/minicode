@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -10,23 +11,18 @@ from backend.async_cleanup import to_thread_cancel_safe
 
 
 _UNSET_SETTING = object()
-_VALID_SERVICE_TIERS = frozenset({"", "default", "fast", "flex", "priority", "ultrafast"})
 _VALID_PERSONALITIES = frozenset({"", "default", "friendly", "pragmatic", "none"})
 
 
 def normalize_service_tier_value(value: Any) -> str:
     if value is None:
         return ""
-    tier = str(value).strip().lower()
-    if tier in {"off", "standard", "normal"}:
-        tier = "default"
-    elif tier == "on":
-        tier = "fast"
-    if tier not in _VALID_SERVICE_TIERS:
-        raise ValueError(
-            f"Unsupported service_tier '{value}'. Use default, fast, flex, or priority."
-        )
-    return "" if tier == "default" else tier
+    if not isinstance(value, str):
+        raise ValueError("service_tier must be a catalog ID or default")
+    tier = value.strip()
+    if tier.lower() in {"off", "standard", "normal", "default"}:
+        return ""
+    return "fast" if tier.lower() == "on" else tier
 
 
 def normalize_personality_value(value: Any) -> str:
@@ -251,6 +247,8 @@ class SessionCommandHandlersMixin:
         state = owner.model_activation if owner is not None else None
         if original_task is None or state is None or state.turn_id != turn_id:
             if normalized_tier is not None:
+                normalized_tier = self._validate_service_tier(normalized_tier,
+                    conversation_id=conversation_id, model=model)
                 self._apply_persisted_service_tier(conversation_id, normalized_tier)
             return False
         async with state.updates:
@@ -268,6 +266,9 @@ class SessionCommandHandlersMixin:
                     else runtime.get_model(provider, selected_model) if runtime is not None else None)
                 if definition is None:
                     raise ModelActivationRejected(f"The requested model '{selected_model}' is unavailable for this turn")
+                if normalized_tier is not None:
+                    normalized_tier = self._validate_service_tier(normalized_tier,
+                        model=selected_model, definition=definition)
                 levels = model_thinking_levels(definition)
                 if effort is not None and effort not in levels:
                     raise ModelActivationRejected(f"Reasoning effort '{effort}' is not supported for '{selected_model}'")
@@ -305,8 +306,31 @@ class SessionCommandHandlersMixin:
                 return True
             except ModelActivationTargetUnavailable:
                 if normalized_tier is not None:
+                    normalized_tier = self._validate_service_tier(normalized_tier,
+                        conversation_id=conversation_id, model=model)
                     self._apply_persisted_service_tier(conversation_id, normalized_tier)
                 return False
+
+    def _validate_service_tier(self, normalized_tier: str, *, conversation_id: str | None = None,
+                              model: str | None = None, definition: Any = None) -> str:
+        from backend.llm.model_request_policy import source_model_request_capabilities
+
+        if not normalized_tier:
+            return ""
+        if definition is None:
+            owner_id = str(conversation_id or self.active_conversation_id or "").strip()
+            conversation = self.conversation_repo.get_conversation_summary(owner_id) if owner_id else None
+            selection = conversation.model_selection if conversation is not None else {}
+            selected_model = model or selection.get("model") or self.selected_model
+            provider = selection.get("provider") or self.provider
+            runtime = self._model_runtime_for_conversation(owner_id)
+            definition = runtime.get_model(provider, selected_model) if runtime is not None else None
+        selected_model = model or (definition.id if definition is not None else self.selected_model)
+        supported = (source_model_request_capabilities(selected_model, definition)["service_tiers"]
+            if definition is not None else [])
+        if normalized_tier not in {item["id"] for item in supported or [] if isinstance(item, dict) and item.get("id")}:
+            raise ValueError(f"Service tier '{normalized_tier}' is not supported for '{selected_model}'")
+        return normalized_tier
 
     def _apply_persisted_service_tier(self, conversation_id: str | None, normalized_tier: str) -> None:
         self._service_tier_override = normalized_tier
@@ -317,6 +341,7 @@ class SessionCommandHandlersMixin:
     async def set_service_tier(self, service_tier: Any, *, conversation_id: str | None = None) -> str:
         normalized = normalize_service_tier_value(service_tier)
         owner_id = str(conversation_id or self.active_conversation_id or "").strip()
+        normalized = self._validate_service_tier(normalized, conversation_id=owner_id or None)
         self._apply_persisted_service_tier(owner_id or None, normalized)
         if owner_id:
             owner = self.run_manager.context_for(owner_id)
@@ -596,6 +621,7 @@ class SessionCommandHandlersMixin:
     def _llm_selection_payload(self, *, config_snapshot=None) -> dict[str, Any]:
         """Project the selected catalog/config contract without binding a client."""
         from backend.llm.model_selection import default_model_thinking_level, model_thinking_levels
+        from backend.llm.model_request_policy import source_model_request_capabilities
         from backend.services.llm_config_service import llm_model_updated_payload
 
         workspace_root = self.session_lifecycle.workspace_root_for_conversation()
@@ -611,15 +637,20 @@ class SessionCommandHandlersMixin:
             else None
         )
         available_model_options = []
+        selected_catalog = {"service_tiers": [], "default_service_tier": None}
         resolved_reasoning_effort = None
         if model_runtime is not None:
             for definition in model_runtime.get_models(self.provider):
                 levels = model_thinking_levels(definition, configured_reasoning_effort=self.config.llm.reasoning_effort)
                 default_effort = default_model_thinking_level(definition, levels) or "off"
+                capability = source_model_request_capabilities(definition.id, definition)
+                catalog = {"service_tiers": deepcopy(capability.get("service_tiers") or []),
+                    "default_service_tier": capability.get("default_service_tier")}
                 available_model_options.append({"model": definition.id,
                     "reasoning_effort_levels": list(levels),
-                    "default_reasoning_effort": default_effort})
+                    "default_reasoning_effort": default_effort, **catalog})
                 if definition.id == self.selected_model:
+                    selected_catalog = deepcopy(catalog)
                     configured_effort = self.config.llm.reasoning_effort
                     resolved_reasoning_effort = configured_effort if configured_effort in levels else default_effort
         payload = llm_model_updated_payload(
@@ -635,6 +666,7 @@ class SessionCommandHandlersMixin:
         )
         payload["conversation_id"] = self.active_conversation_id
         payload["available_model_options"] = available_model_options
+        payload.update(selected_catalog)
         _, payload["default_model_selection"] = self.default_model_selection(self.active_conversation_id, config_snapshot=config_snapshot)
         conversation = self.conversation_repo.get_conversation_summary(self.active_conversation_id) if self.active_conversation_id else None
         payload["model_selection_mode"] = (conversation.model_selection.get("selection_mode", "model")
@@ -646,8 +678,11 @@ class SessionCommandHandlersMixin:
             else getattr(self, "_service_tier_override", None)
         )
         if selected_tier is None:
-            selected_tier = str(effective_cfg.get("service_tier") or "").strip().lower()
-        payload["service_tier"] = "" if selected_tier == "default" else str(selected_tier or "").strip().lower()
+            selected_tier = str(effective_cfg.get("service_tier") or "").strip()
+        selected_tier = str(selected_tier or "").strip()
+        payload["service_tier"] = selected_tier if selected_tier in {
+            item["id"] for item in selected_catalog["service_tiers"] if isinstance(item, dict) and item.get("id")
+        } else ""
         selected_personality = (
             conversation.model_selection.get("personality")
             if conversation is not None and "personality" in conversation.model_selection
