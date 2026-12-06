@@ -232,7 +232,7 @@ if (process.env.MINICODE_BROWSER_CAPTURE_TEST_CHILD === "1") {
       const preloadLinkUrl = new URL("/native-preload-link", url).href;
       const preloadLink = await child.webContents.executeJavaScript(`(() => {
         const link = document.createElement('a'); link.href = ${JSON.stringify(preloadLinkUrl)}; link.textContent = 'Original preload link';
-        link.style = 'position:fixed;left:12px;top:12px;width:240px;height:36px;display:block'; document.body.append(link);
+        link.style = 'position:fixed;left:12px;top:72px;width:240px;height:36px;display:block;z-index:20'; document.body.append(link);
         for (const type of ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'click', 'auxclick']) {
           document.addEventListener(type, event => {
             const anchor = event.composedPath().find(node => node instanceof HTMLAnchorElement);
@@ -272,7 +272,7 @@ if (process.env.MINICODE_BROWSER_CAPTURE_TEST_CHILD === "1") {
       const backgroundUrl = new URL("/native-background", url).href;
       const backgroundLink = await view.webContents.executeJavaScript(`(() => {
         const link = document.createElement('a'); link.href = ${JSON.stringify(backgroundUrl)}; link.textContent = 'Original background link';
-        link.style = 'position:fixed;left:12px;top:12px;width:240px;height:36px;display:block'; document.body.append(link);
+        link.style = 'position:fixed;left:12px;top:72px;width:240px;height:36px;display:block;z-index:20'; document.body.append(link);
         const rect = link.getBoundingClientRect(); return { x: Math.round(rect.x + 30), y: Math.round(rect.y + 15) };
       })()`);
       await manager.executeControlCommand({ action: "screenshot", target_id: target.id,
