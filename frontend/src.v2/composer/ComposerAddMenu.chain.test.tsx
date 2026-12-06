@@ -3,6 +3,9 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { FooterRow, loadComposerAddMenu, loadModelPickerMenu } from "./FooterRow";
 import { useAppStore } from "../stores";
+import { composerDraftOf } from "../stores/composer-drafts";
+import { emptyConversationWorkbenchState } from "../stores/ui-slice";
+import type { ConversationDraftContext } from "../stores/types";
 
 beforeAll(async () => {
   await Promise.all([loadComposerAddMenu(), loadModelPickerMenu()]);
@@ -31,7 +34,7 @@ import { __clearMentionFileCacheForTests } from "./mentionCache";
 import { composerSuggestionMatcher, rankComposerSuggestions } from "./composer-suggestion-match";
 import { LanguageProvider } from "../i18n";
 const remote = vi.hoisted(() => ({ pick: vi.fn(), upload: vi.fn(), list: vi.fn(), desktop: false, nativePick: vi.fn(), addPicked: vi.fn(),
-  actualEditor: false, tree: vi.fn(), search: vi.fn() }));
+  actualEditor: false, tree: vi.fn(), search: vi.fn(), audioUpload: vi.fn() }));
 
 vi.mock("../hooks/useWebSocket", () => ({ getWebSocket: () => null }));
 vi.mock("../protocol/ws-outbox", () => ({
@@ -56,10 +59,16 @@ vi.mock("../protocol/workspace", () => ({
   listWorkspaceTree: remote.tree, searchWorkspaceFiles: remote.search,
 }));
 vi.mock("../overlays/RemoteFilePicker", () => ({ showRemoteFilePicker: remote.pick }));
-vi.mock("./uploads", () => ({ uploadComposerFiles: vi.fn(), uploadComposerRemoteFiles: remote.upload, addPickedComposerAttachments: remote.addPicked }));
+vi.mock("./uploads", async load => {
+  const actual = await load<typeof import("./uploads")>();
+  return { uploadComposerFiles: remote.audioUpload, captureComposerOwner: actual.captureComposerOwner,
+    findComposerAttachment: actual.findComposerAttachment, uploadComposerRemoteFiles: remote.upload,
+    addPickedComposerAttachments: remote.addPicked };
+});
 
 beforeEach(() => {
   remote.pick.mockReset(); remote.upload.mockReset(); remote.list.mockReset();
+  remote.audioUpload.mockReset().mockReturnValue(() => {});
   remote.desktop = false; remote.nativePick.mockReset(); remote.addPicked.mockReset();
   remote.actualEditor = false;
   remote.tree.mockReset().mockResolvedValue({ children: [] }); remote.search.mockReset().mockResolvedValue([]);
@@ -444,6 +453,188 @@ const queryComposer = (draft: string, appMode: "code" | "cowork" = "code") => {
   };
   return { input, view, caret, insert, open };
 };
+
+const installAudioRecorder = (deferStop = false) => {
+  const stopTrack = vi.fn();
+  const stream = { getTracks: () => [{ stop: stopTrack }] } as unknown as MediaStream;
+  const getUserMedia = vi.fn(async () => stream);
+  const recorders: Recorder[] = [];
+  vi.stubGlobal("navigator", { language: navigator.language, userAgent: navigator.userAgent, platform: navigator.platform,
+    mediaDevices: { getUserMedia } });
+  class Recorder {
+    static isTypeSupported() { return true; }
+    state = "inactive";
+    ondataavailable?: ((event: { data: Blob }) => void) | null;
+    onstop?: (() => void) | null;
+    constructor() { recorders.push(this); }
+    start() { this.state = "recording"; }
+    finish() {
+      this.ondataavailable?.({ data: new Blob(["recorded audio"], { type: "audio/webm" }) });
+      this.onstop?.();
+    }
+    stop = vi.fn(() => {
+      this.state = "inactive";
+      if (!deferStop) this.finish();
+    });
+  }
+  vi.stubGlobal("MediaRecorder", Recorder);
+  useAppStore.setState({ activeConversationDraftId: null, conversationDrafts: {} });
+  return { getUserMedia, stopTrack, stream, recorders };
+};
+
+it("records from the source Audio menu action and attaches the recording through the existing composer", async () => {
+  const { getUserMedia, stopTrack } = installAudioRecorder();
+  const { open } = queryComposer("Keep this draft");
+  const menu = open();
+  const audio = screen.getByRole("menuitem", { name: /^音频/ });
+  expect([...menu.querySelectorAll("[data-add-menu-item]")].slice(0, 3).map(item => item.getAttribute("data-add-menu-item")))
+    .toEqual(["files", "audio", "appshot"]);
+  expect(audio.querySelector("svg")?.getAttribute("data-source-icon")).toBe("wavelength-light-20");
+  expect(getUserMedia).not.toHaveBeenCalled();
+  fireEvent.click(audio);
+  expect(screen.queryByRole("menu", { name: "添加内容" })).toBeNull();
+  await screen.findByTestId("composer-audio-recording-bar");
+  expect(getUserMedia).toHaveBeenCalledExactlyOnceWith({ audio: true });
+  fireEvent.click(screen.getByRole("button", { name: "完成并附加" }));
+  const upload = (await import("./uploads")).uploadComposerFiles;
+  await waitFor(() => expect(upload).toHaveBeenCalledOnce());
+  expect(vi.mocked(upload).mock.calls[0][0][0]).toMatchObject({ name: "录音.webm", type: "audio/webm", size: 14 });
+  expect(vi.mocked(upload).mock.calls[0].slice(1)).toEqual([undefined,
+    { conversationId: "menu-owner", draftId: null, workspaceRoot: "C:/menu-project" }]);
+  expect(stopTrack).toHaveBeenCalledOnce();
+  expect(useAppStore.getState().draft).toBe("Keep this draft");
+});
+
+it.each([
+  { conversationId: "next-owner" },
+  { workingDirectory: "C:/next-project" },
+  { activeConversationDraftId: "next-draft" },
+  { pendingConversationSwitchId: "next-owner" },
+])("discards a microphone result after an owner switch and return: %j", async patch => {
+  const { getUserMedia, stopTrack, stream, recorders } = installAudioRecorder();
+  let resolve!: (stream: MediaStream) => void;
+  getUserMedia.mockReturnValue(new Promise(done => { resolve = done; }));
+  const { open } = queryComposer("Keep this draft");
+  open(); fireEvent.click(screen.getByRole("menuitem", { name: /^音频/ }));
+  act(() => {
+    useAppStore.setState(patch);
+    useAppStore.setState({ conversationId: "menu-owner", workingDirectory: "C:/menu-project",
+      activeConversationDraftId: null, pendingConversationSwitchId: null });
+  });
+  await act(async () => { resolve(stream); });
+  expect(stopTrack).toHaveBeenCalledOnce();
+  expect(recorders).toHaveLength(0);
+  expect(remote.audioUpload).not.toHaveBeenCalled();
+  expect(screen.queryByTestId("composer-audio-recording-bar")).toBeNull();
+});
+
+it.each([false, true])("stops capture and rejects late recording callbacks after switching chats (finish requested: %s)", async finishRequested => {
+  const { stopTrack, recorders } = installAudioRecorder(true);
+  const { open } = queryComposer("Keep this draft");
+  open(); fireEvent.click(screen.getByRole("menuitem", { name: /^音频/ }));
+  await screen.findByTestId("composer-audio-recording-bar");
+  const recorder = recorders[0];
+  const ondataavailable = recorder.ondataavailable!;
+  const onstop = recorder.onstop!;
+  if (finishRequested) fireEvent.click(screen.getByRole("button", { name: "完成并附加" }));
+  act(() => useAppStore.setState({ conversationId: "next-owner", draft: "New owner draft" }));
+  expect(recorder.stop).toHaveBeenCalledOnce();
+  expect(stopTrack).toHaveBeenCalledOnce();
+  await act(async () => {
+    ondataavailable({ data: new Blob(["late audio"]) });
+    onstop();
+  });
+  expect(remote.audioUpload).not.toHaveBeenCalled();
+  expect(useAppStore.getState()).toMatchObject({ draft: "New owner draft", attachments: [] });
+  expect(screen.queryByTestId("composer-audio-recording-bar")).toBeNull();
+});
+
+it("keeps the new chat recording intact when callbacks from the previous recording arrive", async () => {
+  const { recorders } = installAudioRecorder(true);
+  const { open } = queryComposer("Original draft");
+  open(); fireEvent.click(screen.getByRole("menuitem", { name: /^音频/ }));
+  await screen.findByTestId("composer-audio-recording-bar");
+  const staleData = recorders[0].ondataavailable!;
+  const staleStop = recorders[0].onstop!;
+  act(() => useAppStore.setState({ conversationId: "next-owner", draft: "New owner draft" }));
+  const trigger = screen.getByRole("button", { name: "添加文件等内容" });
+  fireEvent.mouseDown(trigger); fireEvent.click(trigger);
+  fireEvent.click(screen.getByRole("menuitem", { name: /^音频/ }));
+  await screen.findByTestId("composer-audio-recording-bar");
+  act(() => { staleData({ data: new Blob(["old chat bytes"]) }); staleStop(); });
+  expect(screen.getByTestId("composer-audio-recording-bar")).toBeTruthy();
+  expect(recorders[1].state).toBe("recording");
+  expect(remote.audioUpload).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "完成并附加" }));
+  act(() => recorders[1].finish());
+  expect(remote.audioUpload).toHaveBeenCalledOnce();
+  expect(remote.audioUpload.mock.calls[0][0][0]).toMatchObject({ size: 14, type: "audio/webm" });
+  expect(remote.audioUpload.mock.calls[0][2].conversationId).toBe("next-owner");
+  expect(useAppStore.getState().draft).toBe("New owner draft");
+});
+
+it("cancels a pending audio upload on navigation and removes only its captured attachment", async () => {
+  installAudioRecorder();
+  const cancel = vi.fn();
+  remote.audioUpload.mockImplementation((files, _side, owner) => {
+    useAppStore.getState().addAttachment({ id: "recorded-upload", name: files[0].name, type: files[0].type,
+      size: files[0].size, status: "uploading", conversationId: owner.conversationId, workspaceRoot: owner.workspaceRoot });
+    return cancel;
+  });
+  const { open } = queryComposer("Keep this draft");
+  open(); fireEvent.click(screen.getByRole("menuitem", { name: /^音频/ }));
+  await screen.findByTestId("composer-audio-recording-bar");
+  fireEvent.click(screen.getByRole("button", { name: "完成并附加" }));
+  const saved = { ...emptyConversationWorkbenchState(), ...composerDraftOf(useAppStore.getState()) };
+  const unrelated = { id: "unrelated", name: "keep.txt", type: "text/plain", size: 4, status: "ready" as const };
+  act(() => useAppStore.setState({ conversationId: "next-owner", draft: "New owner draft", attachments: [unrelated],
+    conversationWorkbenchStates: { "menu-owner": saved } }));
+  expect(cancel).toHaveBeenCalledOnce();
+  expect(useAppStore.getState().attachments).toEqual([unrelated]);
+  expect(useAppStore.getState().conversationWorkbenchStates["menu-owner"].attachments).toEqual([]);
+  expect(useAppStore.getState().draft).toBe("New owner draft");
+});
+
+it("retains an audio upload while its captured draft materializes and preserves the completed attachment on later navigation", async () => {
+  installAudioRecorder();
+  const cancel = vi.fn();
+  remote.audioUpload.mockImplementation((files, _side, owner) => {
+    useAppStore.getState().addAttachment({ id: "draft-audio", name: files[0].name, type: files[0].type,
+      size: files[0].size, status: "uploading", draftId: owner.draftId, workspaceRoot: owner.workspaceRoot });
+    return cancel;
+  });
+  const draftContext: ConversationDraftContext = { id: "audio-draft", workspaceRoot: "C:/menu-project", bindWorkspace: true,
+    appMode: "code", permissionMode: "auto", permissionEdited: false, modelSelection: { mode: "default" },
+    selectionLoading: false, selectionError: null };
+  useAppStore.setState({ conversationId: null, activeConversationDraftId: "audio-draft",
+    conversationDrafts: { "audio-draft": draftContext } });
+  const { open } = queryComposer("Keep this draft");
+  open(); fireEvent.click(screen.getByRole("menuitem", { name: /^音频/ }));
+  await screen.findByTestId("composer-audio-recording-bar");
+  fireEvent.click(screen.getByRole("button", { name: "完成并附加" }));
+  expect(remote.audioUpload.mock.calls[0][2]).toEqual({ conversationId: "", draftId: "audio-draft", workspaceRoot: "C:/menu-project" });
+  act(() => useAppStore.setState({ conversationDrafts: { "audio-draft": { ...draftContext, conversationId: "materialized-audio" } },
+    pendingConversationSwitchId: "materialized-audio" }));
+  expect(cancel).not.toHaveBeenCalled();
+  act(() => useAppStore.setState({ conversationId: "materialized-audio", activeConversationDraftId: null,
+    pendingConversationSwitchId: null }));
+  act(() => useAppStore.getState().updateAttachment("draft-audio", { status: "ready", conversationId: "materialized-audio" }));
+  const saved = { ...emptyConversationWorkbenchState(), ...composerDraftOf(useAppStore.getState()) };
+  act(() => useAppStore.setState({ conversationId: "next-owner", attachments: [],
+    conversationWorkbenchStates: { "materialized-audio": saved } }));
+  expect(cancel).not.toHaveBeenCalled();
+  expect(useAppStore.getState().conversationWorkbenchStates["materialized-audio"].attachments)
+    .toEqual([expect.objectContaining({ id: "draft-audio", status: "ready", conversationId: "materialized-audio" })]);
+});
+
+it.each(["unsupported", "minimal"])("omits Audio when the existing recorder is %s", mode => {
+  vi.stubGlobal("navigator", { language: navigator.language, userAgent: navigator.userAgent, platform: navigator.platform,
+    mediaDevices: { getUserMedia: vi.fn() } });
+  vi.stubGlobal("MediaRecorder", mode === "unsupported" ? undefined : class Recorder {});
+  render(<FooterRow minimal={mode === "minimal"} sendState="idle" onSend={() => {}} />);
+  fireEvent.click(screen.getByRole("button", { name: "添加文件等内容" }));
+  expect(screen.queryByRole("menuitem", { name: /^音频/ })).toBeNull();
+});
 
 it.each(["code", "cowork"] as const)("filters a real %s synthetic query without deleting the collapsed original selection, then clears only the chosen action range", async mode => {
   const original = "prefix untouched suffix";

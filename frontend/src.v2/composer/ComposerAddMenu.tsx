@@ -1,6 +1,6 @@
 import { useI18n } from "../i18n";
 import { useEffect, useRef } from "react";
-import { Image, Mic, Pencil } from "../lib/icons";
+import { Pencil } from "../lib/icons";
 import { PromptSourceIcon } from "../lib/prompt-source-icons";
 import { useAppStore } from "../stores";
 import { MenuOverlay, type ComposerMenuLeadingItem } from "./MenuOverlay";
@@ -8,7 +8,19 @@ import type { InlineComposerReference } from "./composer-references";
 import type { ComposerSuggestionSource } from "./RichComposerEditor";
 import type { PluginContextRef } from "../stores/types";
 
-export function ComposerAddMenu({ workspaceRoot, planMode, planAvailable, showGoal, goalAvailable, onFiles, onPhotos, onSketch, onRecordAudio, onRemoteFiles, onCaptureAppshot, onReferenceThread, onGoal, onPlan, onPlugin, onClose,
+// Codex context-action:record-audio uses wavelength-light-20 (hyKV.C).
+const RecordAudioIcon = () => (
+  <svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true" data-source-icon="wavelength-light-20">
+    <path d="M6.67188 2.67188c0.35937 0 0.65625 0.29687 0.65625 0.65625v13.34375c0 0.35937-0.29688 0.65625-0.65625 0.65625-0.375 0-0.67188-0.29688-0.67188-0.65625v-13.34375c0-0.35938 0.29688-0.65625 0.67188-0.65625z" fill="currentColor" />
+    <path d="M13.32813 4.32813c0.375 0 0.67187 0.3125 0.67187 0.67187v10c0 0.375-0.29687 0.67188-0.67187 0.67188-0.35938 0-0.65625-0.29688-0.67187-0.67188v-10c0-0.35937 0.29687-0.67187 0.65625-0.67187z" fill="currentColor" />
+    <path d="M10 6c0.375 0 0.67188 0.29688 0.67188 0.67188v6.65625c0 0.375-0.29688 0.67187-0.67188 0.67187-0.35937 0-0.67187-0.29688-0.67187-0.67187v-6.65625c0-0.375 0.3125-0.67188 0.67187-0.67188z" fill="currentColor" />
+    <path d="M3.32813 7.67188c0.375 0 0.67187 0.3125 0.67187 0.67187v3.3125c0 0.375-0.29687 0.67188-0.67187 0.67188-0.35938 0-0.65625-0.29688-0.65625-0.67187v-3.3125c0-0.35937 0.29687-0.67187 0.65625-0.67187z" fill="currentColor" />
+    <path d="M16.67188 7.67188c0.35937 0 0.65625 0.3125 0.65625 0.67187v3.3125c0 0.375-0.29688 0.67188-0.65625 0.67188-0.375 0-0.67188-0.29688-0.67188-0.67188v-3.3125c0-0.35937 0.29688-0.67187 0.67188-0.67187z" fill="currentColor" />
+  </svg>
+);
+
+
+export function ComposerAddMenu({ workspaceRoot, planMode, planAvailable, showGoal, goalAvailable, onFiles, onSketch, onRecordAudio, onRemoteFiles, onCaptureAppshot, onReferenceThread, onGoal, onPlan, onPlugin, onClose,
   query = "", source, composing = false, ownerKey, placement = "above", onSelectContext, onClearSuggestion, onSourceChange }: {
   workspaceRoot: string;
   planMode: boolean;
@@ -16,7 +28,6 @@ export function ComposerAddMenu({ workspaceRoot, planMode, planAvailable, showGo
   showGoal: boolean;
   goalAvailable: boolean;
   onFiles: () => void;
-  onPhotos?: () => void;
   onSketch?: () => void;
   onRecordAudio?: () => void;
   onRemoteFiles?: () => void;
@@ -63,20 +74,14 @@ export function ComposerAddMenu({ workspaceRoot, planMode, planAvailable, showGo
   const leadingItems: ComposerMenuLeadingItem[] = source ? [] : [
     { type: "action", key: "context-action:pick-local-files", id: "files", label: tr("文件和文件夹"),
       searchTerms: ["files", "folders"], icon: <PromptSourceIcon icon="paperclip" />, action: onFiles },
-    ...onPhotos ? [{ type: "action" as const, key: "context-action:add-photos", id: "photos",
-      label: isEn ? "Add photos" : "添加照片",
-      searchTerms: ["photos", "images", "pictures", "照片", "图片"],
-      icon: <Image size={15} />, action: onPhotos }] : [],
+    ...onRecordAudio ? [{ type: "action" as const, key: "context-action:record-audio", id: "audio", label: isEn ? "Audio" : "音频",
+      detail: isEn ? "Record and send audio" : "录制并发送音频",
+      searchTerms: ["audio", "record", "dictate", "音频", "录制", "录音"], icon: <RecordAudioIcon />, action: onRecordAudio }] : [],
     ...onSketch ? [{ type: "action" as const, key: "command:sketch", id: "sketch",
       label: isEn ? "Sketch" : "绘图",
       detail: isEn ? "Draw a sketch" : "绘制草图",
       searchTerms: ["draw", "drawing", "sketch", "绘图", "绘制草图"],
       icon: <Pencil size={15} />, action: onSketch }] : [],
-    ...onRecordAudio ? [{ type: "action" as const, key: "composer.recordAudio", id: "record-audio",
-      label: isEn ? "Record audio" : "录制音频",
-      detail: isEn ? "Record & attach voice clip (<= 37.5 MB)" : "录制音频附件（上限 37.5 MB）",
-      searchTerms: ["audio", "record", "voice", "mic", "录制", "音频", "语音"],
-      icon: <Mic size={15} />, action: onRecordAudio }] : [],
     ...onRemoteFiles ? [{ type: "action" as const, key: "context-action:pick-remote-files", id: "remote-files", label: tr("添加远程文件"),
       searchTerms: ["remote files"], icon: <PromptSourceIcon icon="paperclip" />, action: onRemoteFiles }] : [],
     ...onCaptureAppshot ? [{ type: "action" as const, key: "composer.captureAppshot", id: "appshot",

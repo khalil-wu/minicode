@@ -912,6 +912,8 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
       }
     })().catch((error) => pushToast(error instanceof Error ? error.message : String(error), "error"));
   };
+  const audioRecordingAvailable = !minimal && typeof navigator !== "undefined"
+    && typeof navigator.mediaDevices?.getUserMedia === "function" && typeof MediaRecorder !== "undefined";
   const appshotMenuAvailable = isDesktop() && typeof desktop()?.appshots?.capture === "function";
 
   return (
@@ -919,9 +921,8 @@ export const FooterRow = memo(({ sendState, isStopping = false, submitting = fal
       {addOpen && <LazyComposerAddMenu key={contextSuggestions?.ownerKey} workspaceRoot={workingDirectory} planMode={agentMode === "plan"} planAvailable={!modeControlsBusy}
         showGoal={capabilityFeatureEnabled(runtimeCapabilities, "goals")} goalAvailable={!modeControlsBusy}
         onFiles={openFilePicker}
-        onPhotos={() => window.dispatchEvent(new Event("composer:add-photos"))}
         onSketch={() => window.dispatchEvent(new Event("composer:open-sketch"))}
-        onRecordAudio={() => window.dispatchEvent(new Event("composer:toggle-audio-record"))}
+        onRecordAudio={audioRecordingAvailable ? () => window.dispatchEvent(new Event("composer:toggle-audio-record")) : undefined}
         onRemoteFiles={remoteHost ? () => void openRemoteFilePicker() : undefined}
         onCaptureAppshot={appshotMenuAvailable ? captureAppshotFromMenu : undefined}
         onReferenceThread={() => window.dispatchEvent(new Event("composer:open-thread-reference-picker"))}

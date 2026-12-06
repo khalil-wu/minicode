@@ -632,6 +632,38 @@ describe("composer uploads", () => {
     expect(mocks.uploadAttachment).not.toHaveBeenCalled();
   });
 
+  it("uploads recorded audio with its captured owner and deletes a late artifact after navigation cancels the upload", async () => {
+    useAppStore.setState({ conversationId: "audio-owner", activeConversationDraftId: null, pendingConversationSwitchId: null,
+      composerDraftsReady: true, workingDirectory: "/repo/audio", attachments: [], draft: "Original audio draft",
+      conversations: [{ id: "audio-owner", title: "Original audio chat", workspaceRoot: "/repo/audio" }] });
+    const file = new File(["original recorded bytes"], "recording.webm", { type: "audio/webm" });
+    let finish!: (value: unknown) => void;
+    let options!: { signal: AbortSignal; workspaceRoot: string; onProgress: (progress: number, phase: string) => void };
+    mocks.uploadAttachment.mockImplementationOnce((_session, _owner, _file, actualOptions) => {
+      options = actualOptions;
+      return new Promise(resolve => { finish = resolve; });
+    });
+    const cancel = uploadComposerFiles([file], undefined, captureComposerOwner());
+    await waitFor(() => expect(mocks.uploadAttachment).toHaveBeenCalledOnce());
+    expect(mocks.uploadAttachment.mock.calls[0].slice(0, 3)).toEqual(["session-1", "audio-owner", file]);
+    expect(options.workspaceRoot).toBe("/repo/audio");
+    const id = useAppStore.getState().attachments[0].id;
+    useAppStore.getState().snapshotWorkbenchState();
+    const unrelated = { id: "new-owner-file", name: "keep.txt", type: "text/plain", size: 4, status: "ready" as const };
+    useAppStore.setState({ conversationId: "next-audio-owner", workingDirectory: "/repo/next", draft: "New owner draft", attachments: [unrelated] });
+    cancel();
+    useAppStore.getState().removeAttachment(id);
+    expect(options.signal.aborted).toBe(true);
+    options.onProgress(95, "processing");
+    finish({ conversation_id: "audio-owner", artifact_id: "late-recorded-audio", file_name: "recording.webm",
+      attachment: { artifact_id: "late-recorded-audio", file_name: "recording.webm", media_type: "audio/webm", kind: "file" } });
+    await waitFor(() => expect(mocks.deleteUploadedAttachment).toHaveBeenCalledWith("session-1", "audio-owner", "late-recorded-audio",
+      { workspaceRoot: "/repo/audio" }));
+    expect(useAppStore.getState()).toMatchObject({ conversationId: "next-audio-owner", workingDirectory: "/repo/next", draft: "New owner draft",
+      attachments: [unrelated] });
+    expect(useAppStore.getState().conversationWorkbenchStates["audio-owner"].attachments).toEqual([]);
+  });
+
   it("WSSTREAM-08: deletes server-side uploaded attachment when draft attachment is cancelled or late upload completes after cancel", async () => {
     useAppStore.setState({
       conversationId: "conv-delete-attach",

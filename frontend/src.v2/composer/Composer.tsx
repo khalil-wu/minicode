@@ -40,7 +40,7 @@ import {
   readPromptHistoryEntries,
   type PromptHistoryEntry,
 } from "./prompt-history";
-import { uploadComposerFiles, acceptAttachmentConversationOwner, deleteDraftUploadedAttachment } from "./uploads";
+import { uploadComposerFiles, captureComposerOwner, findComposerAttachment, acceptAttachmentConversationOwner, deleteDraftUploadedAttachment, type CapturedComposerOwner } from "./uploads";
 import {
   detectComposerDragKind,
   parseDraggedThreadPayload,
@@ -196,6 +196,19 @@ function parseHttpOrigin(raw: unknown): { origin: string; host: string } | null 
 }
 
 const AUDIO_RECORDING_MAX_BYTES = Math.floor(37.5 * 1024 * 1024);
+const audioOwnerIsCurrent = (owner: CapturedComposerOwner, allowMaterialization = false) => {
+  const state = useAppStore.getState();
+  if (!workspaceRootsEqual(state.workingDirectory, owner.workspaceRoot)) return false;
+  const materializedConversationId = owner.draftId ? state.conversationDrafts[owner.draftId]?.conversationId : undefined;
+  const conversationId = owner.conversationId || (allowMaterialization ? materializedConversationId : "");
+  const sameDraft = state.activeConversationDraftId === owner.draftId;
+  if (state.pendingConversationSwitchId && !(allowMaterialization && owner.draftId && sameDraft
+    && state.pendingConversationSwitchId === materializedConversationId)) return false;
+  return ((state.conversationId || "") === owner.conversationId && sameDraft)
+    || Boolean(allowMaterialization && conversationId && state.conversationId === conversationId
+      && (!state.activeConversationDraftId || sameDraft));
+};
+type AudioUpload = { owner: CapturedComposerOwner; ids: string[]; cancel: () => void };
 const WORKTREE_TIP_DISMISSED_KEY = "minicode:worktree-tip-dismissed:v1";
 const LEGACY_WSL_PATH_RE = /^(?:\\\\|\/\/)wsl(?:\$|\.localhost)[\\/]/i;
 const selectedContextReferences = (state: Pick<AppStore, "richDraft" | "selectedMentions" | "selectedSkills" | "attachments">) => [
@@ -2147,7 +2160,23 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     return () => window.removeEventListener("composer:insert-text", onInsertText);
   }, []);
 
+  const audioRecordRequestIdRef = useRef(0);
+  const audioMountedRef = useRef(true);
+  const audioOwnerRef = useRef<CapturedComposerOwner | null>(null);
+  const audioUploadsRef = useRef(new Set<AudioUpload>());
+
+  const cancelAudioUpload = useCallback((upload: AudioUpload) => {
+    audioUploadsRef.current.delete(upload);
+    const pendingIds = upload.ids.filter(id => findComposerAttachment(id)?.status === "uploading");
+    upload.cancel();
+    pendingIds.forEach(id => useAppStore.getState().removeAttachment(id));
+  }, []);
+
   const stopAudioRecording = useCallback((attach: boolean) => {
+    if (!attach) {
+      audioRecordRequestIdRef.current += 1;
+      audioOwnerRef.current = null;
+    }
     const recorder = mediaRecorderRef.current;
     mediaRecorderRef.current = null;
     if (recorder && recorder.state !== "inactive") {
@@ -2175,18 +2204,32 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
       pushToast(isEn ? "Audio recording is not supported in this environment." : "当前环境不支持音频录制。", "warning");
       return;
     }
+    if (useAppStore.getState().pendingConversationSwitchId) return;
+    stopAudioRecording(false);
+    const owner = captureComposerOwner();
+    audioOwnerRef.current = owner;
+    const requestId = ++audioRecordRequestIdRef.current;
+    const requestIsCurrent = () => audioMountedRef.current && requestId === audioRecordRequestIdRef.current
+      && audioOwnerRef.current === owner && audioOwnerIsCurrent(owner);
     void navigator.mediaDevices.getUserMedia({ audio: true }).then((stream) => {
+      if (!requestIsCurrent()) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
       audioStreamRef.current = stream;
       audioChunksRef.current = [];
       const mimeType = MediaRecorder.isTypeSupported("audio/webm") ? "audio/webm" : "";
       const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
       mediaRecorderRef.current = recorder;
       recorder.ondataavailable = (ev) => {
-        if (ev.data && ev.data.size > 0) audioChunksRef.current.push(ev.data);
+        if (requestIsCurrent() && ev.data && ev.data.size > 0) audioChunksRef.current.push(ev.data);
       };
       recorder.onstop = () => {
+        if (!requestIsCurrent()) return;
         stream.getTracks().forEach((track) => track.stop());
+        mediaRecorderRef.current = null;
         audioStreamRef.current = null;
+        audioOwnerRef.current = null;
         setAudioRecordingState({ active: false, elapsedSec: 0 });
         const blob = new Blob(audioChunksRef.current, { type: mimeType || "audio/webm" });
         audioChunksRef.current = [];
@@ -2202,18 +2245,41 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
           return;
         }
         const ext = (mimeType || "audio/webm").includes("mp4") ? "m4a" : "webm";
-        const file = new File([blob], `录音.${ext}`, { type: mimeType || "audio/webm" });
-        uploadComposerFiles([file]);
+        const file = new File([blob], isEn ? `recording.${ext}` : `录音.${ext}`, { type: mimeType || "audio/webm" });
+        const previousIds = new Set(useAppStore.getState().attachments.map(attachment => attachment.id));
+        const cancel = uploadComposerFiles([file], undefined, owner);
+        const ids = useAppStore.getState().attachments
+          .filter(attachment => !previousIds.has(attachment.id) && attachment.status === "uploading")
+          .map(attachment => attachment.id);
+        if (ids.length > 0) {
+          const upload = { owner, ids, cancel };
+          audioUploadsRef.current.add(upload);
+          if (!audioOwnerIsCurrent(owner, true)) cancelAudioUpload(upload);
+        }
       };
       recorder.start();
       setAudioRecordingState({ active: true, elapsedSec: 0 });
     }).catch((error: unknown) => {
+      if (!requestIsCurrent()) return;
+      stopAudioRecording(false);
       pushToast(
         error instanceof Error ? error.message : (isEn ? "Microphone permission denied." : "无法访问麦克风，请检查系统权限。"),
         "error",
       );
     });
-  }, [locale, stopAudioRecording]);
+  }, [cancelAudioUpload, locale, stopAudioRecording]);
+
+  useEffect(() => useAppStore.subscribe(() => {
+    const owner = audioOwnerRef.current;
+    if (owner && !audioOwnerIsCurrent(owner)) stopAudioRecording(false);
+    for (const upload of audioUploadsRef.current) {
+      const attachments = upload.ids.map(findComposerAttachment);
+      const pending = attachments.some(attachment => attachment?.status === "uploading");
+      if (attachments.some(attachment => !attachment)) cancelAudioUpload(upload);
+      else if (!pending) audioUploadsRef.current.delete(upload);
+      else if (!audioOwnerIsCurrent(upload.owner, true)) cancelAudioUpload(upload);
+    }
+  }), [cancelAudioUpload, stopAudioRecording]);
 
   useEffect(() => {
     if (!audioRecordingState.active) return;
@@ -2223,7 +2289,14 @@ export const Composer = ({ minimal = false }: { minimal?: boolean } = {}) => {
     return () => window.clearInterval(timer);
   }, [audioRecordingState.active]);
 
-  useEffect(() => () => { stopAudioRecording(false); }, [stopAudioRecording]);
+  useEffect(() => {
+    audioMountedRef.current = true;
+    return () => {
+      audioMountedRef.current = false;
+      stopAudioRecording(false);
+      for (const upload of audioUploadsRef.current) cancelAudioUpload(upload);
+    };
+  }, [cancelAudioUpload, stopAudioRecording]);
 
   useEffect(() => {
     setActiveSlashCard(null);
