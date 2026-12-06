@@ -88,7 +88,10 @@ async def prepare_thread_environments(*, manager, defaults, cwd_uri: str,
         workspace_root_uris: tuple[str, ...], owner: ThreadEnvironments | None = None,
         requests: tuple[TurnEnvironmentRequest, ...] | None = None, inherited=None,
         manager_lease: EnvironmentManagerLease | None = None,
-        selected_capability_roots: tuple[dict, ...] = (), project_source_cwd: str | None = None) -> ThreadEnvironments:
+        selected_capability_roots: tuple[dict, ...] = (), project_source_cwd: str | None = None,
+        configured_requests: tuple[TurnEnvironmentRequest, ...] | None = None,
+        update_configured: bool = False) -> ThreadEnvironments:
+    created_owner = owner is None
     if owner is None:
         owner = ThreadEnvironments(manager, defaults, resolve_config=resolve_environment_config,
             inherited=inherited, manager_lease=manager_lease.clone() if manager_lease is not None else None,
@@ -108,7 +111,15 @@ async def prepare_thread_environments(*, manager, defaults, cwd_uri: str,
     if inherited is None and (requests is None or all(request.config.kind == "FromThread" for request in requests)):
         owner.project_source_cwd = project_source_cwd
     if requests is not None:
-        await owner.update_selections(TurnEnvironmentSelection.from_request(request) for request in requests)
+        sync_configured = update_configured or (created_owner and configured_requests is None)
+        await owner.update_selections(
+            (TurnEnvironmentSelection.from_request(request) for request in requests),
+            update_configured=sync_configured,
+        )
+    if configured_requests is not None:
+        await owner.update_configured_selections(
+            TurnEnvironmentSelection.from_request(request) for request in configured_requests
+        )
     return owner
 
 

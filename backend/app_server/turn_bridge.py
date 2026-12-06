@@ -1065,6 +1065,8 @@ def build_v2_tool_item(
     mcp_app_resource_uri: str | None = None,
     image_generation: Mapping[str, Any] | None = None,
     dynamic_content_items: list[Mapping[str, Any]] | None = None,
+    dynamic_namespace: str | None = None,
+    dynamic_tool_name: str | None = None,
 ) -> dict[str, Any]:
     """Build a valid Codex v2 ThreadItem payload for live events and thread history."""
     item_id = str(call_id or "").strip() or f"tool_{uuid.uuid4().hex[:8]}"
@@ -1337,11 +1339,21 @@ def build_v2_tool_item(
                 item["inputImages"] = normalized_inputs
         return item
 
+    resolved_dynamic_ns = (
+        str(dynamic_namespace).strip()
+        if isinstance(dynamic_namespace, str) and dynamic_namespace.strip()
+        else None
+    )
+    resolved_dynamic_tool = (
+        str(dynamic_tool_name).strip()
+        if isinstance(dynamic_tool_name, str) and dynamic_tool_name.strip()
+        else name
+    )
     item = {
         "id": item_id,
         "type": "dynamicToolCall",
-        "namespace": arg_map.get("namespace") if isinstance(arg_map.get("namespace"), str) else None,
-        "tool": name,
+        "namespace": resolved_dynamic_ns,
+        "tool": resolved_dynamic_tool,
         "arguments": arg_map,
         "status": status,
         "contentItems": None,
@@ -1459,7 +1471,9 @@ def build_restored_context_builder(
         if not isinstance(msg, dict):
             continue
         role = str(msg.get("role") or "").strip().lower()
-        if role not in {"user", "assistant"}:
+        if role not in {"user", "assistant", "developer"}:
+            continue
+        if role == "developer" and msg.get("client_authored") is not True:
             continue
         content = str(msg.get("content") or "")
         if role == "assistant":
@@ -1474,11 +1488,16 @@ def build_restored_context_builder(
                 content = f"{content}\n{summary_block}".strip() if content.strip() else summary_block
         if not content:
             continue
-        synthesized.append({
+        entry: dict[str, Any] = {
             "role": role,
             "content": content,
             "is_user_input": role == "user",
-        })
+        }
+        if role == "developer" and msg.get("client_authored") is True:
+            entry["client_authored"] = True
+            entry["content_kind"] = "client_injected"
+            entry["content_metadata"] = {"client_authored": True}
+        synthesized.append(entry)
 
     if synthesized:
         snapshot["history"] = synthesized
@@ -1930,14 +1949,60 @@ def validate_turn_settings_fields(params: Mapping[str, Any]) -> dict[str, Any]:
     return out
 
 
+def parse_turn_environment_requests(
+    raw_envs: Any,
+    *,
+    default_cwd_uri: str,
+) -> tuple[Any, ...]:
+    """Parse normalized AppServer environment entries into TurnEnvironmentRequest objects."""
+    from backend.agent.environment_selection import TurnEnvironmentRequest
+
+    if not isinstance(raw_envs, list):
+        return ()
+    parsed: list[TurnEnvironmentRequest] = []
+    for entry in raw_envs:
+        if not isinstance(entry, Mapping):
+            continue
+        env_id = str(entry.get("environment_id") or entry.get("environmentId") or "").strip()
+        if not env_id:
+            continue
+        env_cwd = str(entry.get("cwd") or default_cwd_uri).strip() or default_cwd_uri
+        raw_roots = entry.get("workspace_roots")
+        if raw_roots is None:
+            raw_roots = entry.get("workspaceRoots")
+        env_roots = (
+            tuple(str(r) for r in raw_roots if isinstance(r, str) and r.strip())
+            if isinstance(raw_roots, list)
+            else (env_cwd,)
+        )
+        parsed.append(
+            TurnEnvironmentRequest(
+                environment_id=env_id,
+                cwd=env_cwd,
+                workspace_roots=env_roots,
+            )
+        )
+    return tuple(parsed)
+
+
 def response_item_to_llm_message_and_v2(
     item: Mapping[str, Any],
+    *,
+    retain_client_developer_messages: bool | None = None,
 ) -> tuple[Any, dict[str, Any] | None]:
     """Convert one validated Responses API ResponseItem into an LLMMessage and optional v2 ThreadItem."""
     from backend.llm.base import LLMMessage
 
     itype = str(item.get("type") or "").strip()
     raw_copy = copy.deepcopy(dict(item))
+    item_meta = raw_copy.pop("metadata", None)
+    meta_dict = item_meta if isinstance(item_meta, Mapping) else {}
+    explicit_client_authored = bool(
+        item.get("client_authored") is True
+        or item.get("clientAuthored") is True
+        or meta_dict.get("client_authored") is True
+        or meta_dict.get("clientAuthored") is True
+    )
     if itype == "message":
         role = str(item.get("role") or "user").strip()
         raw_content = item.get("content")
@@ -1960,14 +2025,17 @@ def response_item_to_llm_message_and_v2(
                     if url:
                         v2_content.append({"type": "image", "url": url})
         text_joined = "\n".join(p for p in text_parts if p)
+        mark_dev_client_authored = role == "developer" and (
+            explicit_client_authored or retain_client_developer_messages is not False
+        )
         msg = LLMMessage(
             role=role,
             content=text_joined,
             provider_items=[raw_copy],
             is_user_input=(role == "user"),
             content_kind="client_injected" if role == "developer" else "",
-            content_metadata={"client_authored": True} if role == "developer" else {},
-            client_authored=(role == "developer"),
+            content_metadata={"client_authored": True} if mark_dev_client_authored else {},
+            client_authored=mark_dev_client_authored or (explicit_client_authored and role != "developer"),
         )
         v2_item: dict[str, Any] | None = None
         item_id = str(item.get("id") or f"item_{uuid.uuid4().hex[:12]}").strip()
@@ -2015,7 +2083,7 @@ def response_item_to_llm_message_and_v2(
             name=item_name,
             tool_call_id=call_id or None,
             provider_items=[raw_copy],
-            client_authored=bool(item.get("client_authored") or item.get("retain")),
+            client_authored=bool(explicit_client_authored or item.get("retain")),
         )
         v2_output_item = build_v2_function_call_output_item(
             str(item.get("id") or call_id or f"fco_{uuid.uuid4().hex[:12]}"),
@@ -2720,7 +2788,11 @@ def _minicode_approval_to_codex_request(
             extra_meta=extra_meta,
         )
         return "mcpServer/elicitation/request", payload
-    raw_command = args.get("display_command") if args.get("display_command") is not None else args.get("command")
+    raw_command = (
+        args.get("display_command")
+        if args.get("display_command") is not None
+        else (args.get("command") if args.get("command") is not None else args.get("cmd"))
+    )
     if isinstance(raw_command, list):
         command_str = " ".join(str(part) for part in raw_command)
     else:
@@ -2731,7 +2803,7 @@ def _minicode_approval_to_codex_request(
         "itemId": request_id,
         "startedAtMs": started_at_ms,
         "command": command_str,
-        "cwd": str(args.get("cwd") or ""),
+        "cwd": str(args.get("cwd") or args.get("workdir") or ""),
         "reason": str(args.get("reason") or ""),
     }
     if args.get("approval_id"):
@@ -2809,6 +2881,7 @@ def _validate_dynamic_tool_function(
     entry: Mapping[str, Any],
     *,
     namespace: str | None,
+    namespace_description: str | None = None,
     seen_names: set[str],
     allow_legacy_expose: bool = False,
 ) -> dict[str, Any]:
@@ -2852,6 +2925,8 @@ def _validate_dynamic_tool_function(
     }
     if namespace is not None:
         spec_entry["namespace"] = namespace
+        if namespace_description is not None:
+            spec_entry["namespaceDescription"] = namespace_description
     if defer_loading:
         spec_entry["deferLoading"] = True
     return spec_entry
@@ -2921,7 +2996,12 @@ def normalize_dynamic_tools(raw_tools: Any) -> list[dict[str, Any]]:
                     if not isinstance(sub, Mapping) or str(sub.get("type") or "").strip() != "function":
                         raise ValueError(f"dynamic tool namespace {ns} tools must be function objects")
                     normalized.append(
-                        _validate_dynamic_tool_function(sub, namespace=ns, seen_names=seen_names)
+                        _validate_dynamic_tool_function(
+                            sub,
+                            namespace=ns,
+                            namespace_description=ns_desc,
+                            seen_names=seen_names,
+                        )
                     )
             else:
                 raise ValueError(f"Unsupported dynamicTools entry type: {entry_type!r}")
@@ -2935,10 +3015,26 @@ def normalize_dynamic_tools(raw_tools: Any) -> list[dict[str, Any]]:
                 raise ValueError("dynamic tool namespace must be a string")
             if raw_ns != "":
                 namespace = _validate_dynamic_tool_namespace(raw_ns)
+        legacy_ns_desc: str | None = None
+        if namespace is not None:
+            raw_legacy_ns_desc = (
+                entry.get("namespaceDescription")
+                if "namespaceDescription" in entry
+                else entry.get("namespace_description")
+            )
+            if raw_legacy_ns_desc is not None:
+                if not isinstance(raw_legacy_ns_desc, str):
+                    raise ValueError("dynamic tool namespace description must be a string")
+                if len(raw_legacy_ns_desc) > _DYNAMIC_TOOL_NAMESPACE_DESCRIPTION_MAX_LEN:
+                    raise ValueError(
+                        f"dynamic tool namespace description must be at most {_DYNAMIC_TOOL_NAMESPACE_DESCRIPTION_MAX_LEN} characters"
+                    )
+                legacy_ns_desc = raw_legacy_ns_desc
         normalized.append(
             _validate_dynamic_tool_function(
                 entry,
                 namespace=namespace,
+                namespace_description=legacy_ns_desc,
                 seen_names=seen_names,
                 allow_legacy_expose=True,
             )
@@ -3023,28 +3119,58 @@ def _create_app_server_dynamic_tool(
     active_turn: ActiveTurn,
     safe_notify: Callable[[str, dict[str, Any]], Any],
 ) -> Any:
-    from backend.tools.base import BaseTool, PermissionLevel, ToolResult, ToolSchema
+    from backend.tools.base import (
+        BaseTool,
+        PermissionLevel,
+        ToolResult,
+        ToolSchema,
+        default_namespace_description,
+    )
     from backend.tools.contracts import ToolSpec
 
     raw_name = str(spec["name"])
     namespace = str(spec.get("namespace") or "").strip() or None
     reg_name = f"{namespace}__{raw_name}" if namespace else raw_name
     tool_description = str(spec.get("description") or "")
+    raw_ns_desc = (
+        spec.get("namespaceDescription")
+        if "namespaceDescription" in spec
+        else spec.get("namespace_description")
+    )
+    if namespace is not None:
+        namespace_description = (
+            raw_ns_desc
+            if isinstance(raw_ns_desc, str) and raw_ns_desc.strip()
+            else default_namespace_description(namespace)
+        )
+    else:
+        namespace_description = ""
     input_schema = copy.deepcopy(dict(spec.get("inputSchema") or {"type": "object", "properties": {}}))
     is_deferred = bool(spec.get("deferLoading") or spec.get("defer_loading"))
+    identity_payload = {"namespace": namespace, "tool": raw_name}
 
     class _DynamicClientTool(BaseTool):
         name = reg_name
         description = tool_description
         permission = PermissionLevel.AUTO
         read_only = False
+        supports_parallel_tool_calls = True
+        idempotent = False
+        third_party = True
+        is_dynamic_tool = True
+        dynamic_namespace = namespace
+        dynamic_tool_name = raw_name
+        model_namespace = namespace or ""
+        model_tool_name = raw_name
+        model_namespace_description = namespace_description
 
         def get_spec(self) -> ToolSpec:
             return ToolSpec(
                 name=self.name,
                 exposure="deferred" if is_deferred else "core",
                 toolset="extension",
-                namespace=namespace or "",
+                third_party=True,
+                namespace=namespace or "functions",
             )
 
         def get_schema(self) -> ToolSchema:
@@ -3053,6 +3179,7 @@ def _create_app_server_dynamic_tool(
                 description=self.description,
                 parameters=input_schema,
                 namespace=namespace or "",
+                namespace_description=namespace_description,
                 namespace_tool_name=raw_name if namespace else "",
             )
 
@@ -3064,7 +3191,10 @@ def _create_app_server_dynamic_tool(
                     is_error=True,
                     status="cancelled",
                     native_tool_output=cancel_message,
-                    runtime_metadata={"dynamic_content_items": []},
+                    runtime_metadata={
+                        "dynamic_content_items": [],
+                        "dynamic_tool_identity": dict(identity_payload),
+                    },
                 )
             call_id = str(getattr(context, "tool_call_id", "") or f"dyn_{uuid.uuid4().hex[:12]}")
             req_params: dict[str, Any] = {
@@ -3097,7 +3227,10 @@ def _create_app_server_dynamic_tool(
                         is_error=True,
                         status="cancelled",
                         native_tool_output=cancel_message,
-                        runtime_metadata={"dynamic_content_items": []},
+                        runtime_metadata={
+                            "dynamic_content_items": [],
+                            "dynamic_tool_identity": dict(identity_payload),
+                        },
                     )
                 response = req_task.result()
             except asyncio.CancelledError:
@@ -3111,7 +3244,10 @@ def _create_app_server_dynamic_tool(
                     is_error=True,
                     status="failed",
                     native_tool_output=err_msg,
-                    runtime_metadata={"dynamic_content_items": []},
+                    runtime_metadata={
+                        "dynamic_content_items": [],
+                        "dynamic_tool_identity": dict(identity_payload),
+                    },
                 )
             finally:
                 if not cancel_task.done():
@@ -3126,7 +3262,10 @@ def _create_app_server_dynamic_tool(
                     is_error=True,
                     status="failed",
                     native_tool_output=err_msg,
-                    runtime_metadata={"dynamic_content_items": []},
+                    runtime_metadata={
+                        "dynamic_content_items": [],
+                        "dynamic_tool_identity": dict(identity_payload),
+                    },
                 )
             success = bool(response.get("success", False))
             raw_items = response.get("contentItems")
@@ -3166,7 +3305,10 @@ def _create_app_server_dynamic_tool(
                 is_error=not success,
                 status="success" if success else "failed",
                 native_tool_output=native_output,
-                runtime_metadata={"dynamic_content_items": canonical_items},
+                runtime_metadata={
+                    "dynamic_content_items": canonical_items,
+                    "dynamic_tool_identity": dict(identity_payload),
+                },
             )
 
     return _DynamicClientTool()
@@ -3391,6 +3533,7 @@ async def run_thread_turn(
     emitted_plan_event_ids: set[int] = set()
     emitted_diff_event_ids: set[int] = set()
     turn_compaction_checkpoints: list[dict[str, Any]] = []
+    turn_dynamic_tool_calls: dict[str, dict[str, Any]] = {}
     thread_total_usage: dict[str, int] | None = None
     turn_step_usage_emitted = False
     active_turn.session = session
@@ -3694,6 +3837,16 @@ async def run_thread_turn(
                         ]
                         merged_cps.append(copy.deepcopy(cp))
                     exported["app_server_compaction_checkpoints"] = merged_cps[-20:]
+                if turn_dynamic_tool_calls:
+                    merged_dyn_calls: dict[str, Any] = {}
+                    existing_dyn_calls = exported.get("app_server_dynamic_tool_calls")
+                    if isinstance(existing_dyn_calls, Mapping):
+                        for k, v in existing_dyn_calls.items():
+                            if isinstance(k, str) and isinstance(v, Mapping):
+                                merged_dyn_calls[k] = copy.deepcopy(dict(v))
+                    for call_k, meta_v in turn_dynamic_tool_calls.items():
+                        merged_dyn_calls[call_k] = copy.deepcopy(meta_v)
+                    exported["app_server_dynamic_tool_calls"] = merged_dyn_calls
                 if thread_total_usage is not None:
                     exported["app_server_token_usage"] = copy.deepcopy(thread_total_usage)
                 if suspended_payload is not None:
@@ -4285,33 +4438,13 @@ async def run_thread_turn(
             else None
         )
         cwd_uri = cwd.expanduser().resolve().as_uri()
-        raw_stored_envs = stored_settings.get("environments")
+        raw_stored_envs = updated_settings.get("environments")
         turn_environment_requests: tuple[TurnEnvironmentRequest, ...] | None = None
         if isinstance(raw_stored_envs, list):
-            parsed_env_reqs: list[TurnEnvironmentRequest] = []
-            for entry in raw_stored_envs:
-                if not isinstance(entry, Mapping):
-                    continue
-                env_id = str(entry.get("environment_id") or entry.get("environmentId") or "").strip()
-                if not env_id:
-                    continue
-                env_cwd = str(entry.get("cwd") or cwd_uri).strip() or cwd_uri
-                raw_roots = entry.get("workspace_roots")
-                if raw_roots is None:
-                    raw_roots = entry.get("workspaceRoots")
-                env_roots = (
-                    tuple(str(r) for r in raw_roots if isinstance(r, str) and r.strip())
-                    if isinstance(raw_roots, list)
-                    else (env_cwd,)
-                )
-                parsed_env_reqs.append(
-                    TurnEnvironmentRequest(
-                        environment_id=env_id,
-                        cwd=env_cwd,
-                        workspace_roots=env_roots,
-                    )
-                )
-            turn_environment_requests = tuple(parsed_env_reqs)
+            turn_environment_requests = parse_turn_environment_requests(
+                raw_stored_envs,
+                default_cwd_uri=cwd_uri,
+            )
 
         skill_loader = SkillLoader(cwd)
         skill_loader._config_stack = config.config_layer_stack
@@ -4400,6 +4533,45 @@ async def run_thread_turn(
             else None,
         )
 
+        dynamic_tool_identities: dict[str, tuple[str | None, str]] = {}
+
+        def _resolve_dynamic_tool_identity(
+            registered_name: str,
+            *,
+            event_data: Mapping[str, Any] | None = None,
+            prior_entry: Mapping[str, Any] | None = None,
+        ) -> tuple[str | None, str | None, bool]:
+            if isinstance(event_data, Mapping):
+                raw_ident = event_data.get("dynamic_tool_identity")
+                if isinstance(raw_ident, Mapping):
+                    ident_tool = str(raw_ident.get("tool") or "").strip()
+                    if ident_tool:
+                        raw_ident_ns = raw_ident.get("namespace")
+                        ident_ns = str(raw_ident_ns).strip() if isinstance(raw_ident_ns, str) and raw_ident_ns.strip() else None
+                        return ident_ns, ident_tool, True
+            if isinstance(prior_entry, Mapping) and prior_entry.get("is_dynamic_tool"):
+                prior_tool = str(prior_entry.get("dynamic_tool") or "").strip() or None
+                raw_prior_ns = prior_entry.get("dynamic_namespace")
+                prior_ns = str(raw_prior_ns).strip() if isinstance(raw_prior_ns, str) and raw_prior_ns.strip() else None
+                if prior_tool:
+                    return prior_ns, prior_tool, True
+            live_rc = active_turn.run_context
+            live_reg = getattr(live_rc, "active_tool_registry", None) if live_rc is not None else None
+            for reg_candidate in (live_reg, tool_registry):
+                if reg_candidate is None:
+                    continue
+                registered_tool = reg_candidate.get_tool(registered_name)
+                if registered_tool is not None and getattr(registered_tool, "is_dynamic_tool", False):
+                    raw_ns = getattr(registered_tool, "dynamic_namespace", None)
+                    ns_val = str(raw_ns).strip() if isinstance(raw_ns, str) and raw_ns.strip() else None
+                    leaf_val = str(getattr(registered_tool, "dynamic_tool_name", "") or "").strip()
+                    if leaf_val:
+                        return ns_val, leaf_val, True
+            if registered_name in dynamic_tool_identities:
+                ident_ns, ident_tool = dynamic_tool_identities[registered_name]
+                return ident_ns, ident_tool, True
+            return None, None, False
+
         def _apply_live_dynamic_tools(raw_specs: list[dict[str, Any]]) -> None:
             targets = [tool_registry]
             live_rc = active_turn.run_context
@@ -4424,6 +4596,10 @@ async def run_thread_turn(
                     existing_owner = reg_target.get_tool_owner(dyn_tool.name)
                     if reg_target.get_tool(dyn_tool.name) is None or existing_owner == "app_server_dynamic":
                         reg_target.register(dyn_tool, replace=True, owner="app_server_dynamic")
+                        dynamic_tool_identities[dyn_tool.name] = (
+                            getattr(dyn_tool, "dynamic_namespace", None),
+                            str(getattr(dyn_tool, "dynamic_tool_name", dyn_tool.name)),
+                        )
 
         _apply_live_dynamic_tools([dict(spec) for spec in initial_dynamic_tools_specs])
         active_turn.apply_dynamic_tools = _apply_live_dynamic_tools
@@ -6004,6 +6180,16 @@ async def run_thread_turn(
                     cmd_cwd = _extract_command_presentation_cwd(data) or str(prior_entry.get("cwd") or "")
                     if cmd_cwd and not targs.get("cwd"):
                         targs["cwd"] = cmd_cwd
+                    dyn_ns, dyn_tool_name, is_dyn_tool = _resolve_dynamic_tool_identity(
+                        tname,
+                        event_data=data,
+                        prior_entry=prior_entry,
+                    )
+                    if is_dyn_tool and dyn_tool_name:
+                        turn_dynamic_tool_calls[call_id] = {
+                            "namespace": dyn_ns,
+                            "tool": dyn_tool_name,
+                        }
                     active_tool_items[call_id] = {
                         "id": call_id,
                         "name": tname,
@@ -6017,6 +6203,9 @@ async def run_thread_turn(
                         "command_actions": cmd_actions,
                         "cwd": cmd_cwd,
                         "started_at_ms": prior_entry.get("started_at_ms") or int(time.time() * 1000),
+                        "dynamic_namespace": dyn_ns,
+                        "dynamic_tool": dyn_tool_name,
+                        "is_dynamic_tool": is_dyn_tool,
                     }
                     if merged_command_id:
                         if (
@@ -6047,6 +6236,10 @@ async def run_thread_turn(
                             "summary": "",
                             "isError": False,
                         }
+                        if is_dyn_tool and dyn_tool_name:
+                            in_progress_record["dynamicTool"] = dyn_tool_name
+                            if dyn_ns is not None:
+                                in_progress_record["dynamicNamespace"] = dyn_ns
                         if cmd_actions:
                             in_progress_record["commandActions"] = copy.deepcopy(cmd_actions)
                         if cmd_cwd:
@@ -6066,6 +6259,8 @@ async def run_thread_turn(
                                 command_actions=cmd_actions,
                                 cwd=cmd_cwd or None,
                                 sender_thread_id=thread_id,
+                                dynamic_namespace=dyn_ns if is_dyn_tool else None,
+                                dynamic_tool_name=dyn_tool_name if is_dyn_tool else None,
                             )
                         )
                 elif etype == "tool_output_delta":
@@ -6272,6 +6467,11 @@ async def run_thread_turn(
                             else (data.get("content_items") if isinstance(data.get("content_items"), list) else None)
                         )
                     )
+                    res_dyn_ns, res_dyn_tool, res_is_dyn = _resolve_dynamic_tool_identity(
+                        tname,
+                        event_data=data,
+                        prior_entry=prior,
+                    )
                     is_image_view = v2_item_type == "imageView"
                     if is_image_view and not is_error:
                         resolved_path = _extract_image_view_path(targs, data, output_text)
@@ -6288,6 +6488,17 @@ async def run_thread_turn(
                         "summary": output_text,
                         "isError": is_error,
                     }
+                    if res_is_dyn and res_dyn_tool:
+                        call_record["dynamicTool"] = res_dyn_tool
+                        if res_dyn_ns is not None:
+                            call_record["dynamicNamespace"] = res_dyn_ns
+                        dyn_meta: dict[str, Any] = {
+                            "namespace": res_dyn_ns,
+                            "tool": res_dyn_tool,
+                        }
+                        if raw_dynamic_content_items is not None:
+                            dyn_meta["contentItems"] = _normalize_dynamic_content_items(raw_dynamic_content_items)
+                        turn_dynamic_tool_calls[call_id] = dyn_meta
                     if v2_item_type == "fileChange" and isinstance(data.get("diff"), Mapping):
                         call_record["diff"] = copy.deepcopy(dict(data["diff"]))
                     if result_cmd_actions:
@@ -6363,6 +6574,8 @@ async def run_thread_turn(
                                 mcp_app_resource_uri=raw_mcp_app_resource_uri,
                                 image_generation=raw_image_generation,
                                 dynamic_content_items=raw_dynamic_content_items,
+                                dynamic_namespace=res_dyn_ns if res_is_dyn else None,
+                                dynamic_tool_name=res_dyn_tool if res_is_dyn else None,
                             )
                         )
                 elif etype == "turn.diff.updated":
@@ -6881,6 +7094,10 @@ async def run_thread_turn(
                     pending_visibility = str(pending_entry.get("visibility") or "").strip().lower()
                     pending_private_only = bool(pending_entry.get("private_model_only"))
                     pending_hidden = bool(pending_entry.get("hidden"))
+                    pending_dyn_ns, pending_dyn_tool, pending_is_dyn = _resolve_dynamic_tool_identity(
+                        pending_name,
+                        prior_entry=pending_entry,
+                    )
                     interrupted_record: dict[str, Any] = {
                         "id": pending_call_id,
                         "name": pending_name,
@@ -6889,6 +7106,14 @@ async def run_thread_turn(
                         "summary": pending_output,
                         "isError": True,
                     }
+                    if pending_is_dyn and pending_dyn_tool:
+                        interrupted_record["dynamicTool"] = pending_dyn_tool
+                        if pending_dyn_ns is not None:
+                            interrupted_record["dynamicNamespace"] = pending_dyn_ns
+                        turn_dynamic_tool_calls[pending_call_id] = {
+                            "namespace": pending_dyn_ns,
+                            "tool": pending_dyn_tool,
+                        }
                     if pending_cmd_actions:
                         interrupted_record["commandActions"] = copy.deepcopy(pending_cmd_actions)
                     if pending_cmd_cwd:
@@ -6911,6 +7136,9 @@ async def run_thread_turn(
                                 command_actions=pending_cmd_actions,
                                 cwd=pending_cmd_cwd or None,
                                 sender_thread_id=thread_id,
+                                dynamic_content_items=[] if pending_is_dyn else None,
+                                dynamic_namespace=pending_dyn_ns if pending_is_dyn else None,
+                                dynamic_tool_name=pending_dyn_tool if pending_is_dyn else None,
                             ),
                             safe=True,
                         )

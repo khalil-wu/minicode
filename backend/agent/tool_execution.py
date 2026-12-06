@@ -8,6 +8,7 @@ import difflib
 import hashlib
 import json
 import logging
+import os
 import time
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import asdict, dataclass, replace
@@ -167,6 +168,20 @@ def _bind_final_tool_request(
 ) -> None:
     request.apply(tc)
     setattr(tc, "_final_tool_request", request)
+    if (
+        request.exec_policy is not None
+        and "command" not in request.arguments
+        and getattr(tc, "_command_presentation", None) is None
+    ):
+        setattr(
+            tc,
+            "_command_presentation",
+            {
+                "command": str(request.arguments.get("cmd") or ""),
+                "cwd": str(request.exec_policy.command.cwd),
+                "started_at_ms": int(time.time() * 1000),
+            },
+        )
     setattr(tc, "_final_request_digest", request.digest)
 
 
@@ -760,6 +775,27 @@ def _tool_call_is_read_only(tc: ToolCallEvent, tool_registry: ToolRegistry, *, t
     return not _tool_mutates(tc.name, tool_registry, tc.arguments, tool=_tool_for_call(tc, tool_registry))
 
 
+def _tool_call_supports_parallel(tc: ToolCallEvent, tool_registry: ToolRegistry, *, tool=None) -> bool:
+    """Return whether this invocation acquires the shared parallel gate lease.
+
+    Mirrors ``codex-rs/core/src/tools/parallel.rs:291-307`` where parallel
+    dispatch is governed by ``supports_parallel_tool_calls`` rather than
+    read-only side-effect classification.
+    """
+    tool = tool if tool is not None else _tool_for_call(tc, tool_registry)
+    if tool is not None:
+        try:
+            return bool(tool.is_concurrency_safe(tc.arguments))
+        except Exception:
+            logger.warning(
+                "Tool parallel classification failed; executing exclusively: %s",
+                tc.name,
+                exc_info=True,
+            )
+            return False
+    return False
+
+
 def _resolve_workspace_path_for_scope(
     raw_path: str, tool_ctx: ToolExecutionContext
 ) -> Path:
@@ -1268,7 +1304,7 @@ async def run_tool(
     gate = tool_ctx.run_context.tool_execution_gate if tool_ctx.run_context is not None else None
     tool = _tool_for_call(tc, tool_registry)
     if gate is not None and (tool is None or not tool.orchestrates_tools):
-        async with gate.hold(read_only=_tool_call_is_read_only(tc, tool_registry)):
+        async with gate.hold(parallel=_tool_call_supports_parallel(tc, tool_registry, tool=tool)):
             return await _run_authorized_tool(tc, tool_registry, tool_ctx, initial_permission, hook_mgr)
     return await _run_authorized_tool(tc, tool_registry, tool_ctx, initial_permission, hook_mgr)
 
@@ -1414,6 +1450,7 @@ async def _run_authorized_tool(
 
     terminal_hook = result.runtime_metadata.get("terminal_hook")
     hook_name, hook_input = _tool_hook_request(tc)
+    hook_tool_cwd = _tool_hook_cwd(tc, tool_ctx)
     hook_call_id = tc.id
     hook_output = result.runtime_metadata.get("hook_output", result.content or "")
     hook_ready = tc.name != "tool_wait" and tc.native_type != "tool_search_call"
@@ -1423,20 +1460,29 @@ async def _run_authorized_tool(
         if hook_ready:
             hook_name = terminal_hook["tool_name"]
             hook_input = terminal_hook["tool_input"]
+            hook_tool_cwd = terminal_hook.get("tool_cwd")
             hook_call_id = terminal_hook["tool_use_id"]
             hook_output = terminal_hook["output"]
             hook_success = True
-    elif tc.name == "run_command":
-        hook_success = result.runtime_metadata.get("command_completed", False)
+    elif tc.name in {"run_command", "exec_command"}:
+        if result.runtime_metadata.get("intercepted_apply_patch"):
+            hook_success = not result.is_error
+        else:
+            hook_success = result.runtime_metadata.get("command_completed", False)
     if hook_mgr and hook_ready and hook_success:
         try:
+            post_kwargs: dict[str, Any] = {
+                "tool_call_id": hook_call_id,
+                "session_id": tool_ctx.session_id,
+                "permission_mode": tool_ctx.permission.mode,
+            }
+            if hook_tool_cwd is not None:
+                post_kwargs["tool_cwd"] = hook_tool_cwd
             post = await hook_mgr.run_post_tool(
                 hook_name,
                 hook_input,
                 hook_output,
-                tool_call_id=hook_call_id,
-                session_id=tool_ctx.session_id,
-                permission_mode=tool_ctx.permission.mode,
+                **post_kwargs,
             )
             _record_hook_additional_contexts(post, tool_ctx)
             await _emit_hook_system_message(tool_ctx, post, event_name="PostToolUse")
@@ -1449,13 +1495,18 @@ async def _run_authorized_tool(
             logger.warning("post_tool hook failed: %s", exc)
     elif hook_mgr and hook_ready and not hook_success:
         try:
+            fail_kwargs: dict[str, Any] = {
+                "tool_call_id": hook_call_id,
+                "session_id": tool_ctx.session_id,
+                "permission_mode": tool_ctx.permission.mode,
+            }
+            if hook_tool_cwd is not None:
+                fail_kwargs["tool_cwd"] = hook_tool_cwd
             post = await hook_mgr.run_post_tool_failure(
                 hook_name,
                 hook_input,
                 hook_output,
-                tool_call_id=hook_call_id,
-                session_id=tool_ctx.session_id,
-                permission_mode=tool_ctx.permission.mode,
+                **fail_kwargs,
             )
             _record_hook_additional_contexts(post, tool_ctx)
             await _emit_hook_system_message(tool_ctx, post, event_name="PostToolUseFailure")
@@ -1571,12 +1622,18 @@ async def _apply_pre_tool_hook_owned(
     if hook_mgr is not None and tc.native_type != "tool_search_call" and tc.name != "exit_plan_mode" and not terminal_interaction and not runtime_control:
         try:
             hook_name, hook_input = _tool_hook_request(tc)
+            pre_tool_cwd = _tool_hook_cwd(tc, tool_ctx)
+            pre_kwargs: dict[str, Any] = {
+                "tool_call_id": tc.id,
+                "session_id": tool_ctx.session_id,
+                "permission_mode": tool_ctx.permission.mode,
+            }
+            if pre_tool_cwd is not None:
+                pre_kwargs["tool_cwd"] = pre_tool_cwd
             pre = await hook_mgr.run_pre_tool(
                 hook_name,
                 hook_input,
-                tool_call_id=tc.id,
-                session_id=tool_ctx.session_id,
-                permission_mode=tool_ctx.permission.mode,
+                **pre_kwargs,
             )
             _record_hook_additional_contexts(pre, tool_ctx)
             await _emit_hook_system_message(tool_ctx, pre, event_name="PreToolUse")
@@ -1685,6 +1742,72 @@ def _tool_hook_request(tc: ToolCallEvent) -> tuple[str, dict[str, Any]]:
     if tc.name == "apply_patch":
         return tc.name, {"command": tc.arguments.get("patch")}
     return tc.name, dict(tc.arguments)
+
+
+def _is_remote_tool_environment(
+    tc: ToolCallEvent,
+    tool_ctx: ToolExecutionContext,
+) -> bool:
+    ctx = tool_ctx
+    if getattr(ctx, "environment_bindings", None) is not None:
+        try:
+            ctx = ctx.environment_bindings.admitted_context(tc, ctx)
+        except Exception:
+            pass
+    turn_env = getattr(ctx, "turn_environment", None)
+    if turn_env is not None:
+        if getattr(turn_env, "is_remote", False):
+            return True
+        selection = getattr(turn_env, "selection", None)
+        sel_env_id = str(getattr(selection, "environment_id", "") or "").strip()
+        if sel_env_id and sel_env_id != "local":
+            return True
+    raw_env_id = (
+        str((tc.arguments or {}).get("environment_id") or "").strip()
+        if isinstance(tc.arguments, dict)
+        else ""
+    )
+    if raw_env_id and raw_env_id != "local":
+        return True
+    env_id = str(getattr(ctx, "environment_id", "") or "").strip()
+    if env_id and env_id != "local":
+        return True
+    return False
+
+
+def _tool_hook_cwd(
+    tc: ToolCallEvent,
+    tool_ctx: ToolExecutionContext,
+) -> str | None:
+    """Resolve the local execution cwd for shell hook stdin without altering tool_input.
+
+    Mirrors ``codex-rs/core/src/tools/handlers/unified_exec/exec_command.rs:349-365``
+    and ``codex-rs/core/src/tools/approvals.rs:275-278``: local shell commands
+    pass their resolved execution cwd separately while remote commands return
+    ``None`` so hook stdin retains the host cwd.
+    """
+    if tc.name not in {"run_command", "exec_command"}:
+        return None
+    if _is_remote_tool_environment(tc, tool_ctx):
+        return None
+    bound = _bound_final_tool_request(tc)
+    native = getattr(bound, "exec_policy", None) if bound is not None else None
+    if native is not None and getattr(native, "command", None) is not None:
+        native_cwd = str(getattr(native.command, "cwd", "") or "").strip()
+        if native_cwd:
+            return os.path.normpath(native_cwd)
+    args = tc.arguments if isinstance(tc.arguments, dict) else {}
+    raw_cwd = args.get("workdir") if tc.name == "exec_command" else args.get("cwd")
+    if not (isinstance(raw_cwd, str) and raw_cwd.strip()):
+        raw_cwd = args.get("cwd") if tc.name == "exec_command" else args.get("workdir")
+    if isinstance(raw_cwd, str) and raw_cwd.strip():
+        candidate = Path(raw_cwd.strip()).expanduser()
+        if not candidate.is_absolute():
+            base = getattr(tool_ctx, "workspace_root", None)
+            if base is not None:
+                candidate = Path(base) / candidate
+        return os.path.normpath(str(candidate))
+    return None
 
 
 def _tool_lifecycle_runtime(
@@ -2592,6 +2715,8 @@ def store_result(
         result_event.data["image_generation"] = deepcopy(truncated.runtime_metadata["image_generation"])
     if isinstance(truncated.runtime_metadata.get("dynamic_content_items"), list):
         result_event.data["dynamic_content_items"] = deepcopy(truncated.runtime_metadata["dynamic_content_items"])
+    if isinstance(truncated.runtime_metadata.get("dynamic_tool_identity"), dict):
+        result_event.data["dynamic_tool_identity"] = deepcopy(truncated.runtime_metadata["dynamic_tool_identity"])
     if committed_record.recipient_id is not None:
         result_event.data["recipient_id"] = committed_record.recipient_id
     if committed_record.recipient_ids:

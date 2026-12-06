@@ -568,6 +568,16 @@ def truncate_text_tail(
     )
 
 
+def default_namespace_description(namespace_name: str) -> str:
+    """Return Codex's default Responses API namespace description.
+
+    Mirrors ``codex-rs/tools/src/responses_api.rs:65-71``.
+    """
+    if not namespace_name or namespace_name == "functions":
+        return ""
+    return f"Tools in the {namespace_name} namespace."
+
+
 @dataclass
 class ToolSchema:
     """JSON schema definition for an agent tool."""
@@ -677,6 +687,7 @@ class BaseTool(ABC):
     policy_deny_aliases: tuple[str, ...] = ()
     permission: PermissionLevel = PermissionLevel.AUTO
     read_only: bool = False
+    supports_parallel_tool_calls: bool = False
     orchestrates_tools: bool = False
     # Capability hints (CC parity). Tools override as needed; registry/MCP
     # adapter and ToolSchemaView derive exposure/permission from these instead
@@ -946,7 +957,9 @@ class BaseTool(ABC):
         return self.permission
 
     def is_concurrency_safe(self, args: dict[str, Any] | None = None) -> bool:
-        """Return whether this tool can safely run alongside other read-only work."""
+        """Return whether this tool can safely run alongside other parallel tool calls."""
+        if self.supports_parallel_tool_calls:
+            return True
         # ``get_side_effect_kind`` is the canonical per-invocation policy.
         # Its default derives from the class-level mutation flags, while
         # argument-sensitive tools (notably run_command) can
@@ -977,6 +990,8 @@ class BaseTool(ABC):
         if self.idempotent is not None:
             return bool(self.idempotent)
         if self.get_side_effect_kind(args) != TOOL_SIDE_EFFECT_NONE:
+            return False
+        if self.supports_parallel_tool_calls and not self.is_read_only(args):
             return False
         return self.is_read_only(args) or self.is_concurrency_safe(args)
 

@@ -614,6 +614,7 @@ class WriteStdinTool(MonitorTool):
     name = "write_stdin"
     requires_unified_exec = True
     read_only = False
+    supports_parallel_tool_calls = True
     display_label = "Write stdin"
     description = "Writes characters to an existing unified exec session and returns recent output."
 

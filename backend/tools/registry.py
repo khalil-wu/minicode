@@ -587,6 +587,8 @@ class CapabilityRegistry:
                     getattr(spec, "toolset", ""),
                     getattr(spec, "exposure", ""),
                     bool(getattr(spec, "always_load", False)),
+                    bool(getattr(spec, "third_party", False)),
+                    getattr(spec, "namespace", ""),
                     self._model_description_for_tool(tool, active_policy, tool_specs=tool_specs)
                     if isinstance(tool, ToolSearchTool) else "",
                 )

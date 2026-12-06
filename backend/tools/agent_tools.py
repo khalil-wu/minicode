@@ -115,6 +115,44 @@ from backend.tools.toolset_runtime import restore_toolset_policy
 logger = logging.getLogger(__name__)
 
 
+def _select_inherited_subagent_environments(
+    parent_run_context: Any,
+    *,
+    llm_resolution: Any | None = None,
+    child_thread_environments: Any | None = None,
+) -> Any | None:
+    """Resolve inherited TurnEnvironmentSnapshot for a newly spawned subagent.
+
+    When ``Feature::SubagentThreadEnvironments`` is enabled, captures the parent
+    thread's configured environments (``configured_snapshot_now()``) so mid-turn
+    ``thread/settings/update`` changes apply to newly spawned subagents while the
+    parent's active turn continues on its captured ``turn_environments``.
+    """
+    if child_thread_environments is not None:
+        return None
+    parent_feature_flags = (
+        getattr(getattr(parent_run_context.model_execution, "config", None), "feature_flags", None)
+        if getattr(parent_run_context, "model_execution", None) is not None
+        else None
+    )
+    child_feature_flags = (
+        getattr(getattr(llm_resolution, "config", None), "feature_flags", None)
+        if llm_resolution is not None
+        else None
+    )
+    use_configured = bool(
+        (child_feature_flags is not None and child_feature_flags.enabled("subagent_thread_environments", False))
+        or (parent_feature_flags is not None and parent_feature_flags.enabled("subagent_thread_environments", False))
+    )
+    thread_envs = getattr(parent_run_context, "thread_environments", None)
+    if use_configured and thread_envs is not None and not getattr(thread_envs, "closed", False):
+        return thread_envs.configured_snapshot_now()
+    turn_envs = getattr(parent_run_context, "turn_environments", None)
+    if turn_envs is not None:
+        return turn_envs.clone()
+    return None
+
+
 @dataclass(slots=True)
 class _SubagentExecutionRetirement:
     finished: asyncio.Future[None]
@@ -3676,20 +3714,10 @@ class TaskTool(BaseTool):
                     environment_host_mcp_manager=parent_run_context.environment_host_mcp_manager,
                     environment_host_skill_manager=parent_run_context.environment_host_skill_manager,
                     environment_host_captured=parent_run_context.environment_host_captured,
-                    inherited_turn_environments=(
-                        parent_run_context.thread_environments.configured_snapshot_now()
-                        if (
-                            getattr(llm_resolution.config, "feature_flags", None) is not None
-                            and llm_resolution.config.feature_flags.enabled("subagent_thread_environments", False)
-                            and child_agent_session.thread_environments is None
-                            and parent_run_context.thread_environments is not None
-                            and not getattr(parent_run_context.thread_environments, "closed", False)
-                        )
-                        else (
-                            parent_run_context.turn_environments.clone()
-                            if child_agent_session.thread_environments is None and parent_run_context.turn_environments is not None
-                            else None
-                        )
+                    inherited_turn_environments=_select_inherited_subagent_environments(
+                        parent_run_context,
+                        llm_resolution=llm_resolution,
+                        child_thread_environments=child_agent_session.thread_environments,
                     ),
                     user_shell=copy(parent_run_context.user_shell),
                     session_source="subagent",

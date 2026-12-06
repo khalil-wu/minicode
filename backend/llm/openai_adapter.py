@@ -6615,12 +6615,21 @@ class OpenAIAdapter(LLMAdapter):
             namespace = tool.get("_minicode_namespace")
             destination = result
             if namespace is not None:
-                if namespace["name"] not in namespaces:
-                    entry = {"type": "namespace", "name": namespace["name"],
-                        "description": namespace["description"], "tools": []}
-                    namespaces[namespace["name"]] = entry
+                from backend.tools.base import default_namespace_description
+
+                ns_name = str(namespace["name"])
+                ns_desc = str(namespace.get("description") or "")
+                resolved_ns_desc = (
+                    ns_desc if ns_desc.strip() else default_namespace_description(ns_name)
+                )
+                if ns_name not in namespaces:
+                    entry = {"type": "namespace", "name": ns_name,
+                        "description": resolved_ns_desc, "tools": []}
+                    namespaces[ns_name] = entry
                     result.append(entry)
-                destination = namespaces[namespace["name"]]["tools"]
+                elif ns_desc.strip() and not str(namespaces[ns_name].get("description") or "").strip():
+                    namespaces[ns_name]["description"] = ns_desc
+                destination = namespaces[ns_name]["tools"]
             model_name = namespace["tool_name"] if namespace is not None else func["name"]
             if supports_custom_tools and "_minicode_freeform" in tool:
                 native = tool["_minicode_freeform"]

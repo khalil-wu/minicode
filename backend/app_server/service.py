@@ -972,6 +972,7 @@ def _serialize_thread(
         turns, _ = _transcript_to_turns_with_entries(
             getattr(summary_or_record, "transcript", []),
             active_turn_ids=active_turn_ids,
+            dynamic_tool_identities=_dynamic_tool_identity_map_from_record(summary_or_record),
         )
         payload["turns"] = turns
     return payload
@@ -1175,10 +1176,45 @@ def _transcript_tool_calls(msg: dict[str, Any]) -> list[dict[str, Any]]:
     return calls
 
 
+def _dynamic_tool_identity_map_from_record(
+    record: Any,
+) -> dict[str, tuple[str | None, str]]:
+    """Build call_id and registered-name -> (namespace, tool) lookup from a thread's snapshot."""
+    snapshot = getattr(record, "context_snapshot", None)
+    if not isinstance(snapshot, Mapping):
+        return {}
+    identities: dict[str, tuple[str | None, str]] = {}
+    raw_tools = snapshot.get("app_server_dynamic_tools")
+    if isinstance(raw_tools, list):
+        for spec in raw_tools:
+            if not isinstance(spec, Mapping):
+                continue
+            raw_name = str(spec.get("name") or "").strip()
+            if not raw_name:
+                continue
+            raw_ns = spec.get("namespace")
+            ns = str(raw_ns).strip() if isinstance(raw_ns, str) and raw_ns.strip() else None
+            reg_name = f"{ns}__{raw_name}" if ns else raw_name
+            identities[reg_name] = (ns, raw_name)
+    raw_calls = snapshot.get("app_server_dynamic_tool_calls")
+    if isinstance(raw_calls, Mapping):
+        for call_id, meta in raw_calls.items():
+            if not isinstance(call_id, str) or not call_id.strip() or not isinstance(meta, Mapping):
+                continue
+            raw_tool = str(meta.get("tool") or "").strip()
+            if not raw_tool:
+                continue
+            raw_ns = meta.get("namespace")
+            ns = str(raw_ns).strip() if isinstance(raw_ns, str) and raw_ns.strip() else None
+            identities[f"call:{call_id}"] = (ns, raw_tool)
+    return identities
+
+
 def _extract_transcript_turns(
     transcript: list[dict[str, Any]],
     *,
     active_turn_ids: tuple[str, ...] | set[str] = (),
+    dynamic_tool_identities: Mapping[str, tuple[str | None, str]] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[list[dict[str, Any]]]]:
     ordered_turns: list[dict[str, Any]] = []
     turn_messages: list[list[dict[str, Any]]] = []
@@ -1448,6 +1484,41 @@ def _extract_transcript_turns(
                     if isinstance(call.get("imageGeneration"), Mapping)
                     else (call.get("image_generation") if isinstance(call.get("image_generation"), Mapping) else None)
                 )
+                raw_dynamic_content_items = (
+                    call.get("contentItems")
+                    if isinstance(call.get("contentItems"), list)
+                    else (
+                        call.get("content_items")
+                        if isinstance(call.get("content_items"), list)
+                        else (
+                            call.get("dynamic_content_items")
+                            if isinstance(call.get("dynamic_content_items"), list)
+                            else None
+                        )
+                    )
+                )
+                raw_dyn_ns = (
+                    call.get("dynamicNamespace")
+                    if "dynamicNamespace" in call
+                    else call.get("dynamic_namespace")
+                )
+                raw_dyn_tool = (
+                    call.get("dynamicTool")
+                    if "dynamicTool" in call
+                    else call.get("dynamic_tool")
+                )
+                if not raw_dyn_tool and isinstance(call.get("dynamicToolIdentity"), Mapping):
+                    raw_dyn_tool = call["dynamicToolIdentity"].get("tool")
+                    if raw_dyn_ns is None:
+                        raw_dyn_ns = call["dynamicToolIdentity"].get("namespace")
+                dyn_ns = str(raw_dyn_ns).strip() if isinstance(raw_dyn_ns, str) and raw_dyn_ns.strip() else None
+                dyn_tool = str(raw_dyn_tool).strip() if isinstance(raw_dyn_tool, str) and raw_dyn_tool.strip() else None
+                if dyn_tool is None and dynamic_tool_identities:
+                    call_key = f"call:{call_id}"
+                    if call_key in dynamic_tool_identities:
+                        dyn_ns, dyn_tool = dynamic_tool_identities[call_key]
+                    elif tool_name in dynamic_tool_identities:
+                        dyn_ns, dyn_tool = dynamic_tool_identities[tool_name]
                 _append_item(
                     turn,
                     build_v2_tool_item(
@@ -1467,6 +1538,9 @@ def _extract_transcript_turns(
                         mcp_app_ui=raw_mcp_app_ui,
                         mcp_app_resource_uri=raw_mcp_app_resource_uri,
                         image_generation=raw_image_generation,
+                        dynamic_content_items=raw_dynamic_content_items,
+                        dynamic_namespace=dyn_ns,
+                        dynamic_tool_name=dyn_tool,
                     ),
                     started_at_ms=tool_started_ms,
                     completed_at_ms=tool_completed_ms,
@@ -1726,8 +1800,13 @@ def _transcript_to_turns_with_entries(
     transcript: list[dict[str, Any]],
     *,
     active_turn_ids: tuple[str, ...] | set[str] = (),
+    dynamic_tool_identities: Mapping[str, tuple[str | None, str]] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    turns, entries, _ = _extract_transcript_turns(transcript, active_turn_ids=active_turn_ids)
+    turns, entries, _ = _extract_transcript_turns(
+        transcript,
+        active_turn_ids=active_turn_ids,
+        dynamic_tool_identities=dynamic_tool_identities,
+    )
     return turns, entries
 
 
@@ -3187,17 +3266,36 @@ def _decode_resume_history_items(raw_history: list[Mapping[str, Any]]) -> list[d
             role = str(item.get("role") or "user").strip().lower()
             if role not in {"system", "developer", "user", "assistant", "tool"}:
                 role = "user"
+            raw_meta = item.get("metadata")
+            meta_map = raw_meta if isinstance(raw_meta, Mapping) else {}
+            is_client_authored = bool(
+                item.get("client_authored") is True
+                or item.get("clientAuthored") is True
+                or meta_map.get("client_authored") is True
+                or meta_map.get("clientAuthored") is True
+            )
             msg: dict[str, Any] = {
                 "role": role,
                 "content": _extract_response_item_text(item.get("content")),
             }
             if role == "user":
                 msg["is_user_input"] = True
+            if is_client_authored:
+                msg["client_authored"] = True
+                if role == "developer":
+                    msg["content_kind"] = "client_injected"
+                    msg["content_metadata"] = {"client_authored": True}
             phase = str(item.get("phase") or "").strip()
             if phase:
                 msg["phase"] = phase
             if role == "assistant":
-                msg["provider_items"] = [item]
+                wire_item = copy.deepcopy(item)
+                wire_item.pop("metadata", None)
+                msg["provider_items"] = [wire_item]
+            elif role == "developer" and is_client_authored:
+                wire_item = copy.deepcopy(item)
+                wire_item.pop("metadata", None)
+                msg["provider_items"] = [wire_item]
             decoded.append(msg)
             continue
 
@@ -3233,6 +3331,15 @@ def _decode_resume_history_items(raw_history: list[Mapping[str, Any]]) -> list[d
 
         if raw_type in {"function_call_output", "custom_tool_call_output"}:
             call_id = str(item.get("call_id") or "").strip()
+            raw_meta = item.get("metadata")
+            meta_map = raw_meta if isinstance(raw_meta, Mapping) else {}
+            is_client_authored = bool(
+                item.get("client_authored") is True
+                or item.get("clientAuthored") is True
+                or item.get("retain") is True
+                or meta_map.get("client_authored") is True
+                or meta_map.get("clientAuthored") is True
+            )
             raw_output = item.get("output")
             output_text = (
                 _extract_response_item_text(raw_output)
@@ -3243,11 +3350,16 @@ def _decode_resume_history_items(raw_history: list[Mapping[str, Any]]) -> list[d
             )
             tool_msg: dict[str, Any] = {
                 "role": "tool",
-                "tool_call_id": call_id,
+                "tool_call_id": call_id or None,
                 "content": output_text,
             }
             if item.get("name"):
                 tool_msg["name"] = str(item["name"])
+            if is_client_authored:
+                tool_msg["client_authored"] = True
+                wire_item = copy.deepcopy(item)
+                wire_item.pop("metadata", None)
+                tool_msg["provider_items"] = [wire_item]
             decoded.append(tool_msg)
             continue
 
@@ -6551,6 +6663,14 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 )
             if updated is not None:
                 record = updated
+            if environments_override is not None or has_policy_change or raw_cwd:
+                await self._publish_thread_configured_environments(
+                    tid,
+                    record,
+                    environments_override=environments_override,
+                    cfg=cfg,
+                    effective_cwd=effective_cwd,
+                )
             if dynamic_tools_override is not None:
                 for live_active in self._all_active_turns_for(tid):
                     if not live_active.finalizing and callable(live_active.apply_dynamic_tools):
@@ -6571,6 +6691,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         turns, entries = _transcript_to_turns_with_entries(
             record.transcript,
             active_turn_ids=active_ids,
+            dynamic_tool_identities=_dynamic_tool_identity_map_from_record(record),
         )
         turns_cursor, items_cursor = _thread_pagination_cursors(record.id, turns, entries)
         initial_turns_page: dict[str, Any] | None = None
@@ -6776,7 +6897,11 @@ class AppServerService(AppServerExtendedHandlersMixin):
         self._loaded_threads.add(cloned.id)
         self._session_end_fired.discard(cloned.id)
         self._subscribe_thread(cloned.id, session)
-        turns, entries = _transcript_to_turns_with_entries(cloned.transcript, active_turn_ids=())
+        turns, entries = _transcript_to_turns_with_entries(
+            cloned.transcript,
+            active_turn_ids=(),
+            dynamic_tool_identities=_dynamic_tool_identity_map_from_record(cloned),
+        )
         turns_cursor, items_cursor = _thread_pagination_cursors(cloned.id, turns, entries)
         instruction_sources = await to_thread_cancel_safe(_discover_instruction_sources, effective_cwd, cfg)
         thread = self._serialize_thread_for_service(cloned, include_turns=not exclude_turns)
@@ -7040,7 +7165,11 @@ class AppServerService(AppServerExtendedHandlersMixin):
             slice_messages=slice_messages,
             cut_idx=cut_idx,
         )
-        turns, entries = _transcript_to_turns_with_entries(saved.transcript, active_turn_ids=())
+        turns, entries = _transcript_to_turns_with_entries(
+            saved.transcript,
+            active_turn_ids=(),
+            dynamic_tool_identities=_dynamic_tool_identity_map_from_record(saved),
+        )
         turns_backwards_cursor, items_backwards_cursor = _thread_pagination_cursors(tid, turns, entries)
         await self._broadcast_notification("thread/reverted", {"threadId": tid}, trigger_session=session)
         thread_payload = self._serialize_thread_for_service(saved, include_turns=False, active_turn_ids=())
@@ -7591,6 +7720,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         turns, _ = _transcript_to_turns_with_entries(
             record.transcript,
             active_turn_ids=self._active_turn_ids_for(tid),
+            dynamic_tool_identities=_dynamic_tool_identity_map_from_record(record),
         )
         return _paginate_thread_turns(
             tid,
@@ -7639,6 +7769,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         turns, _ = _transcript_to_turns_with_entries(
             record.transcript,
             active_turn_ids=self._active_turn_ids_for(tid),
+            dynamic_tool_identities=_dynamic_tool_identity_map_from_record(record),
         )
 
         def _turn_cursor(turn_id: str) -> str:
@@ -8356,6 +8487,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         turns, entries = _transcript_to_turns_with_entries(
             record.transcript,
             active_turn_ids=self._active_turn_ids_for(tid),
+            dynamic_tool_identities=_dynamic_tool_identity_map_from_record(record),
         )
         if turn_id_filter is not None and turn_id_filter not in {t["id"] for t in turns}:
             raise JsonRpcError(INVALID_PARAMS, f"Turn not found: {turn_id_filter}")
@@ -12181,6 +12313,18 @@ class AppServerService(AppServerExtendedHandlersMixin):
                     active.pending_settings_updates.append(dict(validated_fields))
         effective_cwd = Path(saved.execution_cwd or saved.workspace_root or self.default_workspace)
         cfg = await to_thread_cancel_safe(load_config, cwd=effective_cwd, resolve_credentials=False)
+        # Mirror codex-rs/core/src/session/mod.rs:2217-2224:
+        # Publish updated configured environment defaults & selections to the
+        # thread's independent configured bindings without mutating active-turn
+        # attachments so newly spawned subagents with SubagentThreadEnvironments
+        # inherit the updated thread configuration immediately.
+        await self._publish_thread_configured_environments(
+            tid,
+            saved,
+            environments_override=environments_override,
+            cfg=cfg,
+            effective_cwd=effective_cwd,
+        )
         thread_settings = _build_thread_settings_snapshot(
             saved,
             config=cfg,
@@ -12192,6 +12336,74 @@ class AppServerService(AppServerExtendedHandlersMixin):
             trigger_session=session,
         )
         return {}
+
+    async def _publish_thread_configured_environments(
+        self,
+        tid: str,
+        saved: Any,
+        *,
+        environments_override: list[dict[str, Any]] | None,
+        cfg: Any,
+        effective_cwd: Path,
+    ) -> None:
+        """Update live ThreadEnvironments configured bindings without mutating active-turn state."""
+        from backend.agent.environment_runtime import thread_environment_defaults
+        from backend.agent.environment_selection import TurnEnvironmentSelection
+        from backend.app_server.turn_bridge import parse_turn_environment_requests
+        from backend.permissions.context import PermissionContext
+
+        owners: list[tuple[Any, Any]] = []
+        seen_owner_ids: set[int] = set()
+        store_id = self._store_id()
+        rt = self.thread_runtime(store_id, tid)
+        rt_owner = getattr(rt, "thread_environments", None) if rt is not None else None
+        if rt_owner is not None and not getattr(rt_owner, "closed", False):
+            seen_owner_ids.add(id(rt_owner))
+            owners.append((getattr(rt, "environment_lock", None), rt_owner))
+        for active in self._all_active_turns_for(tid):
+            active_rc = getattr(active, "run_context", None)
+            active_owner = getattr(active_rc, "thread_environments", None) if active_rc is not None else None
+            if active_owner is not None and not getattr(active_owner, "closed", False) and id(active_owner) not in seen_owner_ids:
+                seen_owner_ids.add(id(active_owner))
+                owners.append((getattr(active_rc, "environment_lock", None), active_owner))
+        if not owners:
+            return
+
+        snap = saved.context_snapshot if isinstance(getattr(saved, "context_snapshot", None), Mapping) else {}
+        policy_map = snap.get("app_server_policy") if isinstance(snap.get("app_server_policy"), Mapping) else {}
+        perm_ctx = PermissionContext(
+            mode=str(getattr(saved, "permission_mode", "") or "default"),
+            approval_policy=str(policy_map.get("approval_policy") or "on-request"),
+            sandbox_mode=str(policy_map.get("sandbox_mode") or "workspace-write"),
+            workspace_root=effective_cwd,
+        )
+        defaults = (
+            thread_environment_defaults(perm_ctx, cfg.config_layer_stack)
+            if getattr(cfg, "config_layer_stack", None) is not None
+            else None
+        )
+        cwd_uri = effective_cwd.expanduser().resolve().as_uri()
+        selections: tuple[TurnEnvironmentSelection, ...] | None = None
+        if environments_override is not None:
+            reqs = parse_turn_environment_requests(environments_override, default_cwd_uri=cwd_uri)
+            selections = tuple(TurnEnvironmentSelection.from_request(req) for req in reqs)
+
+        for lock, owner in owners:
+            if lock is not None:
+                async with lock:
+                    if getattr(owner, "closed", False):
+                        continue
+                    if defaults is not None and callable(getattr(owner, "set_configured_thread_defaults", None)):
+                        await owner.set_configured_thread_defaults(defaults)
+                    if selections is not None and callable(getattr(owner, "update_configured_selections", None)):
+                        await owner.update_configured_selections(selections)
+            else:
+                if getattr(owner, "closed", False):
+                    continue
+                if defaults is not None and callable(getattr(owner, "set_configured_thread_defaults", None)):
+                    await owner.set_configured_thread_defaults(defaults)
+                if selections is not None and callable(getattr(owner, "update_configured_selections", None)):
+                    await owner.update_configured_selections(selections)
 
     async def _resolve_marketplace_scope(
         self,

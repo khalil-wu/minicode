@@ -1688,6 +1688,7 @@ class ExecCommandTool(RunCommandTool):
     """Codex-canonical `exec_command` tool backed by RunCommandTool's sandbox & unified-exec engine."""
 
     name = "exec_command"
+    supports_parallel_tool_calls = True
     display_label = "Exec command"
     description = "Runs a command in a PTY or pipes, returning output or a session ID for ongoing interaction."
     workspace_path_fields = ("workdir",)

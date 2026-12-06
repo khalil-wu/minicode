@@ -42,6 +42,8 @@ def tool_spec_from_instance(tool: Any, *, name: str) -> ToolSpec:
     if isinstance(spec, ToolSpec):
         if getattr(tool, "third_party", False) and not spec.third_party:
             spec = replace(spec, third_party=True)
+        if not spec.namespace:
+            spec = replace(spec, namespace="functions")
         if spec.name != tool_name:
             raise ValueError(
                 f"Tool spec name mismatch: registry={tool_name}, spec={spec.name}"

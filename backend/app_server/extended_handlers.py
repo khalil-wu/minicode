@@ -3201,7 +3201,6 @@ class AppServerExtendedHandlersMixin:
         except ValueError as exc:
             raise JsonRpcError(INVALID_REQUEST, str(exc)) from exc
 
-        converted = [response_item_to_llm_message_and_v2(item) for item in validated_items]
         turn_id = str(params.get("turnId") or f"turn-inject-{uuid.uuid4().hex[:8]}").strip()
         now_ms = int(time.time() * 1000)
 
@@ -3223,19 +3222,61 @@ class AppServerExtendedHandlersMixin:
                 None,
             )
 
+        def _load_thread_and_config() -> tuple[Any, Path, Any]:
+            record = self.repository.get_conversation(tid)
+            if record is None:
+                raise ValueError(f"Thread not found: {tid}")
+            cwd = Path(record.execution_cwd or record.workspace_root or self.default_workspace)
+            cfg = load_config(cwd=cwd, resolve_credentials=False)
+            return record, cwd, cfg
+
+        try:
+            initial_record, initial_cwd, initial_cfg = await to_thread_cancel_safe(_load_thread_and_config)
+        except ValueError as exc:
+            raise JsonRpcError(INVALID_REQUEST, str(exc)) from exc
+
+        active_cfg = None
+        if active is not None:
+            active_rc = getattr(active, "run_context", None)
+            active_me = getattr(active_rc, "model_execution", None) if active_rc is not None else None
+            active_cfg = getattr(active_me, "config", None)
+            if active_cfg is None and active.context_builder is not None:
+                active_cfg = getattr(active.context_builder, "_context_window_source_config", None)
+        effective_cfg = active_cfg or initial_cfg
+        retain_client_dev = bool(
+            getattr(effective_cfg, "retain_client_developer_messages", False)
+            or (
+                getattr(effective_cfg, "feature_flags", None) is not None
+                and effective_cfg.feature_flags.enabled("retain_client_developer_messages", False)
+            )
+        )
+        converted = [
+            response_item_to_llm_message_and_v2(
+                item,
+                retain_client_developer_messages=retain_client_dev,
+            )
+            for item in validated_items
+        ]
+
         if active is not None and active.context_builder is not None:
             for llm_msg, _v2_item in converted:
-                active.context_builder._history_store.append(llm_msg, raw_content=str(llm_msg.content or ""))
+                active.context_builder._history_store.append(
+                    copy.deepcopy(llm_msg),
+                    raw_content=str(llm_msg.content or ""),
+                )
 
         def _persist_into_model_history() -> list[dict[str, Any]]:
             record = self.repository.get_conversation(tid)
             if record is None:
                 raise ValueError(f"Thread not found: {tid}")
             cwd = Path(record.execution_cwd or record.workspace_root or self.default_workspace)
-            cfg = load_config(cwd=cwd, resolve_credentials=False)
+            cfg = initial_cfg if cwd == initial_cwd else load_config(cwd=cwd, resolve_credentials=False)
             builder = build_restored_context_builder(record, llm=None, workspace_root=cwd, config=cfg)
             for llm_msg, _v2_item in converted:
-                builder._history_store.append(llm_msg, raw_content=str(llm_msg.content or ""))
+                builder._history_store.append(
+                    copy.deepcopy(llm_msg),
+                    raw_content=str(llm_msg.content or ""),
+                )
             exported = builder.export_snapshot()
             old_snap = getattr(record, "context_snapshot", None)
             if isinstance(old_snap, Mapping):
@@ -3254,7 +3295,7 @@ class AppServerExtendedHandlersMixin:
                     "role": llm_msg.role,
                     "content": str(llm_msg.content or ""),
                     "turn_id": turn_id,
-                    "client_authored": True,
+                    "client_authored": bool(llm_msg.client_authored),
                     "created_at_ms": now_ms,
                 }
                 if llm_msg.role == "assistant":

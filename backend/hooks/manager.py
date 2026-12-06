@@ -29,6 +29,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import re
 import shlex
 import time
@@ -1090,8 +1091,9 @@ class HookManager:
         tool_call_id: str = "",
         session_id: str = "",
         permission_mode: str = "",
+        tool_cwd: str | Path | None = None,
     ) -> HookResult:
-        fields = self._tool_env(tool_name, args)
+        fields = self._tool_env(tool_name, args, tool_cwd=tool_cwd)
         fields["TOOL_CALL_ID"] = tool_call_id
         fields["SESSION_ID"] = session_id
         fields["PERMISSION_MODE"] = permission_mode
@@ -1109,8 +1111,9 @@ class HookManager:
         tool_call_id: str = "",
         session_id: str = "",
         permission_mode: str = "",
+        tool_cwd: str | Path | None = None,
     ) -> HookResult:
-        extras = self._tool_env(tool_name, args)
+        extras = self._tool_env(tool_name, args, tool_cwd=tool_cwd)
         extras["TOOL_CALL_ID"] = tool_call_id
         extras["SESSION_ID"] = session_id
         extras["PERMISSION_MODE"] = permission_mode
@@ -1128,9 +1131,10 @@ class HookManager:
         tool_call_id: str = "",
         session_id: str = "",
         permission_mode: str = "",
+        tool_cwd: str | Path | None = None,
     ) -> HookResult:
         """Fires when a tool call errors — useful for logging/alerting/telemetry."""
-        extras = self._tool_env(tool_name, args)
+        extras = self._tool_env(tool_name, args, tool_cwd=tool_cwd)
         extras["TOOL_CALL_ID"] = tool_call_id
         extras["SESSION_ID"] = session_id
         extras["PERMISSION_MODE"] = permission_mode
@@ -1182,8 +1186,9 @@ class HookManager:
         tool_call_id: str = "",
         session_id: str = "",
         permission_mode: str = "",
+        tool_cwd: str | Path | None = None,
     ) -> HookResult:
-        extras = self._tool_env(tool_name, args)
+        extras = self._tool_env(tool_name, args, tool_cwd=tool_cwd)
         extras["TOOL_CALL_ID"] = tool_call_id
         extras["PERMISSION_REASON"] = reason
         extras["PERMISSION_LEVEL"] = permission_level
@@ -1205,8 +1210,9 @@ class HookManager:
         tool_call_id: str = "",
         session_id: str = "",
         permission_mode: str = "",
+        tool_cwd: str | Path | None = None,
     ) -> HookResult:
-        extras = self._tool_env(tool_name, args)
+        extras = self._tool_env(tool_name, args, tool_cwd=tool_cwd)
         extras["TOOL_CALL_ID"] = tool_call_id
         extras["PERMISSION_DENIED_REASON"] = reason
         extras["PERMISSION_LEVEL"] = permission_level
@@ -2205,7 +2211,13 @@ class HookManager:
             base_dir=getattr(runtime, "_outbox_root", None),
         )
 
-    def _tool_env(self, tool_name: str, args: dict[str, Any]) -> dict[str, str]:
+    def _tool_env(
+        self,
+        tool_name: str,
+        args: dict[str, Any],
+        *,
+        tool_cwd: str | Path | None = None,
+    ) -> dict[str, str]:
         env: dict[str, str] = {"TOOL_NAME": tool_name}
         try:
             env["TOOL_ARGS_JSON"] = json.dumps(args, ensure_ascii=False, default=str)
@@ -2214,12 +2226,22 @@ class HookManager:
         path_arg = args.get("path") or args.get("file_path") or args.get("directory")
         if isinstance(path_arg, str):
             env["TOOL_PATH"] = path_arg
-        raw_tool_cwd = args.get("workdir") or args.get("cwd")
-        if isinstance(raw_tool_cwd, str) and raw_tool_cwd.strip():
-            candidate = Path(raw_tool_cwd.strip()).expanduser()
+        raw_tool_cwd: str | Path | None = (
+            tool_cwd
+            if (isinstance(tool_cwd, Path) or (isinstance(tool_cwd, str) and tool_cwd.strip()))
+            else (args.get("workdir") or args.get("cwd"))
+        )
+        if isinstance(raw_tool_cwd, Path):
+            raw_tool_cwd_str = str(raw_tool_cwd).strip()
+        elif isinstance(raw_tool_cwd, str):
+            raw_tool_cwd_str = raw_tool_cwd.strip()
+        else:
+            raw_tool_cwd_str = ""
+        if raw_tool_cwd_str:
+            candidate = Path(raw_tool_cwd_str).expanduser()
             if not candidate.is_absolute() and self.workspace_root is not None:
                 candidate = self.workspace_root / candidate
-            env["TOOL_CWD"] = str(candidate)
+            env["TOOL_CWD"] = os.path.normpath(str(candidate))
         return env
 
 _active_manager: HookManager | None = None

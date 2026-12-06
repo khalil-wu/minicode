@@ -1577,8 +1577,12 @@ class BackgroundCommandManager:
         if not command.command_completed or command.status == "running" or command.cleanup_pending or command.completion_hook_claimed or not command.original_tool_call_id:
             return payload
         command.completion_hook_claimed = True
+        is_remote = bool(command.executor_remote) or (
+            bool(command.environment_id) and str(command.environment_id).strip() != "local"
+        )
+        tool_cwd = None if is_remote else (str(command.cwd or "").strip() or None)
         return {**payload, "ready": True, "tool_name": "Bash", "tool_use_id": command.original_tool_call_id,
-                "tool_input": {"command": command.command}, "output": output}
+                "tool_input": {"command": command.command}, "tool_cwd": tool_cwd, "output": output}
 
     async def _cancel_unscoped(self, command_id: str) -> bool:
         task = self._tasks.get(command_id)
