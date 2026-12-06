@@ -664,3 +664,166 @@ def test_slash_goal_materializes_attachments_and_cleans_up_on_rejection(tmp_path
         assert len([p for p in goal_dir.iterdir() if p.is_dir()]) == 1
 
     _run_session_scenario(session, scenario())
+
+
+@pytest.mark.parametrize(
+    ("persisted_mode", "metadata", "permission_mode", "expect_accounting"),
+    [
+        # Persisted plan mode: must NOT create goal accounting or deduct token budget.
+        ("plan", {}, "confirm", False),
+        # Persisted build mode with explicit plan turn metadata: must NOT charge goal.
+        ("build", {"agent_mode": "plan"}, "confirm", False),
+        # Queued dispatch in persisted plan mode: must NOT charge goal.
+        ("plan", {"_queued_user_message_dispatch": True}, "confirm", False),
+        # Queued dispatch with explicit plan mode: must NOT charge goal.
+        ("build", {"_queued_user_message_dispatch": True, "agent_mode": "plan"}, "confirm", False),
+        # Explicit collaboration_mode=plan: must NOT charge goal.
+        ("build", {"collaboration_mode": "plan"}, "confirm", False),
+        # Persisted build mode positive control: MUST charge goal and stop on budget exhaustion.
+        ("build", {}, "confirm", True),
+        # Explicit build override on persisted plan thread: MUST charge goal.
+        ("plan", {"agent_mode": "build"}, "confirm", True),
+        # Legacy read-only permission_mode="plan" with build agent_mode: MUST still charge goal.
+        ("build", {}, "plan", True),
+    ],
+)
+def test_svc012_ws_plan_turn_skips_goal_token_accounting_and_budget_cutoff(
+    tmp_path, monkeypatch, persisted_mode, metadata, permission_mode, expect_accounting,
+):
+    from backend.agent.loop_session import populate_prompt_context
+    from backend.agent.state import AgentState
+    from backend.llm.base import UsageInfo
+    from backend.permissions.context import PermissionContext
+
+    configure_runner(monkeypatch)
+    monkeypatch.setattr("backend.services.goal_runtime.monotonic", lambda: 100.0)
+    events = []
+    session = _PayloadSession(tmp_path, events)
+    session.config = replace(session.config, feature_flags=FeatureFlags({"goals": True}))
+    monkeypatch.setattr(
+        "backend.ws.agent_runner.load_config",
+        lambda cwd=None, **kwargs: AppConfig(llm=LLMSettings(api_key="offline"), feature_flags=FeatureFlags({"goals": True})),
+    )
+    conversation_id = session.active_conversation_id
+    session.conversation_repo.update_agent_mode(conversation_id, persisted_mode)
+    session.conversation_repo.update_permission_mode(conversation_id, permission_mode)
+    session.conversation_repo.update_goal(conversation_id, new_goal("Explicit budget goal", token_budget=50))
+    observed = {}
+
+    async def fake_locked(user_message, *, metadata, run_context, **kwargs):
+        metadata.setdefault("agent_mode", run_context.start_request.agent_mode)
+        metadata["run_id"] = "svc012-admitted-turn"
+        state = AgentState(user_message=user_message)
+        populate_prompt_context(
+            state=state,
+            metadata=metadata,
+            workspace_root=None,
+            permission_context=PermissionContext(mode=permission_mode),
+            run_context=run_context,
+        )
+        usage = UsageInfo()
+        accounting = run_context.goal_accounting
+        if accounting is not None:
+            accounting.register_usage(metadata["run_id"], usage)
+        usage.input_tokens = 20
+        usage.output_tokens = 40
+        if accounting is not None:
+            goal = accounting.account()
+            if goal is not None and goal.get("status") == "budget_limited":
+                state.stopped_reason = "goal_budget_exhausted"
+            accounting.finish(status="partial" if state.stopped_reason else "completed", reason=state.stopped_reason or "")
+        observed["collaboration_mode"] = state.prompt_context["collaboration_mode"]
+        observed["accounting_created"] = accounting is not None
+        observed["stopped_reason"] = state.stopped_reason
+
+    monkeypatch.setattr(session, "_run_agent_locked", fake_locked)
+
+    async def scenario():
+        run_ctx = RunContext()
+        await session._run_agent(
+            "Plan next step",
+            conversation_id=conversation_id,
+            metadata=dict(metadata),
+            run_context=run_ctx,
+        )
+        await drain(session)
+
+    _run_session_scenario(session, scenario())
+    goal = session.conversation_repo.get_conversation_summary(conversation_id).goal
+    assert observed["accounting_created"] is expect_accounting
+    assert observed["collaboration_mode"] == ("default" if expect_accounting else "plan")
+    if expect_accounting:
+        assert goal["tokens_used"] == 60
+        assert goal["status"] == "budget_limited"
+        assert observed["stopped_reason"] == "goal_budget_exhausted"
+    else:
+        assert goal["tokens_used"] == 0
+        assert goal["status"] == "active"
+        assert observed["stopped_reason"] is None
+
+
+def test_svc012_mid_plan_goal_commands_do_not_attach_accounting_and_plan_continuation_clears_pending(
+    tmp_path, monkeypatch,
+):
+    from backend.ws.handlers.conversation import handle_conversation_goal_set
+
+    configure_runner(monkeypatch)
+    monkeypatch.setattr("backend.services.goal_runtime.monotonic", lambda: 100.0)
+    events = []
+    session = _PayloadSession(tmp_path, events)
+    session.config = replace(session.config, feature_flags=FeatureFlags({"goals": True}))
+    monkeypatch.setattr(
+        "backend.config.load_config",
+        lambda cwd=None, **kwargs: AppConfig(llm=LLMSettings(api_key="offline"), feature_flags=FeatureFlags({"goals": True})),
+    )
+    monkeypatch.setattr(
+        "backend.ws.agent_runner.load_config",
+        lambda cwd=None, **kwargs: AppConfig(llm=LLMSettings(api_key="offline"), feature_flags=FeatureFlags({"goals": True})),
+    )
+    conversation_id = session.active_conversation_id
+    session.conversation_repo.update_agent_mode(conversation_id, "plan")
+    created_goal = new_goal("Plan-safe active goal", token_budget=50)
+    session.conversation_repo.update_goal(conversation_id, created_goal)
+    session.schedule_next_queued_user_message = lambda _cid: None
+
+    async def scenario():
+        # Simulate an active Plan run in run_manager with goal_accounting=None.
+        plan_run_ctx = RunContext(
+            start_request=session.capture_agent_run_request(conversation_id, config=session.config),
+            goal_accounting=None,
+        )
+        session._conversation_streams = {conversation_id: {"agent_mode": "plan"}}
+        monkeypatch.setattr(session.run_manager, "context_for", lambda cid: plan_run_ctx if cid == conversation_id else None)
+
+        assert await handle_conversation_goal_set(session, {"conversation_id": conversation_id, "action": "show"})
+        assert plan_run_ctx.goal_accounting is None
+
+        assert await handle_conversation_goal_set(
+            session,
+            {"conversation_id": conversation_id, "text": "Updated during plan", "token_budget": 100},
+        )
+        assert plan_run_ctx.goal_accounting is None
+        thread_runtime = session.execution_contexts.thread_runtime(
+            session.conversation_repo.store_instance_id(), conversation_id
+        )
+        assert thread_runtime.goal_wall_clock.goal_id == ""
+
+        # Automatic goal continuation must clear _continuation_pending and not run in Plan mode.
+        locked_calls = []
+        async def fail_if_called(*args, **kwargs):
+            locked_calls.append(True)
+        monkeypatch.setattr(session, "_run_agent_locked", fail_if_called)
+        current_goal = session.conversation_repo.get_conversation_summary(conversation_id).goal
+        session.conversation_repo.mutate_goal(conversation_id, lambda g: {**g, "_continuation_pending": True})
+        await session._run_agent(
+            "Auto continue",
+            conversation_id=conversation_id,
+            metadata={"_goal_continuation": current_goal["id"]},
+            run_context=RunContext(),
+        )
+        assert locked_calls == []
+        after = session.conversation_repo.get_conversation_summary(conversation_id).goal
+        assert after["_continuation_pending"] is False
+        await drain(session)
+
+    _run_session_scenario(session, scenario())

@@ -1,8 +1,19 @@
 import { visualizationPassiveContext, type VisualizationPassiveContext,
   type VisualizationUntrustedAttachment } from "../../../../backend/conversations/visualization_projection.mjs";
-import { readVisualizationStateRecords, type VisualizationDisplayOwner } from "./visualization-service";
+import {
+  hasVisualizationStateForThread,
+  markVisualizationThreadActive,
+  readVisualizationStateRecords,
+  resetVisualizationThreadStateForTests,
+  type VisualizationDisplayOwner,
+} from "./visualization-service";
 
 export { visualizationPassiveContext } from "../../../../backend/conversations/visualization_projection.mjs";
+export {
+  hasVisualizationStateForThread,
+  markVisualizationThreadActive,
+  resetVisualizationThreadStateForTests,
+};
 export type { VisualizationPassiveContext, VisualizationPassiveItem, VisualizationUntrustedAttachment }
   from "../../../../backend/conversations/visualization_projection.mjs";
 

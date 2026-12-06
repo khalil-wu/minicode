@@ -1,12 +1,15 @@
 import { z } from "zod";
 import { canonicalVisualizationPath, visualizationScopeHash } from "./visualization-identity";
 import { createVisualizationHostHandlers, readInitialVisualizationWidgetState,
-  type VisualizationHostContext, type VisualizationHoverPayload } from "./visualization-host-handlers";
+  visualizationVariantsMessageSchema, type VisualizationHostContext, type VisualizationHoverPayload,
+  type VisualizationSelectedVariant } from "./visualization-host-handlers";
 import { connectVisualizationSandbox, type VisualizationSandboxApi,
   type VisualizationSandboxIdentity } from "./visualization-message-channel";
 import { ordinaryVisualizationRunPayload, synchronizeVisualizationContext } from "./visualization-run";
 import { visualizationLoadingHeight, visualizationPaintGutter, type VisualizationDisplayMode } from "./visualization-layout";
-import type { VisualizationReadOwner, VisualizationStateIdentity } from "./visualization-service";
+import { isAbsoluteVisualizationPath } from "./visualization-primitives";
+import { saveVisualizationInteraction, type VisualizationJson, type VisualizationReadOwner,
+  type VisualizationStateIdentity } from "./visualization-service";
 import type { VisualizationStyleVariables, VisualizationTheme } from "./visualization-document";
 import { VisualizationConfirmationController } from "./visualization-confirmation";
 import type { PreparedVisualizationSandbox, VisualizationSandboxPrewarm } from "./visualization-prewarm";
@@ -68,6 +71,7 @@ export interface VisualizationFrameSnapshot {
   error: unknown;
   runtimeWarnings: VisualizationRuntimeWarning[];
   designTweaks: VisualizationDesignTweak[];
+  selectedVariants: VisualizationSelectedVariant[];
   height: number;
   width: number;
   measuredWidth: number | null;
@@ -75,6 +79,19 @@ export interface VisualizationFrameSnapshot {
   hovering: boolean;
   touch: boolean;
   fullscreenHeight: number | null;
+}
+
+function sameSelectedVariants(
+  left: readonly VisualizationSelectedVariant[],
+  right: readonly VisualizationSelectedVariant[],
+): boolean {
+  if (left.length !== right.length) return false;
+  return left.every((item, index) => {
+    const other = right[index];
+    return item.carousel === other.carousel
+      && item.variant === other.variant
+      && item.label === other.label;
+  });
 }
 
 const environmentReady = z.object({ type: z.literal("environment_status"), status: z.literal(2) }).loose();
@@ -124,8 +141,13 @@ export class VisualizationFrameController {
   private recoveryScheduled = false;
   private documentSandboxId: string | null = null;
   private documentScopeId: string | null = null;
+  private interactionTouched = false;
+  private persistedNonEmptyInteraction = false;
+  private lastSyncedInteractionSignature: string | null = null;
+  private interactionSaveChain: Promise<void> = Promise.resolve();
+  private interactionSaveVersion = 0;
   private snapshot: VisualizationFrameSnapshot = { status: "pending", ready: false, error: null,
-    runtimeWarnings: [], designTweaks: [],
+    runtimeWarnings: [], designTweaks: [], selectedVariants: [],
     height: visualizationLoadingHeight, width: 0, measuredWidth: null,
     displayMode: "inline", hovering: false, touch: false, fullscreenHeight: null };
 
@@ -214,7 +236,98 @@ export class VisualizationFrameController {
     const next = id ? this.snapshot.runtimeWarnings.filter(entry => entry.id !== id) : [];
     this.patch({ runtimeWarnings: next });
   };
+  private canPersistInteraction(): boolean {
+    const { owner, stateIdentity, allowInteractions } = this.options;
+    return this.active()
+      && allowInteractions
+      && Boolean(owner.sessionId && owner.displayHostId && owner.displayThreadId)
+      && Boolean(stateIdentity.hostId && stateIdentity.threadId)
+      && stateIdentity.hostId === owner.displayHostId
+      && stateIdentity.threadId === owner.displayThreadId
+      && isAbsoluteVisualizationPath(stateIdentity.path);
+  }
+  private buildInteractionContext(): VisualizationJson {
+    const edits = this.snapshot.designTweaks
+      .filter(item => item.enabled)
+      .map(({ id, label, selector, property, before, after }) => ({
+        id,
+        label,
+        ...(selector ? { selector } : {}),
+        ...(property ? { property } : {}),
+        ...(before !== undefined ? { before } : {}),
+        ...(after !== undefined ? { after } : {}),
+      }));
+    const selectedVariants = this.snapshot.selectedVariants.map(({ carousel, label, variant }) => ({
+      carousel,
+      ...(label !== undefined ? { label } : {}),
+      variant,
+    }));
+    if (edits.length === 0 && selectedVariants.length === 0) return null;
+    return {
+      edits,
+      ...(selectedVariants.length > 0 ? { selectedVariants } : {}),
+    };
+  }
+  private persistInteractionContext(): void {
+    if (!this.canPersistInteraction() || typeof saveVisualizationInteraction !== "function") return;
+    const context = this.buildInteractionContext();
+    if (context === null && !this.interactionTouched && !this.persistedNonEmptyInteraction) return;
+    const owner = { ...this.options.owner };
+    const path = this.options.stateIdentity.path;
+    const signature = JSON.stringify([owner.sessionId, owner.displayHostId, owner.displayThreadId, path, context]);
+    if (signature === this.lastSyncedInteractionSignature) return;
+    const version = ++this.interactionSaveVersion;
+    this.interactionSaveChain = this.interactionSaveChain.then(async () => {
+      if (this.isDisposed || version !== this.interactionSaveVersion || !this.canPersistInteraction()) return;
+      if (this.options.owner.sessionId !== owner.sessionId
+        || this.options.owner.displayHostId !== owner.displayHostId
+        || this.options.owner.displayThreadId !== owner.displayThreadId
+        || this.options.stateIdentity.path !== path) {
+        return;
+      }
+      const result = await saveVisualizationInteraction(owner, path, context, this.lifetime.signal);
+      if (result?.ok) {
+        this.lastSyncedInteractionSignature = signature;
+        this.persistedNonEmptyInteraction = context !== null;
+      }
+    }).catch(error => {
+      if (this.lifetime.signal.aborted) return;
+      this.options.diagnostic("visualization_interaction.save_failed", error);
+    });
+  }
+  setSelectedVariants = (variants: VisualizationSelectedVariant[]): boolean => {
+    const normalized = variants.map(({ carousel, label, variant }) => ({
+      carousel,
+      ...(label !== undefined ? { label } : {}),
+      variant,
+    }));
+    if (sameSelectedVariants(this.snapshot.selectedVariants, normalized)
+      && !(normalized.length === 0 && this.persistedNonEmptyInteraction)) {
+      return false;
+    }
+    this.interactionTouched = true;
+    this.patch({ selectedVariants: normalized });
+    this.persistInteractionContext();
+    return true;
+  };
+  handleAnnotationMessage = async (payload: unknown): Promise<unknown> => {
+    if (payload && typeof payload === "object" && (payload as { type?: unknown }).type === "variants") {
+      const parsed = visualizationVariantsMessageSchema.safeParse(payload);
+      if (!parsed.success) throw Error("Inline visualizations cannot call tools");
+      this.setSelectedVariants(parsed.data.selectedVariants);
+      return {};
+    }
+    return this.recordDesignTweaks(payload);
+  };
   recordDesignTweaks = (payload: unknown): { ok: true; count: number } => {
+    if (payload && typeof payload === "object" && (payload as { type?: unknown }).type === "variants") {
+      const parsedVariants = visualizationVariantsMessageSchema.safeParse(payload);
+      if (parsedVariants.success) {
+        this.setSelectedVariants(parsedVariants.data.selectedVariants);
+        return { ok: true, count: this.snapshot.selectedVariants.length };
+      }
+      return { ok: true, count: this.snapshot.designTweaks.length };
+    }
     const rawItems = Array.isArray(payload)
       ? payload
       : payload && typeof payload === "object" && Array.isArray((payload as { changes?: unknown }).changes)
@@ -250,18 +363,24 @@ export class VisualizationFrameController {
     if (parsed.length > 0) {
       const merged = new Map(this.snapshot.designTweaks.map(entry => [entry.id, entry]));
       for (const item of parsed) merged.set(item.id, item);
+      this.interactionTouched = true;
       this.patch({ designTweaks: [...merged.values()] });
+      this.persistInteractionContext();
     }
     return { ok: true, count: this.snapshot.designTweaks.length };
   };
   toggleDesignTweak = (id: string) => {
+    this.interactionTouched = true;
     this.patch({
       designTweaks: this.snapshot.designTweaks.map(item => item.id === id ? { ...item, enabled: !item.enabled } : item),
     });
+    this.persistInteractionContext();
   };
   clearDesignTweaks = () => {
     if (this.snapshot.designTweaks.length === 0) return;
+    this.interactionTouched = true;
     this.patch({ designTweaks: [] });
+    this.persistInteractionContext();
   };
   applyDesignTweaks = async (): Promise<boolean> => {
     const selected = this.snapshot.designTweaks.filter(item => item.enabled);
@@ -289,6 +408,13 @@ export class VisualizationFrameController {
             ...(before !== undefined ? { before } : {}),
             ...(after !== undefined ? { after } : {}),
           })),
+          ...(this.snapshot.selectedVariants.length > 0 ? {
+            selectedVariants: this.snapshot.selectedVariants.map(({ carousel, label, variant }) => ({
+              carousel,
+              ...(label !== undefined ? { label } : {}),
+              variant,
+            })),
+          } : {}),
         },
       },
     }, this.lifetime.signal);
@@ -339,28 +465,49 @@ export class VisualizationFrameController {
   }
   update(options: VisualizationFrameOptions) {
     const previous = this.options;
-    const newDocument = previous.fragment !== options.fragment || previous.locale !== options.locale
-      || previous.allowInteractions !== options.allowInteractions || previous.variant !== options.variant
-      || previous.owner.sessionId !== options.owner.sessionId
+    const identityChanged = previous.owner.sessionId !== options.owner.sessionId
       || previous.owner.displayThreadId !== options.owner.displayThreadId
       || previous.owner.displayHostId !== options.owner.displayHostId
-      || previous.owner.sourceThreadId !== options.owner.sourceThreadId
-      || previous.owner.turnId !== options.owner.turnId
-      || previous.owner.environmentId !== options.owner.environmentId
       || previous.stateIdentity.hostId !== options.stateIdentity.hostId
       || previous.stateIdentity.threadId !== options.stateIdentity.threadId
       || previous.stateIdentity.path !== options.stateIdentity.path;
+    const newDocument = previous.fragment !== options.fragment || previous.locale !== options.locale
+      || previous.allowInteractions !== options.allowInteractions || previous.variant !== options.variant
+      || previous.owner.sourceThreadId !== options.owner.sourceThreadId
+      || previous.owner.turnId !== options.owner.turnId
+      || previous.owner.environmentId !== options.owner.environmentId
+      || identityChanged;
     this.options = options;
     if (this.guest?.element != null) this.guest.element.title = options.title;
     if (!options.isActive) {
+      this.interactionSaveVersion += 1;
       this.confirmation.cancel(); this.setDisplayMode("inline");
       this.patch({ hovering: false, touch: false });
     } else if (!this.canExpand && this.snapshot.displayMode === "fullscreen") this.setDisplayMode("inline");
     if (newDocument && this.started && !this.isDisposed) {
+      if (this.snapshot.selectedVariants.length > 0 || this.snapshot.designTweaks.length > 0) {
+        this.patch({ selectedVariants: [], designTweaks: [] });
+      }
+      if (identityChanged) {
+        this.interactionSaveVersion += 1;
+        this.interactionTouched = false;
+        this.persistedNonEmptyInteraction = false;
+        this.lastSyncedInteractionSignature = null;
+      } else if (this.persistedNonEmptyInteraction) {
+        this.interactionTouched = true;
+        this.persistInteractionContext();
+      }
       this.needsReattachRender = false;
       this.autoRecoveryAttempts = 0;
       void this.reload();
       return;
+    }
+    if (this.canPersistInteraction() && (this.interactionTouched
+      || this.snapshot.selectedVariants.length > 0
+      || this.snapshot.designTweaks.some(item => item.enabled))) {
+      this.persistInteractionContext();
+    } else if (!this.canPersistInteraction()) {
+      this.interactionSaveVersion += 1;
     }
     if (
       options.isActive
@@ -547,7 +694,7 @@ export class VisualizationFrameController {
             eventTime: Math.min(payload.eventTime, performance.timeOrigin + performance.now()) });
         },
         previewKey: this.previewKey,
-        annotations: async payload => this.recordDesignTweaks(payload),
+        annotations: async payload => this.handleAnnotationMessage(payload),
         securityViolation: payload => this.options.securityViolation(payload),
         });
       };
@@ -630,6 +777,7 @@ export class VisualizationFrameController {
   }
   dispose() {
     if (this.isDisposed) return;
+    this.interactionSaveVersion += 1;
     this.closeGuest(); this.lifetime.abort();
     this.observer?.disconnect(); this.container.remove();
   }

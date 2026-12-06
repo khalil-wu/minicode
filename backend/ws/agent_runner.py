@@ -17,7 +17,7 @@ import posixpath
 import subprocess
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import AsyncExitStack, nullcontext, suppress
 from dataclasses import dataclass, replace
 from copy import deepcopy
@@ -1602,6 +1602,29 @@ class AgentRunRequest:
     memory_manager: Any
     skill_snapshot_pending: bool = False
     turn_settings: PreparedTurnSettings | None = None
+
+
+def is_plan_collaboration_mode(
+    metadata: Mapping[str, Any] | None = None,
+    *,
+    start_request: AgentRunRequest | None = None,
+    conversation: Any = None,
+) -> bool:
+    """Resolve whether a WS turn runs in conversational Plan mode."""
+    meta = metadata if isinstance(metadata, Mapping) else {}
+    raw_collab_mode = str(meta.get("collaboration_mode") or "").strip().lower()
+    if raw_collab_mode == "plan":
+        return True
+    if meta.get("code_review"):
+        return False
+    raw_agent_mode = str(meta.get("agent_mode") or "").strip().lower()
+    if not raw_agent_mode and start_request is not None:
+        raw_agent_mode = str(getattr(start_request, "agent_mode", "") or "").strip().lower()
+    if not raw_agent_mode and conversation is not None:
+        raw_agent_mode = str(getattr(conversation, "agent_mode", "") or "").strip().lower()
+    if raw_agent_mode == "subagent":
+        raw_agent_mode = str(meta.get("agent_role") or "").removeprefix("subagent:").strip().lower()
+    return raw_agent_mode == "plan"
 
 
 class SessionAgentRunnerMixin:
@@ -4308,6 +4331,7 @@ class SessionAgentRunnerMixin:
                     binding=official_binding, prompt=user_message, metadata=run_metadata,
                     run_context=run_context, cancel_event=cancel_event, attachments=attachments)
                 return
+            goal_record = None
             if (run_context.start_request is None
                     and await to_thread_cancel_safe(self.conversation_repo.get_conversation_summary, target_conversation_id) is not None):
                 run_context.start_request = self.capture_agent_run_request(target_conversation_id)
@@ -4321,13 +4345,44 @@ class SessionAgentRunnerMixin:
                 goal_record = await to_thread_cancel_safe(self.conversation_repo.get_conversation_summary, target_conversation_id)
                 goal_config = load_config(cwd=self.session_lifecycle.workspace_root_for_conversation(goal_record), resolve_credentials=False)
             goals_enabled = goal_config.feature_flags.enabled("goals")
-            if not goals_enabled:
-                wall_clock = run_context.environment_thread_runtime.goal_wall_clock
+            plan_collaboration_mode = is_plan_collaboration_mode(
+                run_metadata,
+                start_request=run_context.start_request,
+                conversation=goal_record,
+            )
+            if (isinstance(run_context.start_request, AgentRunRequest)
+                    and ("agent_mode" in run_metadata or "collaboration_mode" in run_metadata or "code_review" in run_metadata)):
+                effective_mode = (
+                    "plan"
+                    if plan_collaboration_mode
+                    else "build"
+                    if run_metadata.get("code_review")
+                    else str(run_metadata.get("agent_mode") or run_context.start_request.agent_mode or "build").strip().lower()
+                )
+                if effective_mode and effective_mode != run_context.start_request.agent_mode:
+                    run_context.start_request = replace(run_context.start_request, agent_mode=effective_mode)
+            wall_clock = run_context.environment_thread_runtime.goal_wall_clock
+            if not goals_enabled or plan_collaboration_mode:
                 wall_clock.clear_active(wall_clock.goal_id)
-            run_context.goal_accounting = (GoalTurnAccounting(self.conversation_repo, target_conversation_id,
-                wall_clock=run_context.environment_thread_runtime.goal_wall_clock,
-                automatic=bool(run_metadata.get("_goal_continuation"))) if goals_enabled else None)
-            if run_metadata.get("_goal_continuation") and not goals_enabled:
+            run_context.goal_accounting = (
+                GoalTurnAccounting(
+                    self.conversation_repo,
+                    target_conversation_id,
+                    wall_clock=wall_clock,
+                    automatic=bool(run_metadata.get("_goal_continuation")),
+                )
+                if goals_enabled and not plan_collaboration_mode
+                else None
+            )
+            if run_metadata.get("_goal_continuation") and (not goals_enabled or plan_collaboration_mode):
+                if plan_collaboration_mode and hasattr(self.conversation_repo, "mutate_goal"):
+                    continuation_goal_id = str(run_metadata.get("_goal_continuation") or "")
+                    await to_thread_cancel_safe(
+                        self.conversation_repo.mutate_goal,
+                        target_conversation_id,
+                        lambda goal: {**goal, "_continuation_pending": False},
+                        expected_goal_id=continuation_goal_id or None,
+                    )
                 return
             from backend.owner_scope import bind_prepared_projectless_scope
 
@@ -4747,7 +4802,15 @@ class SessionAgentRunnerMixin:
         # session fields that concurrent runs might be reading
         try:
             run_config = request_snapshot.config
-            if not run_config.feature_flags.enabled("goals"):
+            plan_collaboration_mode = is_plan_collaboration_mode(
+                run_metadata,
+                start_request=request_snapshot,
+                conversation=conversation,
+            )
+            if not run_config.feature_flags.enabled("goals") or plan_collaboration_mode:
+                if thread_runtime is not None:
+                    wall_clock = thread_runtime.goal_wall_clock
+                    wall_clock.clear_active(wall_clock.goal_id)
                 run_context.goal_accounting = None
             run_settings = (
                 run_config.config_layer_stack.effective_config()
@@ -5949,6 +6012,13 @@ class SessionAgentRunnerMixin:
                     attachments=run_metadata.get("mcp_app_model_context_attachments"))
             else:
                 context = run_metadata.get("passive_context")
+                if context is None and all(
+                    hasattr(receiving_repository, attr)
+                    for attr in ("storage_root", "_safe_id", "conversation_lifecycle")
+                ):
+                    context = await to_thread_cancel_safe(read_visualization_passive_context, receiving_repository,
+                        host_id=run_metadata.get("execution_host_id", "local"), thread_id=conversation.id,
+                        attachments=run_metadata.get("mcp_app_model_context_attachments"))
             app_turn_input = run_metadata.get("_app_turn_input")
             if app_turn_input is not None:
                 state.prompt_context["app_turn_input"] = app_turn_input

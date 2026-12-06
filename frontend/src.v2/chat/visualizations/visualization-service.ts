@@ -54,6 +54,73 @@ export interface VisualizationStateRecords {
   interaction: Record<string, VisualizationModelStateRecord>;
 }
 
+const activeVisualizationThreads = new Set<string>();
+const pendingVisualizationWrites = new Map<string, Set<Promise<unknown>>>();
+
+const visualizationThreadKey = (hostId: string, threadId: string) => JSON.stringify([hostId, threadId]);
+
+export function markVisualizationThreadActive(hostId: string, threadId: string): void {
+  if (hostId && threadId) activeVisualizationThreads.add(visualizationThreadKey(hostId, threadId));
+}
+
+export function hasVisualizationStateForThread(hostId: string, threadId: string): boolean {
+  if (!hostId || !threadId) return false;
+  const key = visualizationThreadKey(hostId, threadId);
+  return activeVisualizationThreads.has(key) || (pendingVisualizationWrites.get(key)?.size ?? 0) > 0;
+}
+
+export function resetVisualizationThreadStateForTests(): void {
+  activeVisualizationThreads.clear();
+  pendingVisualizationWrites.clear();
+}
+
+function trackVisualizationWrite<T>(owner: VisualizationDisplayOwner, task: Promise<T>): Promise<T> {
+  const key = visualizationThreadKey(owner.displayHostId, owner.displayThreadId);
+  let pending = pendingVisualizationWrites.get(key);
+  if (pending === undefined) {
+    pending = new Set();
+    pendingVisualizationWrites.set(key, pending);
+  }
+  const tracked = task.finally(() => {
+    pending!.delete(tracked);
+    if (pending!.size === 0 && pendingVisualizationWrites.get(key) === pending) {
+      pendingVisualizationWrites.delete(key);
+    }
+  });
+  pending.add(tracked);
+  return tracked;
+}
+
+export async function flushPendingVisualizationWrites(
+  hostId: string,
+  threadId: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  const key = visualizationThreadKey(hostId, threadId);
+  while (true) {
+    signal?.throwIfAborted();
+    const pending = pendingVisualizationWrites.get(key);
+    if (pending === undefined || pending.size === 0) return;
+    const snapshot = [...pending];
+    if (signal == null) {
+      await Promise.allSettled(snapshot);
+      continue;
+    }
+    await new Promise<void>((resolve, reject) => {
+      const onAbort = () => reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+      signal.addEventListener("abort", onAbort, { once: true });
+      void Promise.allSettled(snapshot).then(() => {
+        signal.removeEventListener("abort", onAbort);
+        resolve();
+      });
+    });
+  }
+}
+
 async function requestVisualization<T>(
   endpoint: string,
   body: unknown,
@@ -77,17 +144,21 @@ async function requestVisualization<T>(
 }
 
 /** MBpz: the reader follows the source; state and messages follow the display. */
-export function readVisualization(
+export async function readVisualization(
   owner: VisualizationReadOwner,
   path: string,
   signal?: AbortSignal,
 ): Promise<VisualizationReadResult | null> {
-  return requestVisualization("/api/visualizations/read", {
+  const result = await requestVisualization<VisualizationReadResult | null>("/api/visualizations/read", {
     thread_id: owner.sourceThreadId ?? owner.displayThreadId,
     path,
     ...(owner.turnId === undefined ? {} : { turn_id: owner.turnId }),
     ...(owner.environmentId === undefined ? {} : { environment_id: owner.environmentId }),
   }, owner.sessionId, signal);
+  if (result !== null) {
+    markVisualizationThreadActive(owner.displayHostId, owner.displayThreadId);
+  }
+  return result;
 }
 
 /** Absolute authored paths keep their native identity; names use the actual read path. */
@@ -117,6 +188,7 @@ export async function loadVisualizationState(
   const result = await requestVisualization<{ state: VisualizationWidgetState | null }>(
     "/api/visualizations/state/load", stateRequestBody(owner, path), owner.sessionId, signal,
   );
+  markVisualizationThreadActive(owner.displayHostId, owner.displayThreadId);
   return result.state;
 }
 
@@ -126,9 +198,10 @@ export function saveVisualizationState(
   state: unknown,
   signal?: AbortSignal,
 ): Promise<VisualizationStateSaveResult> {
-  return requestVisualization("/api/visualizations/state/save", {
+  markVisualizationThreadActive(owner.displayHostId, owner.displayThreadId);
+  return trackVisualizationWrite(owner, requestVisualization("/api/visualizations/state/save", {
     ...stateRequestBody(owner, path), state,
-  }, owner.sessionId, signal);
+  }, owner.sessionId, signal));
 }
 
 export function saveVisualizationInteraction(
@@ -137,15 +210,17 @@ export function saveVisualizationInteraction(
   modelContent: VisualizationJson,
   signal?: AbortSignal,
 ): Promise<VisualizationStateSaveResult> {
-  return requestVisualization("/api/visualizations/state/interaction", {
+  markVisualizationThreadActive(owner.displayHostId, owner.displayThreadId);
+  return trackVisualizationWrite(owner, requestVisualization("/api/visualizations/state/interaction", {
     ...stateRequestBody(owner, path), state: modelContent,
-  }, owner.sessionId, signal);
+  }, owner.sessionId, signal));
 }
 
-export function readVisualizationStateRecords(
+export async function readVisualizationStateRecords(
   owner: VisualizationDisplayOwner,
   signal?: AbortSignal,
 ): Promise<VisualizationStateRecords> {
+  await flushPendingVisualizationWrites(owner.displayHostId, owner.displayThreadId, signal);
   return requestVisualization("/api/visualizations/state/records", {
     thread_id: owner.displayThreadId,
     host_id: owner.displayHostId,

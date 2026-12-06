@@ -27,6 +27,13 @@ import {
 } from "../lib/thread-references";
 import { translateApp } from "../i18n";
 import { confirmResumableThreadGoal, needsResumableThreadGoalConfirmation } from "../composer/goal-state";
+import { runtime } from "../desktop/runtime";
+import {
+  hasVisualizationStateForThread,
+  readVisualizationPassiveContext,
+  type VisualizationPassiveContext,
+  type VisualizationUntrustedAttachment,
+} from "./visualizations/visualization-state-projection";
 
 export interface SendChatMessageOptions {
   /** Captured session transport and live source ownership for app actions. */
@@ -39,6 +46,8 @@ export interface SendChatMessageOptions {
   backendContent?: string;
   untrustedAppMessage?: UserMessageCommand["untrusted_app_message"];
   mcpAppModelContextAttachments?: UserMessageCommand["mcp_app_model_context_attachments"];
+  executionHostId?: string;
+  passiveContext?: VisualizationPassiveContext;
   attachments?: Record<string, unknown>[];
   attachmentRefs?: MessageAttachmentRef[];
   conversationId?: string;
@@ -434,19 +443,63 @@ export const sendChatMessage = (options: SendChatMessageOptions): boolean | Prom
   })();
 };
 
+const resolveVisualizationHostId = (options: Pick<SendChatMessageOptions, "executionHostId">): string => {
+  if (typeof options.executionHostId === "string" && options.executionHostId) {
+    return options.executionHostId;
+  }
+  const remoteHostId = typeof runtime === "function" ? runtime()?.remoteHost?.id : undefined;
+  return typeof remoteHostId === "string" && remoteHostId ? remoteHostId : "local";
+};
+
 const sendConfirmedChatMessage = (options: SendChatMessageOptions): boolean | Promise<boolean> => {
-  if (options.userMessageFormat == null && !options.retryFromMessageId) return dispatchChatMessage(options);
-  const hostId = currentSettingsHost().id;
-  const userMessageId = options.userMessageId
-    || (options.skipLocalAppend && !options.awaitAdmission ? "" : uniqueMessageId("u"));
+  const visualizationHostId = resolveVisualizationHostId(options);
+  const state = useAppStore.getState();
+  const targetConversationId = options.conversationId || state.conversationId || "";
+  const ws = options.transport ?? getWebSocket();
+  const sessionId = typeof ws?.sessionId === "string" ? ws.sessionId : "";
+  const shouldReadPassiveContext = (
+    options.passiveContext === undefined
+    && Boolean(targetConversationId)
+    && Boolean(sessionId)
+    && typeof hasVisualizationStateForThread === "function"
+    && hasVisualizationStateForThread(visualizationHostId, targetConversationId)
+  );
+  const needsUserMessageFormat = options.userMessageFormat != null || Boolean(options.retryFromMessageId);
+  if (!needsUserMessageFormat && !shouldReadPassiveContext) return dispatchChatMessage(options);
+  const hostId = needsUserMessageFormat ? currentSettingsHost().id : "";
+  const userMessageId = needsUserMessageFormat
+    ? (options.userMessageId || (options.skipLocalAppend && !options.awaitAdmission ? "" : uniqueMessageId("u")))
+    : options.userMessageId;
   return (async () => {
-    // VvpR.J preserves the original editor format; Oo9D.bv reads an existing
-    // input's record without inventing a format when that record is absent.
-    const format = options.userMessageFormat ?? await readLocalUserMessageFormat(hostId, options.retryFromMessageId!).catch(() => null);
-    await saveLocalUserMessageFormat(hostId, userMessageId, format);
+    let format = options.userMessageFormat;
+    if (needsUserMessageFormat) {
+      // VvpR.J preserves the original editor format; Oo9D.bv reads an existing
+      // input's record without inventing a format when that record is absent.
+      const resolvedFormat = options.userMessageFormat
+        ?? await readLocalUserMessageFormat(hostId, options.retryFromMessageId!).catch(() => null);
+      await saveLocalUserMessageFormat(hostId, userMessageId || "", resolvedFormat);
+      format = resolvedFormat ?? undefined;
+    }
+    let passiveContext = options.passiveContext;
+    if (shouldReadPassiveContext && typeof readVisualizationPassiveContext === "function") {
+      const untrustedAttachments: VisualizationUntrustedAttachment[] | undefined = options.mcpAppModelContextAttachments
+        ?.flatMap(attachment => attachment.untrusted === true
+          ? [{ untrusted: true as const, id: attachment.id, structuredContent: attachment.structuredContent }]
+          : []);
+      passiveContext = await readVisualizationPassiveContext(
+        { sessionId, displayHostId: visualizationHostId, displayThreadId: targetConversationId },
+        untrustedAttachments,
+        options.signal,
+      ).catch(() => undefined);
+    }
     options.signal?.throwIfAborted();
     if (options.active?.() === false) return false;
-    return dispatchChatMessage({ ...options, userMessageId, userMessageFormat: format ?? undefined });
+    return dispatchChatMessage({
+      ...options,
+      ...(needsUserMessageFormat ? { userMessageId, userMessageFormat: format } : {}),
+      executionHostId: visualizationHostId,
+      ...(passiveContext !== undefined ? { passiveContext } : {}),
+    });
   })();
 };
 
@@ -459,6 +512,8 @@ const dispatchChatMessage = ({
   backendContent,
   untrustedAppMessage,
   mcpAppModelContextAttachments,
+  executionHostId,
+  passiveContext,
   attachments = [],
   attachmentRefs = [],
   conversationId,
@@ -570,7 +625,12 @@ const dispatchChatMessage = ({
     useAppStore.getState().setRightStackTabLocked(false);
   }
 
-  const command: UserMessageCommand & { client_command_id: string } = {
+  const resolvedExecutionHostId = resolveVisualizationHostId({ executionHostId });
+  const command: UserMessageCommand & {
+    client_command_id: string;
+    execution_host_id?: string;
+    passive_context?: VisualizationPassiveContext;
+  } = {
     type: "user_message",
     client_command_id: uniqueMessageId("cmd"),
     content: contentForBackend,
@@ -588,6 +648,10 @@ const dispatchChatMessage = ({
     ...(transportAttachments.length > 0 ? { attachments: transportAttachments } : {}),
     ...(untrustedAppMessage !== undefined ? { untrusted_app_message: untrustedAppMessage } : {}),
     ...(mcpAppModelContextAttachments !== undefined ? { mcp_app_model_context_attachments: mcpAppModelContextAttachments } : {}),
+    ...(passiveContext !== undefined ? { passive_context: passiveContext } : {}),
+    ...(passiveContext !== undefined || resolvedExecutionHostId !== "local"
+      ? { execution_host_id: resolvedExecutionHostId }
+      : {}),
     ...(contextRefs.some((ref) => ref.kind === "skill" && ref.path)
       ? {
           skills: contextRefs

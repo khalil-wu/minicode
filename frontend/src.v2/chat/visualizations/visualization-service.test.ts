@@ -274,4 +274,25 @@ describe("visualization source cache busy retries and manual recovery", () => {
     const invalidTabNode = schema.nodes.browserTabMention.create({ path: "invalid://tab", faviconUrl: "" });
     expect(() => schema.nodes.browserTabMention.spec.toDOM!(invalidTabNode)).not.toThrow();
   });
+
+  it("SVC-013: tracks active visualization threads and flushes in-flight writes before reading records", async () => {
+    const { hasVisualizationStateForThread, resetVisualizationThreadStateForTests } = await import("./visualization-service");
+    resetVisualizationThreadStateForTests();
+    expect(hasVisualizationStateForThread(owner.displayHostId, owner.displayThreadId)).toBe(false);
+
+    const writePromise = saveVisualizationInteraction(owner, path, {
+      edits: [],
+      selectedVariants: [{ carousel: 0, label: "Palette", variant: "cool" }],
+    });
+    expect(hasVisualizationStateForThread(owner.displayHostId, owner.displayThreadId)).toBe(true);
+    expect(hasVisualizationStateForThread("other-host", owner.displayThreadId)).toBe(false);
+
+    const readPromise = readVisualizationStateRecords(owner);
+    await Promise.all([writePromise, readPromise]);
+    expect(requests.map(req => req.url.pathname)).toEqual([
+      "/api/visualizations/state/interaction",
+      "/api/visualizations/state/records",
+    ]);
+    resetVisualizationThreadStateForTests();
+  });
 });

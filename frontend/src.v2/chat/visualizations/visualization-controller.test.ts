@@ -10,10 +10,17 @@ import {
   type OrdinaryVisualizationFrameInput,
 } from "./visualization-registry";
 
-const { connect, loadState } = vi.hoisted(() => ({ connect: vi.fn(), loadState: vi.fn() }));
+const { connect, loadState, saveInteraction } = vi.hoisted(() => ({
+  connect: vi.fn(),
+  loadState: vi.fn(),
+  saveInteraction: vi.fn(async () => ({ ok: true as const })),
+}));
 vi.mock("./visualization-message-channel", () => ({ connectVisualizationSandbox: connect }));
-vi.mock("./visualization-service", () => ({ loadVisualizationState: loadState,
-  saveVisualizationState: vi.fn(async () => ({ ok: true })) }));
+vi.mock("./visualization-service", () => ({
+  loadVisualizationState: loadState,
+  saveVisualizationState: vi.fn(async () => ({ ok: true as const })),
+  saveVisualizationInteraction: saveInteraction,
+}));
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -60,7 +67,13 @@ function fixture() {
   return { options, controller, api, ready, finished, teardown, measured,
     handlers: () => handlers, fail: (error: Error) => { failure = error; } };
 }
-beforeEach(() => { connect.mockReset(); loadState.mockReset(); loadState.mockResolvedValue(null); });
+beforeEach(() => {
+  connect.mockReset();
+  loadState.mockReset();
+  loadState.mockResolvedValue(null);
+  saveInteraction.mockReset();
+  saveInteraction.mockResolvedValue({ ok: true });
+});
 afterEach(() => { for (const dispose of cleanup.splice(0).reverse()) dispose(); document.body.replaceChildren(); });
 
 describe("ordinary frame runtime state projection", () => {
@@ -531,6 +544,169 @@ describe("ordinary frame runtime state projection", () => {
     expect(f.controller.getSnapshot().designTweaks).toHaveLength(0);
 
     f.ready.resolve();
+    f.finished.resolve();
+    await running;
+  });
+
+  it("SVC-011: persists native carousel variants as interaction context across add/update/clear, active and identity gates", async () => {
+    const { nativeTemplate_b } = await import("./native/visualization-native-templates");
+    const { visualizationPassiveContext } = await import("./visualization-state-projection");
+    const f = fixture();
+    const running = f.controller.start();
+    await flush();
+    await f.measured();
+    f.ready.resolve();
+    await flush();
+
+    // Execute the exact injected nativeTemplate_b producer script against the live host handler.
+    const scriptBody = nativeTemplate_b.slice(nativeTemplate_b.indexOf(">") + 1, nativeTemplate_b.lastIndexOf("</script>"));
+    let onMutation!: (records: { type: string }[]) => void;
+    const carouselEl = {
+      dataset: { activeVariant: "warm" as string | undefined },
+      getAttribute: () => "Palette",
+      isConnected: true,
+    };
+    const pendingToolCalls: Promise<unknown>[] = [];
+    const runProducer = new Function("document", "MutationObserver", "globalThis", scriptBody);
+    runProducer(
+      { querySelectorAll: () => (carouselEl.dataset.activeVariant ? [carouselEl] : []) },
+      class {
+        constructor(callback: (records: { type: string }[]) => void) { onMutation = callback; }
+        observe() {}
+        disconnect() {}
+      },
+      {
+        addEventListener() {},
+        openai: {
+          callTool: (name: string, payload: unknown) => {
+            const task = f.handlers().callTool.call({ signal: new AbortController().signal }, name, payload);
+            pendingToolCalls.push(task);
+            return task;
+          },
+        },
+      },
+    );
+    await Promise.all(pendingToolCalls.splice(0));
+    await flush();
+
+    expect(f.controller.getSnapshot().selectedVariants).toEqual([
+      { carousel: 0, label: "Palette", variant: "warm" },
+    ]);
+    expect(saveInteraction).toHaveBeenCalledTimes(1);
+    expect(saveInteraction).toHaveBeenLastCalledWith(
+      f.options.owner,
+      f.options.stateIdentity.path,
+      { edits: [], selectedVariants: [{ carousel: 0, label: "Palette", variant: "warm" }] },
+      expect.any(AbortSignal),
+    );
+
+    // Update variant warm -> cool.
+    carouselEl.dataset.activeVariant = "cool";
+    onMutation([{ type: "attributes" }]);
+    await Promise.all(pendingToolCalls.splice(0));
+    await flush();
+    expect(f.controller.getSnapshot().selectedVariants).toEqual([
+      { carousel: 0, label: "Palette", variant: "cool" },
+    ]);
+    expect(saveInteraction).toHaveBeenCalledTimes(2);
+    expect(saveInteraction).toHaveBeenLastCalledWith(
+      f.options.owner,
+      f.options.stateIdentity.path,
+      { edits: [], selectedVariants: [{ carousel: 0, label: "Palette", variant: "cool" }] },
+      expect.any(AbortSignal),
+    );
+
+    // Projected passive context includes the persisted selectedVariants interaction.
+    const savedContext = saveInteraction.mock.calls.at(-1)![2];
+    const projected = visualizationPassiveContext(
+      {
+        state: {},
+        interaction: {
+          [f.options.stateIdentity.path]: {
+            ...f.options.stateIdentity,
+            state: { modelContent: savedContext },
+          },
+        },
+      },
+      { hostId: f.options.owner.displayHostId, threadId: f.options.owner.displayThreadId },
+    );
+    expect(projected?.items).toHaveLength(2);
+    expect(JSON.parse((projected!.items[1] as { output: { text: string }[] }).output[0].text)).toEqual({
+      path: f.options.stateIdentity.path,
+      interaction: { edits: [], selectedVariants: [{ carousel: 0, label: "Palette", variant: "cool" }] },
+    });
+
+    // Duplicate identical variants must not trigger redundant persistence.
+    await f.handlers().callTool.call(
+      { signal: new AbortController().signal },
+      "__codex_visualization_annotations__",
+      { type: "variants", selectedVariants: [{ carousel: 0, label: "Palette", variant: "cool" }] },
+    );
+    await flush();
+    expect(saveInteraction).toHaveBeenCalledTimes(2);
+
+    // Clearing variants persists null to clear the interaction record.
+    carouselEl.dataset.activeVariant = "";
+    onMutation([{ type: "attributes" }]);
+    await Promise.all(pendingToolCalls.splice(0));
+    await flush();
+    expect(f.controller.getSnapshot().selectedVariants).toEqual([]);
+    expect(saveInteraction).toHaveBeenCalledTimes(3);
+    expect(saveInteraction).toHaveBeenLastCalledWith(
+      f.options.owner,
+      f.options.stateIdentity.path,
+      null,
+      expect.any(AbortSignal),
+    );
+
+    // Malformed variants payload is rejected at the host handler boundary.
+    await expect(
+      f.handlers().callTool.call(
+        { signal: new AbortController().signal },
+        "__codex_visualization_annotations__",
+        { type: "variants", selectedVariants: [{ carousel: 99, variant: "" }] },
+      ),
+    ).rejects.toThrow("Inline visualizations cannot call tools");
+
+    // Inactive frame buffers variant state without writing until activated.
+    saveInteraction.mockClear();
+    f.controller.update({ ...f.options, isActive: false });
+    await f.handlers().callTool.call(
+      { signal: new AbortController().signal },
+      "__codex_visualization_annotations__",
+      { type: "variants", selectedVariants: [{ carousel: 0, label: "Palette", variant: "mono" }] },
+    );
+    await flush();
+    expect(f.controller.getSnapshot().selectedVariants).toEqual([
+      { carousel: 0, label: "Palette", variant: "mono" },
+    ]);
+    expect(saveInteraction).not.toHaveBeenCalled();
+
+    f.controller.update({ ...f.options, isActive: true });
+    await flush();
+    expect(saveInteraction).toHaveBeenCalledTimes(1);
+    expect(saveInteraction).toHaveBeenLastCalledWith(
+      f.options.owner,
+      f.options.stateIdentity.path,
+      { edits: [], selectedVariants: [{ carousel: 0, label: "Palette", variant: "mono" }] },
+      expect.any(AbortSignal),
+    );
+
+    // Read-only or invalid identity must never write interaction state.
+    saveInteraction.mockClear();
+    f.controller.update({
+      ...f.options,
+      isActive: true,
+      allowInteractions: false,
+      stateIdentity: { hostId: "local", threadId: "display-thread", path: "relative/chart.html" },
+    });
+    await f.controller.handleAnnotationMessage({
+      type: "variants",
+      selectedVariants: [{ carousel: 0, variant: "blocked" }],
+    });
+    await flush();
+    expect(saveInteraction).not.toHaveBeenCalled();
+
     f.finished.resolve();
     await running;
   });

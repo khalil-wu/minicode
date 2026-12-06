@@ -379,3 +379,105 @@ def test_actual_app_context_cannot_steer_a_running_turn(live_context_probe):
             assert len(probe.messages) == 1 and not passive_items(probe.messages[0])
             saved = session.conversation_repo.get_conversation(conversation.id)
             assert [message["id"] for message in saved.transcript] == ["held-user", "held-answer"]
+
+
+def test_svc011_and_svc013_ordinary_ws_submit_reads_saved_widget_and_variant_state_dedups_and_updates(live_context_probe):
+    probe = live_context_probe
+    with TestClient(app) as client:
+        with live_websocket(client, "ordinary-saved-viz-context") as websocket:
+            _receive_until_event(websocket, "llm.model.updated")
+            session = _state.ws_manager.get_session("ordinary-saved-viz-context")
+            conversation = session.conversation_repo.create_conversation(
+                title="Saved widget and variants",
+                workspace_root=str(probe.root),
+                memory_mode="none",
+                permission_mode="bypass",
+            )
+            session.active_conversation_id = conversation.id
+            store = VisualizationStateStore(session.conversation_repo)
+            path = str(probe.root / "chart.html")
+            assert store.save(
+                "local",
+                conversation.id,
+                path,
+                {"modelContent": {"color": "blue"}, "privateContent": "SECRET_WIDGET_VALUE"},
+            ) == {"ok": True}
+            assert store.save(
+                "local",
+                conversation.id,
+                path,
+                {"edits": [], "selectedVariants": [{"carousel": 0, "label": "Palette", "variant": "warm"}]},
+                interaction=True,
+            ) == {"ok": True}
+            # Another host's state on the same thread must remain isolated.
+            assert store.save(
+                "other-host",
+                conversation.id,
+                path,
+                {"modelContent": {"color": "red"}},
+            ) == {"ok": True}
+
+            # 1. Ordinary idle user_message WITHOUT explicit passive_context must read & inject saved state + variants.
+            first = send_user(websocket, conversation.id, user_id="ord-u1", answer_id="ord-a1")
+            assert first[-1]["status"] == "completed", first
+            wait_idle(client, session, conversation.id)
+            assert len(probe.messages) == 1
+            injected_first = passive_items(probe.messages[-1])
+            assert len(injected_first) == 4  # 2 pairs: state + interaction
+            admitted = next(message for message in probe.messages[-1] if message.is_user_input)
+            assert probe.messages[-1].index(injected_first[-1]) < probe.messages[-1].index(admitted)
+            outputs = [
+                json.loads(part["text"])
+                for message in injected_first
+                if message.role == "tool"
+                for part in message.native_tool_output
+            ]
+            assert {"path": path, "state": {"color": "blue"}} in outputs
+            assert {
+                "path": path,
+                "interaction": {
+                    "edits": [],
+                    "selectedVariants": [{"carousel": 0, "label": "Palette", "variant": "warm"}],
+                },
+            } in outputs
+            assert "SECRET_WIDGET_VALUE" not in str(probe.messages[-1])
+            assert "red" not in str(outputs)
+            first_key = receiving_runtime(session, conversation.id).last_injected_passive_context_key
+            assert first_key is not None
+
+            # 2. Second ordinary submit with unchanged state deduplicates by key (no duplicate injection).
+            second = send_user(websocket, conversation.id, user_id="ord-u2", answer_id="ord-a2")
+            assert second[-1]["status"] == "completed", second
+            wait_idle(client, session, conversation.id)
+            assert len(probe.prepared) == 1
+            assert len(passive_items(probe.messages[-1])) == 4
+            assert receiving_runtime(session, conversation.id).last_injected_passive_context_key == first_key
+
+            # 3. Updating selectedVariants changes key and re-injects latest interaction context.
+            assert store.save(
+                "local",
+                conversation.id,
+                path,
+                {"edits": [], "selectedVariants": [{"carousel": 0, "label": "Palette", "variant": "cool"}]},
+                interaction=True,
+            ) == {"ok": True}
+            third = send_user(websocket, conversation.id, user_id="ord-u3", answer_id="ord-a3")
+            assert third[-1]["status"] == "completed", third
+            wait_idle(client, session, conversation.id)
+            assert len(probe.prepared) == 2
+            injected_third = passive_items(probe.messages[-1])
+            assert len(injected_third) == 8
+            latest_outputs = [
+                json.loads(part["text"])
+                for message in injected_third[-4:]
+                if message.role == "tool"
+                for part in message.native_tool_output
+            ]
+            assert {
+                "path": path,
+                "interaction": {
+                    "edits": [],
+                    "selectedVariants": [{"carousel": 0, "label": "Palette", "variant": "cool"}],
+                },
+            } in latest_outputs
+            assert receiving_runtime(session, conversation.id).last_injected_passive_context_key != first_key

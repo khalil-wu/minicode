@@ -4447,16 +4447,28 @@ async def handle_conversation_goal_set(session: "WebSocketSession", data: dict[s
             wall_clock = thread_runtime.goal_wall_clock
             accounting = None
             if run_context is not None:
-                from backend.services.goal_runtime import GoalTurnAccounting
+                from backend.ws.agent_runner import is_plan_collaboration_mode
+
+                stream_state = (getattr(session, "_conversation_streams", {}) or {}).get(conversation_id) or {}
+                plan_collaboration_mode = is_plan_collaboration_mode(
+                    stream_state,
+                    start_request=getattr(run_context, "start_request", None),
+                    conversation=target,
+                )
                 run_context.environment_thread_runtime = thread_runtime
-                if run_context.goal_accounting is None:
-                    run_context.goal_accounting = GoalTurnAccounting(session.conversation_repo, conversation_id,
-                        wall_clock=wall_clock)
-                accounting = run_context.goal_accounting
-                if request.action == "show":
-                    accounting.account()
+                if not plan_collaboration_mode:
+                    from backend.services.goal_runtime import GoalTurnAccounting
+                    if run_context.goal_accounting is None:
+                        run_context.goal_accounting = GoalTurnAccounting(session.conversation_repo, conversation_id,
+                            wall_clock=wall_clock)
+                    accounting = run_context.goal_accounting
+                    if request.action == "show":
+                        accounting.account()
+                    else:
+                        accounting.prepare_external_update()
                 else:
-                    accounting.prepare_external_update()
+                    wall_clock.clear_active(wall_clock.goal_id)
+                    run_context.goal_accounting = None
             else:
                 wall_clock.restore(target.goal)
                 await to_thread_cancel_safe(wall_clock.account_idle, session.conversation_repo, conversation_id)
@@ -4517,7 +4529,7 @@ async def handle_conversation_goal_set(session: "WebSocketSession", data: dict[s
                     return True
                 if accounting is not None:
                     accounting.apply_external_update(updated.goal, previous_goal)
-                else:
+                elif run_context is None:
                     wall_clock.restore(updated.goal)
                 if request.action == "clear":
                     try:

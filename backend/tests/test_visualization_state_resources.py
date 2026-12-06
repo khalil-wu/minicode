@@ -255,3 +255,84 @@ def test_storage_scan_propagates_unknown_walk_and_file_errors(tmp_path, monkeypa
     with pytest.raises(OSError, match="actual file I/O error") as file_error:
         storage._disk_bytes(file)
     assert file_error.value.errno == errno.EIO
+
+
+@pytest.mark.parametrize(("kind", "number", "target_size", "expected_ok", "expected_reason"), [
+    # 1e-7 in JS is "1e-7" (4 bytes), Python json.dumps is "1e-07" (5 bytes).
+    ("widget", 1e-7, 16384, True, None),
+    ("widget", 1e-7, 16385, False, "state_too_large"),
+    # 1e-6 in JS is "0.000001" (8 bytes), Python json.dumps is "1e-06" (5 bytes).
+    ("widget", 1e-6, 16384, True, None),
+    ("widget", 1e-6, 16387, False, "state_too_large"),
+    # 1.0 -> "1", -0.0 -> "0", 1e20 -> "100000000000000000000", 1e21 -> "1e+21".
+    ("widget", 1.0, 16384, True, None),
+    ("widget", -0.0, 16384, True, None),
+    ("widget", 1e20, 16384, True, None),
+    ("widget", 1e20, 16385, False, "state_too_large"),
+    ("widget", 1e21, 16384, True, None),
+    ("widget", 7, 16384, True, None),
+    # Interaction pretty-JSON 32768 UTF-16 code-unit boundary.
+    ("interaction", 1e-7, 32768, True, None),
+    ("interaction", 1e-7, 32769, False, "invalid_state"),
+    ("interaction", 1e-6, 32768, True, None),
+    ("interaction", 1e-6, 32771, False, "invalid_state"),
+    ("interaction", 7, 32768, True, None),
+])
+def test_svc010_visualization_number_json_budgets_match_js_stringify(
+    tmp_path, kind, number, target_size, expected_ok, expected_reason,
+):
+    import shutil
+    import subprocess
+    from backend.api.routes_visualizations import VisualizationSave
+    from backend.conversations.visualization_state import _json_text
+
+    node = shutil.which("node")
+    assert node is not None
+    state = {"modelContent": {"n": number, "pad": ""}, "privateContent": None} if kind == "widget" else {"n": number, "pad": ""}
+    expr = "Buffer.byteLength(JSON.stringify(v))" if kind == "widget" else "JSON.stringify(v, null, 2).length"
+    base_size = int(subprocess.check_output(
+        [node, "-e", f"const v = JSON.parse(process.argv[1]); process.stdout.write(String({expr}));", json.dumps(state)],
+        text=True,
+    ))
+    pad_holder = state["modelContent"] if kind == "widget" else state
+    pad_holder["pad"] = "x" * (target_size - base_size)
+    wire = json.dumps(state)
+    js_size = int(subprocess.check_output(
+        [node, "-e", f"const v = JSON.parse(process.argv[1]); process.stdout.write(String({expr}));", wire],
+        text=True,
+    ))
+    assert js_size == target_size
+    parsed_state = json.loads(wire)
+    request = VisualizationSave.model_validate({
+        "thread_id": "svc010_thread",
+        "host_id": "local",
+        "path": "/audit/widget.html",
+        "state": parsed_state,
+    })
+    interaction = kind == "interaction"
+    serialized = _json_text(request.state, pretty=interaction)
+    py_size = len(serialized.encode("utf-16-le", errors="surrogatepass")) // 2 if interaction else len(serialized.encode("utf-8"))
+    assert py_size == js_size
+
+    repository = ConversationRepository(tmp_path)
+    thread = repository.create_conversation(title="Budget owner")
+    store = VisualizationStateStore(repository)
+    # Corrupted JSON file self-healing positive control stays intact.
+    corrupt_file = store._path(thread.id)
+    corrupt_file.parent.mkdir(parents=True, exist_ok=True)
+    corrupt_file.write_text("{corrupt-json", encoding="utf-8")
+
+    result = store.save(request.host_id, thread.id, request.path, request.state, interaction=interaction)
+    assert result["ok"] is expected_ok
+    if expected_ok:
+        records = store.records(request.host_id, thread.id)
+        bucket = records["interaction" if interaction else "state"]
+        assert request.path in bucket
+    else:
+        assert result["reason"] == expected_reason
+
+
+def test_svc010_rejects_non_finite_and_float64_overflow_numbers():
+    for bad in (float("nan"), float("inf"), -float("inf"), 10**400):
+        assert normalize_widget_state({"modelContent": bad}) == {"ok": False, "reason": "invalid_state"}
+        assert normalize_interaction_state({"n": bad}) == {"ok": False, "reason": "invalid_state"}
