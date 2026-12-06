@@ -1,0 +1,1465 @@
+{
+  "head": "4421928fb217e25618f4fb1745fcebbb411fa8a8",
+  "branch": "codex/wave44-dec1-parity-fixes-20261204",
+  "entries": 122,
+  "settings_registration_entries": 28,
+  "actual_ui_verified_entries": 0,
+  "read_records": [
+    {
+      "path": "frontend/src.v2/App.tsx",
+      "historical_sha256": "98c598b8e2ae274f0ed59016222018b0596074c910bd727b6584ad0fd4d01394",
+      "current_sha256": "e751fc8752ba8870b9b084e33c7a24a6821ac9ff6fc9b07e64ce1ebc15d03908",
+      "current_line_count": 499,
+      "status": "stale-historical-read",
+      "claim": "Hash equality is identity evidence, not new reading or UI verification."
+    },
+    {
+      "path": "frontend/src.v2/lib/standalone-routes.ts",
+      "historical_sha256": "6813b800506d7ed72c75c7ea9ea16ab2f01d16983d612a5e11fe2f1590e689b1",
+      "current_sha256": "6813b800506d7ed72c75c7ea9ea16ab2f01d16983d612a5e11fe2f1590e689b1",
+      "current_line_count": 233,
+      "status": "unchanged",
+      "claim": "Hash equality is identity evidence, not new reading or UI verification."
+    },
+    {
+      "path": "frontend/src.v2/shell/NavigationRail.tsx",
+      "historical_sha256": "ce4710c0db7844381d721ec8abc1e7c7287430f1ea8f837d4e42a8754542aeac",
+      "current_sha256": "ce4710c0db7844381d721ec8abc1e7c7287430f1ea8f837d4e42a8754542aeac",
+      "current_line_count": 201,
+      "status": "unchanged",
+      "claim": "Hash equality is identity evidence, not new reading or UI verification."
+    },
+    {
+      "path": "frontend/src.v2/lib/page-navigation.ts",
+      "historical_sha256": "0d7e1ad114a78bdc72c8339fa43ece12f15f0b1d6e39184924b09ee9ea407c0d",
+      "current_sha256": "0d7e1ad114a78bdc72c8339fa43ece12f15f0b1d6e39184924b09ee9ea407c0d",
+      "current_line_count": 219,
+      "status": "unchanged",
+      "claim": "Hash equality is identity evidence, not new reading or UI verification."
+    },
+    {
+      "path": "frontend/src.v2/overlays/spotlight-store.ts",
+      "historical_sha256": "4a0cd0c53c5f51aa86a48ad47c7a9acc6a116970565d04b6e5b9d05653307de7",
+      "current_sha256": "4a0cd0c53c5f51aa86a48ad47c7a9acc6a116970565d04b6e5b9d05653307de7",
+      "current_line_count": 85,
+      "status": "unchanged",
+      "claim": "Hash equality is identity evidence, not new reading or UI verification."
+    },
+    {
+      "path": "frontend/src.v2/lib/artifact-editor-navigation.ts",
+      "historical_sha256": "d4d3e8a241a2ef8f37de943421db3df641c13104dc221d2739fa858f3c945fe7",
+      "current_sha256": "d4d3e8a241a2ef8f37de943421db3df641c13104dc221d2739fa858f3c945fe7",
+      "current_line_count": 93,
+      "status": "unchanged",
+      "claim": "Hash equality is identity evidence, not new reading or UI verification."
+    },
+    {
+      "path": "frontend/src.v2/main.tsx",
+      "historical_sha256": "2bcc9231af1594e552a5cffb42ef7f57ea01655f9cea37e260f7851548e9982c",
+      "current_sha256": "2bcc9231af1594e552a5cffb42ef7f57ea01655f9cea37e260f7851548e9982c",
+      "current_line_count": 35,
+      "status": "unchanged",
+      "claim": "Hash equality is identity evidence, not new reading or UI verification."
+    },
+    {
+      "path": "frontend/src.v2/shell/WorkbenchShell.tsx",
+      "historical_sha256": "fd39f51f67f380953f04a075c1754fc4a3045ce38e43ba4f04e880d4c764f3c1",
+      "current_sha256": "4a9f680174f0a71c1d52f23d55b8d2ac72899ac935b50e5632a15671eb2718d9",
+      "current_line_count": 569,
+      "status": "stale-historical-read",
+      "claim": "Hash equality is identity evidence, not new reading or UI verification."
+    },
+    {
+      "path": "frontend/src.v2/overlays/SettingsCenter.tsx",
+      "historical_sha256": "da9ba4e17a2ec833ead9b6a9ad0507861e27ed01eb73519aa75bd0a05b6b52e9",
+      "current_sha256": "22382a4506e4cc0fe8274ea4dcdd2f8d707b068fa40ef3c5f2c980c75672846f",
+      "current_line_count": 1055,
+      "status": "stale-historical-read",
+      "claim": "Hash equality is identity evidence, not new reading or UI verification."
+    },
+    {
+      "path": "frontend/src.v2/shell/SidebarRight.tsx",
+      "historical_sha256": "35b1354d53a86ad65714141c1662e92b189e9dedd0e31536dbc4462c7254ca01",
+      "current_sha256": "bde7f0d042208dc7907e47c2380a0d609528bce6426d8573fa58514df4508a02",
+      "current_line_count": 1794,
+      "status": "stale-historical-read",
+      "claim": "Hash equality is identity evidence, not new reading or UI verification."
+    },
+    {
+      "path": "frontend/src.v2/shell/MainSlots.tsx",
+      "historical_sha256": "39f04aa3c1cf8922a09a89b2d58b710f61227753c9b040af760b039506037ec6",
+      "current_sha256": "920687719d487b945694463001e879d41d485f8bc08b6c97df74c6e2fa59c31c",
+      "current_line_count": 665,
+      "status": "stale-historical-read",
+      "claim": "Hash equality is identity evidence, not new reading or UI verification."
+    },
+    {
+      "path": "frontend/src.v2/shell/BottomDock.tsx",
+      "historical_sha256": "f2b251bb4e2a92539f876124d275b1966387009a8ec7b575dc2c7b09040e178c",
+      "current_sha256": "f2b251bb4e2a92539f876124d275b1966387009a8ec7b575dc2c7b09040e178c",
+      "current_line_count": 525,
+      "status": "unchanged",
+      "claim": "Hash equality is identity evidence, not new reading or UI verification."
+    },
+    {
+      "path": "frontend/src.v2/shell/ProjectsPage.tsx",
+      "historical_sha256": "9338d8fb323316322cd4e2af47beda0b3e6af1c3d4cf457bfb6fd4c173f03f19",
+      "current_sha256": "9338d8fb323316322cd4e2af47beda0b3e6af1c3d4cf457bfb6fd4c173f03f19",
+      "current_line_count": 246,
+      "status": "unchanged",
+      "claim": "Hash equality is identity evidence, not new reading or UI verification."
+    },
+    {
+      "path": "frontend/src.v2/lib/plugin-editor-navigation.ts",
+      "historical_sha256": "16f491a3f8d552c88344d2624f5010421a400eae185932dc14f2c9915c6e5d73",
+      "current_sha256": "16f491a3f8d552c88344d2624f5010421a400eae185932dc14f2c9915c6e5d73",
+      "current_line_count": 222,
+      "status": "unchanged",
+      "claim": "Hash equality is identity evidence, not new reading or UI verification."
+    },
+    {
+      "path": "frontend/src.v2/lib/code-review-navigation.ts",
+      "historical_sha256": "f951dac9aa78470a6d4a8dbcbf9132cf811a92beda4917623b48b4b31566ed51",
+      "current_sha256": "f951dac9aa78470a6d4a8dbcbf9132cf811a92beda4917623b48b4b31566ed51",
+      "current_line_count": 352,
+      "status": "unchanged",
+      "claim": "Hash equality is identity evidence, not new reading or UI verification."
+    },
+    {
+      "path": "frontend/src.v2/chat/ChatPane.tsx",
+      "historical_sha256": "16bb022f1a02a9e0fd45a1927d50fa67d786f35528c98b4892a6c0432f201d8d",
+      "current_sha256": "16bb022f1a02a9e0fd45a1927d50fa67d786f35528c98b4892a6c0432f201d8d",
+      "current_line_count": 638,
+      "status": "unchanged",
+      "claim": "Hash equality is identity evidence, not new reading or UI verification."
+    },
+    {
+      "path": "frontend/src.v2/overlays/CommandPalette.tsx",
+      "historical_sha256": "3b98f8756ee72351f864b3d7caaeec62a90aaaad2995ea3fe5df4c40062a724c",
+      "current_sha256": "3b98f8756ee72351f864b3d7caaeec62a90aaaad2995ea3fe5df4c40062a724c",
+      "current_line_count": 1522,
+      "status": "unchanged",
+      "claim": "Hash equality is identity evidence, not new reading or UI verification."
+    },
+    {
+      "path": "frontend/src.v2/overlays/QuickOpen.tsx",
+      "historical_sha256": "7a92068284e01b804d4b77a39aefee0ec32aa8742a48f9348761bc0dc7f71752",
+      "current_sha256": "0a3378e87adb904113d56651e57ae841b3c0f8a89ed0c9660a82f72e16cefdff",
+      "current_line_count": 781,
+      "status": "stale-historical-read",
+      "claim": "Hash equality is identity evidence, not new reading or UI verification."
+    },
+    {
+      "path": "frontend/src.v2/overlays/TaskRunnerModal.tsx",
+      "historical_sha256": "45a66ab120042b85d3d1c409ba58c2f311f3ab567b35caf838d65fe89f0f6b29",
+      "current_sha256": "45a66ab120042b85d3d1c409ba58c2f311f3ab567b35caf838d65fe89f0f6b29",
+      "current_line_count": 222,
+      "status": "unchanged",
+      "claim": "Hash equality is identity evidence, not new reading or UI verification."
+    },
+    {
+      "path": "frontend/src.v2/overlays/DialogService.tsx",
+      "historical_sha256": "49a370cc668f8e7919ba11c38caf0b048463799f83f9ab84229324b21ba41abc",
+      "current_sha256": "49a370cc668f8e7919ba11c38caf0b048463799f83f9ab84229324b21ba41abc",
+      "current_line_count": 355,
+      "status": "unchanged",
+      "claim": "Hash equality is identity evidence, not new reading or UI verification."
+    }
+  ],
+  "changed_read_paths": [
+    "frontend/src.v2/App.tsx",
+    "frontend/src.v2/overlays/QuickOpen.tsx",
+    "frontend/src.v2/overlays/SettingsCenter.tsx",
+    "frontend/src.v2/shell/MainSlots.tsx",
+    "frontend/src.v2/shell/SidebarRight.tsx",
+    "frontend/src.v2/shell/WorkbenchShell.tsx"
+  ],
+  "entry_locators": [
+    {
+      "id": "page.home",
+      "path": "frontend/src.v2/shell/WorkbenchShell.tsx",
+      "historical_line": 458,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        522
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "page.projects",
+      "path": "frontend/src.v2/shell/WorkbenchShell.tsx",
+      "historical_line": 472,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        532
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "page.plugins",
+      "path": "frontend/src.v2/shell/WorkbenchShell.tsx",
+      "historical_line": 473,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        533
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "page.automations",
+      "path": "frontend/src.v2/shell/WorkbenchShell.tsx",
+      "historical_line": 489,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        549
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "page.settings",
+      "path": "frontend/src.v2/App.tsx",
+      "historical_line": 271,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        338
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "page.models",
+      "path": "frontend/src.v2/App.tsx",
+      "historical_line": 278,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        82,
+        345,
+        352,
+        353,
+        360,
+        374
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "page.agent-editor",
+      "path": "frontend/src.v2/App.tsx",
+      "historical_line": 287,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        354
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "page.plugin-editor",
+      "path": "frontend/src.v2/App.tsx",
+      "historical_line": 294,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        361
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "page.code-review",
+      "path": "frontend/src.v2/App.tsx",
+      "historical_line": 301,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        368
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "overlay.command-palette",
+      "path": "frontend/src.v2/App.tsx",
+      "historical_line": 256,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        323
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "overlay.spotlight",
+      "path": "frontend/src.v2/App.tsx",
+      "historical_line": 257,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        324
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "overlay.quick-open",
+      "path": "frontend/src.v2/App.tsx",
+      "historical_line": 258,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        325
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "overlay.shortcuts-help",
+      "path": "frontend/src.v2/App.tsx",
+      "historical_line": 259,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        326
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "overlay.live-artifacts",
+      "path": "frontend/src.v2/App.tsx",
+      "historical_line": 260,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        327
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "overlay.project-edit",
+      "path": "frontend/src.v2/App.tsx",
+      "historical_line": 261,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        328
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "overlay.task-runner",
+      "path": "frontend/src.v2/App.tsx",
+      "historical_line": 266,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        333
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "overlay.test-explorer",
+      "path": "frontend/src.v2/App.tsx",
+      "historical_line": 267,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        334
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "overlay.pull-requests",
+      "path": "frontend/src.v2/App.tsx",
+      "historical_line": 268,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        335
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "overlay.feedback",
+      "path": "frontend/src.v2/App.tsx",
+      "historical_line": 308,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        375
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "overlay.workspace-tabs",
+      "path": "frontend/src.v2/App.tsx",
+      "historical_line": 319,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        386
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "overlay.debug",
+      "path": "frontend/src.v2/App.tsx",
+      "historical_line": 413,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        487
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "page.workbook",
+      "path": "frontend/src.v2/App.tsx",
+      "historical_line": 326,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        393
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "page.presentation",
+      "path": "frontend/src.v2/App.tsx",
+      "historical_line": 339,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        410
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "standalone.global-dictation",
+      "path": "frontend/src.v2/App.tsx",
+      "historical_line": 351,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        425
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "standalone.onboarding",
+      "path": "frontend/src.v2/App.tsx",
+      "historical_line": 358,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        432
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "standalone.mcp-app",
+      "path": "frontend/src.v2/App.tsx",
+      "historical_line": 365,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        439
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "standalone.browser-handoff",
+      "path": "frontend/src.v2/App.tsx",
+      "historical_line": 377,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        451
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "standalone.diff",
+      "path": "frontend/src.v2/App.tsx",
+      "historical_line": 391,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        465
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "standalone.plan-summary",
+      "path": "frontend/src.v2/App.tsx",
+      "historical_line": 403,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        477
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "standalone.spotlight",
+      "path": "frontend/src.v2/App.tsx",
+      "historical_line": 233,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        300
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "settings.general",
+      "path": "frontend/src.v2/overlays/SettingsCenter.tsx",
+      "historical_line": 949,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        1025
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "settings.appearance",
+      "path": "frontend/src.v2/overlays/SettingsCenter.tsx",
+      "historical_line": 937,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        1013
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "settings.notifications",
+      "path": "frontend/src.v2/overlays/SettingsCenter.tsx",
+      "historical_line": 938,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        1014
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "settings.voice",
+      "path": "frontend/src.v2/overlays/SettingsCenter.tsx",
+      "historical_line": 954,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        1030
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "settings.config",
+      "path": "frontend/src.v2/overlays/SettingsCenter.tsx",
+      "historical_line": 942,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        1018
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "settings.personalization",
+      "path": "frontend/src.v2/overlays/SettingsCenter.tsx",
+      "historical_line": 946,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        1022
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "settings.pets",
+      "path": "frontend/src.v2/overlays/SettingsCenter.tsx",
+      "historical_line": 970,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "settings.shortcuts",
+      "path": "frontend/src.v2/overlays/SettingsCenter.tsx",
+      "historical_line": 947,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        1023
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "settings.provider",
+      "path": "frontend/src.v2/overlays/SettingsCenter.tsx",
+      "historical_line": 601,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        655
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "settings.import",
+      "path": "frontend/src.v2/overlays/SettingsCenter.tsx",
+      "historical_line": 939,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        1015
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "settings.archived",
+      "path": "frontend/src.v2/overlays/SettingsCenter.tsx",
+      "historical_line": 971,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        1047
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "settings.storage",
+      "path": "frontend/src.v2/overlays/SettingsCenter.tsx",
+      "historical_line": 944,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        1020
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "settings.plugins",
+      "path": "frontend/src.v2/overlays/SettingsCenter.tsx",
+      "historical_line": 964,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        1040
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "settings.fileTypeHandlers",
+      "path": "frontend/src.v2/overlays/SettingsCenter.tsx",
+      "historical_line": 941,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        1017
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "settings.marketplace",
+      "path": "frontend/src.v2/overlays/SettingsCenter.tsx",
+      "historical_line": 964,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        1040
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "settings.skills",
+      "path": "frontend/src.v2/overlays/SettingsCenter.tsx",
+      "historical_line": 953,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        1029
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "settings.connectors",
+      "path": "frontend/src.v2/overlays/SettingsCenter.tsx",
+      "historical_line": 957,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        1033
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "settings.computerUse",
+      "path": "frontend/src.v2/overlays/SettingsCenter.tsx",
+      "historical_line": 955,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        1031
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "settings.appshots",
+      "path": "frontend/src.v2/overlays/SettingsCenter.tsx",
+      "historical_line": 956,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        1032
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "settings.browser",
+      "path": "frontend/src.v2/overlays/SettingsCenter.tsx",
+      "historical_line": 960,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        1036
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "settings.scheduler",
+      "path": "frontend/src.v2/overlays/SettingsCenter.tsx",
+      "historical_line": 961,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        1037
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "settings.hooks",
+      "path": "frontend/src.v2/overlays/SettingsCenter.tsx",
+      "historical_line": 943,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        1019
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "settings.connections",
+      "path": "frontend/src.v2/overlays/SettingsCenter.tsx",
+      "historical_line": 959,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        1035
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "settings.codeReview",
+      "path": "frontend/src.v2/overlays/SettingsCenter.tsx",
+      "historical_line": 940,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        1016
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "settings.workspaceGit",
+      "path": "frontend/src.v2/overlays/SettingsCenter.tsx",
+      "historical_line": 962,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        1038
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "settings.features",
+      "path": "frontend/src.v2/overlays/SettingsCenter.tsx",
+      "historical_line": 963,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        1039
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "settings.advanced",
+      "path": "frontend/src.v2/overlays/SettingsCenter.tsx",
+      "historical_line": 969,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        1045
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "settings.worktrees",
+      "path": "frontend/src.v2/overlays/SettingsCenter.tsx",
+      "historical_line": 945,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        1021
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "settings.extra.gateways",
+      "path": "frontend/src.v2/overlays/SettingsCenter.tsx",
+      "historical_line": 898,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        974
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "settings.extra.debug",
+      "path": "frontend/src.v2/overlays/SettingsCenter.tsx",
+      "historical_line": 905,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        981
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "settings.extra.extension",
+      "path": "frontend/src.v2/overlays/SettingsCenter.tsx",
+      "historical_line": 912,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        988
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "settings.extra.chronicle",
+      "path": "frontend/src.v2/overlays/SettingsCenter.tsx",
+      "historical_line": 919,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        995
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "settings.extra.mcp-extension",
+      "path": "frontend/src.v2/overlays/SettingsCenter.tsx",
+      "historical_line": 926,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        1002
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "settings.general.licenses",
+      "path": "frontend/src.v2/overlays/SettingsCenter.tsx",
+      "historical_line": 951,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        1027
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "settings.host-mismatch",
+      "path": "frontend/src.v2/overlays/SettingsCenter.tsx",
+      "historical_line": 882,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        958
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "shell.header",
+      "path": "frontend/src.v2/shell/WorkbenchShell.tsx",
+      "historical_line": 427,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        491
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "shell.navigation",
+      "path": "frontend/src.v2/shell/WorkbenchShell.tsx",
+      "historical_line": 446,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        510
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "shell.left-sidebar",
+      "path": "frontend/src.v2/shell/WorkbenchShell.tsx",
+      "historical_line": 451,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        515
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "shell.right-sidebar",
+      "path": "frontend/src.v2/shell/WorkbenchShell.tsx",
+      "historical_line": 484,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "shell.statusbar",
+      "path": "frontend/src.v2/shell/WorkbenchShell.tsx",
+      "historical_line": 496,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        371,
+        556
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "shell.connection",
+      "path": "frontend/src.v2/shell/WorkbenchShell.tsx",
+      "historical_line": 443,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        507
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "shell.profile-menu",
+      "path": "frontend/src.v2/shell/NavigationRail.tsx",
+      "historical_line": 188,
+      "source_changed_since_read": false,
+      "exact_snippet_candidate_lines": [
+        188
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "shell.explore-menu",
+      "path": "frontend/src.v2/shell/NavigationRail.tsx",
+      "historical_line": 165,
+      "source_changed_since_read": false,
+      "exact_snippet_candidate_lines": [
+        165
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "shell.pinned-mcp",
+      "path": "frontend/src.v2/shell/NavigationRail.tsx",
+      "historical_line": 108,
+      "source_changed_since_read": false,
+      "exact_snippet_candidate_lines": [
+        108
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "shell.drawer.left",
+      "path": "frontend/src.v2/shell/WorkbenchShell.tsx",
+      "historical_line": 503,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        563
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "shell.drawer.right",
+      "path": "frontend/src.v2/shell/WorkbenchShell.tsx",
+      "historical_line": 478,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        538
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "main.chat",
+      "path": "frontend/src.v2/shell/MainSlots.tsx",
+      "historical_line": 585,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        601
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "main.editor",
+      "path": "frontend/src.v2/shell/MainSlots.tsx",
+      "historical_line": 595,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        611
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "main.file",
+      "path": "frontend/src.v2/shell/MainSlots.tsx",
+      "historical_line": 604,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        620
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "overlay.image-preview",
+      "path": "frontend/src.v2/shell/MainSlots.tsx",
+      "historical_line": 468,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        185,
+        347,
+        435,
+        484
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "shell.bottom-dock",
+      "path": "frontend/src.v2/shell/WorkbenchShell.tsx",
+      "historical_line": 464,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        369
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "right.tasks",
+      "path": "frontend/src.v2/shell/SidebarRight.tsx",
+      "historical_line": 1726,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        1739
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "right.diff",
+      "path": "frontend/src.v2/shell/SidebarRight.tsx",
+      "historical_line": 1731,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        1744
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "right.preview",
+      "path": "frontend/src.v2/shell/SidebarRight.tsx",
+      "historical_line": 1696,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        1709
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "right.browser",
+      "path": "frontend/src.v2/shell/SidebarRight.tsx",
+      "historical_line": 1705,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        1718
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "right.terminal",
+      "path": "frontend/src.v2/shell/SidebarRight.tsx",
+      "historical_line": 1711,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        1724
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "right.files",
+      "path": "frontend/src.v2/shell/SidebarRight.tsx",
+      "historical_line": 1716,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        1729
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "right.goal",
+      "path": "frontend/src.v2/shell/SidebarRight.tsx",
+      "historical_line": 1724,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        1737
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "right.sidechat",
+      "path": "frontend/src.v2/shell/SidebarRight.tsx",
+      "historical_line": 1690,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        1703
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "right.artifacts",
+      "path": "frontend/src.v2/shell/SidebarRight.tsx",
+      "historical_line": 1743,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        1756
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "right.subagents",
+      "path": "frontend/src.v2/shell/SidebarRight.tsx",
+      "historical_line": 1739,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        1752
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "right.newtab",
+      "path": "frontend/src.v2/shell/SidebarRight.tsx",
+      "historical_line": 1720,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        1733
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "right.inspector",
+      "path": "frontend/src.v2/shell/SidebarRight.tsx",
+      "historical_line": 1744,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        1757
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "right.diagnostics",
+      "path": "frontend/src.v2/shell/SidebarRight.tsx",
+      "historical_line": 1745,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        1758
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "right.dynamic.sources",
+      "path": "frontend/src.v2/shell/SidebarRight.tsx",
+      "historical_line": 1677,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        1690
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "right.dynamic.file",
+      "path": "frontend/src.v2/shell/SidebarRight.tsx",
+      "historical_line": 1688,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        1701
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "right.dynamic.automation",
+      "path": "frontend/src.v2/shell/SidebarRight.tsx",
+      "historical_line": 1756,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        1769
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "right.dynamic.mcp-app",
+      "path": "frontend/src.v2/shell/SidebarRight.tsx",
+      "historical_line": 1679,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        1692
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "right.dynamic.plan",
+      "path": "frontend/src.v2/shell/SidebarRight.tsx",
+      "historical_line": 1682,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        1695
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "bottom.problems",
+      "path": "frontend/src.v2/shell/BottomDock.tsx",
+      "historical_line": 389,
+      "source_changed_since_read": false,
+      "exact_snippet_candidate_lines": [
+        389
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "bottom.output",
+      "path": "frontend/src.v2/shell/BottomDock.tsx",
+      "historical_line": 393,
+      "source_changed_since_read": false,
+      "exact_snippet_candidate_lines": [
+        393
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "bottom.debug",
+      "path": "frontend/src.v2/shell/BottomDock.tsx",
+      "historical_line": 400,
+      "source_changed_since_read": false,
+      "exact_snippet_candidate_lines": [
+        400
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "bottom.terminal",
+      "path": "frontend/src.v2/shell/BottomDock.tsx",
+      "historical_line": 357,
+      "source_changed_since_read": false,
+      "exact_snippet_candidate_lines": [
+        357
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "bottom.internal.git",
+      "path": "frontend/src.v2/shell/BottomDock.tsx",
+      "historical_line": 382,
+      "source_changed_since_read": false,
+      "exact_snippet_candidate_lines": [
+        382
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "bottom.internal.budget",
+      "path": "frontend/src.v2/shell/BottomDock.tsx",
+      "historical_line": 381,
+      "source_changed_since_read": false,
+      "exact_snippet_candidate_lines": [
+        381
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "chat.messages",
+      "path": "frontend/src.v2/chat/ChatPane.tsx",
+      "historical_line": 539,
+      "source_changed_since_read": false,
+      "exact_snippet_candidate_lines": [
+        539
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "chat.composer",
+      "path": "frontend/src.v2/chat/ChatPane.tsx",
+      "historical_line": 628,
+      "source_changed_since_read": false,
+      "exact_snippet_candidate_lines": [
+        628
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "chat.search",
+      "path": "frontend/src.v2/chat/ChatPane.tsx",
+      "historical_line": 377,
+      "source_changed_since_read": false,
+      "exact_snippet_candidate_lines": [
+        377
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "chat.summary",
+      "path": "frontend/src.v2/chat/ChatPane.tsx",
+      "historical_line": 634,
+      "source_changed_since_read": false,
+      "exact_snippet_candidate_lines": [
+        634
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "chat.worktree-restore",
+      "path": "frontend/src.v2/chat/ChatPane.tsx",
+      "historical_line": 406,
+      "source_changed_since_read": false,
+      "exact_snippet_candidate_lines": [
+        406
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "chat.selected-text",
+      "path": "frontend/src.v2/chat/ChatPane.tsx",
+      "historical_line": 550,
+      "source_changed_since_read": false,
+      "exact_snippet_candidate_lines": [
+        550
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "chat.visualization",
+      "path": "frontend/src.v2/chat/ChatPane.tsx",
+      "historical_line": 537,
+      "source_changed_since_read": false,
+      "exact_snippet_candidate_lines": [
+        537
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "chat.turn-changes",
+      "path": "frontend/src.v2/chat/ChatPane.tsx",
+      "historical_line": 626,
+      "source_changed_since_read": false,
+      "exact_snippet_candidate_lines": [
+        626
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "chat.switching",
+      "path": "frontend/src.v2/chat/ChatPane.tsx",
+      "historical_line": 368,
+      "source_changed_since_read": false,
+      "exact_snippet_candidate_lines": [
+        368
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "chat.hydration",
+      "path": "frontend/src.v2/chat/ChatPane.tsx",
+      "historical_line": 386,
+      "source_changed_since_read": false,
+      "exact_snippet_candidate_lines": [
+        386
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "chat.archived",
+      "path": "frontend/src.v2/chat/ChatPane.tsx",
+      "historical_line": 576,
+      "source_changed_since_read": false,
+      "exact_snippet_candidate_lines": [
+        576
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "shared.mcp-surfaces",
+      "path": "frontend/src.v2/App.tsx",
+      "historical_line": 250,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        317
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "shared.toast",
+      "path": "frontend/src.v2/App.tsx",
+      "historical_line": 420,
+      "source_changed_since_read": true,
+      "exact_snippet_candidate_lines": [
+        494
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "shared.dialog.confirm",
+      "path": "frontend/src.v2/overlays/DialogService.tsx",
+      "historical_line": 86,
+      "source_changed_since_read": false,
+      "exact_snippet_candidate_lines": [
+        22,
+        48,
+        58,
+        64,
+        82,
+        86,
+        91,
+        95,
+        99,
+        125,
+        167,
+        204,
+        205,
+        209,
+        223,
+        339
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "shared.dialog.choice",
+      "path": "frontend/src.v2/overlays/DialogService.tsx",
+      "historical_line": 91,
+      "source_changed_since_read": false,
+      "exact_snippet_candidate_lines": [
+        22,
+        48,
+        58,
+        64,
+        82,
+        86,
+        91,
+        95,
+        99,
+        125,
+        167,
+        204,
+        205,
+        209,
+        223,
+        339
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "shared.dialog.alert",
+      "path": "frontend/src.v2/overlays/DialogService.tsx",
+      "historical_line": 95,
+      "source_changed_since_read": false,
+      "exact_snippet_candidate_lines": [
+        22,
+        48,
+        58,
+        64,
+        82,
+        86,
+        91,
+        95,
+        99,
+        125,
+        167,
+        204,
+        205,
+        209,
+        223,
+        339
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    },
+    {
+      "id": "shared.dialog.prompt",
+      "path": "frontend/src.v2/overlays/DialogService.tsx",
+      "historical_line": 99,
+      "source_changed_since_read": false,
+      "exact_snippet_candidate_lines": [
+        22,
+        48,
+        58,
+        64,
+        82,
+        86,
+        91,
+        95,
+        99,
+        125,
+        167,
+        204,
+        205,
+        209,
+        223,
+        339
+      ],
+      "claim": "Mechanical locator check only; no renewed behavior or full-file read claim."
+    }
+  ],
+  "boundary": "Original 122-entry inventory remains a historical, non-exhaustive scope index. Stale reads have not been upgraded to current verification."
+}

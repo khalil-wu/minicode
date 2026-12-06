@@ -1,0 +1,466 @@
+{
+  "head": "4421928fb217e25618f4fb1745fcebbb411fa8a8",
+  "fixture_boundary": "Production TS modules and installed reference modules; catalog, preferences, app/native actions and MCP transports are explicit in-memory fixtures. No Electron UI, plugin execution, native file open, model, network, or user data.",
+  "cases": [
+    {
+      "name": "side-panel-saved-plugin",
+      "local": {
+        "destination": "builtin-workspace-file-tab",
+        "available_preferences": {
+          "[\"local\",\"csv\"]": "[\"fixture-viewer\",\"open\",\"ui://viewer\",\"fixture-plugin\"]"
+        },
+        "tab": {
+          "id": "file-fixture",
+          "owner": {
+            "scopeId": "conversation:fixture-chat",
+            "conversationId": "fixture-chat",
+            "executionCwd": "/fixture",
+            "browserRoot": "/fixture"
+          },
+          "path": "report.csv",
+          "title": "report.csv",
+          "open": true,
+          "pinned": false,
+          "pane": "right",
+          "isPreview": true
+        },
+        "events": [
+          {
+            "method": "activate-workspace-file-tab",
+            "id": "file-fixture"
+          }
+        ],
+        "boundary": "Actual openWorkspaceFileLink, openWorkspaceFilePreview and source-extracted openWorkspaceFileTab; path reconciliation and persistence are memory fixtures. Sidebar renderer not mounted."
+      },
+      "reference": {
+        "destination": "plugin",
+        "result": {
+          "placement": "right",
+          "status": "opened",
+          "viewer": "mcpExtensionFileViewer"
+        },
+        "events": [
+          {
+            "method": "open-plugin-viewer",
+            "identity": "[\"fixture-viewer\",\"open\",\"ui://viewer\",\"fixture-plugin\"]",
+            "file": "/fixture/report.csv"
+          }
+        ]
+      },
+      "passed": true
+    },
+    {
+      "name": "side-panel-no-saved-preference",
+      "local": {
+        "destination": "builtin-workspace-file-tab",
+        "available_preferences": {},
+        "tab": {
+          "id": "file-fixture",
+          "owner": {
+            "scopeId": "conversation:fixture-chat",
+            "conversationId": "fixture-chat",
+            "executionCwd": "/fixture",
+            "browserRoot": "/fixture"
+          },
+          "path": "report.csv",
+          "title": "report.csv",
+          "open": true,
+          "pinned": false,
+          "pane": "right",
+          "isPreview": true
+        },
+        "events": [
+          {
+            "method": "activate-workspace-file-tab",
+            "id": "file-fixture"
+          }
+        ],
+        "boundary": "Actual openWorkspaceFileLink, openWorkspaceFilePreview and source-extracted openWorkspaceFileTab; path reconciliation and persistence are memory fixtures. Sidebar renderer not mounted."
+      },
+      "reference": {
+        "destination": "plugin",
+        "result": {
+          "placement": "right",
+          "status": "opened",
+          "viewer": "mcpExtensionFileViewer"
+        },
+        "events": [
+          {
+            "method": "open-plugin-viewer",
+            "identity": "[\"fixture-viewer\",\"open\",\"ui://viewer\",\"fixture-plugin\"]",
+            "file": "/fixture/report.csv"
+          }
+        ]
+      },
+      "passed": true
+    },
+    {
+      "name": "no-saved-preference",
+      "local": {
+        "destination": "builtin/native-default",
+        "events": [
+          {
+            "method": "native-default",
+            "args": [
+              "/fixture/report.csv",
+              null,
+              {
+                "workspaceRoot": "/fixture"
+              }
+            ]
+          }
+        ]
+      },
+      "reference": {
+        "destination": "plugin",
+        "result": {
+          "placement": "right",
+          "status": "opened",
+          "viewer": "mcpExtensionFileViewer"
+        },
+        "events": [
+          {
+            "method": "open-plugin-viewer",
+            "identity": "[\"fixture-viewer\",\"open\",\"ui://viewer\",\"fixture-plugin\"]",
+            "file": "/fixture/report.csv"
+          }
+        ]
+      },
+      "passed": true
+    },
+    {
+      "name": "unavailable-saved-viewer",
+      "local": {
+        "destination": "builtin/native-default",
+        "events": [
+          {
+            "method": "read-viewer-catalog",
+            "args": {
+              "workspace_root": "/fixture"
+            }
+          },
+          {
+            "method": "native-default",
+            "args": [
+              "/fixture/report.csv",
+              null,
+              {
+                "workspaceRoot": "/fixture"
+              }
+            ]
+          }
+        ]
+      },
+      "reference": {
+        "destination": "plugin",
+        "result": {
+          "placement": "right",
+          "status": "opened",
+          "viewer": "mcpExtensionFileViewer"
+        },
+        "events": [
+          {
+            "method": "open-plugin-viewer",
+            "identity": "[\"fixture-viewer\",\"open\",\"ui://viewer\",\"fixture-plugin\"]",
+            "file": "/fixture/report.csv"
+          }
+        ]
+      },
+      "passed": true
+    },
+    {
+      "name": "explicit-built-in-preference",
+      "local": {
+        "destination": "builtin/native-default",
+        "events": [
+          {
+            "method": "read-viewer-catalog",
+            "args": {
+              "workspace_root": "/fixture"
+            }
+          },
+          {
+            "method": "native-default",
+            "args": [
+              "/fixture/report.csv",
+              null,
+              {
+                "workspaceRoot": "/fixture"
+              }
+            ]
+          }
+        ]
+      },
+      "reference": {
+        "destination": "builtin/native-default",
+        "result": {
+          "viewer": "builtin-fallback"
+        },
+        "events": []
+      },
+      "passed": true
+    },
+    {
+      "name": "valid-saved-viewer",
+      "local": {
+        "destination": "plugin",
+        "events": [
+          {
+            "method": "read-viewer-catalog",
+            "args": {
+              "workspace_root": "/fixture"
+            }
+          },
+          {
+            "method": "open-plugin-viewer",
+            "args": {
+              "conversation_id": "fixture-chat",
+              "server": "fixture-viewer",
+              "tool": "open",
+              "resource_uri": "ui://viewer",
+              "arguments": {
+                "file": {
+                  "name": "report.csv",
+                  "resourceUri": "codex-resource://fixture-resource"
+                }
+              },
+              "host_resource": {
+                "resource_uri": "codex-resource://fixture-resource",
+                "path": "/fixture/report.csv",
+                "host_id": "local",
+                "extension": "csv"
+              },
+              "workspace_root": "/fixture"
+            }
+          },
+          {
+            "method": "mount-panel"
+          }
+        ]
+      },
+      "reference": {
+        "destination": "plugin",
+        "result": {
+          "placement": "right",
+          "status": "opened",
+          "viewer": "mcpExtensionFileViewer"
+        },
+        "events": [
+          {
+            "method": "open-plugin-viewer",
+            "identity": "[\"fixture-viewer\",\"open\",\"ui://viewer\",\"fixture-plugin\"]",
+            "file": "/fixture/report.csv"
+          }
+        ]
+      },
+      "passed": true
+    },
+    {
+      "name": "explicit-viewer",
+      "local": {
+        "destination": "plugin",
+        "events": [
+          {
+            "method": "read-viewer-catalog",
+            "args": {
+              "workspace_root": "/fixture"
+            }
+          },
+          {
+            "method": "open-plugin-viewer",
+            "args": {
+              "conversation_id": "fixture-chat",
+              "server": "fixture-viewer",
+              "tool": "open",
+              "resource_uri": "ui://viewer",
+              "arguments": {
+                "file": {
+                  "name": "report.csv",
+                  "resourceUri": "codex-resource://fixture-resource"
+                }
+              },
+              "host_resource": {
+                "resource_uri": "codex-resource://fixture-resource",
+                "path": "/fixture/report.csv",
+                "host_id": "local",
+                "extension": "csv"
+              },
+              "workspace_root": "/fixture"
+            }
+          },
+          {
+            "method": "mount-panel"
+          }
+        ]
+      },
+      "reference": {
+        "destination": "plugin",
+        "result": {
+          "placement": "right",
+          "status": "opened",
+          "viewer": "mcpExtensionFileViewer"
+        },
+        "events": [
+          {
+            "method": "open-plugin-viewer",
+            "identity": "[\"fixture-viewer\",\"open\",\"ui://viewer\",\"fixture-plugin\"]",
+            "file": "/fixture/report.csv"
+          }
+        ]
+      },
+      "passed": true
+    },
+    {
+      "name": "explicit-built-in-option",
+      "local": {
+        "destination": "builtin/native-default",
+        "events": [
+          {
+            "method": "native-default",
+            "args": [
+              "/fixture/report.csv",
+              null,
+              {
+                "workspaceRoot": "/fixture",
+                "fileViewer": "default"
+              }
+            ]
+          }
+        ]
+      },
+      "reference": {
+        "destination": "builtin/native-default",
+        "result": {
+          "viewer": "builtin-fallback"
+        },
+        "events": []
+      },
+      "passed": true
+    },
+    {
+      "name": "line-navigation-bypasses-viewer",
+      "local": {
+        "destination": "builtin/native-default",
+        "events": [
+          {
+            "method": "native-default",
+            "args": [
+              "/fixture/report.csv",
+              7,
+              {
+                "workspaceRoot": "/fixture"
+              }
+            ]
+          }
+        ]
+      },
+      "reference": {
+        "destination": "builtin/native-default",
+        "result": {
+          "viewer": "builtin-fallback"
+        },
+        "events": []
+      },
+      "passed": true
+    },
+    {
+      "name": "web-storage-failure-row-feedback",
+      "passed": true,
+      "attempted": "[\"fixture-viewer\",\"open\",\"ui://viewer\",\"fixture-plugin\"]",
+      "displayed": "default",
+      "alerts": 0,
+      "pendingSelection": null,
+      "saving": false,
+      "saveFailed": false,
+      "boundary": "Complete production row rendered with in-memory React hooks/JSX. No browser DOM."
+    },
+    {
+      "name": "web-storage-write-failure",
+      "passed": true,
+      "promise": "fulfilled",
+      "returned": "[\"fixture-viewer\",\"open\",\"ui://viewer\",\"fixture-plugin\"]",
+      "persisted": "default",
+      "boundary": "Injected localStorage write exception; no real browser quota exhausted."
+    },
+    {
+      "name": "web-storage-recovery-control",
+      "passed": true,
+      "persisted": "[\"fixture-viewer\",\"open\",\"ui://viewer\",\"fixture-plugin\"]"
+    },
+    {
+      "name": "reference-storage-rejection-and-queue-recovery",
+      "passed": true,
+      "firstPromise": "rejected",
+      "secondPromise": "fulfilled",
+      "boundary": "Actual serialized-write module; storage adapter is a fixture."
+    }
+  ],
+  "references": [
+    {
+      "archive": "/Applications/ChatGPT.app/Contents/Resources/webview.asar",
+      "path": "webview/assets/async/710843.f4148803f3.js",
+      "sha256": "fc241d9aa9a1150f67c3e90ed5e6c481e712259e909853f936292a023a5f39ed",
+      "module": "uRNh",
+      "utf16_range": [
+        5758827,
+        5760542
+      ],
+      "execution": "complete-module-with-explicit-import-fixtures"
+    },
+    {
+      "archive": "/Applications/ChatGPT.app/Contents/Resources/webview.asar",
+      "path": "webview/assets/async/710843.f4148803f3.js",
+      "sha256": "fc241d9aa9a1150f67c3e90ed5e6c481e712259e909853f936292a023a5f39ed",
+      "module": "nTsp",
+      "utf16_range": [
+        5080061,
+        5080790
+      ],
+      "execution": "complete-module-with-explicit-import-fixtures"
+    },
+    {
+      "archive": "/Applications/ChatGPT.app/Contents/Resources/webview.asar",
+      "path": "webview/assets/async/668163.b008e69f5e.js",
+      "sha256": "2883815115b032c3183cc08d41f629ae212bfd38f973f676d590dec4cfa75897",
+      "module": "coFq",
+      "utf16_range": [
+        46334,
+        55620
+      ],
+      "execution": "complete-module-with-explicit-import-fixtures"
+    },
+    {
+      "archive": "/Applications/ChatGPT.app/Contents/Resources/webview.asar",
+      "path": "webview/assets/async/390843.fa0cf2a108.js",
+      "sha256": "27716fd6399a37df8eac15ad3abdc3ce8387668010a9b325a470dae237cbe280",
+      "module": "GWdg",
+      "utf16_range": [
+        8918,
+        9289
+      ],
+      "execution": "complete-module-with-explicit-import-fixtures"
+    }
+  ],
+  "local_sources": [
+    {
+      "path": "frontend/src.v2/lib/plugin-viewer-preferences.ts",
+      "sha256": "32cda7c234b65764ceb17ea06bbf9a1a24df75ea325d700945356f9457d67367"
+    },
+    {
+      "path": "frontend/src.v2/chat/openAttachmentPreview.ts",
+      "sha256": "cece3f0e3e99d1ec45eb8603a4f312d81e18ec0edae7b41f8b04b3ea5df37a33"
+    },
+    {
+      "path": "frontend/src.v2/lib/plugin-viewer-store.ts",
+      "sha256": "9a3993a2746d8a21653fa4c37704b10f9d46dd3a2be6f4d2475e45263afd9a4e"
+    },
+    {
+      "path": "frontend/src.v2/lib/open-preferred-target.ts",
+      "sha256": "bf5949e9ecb40240af5b23b6c2ae806c2d1e3ab870548eed2c0beb39f4bca6a9"
+    },
+    {
+      "path": "frontend/src.v2/overlays/FileTypeHandlersTab.tsx",
+      "sha256": "949c302929d64736845649b991b74f1b219a1e2185cbef6d6835ec3e7ec1183b"
+    }
+  ]
+}

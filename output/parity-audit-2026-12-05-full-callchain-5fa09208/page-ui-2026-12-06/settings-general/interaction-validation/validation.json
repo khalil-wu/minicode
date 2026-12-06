@@ -1,0 +1,73 @@
+{
+  "success": true,
+  "pageErrors": [],
+  "caseCount": 5,
+  "launchCount": 3,
+  "nativeDialogs": [],
+  "sourceCount": 4335,
+  "includesUntrackedProductSource": true,
+  "sourceChanges": [],
+  "snapshotsSame": true,
+  "preferencesChangedAndReopened": true,
+  "preferencesRestoredAndReopened": true,
+  "pids": [
+    {
+      "pid": 69602,
+      "exists": false
+    },
+    {
+      "pid": 69892,
+      "exists": false
+    },
+    {
+      "pid": 70134,
+      "exists": false
+    }
+  ],
+  "backendPort": 65047,
+  "backendListening": false,
+  "fixtureExists": false,
+  "remainingFixtureProcesses": [],
+  "screenshots": [
+    {
+      "file": "01-full-access-dialog.png",
+      "hashMatches": true,
+      "dimensions": [
+        1694,
+        1200
+      ]
+    },
+    {
+      "file": "02-changed-editor-settings.png",
+      "hashMatches": true,
+      "dimensions": [
+        1694,
+        1200
+      ]
+    },
+    {
+      "file": "03-composer-enter-newline.png",
+      "hashMatches": true,
+      "dimensions": [
+        1694,
+        1200
+      ]
+    },
+    {
+      "file": "04-reopened-full-access-enabled.png",
+      "hashMatches": true,
+      "dimensions": [
+        1694,
+        1200
+      ]
+    },
+    {
+      "file": "05-reopened-restored.png",
+      "hashMatches": true,
+      "dimensions": [
+        1694,
+        1200
+      ]
+    }
+  ]
+}

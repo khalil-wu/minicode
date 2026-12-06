@@ -238,3 +238,12 @@
 - 主审确认memory在claim前截断候选与Rust成功领取计数差异；确认进程恢复的Session级重试与普通RPC不重放必须分开；确认runtime仍保留审批者要求，缺失仅发生API投影，未写成权限绕过。配置双层rules覆写与搜索disabled字段候选保留未确认。
 - 收尾发现桌面和浏览器多个新产品WIP；只读核diff并确认通知三函数未变后，在新main.js上复跑。原SHA记录保留，独立新证据见current-source-recheck。未暂存任何产品或原域WIP。
 - 用户再次要求每页/每组件/字/按钮/字体/图标与全部harness，已扩充AUDIT_PLAN显式状态验收规则，并启动真实入口的页面/harness防漏索引和设置常规同视口截图。范围索引不计验收完成。
+
+## 2026-12-06 B02：恢复关联聊天与页面/链路续验
+
+- 从关联聊天01a246d9读取原只读授权、已完B01和待收尾清单，核cwd/分支/HEAD4421928f/索引及并发WIP，三个子审分别独占settings-general、page-inventory/page-chains、harness-inventory/harness；根补General源码报告、参考来源完整性与本批汇总。
+- 恢复的General13条阅读SHA全匹配；根重读GeneralTab/serviceTierState，沿WS setter与现装默认配置调用链完成JS9+Python3观察。页面子审独立复跑并确认默认owner、66locale与fixture边界，未将ultrafast注入当实际账户授权证据。
+- 查看器13例由根及harness子审独立复跑，收窄为同类侧栏实际入口绕过插件偏好；Web拒绝后回旧值且无重试，不再错误声称永远保留新值。补齐qV5Y SHA、修正remote-desktop记录超EOF，SidebarRight旧SHA保留过期并只补当前局部。
+- 工具关闭7例根独立复跑；实读runner/transition全文和batch清理区间，对照Rust取消abort+await。裸async-for使关闭延后进入底层finally，普通等待中task.cancel正控正常；不宣称整个取消系统失效。
+- 当前真实UI恢复231px/167px；34行5菜单重测。另4项真实设置写入/重启/恢复、实际Enter换行及权限不变验证通过，页面0异常。根查看当前/参考原图，保留参考zoom与历史隔离缺证，不做像素对齐完成断言。
+- 仅提交审计产物；gzip保留原始数据字节，未提交整包参考缓存和raw重复JSON。全量4921项仍未完成；页面122条及harness36条不是完成数。详情与当前性统计见B02/REVIEW.md。

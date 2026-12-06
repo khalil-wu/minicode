@@ -1,0 +1,38 @@
+{
+  "archive": "/Applications/ChatGPT.app/Contents/Resources/webview.asar",
+  "needles": [
+    "Choose where files are stored",
+    "Plain text editor",
+    "Prevent sleep while running",
+    "Auto-archive inactive",
+    "popoutWindowShortcut",
+    "generalSettings"
+  ],
+  "hits": [
+    {
+      "path": "webview/assets/async/323384.b0918f563a.js",
+      "size": 94772,
+      "sha256": "fff10e8c7dd18fe0af8692710dfa264b9ce2323b9eec7f08bf74100d0b14a1ee",
+      "matched": [
+        "Prevent sleep while running"
+      ]
+    },
+    {
+      "path": "webview/assets/async/637510.b81ddb858b.js",
+      "size": 198686,
+      "sha256": "e4dba81fb9e6320aa1719f3ce6b2bc708ecb9fd838e06b27c4b51c5f5d5f77be",
+      "matched": [
+        "Prevent sleep while running"
+      ]
+    },
+    {
+      "path": "webview/assets/async/905476.f38d2cc51e.js",
+      "size": 314065,
+      "sha256": "551de07b238f08315124624d93303aef92b6a2054b93dd67e373bb682e34f676",
+      "matched": [
+        "Prevent sleep while running"
+      ]
+    }
+  ],
+  "claim": "Search navigation only, not full chunk reading."
+}

@@ -1,0 +1,1 @@
+function eg(){let e,t,a=(0,n.c)(4),r=(0,p.gh)(k.u);a[0]===Symbol.for("react.memo_cache_sentinel")?(e=(0,es.q)(),a[0]=e):e=a[0];let l=e.smartPunctuationEnabled,i=(0,I.iK)(l);return a[1]!==i||a[2]!==r?(t=(0,s.jsx)(N.GC,{entry:eo.G.smartPunctuation,control:e=>(0,s.jsx)(T.l,{...e,checked:i,onChange:e=>void(0,I.gc)(r,l,e)})}),a[1]=i,a[2]=r,a[3]=t):t=a[3],t}

@@ -1,0 +1,93 @@
+{
+  "inspectedAt": "2026-12-06T07:53:58.426Z",
+  "appLaunched": false,
+  "userPreferencesRead": false,
+  "archiveExcerpts": [
+    {
+      "archive": "app.asar",
+      "entry": ".vite/build/early-bootstrap-719-fc71538768f4be45.js",
+      "sha256": "889947d24635ec978de8adfa60e1441c4b52ab0f0a9e5e504130c93bce7b6efb",
+      "utf16Range": [
+        10608,
+        12358
+      ],
+      "rangeConvention": "zero-based, end-exclusive JavaScript string indices",
+      "readStatus": "partial",
+      "excerpt": "user-data-path.txt",
+      "excerptSha256": "29d7addc73c5f16e07f73701457c556bb65f3d65a05e5a67b631615103ed92d4"
+    },
+    {
+      "archive": "app.asar",
+      "entry": ".vite/build/early-bootstrap-916-3539fd2a37f1bebe.js",
+      "sha256": "315d06c7a77bd4adee6d2c04041650e051449a239bd7bb04624a1dda36f26db2",
+      "utf16Range": [
+        3882204,
+        3882904
+      ],
+      "rangeConvention": "zero-based, end-exclusive JavaScript string indices",
+      "readStatus": "partial",
+      "excerpt": "native-zoom-reset.txt",
+      "excerptSha256": "c5a27c955231c4fb85a22e4410ee5fb9ac6359673b171dd2bfa7de2bc2c339c1"
+    },
+    {
+      "archive": "webview.asar",
+      "entry": "webview/assets/async/710843.f4148803f3.js",
+      "sha256": "fc241d9aa9a1150f67c3e90ed5e6c481e712259e909853f936292a023a5f39ed",
+      "utf16Range": [
+        2738000,
+        2747500
+      ],
+      "rangeConvention": "zero-based, end-exclusive JavaScript string indices",
+      "readStatus": "partial",
+      "excerpt": "theme-and-css-zoom.txt",
+      "excerptSha256": "15b7b9de1bf7fbfe2337dd2029fe7f4d2124c5604b82456817818fd651470f1e"
+    },
+    {
+      "archive": "webview.asar",
+      "entry": "webview/assets/async/938697.dc954367ad.js",
+      "sha256": "ef80d8a08b4f8adf51e7365a9332412a55105283555d2bdcbbfce0cd39644228",
+      "utf16Range": [
+        586622,
+        588672
+      ],
+      "rangeConvention": "zero-based, end-exclusive JavaScript string indices",
+      "readStatus": "partial",
+      "excerpt": "shell-css-zoom.txt",
+      "excerptSha256": "fef54adc50854be41f8f931a72b3ad8dcee291567b897cf96db6b92bea33c7a8"
+    }
+  ],
+  "previousCapture": {
+    "reportPath": "/Volumes/D/MiniCode/output/parity-audit-2026-12-06-live-full-914c2f27/screenshots/codex-live/codex-live-report.json",
+    "reportSha256": "a5159c05bccd6a98fe7c2624688cbb60cbc91ae602fb545da676778f32fa22ea",
+    "scriptPath": "/Volumes/D/MiniCode/output/parity-audit-2026-12-06-live-full-914c2f27/scripts/capture-codex-live.mjs",
+    "scriptSha256": "9494fe2c892db635585c219493d1f5f9bbb46874ea5e85a16ada8720a1f74934",
+    "homeViewport": [
+      847,
+      600
+    ],
+    "homeDpr": 2,
+    "homeRatios": {
+      "headerHeight": [
+        36.8,
+        46
+      ],
+      "navigationWidth": [
+        41.6,
+        52
+      ],
+      "composerMinHeight": [
+        32,
+        40
+      ]
+    },
+    "generalMetadataKeys": [
+      "h1",
+      "rowDividers",
+      "items"
+    ],
+    "generalZoomDirectlyRecorded": false,
+    "generalViewportDirectlyRecorded": false,
+    "isolationProven": false,
+    "boundary": "The existing script passes --user-data-dir but installed bootstrap chooses userData from CODEX_ELECTRON_USER_DATA_PATH or appData. Its inherited environment was not captured. CSS shell zoom is independent of html/body computed zoom and Electron native zoom. Ratios support 0.8 at home but do not directly measure General at capture time."
+  }
+}
