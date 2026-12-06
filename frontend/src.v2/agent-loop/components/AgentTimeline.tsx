@@ -27,7 +27,7 @@ import { isProviderReasoningSummary } from "../../lib/provider-reasoning";
 import { isProviderStreamError } from "../../lib/provider-progress";
 import { latestReasoningSummary } from "../../lib/reasoning-summary";
 import { useTranscriptSearch } from "../../chat/TranscriptSearchContext";
-import { ProcessDetailReadingContext, useTranscriptReadingPreference } from "../../chat/transcriptReadingState";
+import { ProcessDetailReadingContext, TranscriptOwnerContext, useTranscriptReadingPreference } from "../../chat/transcriptReadingState";
 import { ProcessShimmer, ProcessShimmerContext } from "../../components/ProcessShimmer";
 import { useProcessDisclosure } from "./useProcessDisclosure";
 import { useActivitySummary } from "./useActivitySummary";
@@ -392,11 +392,16 @@ const SubagentCompletionGroup = memo(function SubagentCompletionGroup({
   }, [cells]);
   const agentIds = useMemo(() => dedupedEntries.map((entry) => entry.agentId), [dedupedEntries]);
   const activeConversationId = useAppStore((state) => state.conversationId);
-  const activeAgents = useAppStore(useShallow((state) => agentsForReferences(state.subagents, agentIds)));
-  const ownerElsewhere = useAppStore((state) => activeAgents.length === 0 && Object.entries(state.conversationAgentStates).some(
-    ([id, conv]) => id !== state.conversationId && agentsForReferences(conv.subagents, agentIds).length > 0,
+  const workingDirectory = useAppStore((state) => state.workingDirectory);
+  const transcriptOwner = useContext(TranscriptOwnerContext);
+  const ownerId = transcriptOwner ? transcriptOwner.conversationId : activeConversationId;
+  const ownerWorkspaceRoot = transcriptOwner ? transcriptOwner.workspaceRoot : workingDirectory;
+  const ownerAgents = useAppStore(useShallow((state) => agentsForReferences(ownerId === state.conversationId
+    ? state.subagents : state.conversationAgentStates[ownerId ?? ""]?.subagents ?? [], agentIds)));
+  const ownerElsewhere = useAppStore((state) => ownerAgents.length === 0 && Object.entries(state.conversationAgentStates).some(
+    ([id, conv]) => id !== ownerId && agentsForReferences(conv.subagents, agentIds).length > 0,
   ));
-  const views = useMemo(() => projectAgentViews(activeAgents), [activeAgents]);
+  const views = useMemo(() => projectAgentViews(ownerAgents), [ownerAgents]);
   const agentFor = (id: string) => {
     const exact = views.find((agent) => agent.id === id || agent.identityKey === id);
     if (exact) return exact;
@@ -406,19 +411,24 @@ const SubagentCompletionGroup = memo(function SubagentCompletionGroup({
   const items = dedupedEntries.map((entry) => {
     const agent = agentFor(entry.agentId);
     const label = collaborationAgentDisplayName(entry, agent?.title, t("子智能体"));
-    const canOpen = Boolean(entry.agentId.trim() && (agent || (entry.agentStatus && !ownerElsewhere)) && activeConversationId);
+    const canOpen = Boolean(entry.agentId.trim() && (agent || (entry.agentStatus && !ownerElsewhere)) && ownerId);
     const open = () => {
       const store = useAppStore.getState();
-      if (!agent && entry.agentStatus && activeConversationId) {
+      if (!ownerId) return;
+      if (!agent && entry.agentStatus) {
         store.addSubagent({
           id: entry.agentId,
           role: "subagent",
           status: entry.agentStatus,
           displayName: label,
           agentPath: entry.agentIdentity,
-        }, activeConversationId);
+        }, ownerId);
       }
-      store.setFocusedSubagentId(agent?.id ?? entry.agentId, label);
+      store.setFocusedSubagentId(agent?.id ?? entry.agentId, label, {
+        conversationId: ownerId, workspaceRoot: ownerWorkspaceRoot,
+        readOnly: Boolean(transcriptOwner?.readOnly || ownerId !== store.conversationId
+          || ownerWorkspaceRoot !== store.workingDirectory),
+      });
       store.setRightStackTab("subagents");
     };
     return {
@@ -463,10 +473,6 @@ const SubagentCompletionGroup = memo(function SubagentCompletionGroup({
     <span key={key} className="agent-loop-subagent-name">{item.label}</span>
   );
 
-  const openList = () => {
-    useAppStore.getState().setRightStackTab("subagents");
-  };
-
   return (
     <div className="chat-turn-process-cell agent-loop-process-cell agent-loop-subagent-activity" data-status={status}>
       <section className="agent-loop-subagent-inline-group" data-testid="subagent-activity-inline-group">
@@ -495,13 +501,7 @@ const SubagentCompletionGroup = memo(function SubagentCompletionGroup({
           {items.length === 3 && <>{renderName(items[0], items[0].id)}{joinComma}{renderName(items[1], items[1].id)}{joinPair}{renderName(items[2], items[2].id)}{suffix}</>}
           {items.length > 3 && <>
             {renderName(items[0], items[0].id)}{joinComma}{renderName(items[1], items[1].id)}{joinPair}
-            {activeConversationId ? (
-              <button type="button" className="agent-loop-subagent-more" onClick={openList}>
-                {moreLabel}
-              </button>
-            ) : (
-              moreLabel
-            )}
+            {moreLabel}
             {suffix}
           </>}
         </span>

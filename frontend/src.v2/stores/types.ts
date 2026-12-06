@@ -498,7 +498,7 @@ export interface UISlice {
   rightStackTabLocked: boolean;
   focusedSubagentId: string | null;
   /** A requested journal keeps its parent owner without inventing runtime state. */
-  focusedSubagentRequest: { id: string; displayName?: string; conversationId: string | null; workspaceRoot: string } | null;
+  focusedSubagentRequest: { id: string; displayName?: string; conversationId: string | null; workspaceRoot: string; readOnly?: boolean } | null;
   contextUsage: ContextUsage | null;
   remoteImagePolicy: RemoteImagePolicy;
   allowedRemoteImageDomains: string[];
@@ -589,7 +589,7 @@ export interface UISlice {
   ensureCodeLayout: () => void;
   setRightStackTab: (t: RightStackTab, options?: { automatic?: boolean }) => void;
   setRightStackTabLocked: (locked: boolean) => void;
-  setFocusedSubagentId: (id: string | null, displayName?: string) => void;
+  setFocusedSubagentId: (id: string | null, displayName?: string, owner?: { conversationId: string | null; workspaceRoot: string; readOnly?: boolean }) => void;
   focusedBackgroundCommand: { conversationId: string; commandId: string } | null;
   openBackgroundCommand: (conversationId: string, commandId: string) => void;
   clearFocusedBackgroundCommand: () => void;

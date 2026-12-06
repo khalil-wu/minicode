@@ -19,6 +19,8 @@ type ConversationReadingState = {
 const conversationReadingStates = new Map<string, ConversationReadingState>();
 export const TranscriptReadingContext = createContext<Map<string, unknown> | null>(null);
 export const TranscriptConversationReadingContext = createContext<ConversationReadingState | null>(null);
+export type TranscriptOwner = { conversationId: string | null; workspaceRoot: string; readOnly: boolean };
+export const TranscriptOwnerContext = createContext<TranscriptOwner | null>(null);
 export const ProcessDetailReadingContext = createContext<(() => void) | null>(null);
 
 export const createConversationReadingState = (): ConversationReadingState => ({

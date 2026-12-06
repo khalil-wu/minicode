@@ -1,4 +1,4 @@
-import { memo, useCallback, useMemo, useRef } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef } from "react";
 import { loadEarlierToolItems } from "../historyPagination";
 import type {
   ChatTurnState,
@@ -25,7 +25,7 @@ import {
 } from "../cells";
 import { useAppStore } from "../../stores";
 import { knownFilePathsForCell } from "../cells/activityCellHelpers";
-import { conversationReadingState, createConversationReadingState, TranscriptConversationReadingContext, TranscriptReadingContext, turnReadingState } from "../transcriptReadingState";
+import { conversationReadingState, createConversationReadingState, TranscriptConversationReadingContext, TranscriptOwnerContext, TranscriptReadingContext, turnReadingState } from "../transcriptReadingState";
 import { McpAppInlineSlot } from "../mcp-apps/app-surfaces";
 import { OrdinaryVisualizationTranscriptScope } from "../visualizations/OrdinaryVisualizationSurface";
 import {
@@ -37,9 +37,9 @@ import { activityKindFromToolRecord } from "../../lib/turn-projection";
 import { AsyncUserMessage } from "./AsyncUserMessage";
 import { sendChatMessage } from "../sendChatMessage";
 import { userMessageAttachmentsForTransport } from "../userMessageInput";
-import { commandResultSucceeded, sendClientCommand, sendClientCommandAwaitResult } from "../../protocol/ws-outbox";
+import { conversationWorkspacePath } from "../../stores/shared-helpers";
+import { sendClientCommand } from "../../protocol/ws-outbox";
 import { isLiveTurnFailure } from "../turnErrorRegistry";
-import { pushToast } from "../../overlays/ToastContainer";
 
 // ── ChatTurn ────────────────────────────────────────────────────────
 
@@ -77,6 +77,10 @@ export const ChatTurn = memo(function ChatTurn({
   const committedCells = turn.committedCells;
   const conversationReading = useMemo(() => conversationId ? conversationReadingState(conversationId) : createConversationReadingState(), [conversationId]);
   const readingState = useMemo(() => conversationId ? turnReadingState(conversationId, turn.id) : new Map<string, unknown>(), [conversationId, turn.id]);
+  const ownerConversationId = useAppStore(state => conversationId ?? state.conversationId);
+  const ownerWorkspaceRoot = useAppStore(state => workspaceRoot ?? (conversationId && conversationId !== state.conversationId
+    ? conversationWorkspacePath(state.conversations.find(item => item.id === conversationId)) : state.workingDirectory));
+  const transcriptOwner = useMemo(() => ({ conversationId: ownerConversationId, workspaceRoot: ownerWorkspaceRoot, readOnly }), [ownerConversationId, ownerWorkspaceRoot, readOnly]);
   const loadingTools = useRef(false);
   const hasMoreHistory = Boolean(turn.toolPage?.remaining && conversationId);
   const loadHistory = useCallback(() => {
@@ -125,6 +129,7 @@ export const ChatTurn = memo(function ChatTurn({
   return (
     <OrdinaryVisualizationTranscriptScope threadId={conversationId} readOnly={readOnly}>
     <TranscriptConversationReadingContext.Provider value={conversationReading}>
+    <TranscriptOwnerContext.Provider value={transcriptOwner}>
     <TranscriptReadingContext.Provider key={`${conversationId ?? ""}:${turn.id}`} value={readingState}>
     <AgentTurn
       turn={agentTurn}
@@ -143,6 +148,7 @@ export const ChatTurn = memo(function ChatTurn({
       </div> : undefined}
     />
     </TranscriptReadingContext.Provider>
+    </TranscriptOwnerContext.Provider>
     </TranscriptConversationReadingContext.Provider>
     </OrdinaryVisualizationTranscriptScope>
   );
@@ -180,10 +186,31 @@ export const HistoryCellRenderer = memo(function HistoryCellRenderer({
   afterContent?: React.ReactNode;
 }) {
   const targetConvId = conversationId || useAppStore.getState().conversationId || undefined;
+  const recoveryOwner = useMemo(() => ({ available: !isTranscriptMode }), [targetConvId, isTranscriptMode, cell.kind]);
+  useEffect(() => {
+    if (cell.kind !== "error") return;
+    recoveryOwner.available = !isTranscriptMode;
+    const unsubscribe = useAppStore.subscribe((state, previous) => {
+      if (state.conversationId !== previous.conversationId
+        || state.pendingConversationSwitchId !== previous.pendingConversationSwitchId
+        || state.activeConversationDraftId !== previous.activeConversationDraftId
+        || state.workingDirectory !== previous.workingDirectory) recoveryOwner.available = false;
+    });
+    return () => {
+      recoveryOwner.available = false;
+      unsubscribe();
+    };
+  }, [recoveryOwner, isTranscriptMode, cell.kind]);
+  const canRecover = useCallback(() => {
+    const state = useAppStore.getState();
+    return recoveryOwner.available && !isTranscriptMode && Boolean(targetConvId)
+      && state.conversationId === targetConvId && !state.pendingConversationSwitchId
+      && !state.activeConversationDraftId;
+  }, [recoveryOwner, isTranscriptMode, targetConvId]);
   const resolvedErrorMessageId = assistantMessageId || (cell.id.startsWith("error-") ? cell.id.slice("error-".length) : cell.id);
 
   const retryTurn = useCallback(() => {
-    if (!targetConvId) return;
+    if (!targetConvId || !canRecover()) return;
     const live = useAppStore.getState();
     const list = live.getVisibleMessages(targetConvId);
     let targetUser = userMessageId
@@ -214,10 +241,10 @@ export const HistoryCellRenderer = memo(function HistoryCellRenderer({
       attachments: userMessageAttachmentsForTransport(targetUser),
       retryFromMessageId: targetUser.id,
     });
-  }, [targetConvId, userMessageId, resolvedErrorMessageId, turnId]);
+  }, [targetConvId, userMessageId, resolvedErrorMessageId, turnId, canRecover]);
 
   const forkTurn = useCallback(() => {
-    if (!targetConvId) return;
+    if (!targetConvId || !canRecover()) return;
     const live = useAppStore.getState();
     const conv = live.conversations.find((item) => item.id === targetConvId);
     const list = live.getVisibleMessages(targetConvId);
@@ -234,31 +261,11 @@ export const HistoryCellRenderer = memo(function HistoryCellRenderer({
       create_branch: true,
       activate: true,
     });
-  }, [targetConvId, resolvedErrorMessageId, userMessageId]);
+  }, [targetConvId, resolvedErrorMessageId, userMessageId, canRecover]);
 
-  const switchModelAndRetry = useCallback(async (nextModel: string) => {
-    if (!targetConvId || !nextModel) return;
-    try {
-      const result = await sendClientCommandAwaitResult(
-        {
-          type: "llm.model.set",
-          conversation_id: targetConvId,
-          model: nextModel,
-          selection_mode: "model",
-        },
-        "model.set",
-        { silent: true },
-      );
-      if (!commandResultSucceeded(result)) {
-        pushToast(result.message || `切换模型 ${nextModel} 失败`, "error", 4500);
-        return;
-      }
-      useAppStore.setState({ currentModel: nextModel });
-      retryTurn();
-    } catch (error) {
-      pushToast(error instanceof Error ? error.message : String(error), "error", 4500);
-    }
-  }, [targetConvId, retryTurn]);
+  const chooseModel = useCallback(() => {
+    if (canRecover()) document.dispatchEvent(new CustomEvent("open-model-menu", { detail: { view: "advanced" } }));
+  }, [canRecover]);
 
   switch (cell.kind) {
     case "user_message":
@@ -300,8 +307,6 @@ export const HistoryCellRenderer = memo(function HistoryCellRenderer({
 
     case "error": {
       const store = useAppStore.getState();
-      const availableModels = store.availableModels;
-      const currentModel = store.currentModel;
       const visibleMessages = targetConvId ? store.getVisibleMessages(targetConvId) : store.messages;
       const lastVisibleMessage = visibleMessages.at(-1);
       const isTailErrorMessage = Boolean(
@@ -323,13 +328,10 @@ export const HistoryCellRenderer = memo(function HistoryCellRenderer({
           conversationId={conversationId}
           turnId={turnId}
           messageId={resolvedErrorMessageId}
-          showSelfHealing={!isTranscriptMode}
           allowAutoRetry={allowAutoRetry}
-          onRetry={targetConvId ? retryTurn : undefined}
-          onFork={targetConvId ? forkTurn : undefined}
-          availableModels={availableModels}
-          currentModel={currentModel}
-          onSwitchModel={targetConvId ? switchModelAndRetry : undefined}
+          onRetry={!isTranscriptMode && targetConvId ? retryTurn : undefined}
+          onFork={!isTranscriptMode && targetConvId ? forkTurn : undefined}
+          onChooseModel={!isTranscriptMode && targetConvId ? chooseModel : undefined}
         />
       );
     }

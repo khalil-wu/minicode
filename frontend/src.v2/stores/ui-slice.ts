@@ -648,9 +648,9 @@ export const createUISlice: StateCreator<AppStore, [], [], UISlice> = (set, get)
       };
     }),
   setRightStackTabLocked: (locked) => set({ rightStackTabLocked: locked }),
-  setFocusedSubagentId: (id, displayName) => set((state) => ({
+  setFocusedSubagentId: (id, displayName, owner) => set((state) => ({
     focusedSubagentId: id,
-    focusedSubagentRequest: id ? { id, displayName, conversationId: state.conversationId, workspaceRoot: state.workingDirectory } : null,
+    focusedSubagentRequest: id ? { id, displayName, ...(owner ?? { conversationId: state.conversationId, workspaceRoot: state.workingDirectory }) } : null,
   })),
   openBackgroundCommand: (conversationId, commandId) => {
     set({ focusedBackgroundCommand: { conversationId, commandId } });
