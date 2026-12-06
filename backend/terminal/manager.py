@@ -301,6 +301,8 @@ class BackgroundCommand:
     cleanup_completed_at: float | None = None
     cleanup_error: dict[str, Any] = field(default_factory=dict, repr=False)
     backgrounded: bool = True
+    _initial_result_released: bool = field(default=False, repr=False)
+    _termination_requested: bool = field(default=False, repr=False)
     output_changed: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
     stream_callback: Callable[[str], Any] | None = field(default=None, repr=False)
     environment_id: str = "local"
@@ -1313,6 +1315,55 @@ class BackgroundCommandManager:
         if not owner or command is None or command.conversation_id != owner:
             return False
         return await self._cancel_unscoped(command_id)
+
+    async def terminate(self, command_id: str, *, conversation_id: str) -> bool:
+        """Confirm an owned native termination and release its manager entry."""
+        command = self.get_status(command_id, conversation_id=conversation_id)
+        if command is None:
+            return False
+        await self._cancel_unscoped(command_id)
+        task = self._tasks.get(command_id)
+        if command.status == "running" or command.cleanup_pending or (task is not None and not task.done()):
+            return False
+        command._termination_requested = True
+        # The initial exec still needs this entry for its captured result. Its
+        # AppServer consumer releases it after publishing that result.
+        if not command.backgrounded and not command._initial_result_released:
+            return True
+        return await self._forget_terminated_command(command, conversation_id=conversation_id)
+
+    async def release_initial_result(self, command_id: str, *, conversation_id: str) -> None:
+        command = self.get_status(command_id, conversation_id=conversation_id)
+        if command is None:
+            return
+        command._initial_result_released = True
+        if command._termination_requested:
+            await self._forget_terminated_command(command, conversation_id=conversation_id)
+
+    async def _forget_terminated_command(self, command: BackgroundCommand, *, conversation_id: str) -> bool:
+        command_id = command.command_id
+        lock = self._stdin_locks.setdefault(command_id, asyncio.Lock())
+        async with lock:
+            current = self.get_status(command_id, conversation_id=conversation_id)
+            if current is not command:
+                return True
+            task = self._tasks.get(command_id)
+            if command.status == "running" or command.cleanup_pending or (task is not None and not task.done()):
+                return False
+            if command.output_path:
+                try:
+                    delete_task_output(command.output_path)
+                except OSError as exc:
+                    logger.debug("Terminated background output cleanup failed for %s: %s", command_id, exc)
+                    return False
+            self._commands.pop(command_id, None)
+            if self._session_id_to_command_id.get(command.unified_session_id) == command_id:
+                self._session_id_to_command_id.pop(command.unified_session_id, None)
+            self._tasks.pop(command_id, None)
+            self._processes.pop(command_id, None)
+            self._stdin_locks.pop(command_id, None)
+            self._completion_notified.discard(command_id)
+        return True
 
     def mark_output_consumed(
         self,

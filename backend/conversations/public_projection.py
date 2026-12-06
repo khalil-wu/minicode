@@ -383,6 +383,7 @@ def project_public_tool_call(value: Any) -> dict[str, Any]:
         ("recipientId", 1_024),
         ("processId", 1_024),
         ("commandId", 1_024),
+        ("commandSource", 64),
     ):
         raw = source.get(key)
         if raw is None:

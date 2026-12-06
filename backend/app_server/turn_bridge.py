@@ -1052,7 +1052,7 @@ def build_v2_tool_item(
     is_error: bool = False,
     exit_code: int | None = None,
     process_id: str | None = None,
-    command_source: str = "agent",
+    command_source: str | None = None,
     command_actions: list[dict[str, Any]] | None = None,
     cwd: str | None = None,
     duration_ms: int | None = None,
@@ -1097,7 +1097,8 @@ def build_v2_tool_item(
             or arg_map.get("command_id")
             or ""
         ).strip() or None
-        resolved_source = str(arg_map.get("source") or command_source or "agent").strip() or "agent"
+        default_source = "unifiedExecStartup" if name == "exec_command" and resolved_process_id else "agent"
+        resolved_source = str(arg_map.get("source") or command_source or default_source).strip() or "agent"
         if resolved_source not in {"agent", "userShell", "unifiedExecStartup", "unifiedExecInteraction"}:
             resolved_source = "agent"
         item: dict[str, Any] = {
@@ -6159,6 +6160,7 @@ async def run_thread_turn(
                     tool_hidden = _is_hidden_visibility(data)
                     merged_command_id = ""
                     command_interaction = tname == "write_stdin"
+                    command_source = "unifiedExecStartup" if tname == "exec_command" and model_execution.config.feature_flags.enabled("unified_exec", True) else "agent"
                     if command_interaction or tname == "monitor":
                         requested_process_id = targs.get("session_id") if command_interaction else targs.get("command_id")
                         candidate_cmd_id = service.resolve_command_execution_id(thread_id, requested_process_id)
@@ -6196,6 +6198,7 @@ async def run_thread_turn(
                         "hidden": tool_hidden,
                         "merged_command_id": merged_command_id,
                         "command_interaction": command_interaction,
+                        "command_source": command_source,
                         "interaction_notified": interaction_already_sent,
                         "command_actions": cmd_actions,
                         "cwd": cmd_cwd,
@@ -6213,6 +6216,8 @@ async def run_thread_turn(
                             "summary": "",
                             "isError": False,
                         }
+                        if map_tool_name_to_v2_item_type(tname) == "commandExecution":
+                            in_progress_record["commandSource"] = command_source
                         if is_dyn_tool and dyn_tool_name:
                             in_progress_record["dynamicTool"] = dyn_tool_name
                             if dyn_ns is not None:
@@ -6233,6 +6238,7 @@ async def run_thread_turn(
                                 tname,
                                 targs,
                                 status="inProgress",
+                                command_source=command_source,
                                 command_actions=cmd_actions,
                                 cwd=cmd_cwd or None,
                                 sender_thread_id=thread_id,
@@ -6366,6 +6372,7 @@ async def run_thread_turn(
                                 "args": targs,
                                 "status": "inProgress",
                                 "processId": public_process_id,
+                                "commandSource": prior.get("command_source"),
                                 "summary": live_output,
                                 "isError": False,
                                 "startedAtMs": prior.get("started_at_ms") or item_started_at_ms.get(call_id),
@@ -6404,6 +6411,7 @@ async def run_thread_turn(
                                         output=live_output,
                                         is_error=False,
                                         process_id=public_process_id,
+                                        command_source=prior.get("command_source"),
                                         command_actions=bg_cmd_actions,
                                         cwd=bg_cmd_cwd or None,
                                         sender_thread_id=thread_id,
@@ -6413,6 +6421,7 @@ async def run_thread_turn(
                                 finalize_fn = getattr(service, "finalize_command_execution", None)
                                 if callable(finalize_fn):
                                     await finalize_fn(command_id, live_cmd, trigger_session=session)
+                            await bg_mgr.release_initial_result(command_id, conversation_id=thread_id)
                             continue
                         cmd_failed = (
                             is_error
@@ -6518,6 +6527,8 @@ async def run_thread_turn(
                         call_record["contentItems"] = _normalize_dynamic_content_items(raw_dynamic_content_items)
                     if command_id:
                         call_record["processId"] = public_process_id
+                    if v2_item_type == "commandExecution":
+                        call_record["commandSource"] = prior.get("command_source")
                     if tool_visibility:
                         call_record["visibility"] = tool_visibility
                     if tool_private_only:
@@ -6559,6 +6570,7 @@ async def run_thread_turn(
                                 is_error=is_error,
                                 exit_code=exit_code if isinstance(exit_code, int) else None,
                                 process_id=public_process_id,
+                                command_source=prior.get("command_source"),
                                 command_actions=result_cmd_actions,
                                 cwd=result_cmd_cwd or None,
                                 duration_ms=tool_duration_ms,
@@ -6575,6 +6587,10 @@ async def run_thread_turn(
                                 dynamic_tool_name=res_dyn_tool if res_is_dyn else None,
                             )
                         )
+                    if v2_item_type == "commandExecution" and command_id:
+                        release_result = getattr(service._background_manager, "release_initial_result", None)
+                        if callable(release_result):
+                            await release_result(command_id, conversation_id=thread_id)
                 elif etype == "turn.diff.updated":
                     await _notify_turn_diff_updated(data)
                 elif etype == "turn.plan.updated":
@@ -7103,6 +7119,8 @@ async def run_thread_turn(
                         "summary": pending_output,
                         "isError": True,
                     }
+                    if map_tool_name_to_v2_item_type(pending_name) == "commandExecution":
+                        interrupted_record["commandSource"] = pending_entry.get("command_source")
                     if pending_is_dyn and pending_dyn_tool:
                         interrupted_record["dynamicTool"] = pending_dyn_tool
                         if pending_dyn_ns is not None:
@@ -7128,6 +7146,7 @@ async def run_thread_turn(
                                 pending_name,
                                 pending_args,
                                 status="failed",
+                                command_source=pending_entry.get("command_source"),
                                 output=pending_output,
                                 is_error=True,
                                 command_actions=pending_cmd_actions,

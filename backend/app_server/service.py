@@ -1540,6 +1540,7 @@ def _extract_transcript_turns(
                         is_error=is_error,
                         exit_code=exit_code if isinstance(exit_code, int) else None,
                         process_id=process_id,
+                        command_source=call.get("commandSource") or None,
                         command_actions=raw_cmd_actions,
                         cwd=raw_cmd_cwd,
                         mcp_result=raw_mcp_result,
@@ -4451,6 +4452,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 is_error=is_failed,
                 exit_code=exit_code,
                 process_id=tracked["process_id"],
+                command_source=call_record.get("commandSource") if isinstance(call_record, Mapping) else None,
                 duration_ms=duration_ms,
                 command_actions=call_record.get("commandActions") if isinstance(call_record, Mapping) else None,
                 cwd=call_record.get("cwd") if isinstance(call_record, Mapping) else None,
@@ -7816,12 +7818,12 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if record is None:
             raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
         if self._background_manager is not None:
-            running = self._background_manager.list_commands(include_completed=False, conversation_id=tid)
+            running = self._background_manager.list_commands(include_completed=True, conversation_id=tid)
             for item in running:
                 command_id = str(item.get("command_id") or "").strip()
                 if not command_id:
                     continue
-                await self._background_manager.cancel(command_id, conversation_id=tid)
+                await self._background_manager.terminate(command_id, conversation_id=tid)
         return {}
 
     async def handle_thread_background_terminals_list(
@@ -7867,13 +7869,14 @@ class AppServerService(AppServerExtendedHandlersMixin):
                 "processId": self.command_execution_process_id(str(item.get("command_id") or ""), thread_id=tid),
                 "command": str(item.get("command") or ""),
                 "cwd": str(item.get("cwd") or record.workspace_root or self.default_workspace),
-                "osPid": item.get("pid") if isinstance(item.get("pid"), int) else None,
+                "osPid": None,
                 "cpuPercent": None,
                 "rssKb": None,
             }
             for item in running
             if str(item.get("command_id") or "").strip()
         ]
+        entries.sort(key=lambda entry: int(entry["processId"]) if entry["processId"].isdigit() else 0)
         if offset > len(entries):
             raise JsonRpcError(INVALID_PARAMS, f"cursor {offset} exceeds background terminal count {len(entries)}")
         page = entries[offset : offset + limit]
@@ -7893,7 +7896,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
         if record is None:
             raise JsonRpcError(INVALID_PARAMS, f"Thread not found: {tid}")
         command_id = self.resolve_command_execution_id(tid, process_id)
-        terminated = bool(command_id and await self._background_manager.cancel(command_id, conversation_id=tid))
+        terminated = bool(command_id and await self._background_manager.terminate(command_id, conversation_id=tid))
         return {"terminated": terminated}
 
     @staticmethod

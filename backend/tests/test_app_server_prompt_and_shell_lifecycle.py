@@ -209,6 +209,14 @@ def _extract_session_id(text: str) -> int:
     return int(match.group(1))
 
 
+def _owned_background_command(service: AppServerService, thread_id: str, session_id: int | str) -> Any:
+    command_id = service.resolve_command_execution_id(thread_id, session_id)
+    assert command_id is not None
+    command = service._background_manager.get_status(command_id, conversation_id=thread_id)
+    assert command is not None
+    return command
+
+
 def _select_direct_canonical_tools(monkeypatch: pytest.MonkeyPatch) -> None:
     from dataclasses import replace
     from backend.app_server import service as svc_mod
@@ -631,8 +639,10 @@ def test_canonical_background_poll_terminate_and_clean_keep_scoped_command_items
             owned = next(entry for entry in listed if entry["itemId"] == call_id)
             assert owned["processId"] == str(sid)
             assert owned["command"] == state["command"]
-            assert _pid_alive(owned["osPid"])
-            return sid, owned["osPid"], turn["id"]
+            assert {key: owned[key] for key in ("osPid", "cpuPercent", "rssKb")} == {"osPid": None, "cpuPercent": None, "rssKb": None}
+            command = _owned_background_command(service, tid, sid)
+            assert _pid_alive(command.pid)
+            return sid, command.pid, turn["id"]
 
         async def _wait_dead(pid: int) -> None:
             deadline = time.monotonic() + 3
@@ -667,9 +677,21 @@ def test_canonical_background_poll_terminate_and_clean_keep_scoped_command_items
             assert completed["params"]["turnId"] == turn_a
             assert completed["params"]["item"]["processId"] == str(sid_a)
             assert completed["params"]["item"]["status"] == "failed"
+            assert completed["params"]["item"]["source"] == "unifiedExecStartup"
+            assert service.resolve_command_execution_id(thread_a, sid_a) is None
+            assert await _request("thread/backgroundTerminals/terminate", {"threadId": thread_a, "processId": str(sid_a)}) == {"terminated": False}
+            state["session_id"] = sid_a
+            _, rejected_poll_before = await _turn(thread_a, "poll", "call_poll_terminated")
+            assert "not found" in state["output"].lower()
+            assert not any(m.get("method") == "item/commandExecution/terminalInteraction" for m in rpc.transport.all_messages[rejected_poll_before:])
             assert (await _request("thread/backgroundTerminals/list", {"threadId": thread_a}))["data"] == []
             assert len((await _request("thread/backgroundTerminals/list", {"threadId": thread_b}))["data"]) == 1
+            settled_sid, _, settled_turn = await _launch(thread_b, "call_clean_settled", 0.8)
+            await rpc.wait_for_notification("item/completed", predicate=lambda m: m.get("params", {}).get("item", {}).get("id") == "call_clean_settled")
+            assert _owned_background_command(service, thread_b, settled_sid).status == "completed"
             assert await _request("thread/backgroundTerminals/clean", {"threadId": thread_b}) == {}
+            assert service.resolve_command_execution_id(thread_b, sid_b) is None
+            assert service.resolve_command_execution_id(thread_b, settled_sid) is None
             await _wait_dead(pid_b)
             assert (await _request("thread/backgroundTerminals/list", {"threadId": thread_b}))["data"] == []
 
@@ -830,7 +852,8 @@ def test_background_shell_survives_turn_projects_single_item_isolates_threads_an
             assert len(terminals) == 1
             assert terminals[0]["processId"] == str(session_id)
             assert terminals[0]["itemId"] == "call_shell_1"
-            os_pid = terminals[0]["osPid"]
+            assert {key: terminals[0][key] for key in ("osPid", "cpuPercent", "rssKb")} == {"osPid": None, "cpuPercent": None, "rssKb": None}
+            os_pid = _owned_background_command(service, thread_a, session_id).pid
             assert isinstance(os_pid, int) and _pid_alive(os_pid)
 
             # Verify yield projection: NO item/completed yet for call_shell_1, and warm thread/read
@@ -856,6 +879,7 @@ def test_background_shell_survives_turn_projects_single_item_isolates_threads_an
             assert started_with_pid[0]["status"] == "inProgress"
             assert started_with_pid[0]["exitCode"] is None
             assert started_with_pid[0]["command"] == interactive_cmd
+            assert started_with_pid[0]["source"] == "unifiedExecStartup"
 
             read_running = await rpc.rpc(6, "thread/read", {"threadId": thread_a, "includeTurns": True})
             t1_items = read_running["thread"]["turns"][0]["items"]
@@ -903,6 +927,7 @@ def test_background_shell_survives_turn_projects_single_item_isolates_threads_an
             assert completed_item["exitCode"] == 0
             assert completed_item["processId"] == str(session_id)
             assert completed_item["command"] == interactive_cmd
+            assert completed_item["source"] == "unifiedExecStartup"
             assert completed_item["commandActions"] == cmd_items_running[0]["commandActions"]
             assert completed_item_msg["params"]["turnId"] == t1_done["params"]["turn"]["id"]
             assert "ECHO:HELLO_TURN_2" in completed_item["aggregatedOutput"]
@@ -940,6 +965,7 @@ def test_background_shell_survives_turn_projects_single_item_isolates_threads_an
             assert warm_cmd_items[0]["status"] == "completed"
             assert warm_cmd_items[0]["exitCode"] == 0
             assert warm_cmd_items[0]["processId"] == str(session_id)
+            assert warm_cmd_items[0]["source"] == "unifiedExecStartup"
             assert "ECHO:HELLO_TURN_2" in warm_cmd_items[0]["aggregatedOutput"]
             warm_dynamic = [
                 i
@@ -1089,7 +1115,8 @@ def test_background_shell_nonzero_exit_cancel_archive_cleanup_and_cold_orphan_re
             await rpc.wait_for_notification("turn/completed", after_index=before_arch)
             bg_list = await rpc.rpc(6, "thread/backgroundTerminals/list", {"threadId": t_arch})
             assert len(bg_list["data"]) == 1
-            sleeper_pid = bg_list["data"][0]["osPid"]
+            assert bg_list["data"][0]["osPid"] is None
+            sleeper_pid = _owned_background_command(service, t_arch, bg_list["data"][0]["processId"]).pid
             assert isinstance(sleeper_pid, int) and _pid_alive(sleeper_pid)
 
             await rpc.rpc(7, "thread/archive", {"threadId": t_arch})
@@ -1167,3 +1194,185 @@ def test_background_shell_nonzero_exit_cancel_archive_cleanup_and_cold_orphan_re
             await service2.shutdown()
 
     asyncio.run(_run())
+
+
+@pytest.mark.parametrize("unified_enabled", [True, False])
+def test_native_exec_source_follows_issuing_policy_and_survives_cold_history(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unified_enabled: bool) -> None:
+    import shlex
+    from backend.app_server.turn_bridge import build_v2_tool_item
+
+    settings = _isolate_settings_env(monkeypatch, tmp_path)
+    settings.write_text("{}")
+    requirements = tmp_path / "source_requirements.toml"
+    requirements.write_text("[features]\nunified_exec = " + str(unified_enabled).lower() + "\n")
+    monkeypatch.setenv("MINICODE_REQUIREMENTS_FILE", str(requirements))
+    _select_direct_canonical_tools(monkeypatch)
+    workspace = tmp_path / "source_workspace"
+    workspace.mkdir()
+    repo_dir = tmp_path / "source_repo"
+    output: list[str] = []
+
+    def handler(messages):
+        last = next((message for message in reversed(messages) if message.get("role") != "developer"), {})
+        if last.get("role") == "tool":
+            output.append(str(last.get("content") or ""))
+            return {"kind": "text", "text": "finished"}
+        return {"kind": "tool_call", "id": "call_source", "name": "exec_command", "arguments": {"cmd": shlex.join([sys.executable, "-c", "print('SOURCE_OK')"]), "workdir": str(workspace), "login": False}}
+
+    async def run():
+        service = AppServerService(repository=ConversationRepository(repo_dir), default_workspace=workspace, llm_factory=lambda _cfg: _ScriptedShellLLM(handler))
+        rpc = _RpcHarness(service)
+        try:
+            await rpc.init()
+            tid = (await rpc.rpc(2, "thread/start", {"cwd": str(workspace), "approvalPolicy": "never", "sandbox": "danger-full-access"}))["thread"]["id"]
+            started = await rpc.rpc(3, "turn/start", {"threadId": tid, "input": [{"type": "text", "text": "run"}]})
+            await rpc.wait_for_notification("turn/completed")
+            expected = "unifiedExecStartup" if unified_enabled else "agent"
+            events = [message["params"]["item"] for message in rpc.transport.all_messages if message.get("method") in {"item/started", "item/completed"} and message.get("params", {}).get("item", {}).get("id") == "call_source"]
+            assert events and all(item["source"] == expected for item in events)
+            completed = await rpc.wait_for_notification("item/completed", predicate=lambda message: message.get("params", {}).get("item", {}).get("id") == "call_source")
+            assert completed["params"]["item"]["exitCode"] == 0
+            assert "SOURCE_OK" in completed["params"]["item"]["aggregatedOutput"]
+            assert output and "not found" not in output[0].lower()
+            warm = await rpc.rpc(4, "thread/read", {"threadId": tid, "includeTurns": True})
+            item = next(item for turn in warm["thread"]["turns"] for item in turn["items"] if item["id"] == "call_source")
+            assert item["source"] == expected
+            assert completed["params"]["turnId"] == started["turn"]["id"]
+        finally:
+            await rpc.close()
+            await service.shutdown()
+        cold = AppServerService(repository=ConversationRepository(repo_dir), default_workspace=workspace)
+        cold_rpc = _RpcHarness(cold)
+        try:
+            await cold_rpc.init()
+            read = await cold_rpc.rpc(2, "thread/read", {"threadId": tid, "includeTurns": True})
+            item = next(item for turn in read["thread"]["turns"] for item in turn["items"] if item["id"] == "call_source")
+            assert item["source"] == expected
+        finally:
+            await cold_rpc.close()
+            await cold.shutdown()
+
+    asyncio.run(run())
+    assert build_v2_tool_item("explicit", "exec_command", {"cmd": "true"}, process_id="1000", command_source="userShell")["source"] == "userShell"
+
+
+def test_native_terminate_during_initial_exec_preserves_result_then_forgets_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import shlex
+
+    _isolate_settings_env(monkeypatch, tmp_path)
+    _select_direct_canonical_tools(monkeypatch)
+    workspace = tmp_path / "initial_terminate_workspace"
+    workspace.mkdir()
+    output: list[str] = []
+    command = shlex.join([sys.executable, "-u", "-c", "import time; print('INITIAL_READY', flush=True); time.sleep(60)"])
+
+    def handler(messages):
+        last = next((message for message in reversed(messages) if message.get("role") != "developer"), {})
+        if last.get("role") == "tool":
+            output.append(str(last.get("content") or ""))
+            return {"kind": "text", "text": "finished"}
+        return {"kind": "tool_call", "id": "call_initial_terminate", "name": "exec_command", "arguments": {"cmd": command, "workdir": str(workspace), "yield_time_ms": 10000, "login": False}}
+
+    async def run():
+        service = AppServerService(repository=ConversationRepository(tmp_path / "initial_terminate_repo"), default_workspace=workspace, llm_factory=lambda _cfg: _ScriptedShellLLM(handler))
+        rpc = _RpcHarness(service)
+        try:
+            await rpc.init()
+            tid = (await rpc.rpc(2, "thread/start", {"cwd": str(workspace), "approvalPolicy": "never", "sandbox": "danger-full-access"}))["thread"]["id"]
+            started = await rpc.rpc(3, "turn/start", {"threadId": tid, "input": [{"type": "text", "text": "run"}]})
+            deadline = time.monotonic() + 3
+            request_id = 3
+            while time.monotonic() < deadline:
+                request_id += 1
+                listed = await rpc.rpc(request_id, "thread/backgroundTerminals/list", {"threadId": tid})
+                if listed["data"]:
+                    session_id = listed["data"][0]["processId"]
+                    owned = _owned_background_command(service, tid, session_id)
+                    if owned.pid is not None and "INITIAL_READY" in owned.output:
+                        break
+                await asyncio.sleep(0.01)
+            else:
+                raise AssertionError("Initial exec did not start its owned process")
+            assert not owned.backgrounded and not owned._initial_result_released
+            pid = owned.pid
+            assert _pid_alive(pid)
+            request_id += 1
+            terminated = await rpc.rpc(request_id, "thread/backgroundTerminals/terminate", {"threadId": tid, "processId": session_id})
+            assert terminated == {"terminated": True}
+            await rpc.wait_for_notification("turn/completed")
+            completed = await rpc.wait_for_notification("item/completed", predicate=lambda message: message.get("params", {}).get("item", {}).get("id") == "call_initial_terminate")
+            item = completed["params"]["item"]
+            assert completed["params"]["turnId"] == started["turn"]["id"]
+            assert item["processId"] == session_id and item["source"] == "unifiedExecStartup"
+            assert item["status"] == "failed"
+            assert "INITIAL_READY" in item["aggregatedOutput"]
+            assert output and "not found" not in output[0].lower()
+            assert not _pid_alive(pid)
+            assert service.resolve_command_execution_id(tid, session_id) is None
+            request_id += 1
+            assert await rpc.rpc(request_id, "thread/backgroundTerminals/terminate", {"threadId": tid, "processId": session_id}) == {"terminated": False}
+        finally:
+            await rpc.close()
+            await service.shutdown()
+
+    asyncio.run(run())
+
+
+
+def test_native_interrupted_exec_preserves_captured_source_in_final_item_and_history(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import shlex
+
+    _isolate_settings_env(monkeypatch, tmp_path)
+    _select_direct_canonical_tools(monkeypatch)
+    workspace = tmp_path / "interrupted_source_workspace"
+    workspace.mkdir()
+    command = shlex.join([sys.executable, "-u", "-c", "import time; print('INTERRUPT_READY', flush=True); time.sleep(60)"])
+
+    def handler(messages):
+        return {"kind": "tool_call", "id": "call_interrupted_source", "name": "exec_command", "arguments": {"cmd": command, "workdir": str(workspace), "yield_time_ms": 10000, "login": False}}
+
+    async def run():
+        repo_dir = tmp_path / "interrupted_source_repo"
+        service = AppServerService(repository=ConversationRepository(repo_dir), default_workspace=workspace, llm_factory=lambda _cfg: _ScriptedShellLLM(handler))
+        rpc = _RpcHarness(service)
+        try:
+            await rpc.init()
+            tid = (await rpc.rpc(2, "thread/start", {"cwd": str(workspace), "approvalPolicy": "never", "sandbox": "danger-full-access"}))["thread"]["id"]
+            started = await rpc.rpc(3, "turn/start", {"threadId": tid, "input": [{"type": "text", "text": "run"}]})
+            deadline = time.monotonic() + 3
+            request_id = 3
+            while time.monotonic() < deadline:
+                request_id += 1
+                listed = await rpc.rpc(request_id, "thread/backgroundTerminals/list", {"threadId": tid})
+                if listed["data"]:
+                    session_id = listed["data"][0]["processId"]
+                    owned = _owned_background_command(service, tid, session_id)
+                    if owned.pid is not None and "INTERRUPT_READY" in owned.output:
+                        break
+                await asyncio.sleep(0.01)
+            else:
+                raise AssertionError("Interrupted source fixture did not start its owned process")
+            request_id += 1
+            await rpc.rpc(request_id, "turn/interrupt", {"threadId": tid, "turnId": started["turn"]["id"]})
+            await rpc.wait_for_notification("turn/completed")
+            completed = await rpc.wait_for_notification("item/completed", predicate=lambda message: message.get("params", {}).get("item", {}).get("id") == "call_interrupted_source")
+            assert completed["params"]["item"]["source"] == "unifiedExecStartup"
+            request_id += 1
+            warm = await rpc.rpc(request_id, "thread/read", {"threadId": tid, "includeTurns": True})
+            item = next(item for turn in warm["thread"]["turns"] for item in turn["items"] if item["id"] == "call_interrupted_source")
+            assert item["source"] == "unifiedExecStartup"
+        finally:
+            await rpc.close()
+            await service.shutdown()
+        cold = AppServerService(repository=ConversationRepository(repo_dir), default_workspace=workspace)
+        cold_rpc = _RpcHarness(cold)
+        try:
+            await cold_rpc.init()
+            read = await cold_rpc.rpc(2, "thread/read", {"threadId": tid, "includeTurns": True})
+            item = next(item for turn in read["thread"]["turns"] for item in turn["items"] if item["id"] == "call_interrupted_source")
+            assert item["source"] == "unifiedExecStartup"
+        finally:
+            await cold_rpc.close()
+            await cold.shutdown()
+
+    asyncio.run(run())
