@@ -107,6 +107,7 @@ def _build_worker_command(worker_path: Path) -> tuple[str, ...]:
                 "--proc",
                 "/proc",
                 "--unshare-net",
+                "--unshare-pid",
                 "--die-with-parent",
                 "--",
                 *base,

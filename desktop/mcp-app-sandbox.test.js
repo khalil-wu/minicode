@@ -562,11 +562,15 @@ app.whenReady().then(async () => {
   const electronArgs = ["--disable-gpu"];
   if (process.platform !== "win32") electronArgs.push("--no-sandbox");
   electronArgs.push(probeFile);
-  const child = spawn(electronPath, electronArgs, { cwd: __dirname, env, stdio: ["ignore", "pipe", "pipe"] });
+  const needsXvfb = process.platform === "linux" && !env.DISPLAY;
+  const spawnCmd = needsXvfb ? "xvfb-run" : electronPath;
+  const spawnArgs = needsXvfb ? ["-a", electronPath, ...electronArgs] : electronArgs;
+  const child = spawn(spawnCmd, spawnArgs, { cwd: __dirname, env, stdio: ["ignore", "pipe", "pipe"] });
   t.after(() => { if (child.exitCode === null) try { child.kill("SIGKILL"); } catch {} });
   let stderr = "";
   child.stderr.on("data", chunk => { stderr += chunk.toString(); });
   const [code] = await once(child, "close");
+  assert.ok(fs.existsSync(reportFile), `Electron exited ${code} without writing reportFile; stderr=${stderr}`);
   const report = JSON.parse(fs.readFileSync(reportFile, "utf8"));
   assert.equal(code, 0, `Electron exited ${code}: ${JSON.stringify(report)} stderr=${stderr}`);
   assert.deepEqual(report.exceptions, []);

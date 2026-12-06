@@ -194,10 +194,45 @@ describe("actual browser request input owner", () => {
       new URL("../../../desktop/embedded-browser-manager.js", import.meta.url).pathname.replace(/^\/@fs/, ""),
     );
     const desktopRequire = createRequire(managerPath);
-    const desktopManager = desktopRequire(managerPath) as {
+    const nodeModule = desktopRequire("node:module") as { _load: (request: string, parent: unknown, isMain: boolean) => unknown };
+    const nodeFs = desktopRequire("node:fs") as typeof import("node:fs");
+    const nodeOs = desktopRequire("node:os") as typeof import("node:os");
+    const origLoad = nodeModule._load;
+    nodeModule._load = function (request: string, parent: unknown, isMain: boolean) {
+      if (request === "electron") {
+        return {
+          BrowserWindow: class {},
+          WebContentsView: class {},
+          app: { getPath: () => nodeOs.tmpdir(), getLocale: () => "zh-CN" },
+          clipboard: {},
+          dialog: {},
+          ipcMain: {},
+          session: {},
+          shell: {},
+          Menu: {},
+        };
+      }
+      if (request === "write-file-atomic") {
+        try {
+          return origLoad.call(this, request, parent, isMain);
+        } catch {
+          return { sync: (filePath: string, data: string) => nodeFs.writeFileSync(filePath, data) };
+        }
+      }
+      return origLoad.call(this, request, parent, isMain);
+    };
+    let desktopManager!: {
       assertViewId: (value: unknown) => string;
       ID_PATTERN: RegExp;
     };
+    try {
+      desktopManager = desktopRequire(managerPath) as {
+        assertViewId: (value: unknown) => string;
+        ID_PATTERN: RegExp;
+      };
+    } finally {
+      nodeModule._load = origLoad;
+    }
 
     expect(desktopManager.ID_PATTERN.test(createManualBrowserTabId())).toBe(true);
     expect(() => desktopManager.assertViewId(`manual:${crypto.randomUUID()}`)).toThrow("Invalid embedded browser tab id.");

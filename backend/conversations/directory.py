@@ -646,8 +646,10 @@ class ConversationDirectory:
             connection.executemany("INSERT INTO known VALUES (?,?)", ((identifier, identifier not in known) for identifier in wanted))
             for row in connection.execute(
                 "SELECT threads.payload, coalesce(thread_search_meta.first_user_text,'') AS first_user_text "
-                "FROM threads JOIN known USING(id) LEFT JOIN thread_search_meta ON thread_search_meta.thread_id=threads.id WHERE "
-                + ATTACHED_PARENT + "='' AND " + NOT_EPHEMERAL + " AND (change_revision> ? OR threads.id=? OR pinned=1 OR known.refresh=1)",
+                "FROM threads JOIN known ON known.id=threads.id LEFT JOIN thread_search_meta ON thread_search_meta.thread_id=threads.id WHERE "
+                "coalesce(json_extract(threads.payload, '$.attached_to_thread_id'),'')='' "
+                "AND coalesce(json_extract(threads.payload, '$.ephemeral'), 0)=0 "
+                "AND (threads.change_revision> ? OR threads.id=? OR threads.pinned=1 OR known.refresh=1)",
                 (since_revision, active_id),
             ):
                 item = _decode_summary(row[0], first_user_text=str(row[1] or ""))
