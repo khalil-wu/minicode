@@ -230,6 +230,7 @@ export interface PreviewVerificationInfo {
 }
 
 export interface WorkspaceGitState {
+  isGitRepo?: boolean | null;
   branch: string;
   isWorktree: boolean;
   currentPath: string;

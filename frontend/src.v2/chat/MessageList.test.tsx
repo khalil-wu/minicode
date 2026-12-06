@@ -4,7 +4,9 @@ import { createRef, Profiler, startTransition, useState } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAppStore } from "../stores";
-import type { ChatMessage } from "../stores/types";
+import type { ChatMessage, WorkspaceGitState } from "../stores/types";
+import { fetchWorkspaceGitWorktree } from "../protocol/workspace";
+import { useWorkspaceGit } from "../hooks/useWorkspaceGit";
 import { ImagePreviewWorkspace } from "../components/image-preview/ImagePreviewWorkspace";
 import { ChatSearch } from "./ChatSearch";
 import { TranscriptSearchContext } from "./TranscriptSearchContext";
@@ -37,6 +39,16 @@ vi.mock("./chatSurfaceState", async (importOriginal) => {
     },
   };
 });
+
+vi.mock("../protocol/workspace", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../protocol/workspace")>(),
+  fetchWorkspaceGitWorktree: vi.fn(),
+}));
+
+const GitAwareHome = () => {
+  useWorkspaceGit();
+  return <MessageList />;
+};
 
 vi.mock("../workspace/openWorkspaceFolder", () => ({
   openWorkspaceFolder: vi.fn(),
@@ -124,6 +136,7 @@ describe("MessageList cell UI", () => {
     releaseConversationReadingState("conv-message-list-test");
     releaseConversationReadingState("conv-message-list-other");
     localStorage.clear();
+    vi.mocked(fetchWorkspaceGitWorktree).mockReset();
     useAppStore.setState({
       conversationId: "conv-message-list-test",
       conversations: [{
@@ -134,6 +147,8 @@ describe("MessageList cell UI", () => {
       messages: conversationMessages,
       isStreaming: false,
       appMode: "chat",
+      workspaceGit: null,
+      recentWorkspaces: [],
       turnDiffs: {},
     });
   });
@@ -397,9 +412,9 @@ describe("MessageList cell UI", () => {
 
     render(<MessageList />);
 
-    const heading = screen.getByRole("heading", { name: "你想让我们在 MiniCode 中构建什么？" });
+    const heading = screen.getByRole("heading", { level: 1 });
     expect(heading).toBeTruthy();
-    expect(heading.textContent).toBe("你想让我们在 MiniCode 中构建什么？");
+    expect(heading.textContent).toBe("我们应该在MiniCode中做些什么？");
     expect(document.body.textContent).not.toContain("C:/repo/MiniCode");
     expect(document.body.textContent).not.toContain("gpt-5");
   });
@@ -2208,6 +2223,7 @@ describe("MessageList cell UI", () => {
       conversationId: null,
       messages: [],
       workingDirectory: "/work/MiniCode",
+      workspaceGit: { isGitRepo: true, branch: "main", isWorktree: false, currentPath: "/work/MiniCode" },
       recentWorkspaces: [{ path: "/work/MiniCode", name: "MiniCode", lastOpened: 1, projectType: "project", named: true }],
     });
 
@@ -2229,5 +2245,69 @@ describe("MessageList cell UI", () => {
 
     const agentLoopCss = readFileSync(resolve(__dirname, "../agent-loop/styles/agent-loop.css"), "utf8");
     expect(agentLoopCss).toMatch(/\.workbench-empty-project\s*\{[^}]*display:\s*inline-block;[^}]*overflow-wrap:\s*break-word;[^}]*text-decoration-color:\s*var\(--text-tertiary\);/s);
+  });
+
+  const heroGitCases: Array<{ label: string; root: string; git: WorkspaceGitState | null; build: boolean; projectType?: string }> = [
+    { label: "Git project", root: "/work/MiniCode", git: { isGitRepo: true, branch: "main", isWorktree: false, currentPath: "/work/MiniCode" }, build: true },
+    { label: "named non-Git project", root: "/work/MiniCode", git: { isGitRepo: false, branch: "", isWorktree: false, currentPath: "/work/MiniCode" }, build: false, projectType: "project" },
+    { label: "Python non-Git folder", root: "/work/MiniCode", git: { isGitRepo: false, branch: "", isWorktree: false, currentPath: "/work/MiniCode" }, build: false, projectType: "python" },
+    { label: "detached main repository", root: "/work/MiniCode", git: { isGitRepo: true, branch: "", isWorktree: false, currentPath: "/work/MiniCode", mainRepoPath: "/work/MiniCode", worktreeCount: 1 }, build: true },
+    { label: "repository subdirectory", root: "/work/MiniCode/src", git: { isGitRepo: true, branch: "", isWorktree: false, currentPath: "/work/MiniCode", mainRepoPath: "/work/MiniCode", worktreeCount: 1 }, build: true },
+    { label: "Windows repository subdirectory", root: "C:\\Repo\\src", git: { isGitRepo: true, branch: "main", isWorktree: false, currentPath: "c:/repo" }, build: true },
+    { label: "foreign stale repository", root: "/work/MiniCode", git: { isGitRepo: true, branch: "main", isWorktree: false, currentPath: "/work/foreign" }, build: false },
+    { label: "same-prefix sibling repository", root: "/work/MiniCode-other", git: { isGitRepo: true, branch: "main", isWorktree: false, currentPath: "/work/MiniCode" }, build: false },
+    { label: "explicit non-Git overrides old branch metadata", root: "/work/MiniCode", git: { isGitRepo: false, branch: "old", isWorktree: true, currentPath: "/work/MiniCode", mainRepoPath: "/work/MiniCode", worktreeCount: 1 }, build: false },
+    { label: "legacy detached Git snapshot", root: "/work/MiniCode", git: { branch: "", isWorktree: false, currentPath: "/work/MiniCode", mainRepoPath: "/work/MiniCode", worktreeCount: 1 }, build: true },
+    { label: "Git lookup pending", root: "/work/MiniCode", git: null, build: false },
+    { label: "Git lookup failed", root: "/work/MiniCode", git: { isGitRepo: true, branch: "main", isWorktree: false, currentPath: "/work/MiniCode", error: "Fixture unavailable" }, build: false },
+  ];
+
+  it.each(heroGitCases.flatMap(test => ["zh-CN", "en-US"].map(locale => ({ ...test, locale }))))(
+    "HOME-GIT-CONTEXT: uses native $locale title for $label",
+    async ({ root, git, build, projectType, locale }) => {
+      const { LanguageProvider } = await import("../i18n");
+      useAppStore.setState({ conversationId: null, conversations: [], messages: [], workingDirectory: root, workspaceGit: git,
+        recentWorkspaces: [{ path: "/registered/project-id", name: "MiniCode", projectType: projectType ?? "node", lastOpened: 1, sourceFolders: ["/unrelated/first-source", root], named: true }] });
+      render(<LanguageProvider locale={locale as "zh-CN" | "en-US"}><MessageList /></LanguageProvider>);
+      const expected = locale === "en-US"
+        ? build ? "What should we build in MiniCode?" : "What should we work on in MiniCode?"
+        : build ? "你想让我们在 MiniCode 中构建什么？" : "我们应该在MiniCode中做些什么？";
+      expect(screen.getByRole("heading", { level: 1 }).textContent).toBe(expected);
+      expect(screen.getByRole("button", { name: "MiniCode" }).className).toContain("workbench-empty-project");
+    },
+  );
+
+  it.each([true, false])("HOME-GIT-PRODUCER: retains backend is_git_repo=%s and updates the real hero", async (isGitRepo) => {
+    const root = "/work/MiniCode";
+    vi.mocked(fetchWorkspaceGitWorktree).mockResolvedValue({ is_git_repo: isGitRepo, current_path: root,
+      current_branch: null, is_worktree: false, main_repo_path: isGitRepo ? root : null, worktree_count: isGitRepo ? 1 : 0, worktrees: [] });
+    useAppStore.setState({ conversationId: null, conversations: [], messages: [], workingDirectory: root, workspaceGit: null });
+    render(<GitAwareHome />);
+    await waitFor(() => expect(useAppStore.getState().workspaceGit?.isGitRepo).toBe(isGitRepo));
+    expect(fetchWorkspaceGitWorktree).toHaveBeenCalledWith(root);
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe(isGitRepo
+      ? "你想让我们在 MiniCode 中构建什么？" : "我们应该在MiniCode中做些什么？");
+  });
+
+  it("HOME-GIT-PRODUCER: an old workspace's late Git response cannot change the current home title", async () => {
+    let resolveOld!: (value: Awaited<ReturnType<typeof fetchWorkspaceGitWorktree>>) => void;
+    vi.mocked(fetchWorkspaceGitWorktree).mockImplementation(root => root === "/work/Old"
+      ? new Promise(resolve => { resolveOld = resolve; })
+      : Promise.resolve({ is_git_repo: false, current_path: root, current_branch: null, is_worktree: false, worktrees: [] }));
+    useAppStore.setState({ conversationId: null, conversations: [], messages: [], workingDirectory: "/work/Old", workspaceGit: null });
+    render(<GitAwareHome />);
+    act(() => useAppStore.getState().setWorkingDirectory("/work/MiniCode"));
+    await waitFor(() => expect(useAppStore.getState().workspaceGit?.isGitRepo).toBe(false));
+    await act(async () => resolveOld({ is_git_repo: true, current_path: "/work/Old", current_branch: "main", is_worktree: false, worktrees: [] }));
+    expect(useAppStore.getState().workspaceGit?.currentPath).toBe("/work/MiniCode");
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("我们应该在MiniCode中做些什么？");
+  });
+
+  it("HOME-GIT-CONTEXT: an unbound execution directory keeps the projectless greeting despite stale Git", () => {
+    useAppStore.setState({ conversationId: "unbound-home", conversations: [{ id: "unbound-home", title: "Unbound", updatedAt: "", executionCwd: "/work/MiniCode" }],
+      messages: [], workingDirectory: "/work/MiniCode", workspaceGit: { isGitRepo: true, branch: "main", isWorktree: false, currentPath: "/work/MiniCode" } });
+    render(<MessageList />);
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("我们要构建什么？");
+    expect(screen.queryByRole("button", { name: "MiniCode" })).toBeNull();
   });
 });
