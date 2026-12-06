@@ -74,7 +74,8 @@ def test_review_options_does_not_invent_main_when_only_another_actual_branch_exi
     assert options["comparisonStatus"] == "expected" and options["reason"] == "default_branch_unavailable"
 
 
-def test_builtin_slash_prepares_same_full_prompt_and_real_scope(repo: Path) -> None:
+def test_builtin_slash_prepares_same_full_prompt_and_real_scope(repo: Path, monkeypatch) -> None:
+    monkeypatch.setattr("backend.workspace.trust.is_workspace_trusted", lambda _root: True)
     emitted = []
     async def emit(command, message, **kwargs):
         emitted.append((command, kwargs["data"]))

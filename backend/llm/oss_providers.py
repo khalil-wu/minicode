@@ -459,6 +459,7 @@ def get_configured_model_provider_settings(
     settings_data: Mapping[str, Any] | None = None,
     *,
     resolve_credentials: bool = True,
+    check_stored_credentials: bool = False,
     cwd: Path | None = None,
 ) -> dict[str, Any] | None:
     """Resolve normalized provider settings for built-in OSS (`ollama`/`lmstudio`) or custom `[model_providers.<id>]`."""
@@ -529,7 +530,7 @@ def get_configured_model_provider_settings(
 
     stored_oss_key = (
         _profile_api_key(lowered, base_url, profile_id=lowered)
-        if builtin_oss and base_url
+        if (resolve_credentials or check_stored_credentials) and builtin_oss and base_url
         else ""
     )
     api_key = ""
@@ -544,10 +545,17 @@ def get_configured_model_provider_settings(
             api_key = stored_oss_key
         has_api_key = bool(api_key or command_auth is not None)
     else:
-        # Strict redaction invariant: NEVER place environment secrets or bearer
-        # tokens into `api_key` when resolve_credentials=False.
+        # Strict redaction & catalog-read invariant: NEVER place secrets into
+        # `api_key` when resolve_credentials=False, and NEVER consult vault
+        # credentials unless the caller explicitly requests credential-presence
+        # status (e.g. settings UI payload).
+        has_env_key = (
+            bool(env_key and _has_env_or_vault_key(env_key))
+            if check_stored_credentials
+            else bool(env_key and os.environ.get(env_key, "").strip())
+        )
         has_api_key = bool(
-            (env_key and _has_env_or_vault_key(env_key))
+            has_env_key
             or experimental_bearer
             or explicit_inline_key
             or stored_oss_key

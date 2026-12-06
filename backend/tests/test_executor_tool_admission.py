@@ -150,7 +150,7 @@ async def test_real_input_and_cancel_keep_the_original_captured_process(executor
     host = executor_host
     windows = host.environments.primary().peer_info["platformOs"] == "windows"
     command = "Write-Output 'EXECUTOR_READY'; $line=[Console]::ReadLine(); Write-Output ('EXECUTOR_ECHO:'+$line); Start-Sleep -Seconds 30" if windows else "printf 'EXECUTOR_READY\\n'; IFS= read -r line; printf 'EXECUTOR_ECHO:%s\\n' \"$line\"; sleep 30"
-    _, result, _ = await batch(host, "run_command", {"command": command, "login": False, "yield_time_ms": 0})
+    _, result, _ = await batch(host, "run_command", {"command": command, "login": False, "yield_time_ms": 0, "tty": True})
     assert not result["is_error"], result
     item = host.background.list_commands(conversation_id="source-owner")[0]
     command_id = item["command_id"]
@@ -423,7 +423,9 @@ async def test_executor_apply_patch_validation_errors_in_preview_become_model_to
     _, result_hunk, _ = await batch(host, "apply_patch", {"patch": hunk_mismatch})
     assert result_hunk["is_error"], result_hunk
 
-    duplicate_patch = (
+    # Sequential same-path hunks are planned virtually: a conflicting second hunk
+    # fails atomically in preview and leaves the file untouched.
+    conflicting_sequential_patch = (
         "*** Begin Patch\n"
         "*** Update File: existing.txt\n"
         "@@\n"
@@ -431,11 +433,11 @@ async def test_executor_apply_patch_validation_errors_in_preview_become_model_to
         "+alpha1\n"
         "*** Update File: existing.txt\n"
         "@@\n"
-        "-beta\n"
-        "+beta1\n"
+        "-alpha\n"
+        "+alpha2\n"
         "*** End Patch"
     )
-    _, result_dup, _ = await batch(host, "apply_patch", {"patch": duplicate_patch})
+    _, result_dup, _ = await batch(host, "apply_patch", {"patch": conflicting_sequential_patch})
     assert result_dup["is_error"], result_dup
     assert (host.workspace / "existing.txt").read_text(encoding="utf-8") == "alpha\nbeta\n"
 

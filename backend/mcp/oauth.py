@@ -1418,7 +1418,16 @@ async def create_loopback_callback(
     def own_connection(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         task = asyncio.create_task(handle(reader, writer))
         handler_tasks.add(task)
-        task.add_done_callback(handler_tasks.discard)
+
+        def _cleanup_connection(done_task: asyncio.Task[None], _writer: asyncio.StreamWriter = writer) -> None:
+            handler_tasks.discard(done_task)
+            if not _writer.is_closing():
+                try:
+                    _writer.close()
+                except (ConnectionError, OSError):
+                    pass
+
+        task.add_done_callback(_cleanup_connection)
 
     server = await asyncio.start_server(own_connection, bind_host, int(effective_port or 0))
     return LoopbackOAuthCallback(

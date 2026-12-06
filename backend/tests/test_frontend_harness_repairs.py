@@ -234,8 +234,17 @@ def test_delete_checks_then_cleans_local_resources_then_removes_worktree(tmp_pat
 
     events = []
     session = SimpleNamespace(
+        session_id="owner-session",
         emit_command_result=AsyncMock(),
-        ws_manager=None, is_connected=False,
+        ws_manager=None, is_connected=True, active_conversation_id="other",
+        background_manager=SimpleNamespace(destroy_for_conversation=AsyncMock()),
+        terminal_manager=SimpleNamespace(destroy_sessions_for_conversation=AsyncMock()),
+        session_lifecycle=SimpleNamespace(
+            clear_workspace_runtime=lambda: None,
+            workspace_root_for_conversation=lambda _target: None,
+            current_workspace_root=lambda: None,
+        ),
+        switch_workspace_for_conversation=AsyncMock(),
         conversation_repo=SimpleNamespace(delete_conversation=lambda _, **kwargs: events.append("delete") or True,
             store_instance_id=lambda: "frontend-harness-fixture"),
     )
@@ -268,7 +277,7 @@ def test_delete_checks_then_cleans_local_resources_then_removes_worktree(tmp_pat
     monkeypatch.setattr(conversation_handlers, "_schedule_long_term_memory_forgetting", lambda *args: None)
     monkeypatch.setattr(conversation_handlers, "_all_live_sessions", lambda *args: [])
     monkeypatch.setattr(conversation_handlers, "_broadcast_conversation_lists", AsyncMock(return_value=[]))
-    asyncio.run(conversation_handlers._handle_conversation_delete_after_run_fence(session, request=request, target=target, owner_sessions=[]))
+    asyncio.run(conversation_handlers._handle_conversation_delete_after_run_fence(session, request=request, target=target, owner_sessions=[session]))
     expected = ["preflight", "renderer", "physical", "delete"]
     if failure is not None:
         expected = expected[:expected.index(failure) + 1]

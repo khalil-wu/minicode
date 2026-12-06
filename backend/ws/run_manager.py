@@ -1308,17 +1308,21 @@ class SessionRunManager:
         def _discard(completed: asyncio.Task[None]) -> None:
             if self._notification_wake_tasks.get(conversation_id) is completed:
                 self._notification_wake_tasks.pop(conversation_id, None)
-            if completed.cancelled():
-                return
             try:
-                completed.result()
-            except Exception:
-                logger.exception(
-                    "Parent notification wake failed for conversation %s",
-                    conversation_id,
-                )
-            if self._notification_request_generation.get(conversation_id, 0) > scheduled_generation:
-                self._schedule_parent_notification_wake(conversation_id)
+                if not completed.cancelled():
+                    try:
+                        completed.result()
+                    except Exception:
+                        logger.exception(
+                            "Parent notification wake failed for conversation %s",
+                            conversation_id,
+                        )
+                    if self._notification_request_generation.get(conversation_id, 0) > scheduled_generation:
+                        self._schedule_parent_notification_wake(conversation_id)
+            finally:
+                ws_manager = getattr(self._session, "ws_manager", None)
+                if ws_manager is not None:
+                    ws_manager.note_execution_activity(conversation_id)
 
         task.add_done_callback(_discard)
 

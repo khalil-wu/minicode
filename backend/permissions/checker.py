@@ -2129,6 +2129,44 @@ class PermissionChecker:
             _compiled_path_deny_spec(tuple(pattern.lower() for pattern in deny_patterns))
             if _FILESYSTEM_IS_CASE_INSENSITIVE else None
         )
+        workspace_deny_spec = deny_spec
+        workspace_folded_spec = folded_spec
+        if resolved_root is not None:
+            rewritten_patterns: list[str] = []
+            patterns_changed = False
+            root_posix = resolved_root.as_posix().rstrip("/")
+            for raw_pattern in deny_patterns:
+                negated = raw_pattern.startswith("!")
+                body = raw_pattern[1:] if negated else raw_pattern
+                rewritten = raw_pattern
+                # Rewrite absolute denylist entries targeting paths inside the
+                # workspace (e.g. a concrete plan file path) into anchored
+                # workspace-relative rules so inside-workspace checks never need
+                # to match full OS paths against workspace-relative patterns like
+                # `private/**` (which falsely matches macOS `/private/var/...`).
+                if body and (
+                    body.startswith(root_posix + "/")
+                    or body == root_posix
+                    or (
+                        Path(body).is_absolute()
+                        and not any(ch in body for ch in "*?[")
+                    )
+                ):
+                    try:
+                        rel_body = Path(body).expanduser().resolve().relative_to(resolved_root).as_posix()
+                    except (OSError, ValueError):
+                        rel_body = ""
+                    if rel_body and rel_body != ".":
+                        rewritten = ("!/" if negated else "/") + rel_body
+                        patterns_changed = True
+                rewritten_patterns.append(rewritten)
+            if patterns_changed:
+                workspace_patterns = tuple(rewritten_patterns)
+                workspace_deny_spec = _compiled_path_deny_spec(workspace_patterns)
+                workspace_folded_spec = (
+                    _compiled_path_deny_spec(tuple(pattern.lower() for pattern in workspace_patterns))
+                    if _FILESYSTEM_IS_CASE_INSENSITIVE else None
+                )
         bypass = context is not None and context.mode == "bypass"
         allow_patterns: list[str] = []
         for allow_pattern in path_allowlist:
@@ -2201,13 +2239,12 @@ class PermissionChecker:
                 primary = normalized_path or raw_path.lstrip("/")
                 if primary:
                     deny_candidates.append(primary)
-                resolved_posix = resolved_path.as_posix()
-                if resolved_posix and resolved_posix not in deny_candidates:
-                    deny_candidates.append(resolved_posix)
+            active_deny_spec = deny_spec if outside_workspace else workspace_deny_spec
+            active_folded_spec = folded_spec if outside_workspace else workspace_folded_spec
             for cand in deny_candidates:
-                if deny_spec.match_file(cand):
+                if active_deny_spec.match_file(cand):
                     return False
-                if folded_spec is not None and folded_spec.match_file(cand.lower()):
+                if active_folded_spec is not None and active_folded_spec.match_file(cand.lower()):
                     return False
             if bypass or declared_readable or declared_grant or not allow_patterns:
                 return True

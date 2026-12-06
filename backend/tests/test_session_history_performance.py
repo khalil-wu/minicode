@@ -79,7 +79,7 @@ def test_sync_keeps_the_page_cursor_and_does_not_read_full_history(tmp_path, mon
         async def send_payload(self, payload, **kwargs):
             sent.append(payload)
 
-        async def reemit_pending_state(self):
+        async def reemit_pending_state(self, **_kwargs):
             sent.append({"type": "pending-state"})
 
         def schedule_next_queued_user_message(self, conversation_id):

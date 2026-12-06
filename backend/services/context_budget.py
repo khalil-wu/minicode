@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import AsyncIterator
 from typing import Any
 from uuid import uuid4
@@ -174,6 +175,7 @@ async def _run_normal_compaction(
         stop_context_compaction(state)
         return
     compaction_id = f"compact_{uuid4().hex[:8]}"
+    started_at = int(time.time() * 1_000)
     yield AgentEvent(
         "item.started",
         {
@@ -182,6 +184,7 @@ async def _run_normal_compaction(
                 "type": "context_compaction",
                 "source": "automatic",
                 "status": "in_progress",
+                "started_at": started_at,
             }
         },
     )
@@ -203,6 +206,8 @@ async def _run_normal_compaction(
                     "type": "context_compaction",
                     "source": "automatic",
                     "status": "completed",
+                    "started_at": started_at,
+                    "finished_at": int(time.time() * 1_000),
                 }
             },
         )
@@ -226,6 +231,8 @@ async def _run_normal_compaction(
                     "type": "context_compaction",
                     "source": "automatic",
                     "status": "failed",
+                    "started_at": started_at,
+                    "finished_at": int(time.time() * 1_000),
                 }
             },
         )
@@ -264,6 +271,8 @@ async def _run_normal_compaction(
                 "type": "context_compaction",
                 "source": "automatic",
                 "status": "completed",
+                "started_at": started_at,
+                "finished_at": int(time.time() * 1_000),
             }
         },
     )

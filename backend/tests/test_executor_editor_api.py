@@ -22,7 +22,11 @@ import uvicorn
 from websockets.asyncio.client import connect
 
 from backend.api import _state
-from backend.api.auth import _workspace_raw_token_signature, _is_workspace_raw_token_authorized
+from backend.api.auth import (
+    _is_workspace_raw_token_authorized,
+    _workspace_raw_canonical_signature,
+    _workspace_raw_token_signature,
+)
 from backend.artifact.store import ArtifactStore
 from backend.config import PermissionSettings
 from backend.permissions.checker import PermissionChecker
@@ -585,13 +589,16 @@ def test_signed_workspace_raw_owner_cannot_be_retargeted(monkeypatch):
     expires = int(time.time()) + 300
     root, path = "C:/view", "file:///remote/target/image.png"
     owner = {"session_id": "session", "conversation_id": "conversation", "environment_id": "target"}
-    signature = _workspace_raw_token_signature(path, root, expires, "owned-raw-secret", **owner)
+    signature = _workspace_raw_canonical_signature(path, root, expires, "owned-raw-secret", **owner)
+    legacy_signature = _workspace_raw_token_signature(path, root, expires, "owned-raw-secret", **owner)
     from urllib.parse import urlencode
-    def request(values):
+    def request(values, *, sig=signature):
         return Request({"type": "http", "method": "GET", "path": "/api/workspace/raw", "headers": [],
-            "query_string": urlencode({"path": path, "workspace_root": root, "raw_token": f"{expires}.{signature}", **values}).encode()})
+            "query_string": urlencode({"path": path, "workspace_root": root, "raw_token": f"{expires}.{sig}", **values}).encode()})
     assert _is_workspace_raw_token_authorized(request(owner))
     assert not _is_workspace_raw_token_authorized(request({**owner, "environment_id": "other"}))
+    # Legacy colon-delimited signatures are rejected when fields contain colons (e.g. file:// URI).
+    assert not _is_workspace_raw_token_authorized(request(owner, sig=legacy_signature))
 
 
 @pytest.mark.asyncio

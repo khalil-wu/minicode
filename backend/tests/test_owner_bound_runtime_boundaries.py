@@ -205,8 +205,12 @@ async def test_executor_client_retries_a_handshake_that_failed_before_initialize
 ])
 async def test_checkpoint_save_failure_keeps_an_ended_turns_own_reason(status, reason, reply):
     state = AgentState(user_message="probe", stopped_reason=reason, terminal_status=status, reply=reply)
-    finalizer = SimpleNamespace(run_context=RunContext(), finalize_checkpoint=lambda **kwargs: "save_failed",
-                                checkpoint_evidence=lambda: {"status": "save_failed"})
+    finalizer = SimpleNamespace(
+        run_context=RunContext(),
+        finalize_checkpoint=lambda **kwargs: "save_failed",
+        checkpoint_evidence=lambda: {"status": "save_failed"},
+        _flush_turn_critical_path_trace=lambda **kwargs: None,
+    )
     events = await terminal_boundary_events(turn_kernel=finalizer, session_id="probe-session", user_message="probe",
         state=state, context_builder=None, usage=UsageInfo(), terminal_projection=None, status=status, reason=reason)
     terminal = {event.type: event.data for event in events}
@@ -219,8 +223,12 @@ async def test_checkpoint_save_failure_keeps_an_ended_turns_own_reason(status, r
 @pytest.mark.asyncio
 async def test_completed_turn_still_downgrades_on_retained_checkpoint_failure():
     state = AgentState(user_message="probe", stopped_reason="completed", terminal_status="completed", reply="answer")
-    finalizer = SimpleNamespace(run_context=RunContext(), finalize_checkpoint=lambda **kwargs: "save_failed",
-                                checkpoint_evidence=lambda: {"status": "save_failed"})
+    finalizer = SimpleNamespace(
+        run_context=RunContext(),
+        finalize_checkpoint=lambda **kwargs: "save_failed",
+        checkpoint_evidence=lambda: {"status": "save_failed"},
+        _flush_turn_critical_path_trace=lambda **kwargs: None,
+    )
     events = await terminal_boundary_events(turn_kernel=finalizer, session_id="probe-session", user_message="probe",
         state=state, context_builder=None, usage=UsageInfo(), terminal_projection=None, status="completed", reason="")
     done = next(event.data for event in events if event.type == "done")

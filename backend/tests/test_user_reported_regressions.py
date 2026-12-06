@@ -114,6 +114,14 @@ def test_recent_workspace_clear_reports_count_without_deleting_projects(
     events: list[tuple[str, object]] = []
 
     class _Session:
+        ws_manager = None
+        is_connected = True
+        conversation_repo = SimpleNamespace(
+            storage_root=tmp_path / "conversations",
+            remove_project_memberships=lambda *_args: False,
+            thread_sections=SimpleNamespace(remove_project=lambda *_args: False),
+        )
+
         async def send_payload(self, payload, *, log_context):
             events.append(("payload", payload))
 
@@ -699,6 +707,11 @@ def test_truncate_remains_successful_when_usage_refresh_fails(
         transcript=[],
         context_snapshot={},
     )
+    replay_outbox = SimpleNamespace(
+        replay_path=tmp_path / "replay" / "owner.jsonl",
+        replay_root=tmp_path / "replay",
+        delete_conversation_events=AsyncMock(return_value=0),
+    )
     owner = SimpleNamespace(
         session_id="owner",
         artifact_store=artifacts,
@@ -708,9 +721,17 @@ def test_truncate_remains_successful_when_usage_refresh_fails(
         sync_permission_mode_with_active_conversation=Mock(),
         send_payload=AsyncMock(),
         runtime_snapshot=lambda: {},
+        cleanup_tasks=set(),
+        event_outbox=replay_outbox,
+        run_manager=SimpleNamespace(
+            queued_user_message_snapshot=lambda _conversation_id: (),
+            clear_user_message_queue=lambda _conversation_id: None,
+        ),
     )
     session = SimpleNamespace(
         ws_manager=None,
+        cleanup_tasks=set(),
+        event_outbox=replay_outbox,
         conversation_runtime=SimpleNamespace(rewind_to_user_turn=Mock(return_value=current)),
         emit_command_result=AsyncMock(),
     )
@@ -914,6 +935,15 @@ def test_clear_and_empty_truncate_mark_switched_payload_authoritative_empty(
         ),
         background_manager=SimpleNamespace(destroy_for_conversation=AsyncMock(return_value=0)),
         terminal_manager=SimpleNamespace(destroy_sessions_for_conversation=AsyncMock(return_value=0)),
+        event_outbox=SimpleNamespace(
+            replay_path=tmp_path / "replay" / "owner.jsonl",
+            replay_root=tmp_path / "replay",
+            delete_conversation_events=AsyncMock(return_value=0),
+        ),
+        run_manager=SimpleNamespace(
+            queued_user_message_snapshot=lambda _conversation_id: (),
+            clear_user_message_queue=lambda _conversation_id: None,
+        ),
         load_active_conversation_snapshot=Mock(),
         sync_permission_mode_with_active_conversation=Mock(),
         send_payload=AsyncMock(side_effect=capture_payload),

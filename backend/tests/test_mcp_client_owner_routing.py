@@ -287,6 +287,7 @@ def test_bootstrap_mcp_elicitation_fails_immediately_when_prompt_cannot_be_deliv
 
         assert result == {
             "action": "cancel",
+            "abandoned": True,
             "error": "MCP elicitation could not be delivered",
         }
         request_id = session.sent[0]["request_id"]
@@ -335,7 +336,12 @@ def test_bootstrap_mcp_elicitation_rejection_and_timeout_emit_terminal_events() 
         bootstrap._await_mcp_owner_operation = timeout
         result = await bootstrap._handle_mcp_elicitation({"prompt": "Continue?", "schema": {"type": "object", "properties": {}}})
 
-        assert result == {"action": "cancel", "error": "User response timed out"}
+        assert result == {
+            "action": "cancel",
+            "abandoned": True,
+            "reason": "mcp_elicitation_timeout",
+            "error": "User response timed out",
+        }
         assert session.terminal[-1]["reason"] == "mcp_elicitation_timeout"
         assert session.turn_wait_state.pending_approvals == {}
         assert session.turn_wait_state.pending_elicitations == {}

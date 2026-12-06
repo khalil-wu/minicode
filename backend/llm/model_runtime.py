@@ -2720,6 +2720,12 @@ class ModelRuntime:
         self._composition_errors.pop(provider_id, None)
         return tuple(models)
 
+    @staticmethod
+    def _canonical_extension_model_dict(model: ModelDefinition) -> dict[str, Any]:
+        payload = model.to_extension_dict()
+        payload.pop("maxContextWindow", None)
+        return payload
+
     def _apply_oauth_model_modifier(
         self,
         provider_id: str,
@@ -2746,7 +2752,7 @@ class ModelRuntime:
                 if key != "_minicode_auth"
             }
             modified = modifier(
-                [model.to_extension_dict() for model in models],
+                [self._canonical_extension_model_dict(model) for model in models],
                 projected_credentials,
             )
             if not isinstance(modified, Sequence) or isinstance(modified, (str, bytes, bytearray)):
@@ -3075,7 +3081,7 @@ class ModelRuntime:
                     self._stored_credential(clean_id)
                 )
                 filtered = filter_models(
-                    [model.to_extension_dict() for model in models],
+                    [self._canonical_extension_model_dict(model) for model in models],
                     credential,
                 )
                 if inspect.isawaitable(filtered):

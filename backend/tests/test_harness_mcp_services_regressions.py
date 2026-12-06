@@ -516,7 +516,7 @@ async def test_disabling_auto_merge_updates_the_exact_remote_pr_before_local_sta
     result = await workspace_service.set_git_pr_automation_payload(tmp_path, {
         "auto_merge": False, "expected_pr_number": 7, "expected_branch": "feature",
     })
-    mutation.assert_awaited_once_with("gh", cwd=str(tmp_path), pr_number=7, enabled=False)
+    mutation.assert_awaited_once_with("gh", cwd=str(tmp_path), pr_number=7, enabled=False, host="github.com")
     assert result["automation"]["auto_merge"] is False
 
 

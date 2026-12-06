@@ -2825,8 +2825,18 @@ def get_llm_settings_payload(
         gcp_base_url = vertex_base_url(gcp) if configured(gcp) else ""
     except ValueError:
         gcp_base_url = str(gcp.get("base_url") or "").strip()
-    ollama_section = get_configured_model_provider_settings("ollama", settings_data, resolve_credentials=include_api_keys) or {}
-    lmstudio_section = get_configured_model_provider_settings("lmstudio", settings_data, resolve_credentials=include_api_keys) or {}
+    ollama_section = get_configured_model_provider_settings(
+        "ollama",
+        settings_data,
+        resolve_credentials=include_api_keys,
+        check_stored_credentials=True,
+    ) or {}
+    lmstudio_section = get_configured_model_provider_settings(
+        "lmstudio",
+        settings_data,
+        resolve_credentials=include_api_keys,
+        check_stored_credentials=True,
+    ) or {}
     active_by_provider["ollama"] = str(ollama_section.get("model") or "")
     active_by_provider["lmstudio"] = str(lmstudio_section.get("model") or "")
     if provider not in active_by_provider and active_provider_id not in profiles:

@@ -428,8 +428,30 @@ def test_real_http_download_does_not_hold_registry_lock(tmp_path: Path, monkeypa
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     materialize = manager.materialize_source
 
+    class _PublicUrlResponseProxy:
+        def __init__(self, inner, advertised_url: str):
+            self._inner = inner
+            self._advertised_url = advertised_url
+            self.headers = inner.headers
+
+        def geturl(self) -> str:
+            return self._advertised_url
+
+        def read(self, *args, **kwargs):
+            return self._inner.read(*args, **kwargs)
+
+        def __enter__(self):
+            self._inner.__enter__()
+            return self
+
+        def __exit__(self, *args):
+            return self._inner.__exit__(*args)
+
     def local_download(source, destination, **kwargs):
-        kwargs["urlopen"] = lambda _url, timeout: opener.open(f"http://127.0.0.1:{server.server_port}/marketplace.zip", timeout=timeout)
+        kwargs["urlopen"] = lambda requested_url, timeout: _PublicUrlResponseProxy(
+            opener.open(f"http://127.0.0.1:{server.server_port}/marketplace.zip", timeout=timeout),
+            requested_url,
+        )
         return materialize(source, destination, **kwargs)
 
     registry = MarketplaceRegistry(tmp_path / "registry.json")

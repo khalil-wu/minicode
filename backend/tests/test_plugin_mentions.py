@@ -46,7 +46,7 @@ def test_plugin_capabilities_are_turn_scoped_developer_instructions() -> None:
         "available_apps": [],
     }]
 
-    content = ContextBuilder._build_plugin_instructions(state)
+    content = ContextBuilder()._build_plugin_instructions(state)
     assert "Capabilities from the `Official Docs` plugin" in content
     assert "`docs-search`" in content
 

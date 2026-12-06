@@ -147,8 +147,9 @@ async def test_failed_sdk_write_does_not_publish_new_expiry(monkeypatch, tmp_pat
         raise KeyringError("injected write denial")
 
     monkeypatch.setattr("keyring.set_password", unavailable)
-    with pytest.raises(KeyringError):
+    with pytest.raises(MCPTokenStoreError) as exc_info:
         await storage.set_tokens(OAuthToken(access_token="placeholder", token_type="Bearer", expires_in=60))
+    assert isinstance(exc_info.value.__cause__, KeyringError)
     assert storage.expires_at == 123.0
 
 

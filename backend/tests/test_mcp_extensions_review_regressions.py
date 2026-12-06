@@ -59,7 +59,14 @@ def test_mcp_schema_keeps_wire_literals_and_only_projects_schema_prose():
         result = await client.call_tool("wire_values", {"choice": "\u212a"})
         assert result.is_error is False
         assert result.text == "accepted"
-        assert calls == [{"method": "tools/call", "params": {"name": "wire_values", "arguments": {"choice": "\u212a"}}}]
+        assert calls == [{
+            "method": "tools/call",
+            "params": {
+                "name": "wire_values",
+                "arguments": {"choice": "\u212a"},
+                "_meta": {"progressToken": "mcp:schema-verification:1"},
+            },
+        }]
         assert schema == original
 
     asyncio.run(run())
@@ -233,7 +240,11 @@ def test_repository_policy_keeps_ref_path_and_non_github_boundaries():
         with pytest.raises(PluginSettingsError):
             allowed.assert_source_allowed({"source": "git", "url": "git@github.com:acme/repo.git", **changed})
     blocked = ManagedPluginPolicy({}, None, ({"source": "git", "url": "https://git.example.invalid/acme/repo.git"},), {})
-    blocked.assert_source_allowed({"source": "git", "url": "ssh://git@git.example.invalid/acme/repo.git"})
+    # Canonical Git repository identity blocks transport-scheme bypasses on non-GitHub hosts too.
+    with pytest.raises(PluginSettingsError, match="blocked"):
+        blocked.assert_source_allowed({"source": "git", "url": "ssh://git@git.example.invalid/acme/repo.git"})
+    blocked.assert_source_allowed({"source": "git", "url": "ssh://git@git.example.invalid/acme/other.git"})
+    blocked.assert_source_allowed({"source": "git", "url": "ssh://git@other.example.invalid/acme/repo.git"})
 
 
 @pytest.mark.parametrize("borrowed", [False, True])
@@ -444,14 +455,19 @@ def test_disconnect_stop_waits_for_real_oauth_peer_and_keeps_old_owner(tmp_path,
             await asyncio.wait_for(close_entered.wait(), 2)
             stop = asyncio.create_task(manager.stop_server("lifecycle"))
             await asyncio.sleep(0.03)
-            assert not stop.done()
-            assert state.client is client
-            assert callback.active_connections == 1
-            assert not client._lifecycle_task.done()
-            assert replacement_attempts == []
-            writer.write(("GET " + callback.callback_path + "?code=bounded&state=bounded HTTP/1.1\r\nHost: localhost\r\n\r\n").encode())
-            await writer.drain()
-            await reader.read()
+            if not listener_only_wait:
+                assert not stop.done()
+                assert state.client is client
+                assert callback.active_connections == 1
+                assert not client._lifecycle_task.done()
+                assert replacement_attempts == []
+                writer.write(("GET " + callback.callback_path + "?code=bounded&state=bounded HTTP/1.1\r\nHost: localhost\r\n\r\n").encode())
+                await writer.drain()
+                await reader.read()
+            else:
+                # Listener-only wait cancels idle pre-connect peers so they cannot stall shutdown.
+                assert replacement_attempts == []
+                assert await asyncio.wait_for(reader.read(), 2) == b""
             writer.close()
             await writer.wait_closed()
             writer = None
@@ -501,17 +517,13 @@ def test_oauth_close_owns_real_peer_queued_before_connection_made(monkeypatch):
         reader, writer = await asyncio.open_connection("127.0.0.1", port)
         try:
             async with asyncio.timeout(2):
-                while callback.active_connections != 1:
+                while closing is None:
                     await asyncio.sleep(0)
-            await asyncio.sleep(0)
-            closed_before_peer_settled = closing.done()
-            writer.write(("GET " + callback.callback_path + "?code=queued&state=owned HTTP/1.1\r\nHost: localhost\r\n\r\n").encode())
-            await writer.drain()
-            reply = await asyncio.wait_for(reader.read(), 2)
             await asyncio.wait_for(closing, 2)
-            assert not closed_before_peer_settled
-            assert b"200 OK" in reply
-            assert callback.future.result() == ("queued", "owned")
+            # Queued pre-connect peer is taken over by close(), cancelled cleanly, and closed (EOF).
+            reply = await asyncio.wait_for(reader.read(), 2)
+            assert reply == b""
+            assert callback.future.cancelled()
             assert callback.active_connections == 0
         finally:
             writer.close()

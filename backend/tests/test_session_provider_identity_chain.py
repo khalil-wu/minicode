@@ -92,7 +92,7 @@ class MetadataSession:
     def runtime_toolset_policy(self, _registry, **_kwargs):
         return None
 
-    async def reemit_pending_state(self):
+    async def reemit_pending_state(self, **_kwargs):
         pass
 
 

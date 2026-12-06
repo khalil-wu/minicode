@@ -160,7 +160,8 @@ async def test_actual_terminal_transaction_publishes_and_journals_the_same_measu
     assert completed[0].payload["duration_ms"] == 57_250
 
 
-def test_actual_startup_failure_uses_the_original_clock_and_same_durable_receipt(clock_owner):
+@pytest.mark.asyncio
+async def test_actual_startup_failure_uses_the_original_clock_and_same_durable_receipt(clock_owner):
     clock, runtime, original = clock_owner
     clock.update(monotonic=55.5, epoch_ms=original.started_at + 5500)
     completed = AgentEvent.agent_run_completed(runtime.commit_terminal(original.run_id, "failed", terminal_reason="startup_failed"))
@@ -169,7 +170,7 @@ def test_actual_startup_failure_uses_the_original_clock_and_same_durable_receipt
     error = QuerySetupError(ValueError("actual setup failure"), completion_event=completed,
         metadata={"run_id": original.run_id}, state=AgentState(user_message="original request"),
         conversation_id=original.conversation_id, run_context=run)
-    events = QueryEngine()._setup_failure_events(SimpleNamespace(runtime=SimpleNamespace(task_id="clock-task"),
+    events = await QueryEngine()._setup_failure_events(SimpleNamespace(runtime=SimpleNamespace(task_id="clock-task"),
         session=SimpleNamespace(code_store=CodeExecutionStore())), error)
     assert events[-1].type == "done"
     assert events[-1].data["duration_ms"] == completed.data["duration_ms"] == 5500
