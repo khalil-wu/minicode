@@ -401,9 +401,10 @@ def create_workspace_router() -> APIRouter:
         conversation_id: str = Query(..., min_length=1),
         execution_cwd: str = Query(..., min_length=1),
         path: str = Query(..., min_length=1),
+        encoding: str | None = Query(None),
         service=Depends(_request_service),
     ) -> WorkspaceFileResponse:
-        return await _call(service, "read_file", path)
+        return await _call(service, "read_file", path, **({"encoding": encoding} if encoding is not None else {}))
 
     @router.get("/browser-search", response_model=WorkspaceSearchResponse)
     async def browser_search_api(
@@ -1343,13 +1344,14 @@ def create_workspace_router() -> APIRouter:
     async def workspace_read_file_api(
         http_request: Request,
         path: str = Query(..., min_length=1),
+        encoding: str | None = Query(None),
         workspace_root: str = Query(..., min_length=1),
         service=Depends(_request_service),
     ) -> WorkspaceFileResponse:
         # Blocking disk I/O + sha256 must not stall the event loop while a
         # conversation streams tokens over the same process's WebSocket.
         service = await _editor_file_service(http_request, service, path)
-        return await _call(service, "read_file", path)
+        return await _call(service, "read_file", path, **({"encoding": encoding} if encoding is not None else {}))
 
     @router.get("/raw")
     async def workspace_raw_file_api(
@@ -1432,6 +1434,8 @@ def create_workspace_router() -> APIRouter:
             path=request.path,
             expected_hash=request.expected_hash,
             content=request.content,
+            **{name: getattr(request, name) for name in ("encoding", "source_encoding", "expected_byte_hash")
+               if getattr(request, name) is not None},
         )
 
     @router.post("/directory", response_model=WorkspacePathResponse)

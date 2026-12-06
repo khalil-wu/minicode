@@ -17,6 +17,7 @@ from fastapi.responses import StreamingResponse
 from starlette.background import BackgroundTask
 
 from .file_preview import workspace_file_preview_payload
+from .text_codec import TextCodecError, byte_hash, encode_text
 from backend.media_types import media_type_for_path
 from backend.security.sensitive_files import _is_dangerous_path
 from backend.sandbox.policy import (
@@ -374,11 +375,22 @@ class ExecutorEditorService(ExecutorWorkspaceService):
             size_bytes=None if is_dir else size, modified_at=WorkspaceService.iso_timestamp(modified_ms / 1000),
             has_children=has_children, **self.identity(child))
 
-    async def read_file(self, value):
-        path, content, info = await self.read_indexed_text(value)
-        return self.file_payload(path, content, info)
+    async def read_file(self, value, *, encoding: str | None = None):
+        path, raw, info = await self._read_admitted_text_bytes(value)
+        decoded = WorkspaceService._decode_editor_bytes(raw, encoding)
+        return self.file_payload(path, decoded.content, info, raw_size=len(raw),
+            encoding=decoded.encoding, raw_hash=decoded.byte_hash)
 
     async def read_indexed_text(self, value):
+        path, raw, info = await self._read_admitted_text_bytes(value)
+        # Scans retain their strict UTF-8 contract; editor reads select codecs.
+        try:
+            content = raw.decode("utf-8")
+        except UnicodeDecodeError as error:
+            raise HTTPException(400, "Only UTF-8 text files are supported.") from error
+        return path, content, info
+
+    async def _read_admitted_text_bytes(self, value):
         path = self._admit_lexical_path(value)
         if isinstance(self.filesystem, LocalExecutorFileSystem) and self.filesystem.reads_are_direct(self.sandbox):
 
@@ -392,11 +404,7 @@ class ExecutorEditorService(ExecutorWorkspaceService):
             path, info = await self._allowed_path(path)
             self._admit_text_metadata(value, info)
             content = await self.read_bytes(path, limit=WORKSPACE_MAX_FILE_BYTES)
-        try:
-            decoded = content.decode("utf-8")
-        except UnicodeDecodeError as error:
-            raise HTTPException(400, "Only UTF-8 text files are supported.") from error
-        return path, decoded, info
+        return path, content, info
 
     @staticmethod
     def _admit_text_metadata(value, info):
@@ -407,9 +415,10 @@ class ExecutorEditorService(ExecutorWorkspaceService):
         if info["size"] > WORKSPACE_MAX_FILE_BYTES:
             raise HTTPException(413, f"File is too large. Max supported size is {WORKSPACE_MAX_FILE_BYTES} bytes.")
 
-    def file_payload(self, path, content, info):
+    def file_payload(self, path, content, info, *, raw_size=None, encoding=None, raw_hash=None):
         return WorkspaceFileResponse(workspace_root=self.workspace_root_value, path=self.display(path), name=path.name,
-            content=content, content_hash=WorkspaceService.content_hash(content), size_bytes=len(content.encode("utf-8")),
+            content=content, content_hash=WorkspaceService._editor_content_hash(content),
+            size_bytes=len(content.encode("utf-8")) if raw_size is None else raw_size, encoding=encoding, byte_hash=raw_hash,
             modified_at=WorkspaceService.iso_timestamp(info["modifiedAtMs"] / 1000),
             language_hint=WorkspaceService.infer_language_hint(path), read_only=not self._can_write_editor_path(path),
             **self.identity(path))
@@ -422,7 +431,10 @@ class ExecutorEditorService(ExecutorWorkspaceService):
             await self.write_bytes(target, content.encode("utf-8"))
             return self.file_payload(target, content, await self.metadata(target))
 
-    async def compare_and_write_file(self, path, expected_hash, content):
+    async def compare_and_write_file(
+        self, path, expected_hash, content, *, encoding: str | None = None,
+        source_encoding: str | None = None, expected_byte_hash: str | None = None,
+    ):
         target = await self.allowed(path, write=True, allow_launch_config=True)
         launch_write = not self.scope.resolve_access(target).can_write
         async with self.mutate([target]):
@@ -435,17 +447,24 @@ class ExecutorEditorService(ExecutorWorkspaceService):
                 raise HTTPException(413, f"File is too large. Max supported size is {WORKSPACE_MAX_FILE_BYTES} bytes.")
             if info is not None:
                 raw_current = await self.read_bytes(target, limit=WORKSPACE_MAX_FILE_BYTES)
-                try:
-                    current = raw_current.decode("utf-8")
-                except UnicodeDecodeError as error:
-                    raise HTTPException(400, "Only UTF-8 text files are supported.") from error
             else:
-                current = None
-            actual = WorkspaceService.content_hash(current) if current is not None else ""
+                raw_current = None
+            actual_byte_hash = byte_hash(raw_current) if raw_current is not None else ""
+            if expected_byte_hash is not None and actual_byte_hash != expected_byte_hash.strip().lower():
+                raise HTTPException(409, {"message": "File has changed on disk.", "path": self.display(target),
+                    "expected_byte_hash": expected_byte_hash, "actual_byte_hash": actual_byte_hash, **self.identity(target)})
+            current = WorkspaceService._decode_editor_bytes(raw_current, source_encoding).content if raw_current is not None else None
+            actual = WorkspaceService._editor_content_hash(current) if current is not None else ""
             if actual != expected_hash.strip().lower():
                 raise HTTPException(409, {"message": "File has changed on disk.", "path": self.display(target),
                     "expected_hash": expected_hash, "actual_hash": actual, **self.identity(target)})
-            encoded = content.encode("utf-8")
+            try:
+                encoded_text = encode_text(content, encoding)
+            except TextCodecError as error:
+                raise HTTPException(400, str(error)) from error
+            disk_content = encoded_text.content if encoding is not None else content
+            WorkspaceService._editor_content_hash(disk_content)
+            encoded = encoded_text.raw
             if launch_write:
                 await self._write_launch_config_bytes(target, encoded, exists=info is not None)
             else:
@@ -458,14 +477,15 @@ class ExecutorEditorService(ExecutorWorkspaceService):
                     rel_path = self.display(target)
 
                     def _record_local_snapshots() -> None:
-                        if current is not None and current != content:
+                        if current is not None and current != disk_content:
                             record_file_snapshot(ws_root, rel_path, current, source="before_save")
-                        record_file_snapshot(ws_root, rel_path, content, source="save")
+                        record_file_snapshot(ws_root, rel_path, disk_content, source="save")
 
                     await asyncio.to_thread(_record_local_snapshots)
                 except Exception:
                     pass
-            return self.file_payload(target, content, await self.metadata(target))
+            return self.file_payload(target, disk_content, await self.metadata(target), raw_size=len(encoded),
+                encoding=encoded_text.encoding, raw_hash=encoded_text.byte_hash)
 
     async def path_payload(self, path):
         info = await self.metadata(path)
