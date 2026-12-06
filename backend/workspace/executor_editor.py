@@ -85,8 +85,22 @@ class ExecutorEditorService(ExecutorWorkspaceService):
                 "conversation_id": self.context.conversation_id, "session_id": self.context.session_id}
 
     def resolve_workspace_path(self, value):
-        path = value if isinstance(value, ExecutorPath) else ExecutorPath.resolve(value, cwd_uri=self.cwd.uri,
-            platform_os=self.scope.platform_os, user_home_uri=self.scope.user_home_uri)
+        normalized = value
+        if isinstance(normalized, str):
+            stripped = normalized.strip()
+            if (
+                stripped
+                and stripped not in {".", "/"}
+                and not stripped.startswith("file:")
+                and not re.match(r"^[A-Za-z]:[\\/]?$", stripped)
+            ):
+                normalized = stripped.rstrip("/\\") or "."
+        path = normalized if isinstance(normalized, ExecutorPath) else ExecutorPath.resolve(
+            normalized,
+            cwd_uri=self.cwd.uri,
+            platform_os=self.scope.platform_os,
+            user_home_uri=self.scope.user_home_uri,
+        )
         if not path.is_relative_to(self.cwd) and path != self._registered_editor_file:
             raise HTTPException(400, "Path is outside workspace root.")
         return path
@@ -273,10 +287,34 @@ class ExecutorEditorService(ExecutorWorkspaceService):
     def visible(path):
         return path.name not in WORKSPACE_IGNORED_NAMES and path.suffix.lower() not in WORKSPACE_IGNORED_SUFFIXES
 
+    @staticmethod
+    def _is_permission_error_message(message: object) -> bool:
+        lower = str(message or "").lower()
+        return any(
+            marker in lower
+            for marker in ("permission denied", "eacces", "eperm", "access is denied", "operation not permitted")
+        )
+
+    def _walk_errors_on_target(self, path: ExecutorPath, errors: list[dict]) -> list[dict]:
+        matching: list[dict] = []
+        for err in errors:
+            raw_err_path = err.get("path") if isinstance(err, dict) else None
+            if not raw_err_path:
+                matching.append(err)
+                continue
+            try:
+                if self.resolve(raw_err_path) == path:
+                    matching.append(err)
+            except Exception:
+                matching.append(err)
+        return matching
+
     async def directory_entries(self, path):
         # Source counts directory descents below the root: zero lists its children.
         outcome = await self.walk(path, max_depth=0)
         if outcome["errors"]:
+            if any(self._is_permission_error_message(err.get("message") if isinstance(err, dict) else err) for err in outcome["errors"]):
+                raise PermissionError(f"Permission denied: {self.display(path)}")
             raise OSError(f"Executor directory read failed: {outcome['errors']}")
         if outcome["truncated"]:
             raise HTTPException(413, "Directory exceeds the executor's 50000 entry boundary.")
@@ -292,7 +330,12 @@ class ExecutorEditorService(ExecutorWorkspaceService):
         # single executor round trip; a tree past the walk budget keeps the per-child probes.
         outcome = await self.walk(path, max_depth=1)
         if outcome["errors"]:
-            raise OSError(f"Executor directory read failed: {outcome['errors']}")
+            target_errors = self._walk_errors_on_target(path, outcome["errors"])
+            if target_errors or not outcome["entries"]:
+                relevant = target_errors or outcome["errors"]
+                if any(self._is_permission_error_message(err.get("message") if isinstance(err, dict) else err) for err in relevant):
+                    raise PermissionError(f"Permission denied: {value}")
+                raise OSError(f"Executor directory read failed: {relevant}")
         entries = []
         if outcome["truncated"]:
             for child in await self.directory_entries(path):
@@ -305,7 +348,7 @@ class ExecutorEditorService(ExecutorWorkspaceService):
                 if info["isDirectory"]:
                     try:
                         has_children = bool(await self.directory_entries(child))
-                    except (FileNotFoundError, OSError, ExecutorError):
+                    except (FileNotFoundError, PermissionError, OSError, ExecutorError):
                         has_children = False
                 entries.append(self._tree_entry(child, is_dir=info["isDirectory"], size=info["size"], modified_ms=info["modifiedAtMs"],
                     has_children=has_children))

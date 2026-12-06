@@ -2,14 +2,47 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 
 export interface ReviewViewedFile {
   path: string;
+  oldPath?: string | null;
   status?: string;
   additions?: number | null;
   deletions?: number | null;
   patch?: string;
+  revision?: string | null;
+  oldOid?: string | null;
+  newOid?: string | null;
+}
+
+export interface ReviewViewedScopeIdentity {
+  hostId?: string | null;
+  owner: string;
+  scope: string;
+  source?: string | null;
+  baseBranch?: string | null;
+  commitSha?: string | null;
+  targetId?: string | null;
 }
 
 const MAX_VIEWED_SCOPES = 20;
 const STORAGE_KEY = "minicode.review-viewed-files.v1";
+
+const normalizeViewedPath = (path: string): string => path.replaceAll("\\", "/");
+
+/**
+ * Stable scope key bound only to host, review owner, and comparison identity.
+ * Transient refresh counters, file-tree versions, and snapshot generations
+ * must never appear here so unchanged files retain viewed progress on refresh.
+ */
+export function buildReviewViewedScopeKey(identity: ReviewViewedScopeIdentity): string {
+  return JSON.stringify([
+    (identity.hostId ?? "").trim(),
+    identity.owner,
+    identity.scope,
+    identity.source ?? "",
+    identity.baseBranch ?? "",
+    identity.commitSha ?? "",
+    identity.targetId ?? "",
+  ]);
+}
 
 type PersistedScopes = Array<[string, Array<[string, string]>]>;
 
@@ -66,12 +99,18 @@ const fnv1aHash = (input: string): number => {
 };
 
 /**
- * Deterministic fingerprint for a diff file entry. When the file's patch,
- * status, or line delta counts change, its viewed state invalidates.
+ * Deterministic fingerprint for a diff file entry. Binds viewed state to the
+ * file's real diff revision, git object IDs, rename origin, patch content, and
+ * line delta counts so refreshes of unchanged files keep viewed progress while
+ * real diff updates invalidate it.
  */
 export function diffFileViewedSignature(file: ReviewViewedFile): string {
   const patch = file.patch ?? "";
-  const body = `${file.status ?? ""}|${file.additions ?? 0}|${file.deletions ?? 0}|${patch.length}|${patch}`;
+  const revision = (file.revision ?? "").trim();
+  const oldOid = (file.oldOid ?? "").trim();
+  const newOid = (file.newOid ?? "").trim();
+  const oldPath = file.oldPath ? normalizeViewedPath(file.oldPath) : "";
+  const body = `${revision}|${oldOid}|${newOid}|${oldPath}|${file.status ?? ""}|${file.additions ?? 0}|${file.deletions ?? 0}|${patch.length}|${patch}`;
   return `${fnv1aHash(body).toString(16)}:${patch.length}`;
 }
 
@@ -82,10 +121,11 @@ export function pruneViewedMap(
   if (viewed.size === 0 || files.length === 0) return new Map();
   const currentSignatures = new Map<string, string>();
   for (const file of files) {
-    currentSignatures.set(file.path, diffFileViewedSignature(file));
+    currentSignatures.set(normalizeViewedPath(file.path), diffFileViewedSignature(file));
   }
   const next = new Map<string, string>();
-  for (const [path, signature] of viewed) {
+  for (const [rawPath, signature] of viewed) {
+    const path = normalizeViewedPath(rawPath);
     const current = currentSignatures.get(path);
     if (current !== undefined && current === signature) {
       next.set(path, signature);
@@ -121,7 +161,7 @@ export function useReviewViewed(scopeKey: string, files: ReadonlyArray<ReviewVie
   const signatureByPath = useMemo(() => {
     const map = new Map<string, string>();
     for (const file of files) {
-      map.set(file.path, diffFileViewedSignature(file));
+      map.set(normalizeViewedPath(file.path), diffFileViewedSignature(file));
     }
     return map;
   }, [files]);
@@ -131,9 +171,10 @@ export function useReviewViewed(scopeKey: string, files: ReadonlyArray<ReviewVie
     [scopes, scopeKey, files],
   );
 
-  const isViewed = useCallback((path: string) => activeMap.has(path), [activeMap]);
+  const isViewed = useCallback((path: string) => activeMap.has(normalizeViewedPath(path)), [activeMap]);
 
-  const toggleViewed = useCallback((path: string): boolean => {
+  const toggleViewed = useCallback((rawPath: string): boolean => {
+    const path = normalizeViewedPath(rawPath);
     const signature = signatureByPath.get(path);
     if (signature === undefined) return false;
     const nextViewed = !activeMap.has(path);

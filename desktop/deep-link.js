@@ -26,6 +26,21 @@ const THREAD_ALLOWED_PARAMS = new Set(["hostId", "browserUrl", "browserTabId", "
 const PLUGIN_INSTALL_ALLOWED_PARAMS = new Set(["marketplace"]);
 const PLUGIN_LOCAL_ALLOWED_PARAMS = new Set(["marketplacePath", "mode"]);
 const PLUGIN_DETAIL_ALLOWED_PARAMS = new Set(["hostId"]);
+const REVIEW_ALLOWED_PARAMS = new Set([
+  "pr",
+  "pullRequest",
+  "path",
+  "line",
+  "side",
+  "hostId",
+  "account",
+  "baseRevision",
+  "headRevision",
+  "diffFilter",
+  "source",
+]);
+const REVIEW_DIFF_FILTERS = new Set(["branch", "uncommitted", "unstaged", "staged", "commit", "last-turn"]);
+const REVIEW_REVISION_RE = /^[A-Za-z0-9._/@~^{}-]{1,256}$/;
 const COMPUTER_USE_APP_ALIASES = {
   "google-chrome": "chrome",
 };
@@ -82,6 +97,96 @@ function parseSafeHttpUrl(raw) {
   } catch {
     return null;
   }
+}
+
+function parseReviewPullRequestUrl(raw) {
+  const href = parseSafeHttpUrl(raw);
+  if (!href) return null;
+  try {
+    const parsed = new URL(href);
+    const gh = parsed.pathname.match(/^\/([^/]+)\/([^/]+)\/pull\/(\d+)(?:\/|$)/i);
+    if (gh) {
+      const owner = decodeURIComponent(gh[1]).trim();
+      const repo = decodeURIComponent(gh[2]).trim();
+      const num = Number.parseInt(gh[3], 10);
+      if (owner && repo && Number.isInteger(num) && num > 0) return href;
+    }
+    const gl = parsed.pathname.match(/^\/(.+)\/([^/]+)\/-\/merge_requests\/(\d+)(?:\/|$)/i);
+    if (gl) {
+      const owner = decodeURIComponent(gl[1]).trim();
+      const repo = decodeURIComponent(gl[2]).trim();
+      const num = Number.parseInt(gl[3], 10);
+      if (owner && repo && Number.isInteger(num) && num > 0) return href;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function normalizeReviewTargetObject(target) {
+  const rawPr = target.pullRequest !== undefined ? target.pullRequest : target.pr;
+  let prUrl = null;
+  if (rawPr !== undefined && rawPr !== null && String(rawPr).trim() !== "") {
+    prUrl = parseReviewPullRequestUrl(String(rawPr));
+    if (!prUrl) return null;
+  }
+  let cleanPath = null;
+  if (target.path !== undefined && target.path !== null) {
+    if (typeof target.path !== "string" || /[\0\r\n]/.test(target.path)) return null;
+    cleanPath = target.path.trim();
+    if (!cleanPath) return null;
+  }
+  let lineNum = NaN;
+  if (target.line !== undefined && target.line !== null) {
+    if (typeof target.line === "number") {
+      if (!Number.isInteger(target.line) || target.line <= 0) return null;
+      lineNum = target.line;
+    } else if (typeof target.line === "string" && /^\d+$/.test(target.line.trim())) {
+      lineNum = Number.parseInt(target.line.trim(), 10);
+      if (!Number.isInteger(lineNum) || lineNum <= 0) return null;
+    } else {
+      return null;
+    }
+  }
+  let side = null;
+  if (target.side !== undefined && target.side !== null) {
+    if (target.side !== "left" && target.side !== "right") return null;
+    side = target.side;
+  } else if (prUrl && cleanPath && Number.isInteger(lineNum) && lineNum > 0) {
+    // Codex parity (yJ85): PR review deep links targeting file:line default side to "right".
+    side = "right";
+  }
+  const readOptionalString = (value, pattern = null) => {
+    if (value === undefined || value === null) return { valid: true, value: null };
+    if (typeof value !== "string" || /[\0\r\n]/.test(value)) return { valid: false, value: null };
+    const trimmed = value.trim();
+    if (!trimmed) return { valid: false, value: null };
+    if (pattern && !pattern.test(trimmed)) return { valid: false, value: null };
+    return { valid: true, value: trimmed };
+  };
+  const hostId = readOptionalString(target.hostId, SAFE_SEGMENT_RE);
+  const account = readOptionalString(target.account);
+  const baseRevision = readOptionalString(target.baseRevision, REVIEW_REVISION_RE);
+  const headRevision = readOptionalString(target.headRevision, REVIEW_REVISION_RE);
+  const rawDiffFilter = target.diffFilter !== undefined ? target.diffFilter : target.source;
+  const diffFilter = readOptionalString(rawDiffFilter);
+  if (!hostId.valid || !account.valid || !baseRevision.valid || !headRevision.valid || !diffFilter.valid) {
+    return null;
+  }
+  if (diffFilter.value && !REVIEW_DIFF_FILTERS.has(diffFilter.value)) return null;
+  return {
+    kind: "review",
+    ...(prUrl ? { pullRequest: prUrl } : {}),
+    ...(cleanPath ? { path: cleanPath } : {}),
+    ...(Number.isInteger(lineNum) && lineNum > 0 ? { line: lineNum } : {}),
+    ...(side ? { side } : {}),
+    ...(hostId.value ? { hostId: hostId.value } : {}),
+    ...(account.value ? { account: account.value } : {}),
+    ...(baseRevision.value ? { baseRevision: baseRevision.value } : {}),
+    ...(headRevision.value ? { headRevision: headRevision.value } : {}),
+    ...(diffFilter.value ? { diffFilter: diffFilter.value } : {}),
+  };
 }
 
 function parseSafeReturnTo(raw) {
@@ -501,8 +606,11 @@ function normalizeDeepLinkTarget(target, { allowedHosts = null } = {}) {
       const href = parseSafeHttpUrl(target.url);
       return href ? { kind: "browser", url: href, ...(target.viewId ? { viewId: String(target.viewId) } : {}) } : null;
     }
+    if (target.kind === "review") {
+      return normalizeReviewTargetObject(target);
+    }
     if (
-      ["new_thread", "settings", "plugins", "skills", "automations", "review", "launch", "pets"].includes(target.kind)
+      ["new_thread", "settings", "plugins", "skills", "automations", "launch", "pets"].includes(target.kind)
     ) {
       return { ...target };
     }
@@ -708,11 +816,15 @@ function normalizeDeepLinkTarget(target, { allowedHosts = null } = {}) {
       };
     }
     if (host === "review" || host === "code-review") {
-      if (hasDuplicateParams(sp)) return null;
+      if (segments.length > 0 || hasDuplicateParams(sp) || !hasOnlyAllowedParams(sp, REVIEW_ALLOWED_PARAMS)) {
+        return null;
+      }
+      if (sp.has("pr") && sp.has("pullRequest")) return null;
+      if (sp.has("diffFilter") && sp.has("source")) return null;
       const rawPr = sp.get("pullRequest") ?? sp.get("pr");
       let prUrl = null;
       if (rawPr !== null) {
-        prUrl = parseSafeHttpUrl(rawPr);
+        prUrl = parseReviewPullRequestUrl(rawPr);
         if (!prUrl) return null;
       }
       const rawLine = sp.get("line");
@@ -725,13 +837,40 @@ function normalizeDeepLinkTarget(target, { allowedHosts = null } = {}) {
       const rawSide = sp.get("side");
       if (rawSide !== null && rawSide !== "left" && rawSide !== "right") return null;
       const rawPath = sp.get("path");
-      if (rawPath !== null && /[\0\r\n]/.test(rawPath)) return null;
+      let cleanPath = null;
+      if (rawPath !== null) {
+        if (/[\0\r\n]/.test(rawPath)) return null;
+        cleanPath = rawPath.trim();
+        if (!cleanPath) return null;
+      }
+      const hostId = parseSingleNonEmptyParam(sp, "hostId");
+      const account = parseSingleNonEmptyParam(sp, "account");
+      const baseRevision = parseSingleNonEmptyParam(sp, "baseRevision");
+      const headRevision = parseSingleNonEmptyParam(sp, "headRevision");
+      const diffFilterParam = sp.has("diffFilter")
+        ? parseSingleNonEmptyParam(sp, "diffFilter")
+        : parseSingleNonEmptyParam(sp, "source");
+      if (!hostId.valid || !account.valid || !baseRevision.valid || !headRevision.valid || !diffFilterParam.valid) {
+        return null;
+      }
+      if (hostId.value && !SAFE_SEGMENT_RE.test(hostId.value)) return null;
+      if (account.value && /[\0\r\n]/.test(account.value)) return null;
+      if (baseRevision.value && !REVIEW_REVISION_RE.test(baseRevision.value)) return null;
+      if (headRevision.value && !REVIEW_REVISION_RE.test(headRevision.value)) return null;
+      if (diffFilterParam.value && !REVIEW_DIFF_FILTERS.has(diffFilterParam.value)) return null;
+      const resolvedSide = rawSide
+        ?? (prUrl && cleanPath && Number.isInteger(lineNum) && lineNum > 0 ? "right" : null);
       return {
         kind: "review",
         ...(prUrl ? { pullRequest: prUrl } : {}),
-        ...(rawPath ? { path: rawPath } : {}),
+        ...(cleanPath ? { path: cleanPath } : {}),
         ...(Number.isInteger(lineNum) && lineNum > 0 ? { line: lineNum } : {}),
-        ...(rawSide ? { side: rawSide } : {}),
+        ...(resolvedSide ? { side: resolvedSide } : {}),
+        ...(hostId.value ? { hostId: hostId.value } : {}),
+        ...(account.value ? { account: account.value } : {}),
+        ...(baseRevision.value ? { baseRevision: baseRevision.value } : {}),
+        ...(headRevision.value ? { headRevision: headRevision.value } : {}),
+        ...(diffFilterParam.value ? { diffFilter: diffFilterParam.value } : {}),
       };
     }
     if (host === "pets") {

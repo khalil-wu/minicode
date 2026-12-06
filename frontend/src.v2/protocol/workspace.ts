@@ -304,9 +304,10 @@ export const listWorkspaceTree = async (
   workspaceRoot: string,
   path: string = ".",
   owner?: WorkspaceRequestOwner,
+  signal?: AbortSignal,
 ): Promise<WorkspaceTreeNode | null> => {
   try {
-    const r = await fetchWithTimeout(ws("/tree", workspaceRoot, { path }, owner), { headers: authHeaders() });
+    const r = await fetchWithTimeout(ws("/tree", workspaceRoot, { path }, owner), { headers: authHeaders(), signal });
     if (!r.ok) {
       const detail = await errorMessageFromWorkspaceResponse(r);
       throw new Error(detail || `Workspace tree request failed (${r.status} ${r.statusText || "error"}).`);
@@ -315,6 +316,9 @@ export const listWorkspaceTree = async (
     if (!tree) throw new Error("Workspace API returned an invalid tree payload.");
     return tree;
   } catch (err) {
+    if (signal?.aborted || (err instanceof Error && err.name === "AbortError")) {
+      throw err;
+    }
     if (err instanceof Error) {
       if (err.name === "TypeError") {
         throw new Error(`Could not load file tree: API request failed. ${err.message}`);

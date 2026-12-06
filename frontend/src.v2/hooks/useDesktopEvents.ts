@@ -14,7 +14,10 @@ import { useDesktopPreferences } from "./useDesktopPreferences";
 import { sendClientCommand, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
 import { nativeMenuAccelerators, nativeMenuBindings } from "../lib/keyboard-shortcuts";
 import { shortcutKeymapActions } from "../lib/shortcut-keymap";
-import { publishReviewDeepLink, requestPullRequestSelection, toggleChangesPanel } from "../lib/changes-panel";
+import { publishReviewDeepLink, requestPullRequestSelection, toggleChangesPanel, type ReviewDeepLinkIntent } from "../lib/changes-panel";
+import { parsePullRequestUrl } from "../lib/code-review-navigation";
+import { buildPullRequestIdentityKey, fetchWorkspacePullRequestDetail } from "../protocol/workspace-prs";
+import type { DiffReviewFile, GitDiffSource } from "../stores/types";
 import { consumeDictationProviderSettings } from "../lib/dictation-preferences";
 import { pushToast } from "../overlays/ToastContainer";
 import { routeQueuedMessageHistory } from "../composer/queued-message-undo";
@@ -540,6 +543,7 @@ export const useDesktopEvents = () => {
     let cancelPendingDeepLinkSwitch: (() => void) | null = null;
     const whenConversationSwitchSettled = (targetConversationId: string, onSettled: () => void, timeoutMs = 10_000) => {
       cancelPendingDeepLinkSwitch?.();
+      cancelPendingReviewDeepLink();
       cancelPendingDeepLinkSwitch = null;
       const isReady = (state: ReturnType<typeof useAppStore.getState>) =>
         state.conversationId === targetConversationId && !state.pendingConversationSwitchId;
@@ -704,6 +708,15 @@ export const useDesktopEvents = () => {
       if (state.isStreaming !== previous.isStreaming) syncDisplaySleepBlock();
     });
     const removeDisplaySleepVoiceSub = subscribeDesktopVoiceControlState(syncDisplaySleepBlock);
+    let reviewDeepLinkSeq = 0;
+    let reviewDeepLinkAbort: AbortController | null = null;
+    const cancelPendingReviewDeepLink = () => {
+      reviewDeepLinkSeq += 1;
+      reviewDeepLinkAbort?.abort();
+      reviewDeepLinkAbort = null;
+    };
+    const VALID_GIT_DIFF_SOURCES = new Set<GitDiffSource>(["branch", "uncommitted", "unstaged", "staged", "commit"]);
+    const normalizeReviewRelPath = (value: string) => value.trim().replaceAll("\\", "/").replace(/^\.\//, "");
     const removeDeepLinkListener = desktopRuntime?.onDeepLink(async (payload) => {
       if (!payload?.id || !payload.target) return;
       const target = payload.target;
@@ -774,22 +787,30 @@ export const useDesktopEvents = () => {
           if (reviewView === "plan") {
             useStandaloneRouteStore.getState().openStandalonePlanSummary(target.conversationId);
           } else if (reviewView === "review" || reviewView === "diff" || reviewDiffFilter || reviewPath) {
+            const reviewSide = (reviewTarget as { side?: "left" | "right" }).side;
+            const requestToken = `thread-review-dl:${++reviewDeepLinkSeq}:${payload.id}`;
             publishReviewDeepLink({
               ...(reviewPath ? { path: reviewPath } : {}),
               ...(reviewDiffFilter ? { diffFilter: reviewDiffFilter } : {}),
               ...(reviewLine ? { line: reviewLine } : {}),
-            });
+              ...(reviewSide === "left" || reviewSide === "right" ? { side: reviewSide } : {}),
+              requestToken,
+            } as ReviewDeepLinkIntent);
             const latest = useAppStore.getState();
             if (reviewPath) {
+              const explicitSource = reviewDiffFilter && VALID_GIT_DIFF_SOURCES.has(reviewDiffFilter as GitDiffSource)
+                ? (reviewDiffFilter as GitDiffSource)
+                : undefined;
               latest.openGitReview({
                 path: reviewPath,
-                section: "working",
+                section: explicitSource === "staged" ? "staged" : "working",
+                ...(explicitSource ? { source: explicitSource } : {}),
                 workspaceRoot: latest.workingDirectory,
                 conversationId: target.conversationId,
               });
             }
             latest.setRightStackTab("diff");
-            if (!latest.rightPanelOpen) latest.toggleRightPanel();
+            if (!useAppStore.getState().rightPanelOpen) useAppStore.getState().toggleRightPanel();
           }
           if (target.prompt) useAppStore.setState({ draft: target.prompt });
           const current = useAppStore.getState();
@@ -977,29 +998,180 @@ export const useDesktopEvents = () => {
           openAutomations();
         }
       } else if (target.kind === "review") {
+        cancelPendingReviewDeepLink();
         const store = useAppStore.getState();
-        if (target.pullRequest) {
-          requestPullRequestSelection(target.pullRequest);
+        const reviewTarget = target as typeof target & {
+          hostId?: string;
+          account?: string;
+          baseRevision?: string;
+          headRevision?: string;
+          diffFilter?: string;
+        };
+        if (reviewTarget.pullRequest && reviewTarget.path) {
+          const prRef = parsePullRequestUrl(reviewTarget.pullRequest);
+          if (!prRef) {
+            pushToast(
+              getAppLocale() === "en-US" ? "Invalid pull request review link" : "无效的 PR 审查链接",
+              "error",
+              5000,
+            );
+          } else {
+            const requestSeq = ++reviewDeepLinkSeq;
+            const controller = new AbortController();
+            reviewDeepLinkAbort = controller;
+            const resolvedSide: "left" | "right" = reviewTarget.side === "left" ? "left" : "right";
+            const hostId = reviewTarget.hostId?.trim() || runtime()?.remoteHost?.id || "local";
+            const account = reviewTarget.account?.trim() || undefined;
+            const prTargetIdentity = {
+              provider: prRef.provider,
+              host: prRef.host,
+              owner: prRef.owner,
+              repo: prRef.repo,
+              url: prRef.url,
+            };
+            const prKey = buildPullRequestIdentityKey(prTargetIdentity, prRef.number, store.workingDirectory);
+            try {
+              const detail = await fetchWorkspacePullRequestDetail(
+                store.workingDirectory,
+                prRef.number,
+                controller.signal,
+                prTargetIdentity,
+              );
+              if (controller.signal.aborted || requestSeq !== reviewDeepLinkSeq) {
+                await desktopRuntime.ackDeepLink(payload.id);
+                return;
+              }
+              const baseRevision = reviewTarget.baseRevision
+                || detail.diffRefs?.baseSha
+                || detail.diffRefs?.startSha
+                || detail.baseRefName
+                || "";
+              const headRevision = reviewTarget.headRevision
+                || detail.diffRefs?.headSha
+                || detail.headRefOid
+                || detail.headRefName
+                || "";
+              const comparisonId = `pr-review:${JSON.stringify([
+                hostId,
+                account ?? "",
+                prKey,
+                baseRevision,
+                headRevision,
+              ])}`;
+              const detailFiles = Array.isArray(detail.files) ? detail.files : [];
+              const normalizedTargetPath = normalizeReviewRelPath(reviewTarget.path);
+              const matchedFile = detailFiles.find((file) => {
+                const currentPath = normalizeReviewRelPath(file.path);
+                const previousPath = file.previousPath ? normalizeReviewRelPath(file.previousPath) : "";
+                return currentPath === normalizedTargetPath
+                  || (resolvedSide === "left" && previousPath === normalizedTargetPath);
+              });
+              const resolvedPath = matchedFile?.path ?? reviewTarget.path;
+              const reviewFiles: Array<DiffReviewFile & { oldPath?: string }> = detailFiles.map((file) => ({
+                path: file.path,
+                ...(file.previousPath ? { oldPath: file.previousPath } : {}),
+                patch: file.patch ?? "",
+                additions: file.additions,
+                deletions: file.deletions,
+              }));
+              const combinedDiff = reviewFiles.map((file) => file.patch ?? "").filter(Boolean).join("\n");
+              const latest = useAppStore.getState();
+              if (latest.appMode === "chat") latest.setAppMode("code");
+              if (latest.settingsOpen) latest.toggleSettings();
+              useAppStore.setState({
+                pullRequestsOpen: false,
+                modelsOpen: false,
+                skillsMarketplaceOpen: false,
+              });
+              latest.setDiffReviewState({
+                requestId: comparisonId,
+                conversationId: latest.conversationId ?? undefined,
+                workspaceRoot: latest.workingDirectory,
+                toolName: `${prRef.provider === "gitlab" ? "MR" : "PR"} #${prRef.number} · ${prRef.owner}/${prRef.repo}`,
+                diff: combinedDiff,
+                files: reviewFiles,
+                selectedPath: resolvedPath,
+                status: "viewing",
+                mode: "view",
+                fileDecisions: {},
+              });
+              latest.setRightStackTab("diff");
+              if (!useAppStore.getState().rightPanelOpen) useAppStore.getState().toggleRightPanel();
+              const intent: ReviewDeepLinkIntent & {
+                requestToken?: string;
+                hostId?: string;
+                account?: string;
+                baseRevision?: string;
+                headRevision?: string;
+                comparisonId?: string;
+                provider?: "github" | "gitlab";
+                owner?: string;
+                repo?: string;
+                pullRequestNumber?: number;
+                targetPath?: string;
+              } = {
+                pullRequest: reviewTarget.pullRequest,
+                path: resolvedPath,
+                targetPath: reviewTarget.path,
+                ...(reviewTarget.line ? { line: reviewTarget.line } : {}),
+                side: resolvedSide,
+                requestToken: `review-dl:${requestSeq}:${payload.id}`,
+                hostId,
+                ...(account ? { account } : {}),
+                ...(baseRevision ? { baseRevision } : {}),
+                ...(headRevision ? { headRevision } : {}),
+                comparisonId,
+                provider: prRef.provider,
+                owner: prRef.owner,
+                repo: prRef.repo,
+                pullRequestNumber: prRef.number,
+              };
+              publishReviewDeepLink(intent);
+            } catch (error) {
+              if (!controller.signal.aborted && requestSeq === reviewDeepLinkSeq) {
+                const detailMessage = error instanceof Error && error.message ? `: ${error.message}` : "";
+                pushToast(
+                  getAppLocale() === "en-US"
+                    ? `Could not open this code review${detailMessage}`
+                    : `无法打开该代码审查${detailMessage}`,
+                  "error",
+                  5000,
+                );
+              }
+            } finally {
+              if (reviewDeepLinkAbort === controller) {
+                reviewDeepLinkAbort = null;
+              }
+            }
+          }
+        } else if (reviewTarget.pullRequest) {
+          requestPullRequestSelection(reviewTarget.pullRequest);
           store.setPullRequestsOpen(true);
-        }
-        if (target.path) {
-          if (target.side) {
+        } else if (reviewTarget.path) {
+          const explicitSource = reviewTarget.diffFilter && VALID_GIT_DIFF_SOURCES.has(reviewTarget.diffFilter as GitDiffSource)
+            ? (reviewTarget.diffFilter as GitDiffSource)
+            : undefined;
+          if (reviewTarget.side || explicitSource || reviewTarget.diffFilter) {
+            const requestToken = `review-dl:${++reviewDeepLinkSeq}:${payload.id}`;
             publishReviewDeepLink({
-              pullRequest: target.pullRequest,
-              path: target.path,
-              line: target.line,
-              side: target.side,
-            });
+              path: reviewTarget.path,
+              ...(reviewTarget.line ? { line: reviewTarget.line } : {}),
+              ...(reviewTarget.side ? { side: reviewTarget.side } : {}),
+              ...(reviewTarget.diffFilter ? { diffFilter: reviewTarget.diffFilter } : {}),
+              requestToken,
+            } as ReviewDeepLinkIntent);
+            // `side` ("left" | "right") selects the old/new diff column, never Git staging section.
             store.openGitReview({
-              path: target.path,
-              section: target.side === "left" ? "staged" : "working",
+              path: reviewTarget.path,
+              section: explicitSource === "staged" ? "staged" : "working",
+              ...(explicitSource ? { source: explicitSource } : {}),
               workspaceRoot: store.workingDirectory,
               conversationId: store.conversationId,
             });
           } else {
-            store.openEditorFile(target.path, undefined, { line: target.line, exact: true, preview: false });
+            store.openEditorFile(reviewTarget.path, undefined, { line: reviewTarget.line, exact: true, preview: false });
           }
-        } else if (!target.pullRequest) {
+        } else {
           toggleChangesPanel();
         }
       } else if (target.kind === "pets") {
@@ -1085,6 +1257,7 @@ export const useDesktopEvents = () => {
         void desktopRuntime?.power?.setDisplaySleepBlock?.(false)?.catch?.(() => {});
       }
       cancelPendingDeepLinkSwitch?.();
+      cancelPendingReviewDeepLink();
       removeMenuState();
       removeImagePreviewContext();
       observeShortcutRecording.disconnect();

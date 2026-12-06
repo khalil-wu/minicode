@@ -90,8 +90,11 @@ class WorkspaceService:
             for item in scanned:
                 if self.should_skip_scandir_entry(item):
                     continue
-                stat = item.stat(follow_symlinks=False)
-                is_dir = item.is_dir(follow_symlinks=False)
+                try:
+                    entry_stat = item.stat(follow_symlinks=False)
+                    is_dir = item.is_dir(follow_symlinks=False)
+                except (FileNotFoundError, PermissionError):
+                    continue
                 entries.append(
                     WorkspaceTreeEntry(
                         name=item.name,
@@ -99,8 +102,8 @@ class WorkspaceService:
                             Path(item.path), follow_symlinks=False
                         ),
                         is_dir=is_dir,
-                        size_bytes=None if is_dir else stat.st_size,
-                        modified_at=self.iso_timestamp(stat.st_mtime),
+                        size_bytes=None if is_dir else entry_stat.st_size,
+                        modified_at=self.iso_timestamp(entry_stat.st_mtime),
                         has_children=is_dir and self.directory_has_visible_children(Path(item.path)),
                     )
                 )
@@ -508,6 +511,10 @@ class WorkspaceService:
     @staticmethod
     def normalize_workspace_relative(path_value: str) -> str:
         raw = (path_value or ".").strip().replace("\\", "/")
+        if raw.startswith("./") and len(raw) > 2:
+            raw = raw[2:]
+        if len(raw) > 1 and not (len(raw) == 3 and raw[1:3] == ":/"):
+            raw = raw.rstrip("/")
         return raw or "."
 
     def resolve_workspace_path(

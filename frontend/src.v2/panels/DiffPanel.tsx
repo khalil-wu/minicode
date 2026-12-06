@@ -42,7 +42,7 @@ import { fileWorkspaceReviewSelection, publishFileWorkspaceReviewProjection, use
 import { compactCommitTime } from "../chat/diff/commit-relative-time";
 import { reviewNeedsSingleFile } from "../chat/diff/review-file-layout";
 import { useReviewExpansion } from "../chat/diff/review-expansion-state";
-import { useReviewViewed, type ReviewViewedFile } from "../chat/diff/review-viewed-state";
+import { buildReviewViewedScopeKey, useReviewViewed, type ReviewViewedFile } from "../chat/diff/review-viewed-state";
 import { ChangesFileActions } from "../chat/diff/ChangesFileActions";
 import { ChangesBranchComparison } from "../chat/diff/ChangesBranchComparison";
 import { DiffFileContextMenu, useDiffRequestChanges } from "../chat/diff/DiffFileContextMenu";
@@ -50,6 +50,8 @@ import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
 import { useDesktopPreferenceTargets } from "../hooks/useDesktopPreferenceTargets";
 import { openPreferredFile, preferredFileTargetForWorkspace } from "../lib/open-preferred-target";
 import { consumePendingReviewDeepLink, type ReviewDeepLinkIntent } from "../lib/changes-panel";
+import { parsePullRequestUrl } from "../lib/code-review-navigation";
+import { buildPullRequestIdentityKey, fetchWorkspacePullRequestDetail } from "../protocol/workspace-prs";
 import { runtime, type DesktopPreferences, type DesktopPreferenceTargets } from "../desktop/runtime";
 import { buildFullDiffContext, type FullDiffContext } from "../chat/diff/full-content-metadata";
 import { useGitDiffContents, type FileWorkspaceDiffContentSource } from "../chat/diff/use-git-diff-contents";
@@ -137,6 +139,476 @@ const respond = async (requestId: string, approved: boolean) => {
   }
 };
 
+type ReviewDeepLinkPayload = ReviewDeepLinkIntent & {
+  requestToken?: string;
+  hostId?: string;
+  account?: string;
+  baseRevision?: string;
+  headRevision?: string;
+  comparisonId?: string;
+  provider?: "github" | "gitlab";
+  owner?: string;
+  repo?: string;
+  pullRequestNumber?: number;
+  targetPath?: string;
+};
+
+interface ReviewDeepLinkHighlightTarget {
+  path: string;
+  targetPath?: string;
+  line?: number;
+  side: "left" | "right";
+  comparisonId?: string;
+  token: string;
+  nonce: number;
+}
+
+const VALID_REVIEW_DIFF_FILTERS = new Set<GitDiffSource | "last-turn">([
+  "branch",
+  "uncommitted",
+  "unstaged",
+  "staged",
+  "commit",
+  "last-turn",
+]);
+const REVIEW_DEEP_LINK_MAX_ATTEMPTS = 200;
+const REVIEW_DEEP_LINK_RETRY_MS = 50;
+
+const normalizeReviewTargetPath = (value?: string | null): string =>
+  (value ?? "").trim().replaceAll("\\", "/").replace(/^\.\//, "");
+
+function extractOldPathFromPatch(patch?: string | null): string | undefined {
+  if (!patch) return undefined;
+  const renameMatch = patch.match(/^rename from (.+)$/m);
+  if (renameMatch?.[1]?.trim()) return renameMatch[1].trim();
+  const minusMatch = patch.match(/^--- a\/(.+)$/m);
+  const plusMatch = patch.match(/^\+\+\+ b\/(.+)$/m);
+  if (minusMatch?.[1] && plusMatch?.[1] && normalizeReviewTargetPath(minusMatch[1]) !== normalizeReviewTargetPath(plusMatch[1])) {
+    return minusMatch[1].trim();
+  }
+  return undefined;
+}
+
+function resolveReviewFileForDeepLink(
+  files: ReadonlyArray<{ path: string; oldPath?: string; previousPath?: string; patch?: string | null }>,
+  targetPath: string,
+  side: "left" | "right",
+): { path: string; oldPath?: string } | undefined {
+  const normalizedTarget = normalizeReviewTargetPath(targetPath);
+  if (!normalizedTarget) return undefined;
+  for (const file of files) {
+    const fileOldPath = file.oldPath ?? file.previousPath ?? extractOldPathFromPatch(file.patch);
+    if (normalizeReviewTargetPath(file.path) === normalizedTarget) {
+      return { path: file.path, oldPath: fileOldPath };
+    }
+    if (side === "left" && fileOldPath && normalizeReviewTargetPath(fileOldPath) === normalizedTarget) {
+      return { path: file.path, oldPath: fileOldPath };
+    }
+  }
+  return undefined;
+}
+
+function deepLinkMatchesFile(
+  target: ReviewDeepLinkHighlightTarget | null | undefined,
+  filePath?: string,
+  oldPath?: string,
+  comparisonId?: string,
+): boolean {
+  if (!target || !filePath) return false;
+  if (target.comparisonId && target.comparisonId !== comparisonId) return false;
+  const normalizedPath = normalizeReviewTargetPath(filePath);
+  const normalizedTarget = normalizeReviewTargetPath(target.path);
+  const normalizedOriginal = normalizeReviewTargetPath(target.targetPath);
+  if (normalizedPath === normalizedTarget || (normalizedOriginal && normalizedPath === normalizedOriginal)) {
+    return true;
+  }
+  if (target.side === "left" && oldPath) {
+    const normalizedOld = normalizeReviewTargetPath(oldPath);
+    if (normalizedOld === normalizedTarget || (normalizedOriginal && normalizedOld === normalizedOriginal)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function findReviewSectionElement(container: HTMLElement, target: ReviewDeepLinkHighlightTarget): HTMLElement | null {
+  const sections = container.querySelectorAll<HTMLElement>("section.mc-diff-file-section[data-path]");
+  const normalizedTarget = normalizeReviewTargetPath(target.path);
+  const normalizedOriginal = normalizeReviewTargetPath(target.targetPath);
+  for (let i = 0; i < sections.length; i += 1) {
+    const section = sections[i];
+    if (target.comparisonId && section.dataset.reviewComparisonId !== target.comparisonId) {
+      continue;
+    }
+    const secPath = normalizeReviewTargetPath(section.dataset.path);
+    if (secPath === normalizedTarget || (normalizedOriginal && secPath === normalizedOriginal)) {
+      return section;
+    }
+    if (target.side === "left" && section.dataset.oldPath) {
+      const secOld = normalizeReviewTargetPath(section.dataset.oldPath);
+      if (secOld === normalizedTarget || (normalizedOriginal && secOld === normalizedOriginal)) {
+        return section;
+      }
+    }
+  }
+  return null;
+}
+
+function findReviewLineElement(section: HTMLElement, line: number, side: "left" | "right"): HTMLElement | null {
+  const selector = side === "left"
+    ? `.mc-diff-code-row[data-diff-old-line="${line}"], .mc-diff-code-row[data-diff-line-side="left"][data-diff-line-number="${line}"]`
+    : `.mc-diff-code-row[data-diff-new-line="${line}"], .mc-diff-code-row[data-diff-line-side="right"][data-diff-line-number="${line}"]`;
+  return section.querySelector<HTMLElement>(selector);
+}
+
+function scrollReviewRowIntoView(row: HTMLElement): void {
+  let scrolledContainer = false;
+  const containers: HTMLElement[] = [];
+  const readingSurface = row.closest<HTMLElement>(".mc-diff-reading-surface");
+  if (readingSurface) containers.push(readingSurface);
+  const sectionsContainer = row.closest<HTMLElement>(".mc-diff-file-sections");
+  if (sectionsContainer && sectionsContainer !== readingSurface) containers.push(sectionsContainer);
+  for (const container of containers) {
+    if (container.clientHeight > 0 && container.scrollHeight > container.clientHeight && typeof container.scrollTo === "function") {
+      const containerRect = container.getBoundingClientRect();
+      const rowRect = row.getBoundingClientRect();
+      const relativeTop = rowRect.top - containerRect.top + container.scrollTop;
+      const centeredTop = Math.max(0, relativeTop - (container.clientHeight - rowRect.height) / 2);
+      container.scrollTo({ behavior: "auto", top: centeredTop });
+      scrolledContainer = true;
+    }
+  }
+  if (!scrolledContainer) {
+    row.scrollIntoView?.({ behavior: "auto", block: "center" });
+  }
+}
+
+interface UseReviewDeepLinkOptions {
+  rootRef: React.RefObject<HTMLDivElement | null>;
+  files: ReadonlyArray<{ path: string; oldPath?: string; previousPath?: string; patch?: string | null }>;
+  workspaceRoot: string;
+  activeComparisonId?: string;
+  allowPrHydration?: boolean;
+  onFocusFile: (path: string, hasLineTarget?: boolean) => void;
+  onSelectDiffFilter?: (filter: GitDiffSource | "last-turn") => void;
+  onSelectReviewScope?: () => void;
+}
+
+function useReviewDeepLinkLocator({
+  rootRef,
+  files,
+  workspaceRoot,
+  activeComparisonId,
+  allowPrHydration = false,
+  onFocusFile,
+  onSelectDiffFilter,
+  onSelectReviewScope,
+}: UseReviewDeepLinkOptions): ReviewDeepLinkHighlightTarget | null {
+  const [highlightTarget, setHighlightTarget] = useState<ReviewDeepLinkHighlightTarget | null>(null);
+  const activeTokenRef = useRef<string | null>(null);
+  const localSeqRef = useRef(0);
+  const retryTimerRef = useRef<number | null>(null);
+  const rafRef = useRef<number | null>(null);
+  const prAbortRef = useRef<AbortController | null>(null);
+  const latestOptionsRef = useRef({
+    files,
+    workspaceRoot,
+    activeComparisonId,
+    allowPrHydration,
+    onFocusFile,
+    onSelectDiffFilter,
+    onSelectReviewScope,
+  });
+  latestOptionsRef.current = {
+    files,
+    workspaceRoot,
+    activeComparisonId,
+    allowPrHydration,
+    onFocusFile,
+    onSelectDiffFilter,
+    onSelectReviewScope,
+  };
+
+  useEffect(() => {
+    const clearScheduled = () => {
+      if (retryTimerRef.current !== null) {
+        window.clearTimeout(retryTimerRef.current);
+        retryTimerRef.current = null;
+      }
+      if (rafRef.current !== null) {
+        window.cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+    };
+
+    const scheduleLocate = (target: ReviewDeepLinkHighlightTarget) => {
+      clearScheduled();
+      let scrolledSectionOnce = false;
+      const attempt = (remaining: number) => {
+        if (activeTokenRef.current !== target.token) return;
+        const container = rootRef.current;
+        if (!container) {
+          if (remaining > 1) {
+            retryTimerRef.current = window.setTimeout(() => attempt(remaining - 1), REVIEW_DEEP_LINK_RETRY_MS);
+          }
+          return;
+        }
+        const section = findReviewSectionElement(container, target);
+        if (!section) {
+          if (remaining > 1) {
+            retryTimerRef.current = window.setTimeout(() => attempt(remaining - 1), REVIEW_DEEP_LINK_RETRY_MS);
+          }
+          return;
+        }
+        if (section.dataset.open === "false" && section.dataset.path) {
+          latestOptionsRef.current.onFocusFile(section.dataset.path, Boolean(target.line && target.line > 0));
+          if (remaining > 1) {
+            retryTimerRef.current = window.setTimeout(() => attempt(remaining - 1), REVIEW_DEEP_LINK_RETRY_MS);
+          }
+          return;
+        }
+        if (!target.line || target.line <= 0) {
+          section.scrollIntoView?.({ behavior: "auto", block: "start" });
+          return;
+        }
+        const row = findReviewLineElement(section, target.line, target.side);
+        if (!row) {
+          if (!scrolledSectionOnce) {
+            scrolledSectionOnce = true;
+            section.scrollIntoView?.({ behavior: "auto", block: "start" });
+          }
+          if (remaining > 1) {
+            retryTimerRef.current = window.setTimeout(() => attempt(remaining - 1), REVIEW_DEEP_LINK_RETRY_MS);
+          }
+          return;
+        }
+        scrollReviewRowIntoView(row);
+        rafRef.current = window.requestAnimationFrame(() => {
+          rafRef.current = null;
+          if (activeTokenRef.current !== target.token) return;
+          const settledSection = rootRef.current ? findReviewSectionElement(rootRef.current, target) : null;
+          const settledRow = settledSection && target.line
+            ? findReviewLineElement(settledSection, target.line, target.side)
+            : null;
+          if (settledRow) {
+            scrollReviewRowIntoView(settledRow);
+          } else if (remaining > 1) {
+            retryTimerRef.current = window.setTimeout(() => attempt(remaining - 1), REVIEW_DEEP_LINK_RETRY_MS);
+          }
+        });
+      };
+      rafRef.current = window.requestAnimationFrame(() => {
+        rafRef.current = null;
+        attempt(REVIEW_DEEP_LINK_MAX_ATTEMPTS);
+      });
+    };
+
+    const activateTarget = (target: ReviewDeepLinkHighlightTarget) => {
+      if (activeTokenRef.current !== target.token) return;
+      if (!target.comparisonId || latestOptionsRef.current.activeComparisonId === target.comparisonId) {
+        latestOptionsRef.current.onFocusFile(target.path, Boolean(target.line && target.line > 0));
+      }
+      setHighlightTarget(target);
+      scheduleLocate(target);
+    };
+
+    const applyReviewDeepLink = (rawIntent: ReviewDeepLinkPayload | null) => {
+      if (!rawIntent?.path && !rawIntent?.targetPath) return;
+      const requestedPath = rawIntent.path || rawIntent.targetPath!;
+      clearScheduled();
+      prAbortRef.current?.abort();
+      prAbortRef.current = null;
+      setHighlightTarget(null);
+
+      const nonce = ++localSeqRef.current;
+      const token = rawIntent.requestToken || `diff-dl:${nonce}`;
+      activeTokenRef.current = token;
+      const side: "left" | "right" = rawIntent.side === "left" ? "left" : "right";
+      const line = rawIntent.line && rawIntent.line > 0 ? rawIntent.line : undefined;
+
+      if (rawIntent.pullRequest) {
+        const currentDiffReview = useAppStore.getState().diffReview;
+        const alreadyLoaded = Boolean(
+          rawIntent.comparisonId
+          && currentDiffReview?.requestId === rawIntent.comparisonId,
+        );
+        if (alreadyLoaded) {
+          latestOptionsRef.current.onSelectReviewScope?.();
+          const matched = resolveReviewFileForDeepLink(
+            currentDiffReview?.files ?? latestOptionsRef.current.files,
+            rawIntent.targetPath ?? requestedPath,
+            side,
+          );
+          activateTarget({
+            path: matched?.path ?? requestedPath,
+            targetPath: rawIntent.targetPath ?? requestedPath,
+            line,
+            side,
+            comparisonId: rawIntent.comparisonId,
+            token,
+            nonce,
+          });
+          return;
+        }
+        if (rawIntent.comparisonId) {
+          // Comparison identity is already bound upstream; wait for its Diff DOM to mount
+          // without highlighting or focusing unrelated local files.
+          activateTarget({
+            path: requestedPath,
+            targetPath: rawIntent.targetPath ?? requestedPath,
+            line,
+            side,
+            comparisonId: rawIntent.comparisonId,
+            token,
+            nonce,
+          });
+          return;
+        }
+        if (!latestOptionsRef.current.allowPrHydration) {
+          return;
+        }
+        const prRef = parsePullRequestUrl(rawIntent.pullRequest);
+        if (!prRef) {
+          pushToast("无效的 PR 审查链接", "error", 5000);
+          return;
+        }
+        const controller = new AbortController();
+        prAbortRef.current = controller;
+        const hostId = rawIntent.hostId?.trim() || runtime()?.remoteHost?.id || "local";
+        const account = rawIntent.account?.trim() || undefined;
+        const targetIdentity = {
+          provider: prRef.provider,
+          host: prRef.host,
+          owner: prRef.owner,
+          repo: prRef.repo,
+          url: prRef.url,
+        };
+        const currentRoot = latestOptionsRef.current.workspaceRoot || useAppStore.getState().workingDirectory;
+        const prKey = buildPullRequestIdentityKey(targetIdentity, prRef.number, currentRoot);
+        void fetchWorkspacePullRequestDetail(currentRoot, prRef.number, controller.signal, targetIdentity)
+          .then((detail) => {
+            if (controller.signal.aborted || activeTokenRef.current !== token) return;
+            const baseRevision = rawIntent.baseRevision
+              || detail.diffRefs?.baseSha
+              || detail.diffRefs?.startSha
+              || detail.baseRefName
+              || "";
+            const headRevision = rawIntent.headRevision
+              || detail.diffRefs?.headSha
+              || detail.headRefOid
+              || detail.headRefName
+              || "";
+            const comparisonId = rawIntent.comparisonId || `pr-review:${JSON.stringify([
+              hostId,
+              account ?? "",
+              prKey,
+              baseRevision,
+              headRevision,
+            ])}`;
+            const detailFiles = Array.isArray(detail.files) ? detail.files : [];
+            const matched = resolveReviewFileForDeepLink(detailFiles, rawIntent.targetPath ?? requestedPath, side);
+            const resolvedPath = matched?.path ?? requestedPath;
+            const reviewFiles = detailFiles.map((file) => ({
+              path: file.path,
+              ...(file.previousPath ? { oldPath: file.previousPath } : {}),
+              patch: file.patch ?? "",
+              additions: file.additions,
+              deletions: file.deletions,
+            }));
+            const latest = useAppStore.getState();
+            latest.setDiffReviewState({
+              requestId: comparisonId,
+              conversationId: latest.conversationId ?? undefined,
+              workspaceRoot: latest.workingDirectory,
+              toolName: `${prRef.provider === "gitlab" ? "MR" : "PR"} #${prRef.number} · ${prRef.owner}/${prRef.repo}`,
+              diff: reviewFiles.map((file) => file.patch ?? "").filter(Boolean).join("\n"),
+              files: reviewFiles,
+              selectedPath: resolvedPath,
+              status: "viewing",
+              mode: "view",
+              fileDecisions: {},
+            });
+            latestOptionsRef.current.onSelectReviewScope?.();
+            activateTarget({
+              path: resolvedPath,
+              targetPath: rawIntent.targetPath ?? requestedPath,
+              line,
+              side,
+              comparisonId,
+              token,
+              nonce,
+            });
+          })
+          .catch((error) => {
+            if (!controller.signal.aborted && activeTokenRef.current === token) {
+              pushToast(
+                error instanceof Error ? error.message : "无法打开该代码审查",
+                "error",
+                5000,
+              );
+            }
+          })
+          .finally(() => {
+            if (prAbortRef.current === controller) prAbortRef.current = null;
+          });
+        return;
+      }
+
+      if (rawIntent.diffFilter && VALID_REVIEW_DIFF_FILTERS.has(rawIntent.diffFilter as GitDiffSource | "last-turn")) {
+        latestOptionsRef.current.onSelectDiffFilter?.(rawIntent.diffFilter as GitDiffSource | "last-turn");
+      }
+      const matched = resolveReviewFileForDeepLink(
+        latestOptionsRef.current.files,
+        rawIntent.targetPath ?? requestedPath,
+        side,
+      );
+      activateTarget({
+        path: matched?.path ?? requestedPath,
+        targetPath: rawIntent.targetPath ?? requestedPath,
+        line,
+        side,
+        comparisonId: rawIntent.comparisonId,
+        token,
+        nonce,
+      });
+    };
+
+    applyReviewDeepLink(consumePendingReviewDeepLink() as ReviewDeepLinkPayload | null);
+    const onReviewDeepLink = (event: Event) => {
+      const detail = (event as CustomEvent<ReviewDeepLinkPayload>).detail;
+      consumePendingReviewDeepLink();
+      applyReviewDeepLink(detail ?? null);
+    };
+    window.addEventListener("review:deep-link", onReviewDeepLink);
+    return () => {
+      window.removeEventListener("review:deep-link", onReviewDeepLink);
+      activeTokenRef.current = null;
+      clearScheduled();
+      prAbortRef.current?.abort();
+      prAbortRef.current = null;
+    };
+  }, [rootRef]);
+
+  useEffect(() => {
+    if (!highlightTarget) return;
+    if (highlightTarget.comparisonId && activeComparisonId && highlightTarget.comparisonId !== activeComparisonId) return;
+    const matched = resolveReviewFileForDeepLink(
+      files,
+      highlightTarget.targetPath ?? highlightTarget.path,
+      highlightTarget.side,
+    );
+    if (!matched) return;
+    if (normalizeReviewTargetPath(matched.path) !== normalizeReviewTargetPath(highlightTarget.path)) {
+      latestOptionsRef.current.onFocusFile(matched.path, Boolean(highlightTarget.line && highlightTarget.line > 0));
+      setHighlightTarget((current) => (current && current.token === highlightTarget.token
+        ? { ...current, path: matched.path }
+        : current));
+    }
+  }, [files, highlightTarget, activeComparisonId]);
+
+  return highlightTarget;
+}
+
 interface ChangesNavigationState {
   openPaths: Set<string>;
   setFileOpen: (path: string, open: boolean) => void;
@@ -144,6 +616,8 @@ interface ChangesNavigationState {
   onActivate: (path: string) => void;
   visiblePath?: string;
   viewed?: { isViewed: (path: string) => boolean; toggleViewed: (path: string) => void };
+  deepLinkTarget?: ReviewDeepLinkHighlightTarget | null;
+  comparisonId?: string;
 }
 const ChangesNavigationContext = createContext<ChangesNavigationState | null>(null);
 const DiffOpenPreferencesContext = createContext<{ preferences: DesktopPreferences | null; targets: DesktopPreferenceTargets | null }>({ preferences: null, targets: null });
@@ -401,13 +875,15 @@ async function confirmDiffRevert(
 
 export const DiffPanel = ({ readerOwnerId }: { readerOwnerId?: string } = {}) => {
   const request = useAppStore(state => state.gitReviewRequest);
+  const diffReview = useAppStore(state => state.diffReview);
   const conversationId = useAppStore(state => state.conversationId);
   const workspaceRoot = useAppStore(state => state.workingDirectory);
   const draftId = useAppStore(state => state.activeConversationDraftId);
   const workbenchOwner = changesWorkbenchOwner(conversationId, draftId, workspaceRoot);
   const fileRequest = useMemo(() => activeFileWorkspaceChangesRequest({ conversationId, workingDirectory: workspaceRoot,
     activeConversationDraftId: draftId, gitReviewRequest: request }), [conversationId, draftId, workspaceRoot, request]);
-  if (fileRequest) return <FileWorkspaceChanges key={standaloneChangesRoute(workbenchOwner, fileRequest.fileOwner, fileRequest.workspaceRoot)}
+  const prReviewActive = Boolean(diffReview?.requestId.startsWith("pr-review:"));
+  if (fileRequest && !prReviewActive) return <FileWorkspaceChanges key={standaloneChangesRoute(workbenchOwner, fileRequest.fileOwner, fileRequest.workspaceRoot)}
     owner={fileRequest.fileOwner} request={fileRequest} workbenchOwner={workbenchOwner} readerOwnerId={readerOwnerId} />;
   return <ConversationDiffPanel readerOwnerId={readerOwnerId} />;
 };
@@ -422,7 +898,7 @@ const ConversationDiffPanel = ({ readerOwnerId }: { readerOwnerId?: string } = {
   const { targets } = useDesktopPreferenceTargets();
   const { latestReviewInput, diffReview, displayedReview, historySources, historyTurn, comparison, files,
     reviewSelection, setReviewSelection, selection, activeScope, setActiveScope, visibleScope, gitBasedReviewEnabled,
-    conversationId, workspaceRoot, ownerKey } = useConversationReviewProjection();
+    conversationId, workspaceRoot, ownerKey, owner: projectionOwner } = useConversationReviewProjection();
   const gitChanges = useAppStore(s => s.gitChanges);
   const pendingSwitch = useAppStore(s => s.pendingConversationSwitchId);
   const pendingCreate = useAppStore(s => s.pendingConversationCreateId);
@@ -543,8 +1019,6 @@ const ConversationDiffPanel = ({ readerOwnerId }: { readerOwnerId?: string } = {
   const deletedPaths = new Set(visibleScope === "git" ? comparison?.files.filter(file => file.status === "D").map(file => file.path)
     : visibleScope === "history" ? historyTurn?.files.filter(file => patchDeletesFile(file.revisions.at(-1)?.diff ?? "")).map(file => file.path)
       : diffReview?.files.filter(file => patchDeletesFile(file.patch ?? "")).map(file => file.path));
-  const openPaths = new Set(files.filter(file => expansion.state.overrides.get(file.path)
-    ?? (expansion.state.expanded && !deletedPaths.has(file.path))).map(file => file.path));
   const [jump, setJump] = useState<{ path: string; nonce: number } | null>(null);
   const activePath = expansion.state.activePath;
   const setActivePath = expansion.setActivePath;
@@ -558,12 +1032,29 @@ const ConversationDiffPanel = ({ readerOwnerId }: { readerOwnerId?: string } = {
   const singleFile = reviewNeedsSingleFile(files.length, totals.plus + totals.minus, diffBytes);
   const [jumpAnchor, setJumpAnchor] = useState<HTMLElement | null>(null);
   useEffect(() => { setJumpAnchor(null); setScopeMenuOpen(false); }, [ownerKey]);
-  const scopeKey = JSON.stringify([conversationId, workspaceRoot, visibleScope,
-    visibleScope === "git" ? selection : visibleScope === "review" ? diffReview?.requestId : historyTurn?.id]);
+  const scopeKey = buildReviewViewedScopeKey({
+    hostId: runtime()?.remoteHost?.id ?? projectionOwner.environmentId ?? "",
+    owner: ownerKey,
+    scope: visibleScope,
+    source: visibleScope === "git" ? selection.source : undefined,
+    baseBranch: visibleScope === "git" ? selection.baseBranch : undefined,
+    commitSha: visibleScope === "git" ? selection.commitSha : undefined,
+    targetId: visibleScope === "review" ? diffReview?.requestId : visibleScope === "history" ? historyTurn?.id : undefined,
+  });
   const viewedTargets = useMemo<ReviewViewedFile[]>(() => files.map((file) => {
     if (visibleScope === "git") {
       const match = comparison?.files.find((item) => item.path === file.path);
-      return { path: file.path, status: match?.status, additions: match?.additions ?? file.additions, deletions: match?.deletions ?? file.deletions, patch: match?.patch };
+      return {
+        path: file.path,
+        oldPath: match?.oldPath,
+        status: match?.status,
+        additions: match?.additions ?? file.additions,
+        deletions: match?.deletions ?? file.deletions,
+        patch: match?.patch,
+        revision: match?.revision,
+        oldOid: match?.oldOid,
+        newOid: match?.newOid,
+      };
     }
     if (visibleScope === "review") {
       const match = diffReview?.files.find((item) => item.path === file.path);
@@ -573,6 +1064,8 @@ const ConversationDiffPanel = ({ readerOwnerId }: { readerOwnerId?: string } = {
     return { path: file.path, additions: match?.additions ?? file.additions, deletions: match?.deletions ?? file.deletions, patch: match?.revisions.map((rev) => rev.diff).join("\n") };
   }), [files, visibleScope, comparison, diffReview, historyTurn]);
   const reviewViewed = useReviewViewed(scopeKey, viewedTargets);
+  const openPaths = new Set(files.filter(file => expansion.state.overrides.get(file.path)
+    ?? (expansion.state.expanded && !deletedPaths.has(file.path) && !reviewViewed.isViewed(file.path))).map(file => file.path));
   const toggleFileViewed = (path: string) => {
     const next = reviewViewed.toggleViewed(path);
     expansion.setFileOpen(path, !next);
@@ -596,39 +1089,6 @@ const ConversationDiffPanel = ({ readerOwnerId }: { readerOwnerId?: string } = {
       setJump(value => ({ path: gitReviewRequest.path, nonce: (value?.nonce ?? 0) + 1 }));
     }
   }, [gitReviewRequest, conversationId, workspaceRoot, gitBasedReviewEnabled]);
-  useEffect(() => {
-    const applyReviewDeepLink = (intent: ReviewDeepLinkIntent | null) => {
-      if (!intent?.path) return;
-      if (gitBasedReviewEnabled && intent.side) {
-        setSelection((current) => ({
-          ...current,
-          source: intent.side === "left" ? "staged" : "unstaged",
-        }));
-        setActiveScope("git");
-      }
-      expansion.focusFile(intent.path);
-      setActivePath(intent.path);
-      setJump((value) => ({ path: intent.path!, nonce: (value?.nonce ?? 0) + 1 }));
-      if (intent.line && intent.line > 0) {
-        window.requestAnimationFrame(() => {
-          const container = root.current;
-          if (!container) return;
-          const selector = intent.side
-            ? `[data-diff-side="${intent.side}"][data-line="${intent.line}"], [data-line="${intent.line}"]`
-            : `[data-line="${intent.line}"]`;
-          container.querySelector<HTMLElement>(selector)?.scrollIntoView?.({ block: "center" });
-        });
-      }
-    };
-    applyReviewDeepLink(consumePendingReviewDeepLink());
-    const onReviewDeepLink = (event: Event) => {
-      const detail = (event as CustomEvent<ReviewDeepLinkIntent>).detail;
-      consumePendingReviewDeepLink();
-      applyReviewDeepLink(detail ?? null);
-    };
-    window.addEventListener("review:deep-link", onReviewDeepLink);
-    return () => window.removeEventListener("review:deep-link", onReviewDeepLink);
-  }, [gitBasedReviewEnabled]);
   const chooseSource = (source: GitDiffSource | "last-turn", commitSha?: string) => {
     if (!gitBasedReviewEnabled && source !== "last-turn") {
       setActiveScope("history");
@@ -638,6 +1098,36 @@ const ConversationDiffPanel = ({ readerOwnerId }: { readerOwnerId?: string } = {
     setActiveScope(source === "last-turn" ? "history" : "git");
     setReviewSelection(current => ({ source, baseBranch: current.baseBranch, commitSha: source === "commit" ? commitSha : current.commitSha }), true);
   };
+  const activeComparisonId = visibleScope === "review"
+    ? diffReview?.requestId
+    : visibleScope === "git"
+      ? comparison?.snapshot?.generation
+      : historyTurn?.id;
+  const locatorFiles = useMemo<ReadonlyArray<{ path: string; oldPath?: string; previousPath?: string; patch?: string | null }>>(() => {
+    if (visibleScope === "review") return diffReview?.files ?? [];
+    if (visibleScope === "git") return comparison?.files ?? [];
+    return historyTurn?.files.map((file) => ({ path: file.path, patch: file.revisions.at(-1)?.diff })) ?? [];
+  }, [visibleScope, diffReview?.files, comparison?.files, historyTurn?.files]);
+  const deepLinkTarget = useReviewDeepLinkLocator({
+    rootRef: root,
+    files: locatorFiles,
+    workspaceRoot,
+    activeComparisonId,
+    allowPrHydration: true,
+    onFocusFile: (targetPath, hasLineTarget) => {
+      expansion.focusFile(targetPath);
+      setActivePath(targetPath);
+      if (!hasLineTarget) {
+        setJump((value) => ({ path: targetPath, nonce: (value?.nonce ?? 0) + 1 }));
+      }
+    },
+    onSelectDiffFilter: (filter) => {
+      chooseSource(filter);
+    },
+    onSelectReviewScope: () => {
+      setActiveScope("review");
+    },
+  });
   const label = visibleScope === "review" ? tr(diffReview?.mode === "view" ? "当前修改" : "待审阅")
     : visibleScope === "history" ? tr("上一轮") : selection.source === "commit"
       ? (locale === "zh-CN" ? "提交" : "Commit") : tr(sourceLabels[selection.source]);
@@ -645,7 +1135,7 @@ const ConversationDiffPanel = ({ readerOwnerId }: { readerOwnerId?: string } = {
   const allExpanded = expansion.state.expanded;
   return <DiffReaderOwnerContext.Provider value={readerId}>
     <DiffOpenPreferencesContext.Provider value={{ preferences, targets }}>
-    <ChangesNavigationContext.Provider value={{ openPaths, setFileOpen: expansion.setFileOpen, jump, onActivate: setActivePath, visiblePath: singleFile ? activeFilePath ?? undefined : undefined, viewed: { isViewed: reviewViewed.isViewed, toggleViewed: toggleFileViewed } }}>
+    <ChangesNavigationContext.Provider value={{ openPaths, setFileOpen: expansion.setFileOpen, jump, onActivate: setActivePath, visiblePath: singleFile ? activeFilePath ?? undefined : undefined, viewed: { isViewed: reviewViewed.isViewed, toggleViewed: toggleFileViewed }, deepLinkTarget, comparisonId: activeComparisonId }}>
     <div ref={root} className="mc-diff-panel h-full flex flex-col min-h-0" data-diff-palette={palette ? "textmate" : "native"} style={diffPaletteStyle(palette, variant)}>
       <div className="mc-diff-toolbar flex items-center gap-2 px-2 shrink-0" style={diffToolbarStyle}>
         {diffReview?.previewReturnTarget && diffReview.conversationId === conversationId && diffReview.previewReturnTarget.conversationId === conversationId &&
@@ -806,6 +1296,8 @@ const ConversationDiffPanel = ({ readerOwnerId }: { readerOwnerId?: string } = {
           onSelect={jumpToFile}
           onClose={() => setFilesVisible(false)}
           workspaceRoot={workspaceRoot || undefined}
+          fileOwner={projectionOwner}
+          refreshVersion={refresh}
           onOpenWorkspaceFile={(filePath) => openDiffSourceFile(filePath, workspaceRoot)}
           filterGeneratedFiles={filterGeneratedFiles}
           onToggleFilterGeneratedFiles={() => setFilterGeneratedFiles(!filterGeneratedFiles)}
@@ -897,14 +1389,33 @@ const FileWorkspaceChanges = ({ owner, request, workbenchOwner, readerOwnerId }:
     return { files: kept, generatedHiddenCount: hidden };
   }, [rawFiles, filterGeneratedFiles]);
   const [patchFailure, setPatchFailure] = useState<PatchFailureDetails | null>(null);
-  const reviewViewed = useReviewViewed(comparisonKey, files);
+  const viewedScopeKey = buildReviewViewedScopeKey({
+    hostId: runtime()?.remoteHost?.id ?? owner.environmentId ?? "",
+    owner: route,
+    scope: "git",
+    source: selection.source,
+    baseBranch: selection.baseBranch,
+    commitSha: selection.commitSha,
+  });
+  const viewedTargets = useMemo<ReviewViewedFile[]>(() => files.map((file) => ({
+    path: file.path,
+    oldPath: file.oldPath,
+    status: file.status,
+    additions: file.additions,
+    deletions: file.deletions,
+    patch: file.patch,
+    revision: file.revision,
+    oldOid: file.oldOid,
+    newOid: file.newOid,
+  })), [files]);
+  const reviewViewed = useReviewViewed(viewedScopeKey, viewedTargets);
   const toggleFileViewed = (path: string) => {
     const next = reviewViewed.toggleViewed(path);
     expansion.setFileOpen(path, !next);
   };
   const totals = files.reduce((total, file) => ({ plus: total.plus + file.additions, minus: total.minus + file.deletions }), { plus: 0, minus: 0 });
   const openPaths = new Set(files.filter(file => expansion.state.overrides.get(file.path)
-    ?? (expansion.state.expanded && file.status !== "D")).map(file => file.path));
+    ?? (expansion.state.expanded && file.status !== "D" && !reviewViewed.isViewed(file.path))).map(file => file.path));
   const activePath = files.some(file => file.path === expansion.state.activePath) ? expansion.state.activePath : files[0]?.path;
   const singleFile = reviewNeedsSingleFile(files.length, totals.plus + totals.minus, new TextEncoder().encode(comparison?.diff ?? "").length);
   const [viewMode, setViewMode] = useState<DiffViewMode>(() => JSON.parse(localStorage.getItem("editorDiffViewMode") ?? '"auto"'));
@@ -928,6 +1439,25 @@ const FileWorkspaceChanges = ({ owner, request, workbenchOwner, readerOwnerId }:
     observer.observe(root.current!); return () => observer.disconnect();
   }, []);
   const chooseSource = (source: GitDiffSource, commitSha?: string) => setSelection(current => ({ ...current, source, commitSha }), true);
+  const deepLinkTarget = useReviewDeepLinkLocator({
+    rootRef: root,
+    files,
+    workspaceRoot: comparisonRoot,
+    activeComparisonId: comparisonScopeKey,
+    allowPrHydration: true,
+    onFocusFile: (targetPath, hasLineTarget) => {
+      expansion.focusFile(targetPath);
+      if (hasLineTarget) {
+        expansion.setFileOpen(targetPath, true);
+        expansion.setActivePath(targetPath);
+      } else {
+        jumpToFile(targetPath);
+      }
+    },
+    onSelectDiffFilter: (filter) => {
+      if (filter !== "last-turn") chooseSource(filter);
+    },
+  });
   const selectedCommit = selection.source === "commit" ? options?.commits.find(commit => commit.sha === selection.commitSha) : undefined;
   const [pendingAction, setPendingAction] = useState<string | null>(null);
   const pendingActionRef = useRef<string | null>(null);
@@ -988,7 +1518,7 @@ const FileWorkspaceChanges = ({ owner, request, workbenchOwner, readerOwnerId }:
   };
   return <DiffReaderOwnerContext.Provider value={readerId}><DiffOpenPreferencesContext.Provider value={{ preferences, targets }}>
     <FileWorkspaceReviewContext.Provider value={{ owner, root: comparisonRoot, selection, revision: comparisonKey }}>
-    <ChangesNavigationContext.Provider value={{ openPaths, setFileOpen: expansion.setFileOpen, jump, onActivate: expansion.setActivePath, visiblePath: singleFile ? activePath : undefined, viewed: { isViewed: reviewViewed.isViewed, toggleViewed: toggleFileViewed } }}>
+    <ChangesNavigationContext.Provider value={{ openPaths, setFileOpen: expansion.setFileOpen, jump, onActivate: expansion.setActivePath, visiblePath: singleFile ? activePath : undefined, viewed: { isViewed: reviewViewed.isViewed, toggleViewed: toggleFileViewed }, deepLinkTarget, comparisonId: comparisonScopeKey }}>
     <div ref={root} className="mc-diff-panel h-full flex flex-col min-h-0" data-diff-palette={palette ? "textmate" : "native"} style={diffPaletteStyle(palette, variant)}>
       <div className="mc-diff-toolbar flex items-center gap-2 px-2 shrink-0" style={diffToolbarStyle}>
         <div className="mc-diff-leading-controls"><div className="mc-diff-scope-selector relative inline-flex items-center gap-1.5 min-w-0">
@@ -1151,6 +1681,8 @@ const FileWorkspaceChanges = ({ owner, request, workbenchOwner, readerOwnerId }:
           onSelect={jumpToFile}
           onClose={() => setFilesVisible(false)}
           workspaceRoot={comparisonRoot || undefined}
+          fileOwner={owner}
+          refreshVersion={`${refresh}:${version}`}
           onOpenWorkspaceFile={(filePath) => openDiffSourceFile(workspaceFileAbsolutePath({ ...owner, browserRoot: comparisonRoot }, filePath))}
           filterGeneratedFiles={filterGeneratedFiles}
           onToggleFilterGeneratedFiles={() => setFilterGeneratedFiles(!filterGeneratedFiles)}
@@ -1205,6 +1737,8 @@ interface DiffBodyProps {
   viewMode?: DiffViewMode;
   comments?: DiffLineCommentData[];
   filePath?: string;
+  oldPath?: string;
+  comparisonId?: string;
   workspaceRoot?: string;
   conversationId?: string | null;
   annotationMode?: "conversation" | "approval";
@@ -1219,6 +1753,12 @@ interface DiffBodyProps {
   hunkActions?: (hunkIndex: number, hunkHeader: string) => React.ReactNode;
 }
 
+interface DiffHighlightedLine {
+  line: number;
+  side: "left" | "right";
+  nonce: number;
+}
+
 interface DiffReadingProps extends DiffBodyProps {
   annotations: DiffAnnotations;
   wordSpans: DiffWordSpan[][];
@@ -1228,9 +1768,10 @@ interface DiffReadingProps extends DiffBodyProps {
   onLineContextMenu?: (event: React.MouseEvent<HTMLDivElement>, line: DiffLine, side: "left" | "right") => void;
   scrollRef: React.RefObject<HTMLDivElement | null>;
   virtualized: boolean;
+  highlightedLine?: DiffHighlightedLine | null;
 }
 
-const DiffBody = memo(({ lines, annotationSourceKey, language, viewMode = "unified", comments, filePath, workspaceRoot, conversationId, annotationMode, commentsEnabled = true, approvalComments, rawPatch, inline = false, fullContext, fullContextLoading = false, fullContextError, onRetryFullContext, hunkActions }: DiffBodyProps) => {
+const DiffBody = memo(({ lines, annotationSourceKey, language, viewMode = "unified", comments, filePath, oldPath, comparisonId, workspaceRoot, conversationId, annotationMode, commentsEnabled = true, approvalComments, rawPatch, inline = false, fullContext, fullContextLoading = false, fullContextError, onRetryFullContext, hunkActions }: DiffBodyProps) => {
   const { locale } = useI18n();
   const isEn = locale === "en-US";
   const [contextExpansion, setContextExpansion] = useState<ContextExpansion>({});
@@ -1468,8 +2009,18 @@ const DiffBody = memo(({ lines, annotationSourceKey, language, viewMode = "unifi
     pushToast(isEn ? "Diagnostic prompt added to chat composer." : "已将 LSP 修复提示词填入对话框。", "info", 2600);
   };
 
-  const props: DiffReadingProps = { lines: projectedLines, annotationSourceKey, language, comments, filePath, workspaceRoot, annotations, wordSpans: words.spansByLine,
-    colorized, inline, hunkActions, fullContextLoading, fullContextError, onRetryFullContext, scrollRef, virtualized,
+  const navigation = useContext(ChangesNavigationContext);
+  const resolvedComparisonId = comparisonId ?? navigation?.comparisonId;
+  const resolvedOldPath = oldPath ?? extractOldPathFromPatch(rawPatch);
+  const highlightedLine = useMemo<DiffHighlightedLine | null>(() => {
+    const target = navigation?.deepLinkTarget;
+    if (!target?.line || target.line <= 0) return null;
+    if (!deepLinkMatchesFile(target, resolvedDiffPath, resolvedOldPath, resolvedComparisonId)) return null;
+    return { line: target.line, side: target.side, nonce: target.nonce };
+  }, [navigation?.deepLinkTarget, resolvedDiffPath, resolvedOldPath, resolvedComparisonId]);
+
+  const props: DiffReadingProps = { lines: projectedLines, annotationSourceKey, language, comments, filePath, oldPath: resolvedOldPath, comparisonId: resolvedComparisonId, workspaceRoot, annotations, wordSpans: words.spansByLine,
+    colorized, inline, hunkActions, fullContextLoading, fullContextError, onRetryFullContext, scrollRef, virtualized, highlightedLine,
     contextGaps: displayContext?.gaps ?? new Map(),
     onExpandContext: (gap, direction) => setContextExpansion(current => expandDiffContext(current, gap.key, direction)),
     onLineContextMenu: handleDiffLineContextMenu,
@@ -1542,7 +2093,7 @@ const DiffBody = memo(({ lines, annotationSourceKey, language, viewMode = "unifi
   </>;
 });
 
-const UnifiedDiffBody = ({ lines, comments, filePath, workspaceRoot, annotations, wordSpans, colorized, inline, contextGaps, onExpandContext, hunkActions, onLineContextMenu, fullContextLoading, fullContextError, onRetryFullContext, scrollRef, virtualized }: DiffReadingProps) => {
+const UnifiedDiffBody = ({ lines, comments, filePath, workspaceRoot, annotations, wordSpans, colorized, inline, contextGaps, onExpandContext, hunkActions, onLineContextMenu, fullContextLoading, fullContextError, onRetryFullContext, scrollRef, virtualized, highlightedLine }: DiffReadingProps) => {
   const workingDirectory = useAppStore((s) => s.workingDirectory);
   const commentMap = useMemo(() => {
     if (!comments) return new Map<number, DiffLineCommentData>();
@@ -1561,17 +2112,36 @@ const UnifiedDiffBody = ({ lines, comments, filePath, workspaceRoot, annotations
     initialRect: { width: 900, height: 600 },
   });
 
+  useEffect(() => {
+    if (!virtualized || !highlightedLine) return;
+    const index = lines.findIndex((line) => (
+      highlightedLine.side === "left"
+        ? line.oldLine === highlightedLine.line
+        : line.newLine === highlightedLine.line
+    ));
+    if (index >= 0) {
+      virtualizer.scrollToIndex(index, { align: "center" });
+    }
+  }, [virtualized, highlightedLine?.line, highlightedLine?.side, highlightedLine?.nonce, lines, virtualizer]);
+
   const renderLine = (line: DiffLine, colorIndex: number) => {
     if (line.kind === "hunk") return <DiffHunkDivider key={`hunk-${colorIndex}`} line={line} inline={inline}
       gap={contextGaps.get(line)} onExpand={onExpandContext} hunkActions={hunkActions}
       contextLoading={fullContextLoading} contextError={fullContextError} onRetryContext={onRetryFullContext} />;
     const i = line.lineIndex ?? `full:${line.unifiedIndex}`;
     const commentIndex = line.lineIndex;
+    const isDeepLinkHighlighted = Boolean(
+      highlightedLine && (highlightedLine.side === "left"
+        ? line.oldLine === highlightedLine.line
+        : line.newLine === highlightedLine.line),
+    );
     return (
       <div key={i} data-diff-index={i}>
         <div className="mc-diff-code-row" data-diff-kind={line.kind}
           data-diff-line-number={line.newLine ?? line.oldLine} data-diff-line-side={line.newLine !== undefined ? "right" : "left"}
-          data-diff-selected={lineLocations(line).some(annotations.selected) || undefined}
+          data-diff-old-line={line.oldLine} data-diff-new-line={line.newLine}
+          data-diff-deep-link-highlight={isDeepLinkHighlighted ? "true" : undefined}
+          data-diff-selected={isDeepLinkHighlighted || lineLocations(line).some(annotations.selected) || undefined}
           onPointerEnter={() => { const location = lineLocations(line).at(-1); if (location) annotations.enter(location); }} style={{ background: bgForKind(line.kind) }}>
           <div className="mc-diff-gutter-cell"><DiffLineGutter line={line} filePath={filePath} workspaceRoot={workspaceRoot} annotations={annotations} side={inline ? line.kind === "del" ? "old" : "new" : undefined} /></div>
           <div
@@ -1729,7 +2299,7 @@ const DiffLineGutter = ({ line, filePath, workspaceRoot, side, annotations }: { 
   );
 };
 
-const SplitDiffBody = ({ lines, comments, filePath, workspaceRoot, annotations, wordSpans, colorized, contextGaps, onExpandContext, hunkActions, onLineContextMenu, fullContextLoading, fullContextError, onRetryFullContext, scrollRef, virtualized }: DiffReadingProps) => {
+const SplitDiffBody = ({ lines, comments, filePath, workspaceRoot, annotations, wordSpans, colorized, contextGaps, onExpandContext, hunkActions, onLineContextMenu, fullContextLoading, fullContextError, onRetryFullContext, scrollRef, virtualized, highlightedLine }: DiffReadingProps) => {
   const workingDirectory = useAppStore((s) => s.workingDirectory);
   const rows = useMemo(() => {
     const result: SplitRow[] = [];
@@ -1794,6 +2364,18 @@ const SplitDiffBody = ({ lines, comments, filePath, workspaceRoot, annotations, 
     initialRect: { width: 900, height: 600 },
   });
 
+  useEffect(() => {
+    if (!virtualizeRows || !highlightedLine) return;
+    const index = rows.findIndex((row) => (
+      highlightedLine.side === "left"
+        ? row.left?.oldLine === highlightedLine.line
+        : row.right?.newLine === highlightedLine.line
+    ));
+    if (index >= 0) {
+      virtualizer.scrollToIndex(index, { align: "center" });
+    }
+  }, [virtualizeRows, highlightedLine?.line, highlightedLine?.side, highlightedLine?.nonce, rows, virtualizer]);
+
   const renderRow = (row: SplitRow, i: number) => {
     if (row.left?.kind === "hunk") return <DiffHunkDivider key={i} line={row.left} gap={contextGaps.get(row.left)} onExpand={onExpandContext} hunkActions={hunkActions}
       contextLoading={fullContextLoading} contextError={fullContextError} onRetryContext={onRetryFullContext} />;
@@ -1803,7 +2385,7 @@ const SplitDiffBody = ({ lines, comments, filePath, workspaceRoot, annotations, 
     return (
       <div key={i}>
         <div className="grid grid-cols-2">
-          <SplitRowPair row={row} colorizedMap={colorizedMap} annotations={annotations} filePath={filePath} workspaceRoot={workspaceRoot} onLineContextMenu={onLineContextMenu} />
+          <SplitRowPair row={row} colorizedMap={colorizedMap} annotations={annotations} filePath={filePath} workspaceRoot={workspaceRoot} onLineContextMenu={onLineContextMenu} highlightedLine={highlightedLine} />
         </div>
         {commentLineIndices.map((lineIdx) => lineIdx != null && commentMap.has(lineIdx) && (
           <div key={lineIdx} className="py-1 px-2.5 pl-3.5" style={{ background: "color-mix(in oklch, var(--accent-primary) 8%, var(--surface-base))", borderLeft: "3px solid var(--accent-primary)", fontSize: "var(--text-xs)", color: "var(--text-secondary)" }}>
@@ -1842,7 +2424,7 @@ const SplitDiffBody = ({ lines, comments, filePath, workspaceRoot, annotations, 
   );
 };
 
-const SplitRowPair = ({ row, colorizedMap, annotations, filePath, workspaceRoot, onLineContextMenu }: { row: SplitRow; colorizedMap: Map<DiffLine, { html?: string; spans: DiffWordSpan[] }>; annotations: DiffAnnotations; filePath?: string; workspaceRoot?: string; onLineContextMenu?: (event: React.MouseEvent<HTMLDivElement>, line: DiffLine, side: "left" | "right") => void }) => {
+const SplitRowPair = ({ row, colorizedMap, annotations, filePath, workspaceRoot, onLineContextMenu, highlightedLine }: { row: SplitRow; colorizedMap: Map<DiffLine, { html?: string; spans: DiffWordSpan[] }>; annotations: DiffAnnotations; filePath?: string; workspaceRoot?: string; onLineContextMenu?: (event: React.MouseEvent<HTMLDivElement>, line: DiffLine, side: "left" | "right") => void; highlightedLine?: DiffHighlightedLine | null }) => {
   const renderCell = (line: DiffLine | null, side: "left" | "right", lineIndex?: number) => {
     if (!line) {
       return <div className="mc-diff-empty-code-cell px-2" style={{ background: "var(--surface-soft)" }} />;
@@ -1863,10 +2445,16 @@ const SplitRowPair = ({ row, colorizedMap, annotations, filePath, workspaceRoot,
     const readingIndex = lineIndex ?? `full:${line.unifiedIndex}`;
     const lineNumber = side === "left" ? line.oldLine : line.newLine;
     const location = lineNumber === undefined ? undefined : { side, line: lineNumber };
+    const isDeepLinkHighlighted = Boolean(
+      highlightedLine && highlightedLine.side === side && lineNumber === highlightedLine.line,
+    );
     return (
       <div className="mc-diff-code-row" data-diff-kind={line.kind} data-diff-index={readingIndex}
         data-diff-line-number={lineNumber} data-diff-line-side={side}
-        data-diff-selected={location && annotations.selected(location) || undefined}
+        data-diff-old-line={side === "left" ? line.oldLine : undefined}
+        data-diff-new-line={side === "right" ? line.newLine : undefined}
+        data-diff-deep-link-highlight={isDeepLinkHighlighted ? "true" : undefined}
+        data-diff-selected={isDeepLinkHighlighted || (location && annotations.selected(location)) || undefined}
         onPointerEnter={() => { if (location) annotations.enter(location); }} style={{ background: bg }}>
       <div className="mc-diff-gutter-cell"><DiffLineGutter line={line} filePath={filePath} workspaceRoot={workspaceRoot} annotations={annotations} side={side === "left" ? "old" : "new"} /></div>
       <div
@@ -1986,9 +2574,9 @@ const DiffHeaderActions = ({ path, workspaceRoot, lines, deleted, open, onToggle
     onOpenExternal={!fullReview && external ? () => external(line) : undefined} />;
 };
 
-const DiffFileSection = ({ path, oldPath, additions, deletions, open, onToggle, label = path, actions, children, workspaceRoot, deleted, untracked, onDeleteFile, firstLine }: {
+const DiffFileSection = ({ path, oldPath, comparisonId, additions, deletions, open, onToggle, label = path, actions, children, workspaceRoot, deleted, untracked, onDeleteFile, firstLine }: {
   path: string; additions?: number; deletions?: number; open: boolean; onToggle: () => void;
-  oldPath?: string; workspaceRoot?: string; deleted?: boolean; untracked?: boolean; onDeleteFile?: () => void; firstLine?: number;
+  oldPath?: string; comparisonId?: string; workspaceRoot?: string; deleted?: boolean; untracked?: boolean; onDeleteFile?: () => void; firstLine?: number;
   label?: string; actions?: React.ReactNode; children: React.ReactNode;
 }) => {
   const { t: tr } = useI18n();
@@ -1999,6 +2587,7 @@ const DiffFileSection = ({ path, oldPath, additions, deletions, open, onToggle, 
   const sectionRef = useRef<HTMLElement>(null);
   const navigation = useContext(ChangesNavigationContext);
   const isViewed = navigation?.viewed?.isViewed(path) ?? false;
+  const resolvedComparisonId = comparisonId ?? navigation?.comparisonId;
   const disclosure = useProcessDisclosure(open, true);
   useLayoutEffect(() => {
     if (navigation?.jump?.path === path) sectionRef.current!.scrollIntoView({ block: "start" });
@@ -2007,7 +2596,7 @@ const DiffFileSection = ({ path, oldPath, additions, deletions, open, onToggle, 
   return <DiffFileContextMenu path={path} workspaceRoot={workspaceRoot ?? currentWorkspace} deleted={deleted} untracked={untracked} onDeleteFile={onDeleteFile} firstChangedLine={firstLine} preferences={preferences}
     canRequestChanges={!fileReview} onOpenFile={fileReview ? line => useAppStore.getState().openWorkspaceFileTab(fileReview.owner,
       workspaceFileAbsolutePath({ ...fileReview.owner, browserRoot: fileReview.root }, path), undefined, line) : undefined}>
-    <section ref={sectionRef} className="mc-diff-file-section" data-open={open} data-viewed={isViewed ? "true" : undefined} data-path={path} aria-label={label}>
+    <section ref={sectionRef} className="mc-diff-file-section" data-open={open} data-viewed={isViewed ? "true" : undefined} data-path={path} data-old-path={oldPath || undefined} data-review-comparison-id={resolvedComparisonId || undefined} aria-label={label}>
     <div className="mc-diff-file-section-heading">
       <button type="button" className="mc-diff-file-section-trigger" aria-label={label} title={path}
         aria-expanded={open} aria-controls={contentId} onClick={() => { navigation?.onActivate(path); onToggle(); }}>
@@ -2094,13 +2683,16 @@ const ReadOnlyReviewFile = ({ file, review, viewMode, open, onToggle }: {
   const additions = file.additions ?? lines.filter((line) => line.kind === "add").length;
   const deletions = file.deletions ?? lines.filter((line) => line.kind === "del").length;
   const deleted = patchDeletesFile(file.patch ?? "");
-  return <DiffFileSection path={file.path} additions={additions} deletions={deletions} open={open} onToggle={onToggle}
+  const oldPath = (file as { oldPath?: string; previousPath?: string }).oldPath
+    ?? (file as { previousPath?: string }).previousPath
+    ?? extractOldPathFromPatch(file.patch);
+  return <DiffFileSection path={file.path} oldPath={oldPath} comparisonId={review.requestId} additions={additions} deletions={deletions} open={open} onToggle={onToggle}
     workspaceRoot={review.workspaceRoot} deleted={deleted} firstLine={firstChangedLine(lines, deleted)}
     actions={<DiffHeaderActions path={file.path} workspaceRoot={review.workspaceRoot} lines={lines} deleted={deleted} open={open} onToggle={onToggle} fullReview={Boolean(review.codeReview)} />}>
     {unplaced.map((comment, index) => <div key={index} className="code-review-comment" data-code-review-comment data-code-review-file={file.path} data-code-review-line={comment.end}>
       <MarkdownRenderer content={`${comment.title}\n\n${comment.body}`} workspaceRoot={review.workspaceRoot} conversationId={review.conversationId} />
     </div>)}
-    {file.patch ? <DiffBody lines={lines} annotationSourceKey={`review:${review.requestId}:${file.path}`} comments={[...attached.values()]} viewMode={viewMode} rawPatch={file.patch} filePath={file.path} workspaceRoot={review.workspaceRoot}
+    {file.patch ? <DiffBody lines={lines} annotationSourceKey={`review:${review.requestId}:${file.path}`} comments={[...attached.values()]} viewMode={viewMode} rawPatch={file.patch} filePath={file.path} oldPath={oldPath} comparisonId={review.requestId} workspaceRoot={review.workspaceRoot}
       conversationId={review.conversationId} annotationMode="conversation" inline />
       : <div className="mc-diff-file-loading">{review.codeReview ? tr("该文件未出现在本次比较中。") : review.workspaceRoot === "" ? tr("这份记录没有保存该文件的差异。") : tr("正在加载文件差异...")}</div>}
   </DiffFileSection>;
@@ -2609,8 +3201,15 @@ const GitFileDiff = ({ file, source, snapshot, viewMode, open, onToggle, actions
   const { t: tr, locale } = useI18n();
   const isEn = locale === "en-US";
   const lines = useMemo(() => parseUnifiedDiff(file.patch ?? ""), [file.patch]);
+  const navigation = useContext(ChangesNavigationContext);
+  const resolvedOldPath = file.oldPath ?? extractOldPathFromPatch(file.patch);
   const [showLargeDiffAnyway, setShowLargeDiffAnyway] = useState(false);
   useEffect(() => { setShowLargeDiffAnyway(false); }, [file.path, file.revision]);
+  useEffect(() => {
+    if (deepLinkMatchesFile(navigation?.deepLinkTarget, file.path, resolvedOldPath, navigation?.comparisonId)) {
+      setShowLargeDiffAnyway(true);
+    }
+  }, [navigation?.deepLinkTarget, file.path, resolvedOldPath, navigation?.comparisonId]);
   const fileReview = useContext(FileWorkspaceReviewContext);
   const fileOwner = fileReview?.owner;
   const currentConversationId = useAppStore(state => state.conversationId);
@@ -2692,7 +3291,7 @@ const GitFileDiff = ({ file, source, snapshot, viewMode, open, onToggle, actions
             </button>
           </div>
         </div>
-        : file.patch ? <DiffBody lines={lines} annotationSourceKey={`git:${source}:${file.path}`} viewMode={viewMode} rawPatch={file.patch} filePath={file.path}
+        : file.patch ? <DiffBody lines={lines} annotationSourceKey={`git:${source}:${file.path}`} viewMode={viewMode} rawPatch={file.patch} filePath={file.path} oldPath={resolvedOldPath}
           workspaceRoot={workspaceRoot} conversationId={conversationId} annotationMode={fileOwner ? undefined : "conversation"} commentsEnabled={!fileOwner}
           fullContext={loadFullFiles ? full ?? cached : undefined}
           fullContextLoading={Boolean(eligible && loadFullFiles && needsFull && !contents.results && !contents.error)}

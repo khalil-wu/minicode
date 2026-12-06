@@ -28,9 +28,13 @@ vi.hoisted(() => {
   });
 });
 
-const settingsMocks = vi.hoisted(() => ({ openTarget: vi.fn(), toast: vi.fn() }));
+const settingsMocks = vi.hoisted(() => ({ openTarget: vi.fn(), toast: vi.fn(), fetchPrDetail: vi.fn() }));
 const nativeBrowser = vi.hoisted(() => ({ navigate: vi.fn(), close: vi.fn(), listeners: new Set<(event: EmbeddedBrowserState) => void>() }));
 vi.mock("../overlays/ToastContainer", () => ({ pushToast: settingsMocks.toast }));
+vi.mock("../protocol/workspace-prs", async (load) => ({
+  ...await load<typeof import("../protocol/workspace-prs")>(),
+  fetchWorkspacePullRequestDetail: (...args: unknown[]) => settingsMocks.fetchPrDetail(...args),
+}));
 
 vi.mock("../desktop/runtime", async load => ({
   ...await load<Record<string, unknown>>(),
@@ -877,7 +881,7 @@ describe("useDesktopEvents open actions", () => {
     }));
   });
 
-  it("W10SF2-04: routes review?path&line&side deep link into Git review and publishes ReviewDeepLinkIntent", async () => {
+  it("W10SF2-04 / FE-012: routes local review?path&line&side deep link into working review without mapping side=left to staged", async () => {
     const { consumePendingReviewDeepLink } = await import("../lib/changes-panel");
     let emitDeepLink: ((payload: { id: string; target: Record<string, unknown> }) => Promise<void> | void) | null = null;
     window.__MINICODE_RUNTIME__ = {
@@ -907,11 +911,170 @@ describe("useDesktopEvents open actions", () => {
     });
     expect(useAppStore.getState().gitReviewRequest).toMatchObject({
       path: "src/app.ts",
-      section: "staged",
+      section: "working",
       workspaceRoot: "/repo",
       conversationId: "conv-rev",
     });
+    expect(useAppStore.getState().gitReviewRequest?.source).toBeUndefined();
     expect(consumePendingReviewDeepLink()).toMatchObject({ path: "src/app.ts", line: 42, side: "left" });
+  });
+
+  it("AUDIT261205-FE-012: resolves PR review deep link comparison identity, renamed left-side target, cancellation, and failure without touching local staged diff", async () => {
+    const { consumePendingReviewDeepLink } = await import("../lib/changes-panel");
+    let emitDeepLink: ((payload: { id: string; target: Record<string, unknown> }) => Promise<void> | void) | null = null;
+    window.__MINICODE_RUNTIME__ = {
+      remoteHost: { id: "ssh-review", displayName: "Review Host", kind: "ssh", platform: "linux", home: "/home/dev", generation: "1" },
+      desktop: {
+        platformInfo: { isDesktop: true, platform: "darwin", arch: "arm64" },
+        menu: { setState: vi.fn(async () => undefined) },
+        windowControls: {
+          onStateChanged: vi.fn(() => () => {}),
+          getState: vi.fn(async () => ({ isMaximized: false, isFocused: true, isFullScreen: false, zoomFactor: 1 })),
+        },
+        onDeepLink: (cb: (payload: { id: string; target: Record<string, unknown> }) => void) => {
+          emitDeepLink = cb;
+          return () => { emitDeepLink = null; };
+        },
+        ackDeepLink: vi.fn(async () => true),
+        hideNotifications: vi.fn(async () => 0),
+        openExternal: vi.fn(async () => true),
+      } as unknown as NonNullable<Window["__MINICODE_RUNTIME__"]>["desktop"],
+    };
+
+    settingsMocks.toast.mockReset();
+    settingsMocks.fetchPrDetail.mockReset();
+    useAppStore.setState({
+      conversationId: "conv-pr-dl",
+      workingDirectory: "/repo",
+      diffReview: null,
+      gitReviewRequest: null,
+      pullRequestsOpen: false,
+      rightPanelOpen: false,
+      rightStackTab: "tasks",
+    });
+
+    render(<Harness />);
+
+    // 1. Slow first PR request is superseded and aborted by a second PR review deep link.
+    let resolveFirst: ((value: unknown) => void) | null = null;
+    const seenSignals: AbortSignal[] = [];
+    settingsMocks.fetchPrDetail.mockImplementationOnce((_cwd: string, _num: number, signal: AbortSignal) => {
+      seenSignals.push(signal);
+      return new Promise((resolve) => { resolveFirst = resolve; });
+    });
+    settingsMocks.fetchPrDetail.mockImplementationOnce(async (_cwd: string, num: number, signal: AbortSignal) => {
+      seenSignals.push(signal);
+      return {
+        provider: "github",
+        host: "github.com",
+        owner: "org",
+        repo: "repo",
+        number: num,
+        title: "Rename helper",
+        state: "OPEN",
+        url: `https://github.com/org/repo/pull/${num}`,
+        baseRefName: "main",
+        headRefName: "feat/rename",
+        headRefOid: "head-sha-99",
+        diffRefs: { baseSha: "base-sha-99", headSha: "head-sha-99" },
+        files: [
+          {
+            path: "src/new-name.ts",
+            previousPath: "src/old-name.ts",
+            additions: 1,
+            deletions: 1,
+            patch: "diff --git a/src/old-name.ts b/src/new-name.ts\nrename from src/old-name.ts\nrename to src/new-name.ts\n@@ -41,2 +41,2 @@\n const keep = 1;\n-const legacy = 42;\n+const modern = 42;\n",
+          },
+        ],
+      };
+    });
+
+    let firstPromise: Promise<void> | void;
+    await act(async () => {
+      firstPromise = emitDeepLink!({
+        id: "dl-pr-1",
+        target: {
+          kind: "review",
+          pullRequest: "https://github.com/org/repo/pull/10",
+          path: "src/stale.ts",
+          line: 5,
+          side: "right",
+        },
+      });
+      await emitDeepLink!({
+        id: "dl-pr-2",
+        target: {
+          kind: "review",
+          pullRequest: "https://github.com/org/repo/pull/99",
+          path: "src/old-name.ts",
+          line: 42,
+          side: "left",
+          account: "octocat",
+        },
+      });
+    });
+
+    expect(seenSignals[0]?.aborted).toBe(true);
+    expect(seenSignals[1]?.aborted).toBe(false);
+
+    // Late resolution of first superseded request must NOT overwrite second PR state.
+    await act(async () => {
+      resolveFirst?.({
+        number: 10,
+        title: "Stale PR",
+        state: "OPEN",
+        url: "https://github.com/org/repo/pull/10",
+        baseRefName: "main",
+        headRefName: "stale",
+        files: [{ path: "src/stale.ts", patch: "@@ -1 +1 @@\n+stale\n" }],
+      });
+      await firstPromise;
+    });
+
+    const state = useAppStore.getState();
+    expect(state.pullRequestsOpen).toBe(false);
+    expect(state.gitReviewRequest).toBeNull();
+    expect(state.rightStackTab).toBe("diff");
+    expect(state.rightPanelOpen).toBe(true);
+    expect(state.diffReview).toMatchObject({
+      mode: "view",
+      status: "viewing",
+      selectedPath: "src/new-name.ts",
+    });
+    expect(state.diffReview?.requestId).toContain("pr-review:");
+    expect(state.diffReview?.requestId).toContain("ssh-review");
+    expect(state.diffReview?.requestId).toContain("octocat");
+    expect(state.diffReview?.requestId).toContain("base-sha-99");
+    expect(state.diffReview?.requestId).toContain("head-sha-99");
+    expect(consumePendingReviewDeepLink()).toMatchObject({
+      pullRequest: "https://github.com/org/repo/pull/99",
+      path: "src/new-name.ts",
+      targetPath: "src/old-name.ts",
+      line: 42,
+      side: "left",
+      hostId: "ssh-review",
+      account: "octocat",
+      baseRevision: "base-sha-99",
+      headRevision: "head-sha-99",
+      comparisonId: state.diffReview?.requestId,
+    });
+
+    // 2. Failed PR detail fetch displays error toast and does NOT open local staged/unstaged review.
+    settingsMocks.fetchPrDetail.mockRejectedValueOnce(new Error("PR unavailable"));
+    await act(async () => {
+      await emitDeepLink!({
+        id: "dl-pr-fail",
+        target: {
+          kind: "review",
+          pullRequest: "https://github.com/org/repo/pull/404",
+          path: "src/missing.ts",
+          line: 10,
+          side: "left",
+        },
+      });
+    });
+    expect(settingsMocks.toast).toHaveBeenCalledWith(expect.stringContaining("PR unavailable"), "error", 5000);
+    expect(useAppStore.getState().gitReviewRequest).toBeNull();
   });
 
   it("A11Y-01: reports terminalFocused, textInputFocused, and editableFocused to desktop menu.setState on focus changes", async () => {

@@ -353,7 +353,7 @@ def create_workspace_router() -> APIRouter:
     ) -> WorkspaceTreeResponse:
         # Directory walks stay off the event loop (cc refreshes file
         # suggestions in the background; to_thread is the minimal equivalent).
-        return await _call(service, "list_tree", path)
+        return await _call(service, "list_tree", path.strip() or ".")
 
     def _browser_service(session_id: str, conversation_id: str, execution_cwd: str, selected_root: str | None = None) -> WorkspaceService:
         from backend.api import _state
@@ -392,7 +392,7 @@ def create_workspace_router() -> APIRouter:
         path: str = Query(".", min_length=1),
         service=Depends(_request_service),
     ) -> WorkspaceTreeResponse:
-        return await _call(service, "list_tree", path)
+        return await _call(service, "list_tree", path.strip() or ".")
 
     @router.get("/browser-file", response_model=WorkspaceFileResponse)
     async def projectless_browser_file_api(

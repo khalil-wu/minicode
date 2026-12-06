@@ -122,3 +122,86 @@ async def test_actual_list_glob_grep_own_recursion_once_and_prune_ignored_subtre
     request.node.user_properties.append(("actual_executor_directory_consumers", json.dumps({
         "peer": host.kind, "nonrecursive_list_is_direct": True, "recursive_list_has_no_duplicates": True,
         "search_candidates": sorted(candidates), "glob_and_grep_match_once": True})))
+
+
+@pytest.mark.asyncio
+async def test_audit261205_fe013_http_tree_handles_trailing_slashes_nested_paths_and_unreadable_child_dir(editor_server):
+    import os
+    import stat
+
+    server = editor_server
+    root = server.host.workspace / "fe013-nested"
+    (root / "src/lib").mkdir(parents=True)
+    (root / "README.md").write_text("root readme")
+    (root / "src/lib/helper.ts").write_text("export const helper = () => 1;\n")
+    restricted = root / "restricted"
+    restricted.mkdir()
+    (restricted / "secret.txt").write_text("hidden")
+
+    # Trailing slash paths normalize cleanly across levels.
+    top = await server.client.get("/api/workspace/tree", params={**server.params, "path": "fe013-nested/"})
+    assert top.status_code == 200, top.text
+    top_entries = {entry["name"]: entry for entry in top.json()["entries"]}
+    assert top_entries["src"]["is_dir"] is True and top_entries["src"]["has_children"] is True
+    assert top_entries["README.md"]["is_dir"] is False
+
+    src_level = await server.client.get("/api/workspace/tree", params={**server.params, "path": "fe013-nested/src/"})
+    assert src_level.status_code == 200, src_level.text
+    assert [entry["path"] for entry in src_level.json()["entries"]] == ["fe013-nested/src/lib"]
+
+    lib_level = await server.client.get("/api/workspace/tree", params={**server.params, "path": "fe013-nested/src/lib"})
+    assert lib_level.status_code == 200, lib_level.text
+    assert [entry["path"] for entry in lib_level.json()["entries"]] == ["fe013-nested/src/lib/helper.ts"]
+
+    # An unreadable child directory must not break listing the parent directory,
+    # while explicitly expanding the unreadable child returns HTTP 403.
+    if hasattr(os, "geteuid") and os.geteuid() != 0:
+        restricted.chmod(0)
+        try:
+            parent_resp = await server.client.get("/api/workspace/tree", params={**server.params, "path": "fe013-nested"})
+            assert parent_resp.status_code == 200, parent_resp.text
+            assert "src" in {entry["name"] for entry in parent_resp.json()["entries"]}
+
+            restricted_resp = await server.client.get("/api/workspace/tree", params={**server.params, "path": "fe013-nested/restricted"})
+            assert restricted_resp.status_code == 403, restricted_resp.text
+        finally:
+            restricted.chmod(stat.S_IRWXU)
+
+
+def test_audit261205_fe013_local_workspace_service_tree_normalizes_trailing_slashes_and_reports_403(tmp_path):
+    import os
+    import stat
+
+    from fastapi import HTTPException
+    from backend.workspace.service import WorkspaceService
+
+    (tmp_path / "src/lib").mkdir(parents=True)
+    (tmp_path / "README.md").write_text("root")
+    (tmp_path / "src/lib/helper.ts").write_text("export const x = 1;\n")
+    restricted = tmp_path / "restricted"
+    restricted.mkdir()
+    (restricted / "hidden.txt").write_text("secret")
+
+    service = WorkspaceService(get_workspace_root=lambda: tmp_path)
+    root_listing = service.list_tree(".")
+    by_name = {entry.name: entry for entry in root_listing.entries}
+    assert by_name["src"].is_dir and by_name["src"].has_children
+    assert by_name["README.md"].path == "README.md"
+
+    src_listing = service.list_tree("src/")
+    assert [entry.path for entry in src_listing.entries] == ["src/lib"]
+
+    lib_listing = service.list_tree("./src/lib/")
+    assert [entry.path for entry in lib_listing.entries] == ["src/lib/helper.ts"]
+
+    if hasattr(os, "geteuid") and os.geteuid() != 0:
+        restricted.chmod(0)
+        try:
+            parent_listing = service.list_tree(".")
+            assert "src" in {entry.name for entry in parent_listing.entries}
+            with pytest.raises(HTTPException) as exc_info:
+                service.list_tree("restricted")
+            assert exc_info.value.status_code == 403
+        finally:
+            restricted.chmod(stat.S_IRWXU)
+
