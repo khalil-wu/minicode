@@ -347,6 +347,11 @@ def test_error_prefixed_user_text_is_content_not_a_parser_diagnostic(tmp_path: P
     context = _upload_context(tmp_path)
     text = "Error: this is a troubleshooting guide.\n错误: 这是原文。"
     uploaded = upload_document_payload(context=context, file_name="guide.txt", raw_content=text.encode())
+    assert context.attachment_store.mark_committed(
+        [uploaded["artifact_id"]],
+        conversation_id="owner-a",
+        workspace_root=str(tmp_path),
+    ) == 1
     result = asyncio.run(ReadArtifactTool(context.artifact_store, attachment_store=context.attachment_store).execute(
         {"artifact_id": uploaded["artifact_id"]},
         context=ToolExecutionContext(permission=PermissionContext(), conversation_id="owner-a", workspace_root=tmp_path),

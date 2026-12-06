@@ -9,6 +9,9 @@ pydantic==2.13.4
 jsonschema==4.26.0
 httpx==0.28.1
 httpx-sse==0.4.3
+cryptography==50.0.2
+cffi==2.1.1
+pycparser==3.12
 botocore==1.43.115
 websockets==16.0
 watchdog==6.0.0

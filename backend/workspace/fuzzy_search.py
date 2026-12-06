@@ -40,13 +40,13 @@ _IndexedFile = tuple[Path, str, frozenset[str], bool]
 
 def _ancestor_gitignore_specs(root: Path) -> tuple[tuple[Path, GitIgnoreSpec], ...]:
     """Collect parent `.gitignore` and `.git/info/exclude` specs up to the repo root."""
-    resolved = root.resolve()
+    resolved = root.resolve() if hasattr(root, "resolve") else root
     ancestors: list[Path] = []
     repo_root: Path | None = None
     current = resolved
     for _ in range(64):
         git_marker = current / ".git"
-        if git_marker.exists():
+        if hasattr(git_marker, "exists") and git_marker.exists():
             repo_root = current
             if current != resolved:
                 ancestors.append(current)
@@ -82,9 +82,10 @@ def iter_search_paths(
     ignore_dirs: set[str] = _IGNORE_DIRS,
     ignore_rules: Literal["all", "directories", "none"] = "all",
     check_cancelled: Callable[[], None] | None = None,
+    ignore_os_errors: bool = False,
 ) -> Iterator[tuple[Path, bool]]:
     """Walk searchable files and folders, pruning ignored and linked directories."""
-    resolved_root = root.resolve()
+    resolved_root = root.resolve() if hasattr(root, "resolve") else root
     initial_specs = _ancestor_gitignore_specs(resolved_root) if ignore_rules != "none" else ()
     pending: list[tuple[Path, tuple[tuple[Path, GitIgnoreSpec], ...]]] = [(root, initial_specs)]
     while pending:
@@ -103,7 +104,9 @@ def iter_search_paths(
         try:
             scandir_ctx = os.scandir(directory)
         except OSError:
-            continue
+            if ignore_os_errors:
+                continue
+            raise
         with scandir_ctx as entries:
             for entry in entries:
                 if check_cancelled is not None:
@@ -121,7 +124,9 @@ def iter_search_paths(
                     ):
                         continue
                 except OSError:
-                    continue
+                    if ignore_os_errors:
+                        continue
+                    raise
 
                 ignored = False
                 resolved_path: Path | None = None
@@ -151,7 +156,9 @@ def iter_search_paths(
                         if entry.is_file(follow_symlinks=False):
                             yield path, False
                     except OSError:
-                        continue
+                        if ignore_os_errors:
+                            continue
+                        raise
 
 
 @dataclass

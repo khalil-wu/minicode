@@ -307,6 +307,7 @@ def test_ingested_image_attachment_reaches_context_as_multimodal_input() -> None
         {
             "media_type": "image/png",
             "data": base64.b64encode(png_bytes).decode("ascii"),
+            "detail": "original",
         }
     ]
     assert user_message.documents == []
@@ -402,7 +403,7 @@ def test_gateway_hostname_and_model_name_do_not_suppress_unknown_image_support()
             llm=llm,
         )
 
-        assert plan.images == [{"media_type": "image/png", "data": "iVBORw0KGgo="}]
+        assert plan.images == [{"media_type": "image/png", "data": "iVBORw0KGgo=", "detail": "original"}]
         assert plan.text_hints == []
 
 
@@ -489,7 +490,20 @@ def test_native_media_limits_match_minicode_provider_envelope() -> None:
     assert plan.documents == []
     hints = "\n".join(plan.text_hints)
     assert "too-large.png: native image input skipped because the file is too large" in hints
-    assert "too-large.pdf: native PDF input skipped because it exceeds the safe request limit" in hints
+    assert "too-large.pdf: native PDF input skipped because it would exceed the request's unified media byte budget" in hints
+
+    unbudgeted_plan = build_attachment_input_plan(
+        [{
+            "kind": "document",
+            "file_name": "too-large.pdf",
+            "media_type": "application/pdf",
+            "data": oversized_pdf,
+            "artifact_id": "artifact-pdf",
+        }],
+        unified_image_budget=False,
+    )
+    assert unbudgeted_plan.documents == []
+    assert "too-large.pdf: native PDF input skipped because it exceeds the safe request limit" in "\n".join(unbudgeted_plan.text_hints)
 
 
 def test_native_media_count_is_capped_at_provider_limit() -> None:
@@ -740,7 +754,7 @@ def test_attachment_plan_uses_server_payload_and_actual_native_size(tmp_path) ->
         conversation_id="conv-owner",
     )
 
-    assert plan.images == [{"media_type": "image/png", "data": native}]
+    assert plan.images == [{"media_type": "image/png", "data": native, "detail": "original"}]
 
 
 def test_attachment_metadata_limit_is_reported_as_413(monkeypatch, tmp_path) -> None:

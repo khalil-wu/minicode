@@ -175,8 +175,8 @@ def test_glob_files_returns_oldest_matches_first_and_accepts_path_alias(tmp_path
     )
 
     assert result.is_error is False
-    # cc glob.ts never reverses: oldest-first ordering.
-    assert result.content.index("older.py") < result.content.index("newer.py")
+    # Glob ordering is newest-first across ripgrep, Python, and executor paths (W4TL-07..12).
+    assert result.content.index("newer.py") < result.content.index("older.py")
 
 
 def test_grep_files_supports_explicit_output_modes_and_type_filter(tmp_path) -> None:

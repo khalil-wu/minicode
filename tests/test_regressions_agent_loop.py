@@ -2327,7 +2327,7 @@ def test_run_agent_loop_stop_hook_feedback_uses_explicit_turn_boundary(monkeypat
 
             self.calls += 1
             self.active_values.append(stop_hook_active)
-            return HookResult(feedback="revise again")
+            return HookResult(blocked=True, feedback="revise again")
 
     class _DraftLLM(LLMAdapter):
         def __init__(self) -> None:

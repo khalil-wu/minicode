@@ -1066,15 +1066,14 @@ class AnthropicAdapter(LLMAdapter):
                                     return
                                 seen_tool_ids.add(current_tool_id)
                                 current_tool_args = ""
-                                raw_initial_input = block.get("input")
-                                if raw_initial_input is None:
+                                if "input" not in block:
                                     # Compatible gateways may omit `input` on
                                     # content_block_start and stream all JSON via
                                     # input_json_delta.
                                     current_tool_initial_input = {}
                                 else:
                                     current_tool_initial_input = (
-                                        _detached_anthropic_tool_input(raw_initial_input)
+                                        _detached_anthropic_tool_input(block.get("input"))
                                     )
                                 if current_tool_initial_input is None:
                                     yield _anthropic_stream_protocol_error(

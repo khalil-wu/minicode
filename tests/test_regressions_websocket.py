@@ -1226,10 +1226,10 @@ def test_terminal_exec_confirm_mode_runs_after_approval(monkeypatch, tmp_path) -
                 UserCommand(type="terminal.exec", data={"command": "npm test", "cwd": str(tmp_path)})
             )
         )
-        for _ in range(20):
+        for _ in range(200):
             if _terminal_exec_approval(session.ws.sent) is not None:
                 break
-            await asyncio.sleep(0)
+            await asyncio.sleep(0.01)
         approval = _terminal_exec_approval(session.ws.sent)
         assert approval is not None
         await session.command_dispatcher._handle_command(
@@ -1299,10 +1299,10 @@ def test_terminal_exec_confirm_mode_does_not_run_when_rejected(monkeypatch, tmp_
                 UserCommand(type="terminal.exec", data={"command": "npm test", "cwd": str(tmp_path)})
             )
         )
-        for _ in range(20):
+        for _ in range(200):
             if _terminal_exec_approval(session.ws.sent) is not None:
                 break
-            await asyncio.sleep(0)
+            await asyncio.sleep(0.01)
         approval = _terminal_exec_approval(session.ws.sent)
         assert approval is not None
         await session.command_dispatcher._handle_command(

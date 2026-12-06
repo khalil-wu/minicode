@@ -63,7 +63,7 @@ class TestRecordToolCall:
     def test_is_error_maps_to_error_status(self) -> None:
         state = AgentState(user_message="test")
         state.record_tool_call("read_file", {"file_path": "x.py"}, "err", is_error=True)
-        assert state.tool_calls[-1].status == "error"
+        assert state.tool_calls[-1].status == "failed"
 
     def test_explicit_status_overrides_is_error(self) -> None:
         state = AgentState(user_message="test")

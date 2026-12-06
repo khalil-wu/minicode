@@ -644,6 +644,9 @@ def test_git_diff_commands_reject_workspace_outside_session(monkeypatch, tmp_pat
     monkeypatch.setattr("backend.diff.review.prepare_snapshot", AsyncMock())
     monkeypatch.setattr("backend.ws.handler.CONVERSATION_DATA_DIR", tmp_path / "conversations")
     monkeypatch.setattr("backend.ws.session_lifecycle.SessionLifecycle.current_workspace_root", lambda self: workspace)
+    trust_file = tmp_path / "trusted_workspaces.json"
+    trust_file.write_text(json.dumps([str(workspace.resolve())]), encoding="utf-8")
+    monkeypatch.setattr("backend.workspace.trust.TRUSTED_WORKSPACES_FILE", trust_file)
 
     async def scenario() -> list[dict[str, object]]:
         session = WebSocketSession(
@@ -684,6 +687,9 @@ def test_git_stage_commands_reject_absolute_or_parent_paths(monkeypatch, tmp_pat
     monkeypatch.setattr("backend.diff.review.current_snapshot", lambda *args: object())
     monkeypatch.setattr("backend.ws.handler.CONVERSATION_DATA_DIR", tmp_path / "conversations")
     monkeypatch.setattr("backend.ws.session_lifecycle.SessionLifecycle.current_workspace_root", lambda self: workspace)
+    trust_file = tmp_path / "trusted_workspaces.json"
+    trust_file.write_text(json.dumps([str(workspace.resolve())]), encoding="utf-8")
+    monkeypatch.setattr("backend.workspace.trust.TRUSTED_WORKSPACES_FILE", trust_file)
 
     async def scenario() -> list[dict[str, object]]:
         session = WebSocketSession(
@@ -730,6 +736,9 @@ def test_git_revert_command_rejects_absolute_or_parent_paths(monkeypatch, tmp_pa
     monkeypatch.setattr("backend.diff.review.current_snapshot", lambda *args: object())
     monkeypatch.setattr("backend.ws.handler.CONVERSATION_DATA_DIR", tmp_path / "conversations")
     monkeypatch.setattr("backend.ws.session_lifecycle.SessionLifecycle.current_workspace_root", lambda self: workspace)
+    trust_file = tmp_path / "trusted_workspaces.json"
+    trust_file.write_text(json.dumps([str(workspace.resolve())]), encoding="utf-8")
+    monkeypatch.setattr("backend.workspace.trust.TRUSTED_WORKSPACES_FILE", trust_file)
 
     async def scenario() -> list[dict[str, object]]:
         session = WebSocketSession(
@@ -778,6 +787,9 @@ def test_git_stage_all_commands_reject_workspace_outside_session(monkeypatch, tm
     monkeypatch.setattr("backend.diff.review.current_snapshot", lambda *args: object())
     monkeypatch.setattr("backend.ws.handler.CONVERSATION_DATA_DIR", tmp_path / "conversations")
     monkeypatch.setattr("backend.ws.session_lifecycle.SessionLifecycle.current_workspace_root", lambda self: workspace)
+    trust_file = tmp_path / "trusted_workspaces.json"
+    trust_file.write_text(json.dumps([str(workspace.resolve())]), encoding="utf-8")
+    monkeypatch.setattr("backend.workspace.trust.TRUSTED_WORKSPACES_FILE", trust_file)
 
     async def scenario() -> list[dict[str, object]]:
         session = WebSocketSession(
@@ -833,9 +845,50 @@ def test_git_stage_all_commands_are_scoped_to_workspace(monkeypatch) -> None:
 
     asyncio.run(scenario())
 
-    assert calls == [
-        ("workspace", ("git", "--literal-pathspecs", "add", "--all", "--", ".")),
-        ("workspace", ("git", "--literal-pathspecs", "reset", "--", ".")),
+    import sys
+
+    hooks = "NUL" if sys.platform == "win32" else "/dev/null"
+    mutation_calls = [
+        (cwd, args)
+        for cwd, args in calls
+        if not (len(args) >= 3 and args[-3:] == ("--get", "core.fsmonitor") or "config" in args)
+    ]
+    assert mutation_calls == [
+        (
+            "workspace",
+            (
+                "git",
+                "--no-optional-locks",
+                "-c",
+                "safe.bareRepository=explicit",
+                "-c",
+                f"core.hooksPath={hooks}",
+                "-c",
+                "core.fsmonitor=false",
+                "--literal-pathspecs",
+                "add",
+                "--all",
+                "--",
+                ".",
+            ),
+        ),
+        (
+            "workspace",
+            (
+                "git",
+                "--no-optional-locks",
+                "-c",
+                "safe.bareRepository=explicit",
+                "-c",
+                f"core.hooksPath={hooks}",
+                "-c",
+                "core.fsmonitor=false",
+                "--literal-pathspecs",
+                "reset",
+                "--",
+                ".",
+            ),
+        ),
     ]
 
 
@@ -962,6 +1015,9 @@ def test_preview_launch_start_rejects_workspace_outside_session(monkeypatch, tmp
     monkeypatch.setattr("backend.preview.verifier.wait_until_ready", fake_wait_until_ready)
     monkeypatch.setattr("backend.ws.handler.CONVERSATION_DATA_DIR", tmp_path / "conversations")
     monkeypatch.setattr("backend.ws.session_lifecycle.SessionLifecycle.current_workspace_root", lambda self: workspace)
+    trust_file = tmp_path / "trusted_workspaces.json"
+    trust_file.write_text(json.dumps([str(workspace.resolve())]), encoding="utf-8")
+    monkeypatch.setattr("backend.workspace.trust.TRUSTED_WORKSPACES_FILE", trust_file)
 
     async def scenario() -> list[dict[str, object]]:
         session = WebSocketSession(

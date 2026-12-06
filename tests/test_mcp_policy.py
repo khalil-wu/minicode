@@ -98,10 +98,14 @@ def test_access_allowlist_transport_classes_override_name_entries(tmp_path) -> N
         managed_settings_dir=managed,
     )
 
-    assert policy.allows(_stdio("named-stdio", "different")) is False
+    # W5PL-01: mixed allowlists honor name entries alongside command/url entries
+    # while still blocking servers that match none of the allowlist rules.
+    assert policy.allows(_stdio("named-stdio", "different")) is True
     assert policy.allows(_stdio("other", "approved", "arg")) is True
-    assert policy.allows(_remote("named-remote", "https://different.example/mcp")) is False
+    assert policy.allows(_stdio("unlisted-stdio", "different")) is False
+    assert policy.allows(_remote("named-remote", "https://different.example/mcp")) is True
     assert policy.allows(_remote("other", "https://approved.example/mcp")) is True
+    assert policy.allows(_remote("unlisted-remote", "https://different.example/mcp")) is False
 
 
 def test_access_empty_allowlist_blocks_all_and_undefined_allows_all(tmp_path) -> None:

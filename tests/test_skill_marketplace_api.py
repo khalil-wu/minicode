@@ -72,7 +72,8 @@ def test_skill_loader_discovers_managed_minicode_skills_before_user(
     policy = loader.get_meta("policy-review")
     assert policy is not None
     assert policy.source_level == "managed"
-    assert loader.list_skill_names().index("policy-review") < loader.list_skill_names().index("user-review")
+    # Aligned with codex-rs/ext/skills/src/host_roots.rs: workspace -> user -> plugin -> builtin -> managed.
+    assert loader.list_skill_names().index("user-review") < loader.list_skill_names().index("policy-review")
 
 
 def test_skill_frontmatter_controls_invocation_semantics(

@@ -251,14 +251,23 @@ def test_crlf_write_result_hash_can_be_used_for_the_next_edit(tmp_path):
 def test_baseline_read_failure_does_not_overwrite_the_file(tmp_path, monkeypatch, tool, args):
     target = tmp_path / "sample.txt"
     target.write_bytes(b"before")
+    from backend.tools import edit_file as edit_file_module
+
     read_bytes = type(target).read_bytes
+    read_bounded = edit_file_module._read_bounded_utf8_text
 
     def failed_baseline(path):
         if path == target:
             raise OSError("AUDIT_BASELINE_READ_FAILED")
         return read_bytes(path)
 
+    def failed_bounded_read(path, *read_args, **read_kwargs):
+        if path == target:
+            raise OSError("AUDIT_BASELINE_READ_FAILED")
+        return read_bounded(path, *read_args, **read_kwargs)
+
     monkeypatch.setattr(type(target), "read_bytes", failed_baseline)
+    monkeypatch.setattr(edit_file_module, "_read_bounded_utf8_text", failed_bounded_read)
     context = ToolExecutionContext(permission=PermissionContext(mode="bypass"), workspace_root=tmp_path)
     result = asyncio.run(tool.execute({
         "file_path": "sample.txt", "expected_hash": content_hash("before"), **args,

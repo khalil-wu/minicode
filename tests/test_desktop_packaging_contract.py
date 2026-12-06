@@ -168,5 +168,6 @@ def test_frontend_build_defaults_to_file_safe_relative_assets() -> None:
 def test_desktop_diagnostics_declares_private_beta_safety_defaults() -> None:
     main_source = Path("desktop/main.js").read_text(encoding="utf-8")
 
-    assert 'channel: "windows_private_beta"' in main_source
+    assert "channel: crashReporting.getReleaseChannel()" in main_source
+    assert "windows_private_beta" not in main_source
     assert 'capabilitySource: "runtime.capabilities.inspect"' in main_source
