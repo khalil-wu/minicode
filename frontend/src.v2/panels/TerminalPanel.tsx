@@ -13,7 +13,9 @@ import { desktop, isDesktop, openExternal, ptyAckExit, ptyClear, ptyKill, ptyLis
 import type { TerminalSessionInfo } from "../stores/types";
 import { commandResultSucceeded, sendClientCommand, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
 import { consumeTerminalLoginCommand, runTerminalLoginCommandEvent } from "../protocol/official-agents";
-import { consumeTerminalTaskCommand, RUN_TERMINAL_TASK_EVENT } from "../lib/workspace-tasks";
+import { consumeTerminalTask, RUN_TERMINAL_TASK_EVENT, type PendingWorkspaceTaskRequest } from "../lib/workspace-tasks";
+import { workspaceRootsEqual } from "../lib/workspace-path";
+import { appendOutputLog } from "../lib/output-channels";
 import { extractDroppedFilePaths, formatDroppedPathsForShell, hasDroppedFilePayload } from "../lib/terminal-drop-paths";
 import { focusSplitPane, resolveVisibleSplitPanes } from "./terminal-split";
 import { TerminalCommandTracker, type TerminalShellProfileName } from "../lib/terminal-shell-integration";
@@ -407,7 +409,8 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
   const autoCreateAttemptedRef = useRef(false);
   const pendingLoginCommandRef = useRef<string | null>(null);
   const pendingLoginTimerRef = useRef<number | null>(null);
-  const pendingTaskCommandRef = useRef<string | null>(null);
+  const pendingTaskRequestRef = useRef<PendingWorkspaceTaskRequest | null>(null);
+  const awaitingTaskSessionRef = useRef<{ request: PendingWorkspaceTaskRequest; knownIds: Set<string> } | null>(null);
   const pendingTaskTimerRef = useRef<number | null>(null);
 
   const activeSession = terminalSessions.find((session) => (
@@ -683,12 +686,12 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
 
   useEffect(() => {
     const queueTask = () => {
-      const cmd = consumeTerminalTaskCommand();
-      if (cmd) pendingTaskCommandRef.current = cmd;
+      const req = consumeTerminalTask();
+      if (req) pendingTaskRequestRef.current = req;
       setTaskTrigger(value => value + 1);
     };
-    const initialTask = consumeTerminalTaskCommand();
-    if (initialTask) pendingTaskCommandRef.current = initialTask;
+    const initialTask = consumeTerminalTask();
+    if (initialTask) pendingTaskRequestRef.current = initialTask;
     window.addEventListener(RUN_TERMINAL_TASK_EVENT, queueTask);
     return () => {
       window.removeEventListener(RUN_TERMINAL_TASK_EVENT, queueTask);
@@ -703,37 +706,108 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
   const [taskTrigger, setTaskTrigger] = useState(0);
 
   useEffect(() => {
-    const cmd = pendingTaskCommandRef.current;
-    if (!cmd) return;
     const state = useAppStore.getState();
-    const owner = state.conversationId || "";
-    if (!owner || !state.workingDirectory) return;
-    if (!visible || !terminalReady || booting || loadedConversationId !== conversationId) return;
-    const runningSession = (state.activeTerminalSessionId
-      ? state.terminalSessions.find(s => s.id === state.activeTerminalSessionId && s.status === "running" && s.conversationId === owner)
-      : undefined)
-      ?? state.terminalSessions.find(s => s.status === "running" && s.conversationId === owner);
-    if (!runningSession) {
-      if (!creatingRef.current && termRef.current) {
-        autoCreateAttemptedRef.current = true;
-        void createSession();
+    const isTaskOwnerCurrent = (req: PendingWorkspaceTaskRequest) => (
+      isCurrentConversation(req.conversationId)
+      && Boolean(state.workingDirectory)
+      && workspaceRootsEqual(state.workingDirectory, req.workspaceRoot)
+    );
+    const dispatchTaskToSession = (sessionId: string, req: PendingWorkspaceTaskRequest) => {
+      const liveState = useAppStore.getState();
+      if (liveState.activeTerminalSessionId !== sessionId) {
+        liveState.setActiveTerminalSession(sessionId);
       }
+      if (pendingTaskTimerRef.current !== null) {
+        window.clearTimeout(pendingTaskTimerRef.current);
+      }
+      pendingTaskTimerRef.current = window.setTimeout(() => {
+        pendingTaskTimerRef.current = null;
+        const latest = useAppStore.getState();
+        if (
+          !isCurrentConversation(req.conversationId)
+          || !latest.workingDirectory
+          || !workspaceRootsEqual(latest.workingDirectory, req.workspaceRoot)
+        ) {
+          appendOutputLog("Runtime", "info", `Cancelled stale task "${req.label}" after workspace/conversation switch.`);
+          return;
+        }
+        const target = latest.terminalSessions.find(
+          (s) => s.id === sessionId && s.status === "running" && s.conversationId === req.conversationId,
+        );
+        if (!target) return;
+        writeToSession(sessionId, `${req.executionCommand}\r`);
+        termRef.current?.focus?.();
+      }, 120);
+    };
+
+    const awaiting = awaitingTaskSessionRef.current;
+    if (awaiting) {
+      if (
+        (state.conversationId && state.conversationId !== awaiting.request.conversationId)
+        || (state.workingDirectory && !workspaceRootsEqual(state.workingDirectory, awaiting.request.workspaceRoot))
+      ) {
+        appendOutputLog("Runtime", "info", `Cancelled stale task "${awaiting.request.label}" after workspace/conversation switch.`);
+        awaitingTaskSessionRef.current = null;
+      } else {
+        const created = state.terminalSessions.find(
+          (s) => s.status === "running"
+            && s.conversationId === awaiting.request.conversationId
+            && !awaiting.knownIds.has(s.id),
+        );
+        if (created) {
+          awaitingTaskSessionRef.current = null;
+          state.upsertTerminalSession({
+            ...created,
+            sessionKind: "task",
+            taskLabel: awaiting.request.label,
+          });
+          dispatchTaskToSession(created.id, awaiting.request);
+          return;
+        }
+      }
+    }
+
+    const req = pendingTaskRequestRef.current;
+    if (!req) return;
+    if (
+      (state.conversationId && state.conversationId !== req.conversationId)
+      || (state.workingDirectory && !workspaceRootsEqual(state.workingDirectory, req.workspaceRoot))
+    ) {
+      appendOutputLog("Runtime", "info", `Cancelled stale task "${req.label}" after workspace/conversation switch.`);
+      pendingTaskRequestRef.current = null;
       return;
     }
-    pendingTaskCommandRef.current = null;
-    if (state.activeTerminalSessionId !== runningSession.id) {
-      state.setActiveTerminalSession(runningSession.id);
+    if (!isTaskOwnerCurrent(req)) return;
+    if (!visible || !terminalReady || booting || loadedConversationId !== conversationId) return;
+    if (creatingRef.current) return;
+
+    // Never inject workspace tasks into a user's interactive shell (which may be running
+    // a REPL, pager, or have cd'd away from the workspace). Always spawn a dedicated
+    // task-owned terminal session at the task's declared cwd/workspace root.
+    pendingTaskRequestRef.current = null;
+    const knownIds = new Set(state.terminalSessions.map((s) => s.id));
+    if (!isDesktop()) {
+      awaitingTaskSessionRef.current = { request: req, knownIds };
     }
-    if (pendingTaskTimerRef.current !== null) {
-      window.clearTimeout(pendingTaskTimerRef.current);
-    }
-    pendingTaskTimerRef.current = window.setTimeout(() => {
-      pendingTaskTimerRef.current = null;
-      if (!isCurrentConversation(owner)) return;
-      writeToSession(runningSession.id, `${cmd}\r`);
-      termRef.current?.focus?.();
-    }, 120);
-  }, [visible, terminalReady, booting, autoCreating, loadedConversationId, conversationId, terminalSessions, activeTerminalSessionId, taskTrigger]);
+    autoCreateAttemptedRef.current = true;
+    void createSession(undefined, {
+      cwd: req.cwd || req.workspaceRoot,
+      sessionKind: "task",
+      taskLabel: req.label,
+    }).then((createdId) => {
+      if (!createdId) return;
+      const latest = useAppStore.getState();
+      if (
+        !isCurrentConversation(req.conversationId)
+        || !latest.workingDirectory
+        || !workspaceRootsEqual(latest.workingDirectory, req.workspaceRoot)
+      ) {
+        appendOutputLog("Runtime", "info", `Cancelled stale task "${req.label}" after workspace/conversation switch.`);
+        return;
+      }
+      dispatchTaskToSession(createdId, req);
+    });
+  }, [visible, terminalReady, booting, autoCreating, loadedConversationId, conversationId, workingDirectory, terminalSessions, activeTerminalSessionId, taskTrigger]);
 
   useEffect(() => {
     const cmd = pendingLoginCommandRef.current;
@@ -866,20 +940,24 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
   };
   refreshSessionsRef.current = refreshSessions;
 
-  const createSession = async (shellProfile?: TerminalShellProfileName) => {
-    if (creatingRef.current) return;
+  const createSession = async (
+    shellProfile?: TerminalShellProfileName,
+    options?: { cwd?: string; sessionKind?: "user" | "task"; taskLabel?: string },
+  ): Promise<string | null> => {
+    if (creatingRef.current) return null;
     const ownerConversationId = useAppStore.getState().conversationId || "";
     if (!ownerConversationId) {
       setStatusNotice(keyNotice("terminal.status.selectConversationToOpen"));
-      return;
+      return null;
     }
-    const cwd = useAppStore.getState().workingDirectory;
-    if (!cwd) {
+    const workspaceRoot = useAppStore.getState().workingDirectory;
+    if (!workspaceRoot) {
       setStatusNotice(keyNotice("terminal.status.openWorkspaceFirst"));
-      return;
+      return null;
     }
+    const cwd = options?.cwd || workspaceRoot;
     const isCurrent = () => isCurrentConversation(ownerConversationId)
-      && useAppStore.getState().workingDirectory === cwd;
+      && workspaceRootsEqual(useAppStore.getState().workingDirectory, workspaceRoot);
     creatingRef.current = true;
     setAutoCreating(true);
     setStatusNotice(null);
@@ -887,7 +965,7 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
       if (isDesktop()) {
         const session = await ptySpawn(cwd, ownerConversationId);
         if (!session) {
-          if (!isCurrent()) return;
+          if (!isCurrent()) return null;
           setStatusNotice(keyNotice("terminal.status.runnerReady"));
           if (!outputBufferRef.current["web-fallback"]) {
             outputBufferRef.current["web-fallback"] = `${trRef.current("terminal.runner.intro")}\r\n$ `;
@@ -896,7 +974,7 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
           useAppStore.getState().setActiveTerminalSession(null);
           redrawActiveSession();
           requestAnimationFrame(() => { if (visibleRef.current) termRef.current?.focus?.(); });
-          return;
+          return null;
         }
         const terminalSession: TerminalSessionInfo = {
           id: session.sessionId,
@@ -907,8 +985,10 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
           status: "running",
           createdAt: Date.now(),
           terminalMode: "pty",
+          sessionKind: options?.sessionKind ?? "user",
+          taskLabel: options?.taskLabel,
         };
-        if (!isCurrent()) return;
+        if (!isCurrent()) return null;
         useAppStore.getState().upsertTerminalSession(terminalSession);
         useAppStore.getState().setActiveTerminalSession(session.sessionId);
         requestAnimationFrame(() => {
@@ -916,6 +996,7 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
           const term = termRef.current;
           if (visibleRef.current) term?.focus?.();
         });
+        return session.sessionId;
       } else {
         const result = await sendClientCommandAwaitResult(
           {
@@ -923,11 +1004,11 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
             cwd,
             shell: shellProfile || "system",
             conversation_id: ownerConversationId,
-            workspace_root: useAppStore.getState().workingDirectory || undefined,
+            workspace_root: workspaceRoot || undefined,
           },
           "terminal.create",
         );
-        if (!isCurrent()) return;
+        if (!isCurrent()) return null;
         if (commandResultSucceeded(result)) {
           setStatusNotice(keyNotice("terminal.status.startingBackendShell"));
         } else {
@@ -943,12 +1024,14 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
           safeFit();
           if (visibleRef.current) termRef.current?.focus?.();
         });
+        return null;
       }
     } catch (error) {
-      if (!isCurrent()) return;
+      if (!isCurrent()) return null;
       setStatusNotice(keyNotice("terminal.status.startFailedWithError", { error: String(error) }));
       useAppStore.getState().setActiveTerminalSession(null);
       redrawActiveSession();
+      return null;
     } finally {
       creatingRef.current = false;
       if (mountedRef.current) setAutoCreating(false);
@@ -1810,7 +1893,9 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
   splitActiveTerminalRef.current = splitActiveTerminal;
 
   useImperativeHandle(ref, () => ({
-    create: createSession,
+    create: async (shellProfile) => {
+      await createSession(shellProfile);
+    },
     close: closeSession,
     refresh: () => refreshSessions(),
     clear: clearActiveTerminal,

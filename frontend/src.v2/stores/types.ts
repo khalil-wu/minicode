@@ -703,6 +703,8 @@ export interface TerminalSessionInfo {
   cleanupReason?: string;
   exitedAt?: number;
   terminalMode?: "pty" | "pipe";
+  sessionKind?: "user" | "task";
+  taskLabel?: string;
 }
 
 export interface TerminalRemovalFeedback {

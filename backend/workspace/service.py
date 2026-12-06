@@ -634,6 +634,11 @@ class WorkspaceService:
         if path == launch_path and target == launch_path:
             self.ensure_not_sensitive_file(root, operation=operation)
             return
+        if operation == "read":
+            tasks_path = root / ".vscode" / "tasks.json"
+            if path == tasks_path and target == tasks_path:
+                self.ensure_not_sensitive_file(root, operation=operation)
+                return
         self.ensure_not_sensitive_file(path, operation=operation, resolved_path=target)
         self.ensure_not_sensitive_file(target, operation=operation, resolved_path=target)
 

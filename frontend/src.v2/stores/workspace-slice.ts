@@ -437,11 +437,16 @@ export const createWorkspaceSlice: StateCreator<AppStore, [], [], WorkspaceSlice
       set((s) => {
         const currentConversationId = s.conversationId || "";
         const ownedSessions = currentConversationId
-          ? sessions.filter((session) => session.conversationId === currentConversationId).map((session) => ({
-            ...session,
-            rawShellTitle: session.rawShellTitle ?? s.terminalSessions.find((item) =>
-              item.id === session.id && item.conversationId === session.conversationId)?.rawShellTitle,
-          }))
+          ? sessions.filter((session) => session.conversationId === currentConversationId).map((session) => {
+            const existing = s.terminalSessions.find((item) =>
+              item.id === session.id && item.conversationId === session.conversationId);
+            return {
+              ...session,
+              rawShellTitle: session.rawShellTitle ?? existing?.rawShellTitle,
+              sessionKind: session.sessionKind ?? existing?.sessionKind,
+              taskLabel: session.taskLabel ?? existing?.taskLabel,
+            };
+          })
           : [];
         const savedActiveTerminalSessionId = currentConversationId
           ? s.conversationWorkbenchStates?.[currentConversationId]?.activeTerminalSessionId ?? null

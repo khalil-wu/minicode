@@ -21,6 +21,9 @@ export function terminalShellTitle(rawTitle: string | undefined, cwd: string): s
 }
 
 export function terminalSessionLabel(tr: Translate, session: TerminalSessionInfo, index: number, sessionCount: number): string {
+  if (session.sessionKind === "task" && session.taskLabel?.trim()) {
+    return `${tr("任务")}: ${session.taskLabel.trim()}`;
+  }
   const title = terminalShellTitle(session.rawShellTitle, session.cwd);
   if (title) return title;
   const cwd = session.cwd.trim();
