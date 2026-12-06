@@ -20,6 +20,12 @@ export const promotePrimarySourceFolder = (folders: readonly string[], target: s
   return [chosen, ...folders.filter((folder) => !workspaceRootsEqual(folder, chosen))];
 };
 export const projectOwnsWorkspace = (project: RecentWorkspaceProjection, root: string): boolean => projectWorkspaceRoots(project).some(folder => workspaceRootsEqual(folder, root));
+export const selectedWorkspaceProject = (
+  projects: readonly RecentWorkspaceProjection[],
+  projectId: string | null | undefined,
+  workspaceRoot: string,
+): RecentWorkspaceProjection | undefined => projects.find((project) => project.path === projectId)
+  ?? (workspaceRoot ? projects.find((project) => projectOwnsWorkspace(project, workspaceRoot)) : undefined);
 export const projectOwnsConversation = (project: RecentWorkspaceProjection, conversation: Pick<ConversationMeta, "projectId" | "worktreePath" | "workspaceRoot">): boolean => {
   if (conversation.projectId !== undefined && conversation.projectId !== null) {
     return workspaceRootsEqual(project.path, conversation.projectId);

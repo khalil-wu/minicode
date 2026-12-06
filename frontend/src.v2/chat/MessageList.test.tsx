@@ -7,6 +7,8 @@ import { useAppStore } from "../stores";
 import type { ChatMessage, WorkspaceGitState } from "../stores/types";
 import { fetchWorkspaceGitWorktree } from "../protocol/workspace";
 import { useWorkspaceGit } from "../hooks/useWorkspaceGit";
+import { invalidateProjectGitInventory } from "../hooks/useProjectGitInventory";
+import { fetchProjectGitInventory, type ProjectGitInventoryResponse } from "../protocol/project-git-inventory";
 import { ImagePreviewWorkspace } from "../components/image-preview/ImagePreviewWorkspace";
 import { ChatSearch } from "./ChatSearch";
 import { TranscriptSearchContext } from "./TranscriptSearchContext";
@@ -43,6 +45,11 @@ vi.mock("./chatSurfaceState", async (importOriginal) => {
 vi.mock("../protocol/workspace", async (importOriginal) => ({
   ...await importOriginal<typeof import("../protocol/workspace")>(),
   fetchWorkspaceGitWorktree: vi.fn(),
+}));
+
+vi.mock("../protocol/project-git-inventory", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../protocol/project-git-inventory")>(),
+  fetchProjectGitInventory: vi.fn(),
 }));
 
 const GitAwareHome = () => {
@@ -137,6 +144,8 @@ describe("MessageList cell UI", () => {
     releaseConversationReadingState("conv-message-list-other");
     localStorage.clear();
     vi.mocked(fetchWorkspaceGitWorktree).mockReset();
+    invalidateProjectGitInventory();
+    vi.mocked(fetchProjectGitInventory).mockReset().mockRejectedValue(new Error("Fixture inventory unavailable"));
     useAppStore.setState({
       conversationId: "conv-message-list-test",
       conversations: [{
@@ -2301,6 +2310,60 @@ describe("MessageList cell UI", () => {
     await act(async () => resolveOld({ is_git_repo: true, current_path: "/work/Old", current_branch: "main", is_worktree: false, worktrees: [] }));
     expect(useAppStore.getState().workspaceGit?.currentPath).toBe("/work/MiniCode");
     expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("我们应该在MiniCode中做些什么？");
+  });
+
+  it("HOME-GIT-INVENTORY: the selected project's inactive Git source uses the build title and the same picker label", async () => {
+    const projectPath = "/registered/project-id";
+    const roots = ["/work/non-git", "/work/repo/src"];
+    vi.mocked(fetchProjectGitInventory).mockResolvedValue({ project_path: projectPath, project_kind: "local", workspace_roots: roots,
+      origins: [{ dir: roots[1], root: "/work/repo", common_dir: "/work/repo/.git", origin_url: null }], unavailable_roots: [] });
+    useAppStore.setState({ conversationId: null, conversations: [], messages: [], workingDirectory: roots[0],
+      workspaceGit: { isGitRepo: false, branch: "", isWorktree: false, currentPath: roots[0] },
+      recentWorkspaces: [{ path: projectPath, name: "Source collection", projectType: "project", lastOpened: 1, named: true, sourceFolders: roots }] });
+    render(<MessageList />);
+    await waitFor(() => expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("你想让我们在 Source collection 中构建什么？"));
+    expect(screen.getByRole("button", { name: "Source collection" })).toBeTruthy();
+    expect(fetchProjectGitInventory).toHaveBeenCalledWith(projectPath, { forceRefresh: false });
+    expect(useAppStore.getState().workspaceGit?.isGitRepo).toBe(false);
+  });
+
+  it("HOME-GIT-INVENTORY: a late removed-source response cannot restore the previous build title", async () => {
+    const projectPath = "/registered/project-id";
+    const oldRoots = ["/work/non-git", "/work/repo"];
+    let resolveOld!: (result: ProjectGitInventoryResponse) => void;
+    vi.mocked(fetchProjectGitInventory).mockImplementationOnce(() => new Promise((resolve) => { resolveOld = resolve; }))
+      .mockResolvedValue({ project_path: projectPath, project_kind: "local", workspace_roots: [oldRoots[0]], origins: [], unavailable_roots: [] });
+    const project = { path: projectPath, name: "Source collection", projectType: "project", lastOpened: 1, named: true, sourceFolders: oldRoots };
+    useAppStore.setState({ conversationId: null, conversations: [], messages: [], workingDirectory: oldRoots[0],
+      workspaceGit: { isGitRepo: false, branch: "", isWorktree: false, currentPath: oldRoots[0] }, recentWorkspaces: [project] });
+    render(<MessageList />);
+    await waitFor(() => expect(fetchProjectGitInventory).toHaveBeenCalledTimes(1));
+    act(() => useAppStore.setState({ recentWorkspaces: [{ ...project, sourceFolders: [oldRoots[0]] }] }));
+    await waitFor(() => expect(fetchProjectGitInventory).toHaveBeenCalledTimes(2));
+    await act(async () => resolveOld({ project_path: projectPath, project_kind: "local", workspace_roots: oldRoots,
+      origins: [{ dir: oldRoots[1], root: oldRoots[1], common_dir: `${oldRoots[1]}/.git`, origin_url: null }], unavailable_roots: [] }));
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("我们应该在Source collection中做些什么？");
+  });
+
+  it("HOME-GIT-INVENTORY: a zero-source project uses its actual managed-root probe", async () => {
+    const root = "/app/projects/managed/workspace";
+    const projectPath = "/registered/managed-id";
+    vi.mocked(fetchProjectGitInventory).mockResolvedValue({ project_path: projectPath, project_kind: "local", workspace_roots: [root],
+      origins: [{ dir: root, root, common_dir: `${root}/.git`, origin_url: null }], unavailable_roots: [] });
+    useAppStore.setState({ conversationId: null, conversations: [], messages: [], workingDirectory: root, workspaceGit: null,
+      recentWorkspaces: [{ path: projectPath, name: "Managed project", projectType: "project", lastOpened: 1, named: true, sourceFolders: [], managedWorkspaceRoot: root }] });
+    render(<MessageList />);
+    await waitFor(() => expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("你想让我们在 Managed project 中构建什么？"));
+  });
+
+  it("HOME-GIT-INVENTORY: executor URI projects keep empty remote inventory and do not use the local-context fallback", () => {
+    const root = "file://executor/work/repo";
+    useAppStore.setState({ conversationId: null, conversations: [], messages: [], workingDirectory: root,
+      workspaceGit: { isGitRepo: true, branch: "main", isWorktree: false, currentPath: root },
+      recentWorkspaces: [{ path: root, name: "Remote project", projectType: "project", lastOpened: 1, sourceFolders: [root] }] });
+    render(<MessageList />);
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("我们应该在Remote project中做些什么？");
+    expect(fetchProjectGitInventory).not.toHaveBeenCalled();
   });
 
   it("HOME-GIT-CONTEXT: an unbound execution directory keeps the projectless greeting despite stale Git", () => {
