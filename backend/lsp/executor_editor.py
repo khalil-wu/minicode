@@ -23,6 +23,14 @@ _BUILTIN_LANGUAGE_EXTENSIONS: dict[str, str] = {
     "cpp": "cpp",
     "go": "go",
     "rust": "rs",
+    "typescript": "ts",
+    "typescriptreact": "tsx",
+    "javascript": "js",
+    "javascriptreact": "jsx",
+    "java": "java",
+    "kotlin": "kt",
+    "swift": "swift",
+    "latex": "tex",
 }
 _CLEANUP_WAIT_TIMEOUT_SECONDS = 2.0
 

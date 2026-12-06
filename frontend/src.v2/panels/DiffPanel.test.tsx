@@ -67,7 +67,7 @@ vi.mock("../overlays/DialogService", () => ({
 }));
 
 vi.mock("../lib/monaco-colorize", () => ({
-  guessLanguageFromPath: () => "python",
+  guessLanguageFromPath: (path?: string) => (path && /\.[cm]?tsx?$/i.test(path) ? "typescript" : "python"),
   extractFilePathFromDiff: () => "src/app.py",
   useColorizedLines: (lines: Array<{ kind: string; text: string }>) =>
     lines.map((line) => `<span data-testid="syntax-${line.kind}">${line.text}</span>`),
@@ -2420,6 +2420,251 @@ describe("Source ordinary Diff annotations", () => {
     } finally {
       listSpy.mockRestore();
       setDiffViewPreference("filesVisible", false);
+    }
+  });
+
+  it("AUDIT261205-FE-008/009/010: DiffPanel routes TS to real LSP, blocks stale async navigation on close/replace/file-switch, and loads cross-file reference previews", async () => {
+    const apiMod = await import("../protocol/api");
+    const openWorkspace = await import("../workspace/openWorkspaceFolder");
+    const openSourceSpy = vi.spyOn(openWorkspace, "openWorkspaceSourceFile").mockImplementation(() => {});
+
+    const tsPatch = [
+      "diff --git a/src/app.ts b/src/app.ts",
+      "@@ -1,2 +1,3 @@",
+      ' import { User, formatName as fmt } from "./lib";',
+      '+const user: User = { id: "1" };',
+      "+const out = fmt(user.id);",
+    ].join("\n");
+    const pyPatch = [
+      "diff --git a/src/service.py b/src/service.py",
+      "@@ -1,1 +1,2 @@",
+      " from other import compute_total",
+      "+result = compute_total(items)",
+    ].join("\n");
+
+    type DeferredLsp = {
+      method: string;
+      language: string;
+      signal?: AbortSignal;
+      resolve: (res: Response) => void;
+    };
+    const pendingLsp: DeferredLsp[] = [];
+    const fetchSpy = vi.spyOn(apiMod, "fetchWithTimeout").mockImplementation((input, init) => {
+      const url = String(input);
+      if (url.includes("/api/workspace/preview") || url.includes("/api/workspace/browser-preview")) {
+        if (url.includes("other.py")) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                path: "src/other.py",
+                file_name: "other.py",
+                kind: "text",
+                media_type: "text/plain",
+                truncated: false,
+                content: "def compute_total(items):\n    return sum(items)\ncompute_total = wrap(compute_total)\nvalue = compute_total(items)\n",
+              }),
+              { status: 200 },
+            ),
+          );
+        }
+        if (url.includes("broken.py")) {
+          return Promise.resolve(new Response("Forbidden", { status: 403 }));
+        }
+        if (url.includes("app.ts")) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                path: "src/app.ts",
+                file_name: "app.ts",
+                kind: "text",
+                media_type: "text/plain",
+                truncated: false,
+                content: 'import { User, formatName as fmt } from "./lib";\nconst user: User = { id: "1" };\nconst out = fmt(user.id);\n',
+              }),
+              { status: 200 },
+            ),
+          );
+        }
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              path: "src/service.py",
+              file_name: "service.py",
+              kind: "text",
+              media_type: "text/plain",
+              truncated: false,
+              content: "from other import compute_total\nresult = compute_total(items)\n",
+            }),
+            { status: 200 },
+          ),
+        );
+      }
+      if (url.includes("/api/workspace/language")) {
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          method?: string;
+          documents?: Array<{ language?: string }>;
+        };
+        return new Promise<Response>((resolve) => {
+          pendingLsp.push({
+            method: String(body.method ?? ""),
+            language: String(body.documents?.[0]?.language ?? ""),
+            signal: init?.signal ?? undefined,
+            resolve,
+          });
+        });
+      }
+      return Promise.resolve(new Response("{}", { status: 200 }));
+    });
+
+    try {
+      useAppStore.setState({
+        workingDirectory: "/workspace",
+        diffReview: {
+          requestId: "diff-fe-008-009-010",
+          toolName: "edit_file",
+          workspaceRoot: "/workspace",
+          diff: tsPatch,
+          files: [{ path: "src/app.ts", patch: tsPatch, additions: 2, deletions: 0 }],
+          selectedPath: "src/app.ts",
+          status: "viewing",
+          mode: "view",
+          fileDecisions: {},
+          lineComments: [],
+        },
+      });
+      const view = render(<DiffPanel />);
+      const addedRows = view.container.querySelectorAll<HTMLElement>('.mc-diff-code-row[data-diff-kind="add"] .mc-diff-code-content');
+      expect(addedRows.length).toBeGreaterThanOrEqual(2);
+
+      // 1. FE-008 + FE-009: TS diff line hits real backend `/api/workspace/language`, then closing aborts & blocks stale jump
+      fireEvent.contextMenu(addedRows[0]);
+      fireEvent.click(await screen.findByRole("menuitem", { name: "转到类型定义" }));
+      await waitFor(() => expect(pendingLsp).toHaveLength(1));
+      expect(pendingLsp[0].language).toBe("typescript");
+      expect(pendingLsp[0].method).toBe("typeDefinition");
+
+      const loadingPanel = await screen.findByTestId("file-viewer-lsp-panel");
+      fireEvent.click(within(loadingPanel).getByRole("button", { name: "关闭代码导航" }));
+      expect(screen.queryByTestId("file-viewer-lsp-panel")).toBeNull();
+      expect(pendingLsp[0].signal?.aborted).toBe(true);
+
+      await act(async () => {
+        pendingLsp[0].resolve(
+          new Response(
+            JSON.stringify({
+              status: "success",
+              result: [{ uri: "file:///workspace/src/lib.ts", range: { start: { line: 0, character: 17 }, end: { line: 0, character: 21 } } }],
+            }),
+            { status: 200 },
+          ),
+        );
+        await Promise.resolve();
+      });
+      expect(screen.queryByTestId("file-viewer-lsp-panel")).toBeNull();
+      expect(openSourceSpy).not.toHaveBeenCalled();
+
+      // 2. FE-009: Slow query A -> replaced by query B -> B completes first -> late A single definition must NOT override or jump
+      fireEvent.contextMenu(addedRows[0]);
+      fireEvent.click(await screen.findByRole("menuitem", { name: "转到定义" }));
+      await waitFor(() => expect(pendingLsp).toHaveLength(2));
+      const slowA = pendingLsp[1];
+
+      fireEvent.contextMenu(addedRows[1]);
+      fireEvent.click(await screen.findByRole("menuitem", { name: "查找所有引用" }));
+      await waitFor(() => expect(pendingLsp).toHaveLength(3));
+      const fastB = pendingLsp[2];
+      expect(slowA.signal?.aborted).toBe(true);
+
+      await act(async () => {
+        fastB.resolve(
+          new Response(
+            JSON.stringify({
+              status: "success",
+              result: [
+                {
+                  uri: "file:///workspace/src/app.ts",
+                  range: { start: { line: 2, character: 12 }, end: { line: 2, character: 15 } },
+                  referenceType: "call",
+                },
+              ],
+            }),
+            { status: 200 },
+          ),
+        );
+      });
+      const panelAfterB = await screen.findByTestId("file-viewer-lsp-panel");
+      expect(within(panelAfterB).getByRole("tab", { name: /调用 \(1\)/ })).toBeTruthy();
+
+      await act(async () => {
+        slowA.resolve(
+          new Response(
+            JSON.stringify({
+              status: "success",
+              result: [{ uri: "file:///workspace/src/stale.ts", range: { start: { line: 0, character: 0 }, end: { line: 0, character: 4 } } }],
+            }),
+            { status: 200 },
+          ),
+        );
+        await Promise.resolve();
+      });
+      expect(openSourceSpy).not.toHaveBeenCalled();
+      expect(within(screen.getByTestId("file-viewer-lsp-panel")).getByRole("tab", { name: /调用 \(1\)/ })).toBeTruthy();
+
+      // 3. FE-009 file switch + FE-010 cross-file preview hydration in DiffPanel
+      act(() => {
+        useAppStore.setState({
+          diffReview: {
+            requestId: "diff-fe-010-py",
+            toolName: "edit_file",
+            workspaceRoot: "/workspace",
+            diff: pyPatch,
+            files: [{ path: "src/service.py", patch: pyPatch, additions: 1, deletions: 0 }],
+            selectedPath: "src/service.py",
+            status: "viewing",
+            mode: "view",
+            fileDecisions: {},
+            lineComments: [],
+          },
+        });
+      });
+      await waitFor(() => expect(screen.queryByTestId("file-viewer-lsp-panel")).toBeNull());
+
+      const pyRow = view.container.querySelector<HTMLElement>('.mc-diff-code-row[data-diff-kind="add"] .mc-diff-code-content');
+      expect(pyRow).toBeTruthy();
+      fireEvent.contextMenu(pyRow!);
+      fireEvent.click(await screen.findByRole("menuitem", { name: "查找所有引用" }));
+      await waitFor(() => expect(pendingLsp).toHaveLength(4));
+
+      await act(async () => {
+        pendingLsp[3].resolve(
+          new Response(
+            JSON.stringify({
+              status: "success",
+              result: [
+                { uri: "file:///workspace/src/other.py", range: { start: { line: 0, character: 4 }, end: { line: 0, character: 17 } } },
+                { uri: "file:///workspace/src/other.py", range: { start: { line: 2, character: 0 }, end: { line: 2, character: 13 } } },
+                { uri: "file:///workspace/src/other.py", range: { start: { line: 3, character: 8 }, end: { line: 3, character: 21 } } },
+                { uri: "file:///workspace/src/broken.py", range: { start: { line: 0, character: 0 }, end: { line: 0, character: 13 } } },
+              ],
+            }),
+            { status: 200 },
+          ),
+        );
+      });
+
+      const pyPanel = await screen.findByTestId("file-viewer-lsp-panel");
+      await waitFor(() => expect(within(pyPanel).getByRole("tab", { name: /定义 \(1\)/ })).toBeTruthy());
+      expect(within(pyPanel).getByRole("tab", { name: /写入 \(1\)/ })).toBeTruthy();
+      expect(within(pyPanel).getByRole("tab", { name: /调用 \(1\)/ })).toBeTruthy();
+      expect(within(pyPanel).getByRole("tab", { name: /读取 \(0\)/ })).toBeTruthy();
+      expect(pyPanel.textContent).toContain("def compute_total(items):");
+      expect(pyPanel.textContent).toContain("value = compute_total(items)");
+      expect(pyPanel.textContent).toContain("预览不可用");
+      expect(pyPanel.querySelectorAll("mark.mc-file-viewer-lsp-match")).toHaveLength(3);
+      view.unmount();
+    } finally {
+      fetchSpy.mockRestore();
+      openSourceSpy.mockRestore();
     }
   });
 });

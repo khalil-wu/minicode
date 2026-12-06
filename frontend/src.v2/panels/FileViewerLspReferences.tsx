@@ -1,9 +1,28 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { AlertTriangle, MessageSquare, X } from "../lib/icons";
 import { useI18n } from "../i18n";
-import type { LspLocationEntry, LspNavMethod, LspReferenceFilter } from "./file-viewer-extras";
+import type {
+  LspLocationEntry,
+  LspNavMethod,
+  LspQueryStatus,
+  LspReferenceFilter,
+} from "./file-viewer-extras";
 
 const FILTERS: readonly LspReferenceFilter[] = ["all", "definition", "read", "write", "calls"];
+
+function localizedStatusNotice(status: LspQueryStatus | undefined, warning: string | undefined, isEn: boolean): string {
+  if (status === "unconfigured") {
+    return isEn
+      ? "References may be missing because this file isn't part of a configured project."
+      : "此文件未归属已配置的项目，引用结果可能不完整。";
+  }
+  if (status === "incomplete") {
+    return isEn
+      ? "The language server reported a problem. Results may be incomplete."
+      : "语言服务器报告了异常，结果可能不完整。";
+  }
+  return warning || "";
+}
 
 export function FileViewerLspReferences({
   method,
@@ -11,6 +30,8 @@ export function FileViewerLspReferences({
   language,
   loading,
   error,
+  status,
+  warning,
   locations,
   onSelectLocation,
   onFixInChat,
@@ -21,6 +42,8 @@ export function FileViewerLspReferences({
   language: string;
   loading: boolean;
   error: string;
+  status?: LspQueryStatus;
+  warning?: string;
   locations: LspLocationEntry[];
   onSelectLocation: (entry: LspLocationEntry) => void;
   onFixInChat: () => void;
@@ -29,6 +52,10 @@ export function FileViewerLspReferences({
   const { locale } = useI18n();
   const isEn = locale === "en-US";
   const [filter, setFilter] = useState<LspReferenceFilter>("all");
+
+  useEffect(() => {
+    setFilter("all");
+  }, [method, symbolName]);
 
   const filterLabel = (kind: LspReferenceFilter): string => {
     const map: Record<LspReferenceFilter, [string, string]> = {
@@ -56,7 +83,11 @@ export function FileViewerLspReferences({
       write: 0,
       calls: 0,
     };
-    for (const loc of locations) map[loc.kind] += 1;
+    for (const loc of locations) {
+      if (loc.kind) {
+        map[loc.kind] += 1;
+      }
+    }
     return map;
   }, [locations]);
 
@@ -65,11 +96,48 @@ export function FileViewerLspReferences({
     [locations, filter],
   );
 
+  const statusNotice = !error ? localizedStatusNotice(status, warning, isEn) : "";
+
+  const renderSnippet = (entry: LspLocationEntry) => {
+    if (entry.previewStatus === "loading") {
+      return (
+        <code className="mc-file-viewer-lsp-snippet" data-preview-status="loading">
+          {isEn ? "Loading preview…" : "正在加载预览…"}
+        </code>
+      );
+    }
+    if (entry.previewStatus === "unavailable" || entry.preview === null) {
+      return (
+        <code className="mc-file-viewer-lsp-snippet" data-preview-status="unavailable">
+          {isEn ? "Preview unavailable" : "预览不可用"}
+        </code>
+      );
+    }
+    const preview = entry.preview;
+    if (preview && preview.highlightEnd > preview.highlightStart) {
+      return (
+        <code className="mc-file-viewer-lsp-snippet" data-preview-status="ready">
+          {preview.text.slice(0, preview.highlightStart)}
+          <mark className="mc-file-viewer-lsp-match">
+            {preview.text.slice(preview.highlightStart, preview.highlightEnd)}
+          </mark>
+          {preview.text.slice(preview.highlightEnd)}
+        </code>
+      );
+    }
+    return (
+      <code className="mc-file-viewer-lsp-snippet" data-preview-status="ready">
+        {preview?.text ?? entry.snippet}
+      </code>
+    );
+  };
+
   return (
     <section
       className="mc-file-viewer-lsp-panel"
       aria-label={isEn ? "Code navigation results" : "代码导航结果"}
       data-testid="file-viewer-lsp-panel"
+      data-lsp-query-status={status}
       onKeyDown={(event) => {
         if (event.key === "Tab") {
           event.preventDefault();
@@ -93,7 +161,7 @@ export function FileViewerLspReferences({
       </header>
 
       {error && (
-        <div className="mc-file-viewer-lsp-error" role="alert">
+        <div className="mc-file-viewer-lsp-error" role="alert" data-lsp-query-status={status}>
           <AlertTriangle size={14} aria-hidden="true" />
           <span>{error}</span>
           <button
@@ -109,6 +177,13 @@ export function FileViewerLspReferences({
 
       {!error && (
         <>
+          {statusNotice && (
+            <div className="mc-file-viewer-lsp-state" role="status" data-lsp-query-status={status}>
+              <AlertTriangle size={13} aria-hidden="true" />
+              <span>{statusNotice}</span>
+            </div>
+          )}
+
           <div className="mc-file-viewer-lsp-filters" role="tablist" aria-label={isEn ? "Reference filter" : "引用分类筛选"}>
             {FILTERS.map((kind) => (
               <button
@@ -141,11 +216,24 @@ export function FileViewerLspReferences({
                 key={entry.id}
                 type="button"
                 className="mc-file-viewer-lsp-row"
+                data-location-result="true"
+                data-preview-status={entry.previewStatus}
+                aria-label={
+                  isEn
+                    ? `Open ${entry.relativePath}, line ${entry.line}, column ${entry.column}`
+                    : `打开 ${entry.relativePath} 第 ${entry.line} 行第 ${entry.column} 列`
+                }
                 onClick={() => onSelectLocation(entry)}
               >
-                <span className="mc-file-viewer-lsp-kind" data-kind={entry.kind}>{filterLabel(entry.kind)}</span>
-                <span className="mc-file-viewer-lsp-path">{entry.relativePath}:{entry.line}</span>
-                <code className="mc-file-viewer-lsp-snippet">{entry.snippet}</code>
+                {entry.kind && (
+                  <span className="mc-file-viewer-lsp-kind" data-kind={entry.kind}>
+                    {filterLabel(entry.kind)}
+                  </span>
+                )}
+                <span className="mc-file-viewer-lsp-path" title={entry.path}>
+                  {entry.relativePath}:{entry.line}
+                </span>
+                {renderSnippet(entry)}
               </button>
             ))}
           </div>

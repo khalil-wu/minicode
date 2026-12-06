@@ -1,8 +1,9 @@
 import { apiBase, authHeaders, errorMessageFromResponseText, fetchWithTimeout } from "../protocol/api";
 import { appendWorkspaceOwner, workspaceRequestOwner } from "../protocol/workspace-owner";
-import { searchWorkspaceText } from "../protocol/workspace-search";
+import { readFileWorkspacePreview } from "../protocol/file-workspace";
 import { normalizeWorkspacePath } from "../lib/workspace-path";
 import { runtime } from "../desktop/runtime";
+import type { WorkspaceFileOwner } from "../stores/types";
 
 export interface ParsedDelimitedTable {
   headers: string[];
@@ -278,9 +279,32 @@ export function describeUnsupportedBinaryFile(filePath: string, mediaType: strin
     : "不支持应用内预览。此文件是二进制文件，无法提取可显示文本。";
 }
 
-export type LspReferenceFilter = "all" | "definition" | "read" | "write" | "calls";
+export type LspReferenceKind = "definition" | "read" | "write" | "calls";
+export type LspReferenceFilter = "all" | LspReferenceKind;
 export type LspNavMethod = "definition" | "typeDefinition" | "implementation" | "references";
-export type FileViewerLspStatus = "ready" | "indexing" | "unavailable";
+export type FileViewerLspStatus = "ready" | "indexing" | "paused" | "unavailable" | "unsupported";
+export type LspQueryStatus =
+  | "success"
+  | "unconfigured"
+  | "incomplete"
+  | "paused"
+  | "unavailable"
+  | "unsupported"
+  | "timeout"
+  | "cancelled"
+  | "error";
+export type LspRawReferenceType = "declaration" | "write" | "call" | "read";
+
+export interface LspLocationRange {
+  start: { line: number; character: number };
+  end: { line: number; character: number };
+}
+
+export interface LspSnippetPreview {
+  text: string;
+  highlightStart: number;
+  highlightEnd: number;
+}
 
 export interface LspLocationEntry {
   id: string;
@@ -288,17 +312,36 @@ export interface LspLocationEntry {
   relativePath: string;
   line: number;
   column: number;
+  endLine: number;
+  endColumn: number;
+  range: LspLocationRange;
   snippet: string;
-  kind: Exclude<LspReferenceFilter, "all">;
+  preview?: LspSnippetPreview | null;
+  previewStatus: "ready" | "loading" | "unavailable";
+  kind?: LspReferenceKind;
+  referenceType?: LspRawReferenceType;
 }
 
-const BACKEND_BUILTIN_LSP_LANGUAGES = new Set(["python", "yaml", "c", "cpp", "go", "rust"]);
-const TS_JS_LANGUAGES = new Set(["typescript", "typescriptreact", "javascript", "javascriptreact"]);
+const BACKEND_BUILTIN_LSP_LANGUAGES = new Set([
+  "python",
+  "yaml",
+  "c",
+  "cpp",
+  "go",
+  "rust",
+  "typescript",
+  "typescriptreact",
+  "javascript",
+  "javascriptreact",
+  "java",
+  "kotlin",
+  "swift",
+  "latex",
+]);
 
-export function getLanguageServerMode(language: string): "backend" | "frontend_ts" | "unsupported" {
+export function getLanguageServerMode(language: string): "backend" | "unsupported" {
   const normalized = (language || "").trim().toLowerCase();
   if (BACKEND_BUILTIN_LSP_LANGUAGES.has(normalized)) return "backend";
-  if (TS_JS_LANGUAGES.has(normalized)) return "frontend_ts";
   return "unsupported";
 }
 
@@ -365,13 +408,6 @@ export function resolveIdentifierFromMouseEvent(
   event: { clientX: number; clientY: number; target: EventTarget | null; currentTarget?: EventTarget | null },
   lineText: string,
 ): { name: string; character: number } | null {
-  const sel = typeof window !== "undefined" ? window.getSelection() : null;
-  const selText = sel?.toString().trim() || "";
-  if (selText && /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(selText)) {
-    const idx = lineText.indexOf(selText);
-    if (idx >= 0) return { name: selText, character: idx };
-  }
-
   const currentEl = event.currentTarget instanceof Element ? event.currentTarget : null;
   const targetEl = event.target instanceof Element
     ? event.target
@@ -382,6 +418,21 @@ export function resolveIdentifierFromMouseEvent(
     currentEl?.querySelector("code, [data-diff-text]")
     ?? targetEl?.closest("code, [data-diff-text]")
     ?? currentEl;
+
+  const sel = typeof window !== "undefined" ? window.getSelection() : null;
+  const selText = sel?.toString().trim() || "";
+  if (selText && /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(selText)) {
+    if (codeContainer && sel && sel.rangeCount > 0) {
+      const selRange = sel.getRangeAt(0);
+      const exactOffset = textOffsetWithinContainer(codeContainer, selRange.startContainer, selRange.startOffset);
+      if (exactOffset !== null) {
+        const hit = extractIdentifierAtOffset(lineText, exactOffset);
+        if (hit && hit.name === selText) return hit;
+      }
+    }
+    const idx = lineText.indexOf(selText);
+    if (idx >= 0) return { name: selText, character: idx };
+  }
 
   if (codeContainer && typeof document !== "undefined" && (event.clientX > 0 || event.clientY > 0)) {
     const docWithCaret = document as Document & {
@@ -428,9 +479,133 @@ export function resolveIdentifierFromMouseEvent(
   return firstPreferredIdentifierInLine(lineText);
 }
 
-export function classifyReferenceKind(snippet: string, symbolName = ""): Exclude<LspReferenceFilter, "all"> {
+export function mapLspReferenceType(raw: unknown): LspReferenceKind | undefined {
+  if (typeof raw !== "string") return undefined;
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === "declaration" || normalized === "definition") return "definition";
+  if (normalized === "write") return "write";
+  if (normalized === "call" || normalized === "calls") return "calls";
+  if (normalized === "read") return "read";
+  return undefined;
+}
+
+function normalizeRawReferenceType(raw: unknown): LspRawReferenceType | undefined {
+  if (typeof raw !== "string") return undefined;
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === "declaration" || normalized === "definition") return "declaration";
+  if (normalized === "write") return "write";
+  if (normalized === "call" || normalized === "calls") return "call";
+  if (normalized === "read") return "read";
+  return undefined;
+}
+
+const PREVIEW_MAX_LENGTH = 512;
+
+/**
+ * Extract a displayable code preview window and exact highlight range on a source line
+ * (matching Codex Desktop 674193 `en()` with 512-char cap and UTF-16 surrogate pair safety).
+ */
+export function buildLspSnippetPreview(lineText: string, range: LspLocationRange): LspSnippetPreview {
+  const cleanLine = lineText.replace(/\r$/, "");
+  const firstNonWs = Math.max(0, cleanLine.search(/\S/u));
+  const rawStart = Math.max(0, Math.min(range.start.character, cleanLine.length));
+  let rawEnd = range.end.line === range.start.line
+    ? Math.max(rawStart, Math.min(range.end.character, cleanLine.length))
+    : Math.min(cleanLine.length, rawStart + 1);
+  if (rawEnd <= rawStart && rawStart < cleanLine.length) {
+    let cursor = rawStart;
+    while (cursor < cleanLine.length && /[A-Za-z0-9_$]/.test(cleanLine[cursor])) cursor += 1;
+    rawEnd = cursor > rawStart ? cursor : Math.min(cleanLine.length, rawStart + 1);
+  }
+  let sliceStart = rawEnd - firstNonWs <= PREVIEW_MAX_LENGTH
+    ? Math.min(firstNonWs, rawStart)
+    : Math.max(0, rawStart - 24);
+  if (/[\uDC00-\uDFFF]/u.test(cleanLine.charAt(sliceStart)) && sliceStart > 0) {
+    sliceStart -= 1;
+  }
+  let sliceEnd = Math.min(cleanLine.length, sliceStart + PREVIEW_MAX_LENGTH);
+  if (sliceEnd > sliceStart && /[\uD800-\uDBFF]/u.test(cleanLine.charAt(sliceEnd - 1))) {
+    sliceEnd -= 1;
+  }
+  const text = cleanLine.slice(sliceStart, sliceEnd);
+  const highlightStart = Math.max(0, Math.min(rawStart - sliceStart, text.length));
+  const highlightEnd = Math.max(highlightStart, Math.min(rawEnd - sliceStart, text.length));
+  return { text, highlightStart, highlightEnd };
+}
+
+/**
+ * Position-aware reference classification for real source code lines when a language
+ * server returns plain LSP `{ uri, range }` without semantic `referenceType`.
+ * Evaluates the exact `[start, end)` token span rather than scanning the whole line,
+ * so multiple occurrences on the same line (e.g. `x = compute(x) + compute(1)`) are
+ * classified individually.
+ */
+export function classifyReferenceKindAtRange(
+  lineText: string,
+  range: LspLocationRange,
+  symbolName = "",
+): LspReferenceKind {
+  const cleanLine = lineText.replace(/\r$/, "");
+  const startCol = Math.max(0, Math.min(range.start.character, cleanLine.length));
+  let endCol = range.end.line === range.start.line
+    ? Math.max(startCol, Math.min(range.end.character, cleanLine.length))
+    : startCol;
+  if (endCol <= startCol) {
+    let cursor = startCol;
+    while (cursor < cleanLine.length && /[A-Za-z0-9_$]/.test(cleanLine[cursor])) cursor += 1;
+    endCol = cursor > startCol ? cursor : Math.min(cleanLine.length, startCol + symbolName.length);
+  }
+
+  const prefix = cleanLine.slice(0, startCol);
+  const suffix = cleanLine.slice(endCol);
+
+  // 1. Explicit declaration / definition introducer immediately preceding the token
+  if (
+    /(?:^|[;{]\s*)(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?(?:function\s*\*?|class|interface|type|enum|def|struct|trait|fn|func|const|let|var|val)\s+$/.test(prefix)
+  ) {
+    return "definition";
+  }
+  // Class / object method definition: `  async foo(x: number): void {`
+  if (
+    /^\s*(?:(?:public|private|protected|static|readonly|override|abstract|async|get|set)\s+)*(?:\*\s*)?$/.test(prefix)
+    && /^\s*(?:<[^>()]*>)?\s*\([^)]*\)\s*(?::[^{;]+)?\{/.test(suffix)
+  ) {
+    return "definition";
+  }
+
+  // 2. Write / assignment / mutation at this exact occurrence
+  if (
+    /^\s*(?:=(?!=|>)|\+=|-=|\*=|\/=|%=|&=|\|=|\^=|<<=|>>=|\?\?=|\|\|=|&&=|:=|\+\+|--)/.test(suffix)
+    || /(?:\+\+|--)\s*$/.test(prefix)
+    || (/^\s*$/.test(prefix) && /^\s*:\s*[^=;{)]+=\s*(?!=|>)/.test(suffix))
+  ) {
+    return "write";
+  }
+
+  // 3. Direct or generic call expression at this exact occurrence
+  if (/^\s*(?:<[^>()]*>\s*)?\(/.test(suffix)) {
+    return "calls";
+  }
+
+  return "read";
+}
+
+export function classifyReferenceKind(snippet: string, symbolName = ""): LspReferenceKind {
   const trimmed = snippet.trim();
   const escaped = symbolName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  if (escaped) {
+    const match = new RegExp(`\\b${escaped}\\b`).exec(trimmed);
+    if (match) {
+      return classifyReferenceKindAtRange(
+        trimmed,
+        {
+          start: { line: 0, character: match.index },
+          end: { line: 0, character: match.index + match[0].length },
+        },
+        symbolName,
+      );
+    }
+  }
 
   const isDeclarationLine =
     /^(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(?:function|class|interface|type|enum|def|struct|trait|fn|pub\s+fn|pub\s+struct|func)\b/.test(trimmed)
@@ -438,7 +613,6 @@ export function classifyReferenceKind(snippet: string, symbolName = ""): Exclude
 
   if (isDeclarationLine) {
     if (!escaped || new RegExp(`\\b${escaped}\\b`).test(trimmed)) {
-      // Distinguish `const x = targetFn()` (call) from `const targetFn = () => ...` (definition)
       if (!escaped || new RegExp(`^(?:export\\s+)?(?:default\\s+)?(?:declare\\s+)?(?:abstract\\s+)?(?:async\\s+)?(?:function|class|interface|type|enum|def|struct|trait|fn|pub\\s+fn|pub\\s+struct|func|const|let|var)\\s+(?:\\*\\s*)?${escaped}\\b`).test(trimmed)) {
         return "definition";
       }
@@ -448,7 +622,7 @@ export function classifyReferenceKind(snippet: string, symbolName = ""): Exclude
   if (
     escaped
     && (
-      new RegExp(`\\b${escaped}\\s*(?:=(?!=)|\\+=|-=|\\*=|\\/=|\\+\\+|--)`).test(trimmed)
+      new RegExp(`\\b${escaped}\\s*(?:=(?!=|>)|\\+=|-=|\\*=|\\/=|\\+\\+|--)`).test(trimmed)
       || new RegExp(`(?:\\+\\+|--)\\s*${escaped}\\b`).test(trimmed)
     )
   ) {
@@ -497,30 +671,197 @@ export function normalizeLspLocations(
       : typeof record.targetUri === "string"
         ? record.targetUri
         : "";
-    const range = (record.range ?? record.targetSelectionRange ?? record.targetRange) as
-      | { start?: { line?: number; character?: number } }
+    const rawRange = (record.range ?? record.targetSelectionRange ?? record.targetRange) as
+      | { start?: { line?: number; character?: number }; end?: { line?: number; character?: number } }
       | undefined;
-    if (!uri || !range?.start) continue;
+    if (!uri || !rawRange?.start) continue;
+    const startLine = Math.max(0, Number(rawRange.start.line ?? 0));
+    const startChar = Math.max(0, Number(rawRange.start.character ?? 0));
+    const endLineZero = rawRange.end ? Math.max(startLine, Number(rawRange.end.line ?? startLine)) : startLine;
+    const endChar = rawRange.end ? Math.max(0, Number(rawRange.end.character ?? startChar)) : startChar;
+    const range: LspLocationRange = {
+      start: { line: startLine, character: startChar },
+      end: { line: endLineZero, character: endChar },
+    };
     const path = normalizeWorkspacePath(fileUriToLocalPath(uri));
-    const line = Math.max(1, Number(range.start.line ?? 0) + 1);
-    const column = Math.max(1, Number(range.start.character ?? 0) + 1);
+    const line = startLine + 1;
+    const column = startChar + 1;
+    const endLine = endLineZero + 1;
+    const endColumn = endChar + 1;
     const relativePath = rootNorm && path.toLowerCase().startsWith(`${rootNorm.toLowerCase()}/`)
       ? path.slice(rootNorm.length + 1)
       : path;
-    const snippet = path.toLowerCase() === currentNorm.toLowerCase()
-      ? (currentLines[line - 1] ?? "").trim()
-      : `${relativePath}:${line}`;
+    const rawRefType = normalizeRawReferenceType(record.referenceType);
+    const serverKind = mapLspReferenceType(record.referenceType);
+    const isCurrentFile = path.toLowerCase() === currentNorm.toLowerCase();
+    const inlineLineText = typeof record.lineText === "string" ? record.lineText : undefined;
+
+    if (isCurrentFile) {
+      const sourceLine = currentLines[line - 1];
+      if (sourceLine !== undefined) {
+        const preview = buildLspSnippetPreview(sourceLine, range);
+        results.push({
+          id: `${path}:${line}:${column}:${results.length}`,
+          path,
+          relativePath,
+          line,
+          column,
+          endLine,
+          endColumn,
+          range,
+          snippet: preview.text,
+          preview,
+          previewStatus: "ready",
+          kind: serverKind ?? classifyReferenceKindAtRange(sourceLine, range, symbolName),
+          ...(rawRefType ? { referenceType: rawRefType } : {}),
+        });
+      } else {
+        results.push({
+          id: `${path}:${line}:${column}:${results.length}`,
+          path,
+          relativePath,
+          line,
+          column,
+          endLine,
+          endColumn,
+          range,
+          snippet: "",
+          preview: null,
+          previewStatus: "unavailable",
+          ...(serverKind ? { kind: serverKind } : {}),
+          ...(rawRefType ? { referenceType: rawRefType } : {}),
+        });
+      }
+      continue;
+    }
+
+    if (inlineLineText !== undefined) {
+      const preview = buildLspSnippetPreview(inlineLineText, range);
+      results.push({
+        id: `${path}:${line}:${column}:${results.length}`,
+        path,
+        relativePath,
+        line,
+        column,
+        endLine,
+        endColumn,
+        range,
+        snippet: preview.text,
+        preview,
+        previewStatus: "ready",
+        kind: serverKind ?? classifyReferenceKindAtRange(inlineLineText, range, symbolName),
+        ...(rawRefType ? { referenceType: rawRefType } : {}),
+      });
+      continue;
+    }
+
+    // Cross-file location without inline source text: keep preview pending and NEVER
+    // fabricate `${relativePath}:${line}` as a code snippet or default unknown kind to `read`.
     results.push({
       id: `${path}:${line}:${column}:${results.length}`,
       path,
       relativePath,
       line,
       column,
-      snippet,
-      kind: classifyReferenceKind(snippet, symbolName),
+      endLine,
+      endColumn,
+      range,
+      snippet: "",
+      preview: undefined,
+      previewStatus: "loading",
+      ...(serverKind ? { kind: serverKind } : {}),
+      ...(rawRefType ? { referenceType: rawRefType } : {}),
     });
   }
   return results;
+}
+
+const CROSS_FILE_PREVIEW_CONCURRENCY = 4;
+
+/**
+ * Load real source code previews for cross-file LSP locations grouped by unique target file
+ * with bounded concurrency (4) and AbortSignal cancellation (matching Codex 674193 `Z`).
+ * Classifies unknown locations from the real code line at their exact range; on read failure
+ * marks `previewStatus: "unavailable"` without fabricating a snippet or bogus `read` kind.
+ */
+export async function hydrateCrossFileLspPreviews(options: {
+  locations: LspLocationEntry[];
+  owner: WorkspaceFileOwner;
+  symbolName?: string;
+  signal?: AbortSignal;
+  concurrency?: number;
+  onProgress?: (updated: LspLocationEntry[]) => void;
+}): Promise<LspLocationEntry[]> {
+  const pendingIndicesByFile = new Map<string, { targetPath: string; indices: number[] }>();
+  options.locations.forEach((entry, idx) => {
+    if (entry.previewStatus !== "loading") return;
+    const key = entry.path.toLowerCase();
+    const existing = pendingIndicesByFile.get(key);
+    if (existing) {
+      existing.indices.push(idx);
+    } else {
+      pendingIndicesByFile.set(key, { targetPath: entry.path, indices: [idx] });
+    }
+  });
+
+  if (pendingIndicesByFile.size === 0 || options.signal?.aborted) {
+    return options.locations;
+  }
+
+  const current = [...options.locations];
+  const queue = Array.from(pendingIndicesByFile.values());
+  const concurrency = Math.max(1, Math.min(options.concurrency ?? CROSS_FILE_PREVIEW_CONCURRENCY, queue.length));
+  let cursor = 0;
+
+  const worker = async () => {
+    while (cursor < queue.length) {
+      if (options.signal?.aborted) return;
+      const item = queue[cursor];
+      cursor += 1;
+      let fileLines: string[] | null = null;
+      try {
+        const preview = await readFileWorkspacePreview(options.owner, item.targetPath, options.signal);
+        if (options.signal?.aborted) return;
+        if (preview && preview.kind !== "binary" && typeof preview.content === "string") {
+          fileLines = preview.content.split(/\r?\n/);
+        }
+      } catch (reason) {
+        if (options.signal?.aborted || (reason instanceof Error && reason.name === "AbortError")) {
+          return;
+        }
+        fileLines = null;
+      }
+      if (options.signal?.aborted) return;
+      for (const idx of item.indices) {
+        const entry = current[idx];
+        const lineText = fileLines ? fileLines[entry.line - 1] : undefined;
+        if (lineText !== undefined) {
+          const preview = buildLspSnippetPreview(lineText, entry.range);
+          const serverKind = entry.referenceType ? mapLspReferenceType(entry.referenceType) : undefined;
+          current[idx] = {
+            ...entry,
+            snippet: preview.text,
+            preview,
+            previewStatus: "ready",
+            kind: serverKind ?? classifyReferenceKindAtRange(lineText, entry.range, options.symbolName),
+          };
+        } else {
+          current[idx] = {
+            ...entry,
+            snippet: "",
+            preview: null,
+            previewStatus: "unavailable",
+          };
+        }
+      }
+      if (!options.signal?.aborted) {
+        options.onProgress?.([...current]);
+      }
+    }
+  };
+
+  await Promise.all(Array.from({ length: concurrency }, () => worker()));
+  return current;
 }
 
 let viewerLspRevision = 1;
@@ -543,117 +884,94 @@ export function resolveEditorLanguageWindowIdentity(): {
   };
 }
 
-export interface LspQueryOutcome {
-  ok: boolean;
-  locations: LspLocationEntry[];
-  disabled?: boolean;
-  error?: string;
-  engine?: "backend_lsp" | "frontend_ts";
+export interface LspServerStatusProbe {
+  status: FileViewerLspStatus | null;
+  reason?: string;
+  serverId?: string;
+  capabilities?: Record<string, unknown> | null;
 }
 
-async function queryLocalTsJsNavigation(options: {
+export async function probeFileViewerLspStatus(options: {
   workspaceRoot: string;
-  filePath: string;
-  content: string;
-  method: LspNavMethod;
-  line: number;
-  character: number;
-  symbolName?: string;
+  language: string;
   signal?: AbortSignal;
-}): Promise<LspQueryOutcome> {
-  const lines = options.content.split(/\r?\n/);
-  const currentLine = lines[Math.max(0, options.line - 1)] ?? "";
-  const symbol = (options.symbolName || extractIdentifierAtOffset(currentLine, options.character)?.name || "").trim();
-  if (!symbol) {
-    return { ok: true, locations: [], engine: "frontend_ts" };
+}): Promise<LspServerStatusProbe> {
+  const mode = getLanguageServerMode(options.language);
+  if (mode === "unsupported") {
+    return { status: "unsupported", reason: "unsupported_language", capabilities: {} };
   }
-
-  const rootNorm = normalizeWorkspacePath(options.workspaceRoot).replace(/\/+$/, "");
-  const fileNorm = normalizeWorkspacePath(options.filePath);
-  const currentRel = rootNorm && fileNorm.toLowerCase().startsWith(`${rootNorm.toLowerCase()}/`)
-    ? fileNorm.slice(rootNorm.length + 1)
-    : fileNorm;
-  const escaped = symbol.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const wordRe = new RegExp(`\\b${escaped}\\b`, "g");
-  const defRe = new RegExp(
-    `(?:^|\\s)(?:export\\s+)?(?:default\\s+)?(?:declare\\s+)?(?:abstract\\s+)?(?:async\\s+)?(?:function\\s*\\*?\\s*|class\\s+|interface\\s+|type\\s+|enum\\s+|const\\s+|let\\s+|var\\s+)${escaped}\\b|\\b${escaped}\\s*\\([^)]*\\)\\s*(?::[^\\{]+)?\\{`,
-  );
-  const typeDefRe = new RegExp(
-    `(?:^|\\s)(?:export\\s+)?(?:declare\\s+)?(?:interface|type|enum|class)\\s+${escaped}\\b`,
-  );
-
-  const locations: LspLocationEntry[] = [];
-  const seen = new Set<string>();
-  const pushLoc = (path: string, relativePath: string, line: number, column: number, snippet: string) => {
-    const key = `${path.toLowerCase()}:${line}:${column}`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    locations.push({
-      id: `${key}:${locations.length}`,
-      path,
-      relativePath,
-      line,
-      column,
-      snippet: snippet.trim(),
-      kind: classifyReferenceKind(snippet, symbol),
+  if (!options.workspaceRoot) {
+    return { status: null };
+  }
+  const url = new URL("/api/workspace/language/status", apiBase());
+  url.searchParams.set("workspace_root", options.workspaceRoot);
+  url.searchParams.set("language", options.language);
+  appendWorkspaceOwner(url, workspaceRequestOwner());
+  try {
+    const response = await fetchWithTimeout(url, {
+      method: "GET",
+      headers: authHeaders(),
+      signal: options.signal,
     });
-  };
-
-  // Scan current document first
-  for (let idx = 0; idx < lines.length; idx += 1) {
-    const text = lines[idx];
-    if (!wordRe.test(text)) continue;
-    wordRe.lastIndex = 0;
-    const match = wordRe.exec(text);
-    const col = (match?.index ?? 0) + 1;
-    wordRe.lastIndex = 0;
-    if (options.method === "references") {
-      pushLoc(fileNorm, currentRel, idx + 1, col, text);
-    } else if (options.method === "typeDefinition") {
-      if (typeDefRe.test(text)) pushLoc(fileNorm, currentRel, idx + 1, col, text);
-    } else if (defRe.test(text)) {
-      pushLoc(fileNorm, currentRel, idx + 1, col, text);
+    if (!response.ok) {
+      return { status: null };
     }
-  }
-
-  // Augment with workspace-wide search for cross-file references or when local definition wasn't found
-  if (options.workspaceRoot && (options.method === "references" || locations.length === 0)) {
-    try {
-      const searchResult = await searchWorkspaceText(
-        options.workspaceRoot,
-        {
-          query: symbol,
-          regex: false,
-          caseSensitive: true,
-          wholeWord: true,
-          include: "*.ts,*.tsx,*.js,*.jsx,*.mts,*.cts",
-          exclude: "",
-        },
-        [],
-        options.signal,
-      );
-      for (const file of searchResult.files ?? []) {
-        const absPath = rootNorm
-          ? normalizeWorkspacePath(`${rootNorm}/${file.path.replace(/^\/+/, "")}`)
-          : normalizeWorkspacePath(file.path);
-        for (const match of file.matches ?? []) {
-          const snippet = match.snippet || "";
-          if (!new RegExp(`\\b${escaped}\\b`).test(snippet)) continue;
-          if (options.method === "references") {
-            pushLoc(absPath, file.path, match.line, match.column, snippet);
-          } else if (options.method === "typeDefinition") {
-            if (typeDefRe.test(snippet)) pushLoc(absPath, file.path, match.line, match.column, snippet);
-          } else if (defRe.test(snippet)) {
-            pushLoc(absPath, file.path, match.line, match.column, snippet);
-          }
-        }
-      }
-    } catch {
-      // Keep local matches if workspace text search is unavailable
+    const payload = (await response.json()) as {
+      status?: unknown;
+      reason?: unknown;
+      server_id?: unknown;
+      capabilities?: unknown;
+    };
+    const rawStatus = typeof payload?.status === "string" ? payload.status : "";
+    if (
+      rawStatus === "ready"
+      || rawStatus === "paused"
+      || rawStatus === "unavailable"
+      || rawStatus === "unsupported"
+      || rawStatus === "indexing"
+    ) {
+      return {
+        status: rawStatus,
+        reason: typeof payload.reason === "string" ? payload.reason : undefined,
+        serverId: typeof payload.server_id === "string" ? payload.server_id : undefined,
+        capabilities: payload.capabilities && typeof payload.capabilities === "object"
+          ? (payload.capabilities as Record<string, unknown>)
+          : null,
+      };
     }
+    return { status: null };
+  } catch {
+    return { status: null };
   }
+}
 
-  return { ok: true, locations, engine: "frontend_ts" };
+export interface LspQueryOutcome {
+  ok: boolean;
+  status: LspQueryStatus;
+  locations: LspLocationEntry[];
+  disabled?: boolean;
+  disabledReason?: string;
+  error?: string;
+  warning?: string;
+  capabilities?: Record<string, unknown>;
+  engine?: "backend_lsp";
+}
+
+function parseErrorDetailPayload(bodyText: string): { status?: string; code?: string; message?: string } {
+  try {
+    const parsed = JSON.parse(bodyText) as { detail?: unknown };
+    if (parsed && typeof parsed === "object" && parsed.detail && typeof parsed.detail === "object") {
+      const detail = parsed.detail as Record<string, unknown>;
+      return {
+        status: typeof detail.status === "string" ? detail.status : undefined,
+        code: typeof detail.code === "string" ? detail.code : undefined,
+        message: typeof detail.message === "string" ? detail.message : undefined,
+      };
+    }
+  } catch {
+    // Not structured JSON error detail.
+  }
+  return {};
 }
 
 export async function queryFileViewerLsp(options: {
@@ -667,18 +985,19 @@ export async function queryFileViewerLsp(options: {
   symbolName?: string;
   signal?: AbortSignal;
 }): Promise<LspQueryOutcome> {
+  if (options.signal?.aborted) {
+    return { ok: false, status: "cancelled", locations: [], engine: "backend_lsp" };
+  }
+
   const mode = getLanguageServerMode(options.language);
-  if (mode === "frontend_ts") {
-    return queryLocalTsJsNavigation({
-      workspaceRoot: options.workspaceRoot,
-      filePath: options.filePath,
-      content: options.content,
-      method: options.method,
-      line: options.line,
-      character: options.character,
-      symbolName: options.symbolName,
-      signal: options.signal,
-    });
+  if (mode === "unsupported") {
+    return {
+      ok: false,
+      status: "unsupported",
+      locations: [],
+      engine: "backend_lsp",
+      error: `This action is not supported for ${options.language || "this file"}.`,
+    };
   }
 
   const url = new URL("/api/workspace/language", apiBase());
@@ -716,44 +1035,115 @@ export async function queryFileViewerLsp(options: {
         character: Math.max(0, options.character),
       }),
     });
+    if (options.signal?.aborted) {
+      return { ok: false, status: "cancelled", locations: [], engine: "backend_lsp" };
+    }
     if (!response.ok) {
       const text = await response.text();
+      const structured = parseErrorDetailPayload(text);
+      const message = structured.message || errorMessageFromResponseText(text, response.statusText);
+      const status: LspQueryStatus =
+        structured.status === "timeout" || response.status === 504
+          ? "timeout"
+          : structured.status === "unavailable" || response.status === 503
+            ? "unavailable"
+            : structured.status === "unsupported" || response.status === 422
+              ? "unsupported"
+              : "error";
       return {
         ok: false,
+        status,
         locations: [],
         engine: "backend_lsp",
-        error: errorMessageFromResponseText(text, response.statusText),
+        error: message,
       };
     }
     const payload = (await response.json()) as {
       result?: unknown;
+      capabilities?: Record<string, unknown>;
+      status?: string;
       disabled?: boolean;
       disabled_reason?: string;
+      cancelled?: boolean;
+      cancelled_reason?: string;
     };
-    if (payload.disabled) {
+    if (options.signal?.aborted) {
+      return { ok: false, status: "cancelled", locations: [], engine: "backend_lsp" };
+    }
+    if (payload.disabled || payload.status === "paused") {
       return {
         ok: false,
+        status: "paused",
         locations: [],
         disabled: true,
+        disabledReason: payload.disabled_reason,
         engine: "backend_lsp",
-        error: payload.disabled_reason || `Language server for ${options.language} is disabled or not installed.`,
+        capabilities: payload.capabilities,
+        error: payload.disabled_reason || `Code Navigation is paused for ${options.language}.`,
+      };
+    }
+    if (payload.cancelled) {
+      return {
+        ok: false,
+        status: "cancelled",
+        locations: [],
+        engine: "backend_lsp",
+        capabilities: payload.capabilities,
+        error: payload.cancelled_reason,
+      };
+    }
+    if (payload.status === "unsupported") {
+      return {
+        ok: false,
+        status: "unsupported",
+        locations: [],
+        engine: "backend_lsp",
+        capabilities: payload.capabilities,
+        error: `This action (${options.method}) is not supported by the ${options.language} language server.`,
       };
     }
     const lines = options.content.split(/\r?\n/);
+    const locations = normalizeLspLocations(
+      payload.result,
+      options.workspaceRoot,
+      options.filePath,
+      lines,
+      options.symbolName,
+    );
+    const resolvedStatus: LspQueryStatus =
+      payload.status === "unconfigured"
+        ? "unconfigured"
+        : payload.status === "incomplete"
+          ? "incomplete"
+          : "success";
     return {
       ok: true,
+      status: resolvedStatus,
       engine: "backend_lsp",
-      locations: normalizeLspLocations(
-        payload.result,
-        options.workspaceRoot,
-        options.filePath,
-        lines,
-        options.symbolName,
-      ),
+      capabilities: payload.capabilities,
+      ...(resolvedStatus === "unconfigured"
+        ? { warning: "References may be missing because this file isn't part of a configured project." }
+        : resolvedStatus === "incomplete"
+          ? { warning: "The language server reported a problem. Results may be incomplete." }
+          : {}),
+      locations,
     };
   } catch (reason) {
+    if (
+      options.signal?.aborted
+      || (reason instanceof Error && reason.name === "AbortError")
+    ) {
+      return {
+        ok: false,
+        status: "cancelled",
+        locations: [],
+        engine: "backend_lsp",
+      };
+    }
+    const isTimeout = reason instanceof Error && /timeout|timed out/i.test(reason.message);
     return {
       ok: false,
+      status: isTimeout ? "timeout" : "error",
       locations: [],
       engine: "backend_lsp",
       error: reason instanceof Error ? reason.message : String(reason),

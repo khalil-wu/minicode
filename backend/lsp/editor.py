@@ -22,11 +22,21 @@ from uuid import uuid4
 from backend.config import PROJECT_ROOT
 from backend.runtime_env import sanitized_subprocess_env
 from backend.lsp.client import LSPClient, LSPTransportClosed, _uri_to_path
+from backend.lsp.tsserver import (
+    TSServerClient,
+    is_tsserver_project_unconfigured,
+    map_tsserver_references_to_lsp,
+)
 from backend.subprocesses import communicate, spawn_exec, terminate_process_tree
 
 
 _CLANGD_DIR_VERSION_RE = re.compile(r"clangd[_-]([0-9]+(?:\.[0-9]+)*)")
 CUSTOM_LSP_LANGUAGE_RE = re.compile(r"^[a-z0-9][a-z0-9._+-]{0,31}$")
+_TS_JS_LANGUAGES = frozenset({"typescript", "typescriptreact", "javascript", "javascriptreact"})
+_LANGUAGE_SERVER_ALIASES: dict[str, str] = {
+    "typescriptreact": "typescript",
+    "javascriptreact": "javascript",
+}
 _BUILTIN_SYSTEM_LSP_SERVERS: dict[str, tuple[str, str, tuple[str, ...]]] = {
     "go": ("gopls", "gopls", ("serve",)),
     "rust": ("rust-analyzer", "rust-analyzer", ()),
@@ -37,6 +47,11 @@ _BUILTIN_SYSTEM_LSP_SERVERS: dict[str, tuple[str, str, tuple[str, ...]]] = {
     "swift": ("sourcekit-lsp", "sourcekit-lsp", ()),
     "latex": ("texlab", "texlab", ()),
 }
+
+
+def normalize_editor_server_language(language: str) -> str:
+    cleaned = str(language or "").strip().lower()
+    return _LANGUAGE_SERVER_ALIASES.get(cleaned, cleaned)
 
 _SEMANTIC_TOKEN_TYPES = (
     "namespace", "type", "class", "enum", "interface", "struct",
@@ -179,15 +194,16 @@ def _find_user_managed_server_binary(server_id: str, binary_name: str) -> Path |
 def _server_id_for_language(language: str, *, custom_spec: dict[str, Any] | None = None) -> str:
     if custom_spec is not None and custom_spec.get("server_id"):
         return str(custom_spec["server_id"])
-    if language == "python":
+    normalized = normalize_editor_server_language(language)
+    if normalized == "python":
         return "pyright"
-    if language == "yaml":
+    if normalized == "yaml":
         return "yaml-language-server"
-    if language in {"c", "cpp"}:
+    if normalized in {"c", "cpp"}:
         return "clangd"
-    if language in _BUILTIN_SYSTEM_LSP_SERVERS:
-        return _BUILTIN_SYSTEM_LSP_SERVERS[language][0]
-    return language
+    if normalized in _BUILTIN_SYSTEM_LSP_SERVERS:
+        return _BUILTIN_SYSTEM_LSP_SERVERS[normalized][0]
+    return normalized
 
 
 def load_custom_editor_lsp_servers(workspace_root: str | Path | None = None) -> dict[str, dict[str, Any]]:
@@ -264,14 +280,202 @@ def _resolve_command_executable(raw_command: str) -> str | None:
     return shutil.which(candidate)
 
 
+def _find_tsserver_js(workspace_root: str | Path | None = None) -> tuple[Path | None, bool]:
+    """Locate a real TypeScript ``tsserver.js`` entry point (returns (path, can_remove))."""
+    explicit = os.environ.get("MINICODE_TSSERVER_PATH", "").strip()
+    if explicit:
+        explicit_path = Path(explicit).expanduser()
+        if explicit_path.is_file():
+            return explicit_path, _is_within_user_language_services(explicit_path)
+
+    user_root = _user_language_services_directory()
+    for candidate in (
+        user_root / "typescript-language-server" / "node_modules" / "typescript" / "lib" / "tsserver.js",
+        user_root / "typescript" / "node_modules" / "typescript" / "lib" / "tsserver.js",
+    ):
+        if candidate.is_file() and _is_within_user_language_services(candidate):
+            return candidate, True
+
+    if workspace_root and "://" not in str(workspace_root):
+        ws = Path(workspace_root)
+        for candidate in (
+            ws / "node_modules" / "typescript" / "lib" / "tsserver.js",
+            ws / "frontend" / "node_modules" / "typescript" / "lib" / "tsserver.js",
+        ):
+            if candidate.is_file():
+                return candidate, False
+
+    bundled_dir = _language_services_directory()
+    bundled_tsserver = bundled_dir / "node_modules" / "typescript" / "lib" / "tsserver.js"
+    if bundled_tsserver.is_file():
+        return bundled_tsserver, False
+
+    has_env_override = bool(
+        os.environ.get("MINICODE_EDITOR_LANGUAGE_SERVICES_DIR")
+        or os.environ.get("MINICODE_APP_RESOURCES_DIR")
+    )
+    if not has_env_override:
+        repo_tsserver = PROJECT_ROOT / "frontend" / "node_modules" / "typescript" / "lib" / "tsserver.js"
+        if repo_tsserver.is_file():
+            return repo_tsserver, False
+
+    return None, False
+
+
+def _resolve_typescript_server_binary(
+    *,
+    workspace_root: str | Path | None = None,
+) -> dict[str, Any]:
+    server_id = "typescript-language-server"
+    binary_name = "typescript-language-server"
+    suffixes = (".exe", ".cmd", ".bat", "") if sys.platform == "win32" else ("",)
+    tsserver_js, tsserver_can_remove = _find_tsserver_js(workspace_root)
+    tsserver_init_opts = (
+        {"tsserver": {"path": str(tsserver_js), "useSyntaxServer": "never"}}
+        if tsserver_js is not None
+        else None
+    )
+
+    user_bin = _find_user_managed_server_binary(server_id, binary_name)
+    if user_bin is not None:
+        can_remove = _is_within_user_language_services(user_bin)
+        return {
+            "server_id": server_id,
+            "installed": True,
+            "command": str(user_bin),
+            "entry_path": str(user_bin),
+            "args": ["--stdio"],
+            "initialization_options": tsserver_init_opts,
+            "settings": {},
+            "version": _read_npm_package_version(
+                _user_language_services_directory() / server_id / "node_modules" / server_id / "package.json"
+            ),
+            "managed": can_remove,
+            "can_remove": can_remove,
+            "custom": False,
+            "backend_kind": "lsp",
+        }
+
+    # Check workspace-local or bundled typescript-language-server
+    if workspace_root and "://" not in str(workspace_root):
+        ws_bin_dir = Path(workspace_root) / "node_modules" / ".bin"
+        for suffix in suffixes:
+            candidate = ws_bin_dir / f"{binary_name}{suffix}"
+            if candidate.is_file():
+                return {
+                    "server_id": server_id,
+                    "installed": True,
+                    "command": str(candidate),
+                    "entry_path": str(candidate),
+                    "args": ["--stdio"],
+                    "initialization_options": tsserver_init_opts,
+                    "settings": {},
+                    "version": _read_npm_package_version(
+                        Path(workspace_root) / "node_modules" / server_id / "package.json"
+                    ),
+                    "managed": False,
+                    "can_remove": False,
+                    "custom": False,
+                    "backend_kind": "lsp",
+                }
+
+    bundled_dir = _language_services_directory()
+    node_command = os.environ.get("MINICODE_EDITOR_NODE") or shutil.which("node")
+    bundled_tsls_cli = bundled_dir / "node_modules" / server_id / "lib" / "cli.mjs"
+    if node_command and bundled_tsls_cli.is_file():
+        return {
+            "server_id": server_id,
+            "installed": True,
+            "command": node_command,
+            "entry_path": str(bundled_tsls_cli),
+            "args": [str(bundled_tsls_cli), "--stdio"],
+            "initialization_options": tsserver_init_opts,
+            "settings": {},
+            "version": _read_npm_package_version(bundled_dir / "node_modules" / server_id / "package.json"),
+            "managed": True,
+            "can_remove": False,
+            "custom": False,
+            "backend_kind": "lsp",
+        }
+
+    path_tsls = shutil.which(binary_name)
+    if path_tsls:
+        return {
+            "server_id": server_id,
+            "installed": True,
+            "command": path_tsls,
+            "entry_path": path_tsls,
+            "args": ["--stdio"],
+            "initialization_options": tsserver_init_opts,
+            "settings": {},
+            "version": "",
+            "managed": False,
+            "can_remove": False,
+            "custom": False,
+            "backend_kind": "lsp",
+        }
+
+    # Direct real TypeScript tsserver (bundled / workspace / repo / PATH)
+    if node_command and tsserver_js is not None:
+        pkg_json = tsserver_js.parent.parent / "package.json"
+        return {
+            "server_id": server_id,
+            "installed": True,
+            "command": node_command,
+            "entry_path": str(tsserver_js),
+            "args": [str(tsserver_js)],
+            "initialization_options": None,
+            "settings": {},
+            "version": _read_npm_package_version(pkg_json),
+            "managed": tsserver_can_remove,
+            "can_remove": tsserver_can_remove,
+            "custom": False,
+            "backend_kind": "tsserver",
+        }
+
+    path_tsserver = shutil.which("tsserver")
+    if path_tsserver:
+        return {
+            "server_id": server_id,
+            "installed": True,
+            "command": path_tsserver,
+            "entry_path": path_tsserver,
+            "args": [],
+            "initialization_options": None,
+            "settings": {},
+            "version": "",
+            "managed": False,
+            "can_remove": False,
+            "custom": False,
+            "backend_kind": "tsserver",
+        }
+
+    return {
+        "server_id": server_id,
+        "installed": False,
+        "command": None,
+        "entry_path": None,
+        "args": ["--stdio"],
+        "initialization_options": None,
+        "settings": {},
+        "version": "",
+        "managed": False,
+        "can_remove": False,
+        "custom": False,
+        "backend_kind": "lsp",
+    }
+
+
 def resolve_editor_language_server_binary(
     language: str,
     *,
     workspace_root: str | Path | None = None,
 ) -> dict[str, Any]:
     """Resolve binary metadata and installation status for a supported editor LSP language."""
-    normalized = str(language or "").strip().lower()
-    custom_spec = load_custom_editor_lsp_servers(workspace_root).get(normalized)
+    raw_normalized = str(language or "").strip().lower()
+    normalized = normalize_editor_server_language(raw_normalized)
+    custom_servers = load_custom_editor_lsp_servers(workspace_root)
+    custom_spec = custom_servers.get(raw_normalized) or custom_servers.get(normalized)
     if custom_spec is not None:
         command = _resolve_command_executable(custom_spec["command"])
         return {
@@ -286,7 +490,10 @@ def resolve_editor_language_server_binary(
             "managed": False,
             "can_remove": False,
             "custom": True,
+            "backend_kind": "lsp",
         }
+    if normalized in {"typescript", "javascript"}:
+        return _resolve_typescript_server_binary(workspace_root=workspace_root)
     if normalized in _BUILTIN_SYSTEM_LSP_SERVERS:
         server_id, binary_name, default_args = _BUILTIN_SYSTEM_LSP_SERVERS[normalized]
         user_bin = _find_user_managed_server_binary(server_id, binary_name)
@@ -304,6 +511,7 @@ def resolve_editor_language_server_binary(
             "managed": can_remove,
             "can_remove": can_remove,
             "custom": False,
+            "backend_kind": "lsp",
         }
 
     directory = _language_services_directory()
@@ -431,6 +639,10 @@ class EditorLanguageProcess:
 
 class EditorLanguageStateError(RuntimeError):
     """The renderer retired or superseded this document snapshot."""
+
+
+class EditorLanguageUnavailableError(RuntimeError):
+    """The configured language server binary or runtime is not installed/available."""
 
 
 class EditorLanguageStoppedError(RuntimeError):
@@ -602,7 +814,8 @@ class EditorLanguageServers:
         if executor is not None:
             from backend.workspace.executor_service import executor_registration_id
             root_key = f"executor:{executor_registration_id(executor.context)}:{executor.context.conversation_id}:{root}"
-        key = (window_instance_id, client_id, root_key, language)
+        server_language = normalize_editor_server_language(language)
+        key = (window_instance_id, client_id, root_key, server_language)
         self._check_snapshot(key, documents, snapshot_revision)
         async with self.locks.setdefault(key, asyncio.Lock()):
             self._check_snapshot(key, documents, snapshot_revision)
@@ -621,20 +834,25 @@ class EditorLanguageServers:
                     await client.stop()
                 self._check_snapshot(key, documents, snapshot_revision)
                 if executor is None:
-                    resolved = resolve_editor_language_server_binary(language, workspace_root=root)
-                    if resolved.get("custom") or language in _BUILTIN_SYSTEM_LSP_SERVERS:
+                    resolved = resolve_editor_language_server_binary(server_language, workspace_root=root)
+                    backend_kind = str(resolved.get("backend_kind") or "lsp")
+                    if resolved.get("custom") or server_language in _BUILTIN_SYSTEM_LSP_SERVERS:
                         command = resolved["command"]
                         if not command:
-                            label = resolved.get("server_id") or language
-                            raise RuntimeError(f"语言服务 {label}（{language}）不可用或未在 PATH 中安装。")
+                            label = resolved.get("server_id") or server_language
+                            raise EditorLanguageUnavailableError(
+                                f"语言服务 {label}（{server_language}）不可用或未在 PATH 中安装。"
+                            )
                         args = list(resolved.get("args") or ())
                         initialization_options = resolved.get("initialization_options")
                         configured_settings = dict(resolved.get("settings") or {})
-                    elif language in {"c", "cpp"}:
+                    elif server_language in {"c", "cpp"}:
                         command = resolved["command"]
                         if not command:
-                            raise RuntimeError("C/C++ 语言服务尚未准备，请运行 desktop 的 npm run clangd:prepare。")
-                        flags, driver_args = await self._await_document_operation(key, documents, snapshot_revision, lambda: cpp_compiler_configuration(language))
+                            raise EditorLanguageUnavailableError(
+                                "C/C++ 语言服务尚未准备，请运行 desktop 的 npm run clangd:prepare。"
+                            )
+                        flags, driver_args = await self._await_document_operation(key, documents, snapshot_revision, lambda: cpp_compiler_configuration(server_language))
                         # Requests are serialized by this client. Let clangd finish
                         # its current document parse before handling completion;
                         # otherwise a new include can return an empty symbol list.
@@ -645,20 +863,29 @@ class EditorLanguageServers:
                         command = resolved["command"]
                         entry_path = resolved["entry_path"]
                         if not command or not entry_path:
-                            raise RuntimeError(
+                            raise EditorLanguageUnavailableError(
                                 "内置语言服务尚未安装，请在 desktop/language-services 运行 npm ci 后重启。"
                             )
                         args = [str(entry_path), "--stdio"]
                         initialization_options = None
                         configured_settings = None
                     self._check_snapshot(key, documents, snapshot_revision)
-                    client = LSPClient(
-                        command,
-                        args,
-                        str(root),
-                        sandbox_runner=EditorLanguageProcess(),
-                        initialization_options=initialization_options,
-                    )
+                    if backend_kind == "tsserver":
+                        client = TSServerClient(
+                            command,
+                            args,
+                            str(root),
+                            sandbox_runner=EditorLanguageProcess(),
+                            initialization_options=initialization_options,
+                        )
+                    else:
+                        client = LSPClient(
+                            command,
+                            args,
+                            str(root),
+                            sandbox_runner=EditorLanguageProcess(),
+                            initialization_options=initialization_options,
+                        )
                     settings = (
                         configured_settings
                         if configured_settings is not None
@@ -670,7 +897,7 @@ class EditorLanguageServers:
                                 }
                             }
                         }
-                        if language == "python"
+                        if server_language == "python"
                         else {
                             "yaml": {
                                 "validate": True,
@@ -680,16 +907,16 @@ class EditorLanguageServers:
                                 "schemaStore": {"enable": False},
                             }
                         }
-                        if language == "yaml" else {}
+                        if server_language == "yaml" else {}
                     )
                 else:
                     from backend.lsp.executor_editor import ExecutorEditorLSPClient
                     client = ExecutorEditorLSPClient(executor, server_spec)
                     settings = server_spec.settings if server_spec.settings is not None else (
                         {"python": {"analysis": {"diagnosticMode": "openFilesOnly", "typeCheckingMode": "basic"}}}
-                        if language == "python" else
+                        if server_language == "python" else
                         {"yaml": {"validate": True, "hover": True, "completion": True, "format": {"enable": True}, "schemaStore": {"enable": False}}}
-                        if language == "yaml" else {})
+                        if server_language == "yaml" else {})
                 self.clients[key] = client
                 client.settings = settings
                 await self._await_document_operation(key, documents, snapshot_revision, client.start)
@@ -752,6 +979,7 @@ class EditorLanguageServers:
             doc_epochs[primary_path_key] = current_epoch
             self._check_snapshot(key, documents, snapshot_revision)
             collected_applied_edits: list[dict[str, Any]] = []
+            response_status = "success"
             if method == "diagnostics":
                 path = documents[0]["path"]
                 expected = client._opened_files[path][0]
@@ -946,8 +1174,91 @@ class EditorLanguageServers:
                 result = []
             elif method == "typeDefinition" and not client.capabilities.get("typeDefinitionProvider"):
                 result = []
+                response_status = "unsupported"
             elif method == "implementation" and not client.capabilities.get("implementationProvider"):
                 result = []
+                response_status = "unsupported"
+            elif method == "definition" and client.capabilities and not client.capabilities.get("definitionProvider"):
+                result = []
+                response_status = "unsupported"
+            elif method == "references":
+                if client.capabilities and not client.capabilities.get("referencesProvider"):
+                    result = []
+                    response_status = "unsupported"
+                elif isinstance(client, TSServerClient):
+                    result = await self._await_document_operation(
+                        key,
+                        documents,
+                        snapshot_revision,
+                        lambda: client._send_request("textDocument/references", params),
+                    )
+                    response_status = await client.get_references_status(primary_doc["path"])
+                else:
+                    exec_cap = client.capabilities.get("executeCommandProvider")
+                    advertised_cmds = (
+                        exec_cap.get("commands")
+                        if isinstance(exec_cap, dict) and isinstance(exec_cap.get("commands"), list)
+                        else []
+                    )
+                    ts_refs: list[dict[str, Any]] | None = None
+                    if server_language in {"typescript", "javascript"} and "typescript.tsserverRequest" in advertised_cmds:
+                        pos = params.get("position") or {}
+                        include_decl = bool((params.get("context") or {}).get("includeDeclaration", True))
+                        try:
+                            ts_resp = await self._await_document_operation(
+                                key,
+                                documents,
+                                snapshot_revision,
+                                lambda: client._send_request(
+                                    "workspace/executeCommand",
+                                    {
+                                        "command": "typescript.tsserverRequest",
+                                        "arguments": [
+                                            "references",
+                                            {
+                                                "file": primary_doc["path"],
+                                                "line": int(pos.get("line", 0)) + 1,
+                                                "offset": int(pos.get("character", 0)) + 1,
+                                            },
+                                            {},
+                                        ],
+                                    },
+                                ),
+                            )
+                            if isinstance(ts_resp, dict) and isinstance(ts_resp.get("body"), dict):
+                                ts_refs = map_tsserver_references_to_lsp(
+                                    ts_resp["body"].get("refs"),
+                                    include_declaration=include_decl,
+                                )
+                                try:
+                                    info_resp = await asyncio.wait_for(
+                                        client._send_request(
+                                            "workspace/executeCommand",
+                                            {
+                                                "command": "typescript.tsserverRequest",
+                                                "arguments": [
+                                                    "projectInfo",
+                                                    {"file": primary_doc["path"], "needFileNameList": False},
+                                                ],
+                                            },
+                                        ),
+                                        timeout=0.5,
+                                    )
+                                    if isinstance(info_resp, dict) and is_tsserver_project_unconfigured(info_resp.get("body")):
+                                        response_status = "unconfigured"
+                                except Exception:
+                                    pass
+                        except Exception:
+                            ts_refs = None
+                    if ts_refs is not None:
+                        result = ts_refs
+                    else:
+                        result = await self._await_document_operation(
+                            key,
+                            documents,
+                            snapshot_revision,
+                            lambda: client._send_request("textDocument/references", params),
+                        )
             elif method == "inlayHint" and not client.capabilities.get("inlayHintProvider"):
                 result = []
             elif method == "workspaceSymbol":
@@ -980,6 +1291,7 @@ class EditorLanguageServers:
                 "result": result,
                 "capabilities": client.capabilities,
                 "snapshot_revision": snapshot_revision,
+                "status": response_status,
             }
             if method in {"codeAction", "codeActionResolve", "executeCommand", "rename"}:
                 # didChange/refresh versions belong to the LSP connection, not
@@ -1375,6 +1687,26 @@ class EditorLanguageServers:
             raise ValueError(f"Language server '{server_id}' is not a removable user-managed installation.")
         shutil.rmtree(target)
         return True
+
+    def running_capabilities_for(
+        self,
+        *,
+        workspace_root: Path | str,
+        language: str,
+        host_id: str = "local",
+    ) -> dict[str, Any] | None:
+        normalized_lang = normalize_editor_server_language(language)
+        raw_root = str(workspace_root)
+        for (_win, _client, root_key, client_lang), client in list(self.clients.items()):
+            if client_lang != normalized_lang:
+                continue
+            if not self._key_matches_host(root_key, host_id):
+                continue
+            if not _workspace_root_matches(root_key, raw_root):
+                continue
+            if client is not None and client.is_running():
+                return dict(client.capabilities or {})
+        return None
 
     async def stop_matching(
         self,

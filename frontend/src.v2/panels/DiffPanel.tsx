@@ -32,8 +32,9 @@ import { isGeneratedDiffFile, useDiffViewPreference } from "../chat/diff/diff-vi
 import { ChangesToolbarActions } from "../chat/diff/ChangesToolbarActions";
 import { copyGitApplyCommand, gitApplyCommand } from "../chat/diff/copy-git-apply-command";
 import { copyText } from "../lib/clipboard";
-import { currentFileWorkspaceOwner, readFileWorkspaceApplyPatch, readFileWorkspaceBranches, readFileWorkspaceChanges, readFileWorkspacePreview, workspaceFileAbsolutePath, type FileWorkspaceComparison } from "../protocol/file-workspace";
-import { queryFileViewerLsp, resolveIdentifierFromMouseEvent, type LspLocationEntry, type LspNavMethod } from "./file-viewer-extras";
+import { currentFileWorkspaceOwner, fileWorkspaceOwner, readFileWorkspaceApplyPatch, readFileWorkspaceBranches, readFileWorkspaceChanges, readFileWorkspacePreview, workspaceFileAbsolutePath, type FileWorkspaceComparison } from "../protocol/file-workspace";
+import { getWebSocket } from "../hooks/useWebSocket";
+import { hydrateCrossFileLspPreviews, queryFileViewerLsp, resolveIdentifierFromMouseEvent, type LspLocationEntry, type LspNavMethod, type LspQueryStatus } from "./file-viewer-extras";
 import { FileViewerLspReferences } from "./FileViewerLspReferences";
 import { ChangesFileJump, ChangedFilesTree } from "../chat/diff/ChangesFileNavigation";
 import { readGitReviewOptions, type GitReviewOptions } from "../chat/diff/git-review-options";
@@ -1776,6 +1777,7 @@ const DiffBody = memo(({ lines, annotationSourceKey, language, viewMode = "unifi
   const isEn = locale === "en-US";
   const [contextExpansion, setContextExpansion] = useState<ContextExpansion>({});
   const [wideBody, setWideBody] = useState(false);
+  const fileWorkspaceReview = useContext(FileWorkspaceReviewContext);
   const [lspMenu, setLspMenu] = useState<{
     x: number;
     y: number;
@@ -1788,8 +1790,17 @@ const DiffBody = memo(({ lines, annotationSourceKey, language, viewMode = "unifi
     symbolName: string;
     loading: boolean;
     error: string;
+    status?: LspQueryStatus;
+    warning?: string;
     locations: LspLocationEntry[];
   } | null>(null);
+  const lspRequestRef = useRef<{ token: symbol; controller: AbortController } | null>(null);
+  const invalidateDiffLspNavigation = (clearPanel = true) => {
+    const current = lspRequestRef.current;
+    lspRequestRef.current = null;
+    if (current) current.controller.abort();
+    if (clearPanel) setLspPanel(null);
+  };
   const scrollRef = useRef<HTMLDivElement>(null);
   const scrollRafRef = useRef<number | null>(null);
   const readingAnchor = useRef<{ index: string; offset: number } | null>(null);
@@ -1844,7 +1855,7 @@ const DiffBody = memo(({ lines, annotationSourceKey, language, viewMode = "unifi
     readingAnchor.current = null;
     selectedRange.current = null;
     setLspMenu(null);
-    setLspPanel(null);
+    invalidateDiffLspNavigation(true);
     if (scrollRef.current) scrollRef.current.scrollTop = 0;
   }, [filePath, rawPatch]);
   useEffect(() => {
@@ -1919,6 +1930,14 @@ const DiffBody = memo(({ lines, annotationSourceKey, language, viewMode = "unifi
   }, []);
   const resolvedDiffPath = filePath ?? extractFilePathFromDiff(lines);
   const effectiveWorkspaceRoot = workspaceRoot || useAppStore.getState().workingDirectory || "";
+  const diffLspOwnerKey = `${effectiveWorkspaceRoot}\0${conversationId ?? ""}\0${fileWorkspaceReview?.owner.scopeId ?? ""}\0${fileWorkspaceReview?.owner.executionCwd ?? ""}`;
+  useEffect(() => {
+    setLspMenu(null);
+    invalidateDiffLspNavigation(true);
+    return () => {
+      invalidateDiffLspNavigation(true);
+    };
+  }, [resolvedDiffPath, rawPatch, diffLspOwnerKey]);
 
   const handleDiffLineContextMenu = (event: React.MouseEvent<HTMLDivElement>, line: DiffLine, side: "left" | "right") => {
     if (!resolvedDiffPath || line.kind === "hunk" || line.kind === "meta") return;
@@ -1942,26 +1961,43 @@ const DiffBody = memo(({ lines, annotationSourceKey, language, viewMode = "unifi
     character: number,
     symbolName: string,
   ) => {
-    if (!resolvedDiffPath) return;
+    const targetPath = resolvedDiffPath;
+    if (!targetPath) return;
+
+    invalidateDiffLspNavigation(false);
+    const token = Symbol("diff-lsp");
+    const controller = new AbortController();
+    lspRequestRef.current = { token, controller };
+    const isActive = () => lspRequestRef.current?.token === token && !controller.signal.aborted;
+
     setLspPanel({ method, symbolName, loading: true, error: "", locations: [] });
     let content = "";
     const state = useAppStore.getState();
     const targetRoot = effectiveWorkspaceRoot || state.workingDirectory;
-    const absPath = targetRoot && !resolvedDiffPath.startsWith("/") && !/^[A-Za-z]:[\\/]/.test(resolvedDiffPath)
-      ? `${targetRoot.replace(/[\\/]+$/, "")}/${resolvedDiffPath.replace(/^[/\\]+/, "")}`
-      : resolvedDiffPath;
+    const absPath = targetRoot && !targetPath.startsWith("/") && !/^[A-Za-z]:[\\/]/.test(targetPath)
+      ? `${targetRoot.replace(/[\\/]+$/, "")}/${targetPath.replace(/^[/\\]+/, "")}`
+      : targetPath;
+    const wsSessionId = getWebSocket()?.sessionId?.trim() || "";
+    const rawOwner = fileWorkspaceReview?.owner ?? fileWorkspaceOwner(state, state.conversationId, targetRoot);
+    const targetOwner = rawOwner.conversationId && !wsSessionId
+      ? {
+          ...rawOwner,
+          conversationId: null,
+          executionCwd: targetRoot || rawOwner.executionCwd,
+          browserRoot: targetRoot || rawOwner.browserRoot,
+        }
+      : rawOwner;
     if (targetRoot) {
       try {
-        const owner = currentFileWorkspaceOwner({
-          ...state,
-          workingDirectory: targetRoot,
-        });
-        const preview = await readFileWorkspacePreview(owner, resolvedDiffPath);
+        const preview = await readFileWorkspacePreview(targetOwner, targetPath, controller.signal);
+        if (!isActive()) return;
         if (typeof preview.content === "string") content = preview.content;
-      } catch {
+      } catch (reason) {
+        if (!isActive() || (reason instanceof Error && reason.name === "AbortError")) return;
         // Fallback to reconstructed diff lines below
       }
     }
+    if (!isActive()) return;
     if (!content) {
       const reconstructed: string[] = [];
       for (const candidate of (fullContext?.lines ?? originalLines)) {
@@ -1981,24 +2017,59 @@ const DiffBody = memo(({ lines, annotationSourceKey, language, viewMode = "unifi
       line: lineNumber,
       character,
       symbolName,
+      signal: controller.signal,
     });
+    if (!isActive()) return;
+    if (outcome.status === "cancelled") {
+      if (lspRequestRef.current?.token === token) lspRequestRef.current = null;
+      return;
+    }
     if (!outcome.ok) {
+      if (!isActive()) return;
+      if (lspRequestRef.current?.token === token) lspRequestRef.current = null;
       setLspPanel({
         method,
         symbolName,
         loading: false,
+        status: outcome.status,
         error: outcome.error || (isEn ? "Language server unavailable." : "语言服务器不可用。"),
         locations: [],
       });
       return;
     }
     if (method !== "references" && outcome.locations.length === 1) {
+      if (!isActive()) return;
+      if (lspRequestRef.current?.token === token) lspRequestRef.current = null;
       const target = outcome.locations[0];
       openDiffSourceFile(target.path, targetRoot || undefined, target.line);
       setLspPanel(null);
       return;
     }
-    setLspPanel({ method, symbolName, loading: false, error: "", locations: outcome.locations });
+    setLspPanel({
+      method,
+      symbolName,
+      loading: false,
+      error: "",
+      status: outcome.status,
+      warning: outcome.warning,
+      locations: outcome.locations,
+    });
+
+    if (targetRoot && outcome.locations.some((entry) => entry.previewStatus === "loading")) {
+      await hydrateCrossFileLspPreviews({
+        locations: outcome.locations,
+        owner: targetOwner,
+        symbolName,
+        signal: controller.signal,
+        onProgress: (updated) => {
+          if (!isActive()) return;
+          setLspPanel((prev) => (prev ? { ...prev, locations: updated } : null));
+        },
+      });
+    }
+    if (lspRequestRef.current?.token === token) {
+      lspRequestRef.current = null;
+    }
   };
 
   const fixDiffLspInChat = () => {
@@ -2053,12 +2124,14 @@ const DiffBody = memo(({ lines, annotationSourceKey, language, viewMode = "unifi
         language={lang}
         loading={lspPanel.loading}
         error={lspPanel.error}
+        status={lspPanel.status}
+        warning={lspPanel.warning}
         locations={lspPanel.locations}
         onSelectLocation={(entry) => {
           openDiffSourceFile(entry.path, effectiveWorkspaceRoot || undefined, entry.line);
         }}
         onFixInChat={fixDiffLspInChat}
-        onClose={() => setLspPanel(null)}
+        onClose={() => invalidateDiffLspNavigation(true)}
       />
     )}
     {lspMenu && (

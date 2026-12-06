@@ -1132,11 +1132,35 @@ it("W11UI-23 / W10FW7-04..06: supports Show/Hide changes stepper, Ctrl+G Go to L
         github: { host: "github.com", repository: "acme/minicode", branch: "main" },
       }), { status: 200 });
     }
+    if (url.includes("/api/workspace/language/status")) {
+      return new Response(JSON.stringify({ status: "ready", server_id: "pyright" }), { status: 200 });
+    }
     if (url.includes("/api/workspace/language")) {
       const bindingToken = new Headers(init?.headers).get("x-minicode-window-binding-token");
       const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
       seenLspRequests.push({ bindingToken, body });
+      const primaryDoc = Array.isArray(body.documents) ? (body.documents[0] as Record<string, unknown>) : undefined;
+      if (primaryDoc?.language === "typescript") {
+        return new Response(JSON.stringify({
+          status: "success",
+          result: [
+            {
+              uri: "file:///proj/src/helper.ts",
+              range: { start: { line: 0, character: 16 }, end: { line: 0, character: 26 } },
+              referenceType: "declaration",
+              lineText: "export function formatUser(name: string) { return name; }",
+            },
+            {
+              uri: "file:///proj/src/helper.ts",
+              range: { start: { line: 1, character: 12 }, end: { line: 1, character: 22 } },
+              referenceType: "call",
+              lineText: "const out = formatUser('ada');",
+            },
+          ],
+        }), { status: 200 });
+      }
       return new Response(JSON.stringify({
+        status: "success",
         result: [
           { uri: "file:///proj/src/calc.py", range: { start: { line: 0, character: 4 }, end: { line: 0, character: 17 } } },
           { uri: "file:///proj/src/calc.py", range: { start: { line: 1, character: 11 }, end: { line: 1, character: 24 } } },
@@ -1192,7 +1216,7 @@ it("W11UI-23 / W10FW7-04..06: supports Show/Hide changes stepper, Ctrl+G Go to L
     expect(useAppStore.getState().draft).toContain("pyright not installed");
     codeView.unmount();
 
-    // 3. TypeScript file uses frontend TS symbol navigation and NEVER hits `/api/workspace/language` (no 422)
+    // 3. TypeScript file routes to real backend semantic LSP `/api/workspace/language` (never text-search fake)
     const callsBeforeTs = seenLspRequests.length;
     mocks.preview.mockResolvedValue({
       path: "src/helper.ts",
@@ -1209,8 +1233,10 @@ it("W11UI-23 / W10FW7-04..06: supports Show/Hide changes stepper, Ctrl+G Go to L
     fireEvent.contextMenu(tsLines[1]);
     fireEvent.click(await screen.findByRole("menuitem", { name: "查找所有引用" }));
     const tsLspPanel = await screen.findByTestId("file-viewer-lsp-panel");
-    expect(within(tsLspPanel).getByRole("tab", { name: /调用/ })).toBeTruthy();
-    expect(seenLspRequests.length).toBe(callsBeforeTs);
+    expect(within(tsLspPanel).getByRole("tab", { name: /调用 \(1\)/ })).toBeTruthy();
+    expect(within(tsLspPanel).getByRole("tab", { name: /定义 \(1\)/ })).toBeTruthy();
+    expect(seenLspRequests.length).toBe(callsBeforeTs + 1);
+    expect(seenLspRequests.at(-1)?.bindingToken).toBeTruthy();
     tsView.unmount();
   } finally {
     lspFetchSpy.mockRestore();
@@ -1346,4 +1372,328 @@ it("W14B-HOLD-02: integrates FileViewerPanel Shadow DOM search with unified Chat
   await waitFor(() => expect(screen.getByText("2 个结果，共 3 个结果")).toBeTruthy());
 
   view.unmount();
+});
+
+it("AUDIT261205-FE-008: reflects real TS/JS language server status and surfaces unavailable/typeDefinition/implementation without text-search fallback", async () => {
+  const apiMod = await import("../protocol/api");
+  const openWorkspace = await import("../workspace/openWorkspaceFolder");
+  const openSourceSpy = vi.spyOn(openWorkspace, "openWorkspaceSourceFile").mockImplementation(() => {});
+  const owner = { scopeId: "conversation:fe008", conversationId: "fe008", executionCwd: "/proj", browserRoot: "/proj" };
+  useAppStore.setState({ conversationId: "fe008", draft: "" });
+  mocks.guessLanguage.mockImplementation((path: string) => (path.endsWith(".ts") ? "typescript" : "plaintext"));
+  mocks.preview.mockResolvedValue({
+    path: "src/app.ts",
+    file_name: "app.ts",
+    content: 'import { User, Greeter } from "./lib";\nconst user: User = { id: "1" };\nlet g: Greeter;\n',
+    media_type: "text/plain",
+    kind: "text",
+    truncated: false,
+  });
+
+  const postedMethods: string[] = [];
+  let serverAvailable = false;
+  const fetchSpy = vi.spyOn(apiMod, "fetchWithTimeout").mockImplementation(async (input, init) => {
+    const url = String(input);
+    if (url.includes("/api/workspace/language/status")) {
+      return new Response(
+        JSON.stringify(
+          serverAvailable
+            ? { status: "ready", server_id: "typescript-language-server", backend_kind: "tsserver" }
+            : { status: "unavailable", reason: "server_not_installed", server_id: "typescript-language-server" },
+        ),
+        { status: 200 },
+      );
+    }
+    if (url.includes("/api/workspace/language")) {
+      const body = JSON.parse(String(init?.body ?? "{}")) as { method?: string };
+      postedMethods.push(String(body.method ?? ""));
+      if (!serverAvailable) {
+        return new Response(
+          JSON.stringify({ detail: { code: "editor.language_unavailable", status: "unavailable", message: "TS language server not installed" } }),
+          { status: 503 },
+        );
+      }
+      if (body.method === "typeDefinition") {
+        return new Response(
+          JSON.stringify({
+            status: "success",
+            result: [{ uri: "file:///proj/src/lib.ts", range: { start: { line: 0, character: 17 }, end: { line: 0, character: 21 } } }],
+          }),
+          { status: 200 },
+        );
+      }
+      if (body.method === "implementation") {
+        return new Response(
+          JSON.stringify({
+            status: "success",
+            result: [{ uri: "file:///proj/src/lib.ts", range: { start: { line: 2, character: 13 }, end: { line: 2, character: 27 } } }],
+          }),
+          { status: 200 },
+        );
+      }
+    }
+    return new Response("{}", { status: 200 });
+  });
+
+  try {
+    const tabId = useAppStore.getState().openWorkspaceFileTab(owner, "src/app.ts");
+    const view = render(<FileViewerPanel tabId={tabId} />);
+    await waitFor(() => expect(fileBody(view.container).querySelectorAll(".mc-file-viewer-line").length).toBe(3));
+    // Status pill MUST reflect real backend `unavailable` instead of hardcoded "TS/JS 就绪"
+    await waitFor(() =>
+      expect(screen.getByTestId("file-viewer-lsp-status").getAttribute("data-lsp-status")).toBe("unavailable"),
+    );
+    expect(screen.getByTestId("file-viewer-lsp-status").textContent).not.toContain("TS/JS 就绪");
+
+    // Clicking Go to Type Definition while unavailable reports real failure and NEVER opens a guessed target
+    const lines = fileBody(view.container).querySelectorAll(".mc-file-viewer-line");
+    fireEvent.contextMenu(lines[1]);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "转到类型定义" }));
+    const errPanel = await screen.findByTestId("file-viewer-lsp-panel");
+    expect(errPanel.textContent).toContain("TS language server not installed");
+    expect(openSourceSpy).not.toHaveBeenCalled();
+
+    // Once real TS server is available, typeDefinition and implementation jump directly to lib.ts semantic targets
+    serverAvailable = true;
+    fireEvent.contextMenu(lines[1]);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "转到类型定义" }));
+    await waitFor(() => expect(openSourceSpy).toHaveBeenCalledWith("/proj/src/lib.ts", "/proj", 1));
+
+    fireEvent.contextMenu(lines[2]);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "转到实现" }));
+    await waitFor(() => expect(openSourceSpy).toHaveBeenCalledWith("/proj/src/lib.ts", "/proj", 3));
+    expect(postedMethods).toEqual(["typeDefinition", "typeDefinition", "implementation"]);
+    view.unmount();
+  } finally {
+    fetchSpy.mockRestore();
+    openSourceSpy.mockRestore();
+  }
+});
+
+it("AUDIT261205-FE-009: invalidates late navigation responses on close, newer query B, and file switch without reopening panel or triggering stale jumps", async () => {
+  const apiMod = await import("../protocol/api");
+  const openWorkspace = await import("../workspace/openWorkspaceFolder");
+  const openSourceSpy = vi.spyOn(openWorkspace, "openWorkspaceSourceFile").mockImplementation(() => {});
+  const owner = { scopeId: "conversation:fe009", conversationId: "fe009", executionCwd: "/proj", browserRoot: "/proj" };
+  useAppStore.setState({ conversationId: "fe009", draft: "" });
+  mocks.guessLanguage.mockImplementation((path: string) => (path.endsWith(".py") ? "python" : "plaintext"));
+  mocks.preview.mockImplementation(async (_owner, path: string) => ({
+    path,
+    file_name: path.split("/").pop() || path,
+    content: path.endsWith("b.py")
+      ? "def other_fn():\n    return 2\n"
+      : "def alpha():\n    return alpha()\n    return beta()\n",
+    media_type: "text/plain",
+    kind: "text",
+    truncated: false,
+  }));
+
+  type DeferredRequest = {
+    method: string;
+    signal?: AbortSignal;
+    resolve: (res: Response) => void;
+  };
+  const pending: DeferredRequest[] = [];
+  const fetchSpy = vi.spyOn(apiMod, "fetchWithTimeout").mockImplementation((input, init) => {
+    const url = String(input);
+    if (url.includes("/api/workspace/language/status")) {
+      return Promise.resolve(new Response(JSON.stringify({ status: "ready" }), { status: 200 }));
+    }
+    if (url.includes("/api/workspace/language")) {
+      const body = JSON.parse(String(init?.body ?? "{}")) as { method?: string };
+      return new Promise<Response>((resolve) => {
+        pending.push({ method: String(body.method ?? ""), signal: init?.signal ?? undefined, resolve });
+      });
+    }
+    return Promise.resolve(new Response("{}", { status: 200 }));
+  });
+
+  try {
+    const tabId = useAppStore.getState().openWorkspaceFileTab(owner, "src/a.py");
+    const view = render(<FileViewerPanel tabId={tabId} />);
+    await waitFor(() => expect(fileBody(view.container).querySelectorAll(".mc-file-viewer-line").length).toBe(3));
+    const lines = fileBody(view.container).querySelectorAll(".mc-file-viewer-line");
+
+    // 1. Slow query A -> Close panel -> A resolves with single cross-file definition -> MUST NOT reopen panel or jump
+    fireEvent.contextMenu(lines[1]);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "转到定义" }));
+    const panelA = await screen.findByTestId("file-viewer-lsp-panel");
+    expect(pending).toHaveLength(1);
+    fireEvent.click(within(panelA).getByRole("button", { name: "关闭代码导航" }));
+    expect(screen.queryByTestId("file-viewer-lsp-panel")).toBeNull();
+    expect(pending[0].signal?.aborted).toBe(true);
+    await act(async () => {
+      pending[0].resolve(
+        new Response(
+          JSON.stringify({
+            status: "success",
+            result: [{ uri: "file:///proj/src/stale_a.py", range: { start: { line: 4, character: 0 }, end: { line: 4, character: 5 } } }],
+          }),
+          { status: 200 },
+        ),
+      );
+      await Promise.resolve();
+    });
+    expect(screen.queryByTestId("file-viewer-lsp-panel")).toBeNull();
+    expect(openSourceSpy).not.toHaveBeenCalled();
+
+    // 2. Slow query A -> Fast query B completes first -> Late A resolves (single jump) -> B stays intact, NO jump from A
+    fireEvent.contextMenu(lines[1]);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "转到定义" }));
+    expect(pending).toHaveLength(2);
+    const reqSlowA = pending[1];
+
+    fireEvent.contextMenu(lines[2]);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "查找所有引用" }));
+    expect(pending).toHaveLength(3);
+    const reqFastB = pending[2];
+    expect(reqSlowA.signal?.aborted).toBe(true);
+
+    await act(async () => {
+      reqFastB.resolve(
+        new Response(
+          JSON.stringify({
+            status: "success",
+            result: [
+              { uri: "file:///proj/src/a.py", range: { start: { line: 2, character: 11 }, end: { line: 2, character: 15 } } },
+            ],
+          }),
+          { status: 200 },
+        ),
+      );
+    });
+    const panelB = await screen.findByTestId("file-viewer-lsp-panel");
+    expect(panelB.textContent).toContain("beta");
+    expect(within(panelB).getByRole("tab", { name: /调用 \(1\)/ })).toBeTruthy();
+
+    await act(async () => {
+      reqSlowA.resolve(
+        new Response(
+          JSON.stringify({
+            status: "success",
+            result: [{ uri: "file:///proj/src/stale_override.py", range: { start: { line: 9, character: 0 }, end: { line: 9, character: 5 } } }],
+          }),
+          { status: 200 },
+        ),
+      );
+      await Promise.resolve();
+    });
+    expect(screen.getByTestId("file-viewer-lsp-panel").textContent).toContain("beta");
+    expect(openSourceSpy).not.toHaveBeenCalled();
+
+    // 3. Slow query C (single definition) -> Tab file path switches to src/b.py -> Late C resolves -> NO jump & NO reopen
+    fireEvent.contextMenu(lines[1]);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "转到定义" }));
+    expect(pending).toHaveLength(4);
+    const reqSwitchC = pending[3];
+
+    act(() => {
+      useAppStore.setState((state) => ({
+        workspaceFileTabs: state.workspaceFileTabs.map((t) =>
+          t.id === tabId ? { ...t, path: "src/b.py", title: "b.py" } : t,
+        ),
+      }));
+    });
+    await waitFor(() => expect(screen.queryByTestId("file-viewer-lsp-panel")).toBeNull());
+    expect(reqSwitchC.signal?.aborted).toBe(true);
+
+    await act(async () => {
+      reqSwitchC.resolve(
+        new Response(
+          JSON.stringify({
+            status: "success",
+            result: [{ uri: "file:///proj/src/stale_file_switch.py", range: { start: { line: 1, character: 0 }, end: { line: 1, character: 5 } } }],
+          }),
+          { status: 200 },
+        ),
+      );
+      await Promise.resolve();
+    });
+    expect(screen.queryByTestId("file-viewer-lsp-panel")).toBeNull();
+    expect(openSourceSpy).not.toHaveBeenCalled();
+    view.unmount();
+  } finally {
+    fetchSpy.mockRestore();
+    openSourceSpy.mockRestore();
+  }
+});
+
+it("AUDIT261205-FE-010: loads real cross-file code previews with highlights and accurate definition/write/calls/unavailable classification in FileViewerPanel", async () => {
+  const apiMod = await import("../protocol/api");
+  const owner = { scopeId: "conversation:fe010", conversationId: "fe010", executionCwd: "/proj", browserRoot: "/proj" };
+  useAppStore.setState({ conversationId: "fe010", draft: "" });
+  mocks.guessLanguage.mockImplementation((path: string) => (path.endsWith(".py") ? "python" : "plaintext"));
+  mocks.preview.mockImplementation(async (_owner, path: string) => {
+    if (path.endsWith("main.py")) {
+      return {
+        path: "src/main.py",
+        file_name: "main.py",
+        content: "from other import compute_total\nresult = compute_total(items)\n",
+        media_type: "text/plain",
+        kind: "text",
+        truncated: false,
+      };
+    }
+    if (path.endsWith("other.py")) {
+      return {
+        path: "src/other.py",
+        file_name: "other.py",
+        content: "def compute_total(items):\n    return sum(items)\ncompute_total = wrap(compute_total)\nvalue = compute_total(items)\n",
+        media_type: "text/plain",
+        kind: "text",
+        truncated: false,
+      };
+    }
+    throw new Error("File unreadable");
+  });
+
+  const fetchSpy = vi.spyOn(apiMod, "fetchWithTimeout").mockImplementation(async (input) => {
+    const url = String(input);
+    if (url.includes("/api/workspace/language/status")) {
+      return new Response(JSON.stringify({ status: "ready" }), { status: 200 });
+    }
+    if (url.includes("/api/workspace/language")) {
+      return new Response(
+        JSON.stringify({
+          status: "success",
+          result: [
+            { uri: "file:///proj/src/other.py", range: { start: { line: 0, character: 4 }, end: { line: 0, character: 17 } } },
+            { uri: "file:///proj/src/other.py", range: { start: { line: 2, character: 0 }, end: { line: 2, character: 13 } } },
+            { uri: "file:///proj/src/other.py", range: { start: { line: 3, character: 8 }, end: { line: 3, character: 21 } } },
+            { uri: "file:///proj/src/broken.py", range: { start: { line: 1, character: 0 }, end: { line: 1, character: 13 } } },
+          ],
+        }),
+        { status: 200 },
+      );
+    }
+    return new Response("{}", { status: 200 });
+  });
+
+  try {
+    const tabId = useAppStore.getState().openWorkspaceFileTab(owner, "src/main.py");
+    const view = render(<FileViewerPanel tabId={tabId} />);
+    await waitFor(() => expect(fileBody(view.container).querySelectorAll(".mc-file-viewer-line").length).toBe(2));
+    const lines = fileBody(view.container).querySelectorAll(".mc-file-viewer-line");
+
+    fireEvent.contextMenu(lines[1]);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "查找所有引用" }));
+    const lspPanel = await screen.findByTestId("file-viewer-lsp-panel");
+
+    // Wait for cross-file previews to finish hydrating
+    await waitFor(() => expect(within(lspPanel).getByRole("tab", { name: /定义 \(1\)/ })).toBeTruthy());
+    expect(within(lspPanel).getByRole("tab", { name: /写入 \(1\)/ })).toBeTruthy();
+    expect(within(lspPanel).getByRole("tab", { name: /调用 \(1\)/ })).toBeTruthy();
+    // Unreadable broken.py MUST NOT be fabricated as Read!
+    expect(within(lspPanel).getByRole("tab", { name: /读取 \(0\)/ })).toBeTruthy();
+
+    // Real code lines rendered instead of duplicated `other.py:4` path strings
+    expect(lspPanel.textContent).toContain("def compute_total(items):");
+    expect(lspPanel.textContent).toContain("value = compute_total(items)");
+    expect(lspPanel.textContent).toContain("预览不可用");
+    const marks = lspPanel.querySelectorAll("mark.mc-file-viewer-lsp-match");
+    expect(marks).toHaveLength(3);
+    view.unmount();
+  } finally {
+    fetchSpy.mockRestore();
+  }
 });

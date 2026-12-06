@@ -63,6 +63,7 @@ from .editor_language import (
     editor_language_apply_edit_result,
     editor_language_lifecycle,
     editor_language_request,
+    editor_language_status,
 )
 from .editor_ai import (
     EditorCompletionRequest,
@@ -708,6 +709,15 @@ def create_workspace_router() -> APIRouter:
             return {"variables": await session.get_variables(variables_reference)}
         except (ValueError, RuntimeError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.get("/language/status")
+    async def workspace_language_status_api(
+        workspace_root: str = Query(..., min_length=1),
+        language: str = Query(..., min_length=1),
+        service=Depends(_request_service),
+    ) -> dict[str, Any]:
+        target = service if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote else _local_service(service)
+        return await editor_language_status(target, language=language)
 
     @router.get("/language/servers")
     async def workspace_language_servers_api(

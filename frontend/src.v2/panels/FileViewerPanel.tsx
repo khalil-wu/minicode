@@ -27,7 +27,9 @@ import {
   describeUnsupportedBinaryFile,
   extractFileChangeHunks,
   getLanguageServerMode,
+  hydrateCrossFileLspPreviews,
   isDelimitedTableFile,
+  probeFileViewerLspStatus,
   queryFileViewerLsp,
   resolveGitHubRemoteFromDelivery,
   resolveIdentifierFromMouseEvent,
@@ -35,7 +37,13 @@ import {
   type GitDeliveryGitHubPayload,
   type LspLocationEntry,
   type LspNavMethod,
+  type LspQueryStatus,
+  type LspServerStatusProbe,
 } from "./file-viewer-extras";
+import {
+  CODE_NAVIGATION_SETTINGS_CHANGED_EVENT,
+  CODE_NAVIGATION_STATUS_REFRESH_EVENT,
+} from "../protocol/code-navigation-settings";
 import { FileViewerCsvPreview } from "./FileViewerCsvPreview";
 import { FileViewerLspReferences } from "./FileViewerLspReferences";
 import { saveBlobFile } from "../lib/save-blob";
@@ -345,19 +353,45 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
     symbolName: string;
     loading: boolean;
     error: string;
+    status?: LspQueryStatus;
+    warning?: string;
     locations: LspLocationEntry[];
   } | null>(null);
+  const [lspServerProbeState, setLspServerProbeState] = useState<{
+    key: string;
+    probe: LspServerStatusProbe;
+  } | null>(null);
+  const [lspProbeNonce, setLspProbeNonce] = useState(0);
+  const lspRequestRef = useRef<{ token: symbol; controller: AbortController } | null>(null);
+  const invalidateLspNavigation = (clearPanel = true) => {
+    const current = lspRequestRef.current;
+    lspRequestRef.current = null;
+    if (current) current.controller.abort();
+    if (clearPanel) setLspPanel(null);
+  };
   useEffect(() => {
     setMenu(null);
     setLineContextMenu(null);
     setGoToLineOpen(false);
     setJumpLine(null);
     setActiveHunkIndex(0);
-    setLspPanel(null);
+    invalidateLspNavigation(true);
     setRenderCsvTable(Boolean(isDelimitedTableFile(tab.path)));
     setPdfFindState({ current: 0, total: 0, pending: false, query: "" });
     setPdfFindCommand(null);
+    return () => {
+      invalidateLspNavigation(true);
+    };
   }, [fileKey, tab.path]);
+  useEffect(() => {
+    const onSettingsChanged = () => setLspProbeNonce((value) => value + 1);
+    window.addEventListener(CODE_NAVIGATION_SETTINGS_CHANGED_EVENT, onSettingsChanged);
+    window.addEventListener(CODE_NAVIGATION_STATUS_REFRESH_EVENT, onSettingsChanged);
+    return () => {
+      window.removeEventListener(CODE_NAVIGATION_SETTINGS_CHANGED_EVENT, onSettingsChanged);
+      window.removeEventListener(CODE_NAVIGATION_STATUS_REFRESH_EVENT, onSettingsChanged);
+    };
+  }, []);
   const [mediaSource, setMediaUrl] = useState<{ key: string; url: string }>();
   const mediaUrl = mediaSource?.key === refreshKey ? mediaSource.url : "";
   const [mediaLoading, setMediaLoading] = useState(false);
@@ -657,46 +691,131 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
     setJumpLine(requested);
     setGoToLineOpen(false);
   };
+  const lspProbeKey = `${comparisonRoot || tab.owner.executionCwd}\0${language}`;
+  useEffect(() => {
+    if (!active || !connected || !showSource || language === "plaintext") return;
+    if (getLanguageServerMode(language) === "unsupported") return;
+    const targetRoot = comparisonRoot || tab.owner.executionCwd;
+    if (!targetRoot) return;
+    const controller = new AbortController();
+    void probeFileViewerLspStatus({
+      workspaceRoot: targetRoot,
+      language,
+      signal: controller.signal,
+    }).then((probe) => {
+      if (controller.signal.aborted) return;
+      if (probe.status !== null || probe.capabilities !== undefined) {
+        setLspServerProbeState({ key: lspProbeKey, probe });
+      }
+    });
+    return () => controller.abort();
+  }, [active, connected, showSource, language, comparisonRoot, tab.owner.executionCwd, lspProbeKey, lspProbeNonce]);
+
   const runLspNavigation = async (
     method: LspNavMethod,
     lineNumber: number,
     character: number,
     symbolName: string,
   ) => {
-    if (!preview?.content) return;
+    const content = preview?.content;
+    if (!content) return;
+    const targetRoot = comparisonRoot || tab.owner.executionCwd;
+    const targetPath = absolutePath;
+    const targetOwner = comparisonOwner;
+    const targetLanguage = language;
+
+    invalidateLspNavigation(false);
+    const token = Symbol("file-viewer-lsp");
+    const controller = new AbortController();
+    lspRequestRef.current = { token, controller };
+    const isActive = () => lspRequestRef.current?.token === token && !controller.signal.aborted;
+
     setLspPanel({ method, symbolName, loading: true, error: "", locations: [] });
     const outcome = await queryFileViewerLsp({
-      workspaceRoot: comparisonRoot || tab.owner.executionCwd,
-      filePath: absolutePath,
-      content: preview.content,
-      language,
+      workspaceRoot: targetRoot,
+      filePath: targetPath,
+      content,
+      language: targetLanguage,
       method,
       line: lineNumber,
       character,
       symbolName,
+      signal: controller.signal,
     });
+    if (!isActive()) return;
+    if (outcome.status === "cancelled") {
+      if (lspRequestRef.current?.token === token) lspRequestRef.current = null;
+      return;
+    }
+
+    if (outcome.capabilities || outcome.status === "paused" || outcome.status === "unavailable" || outcome.status === "unsupported") {
+      setLspServerProbeState((prev) => ({
+        key: lspProbeKey,
+        probe: {
+          status:
+            outcome.status === "paused"
+              ? "paused"
+              : outcome.status === "unavailable"
+                ? "unavailable"
+                : outcome.status === "unsupported"
+                  ? (prev?.key === lspProbeKey && prev.probe.status === "ready" ? "ready" : "unsupported")
+                  : "ready",
+          capabilities: outcome.capabilities ?? (prev?.key === lspProbeKey ? prev.probe.capabilities : null),
+        },
+      }));
+    }
+
     if (!outcome.ok) {
+      if (!isActive()) return;
+      if (lspRequestRef.current?.token === token) lspRequestRef.current = null;
       setLspPanel({
         method,
         symbolName,
         loading: false,
+        status: outcome.status,
         error: outcome.error || (isEn ? "Language server unavailable." : "语言服务器不可用。"),
         locations: [],
       });
       return;
     }
     if (method !== "references" && outcome.locations.length === 1) {
+      if (!isActive()) return;
+      if (lspRequestRef.current?.token === token) lspRequestRef.current = null;
       const target = outcome.locations[0];
-      if (target.path.toLowerCase() === absolutePath.toLowerCase()) {
+      if (target.path.toLowerCase() === targetPath.toLowerCase()) {
         setJumpLine(target.line);
         setLspPanel(null);
       } else {
-        openWorkspaceSourceFile(target.path, comparisonRoot || tab.owner.executionCwd, target.line);
+        openWorkspaceSourceFile(target.path, targetRoot, target.line);
         setLspPanel(null);
       }
       return;
     }
-    setLspPanel({ method, symbolName, loading: false, error: "", locations: outcome.locations });
+    setLspPanel({
+      method,
+      symbolName,
+      loading: false,
+      error: "",
+      status: outcome.status,
+      warning: outcome.warning,
+      locations: outcome.locations,
+    });
+
+    if (outcome.locations.some((entry) => entry.previewStatus === "loading")) {
+      await hydrateCrossFileLspPreviews({
+        locations: outcome.locations,
+        owner: targetOwner,
+        symbolName,
+        signal: controller.signal,
+        onProgress: (updated) => {
+          if (!isActive()) return;
+          setLspPanel((prev) => (prev ? { ...prev, locations: updated } : null));
+        },
+      });
+    }
+    if (lspRequestRef.current?.token === token) {
+      lspRequestRef.current = null;
+    }
   };
   const fixLspInChat = () => {
     const prompt = isEn
@@ -717,21 +836,32 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
     });
   };
   const lspMode = getLanguageServerMode(language);
+  const activeServerProbe = lspServerProbeState?.key === lspProbeKey ? lspServerProbeState.probe : null;
+  const activeServerCapabilities = activeServerProbe?.capabilities ?? null;
   const lspStatus: FileViewerLspStatus = lspPanel?.loading
     ? "indexing"
-    : lspPanel?.error
-      ? "unavailable"
-      : lspMode === "unsupported"
-        ? "unavailable"
-        : "ready";
+    : lspPanel?.status === "paused"
+      ? "paused"
+      : lspPanel?.status === "unsupported"
+        ? "unsupported"
+        : lspPanel?.error
+          ? "unavailable"
+          : lspMode === "unsupported"
+            ? "unsupported"
+            : activeServerProbe?.status ?? "ready";
   const lspStatusLabel =
     lspStatus === "indexing"
       ? (isEn ? "Indexing…" : "索引中…")
       : lspStatus === "ready"
-        ? (lspMode === "frontend_ts"
-          ? (isEn ? "TS/JS Ready" : "TS/JS 就绪")
-          : (isEn ? "LSP Ready" : "LSP 就绪"))
-        : (isEn ? "LSP Unavailable" : "LSP 不可用");
+        ? (isEn ? "LSP Ready" : "LSP 就绪")
+        : lspStatus === "paused"
+          ? (isEn ? "LSP Paused" : "LSP 已暂停")
+          : lspStatus === "unsupported"
+            ? (isEn ? "LSP Unsupported" : "LSP 不支持")
+            : (isEn ? "LSP Unavailable" : "LSP 不可用");
+  const isNavActionExplicitlyUnsupported = (capKey: string) =>
+    lspMode === "unsupported"
+    || (activeServerCapabilities !== null && Object.prototype.hasOwnProperty.call(activeServerCapabilities, capKey) && !activeServerCapabilities[capKey]);
   const viewerItems: ContextMenuItem[] = [
     { label: t("复制路径"), icon: <ClipboardCopy size={16} />, onClick: () => { void copyPath(); } },
     { label: t("复制相对路径"), icon: <ClipboardCopy size={16} />, onClick: () => { void copyPath(true); } },
@@ -1133,6 +1263,8 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
         language={language}
         loading={lspPanel.loading}
         error={lspPanel.error}
+        status={lspPanel.status}
+        warning={lspPanel.warning}
         locations={lspPanel.locations}
         onSelectLocation={(entry) => {
           if (entry.path.toLowerCase() === absolutePath.toLowerCase()) {
@@ -1142,7 +1274,7 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
           }
         }}
         onFixInChat={fixLspInChat}
-        onClose={() => setLspPanel(null)}
+        onClose={() => invalidateLspNavigation(true)}
       />
     )}
     {lineContextMenu && (
@@ -1154,21 +1286,25 @@ function FileViewer({ tabId, active }: Required<FileViewerPanelProps>) {
           {
             label: isEn ? "Go to Definition" : "转到定义",
             icon: <Code2 size={15} />,
+            disabled: isNavActionExplicitlyUnsupported("definitionProvider"),
             onClick: () => { void runLspNavigation("definition", lineContextMenu.lineNumber, lineContextMenu.character, lineContextMenu.symbolName); },
           },
           {
             label: isEn ? "Go to Type Definition" : "转到类型定义",
             icon: <Code2 size={15} />,
+            disabled: isNavActionExplicitlyUnsupported("typeDefinitionProvider"),
             onClick: () => { void runLspNavigation("typeDefinition", lineContextMenu.lineNumber, lineContextMenu.character, lineContextMenu.symbolName); },
           },
           {
             label: isEn ? "Go to Implementation" : "转到实现",
             icon: <Code2 size={15} />,
+            disabled: isNavActionExplicitlyUnsupported("implementationProvider"),
             onClick: () => { void runLspNavigation("implementation", lineContextMenu.lineNumber, lineContextMenu.character, lineContextMenu.symbolName); },
           },
           {
             label: isEn ? "Find References" : "查找所有引用",
             icon: <Search size={15} />,
+            disabled: isNavActionExplicitlyUnsupported("referencesProvider"),
             onClick: () => { void runLspNavigation("references", lineContextMenu.lineNumber, lineContextMenu.character, lineContextMenu.symbolName); },
           },
           { label: "", separator: true },

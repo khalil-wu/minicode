@@ -1,0 +1,356 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+
+const previewMock = vi.fn();
+
+vi.mock("../protocol/file-workspace", () => ({
+  readFileWorkspacePreview: (...args: unknown[]) => previewMock(...args),
+}));
+
+import * as apiMod from "../protocol/api";
+import { FileViewerLspReferences } from "./FileViewerLspReferences";
+import {
+  buildLspSnippetPreview,
+  classifyReferenceKindAtRange,
+  getLanguageServerMode,
+  hydrateCrossFileLspPreviews,
+  normalizeLspLocations,
+  probeFileViewerLspStatus,
+  queryFileViewerLsp,
+  resolveIdentifierFromMouseEvent,
+  type LspLocationEntry,
+} from "./file-viewer-extras";
+
+describe("AUDIT261205-FE-008/FE-010: file-viewer-extras & FileViewerLspReferences", () => {
+  beforeEach(() => {
+    previewMock.mockReset();
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it("FE-008: routes TypeScript/JavaScript to real backend LSP and surfaces paused/unavailable/timeout/unsupported/unconfigured statuses", async () => {
+    expect(getLanguageServerMode("typescript")).toBe("backend");
+    expect(getLanguageServerMode("typescriptreact")).toBe("backend");
+    expect(getLanguageServerMode("javascript")).toBe("backend");
+    expect(getLanguageServerMode("javascriptreact")).toBe("backend");
+    expect(getLanguageServerMode("plaintext")).toBe("unsupported");
+
+    const fetchSpy = vi.spyOn(apiMod, "fetchWithTimeout");
+
+    // 1. Real TS semantic response with unconfigured warning and server referenceType
+    fetchSpy.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          status: "unconfigured",
+          capabilities: { definitionProvider: true, typeDefinitionProvider: true, implementationProvider: true, referencesProvider: true },
+          result: [
+            {
+              uri: "file:///ws/src/lib.ts",
+              range: { start: { line: 0, character: 16 }, end: { line: 0, character: 26 } },
+              referenceType: "declaration",
+              lineText: "export function formatName(x: string) { return x; }",
+            },
+            {
+              uri: "file:///ws/src/app.ts",
+              range: { start: { line: 1, character: 12 }, end: { line: 1, character: 15 } },
+              referenceType: "call",
+              lineText: "const out = fmt(user.id);",
+            },
+          ],
+        }),
+        { status: 200 },
+      ),
+    );
+    const tsOutcome = await queryFileViewerLsp({
+      workspaceRoot: "/ws",
+      filePath: "/ws/src/app.ts",
+      content: 'import { formatName as fmt } from "./lib";\nconst out = fmt(user.id);\n',
+      language: "typescript",
+      method: "references",
+      line: 2,
+      character: 12,
+      symbolName: "fmt",
+    });
+    expect(tsOutcome.ok).toBe(true);
+    expect(tsOutcome.status).toBe("unconfigured");
+    expect(tsOutcome.engine).toBe("backend_lsp");
+    expect(tsOutcome.locations).toHaveLength(2);
+    expect(tsOutcome.locations[0].kind).toBe("definition");
+    expect(tsOutcome.locations[0].snippet).toContain("export function formatName");
+    expect(tsOutcome.locations[1].kind).toBe("calls");
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    // 2. Unavailable server (503) NEVER falls back to text search
+    fetchSpy.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({ detail: { code: "editor.language_unavailable", status: "unavailable", message: "typescript-language-server not installed" } }),
+        { status: 503 },
+      ),
+    );
+    const unavailable = await queryFileViewerLsp({
+      workspaceRoot: "/ws",
+      filePath: "/ws/src/app.ts",
+      content: "const user: User = { id: '1' };\n",
+      language: "typescript",
+      method: "typeDefinition",
+      line: 1,
+      character: 6,
+      symbolName: "user",
+    });
+    expect(unavailable.ok).toBe(false);
+    expect(unavailable.status).toBe("unavailable");
+    expect(unavailable.locations).toEqual([]);
+    expect(unavailable.error).toContain("typescript-language-server not installed");
+
+    // 3. Paused language server
+    fetchSpy.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({ disabled: true, disabled_reason: "language_disabled", status: "paused", result: [] }),
+        { status: 200 },
+      ),
+    );
+    const paused = await queryFileViewerLsp({
+      workspaceRoot: "/ws",
+      filePath: "/ws/src/app.ts",
+      content: "const user = 1;\n",
+      language: "typescript",
+      method: "definition",
+      line: 1,
+      character: 6,
+    });
+    expect(paused.ok).toBe(false);
+    expect(paused.status).toBe("paused");
+    expect(paused.disabled).toBe(true);
+
+    // 4. Timeout (504)
+    fetchSpy.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({ detail: { code: "editor.language_timeout", status: "timeout", message: "Timed out" } }),
+        { status: 504 },
+      ),
+    );
+    const timedOut = await queryFileViewerLsp({
+      workspaceRoot: "/ws",
+      filePath: "/ws/src/app.ts",
+      content: "const user = 1;\n",
+      language: "typescript",
+      method: "implementation",
+      line: 1,
+      character: 6,
+    });
+    expect(timedOut.ok).toBe(false);
+    expect(timedOut.status).toBe("timeout");
+
+    // 5. Unsupported capability (200 status=unsupported)
+    fetchSpy.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({ status: "unsupported", result: [], capabilities: { definitionProvider: true, implementationProvider: false } }),
+        { status: 200 },
+      ),
+    );
+    const unsupportedCap = await queryFileViewerLsp({
+      workspaceRoot: "/ws",
+      filePath: "/ws/src/app.ts",
+      content: "interface Greeter {}\n",
+      language: "typescript",
+      method: "implementation",
+      line: 1,
+      character: 10,
+    });
+    expect(unsupportedCap.ok).toBe(false);
+    expect(unsupportedCap.status).toBe("unsupported");
+
+    // 6. Status probe reflects real backend status
+    fetchSpy.mockResolvedValueOnce(
+      new Response(JSON.stringify({ status: "unavailable", reason: "server_not_installed", server_id: "typescript-language-server" }), { status: 200 }),
+    );
+    const probe = await probeFileViewerLspStatus({ workspaceRoot: "/ws", language: "typescript" });
+    expect(probe.status).toBe("unavailable");
+    expect(probe.serverId).toBe("typescript-language-server");
+  });
+
+  it("FE-008: resolves the exact 2nd occurrence column on the same line from selection or token span", () => {
+    const lineText = "const out = fmt(a) + fmt(b);";
+    const row = document.createElement("div");
+    const code = document.createElement("code");
+    const prefix = document.createElement("span");
+    prefix.textContent = "const out = fmt(a) + ";
+    const secondTok = document.createElement("span");
+    secondTok.textContent = "fmt";
+    const suffix = document.createElement("span");
+    suffix.textContent = "(b);";
+    code.append(prefix, secondTok, suffix);
+    row.append(code);
+    document.body.append(row);
+    try {
+      const hit = resolveIdentifierFromMouseEvent(
+        { clientX: 0, clientY: 0, target: secondTok, currentTarget: row },
+        lineText,
+      );
+      expect(hit).toEqual({ name: "fmt", character: 21 });
+    } finally {
+      row.remove();
+    }
+  });
+
+  it("FE-010: classifies same-line occurrences individually and hydrates cross-file previews with accurate range highlights and failure handling", async () => {
+    // Same-line multiple occurrences: write + read + calls
+    const multiLine = "    total = compute(total) + compute(1)";
+    expect(
+      classifyReferenceKindAtRange(multiLine, { start: { line: 0, character: 4 }, end: { line: 0, character: 9 } }, "total"),
+    ).toBe("write");
+    expect(
+      classifyReferenceKindAtRange(multiLine, { start: { line: 0, character: 20 }, end: { line: 0, character: 25 } }, "total"),
+    ).toBe("read");
+    expect(
+      classifyReferenceKindAtRange(multiLine, { start: { line: 0, character: 12 }, end: { line: 0, character: 19 } }, "compute"),
+    ).toBe("calls");
+    expect(
+      classifyReferenceKindAtRange(multiLine, { start: { line: 0, character: 29 }, end: { line: 0, character: 36 } }, "compute"),
+    ).toBe("calls");
+
+    const previewSpan = buildLspSnippetPreview(multiLine, {
+      start: { line: 0, character: 29 },
+      end: { line: 0, character: 36 },
+    });
+    expect(previewSpan.text).toBe("total = compute(total) + compute(1)");
+    expect(previewSpan.text.slice(previewSpan.highlightStart, previewSpan.highlightEnd)).toBe("compute");
+
+    // Cross-file normalization does NOT fabricate `${relativePath}:${line}` or default kind to `read`
+    const normalized = normalizeLspLocations(
+      [
+        { uri: "file:///ws/src/other.py", range: { start: { line: 0, character: 4 }, end: { line: 0, character: 17 } } },
+        { uri: "file:///ws/src/other.py", range: { start: { line: 1, character: 0 }, end: { line: 1, character: 13 } } },
+        { uri: "file:///ws/src/other.py", range: { start: { line: 2, character: 11 }, end: { line: 2, character: 24 } } },
+        { uri: "file:///ws/src/unreadable.py", range: { start: { line: 4, character: 2 }, end: { line: 4, character: 15 } } },
+      ],
+      "/ws",
+      "/ws/src/main.py",
+      ["from other import compute_total"],
+      "compute_total",
+    );
+    expect(normalized.every((entry) => entry.previewStatus === "loading")).toBe(true);
+    expect(normalized.every((entry) => entry.snippet === "")).toBe(true);
+    expect(normalized.every((entry) => entry.kind === undefined)).toBe(true);
+
+    // Hydrate cross-file previews: reads unique files once per path, classifies accurately, and keeps failed file unknown
+    previewMock.mockImplementation(async (_owner: unknown, filePath: string) => {
+      if (filePath.endsWith("other.py")) {
+        return {
+          path: "src/other.py",
+          file_name: "other.py",
+          kind: "text",
+          media_type: "text/plain",
+          truncated: false,
+          content: "def compute_total(items):\ncompute_total = 0\n    return compute_total(items)\n",
+        };
+      }
+      throw new Error("Permission denied");
+    });
+
+    const owner = { scopeId: "home:/ws", conversationId: null, executionCwd: "/ws", browserRoot: "/ws" };
+    const hydrated = await hydrateCrossFileLspPreviews({
+      locations: normalized,
+      owner,
+      symbolName: "compute_total",
+    });
+
+    // Unique file batching: 3 locations in other.py -> only 1 read for other.py + 1 for unreadable.py
+    expect(previewMock).toHaveBeenCalledTimes(2);
+    expect(hydrated[0]).toMatchObject({
+      previewStatus: "ready",
+      kind: "definition",
+      snippet: "def compute_total(items):",
+    });
+    expect(hydrated[1]).toMatchObject({
+      previewStatus: "ready",
+      kind: "write",
+      snippet: "compute_total = 0",
+    });
+    expect(hydrated[2]).toMatchObject({
+      previewStatus: "ready",
+      kind: "calls",
+      snippet: "return compute_total(items)",
+    });
+    expect(hydrated[3]).toMatchObject({
+      previewStatus: "unavailable",
+      snippet: "",
+      preview: null,
+    });
+    expect(hydrated[3].kind).toBeUndefined();
+
+    // Render FileViewerLspReferences and verify real highlights, accurate category tabs, and Preview unavailable (NOT Read!)
+    const onSelect = vi.fn();
+    const onClose = vi.fn();
+    render(
+      <FileViewerLspReferences
+        method="references"
+        symbolName="compute_total"
+        language="python"
+        loading={false}
+        error=""
+        status="unconfigured"
+        locations={hydrated}
+        onSelectLocation={onSelect}
+        onFixInChat={() => {}}
+        onClose={onClose}
+      />,
+    );
+
+    const panel = screen.getByTestId("file-viewer-lsp-panel");
+    expect(within(panel).getByRole("tab", { name: /全部 \(4\)/ })).toBeTruthy();
+    expect(within(panel).getByRole("tab", { name: /定义 \(1\)/ })).toBeTruthy();
+    expect(within(panel).getByRole("tab", { name: /写入 \(1\)/ })).toBeTruthy();
+    expect(within(panel).getByRole("tab", { name: /调用 \(1\)/ })).toBeTruthy();
+    // Unreadable file MUST NOT be falsely counted as Read!
+    expect(within(panel).getByRole("tab", { name: /读取 \(0\)/ })).toBeTruthy();
+
+    // Unconfigured warning banner is displayed
+    expect(within(panel).getByRole("status").textContent).toContain("未归属已配置的项目");
+
+    // Highlighted marks exist for real code previews, and failed row displays Preview unavailable without a kind badge
+    const marks = panel.querySelectorAll("mark.mc-file-viewer-lsp-match");
+    expect(marks).toHaveLength(3);
+    expect(Array.from(marks).every((el) => el.textContent === "compute_total")).toBe(true);
+    const unavailableRow = panel.querySelector<HTMLElement>('[data-preview-status="unavailable"]');
+    expect(unavailableRow?.textContent).toContain("预览不可用");
+    expect(unavailableRow?.querySelector(".mc-file-viewer-lsp-kind")).toBeNull();
+
+    // Clicking Calls tab filters cleanly to the external call row
+    fireEvent.click(within(panel).getByRole("tab", { name: /调用 \(1\)/ }));
+    const visibleRows = panel.querySelectorAll('[data-location-result="true"]');
+    expect(visibleRows).toHaveLength(1);
+    expect(visibleRows[0].textContent).toContain("return compute_total(items)");
+  });
+
+  it("FE-010: respects AbortSignal during cross-file preview hydration", async () => {
+    const controller = new AbortController();
+    let resolveRead!: (value: unknown) => void;
+    previewMock.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveRead = resolve; }),
+    );
+    const onProgress = vi.fn();
+    const initial: LspLocationEntry[] = normalizeLspLocations(
+      [{ uri: "file:///ws/src/a.py", range: { start: { line: 0, character: 0 }, end: { line: 0, character: 3 } } }],
+      "/ws",
+      "/ws/src/main.py",
+      [],
+      "foo",
+    );
+    const pending = hydrateCrossFileLspPreviews({
+      locations: initial,
+      owner: { scopeId: "home:/ws", conversationId: null, executionCwd: "/ws", browserRoot: "/ws" },
+      symbolName: "foo",
+      signal: controller.signal,
+      onProgress,
+    });
+    controller.abort();
+    resolveRead({ path: "src/a.py", file_name: "a.py", kind: "text", media_type: "text/plain", truncated: false, content: "foo()\n" });
+    await pending;
+    expect(onProgress).not.toHaveBeenCalled();
+  });
+});
