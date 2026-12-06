@@ -1551,4 +1551,70 @@ describe("useDesktopEvents open actions", () => {
       view.unmount();
     }
   });
+
+  it("AUDIT261204-W10CHK-08: syncs showBottomPanel=false to store, disables native toggle menu, blocks toggle-bottom-panel event, and routes toggle-terminal to right sidebar", async () => {
+    let emitPrefs: ((prefs: { showBottomPanel?: boolean }) => void) | null = null;
+    const setMenuState = vi.fn(async () => undefined);
+    window.__MINICODE_RUNTIME__ = {
+      desktop: {
+        platformInfo: { isDesktop: true, platform: "darwin", arch: "arm64" },
+        menu: { setState: setMenuState },
+        preferences: {
+          get: vi.fn(async () => ({ showBottomPanel: true })),
+          onChanged: (cb: (prefs: { showBottomPanel?: boolean }) => void) => {
+            emitPrefs = cb;
+            return () => { emitPrefs = null; };
+          },
+        },
+        windowControls: {
+          onStateChanged: vi.fn(() => () => {}),
+          getState: vi.fn(async () => ({ isMaximized: false, isFocused: true, isFullScreen: false, zoomFactor: 1 })),
+        },
+        onDeepLink: vi.fn(() => () => {}),
+        ackDeepLink: vi.fn(async () => true),
+        hideNotifications: vi.fn(async () => 0),
+        openExternal: vi.fn(async () => true),
+      } as unknown as NonNullable<Window["__MINICODE_RUNTIME__"]>["desktop"],
+    };
+
+    useAppStore.setState({
+      appMode: "code",
+      showBottomPanel: true,
+      defaultTerminalLocation: "bottom",
+      dockCollapsed: false,
+      activeBottomTab: "terminal",
+      rightPanelOpen: false,
+      rightStackTab: "tasks",
+      settingsOpen: false,
+      modelsOpen: false,
+    });
+
+    const view = render(<Harness />);
+    try {
+      await act(async () => { await Promise.resolve(); });
+      act(() => emitPrefs?.({ showBottomPanel: false }));
+      expect(useAppStore.getState()).toMatchObject({
+        showBottomPanel: false,
+        dockCollapsed: true,
+      });
+      expect(setMenuState).toHaveBeenLastCalledWith(expect.objectContaining({
+        bottomPanelToggleEnabled: false,
+      }));
+
+      // Dispatching toggle-bottom-panel while disabled must keep dockCollapsed=true.
+      act(() => { window.dispatchEvent(new Event("toggle-bottom-panel")); });
+      expect(useAppStore.getState().dockCollapsed).toBe(true);
+
+      // Dispatching toggle-terminal while disabled must open right sidebar terminal instead of bottom dock.
+      act(() => { window.dispatchEvent(new Event("toggle-terminal")); });
+      expect(useAppStore.getState()).toMatchObject({
+        dockCollapsed: true,
+        rightPanelOpen: true,
+        rightStackTab: "terminal",
+      });
+    } finally {
+      useAppStore.getState().setShowBottomPanel(true);
+      view.unmount();
+    }
+  });
 });

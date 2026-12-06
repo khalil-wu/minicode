@@ -347,7 +347,16 @@ const DesktopGeneralPreferences = ({ active, onOpenLicenses }: { active: boolean
           aria-checked={preferences.showBottomPanel} data-active={preferences.showBottomPanel}
           onClick={() => void update({ showBottomPanel: !preferences.showBottomPanel })}><span /></button>
       </SettingsRow>
-      <SettingsRow title={t("默认终端位置")} description={t("选择终端快捷键和环境动作打开终端标签页的位置。")}>
+      <SettingsRow
+        title={t("默认终端位置")}
+        description={
+          preferences.showBottomPanel === false
+            ? (locale === "en-US"
+              ? "Choose where terminal shortcuts and actions open tabs. While the bottom panel is hidden, terminals automatically open in the right sidebar."
+              : "选择终端快捷键和环境动作打开终端标签页的位置。底部面板关闭时，终端将自动在右侧栏打开。")
+            : t("选择终端快捷键和环境动作打开终端标签页的位置。")
+        }
+      >
         <SegmentedPreference label={t("默认终端位置")} value={preferences.defaultTerminalLocation} choices={TERMINAL_LOCATION_CHOICES}
           onSelect={location => void update({ defaultTerminalLocation: location })} disabled={!active} />
       </SettingsRow>

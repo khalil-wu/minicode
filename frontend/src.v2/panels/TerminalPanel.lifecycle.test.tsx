@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAppStore } from "../stores";
 import { BottomDock } from "../shell/BottomDock";
 import { SidebarRight } from "../shell/SidebarRight";
-import { TerminalPanel, type TerminalPanelHandle } from "./TerminalPanel";
+import { BoundedTerminalBuffer, formatShellChangeDirectoryCommand, TerminalPanel, type TerminalPanelHandle } from "./TerminalPanel";
 import { LanguageProvider } from "../i18n";
 import { useKeyboardShortcuts } from "../hooks/useKeyboardShortcuts";
 import { installAppThemeTokens } from "../../test/app-theme-tokens";
@@ -26,7 +26,8 @@ const mocks = vi.hoisted(() => {
     input: null as ((data: string) => void) | null,
     output: null as ((event: { sessionId: string; conversationId: string; data: string; startCursor?: number; endCursor?: number }) => void) | null,
     list: vi.fn(), snapshot: vi.fn(), spawn: vi.fn(), restart: vi.fn(), clearPty: vi.fn(),
-    write: vi.fn(), resize: vi.fn(), kill: vi.fn(), ackExit: vi.fn(),
+    write: vi.fn(), resize: vi.fn(), kill: vi.fn(), ackExit: vi.fn(), ackOutput: vi.fn(),
+    oscHandlers: new Map<number, (data: string) => boolean | Promise<boolean>>(),
     send: vi.fn(), awaitResult: vi.fn(), clearScreen: vi.fn(), renderOutput: vi.fn(),
     resetScreen: vi.fn(), terminalOptions: {} as { convertEol?: boolean; fontFamily?: string; fontSize?: number; lineHeight?: number; cursorStyle?: string },
     viewport: { viewportY: 0, baseY: 0 },
@@ -43,6 +44,7 @@ vi.mock("../desktop/runtime", async (importOriginal) => ({
   ...await importOriginal<typeof import("../desktop/runtime")>(),
   isDesktop: () => mocks.native,
   desktop: () => ({ preferences: sidebarWidthHost, platformInfo: { isDesktop: true, platform: mocks.platform, arch: "x64" }, pty: {
+    ackOutput: mocks.ackOutput,
     onData: (callback: typeof mocks.output) => { mocks.output = callback; return () => {}; },
     onExit: () => () => {},
   } }),
@@ -109,6 +111,12 @@ vi.mock("@xterm/xterm", () => ({ Terminal: class {
   }
   scrollToLine = mocks.scrollToLine;
   scrollToBottom = mocks.scrollToBottom;
+  parser = {
+    registerOscHandler: (ident: number, callback: (data: string) => boolean | Promise<boolean>) => {
+      mocks.oscHandlers.set(ident, callback);
+      return { dispose: () => { mocks.oscHandlers.delete(ident); } };
+    },
+  };
 } }));
 vi.mock("@xterm/addon-fit", () => ({ FitAddon: class {
   term?: typeof mocks.instances[number];
@@ -208,6 +216,8 @@ describe("terminal lifecycle", () => {
     mocks.snapshot.mockImplementation(async (id: string, owner: string) => pty(owner, id));
     mocks.spawn.mockImplementation(async (_cwd: string, owner: string) => pty(owner, `${owner}-new`));
     mocks.write.mockResolvedValue(true);
+    mocks.ackOutput.mockReset().mockResolvedValue({ ok: true });
+    mocks.oscHandlers.clear();
     mocks.resize.mockResolvedValue(undefined);
     mocks.send.mockReturnValue(true);
     mocks.awaitResult.mockImplementation(async ({ type }: { type: string }) => ({
@@ -380,7 +390,7 @@ describe("terminal lifecycle", () => {
     } finally { view.unmount(); geometry.restore(); }
   });
 
-  it.each((["problems", "output", "git", "budget", "debug"] as const).flatMap(panel => [false, true].flatMap(hasEditor => [false, true].map(rightOpen => ({ panel, hasEditor, rightOpen })))))
+  it.each((["problems", "output", "debug"] as const).flatMap(panel => [false, true].flatMap(hasEditor => [false, true].map(rightOpen => ({ panel, hasEditor, rightOpen })))))
     ("FE-BOTTOMDOCK-TAB-SHORTCUT-ESCAPES-FOCUS: routes $panel with editor=$hasEditor right=$rightOpen through the focused dock", async ({ panel, hasEditor, rightOpen }) => {
       const closeEditor = vi.fn(), closeWindow = vi.fn();
       const priorRuntime = window.__MINICODE_RUNTIME__;
@@ -389,7 +399,7 @@ describe("terminal lifecycle", () => {
       mocks.list.mockResolvedValue([pty("conv-a", "term-a"), pty("conv-a", "term-b")]);
       const editorTabs = hasEditor ? ["first", "second"].map(name => ({ id: name, path: `C:/conv-a/${name}.ts`, content: `${name} unsaved`, original: `${name} disk`, loading: false })) : [];
       useAppStore.setState({
-        appMode: "code", defaultTerminalLocation: "bottom", activeBottomTab: "terminal", dockCollapsed: false,
+        appMode: "code", defaultTerminalLocation: "bottom", activeBottomTab: "terminal", dockCollapsed: false, showBottomPanel: true,
         rightPanelOpen: rightOpen, rightPanelExpanded: false, rightStackTab: "tasks", rightStackTabLocked: true,
         settingsOpen: false, skillsMarketplaceOpen: false, projectsOpen: false,
         panelSlots: [{ id: "chat", kind: "chat" }, { id: "editor", kind: "editor", focused: true }],
@@ -399,15 +409,18 @@ describe("terminal lifecycle", () => {
       const view = render(<><SidebarRight visible={rightOpen} /><BottomDock /></>);
       try {
         await terminalFor("term-a");
+        const firstTerminal = await screen.findByRole("tab", { name: "conv-a 1", exact: true });
         const lastTerminal = await screen.findByRole("tab", { name: "conv-a 2", exact: true });
-        fireEvent.click(lastTerminal); await terminalFor("term-b"); await flushFitFrames();
+        firstTerminal.focus(); fireEvent(window, new Event("next-tab"));
+        expect(document.activeElement).toBe(lastTerminal);
+        await terminalFor("term-b"); await flushFitFrames();
         lastTerminal.focus(); fireEvent(window, new Event("next-tab"));
         const problems = document.getElementById("bottom-dock-tab-problems")!;
         expect(document.activeElement).toBe(problems);
         expect(useAppStore.getState().activeBottomTab).toBe("problems");
         const start = document.getElementById(`bottom-dock-tab-${panel}`)!;
         fireEvent.click(start); start.focus();
-        const nextId = { problems: "bottom-dock-tab-output", output: "bottom-dock-tab-git", git: "bottom-dock-tab-budget", budget: "bottom-dock-tab-debug", debug: "bottom-terminal-tab-term-a" }[panel]!;
+        const nextId = { problems: "bottom-dock-tab-output", output: "bottom-dock-tab-debug", debug: "bottom-dock-tab-terminal" }[panel]!;
         fireEvent(window, new Event("next-tab"));
         expect(document.activeElement?.id).toBe(nextId);
         fireEvent(window, new Event("previous-tab"));
@@ -1818,6 +1831,216 @@ describe("terminal lifecycle", () => {
       }
     } finally {
       mocks.platform = "darwin";
+    }
+  });
+
+  it("AUDIT261204-TERMINAL-08: forwards desktop shellProfile to PTY spawn, prevents Web split collapse before terminal.created, and targets secondary split pane for focus/drop/context-menu", async () => {
+    // 1. Desktop shellProfile forwarding via TerminalShellProfilePicker
+    mocks.list.mockResolvedValue([pty("conv-a", "term-a")]);
+    mocks.spawn.mockResolvedValueOnce(pty("conv-a", "term-zsh"));
+    const desktopView = render(<TerminalPanel />);
+    try {
+      await terminalFor("term-a");
+      fireEvent.click(screen.getByRole("button", { name: "选择终端配置" }));
+      const bashItem = await screen.findByRole("menuitem", { name: /bash/i });
+      fireEvent.click(bashItem);
+      await waitFor(() => expect(mocks.spawn).toHaveBeenCalledWith("C:/conv-a", "conv-a", { shellProfile: "bash" }));
+      const secondaryTerm = await terminalFor("term-zsh");
+
+      // Split desktop view into primary (term-split-primary) + secondary (term-zsh) and test secondary pane focus/drop/context-menu.
+      mocks.spawn.mockResolvedValueOnce(pty("conv-a", "term-split-primary"));
+      fireEvent.click(screen.getByRole("button", { name: "分屏终端" }));
+      const primaryTerm = await terminalFor("term-split-primary");
+      expect(primaryTerm.host?.dataset.splitPane).toBe("primary");
+      expect(secondaryTerm.host?.dataset.splitPane).toBe("secondary");
+
+      // Clicking the secondary pane focuses secondary (never snaps back to old primary)
+      const prevPrimaryFocus = primaryTerm.focusCalls;
+      const prevSecondaryFocus = secondaryTerm.focusCalls;
+      fireEvent.mouseDown(secondaryTerm.host!.querySelector("pre")!);
+      expect(secondaryTerm.focusCalls).toBeGreaterThan(prevSecondaryFocus);
+      expect(primaryTerm.focusCalls).toBe(prevPrimaryFocus);
+
+      // Re-identify secondary pane after focus swap (now term-split-primary is secondary)
+      const nowSecondaryHost = primaryTerm.host!;
+      expect(nowSecondaryHost.dataset.splitPane).toBe("secondary");
+
+      // Dropping a file onto the secondary pane writes strictly to the secondary session
+      mocks.write.mockClear();
+      fireEvent.drop(nowSecondaryHost, {
+        dataTransfer: {
+          types: ["Files"],
+          files: [{ path: "C:/conv-a/src/app.ts", name: "app.ts" }],
+          getData: () => "",
+        },
+      });
+      expect(mocks.write).toHaveBeenCalledWith("term-split-primary", expect.stringContaining("src/app.ts"), "conv-a");
+
+      // Right-clicking secondary pane with selection opens ContextMenu and copies secondary selection (not primary)
+      primaryTerm.selectionText = "SECONDARY_ERR_LINE";
+      secondaryTerm.selectionText = "PRIMARY_UNRELATED";
+      fireEvent.contextMenu(nowSecondaryHost, { clientX: 120, clientY: 140 });
+      const copyItem = await screen.findByRole("menuitem", { name: /复制|Copy/ });
+      fireEvent.click(copyItem);
+      await waitFor(() => expect(mocks.clipboardWrite).toHaveBeenCalledWith("SECONDARY_ERR_LINE"));
+    } finally {
+      desktopView.unmount();
+    }
+
+    // 2. Web mode split must NOT collapse when terminal.create command.result resolves before terminal.created WS event arrives
+    mocks.native = false;
+    mocks.instances.length = 0;
+    mocks.awaitResult.mockResolvedValue({ type: "command.result", level: "success" });
+    useAppStore.setState({
+      conversationId: "conv-a",
+      workingDirectory: "C:/conv-a",
+      terminalSessions: [
+        { id: "web-term-1", conversationId: "conv-a", pid: 101, shell: "/bin/bash", cwd: "C:/conv-a", status: "running", terminalMode: "pty" },
+      ],
+      activeTerminalSessionId: "web-term-1",
+    });
+    const webView = render(<TerminalPanel />);
+    try {
+      await terminalFor("web-term-1");
+      fireEvent.click(screen.getByRole("button", { name: "分屏终端" }));
+      await waitFor(() => expect(mocks.awaitResult).toHaveBeenCalledWith(expect.objectContaining({ type: "terminal.create" }), "terminal.create"));
+      // Flush microtasks/renders while terminal.created has NOT arrived yet — split must remain armed.
+      await act(async () => { await Promise.resolve(); });
+      // Now delayed terminal.created arrives from WS.
+      act(() => {
+        useAppStore.getState().upsertTerminalSession({
+          id: "web-term-2",
+          conversationId: "conv-a",
+          pid: 102,
+          shell: "/bin/bash",
+          cwd: "C:/conv-a",
+          status: "running",
+          terminalMode: "pty",
+        });
+      });
+      await waitFor(() => {
+        const splitBtn = screen.getByRole("button", { name: "关闭分屏" });
+        expect(splitBtn.getAttribute("aria-pressed")).toBe("true");
+      });
+      expect(useAppStore.getState().activeTerminalSessionId).toBe("web-term-2");
+    } finally {
+      webView.unmount();
+      mocks.native = true;
+    }
+  });
+
+  it("AUDIT261204-PERF-12: bounds output with amortized BoundedTerminalBuffer, batches burst output on consumer side, acks PTY backpressure, and detects dev servers", async () => {
+    // Unit check for amortized ring buffer
+    const ring = new BoundedTerminalBuffer(100, 160, 8);
+    for (let i = 0; i < 30; i += 1) ring.append(`CHUNK_${String(i).padStart(2, "0")}_1234567890`);
+    expect(ring.length).toBeLessThanOrEqual(100);
+    expect(ring.read()).toContain("CHUNK_29_1234567890");
+    expect(ring.read().length).toBe(100);
+
+    mocks.list.mockResolvedValue([pty("conv-a", "term-a")]);
+    const view = render(<TerminalPanel />);
+    try {
+      const term = await terminalFor("term-a");
+      mocks.renderOutput.mockClear();
+      mocks.ackOutput.mockClear();
+
+      // Emit a burst of 25 rapid chunks within one frame window
+      let cursor = 20;
+      act(() => {
+        for (let i = 0; i < 25; i += 1) {
+          const payload = i === 12 ? `ready at http://localhost:5173/app\r\n` : `line-${i}\r\n`;
+          mocks.output!({ sessionId: "term-a", conversationId: "conv-a", data: payload, startCursor: cursor, endCursor: cursor + payload.length });
+          cursor += payload.length;
+        }
+      });
+
+      await waitFor(() => expect(term.content).toContain("line-24"), { timeout: 1500 });
+      // Burst was coalesced into far fewer xterm writes than 25 individual chunks
+      expect(mocks.renderOutput.mock.calls.length).toBeLessThan(10);
+      // Consumer backpressure ack reached desktop bridge with final cursor
+      expect(mocks.ackOutput).toHaveBeenCalled();
+      expect(mocks.ackOutput.mock.calls.some((call) => call[0] === "term-a" && call[2] === "conv-a")).toBe(true);
+      // Batched dev-server scan still detected the Vite server URL
+      expect(useAppStore.getState().previewServers.some((server) => server.port === 5173)).toBe(true);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it("AUDIT261204-W10UX-08: shows workspace/worktree mismatch warning with Open New Terminal, multi-root Opt+Number switcher, and full terminal ContextMenu (quote to chat & side chat)", async () => {
+    const composerFocusSpy = vi.fn();
+    window.addEventListener("composer:focus", composerFocusSpy);
+
+    useAppStore.setState({
+      conversationId: "conv-a",
+      workingDirectory: "/repo/.worktrees/feat-a",
+      conversations: [{
+        id: "conv-a",
+        title: "conv-a",
+        updatedAt: "2026-06-01",
+        workspaceRoot: "/repo",
+        worktreePath: "/repo/.worktrees/feat-a",
+        executionCwd: "/repo/.worktrees/feat-a",
+        gitIsolated: true,
+      }],
+      recentWorkspaces: [{
+        path: "/repo",
+        name: "repo",
+        projectType: "local",
+        lastOpened: "2026-06-01",
+        sourceFolders: ["/repo/frontend", "/repo/backend"],
+      }],
+    });
+
+    // Terminal starts outside the worktree (at /outside/other) -> warning banner appears
+    mocks.list.mockResolvedValue([{ ...pty("conv-a", "term-a"), cwd: "/outside/other", shell: "/bin/zsh" }]);
+    mocks.snapshot.mockResolvedValueOnce({ ...pty("conv-a", "term-a"), cwd: "/outside/other", shell: "/bin/zsh" });
+    mocks.spawn.mockResolvedValueOnce({ ...pty("conv-a", "term-wt"), cwd: "/repo/.worktrees/feat-a", shell: "/bin/zsh" });
+
+    const view = render(<TerminalPanel />);
+    try {
+      const term = await terminalFor("term-a");
+
+      // 1. Workspace/Worktree mismatch warning bar & Open new terminal action
+      const warning = await screen.findByTestId("terminal-workspace-warning");
+      expect(warning.textContent).toContain("工作区之外");
+      fireEvent.click(screen.getByRole("button", { name: "在当前工作区新建终端" }));
+      await waitFor(() => expect(mocks.spawn).toHaveBeenCalledWith("/repo/.worktrees/feat-a", "conv-a"));
+      await terminalFor("term-wt");
+
+      // OSC 7 cd to /tmp triggers mismatch warning again, and Dismiss hides it
+      act(() => { mocks.oscHandlers.get(7)?.("file://localhost/tmp"); });
+      expect(await screen.findByTestId("terminal-workspace-warning")).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "忽略" }));
+      expect(screen.queryByTestId("terminal-workspace-warning")).toBeNull();
+
+      // 2. Multi-root source directories hint & Opt/Alt+2 shortcut sends shell cd command
+      const rootsHint = screen.getByTestId("terminal-workspace-roots-hint");
+      expect(rootsHint.textContent).toContain("frontend");
+      expect(rootsHint.textContent).toContain("backend");
+      mocks.write.mockClear();
+      const wtTerm = mocks.instances.find((inst) => inst.host?.dataset.terminalSession === "term-wt")!;
+      const shortcut = terminalKey(wtTerm, { key: "™", code: "Digit2", altKey: true });
+      expect(shortcut.result).toBe(false);
+      expect(mocks.write).toHaveBeenCalledWith("term-wt", `${formatShellChangeDirectoryCommand("/bin/zsh", "/repo/backend")}\r`, "conv-a");
+
+      // 3. ContextMenu quote to chat & ask in side chat (no silent swallow on right-click with selection)
+      wtTerm.selectionText = "TypeError: cannot read property 'id' of undefined";
+      fireEvent.contextMenu(wtTerm.host!, { clientX: 80, clientY: 90 });
+      const quoteChatItem = await screen.findByRole("menuitem", { name: "引用到聊天" });
+      fireEvent.click(quoteChatItem);
+      expect(useAppStore.getState().quotedMessage?.content).toBe("TypeError: cannot read property 'id' of undefined");
+      expect(composerFocusSpy).toHaveBeenCalled();
+
+      fireEvent.contextMenu(wtTerm.host!, { clientX: 80, clientY: 90 });
+      const quoteSideItem = await screen.findByRole("menuitem", { name: "在侧聊中提问" });
+      fireEvent.click(quoteSideItem);
+      expect(useAppStore.getState().sideChatOpen).toBe(true);
+      expect(useAppStore.getState().sideChatPendingContext?.text).toBe("TypeError: cannot read property 'id' of undefined");
+      expect(term).toBeTruthy();
+    } finally {
+      window.removeEventListener("composer:focus", composerFocusSpy);
+      view.unmount();
     }
   });
 });

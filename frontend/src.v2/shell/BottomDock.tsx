@@ -2,6 +2,7 @@ import { useI18n } from "../i18n";
 import { Bug, ChevronDown, ChevronUp, CircleAlert, Columns2, FileText, Plus, TerminalSquare, Trash2, X } from "../lib/icons";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useAppStore } from "../stores";
+import { desktop, isDesktop } from "../desktop/runtime";
 import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
 import type { TerminalPanelHandle, TerminalTabSummary } from "../panels/TerminalPanel";
 import { TerminalShellProfilePicker } from "../panels/TerminalShellProfilePicker";
@@ -48,8 +49,16 @@ export const BottomDock = ({ visible = true }: { visible?: boolean } = {}) => {
   const closeBottomDock = useAppStore((s) => s.closeBottomDock);
   const setDockHeight = useAppStore((s) => s.setDockHeight);
   const { preferences: desktopPreferences } = useDesktopPreferences();
+  const showBottomPanel = useAppStore((s) => s.showBottomPanel);
+  useEffect(() => {
+    if (typeof desktopPreferences?.showBottomPanel === "boolean"
+      && useAppStore.getState().showBottomPanel !== desktopPreferences.showBottomPanel) {
+      useAppStore.getState().setShowBottomPanel(desktopPreferences.showBottomPanel);
+    }
+  }, [desktopPreferences?.showBottomPanel]);
+  const bottomPanelAllowed = showBottomPanel && (desktopPreferences?.showBottomPanel !== false);
   const mainVisible = useAppStore((s) => !s.settingsOpen && !s.skillsMarketplaceOpen && !s.rightPanelExpanded)
-    && visible && (desktopPreferences?.showBottomPanel !== false);
+    && visible && bottomPanelAllowed;
   const visibleTab = activeBottomTab === "tasks" || activeBottomTab === "timeline" ? "terminal" : activeBottomTab;
   const isOpen = !dockCollapsed && mainVisible && (appMode === "code" || visibleTab === "terminal");
   const workingDirectory = useAppStore((s) => s.workingDirectory);
@@ -127,16 +136,47 @@ export const BottomDock = ({ visible = true }: { visible?: boolean } = {}) => {
         else closeBottomDock();
         return;
       }
+      const headerButtons = Array.from(tabListRef.current?.querySelectorAll<HTMLButtonElement>('button[role="tab"]') ?? []);
       const terminalButtons = terminalVisible
         ? Array.from(terminalSidebarRef.current?.querySelectorAll<HTMLButtonElement>('button[role="tab"]') ?? [])
         : [];
-      const buttons = terminalButtons.length > 1
-        ? terminalButtons
-        : Array.from(tabListRef.current?.querySelectorAll<HTMLButtonElement>('button[role="tab"]') ?? []);
-      if (!buttons.length) return;
-      const current = buttons.findIndex(button => button.getAttribute("aria-selected") === "true");
-      const next = (current + (event.type === "next-tab" ? 1 : -1) + buttons.length) % buttons.length;
-      buttons[next].click(); buttons[next].focus();
+      const delta = event.type === "next-tab" ? 1 : -1;
+      const activeElement = document.activeElement;
+      const focusInHeader = Boolean(activeElement && tabListRef.current?.contains(activeElement));
+
+      if (terminalVisible && terminalButtons.length > 0 && !focusInHeader) {
+        const currentTermIndex = terminalButtons.findIndex(
+          (button) => button === activeElement || button.getAttribute("aria-selected") === "true",
+        );
+        if (currentTermIndex >= 0) {
+          const nextTermIndex = currentTermIndex + delta;
+          if (nextTermIndex >= 0 && nextTermIndex < terminalButtons.length) {
+            terminalButtons[nextTermIndex].click();
+            terminalButtons[nextTermIndex].focus();
+            return;
+          }
+          if (headerButtons.length <= 1) {
+            const wrapped = (nextTermIndex + terminalButtons.length) % terminalButtons.length;
+            terminalButtons[wrapped].click();
+            terminalButtons[wrapped].focus();
+            return;
+          }
+          const terminalHeaderIndex = headerButtons.findIndex((button) => button.id === "bottom-dock-tab-terminal");
+          if (terminalHeaderIndex >= 0) {
+            const nextHeaderIndex = (terminalHeaderIndex + delta + headerButtons.length) % headerButtons.length;
+            headerButtons[nextHeaderIndex].click();
+            headerButtons[nextHeaderIndex].focus();
+            return;
+          }
+        }
+      }
+
+      if (!headerButtons.length) return;
+      const currentHeaderIndex = headerButtons.findIndex((button) => button.getAttribute("aria-selected") === "true");
+      const baseIndex = currentHeaderIndex >= 0 ? currentHeaderIndex : 0;
+      const nextHeaderIndex = (baseIndex + delta + headerButtons.length) % headerButtons.length;
+      headerButtons[nextHeaderIndex].click();
+      headerButtons[nextHeaderIndex].focus();
     };
     for (const name of ["close-tab", "previous-tab", "next-tab"]) window.addEventListener(name, route, true);
     return () => { for (const name of ["close-tab", "previous-tab", "next-tab"]) window.removeEventListener(name, route, true); };
@@ -255,6 +295,7 @@ export const BottomDock = ({ visible = true }: { visible?: boolean } = {}) => {
               </button>
               <TerminalShellProfilePicker
                 disabled={!terminalReady}
+                platform={isDesktop() ? desktop()?.platformInfo?.platform : undefined}
                 onSelectProfile={(shell) => { void terminalPanelRef.current?.create(shell); }}
               />
               <button

@@ -12,6 +12,7 @@ export const MAX_DICTATION_DICTIONARY_ENTRIES = 200;
 export const MAX_DICTATION_ENTRY_CHARS = 120;
 export const MAX_DICTATION_DURATION_MS = 10 * 60 * 1000;
 const DICTATION_SOUNDS_MUTED_KEY = "minicode.dictation.soundsMuted";
+const DICTATION_PLAYBACK_DUCKING_KEY = "minicode.dictation.playbackDucking";
 const DICTATION_GLOBAL_NUDGE_DISMISSED_KEY = "minicode.dictation.globalNudgeDismissed";
 const DICTATION_COMPLETED_COUNT_KEY = "minicode.dictation.completedCount";
 
@@ -160,6 +161,7 @@ let state: DictationState = { phase: "idle", seconds: 0, level: 0, activeConvers
 let capture: Capture | null = null;
 let watchingOwner = false;
 let persistenceError: unknown;
+let playbackDuckingActive = false;
 const duckedMediaElements: Array<{ element: HTMLMediaElement; volume: number }> = [];
 
 const publish = (patch: Partial<DictationState>) => {
@@ -220,10 +222,40 @@ function classifyDictationError(error: unknown, phase: "device" | "save" | "tran
 
 function isDictationSoundMuted(): boolean {
   try {
-    return localStorage.getItem(DICTATION_SOUNDS_MUTED_KEY) === "true";
+    const raw = localStorage.getItem(DICTATION_SOUNDS_MUTED_KEY);
+    if (raw === "true" || raw === "1") return true;
+    if (raw === "false" || raw === "0") return false;
   } catch {
-    return false;
+    // Ignore storage read failures.
   }
+  try {
+    const prefs = useAppStore.getState()?.workbenchPreferences;
+    if (prefs && typeof prefs.voiceDictationChimes === "boolean") {
+      return !prefs.voiceDictationChimes;
+    }
+  } catch {
+    // Ignore store read failures during early module bootstrap.
+  }
+  return false;
+}
+
+export function isDictationPlaybackDuckingEnabled(): boolean {
+  try {
+    const raw = localStorage.getItem(DICTATION_PLAYBACK_DUCKING_KEY);
+    if (raw === "0" || raw === "false") return false;
+    if (raw === "1" || raw === "true") return true;
+  } catch {
+    // Ignore storage read failures.
+  }
+  try {
+    const prefs = useAppStore.getState()?.workbenchPreferences;
+    if (prefs && typeof prefs.voicePlaybackDucking === "boolean") {
+      return prefs.voicePlaybackDucking;
+    }
+  } catch {
+    // Ignore store read failures during early module bootstrap.
+  }
+  return true;
 }
 
 export function playDictationCue(kind: "start" | "stop" | "error"): void {
@@ -261,18 +293,21 @@ export function playDictationCue(kind: "start" | "stop" | "error"): void {
 }
 
 function duckActiveMediaPlayback(): void {
-  if (typeof document === "undefined") return;
-  try {
-    const elements = document.querySelectorAll<HTMLMediaElement>("audio, video");
-    for (const element of elements) {
-      if (element.paused || element.muted) continue;
-      if (duckedMediaElements.some((item) => item.element === element)) continue;
-      const originalVolume = typeof element.volume === "number" ? element.volume : 1;
-      duckedMediaElements.push({ element, volume: originalVolume });
-      element.volume = Math.min(originalVolume, 0.12);
+  if (!isDictationPlaybackDuckingEnabled()) return;
+  playbackDuckingActive = true;
+  if (typeof document !== "undefined") {
+    try {
+      const elements = document.querySelectorAll<HTMLMediaElement>("audio, video");
+      for (const element of elements) {
+        if (element.paused || element.muted) continue;
+        if (duckedMediaElements.some((item) => item.element === element)) continue;
+        const originalVolume = typeof element.volume === "number" ? element.volume : 1;
+        duckedMediaElements.push({ element, volume: originalVolume });
+        element.volume = Math.min(originalVolume, 0.12);
+      }
+    } catch {
+      // Ignore DOM media ducking issues in non-browser environments.
     }
-  } catch {
-    // Ignore DOM media ducking issues in non-browser environments.
   }
   try {
     void desktop()?.realtimeVoice?.setDictationActive?.(true);
@@ -290,6 +325,8 @@ function restoreDuckedMediaPlayback(): void {
       // Ignore if element was detached.
     }
   }
+  if (!playbackDuckingActive) return;
+  playbackDuckingActive = false;
   try {
     void desktop()?.realtimeVoice?.setDictationActive?.(false);
   } catch {
@@ -620,6 +657,26 @@ export const dictationController = {
   hasPendingAudio: () => capture !== null,
   isActive: () => state.phase === "checking" || state.phase === "recording",
   isSoundsMuted: () => isDictationSoundMuted(),
+  isPlaybackDuckingEnabled: () => isDictationPlaybackDuckingEnabled(),
+  setPlaybackDuckingEnabled(enabled: boolean): void {
+    try {
+      localStorage.setItem(DICTATION_PLAYBACK_DUCKING_KEY, enabled ? "1" : "0");
+    } catch {
+      // Ignore storage failures.
+    }
+    try {
+      const store = useAppStore.getState();
+      if (store.workbenchPreferences.voicePlaybackDucking !== enabled) {
+        store.setWorkbenchPreferences({ voicePlaybackDucking: enabled });
+      }
+    } catch {
+      // Ignore store sync failures.
+    }
+    if (state.phase === "recording") {
+      if (enabled && !playbackDuckingActive) duckActiveMediaPlayback();
+      else if (!enabled && playbackDuckingActive) restoreDuckedMediaPlayback();
+    }
+  },
   setSoundsMuted(muted: boolean): void {
     try {
       localStorage.setItem(DICTATION_SOUNDS_MUTED_KEY, muted ? "true" : "false");
@@ -731,6 +788,10 @@ export const dictationController = {
       window.addEventListener("dictation:service-changed", event => {
         const provider = (event as CustomEvent<{ provider: string }>).detail?.provider;
         if (capture?.service?.provider === provider && provider) this.stop("interrupted");
+      });
+      window.addEventListener("dictation:sounds-muted-changed", () => {
+        const nextMuted = isDictationSoundMuted();
+        if (state.soundsMuted !== nextMuted) publish({ soundsMuted: nextMuted });
       });
       watchingOwner = true;
     }
@@ -908,6 +969,11 @@ export const dictationController = {
     if (!current) return;
     const preferences = useAppStore.getState().workbenchPreferences;
     const owner = useAppStore.getState();
+    if (state.phase === "recording") {
+      const duckingEnabled = isDictationPlaybackDuckingEnabled();
+      if (!duckingEnabled && playbackDuckingActive) restoreDuckedMediaPlayback();
+      else if (duckingEnabled && !playbackDuckingActive) duckActiveMediaPlayback();
+    }
     if ((current.target.kind === "composer" && !ownsComposer(current.target))
       || (current.target.kind === "side" && (!owner.sideChats[current.target.id] || owner.activeSideChatId !== current.target.id || !workspaceRootsEqual(owner.workingDirectory, current.target.workspaceRoot)))
       || (current.preferencesReady && (!preferences.speechEnabled

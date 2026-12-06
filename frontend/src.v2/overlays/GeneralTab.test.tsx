@@ -324,3 +324,16 @@ it("W15A-HOLD-03: aborts popout hotkey save without calling update when a confli
   expect(await screen.findByTestId("popout-hotkey-conflict")).toBeTruthy();
   expect(fixture.update).not.toHaveBeenCalled();
 });
+
+it("AUDIT261204-W10CHK-08: keeps defaultTerminalLocation visible and interactive when showBottomPanel is false", () => {
+  fixture.preferences.showBottomPanel = false;
+  fixture.preferences.defaultTerminalLocation = "bottom";
+  render(<GeneralTab onOpenLicenses={vi.fn()} />);
+  const locationGroup = screen.getByRole("radiogroup", { name: "默认终端位置" });
+  expect(locationGroup).toBeTruthy();
+  const rightOption = screen.getByRole("radio", { name: "右侧" }) as HTMLButtonElement;
+  expect(rightOption.disabled).toBe(false);
+  fireEvent.click(rightOption);
+  expect(fixture.update).toHaveBeenLastCalledWith({ defaultTerminalLocation: "right" });
+  fixture.preferences.showBottomPanel = true;
+});

@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import { useAppStore } from "../stores";
-import { desktopNotificationConversationVisible, isDesktop, onEmbeddedBrowserEvent, openManagedSettingsTarget, runtime, type BrowserAttachImagePayload, type DesktopHelpTraceState, type ManagedSettingsTarget, type RegionScreenshotSelectionPayload } from "../desktop/runtime";
+import { desktop, desktopNotificationConversationVisible, isDesktop, onEmbeddedBrowserEvent, openManagedSettingsTarget, runtime, type BrowserAttachImagePayload, type DesktopHelpTraceState, type ManagedSettingsTarget, type RegionScreenshotSelectionPayload } from "../desktop/runtime";
 import { uploadComposerFiles } from "../composer/uploads";
 import { discardClosedBrowserPresentation, discardInactiveBrowserPresentation, focusBrowserAddressBar, openNewBrowserTab, openWebInBrowser, presentExistingBrowserPage, projectBrowserRequestEvent } from "../chat/openWebInBrowser";
 import { openWorkspaceFolder } from "../workspace/openWorkspaceFolder";
@@ -10,6 +10,7 @@ import { openMcpAppPanel, useMcpAppSurfaces } from "../chat/mcp-apps/app-surface
 import { getAppLocale } from "../i18n";
 import { closeAutomations, openAutomationById, openAutomations } from "../lib/automations-navigation";
 import { useDesktopTerminalMirror } from "./useDesktopTerminalMirror";
+import { useDesktopPreferences } from "./useDesktopPreferences";
 import { sendClientCommand, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
 import { nativeMenuAccelerators, nativeMenuBindings } from "../lib/keyboard-shortcuts";
 import { shortcutKeymapActions } from "../lib/shortcut-keymap";
@@ -75,7 +76,20 @@ export const useDesktopEvents = () => {
   const pendingReads = useRef(new Set<string>());
   const nativeFocused = useRef(false);
   const initialSettingsTargetOpened = useRef(false);
+  const { preferences: sharedDesktopPreferences } = useDesktopPreferences();
   useDesktopTerminalMirror();
+  useEffect(() => {
+    if (!sharedDesktopPreferences) return;
+    const prefs = sharedDesktopPreferences as { dotNotifications?: boolean; showBottomPanel?: boolean };
+    if (typeof prefs.dotNotifications === "boolean") {
+      setDotNotificationsEnabled(prefs.dotNotifications);
+    }
+    if (typeof prefs.showBottomPanel === "boolean") {
+      if (useAppStore.getState().showBottomPanel !== prefs.showBottomPanel) {
+        useAppStore.getState().setShowBottomPanel(prefs.showBottomPanel);
+      }
+    }
+  }, [sharedDesktopPreferences]);
   useEffect(() => {
     const resumeReading = (event: Event) => {
       const id = useAppStore.getState().conversationId;
@@ -273,6 +287,10 @@ export const useDesktopEvents = () => {
       "toggle-bottom-panel": () => {
         const store = useAppStore.getState();
         if (isTopLevelModalOpen(store) || isModalTarget(document.activeElement)) return;
+        if (!showBottomPanelEnabled || !store.showBottomPanel) {
+          if (!store.dockCollapsed) store.closeBottomDock();
+          return;
+        }
         if (!store.dockCollapsed) store.closeBottomDock();
         else store.openBottomTab(store.appMode === "code" ? store.activeBottomTab : "terminal");
       },
@@ -360,7 +378,7 @@ export const useDesktopEvents = () => {
       const workspaceVisible = !isTopLevelModalOpen(state);
       const menuState = {
         terminalEnabled: workspaceVisible && state.isConnected && Boolean(state.conversationId) && !state.pendingConversationSwitchId,
-        bottomPanelToggleEnabled: workspaceVisible && showBottomPanelEnabled,
+        bottomPanelToggleEnabled: workspaceVisible && showBottomPanelEnabled && state.showBottomPanel,
         newProjectEnabled: !state.pendingConversationSwitchId,
         editorFocused: isEditorTextFocused(),
         terminalFocused: isVisibleTerminalFocused(),
@@ -394,6 +412,7 @@ export const useDesktopEvents = () => {
         || state.liveArtifactsOpen !== previous.liveArtifactsOpen || state.taskRunnerOpen !== previous.taskRunnerOpen
         || state.testExplorerOpen !== previous.testExplorerOpen || state.pullRequestsOpen !== previous.pullRequestsOpen
         || state.projectEditTarget !== previous.projectEditTarget || state.agentEditorOpen !== previous.agentEditorOpen
+        || state.showBottomPanel !== previous.showBottomPanel
         || state.shortcutBindings !== previous.shortcutBindings
         || state.shortcutKeymap !== previous.shortcutKeymap) updateMenuState();
     });
@@ -439,11 +458,26 @@ export const useDesktopEvents = () => {
       }
       if (typeof prefs.showBottomPanel === "boolean") {
         showBottomPanelEnabled = prefs.showBottomPanel;
+        if (useAppStore.getState().showBottomPanel !== prefs.showBottomPanel) {
+          useAppStore.getState().setShowBottomPanel(prefs.showBottomPanel);
+        }
         updateMenuState();
       }
     };
-    const removeDotPrefsListener = desktopPrefsExt?.onChanged?.(applyDotPref);
-    void desktopPrefsExt?.get?.().then(applyDotPref).catch(() => {});
+    // When desktop().preferences exposes both get() and onChanged(),
+    // useDesktopPreferences() owns the deduplicated IPC read/subscription so
+    // multiple hooks never double-fetch.
+    const sharedDesktopPrefs = desktop()?.preferences;
+    const managedBySharedPreferences = Boolean(
+      sharedDesktopPrefs
+      && sharedDesktopPrefs === desktopPrefsExt
+      && typeof sharedDesktopPrefs.get === "function"
+      && typeof sharedDesktopPrefs.onChanged === "function",
+    );
+    const removeDotPrefsListener = managedBySharedPreferences ? undefined : desktopPrefsExt?.onChanged?.(applyDotPref);
+    if (!managedBySharedPreferences) {
+      void desktopPrefsExt?.get?.().then(applyDotPref).catch(() => {});
+    }
     const desktopDotExt = desktopRuntime as (NonNullable<typeof desktopRuntime> & {
       onDotNotification?: (listener: (payload: DesktopDotNotificationEvent) => void) => () => void;
     }) | undefined;
