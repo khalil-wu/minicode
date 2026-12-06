@@ -735,6 +735,8 @@ export interface UpdatePreflightCheck {
   details?: Record<string, unknown>;
 }
 
+export type UpdateInstallReason = "user" | "idle";
+
 export interface UpdatePreflightResult {
   allowed: boolean;
   checks: UpdatePreflightCheck[];
@@ -1654,8 +1656,8 @@ export interface MiniCodeDesktop {
     download(): Promise<boolean>;
     reportActivity(snapshot: UpdateActivitySnapshot, requestIds?: string[]): Promise<{ accepted: boolean; revision: number }>;
     onActivityRequest(callback: (payload: { requestId?: string }) => void): (() => void) | void;
-    preflight(): Promise<UpdatePreflightResult>;
-    install(payload: { fingerprint: string }): Promise<UpdateInstallResult>;
+    preflight(payload?: { reason?: UpdateInstallReason }): Promise<UpdatePreflightResult>;
+    install(payload: { fingerprint: string; reason?: UpdateInstallReason }): Promise<UpdateInstallResult>;
     getStatus(): Promise<UpdateStatus>;
     onStatus(callback: (payload: UpdateStatus) => void): (() => void) | void;
   };

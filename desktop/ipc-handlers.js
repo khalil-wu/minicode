@@ -2761,7 +2761,7 @@ function registerIpcHandlers() {
   ipcMain.handle("minicode:update:check", withMainSender("minicode:update:check", () => ctx.updater?.check?.() ?? false));
   ipcMain.handle("minicode:update:download", withMainSender("minicode:update:download", () => ctx.updater?.download?.() ?? false));
   ipcMain.handle("minicode:update:activity", withMainSender("minicode:update:activity", (_event, payload) => ctx.updater?.updateActivity?.(getWindowInstanceId(_event), payload) ?? { accepted: false, revision: 0 }));
-  ipcMain.handle("minicode:update:preflight", withMainSender("minicode:update:preflight", () => ctx.updater?.preflight?.() ?? { allowed: false, checks: [], fingerprint: "", version: "" }));
+  ipcMain.handle("minicode:update:preflight", withMainSender("minicode:update:preflight", (_event, payload) => ctx.updater?.preflight?.(payload) ?? { allowed: false, checks: [], fingerprint: "", version: "" }));
   ipcMain.handle("minicode:update:install", withMainSender("minicode:update:install", (_event, payload) => ctx.updater?.install?.(payload) ?? { installed: false, reason: "unavailable" }));
   ipcMain.handle("minicode:update:status:get", withMainSender("minicode:update:status:get", () => ctx.updater?.getStatus?.() ?? { status: "idle" }));
 

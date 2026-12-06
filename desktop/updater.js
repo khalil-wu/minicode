@@ -151,6 +151,7 @@ function updateCheck(code, severity, message, details = {}) {
 }
 
 function buildUpdatePreflight({
+  reason = "idle",
   activity = null,
   activePtys = [],
   activeDownloadIds = [],
@@ -163,6 +164,7 @@ function buildUpdatePreflight({
   activityInvalid = "",
   windowInstances = [],
 } = {}) {
+  const installReason = reason === "user" ? "user" : "idle";
   const checks = [];
   const version = String(readyVersion || "").trim();
   checks.push(updateReady && version
@@ -213,7 +215,7 @@ function buildUpdatePreflight({
     try {
       normalizedPtys = normalizeActivePtySessions(activePtys);
       checks.push(normalizedPtys.length > 0
-        ? updateCheck("pty.running", "blocking", "Terminal sessions are still running.", { count: normalizedPtys.length, sessions: normalizedPtys })
+        ? updateCheck("pty.running", installReason === "user" ? "warning" : "blocking", "Terminal sessions are still running.", { count: normalizedPtys.length, sessions: normalizedPtys })
         : updateCheck("pty.clear", "pass", "No terminal sessions are running."));
     } catch (error) {
       checks.push(updateCheck("pty.invalid", "blocking", error.message));
@@ -231,6 +233,7 @@ function buildUpdatePreflight({
     ? updateCheck("voice.active", "blocking", "A desktop voice chat or transfer is still active.", { count: normalizedVoiceBlockers.length, blockers: normalizedVoiceBlockers })
     : updateCheck("voice.clear", "pass", "No desktop voice chat is active."));
   const fingerprintPayload = {
+    reason: installReason,
     version,
     updateReady: Boolean(updateReady),
     activity: normalizedActivity ? Object.fromEntries(
@@ -726,7 +729,7 @@ class IdleUpdateInstaller {
 
     this.inFlight = true;
     try {
-      const pf = await this.preflight();
+      const pf = await this.preflight({ reason: "idle" });
       if (!pf || !pf.allowed) {
         this.lastCheckResult = {
           status: "blocked",
@@ -743,7 +746,7 @@ class IdleUpdateInstaller {
       };
       this.saveAttemptState();
       this.logger(`[updater:idle] system idle ${idleSeconds}s; auto-installing downloaded update ${version} (attempt ${this.attemptState.attempts}/${this.maxAttemptsPerVersion})`);
-      const result = await this.install({ fingerprint: pf.fingerprint });
+      const result = await this.install({ fingerprint: pf.fingerprint, reason: "idle" });
       if (!result?.installed) {
         this.attemptState.lastError = String(result?.message || result?.reason || "install_rejected");
         this.saveAttemptState();
@@ -1106,7 +1109,7 @@ function aggregateWindowActivity() {
   };
 }
 
-function preflightForCurrentState({ ignoreInstallLock = false } = {}) {
+function preflightForCurrentState({ ignoreInstallLock = false, reason = "idle" } = {}) {
   let activePtys = [];
   let ptyError = "";
   try {
@@ -1121,6 +1124,7 @@ function preflightForCurrentState({ ignoreInstallLock = false } = {}) {
     voiceBlockers = ["voice.unknown"];
   }
   return buildUpdatePreflight({
+    reason,
     ...aggregateWindowActivity(),
     activePtys,
     activeDownloadIds: getActiveDownloadIds(),
@@ -1132,9 +1136,9 @@ function preflightForCurrentState({ ignoreInstallLock = false } = {}) {
   });
 }
 
-async function preflight() {
+async function preflight({ reason = "idle" } = {}) {
   await requestFreshActivitySnapshot();
-  return preflightForCurrentState();
+  return preflightForCurrentState({ reason });
 }
 
 async function executeInstallTransaction({ fingerprint, readPreflight, createBackup, commitInstall }) {
@@ -1151,12 +1155,12 @@ async function executeInstallTransaction({ fingerprint, readPreflight, createBac
   return { installed: true };
 }
 
-async function install({ fingerprint } = {}) {
+async function install({ fingerprint, reason = "idle" } = {}) {
   if (!autoUpdater || !appRef) {
-    return { installed: false, reason: "unavailable", preflight: preflightForCurrentState() };
+    return { installed: false, reason: "unavailable", preflight: preflightForCurrentState({ reason }) };
   }
   if (installInFlight) {
-    return { installed: false, reason: "install_locked", preflight: preflightForCurrentState() };
+    return { installed: false, reason: "install_locked", preflight: preflightForCurrentState({ reason }) };
   }
   installInFlight = true;
   let installRequested = false;
@@ -1165,7 +1169,7 @@ async function install({ fingerprint } = {}) {
       fingerprint,
       readPreflight: async () => {
         await requestFreshActivitySnapshot();
-        return preflightForCurrentState({ ignoreInstallLock: true });
+        return preflightForCurrentState({ ignoreInstallLock: true, reason });
       },
       createBackup: () => createRollbackBackup(appRef),
       commitInstall: async (backup) => {

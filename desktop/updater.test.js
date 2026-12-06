@@ -281,6 +281,109 @@ test("update install transaction rechecks the fingerprint after backup", async (
   assert.equal(committed, false);
 });
 
+test("manual update permits a live shell while idle restart and unsaved editors stay protected", () => {
+  const state = { activity: emptyActivity(), updateReady: true, readyVersion: "2.0.0",
+    activePtys: [{ session_id: "idle-shell", conversation_id: "terminal-chat" }] };
+  const idle = buildUpdatePreflight({ ...state, reason: "idle" });
+  const user = buildUpdatePreflight({ ...state, reason: "user" });
+  assert.equal(idle.allowed, false);
+  assert.equal(idle.checks.find(check => check.code === "pty.running").severity, "blocking");
+  assert.equal(user.allowed, true);
+  assert.equal(user.checks.find(check => check.code === "pty.running").severity, "warning");
+  assert.equal(buildUpdatePreflight(state).allowed, false, "an unspecified caller retains idle protection");
+  assert.equal(buildUpdatePreflight({ ...state, reason: "unknown" }).allowed, false);
+  const dirty = buildUpdatePreflight({ ...state, reason: "user",
+    activity: { ...emptyActivity(), dirtyEditors: ["unsaved.ts"] } });
+  assert.equal(dirty.allowed, false);
+  assert.equal(dirty.checks.find(check => check.code === "editor.dirty").severity, "blocking");
+});
+
+test("a manual fingerprint cannot authorize an idle update transaction", async () => {
+  const state = { activity: emptyActivity(), updateReady: true, readyVersion: "2.0.0" };
+  const user = buildUpdatePreflight({ ...state, reason: "user" });
+  const idle = buildUpdatePreflight({ ...state, reason: "idle" });
+  assert.equal(user.allowed, true);
+  assert.equal(idle.allowed, true);
+  assert.notEqual(user.fingerprint, idle.fingerprint);
+  let backedUp = false;
+  let committed = false;
+  const result = await executeInstallTransaction({ fingerprint: user.fingerprint,
+    readPreflight: async () => idle,
+    createBackup: async () => { backedUp = true; return {}; },
+    commitInstall: async () => { committed = true; } });
+  assert.equal(result.reason, "preflight_stale");
+  assert.equal(backedUp, false);
+  assert.equal(committed, false);
+});
+
+test("the native update menu explicitly requests user installation and preserves dirty editor refusal", async () => {
+  const source = fs.readFileSync(path.join(__dirname, "main.js"), "utf8");
+  const start = source.indexOf("async function installUpdateFromMenu(label)");
+  const end = source.indexOf("function buildApplicationMenu", start);
+  assert.ok(start >= 0 && end > start);
+  let activity = emptyActivity();
+  const calls = [];
+  const dialogs = [];
+  const moduleBox = { exports: {} };
+  vm.runInNewContext(source.slice(start, end) + "\nmodule.exports = installUpdateFromMenu;", {
+    module: moduleBox,
+    updater: {
+      preflight: async (request) => { calls.push(["preflight", request.reason]);
+        return buildUpdatePreflight({ reason: request.reason, activity, updateReady: true, readyVersion: "2.0.0",
+          activePtys: [{ session_id: "idle-shell", conversation_id: "terminal-chat" }] }); },
+      install: async (request) => { calls.push(["install", request.reason]); return { installed: true }; },
+    },
+    dialog: { showMessageBox: async (request) => { dialogs.push(request); } },
+    appendDesktopLog: () => {},
+  });
+  await moduleBox.exports((_zh, en) => en);
+  assert.deepEqual(calls, [["preflight", "user"], ["install", "user"]]);
+  assert.equal(dialogs.length, 0);
+  activity = { ...emptyActivity(), dirtyEditors: ["unsaved.ts"] };
+  await moduleBox.exports((_zh, en) => en);
+  assert.deepEqual(calls, [["preflight", "user"], ["install", "user"], ["preflight", "user"]]);
+  assert.equal(dialogs.length, 1);
+  assert.match(dialogs[0].detail, /unsaved changes/);
+});
+
+test("the preload and owned IPC relay preserve explicit idle reason and default manual requests to user", async () => {
+  const handlers = new Map();
+  const mainFrame = {};
+  const contents = { id: 41, mainFrame };
+  const window = { isDestroyed: () => false, webContents: contents };
+  const calls = [];
+  const moduleBox = { exports: {} };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "ipc-handlers.js"), "utf8"), {
+    module: moduleBox, process, console,
+    require: name => name === "electron" ? { ipcMain: {
+      on() {}, handle: (channel, handler) => handlers.set(channel, handler),
+    } } : require(name),
+  });
+  moduleBox.exports.init({ getWindowForSender: sender => sender === contents ? window : null,
+    getWindowRecord: () => ({ windowInstanceId: "updates-window" }),
+    updater: {
+      preflight: async request => { calls.push(["preflight", request?.reason]); return { allowed: true }; },
+      install: async request => { calls.push(["install", request?.reason, request?.fingerprint]); return { installed: true }; },
+    },
+  });
+  moduleBox.exports.registerIpcHandlers();
+  let runtime;
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "preload.js"), "utf8"), {
+    require: () => ({ ipcRenderer: { on() {}, removeListener() {}, sendSync: () => ({}),
+      invoke: async (channel, ...args) => handlers.get(channel)({ sender: contents, senderFrame: mainFrame }, ...args) },
+      contextBridge: { exposeInMainWorld: (_key, value) => { runtime = value; } } }),
+    process: { env: {}, argv: [], contextIsolated: true, platform: "win32", arch: "x64" }, window: {}, console,
+  });
+  await runtime.desktop.updates.preflight();
+  await runtime.desktop.updates.install({ fingerprint: "manual-fingerprint" });
+  await runtime.desktop.updates.preflight({ reason: "idle" });
+  await runtime.desktop.updates.install({ fingerprint: "idle-fingerprint", reason: "idle" });
+  assert.deepEqual(calls, [["preflight", "user"], ["install", "user", "manual-fingerprint"],
+    ["preflight", "idle"], ["install", "idle", "idle-fingerprint"]]);
+  assert.throws(() => handlers.get("minicode:update:install")({ sender: contents, senderFrame: {} },
+    { fingerprint: "manual-fingerprint", reason: "user" }), { code: "ERR_UNTRUSTED_IPC_SENDER" });
+});
+
 test("update install transaction commits only after two matching preflights", async () => {
   const current = buildUpdatePreflight({
     activity: emptyActivity(15),
@@ -621,8 +724,9 @@ test("W10APP-11: IdleUpdateInstaller honors preference, powerMonitor events, idl
     getPreferences: () => ({ autoInstallUpdatesWhenIdle: enabled }),
     isUpdateReady: () => ready,
     getReadyVersion: () => version,
-    preflight: async () => preflightResult,
-    install: async ({ fingerprint }) => {
+    preflight: async ({ reason }) => { assert.equal(reason, "idle"); return preflightResult; },
+    install: async ({ fingerprint, reason }) => {
+      assert.equal(reason, "idle");
       installedFingerprints.push(fingerprint);
       return installResult;
     },

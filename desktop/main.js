@@ -1296,7 +1296,7 @@ function updateMenuItems(label) {
 
 async function installUpdateFromMenu(label) {
   try {
-    const preflight = await updater.preflight();
+    const preflight = await updater.preflight({ reason: "user" });
     if (!preflight.allowed) {
       const blocking = preflight.checks.filter((check) => check.severity === "blocking").map((check) => check.message);
       await dialog.showMessageBox({
@@ -1307,7 +1307,7 @@ async function installUpdateFromMenu(label) {
       });
       return;
     }
-    const result = await updater.install({ fingerprint: preflight.fingerprint });
+    const result = await updater.install({ fingerprint: preflight.fingerprint, reason: "user" });
     if (!result.installed) appendDesktopLog(`[updater] menu install declined: ${result.reason || "unknown"}`);
   } catch (error) {
     appendDesktopLog(`[updater] menu install failed: ${error.message}`);

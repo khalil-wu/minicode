@@ -617,8 +617,8 @@ const runtimeConfig = {
         ipcRenderer.on("minicode:update:activity:request", handler);
         return () => ipcRenderer.removeListener("minicode:update:activity:request", handler);
       },
-      preflight: () => ipcRenderer.invoke("minicode:update:preflight"),
-      install: (payload) => ipcRenderer.invoke("minicode:update:install", payload),
+      preflight: (payload = { reason: "user" }) => ipcRenderer.invoke("minicode:update:preflight", payload),
+      install: (payload) => ipcRenderer.invoke("minicode:update:install", { ...payload, reason: payload?.reason ?? "user" }),
       getStatus: () => ipcRenderer.invoke("minicode:update:status:get"),
       onStatus: (callback) => {
         const handler = (_event, payload) => callback(payload);
