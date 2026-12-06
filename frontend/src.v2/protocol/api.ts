@@ -256,8 +256,8 @@ const hmacSha256Bytes = (key: Uint8Array, message: Uint8Array): Uint8Array => {
  */
 export const SIGNED_TOKEN_CANONICAL_KINDS = {
   workspaceRaw: "workspace_raw:v4",
-  skillAsset: "skill_asset:v2",
-  pluginAsset: "plugin_asset:v2",
+  skillAsset: "skill_asset:v3",
+  pluginAsset: "plugin_asset:v3",
   attachmentRaw: "attachment_raw:v3",
   artifactRaw: "artifact_raw:v2",
 } as const;
@@ -294,19 +294,19 @@ const workspaceRawToken = (path: string, workspaceRoot: string, owner?: Workspac
   return `${expiresAt}.${signature}`;
 };
 
-const skillAssetToken = (skillPath: string, variant: "small" | "large"): string => {
+const skillAssetToken = (skillPath: string, variant: "small" | "large", workspaceRoot = ""): string => {
   const token = runtimeToken();
   if (!token) return "";
   const expiresAt = Math.floor(Date.now() / 1000) + 300;
-  const signature = canonicalAssetHmac(SIGNED_TOKEN_CANONICAL_KINDS.skillAsset, [skillPath, variant, expiresAt], token);
+  const signature = canonicalAssetHmac(SIGNED_TOKEN_CANONICAL_KINDS.skillAsset, [workspaceRoot, skillPath, variant, expiresAt], token);
   return `${expiresAt}.${signature}`;
 };
 
-const pluginAssetToken = (pluginPath: string, variant: "composer" | "logo" | "logo-dark"): string => {
+const pluginAssetToken = (pluginPath: string, variant: "composer" | "logo" | "logo-dark", workspaceRoot = ""): string => {
   const token = runtimeToken();
   if (!token) return "";
   const expiresAt = Math.floor(Date.now() / 1000) + 300;
-  const signature = canonicalAssetHmac(SIGNED_TOKEN_CANONICAL_KINDS.pluginAsset, [pluginPath, variant, expiresAt], token);
+  const signature = canonicalAssetHmac(SIGNED_TOKEN_CANONICAL_KINDS.pluginAsset, [workspaceRoot, pluginPath, variant, expiresAt], token);
   return `${expiresAt}.${signature}`;
 };
 
@@ -369,7 +369,7 @@ export const skillAssetResourceUrlWithToken = (
   url.searchParams.set("skill_path", skillPath);
   url.searchParams.set("variant", variant);
   if (workspaceRoot !== undefined) url.searchParams.set("workspace_root", workspaceRoot);
-  const assetToken = skillAssetToken(skillPath, variant);
+  const assetToken = skillAssetToken(skillPath, variant, workspaceRoot);
   if (assetToken) url.searchParams.set("asset_token", assetToken);
   return url.toString();
 };
@@ -386,7 +386,7 @@ export const pluginAssetResourceUrlWithToken = (
   url.searchParams.set("plugin_path", pluginPath);
   url.searchParams.set("variant", variant);
   if (workspaceRoot !== undefined) url.searchParams.set("workspace_root", workspaceRoot);
-  const assetToken = pluginAssetToken(pluginPath, variant);
+  const assetToken = pluginAssetToken(pluginPath, variant, workspaceRoot);
   if (assetToken) url.searchParams.set("asset_token", assetToken);
   return url.toString();
 };
