@@ -46,7 +46,8 @@ vi.mock("../desktop/runtime", () => {
   const nativeDesktop = { attachments: { pickFiles: remote.nativePick }, preferences: {
     get: async () => null, onChanged: () => () => {},
   } };
-  return { isDesktop: () => remote.desktop, desktop: () => remote.desktop ? nativeDesktop : undefined,
+  return { runtime: () => (typeof window !== "undefined" ? window.__MINICODE_RUNTIME__ : undefined),
+    isDesktop: () => remote.desktop, desktop: () => remote.desktop ? nativeDesktop : undefined,
     pickDirectory: vi.fn(), remoteDirectoryEntries: remote.list,
     fsListTree: vi.fn(async () => ({ files: [] })), fsSearchFiles: vi.fn(async () => ({ files: [] })) };
 });

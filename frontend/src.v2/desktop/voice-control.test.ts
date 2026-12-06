@@ -113,13 +113,14 @@ describe("native original claim to real controller and canonical task switch", (
     expect(useAppStore.getState().draft).toBe("A unsaved draft");
   });
 
-  it("failed backend stop never releases the native claim or replies stopped true", async () => {
+  it("failed backend stop never replies stopped true and retires the claim when connected instead of deadlocking", async () => {
     const controller = await activeCall();
     fixture.result.mockResolvedValueOnce({ ...success("thread/realtime/stop"), level: "error", message: "Actual stop rejected" });
     request("stop");
     await waitFor(() => expect(fixture.reply).toHaveBeenCalledWith(expect.objectContaining({ requestId: "stop-request", value: { stopped: false, mediaReleased: false } })));
-    expect(fixture.release).not.toHaveBeenCalled();
-    expect(controller.getSnapshot().phase).toBe("stopping");
+    expect(fixture.release).toHaveBeenCalledWith({ claimId: "claim-A" });
+    expect(controller.getSnapshot().phase).toBe("inactive");
+    expect(controller.getDesktopClaim()).toBeNull();
     expect(fixture.toast).toHaveBeenCalledWith("Actual stop rejected", "error");
   });
 
@@ -137,17 +138,17 @@ describe("native original claim to real controller and canonical task switch", (
     expect(controller.getSnapshot().phase).toBe("inactive");
   });
 
-  it("media release failure preserves its claim and media handle until a successful retry", async () => {
+  it("media release failure retries close during retire, reports the error, and releases the native claim", async () => {
     const controller = await activeCall();
     fixture.close.mockRejectedValueOnce(new Error("Actual audio device close failed"));
     expect(await controller.stop()).toBe(false);
-    expect(fixture.release).not.toHaveBeenCalled();
-    expect(controller.getDesktopClaim()?.claimId).toBe("claim-A");
-    expect(fixture.result).toHaveBeenCalledTimes(1);
-    expect(controller.getSnapshot().phase).toBe("stopping");
-    expect(await controller.stop()).toBe(true);
     expect(fixture.close).toHaveBeenCalledTimes(2);
+    expect(fixture.result).toHaveBeenCalledTimes(2);
+    expect(fixture.result).toHaveBeenLastCalledWith(expect.objectContaining({ type: "thread/realtime/stop", threadId: "A" }), "thread/realtime/stop", expect.anything());
     expect(fixture.release).toHaveBeenCalledWith({ claimId: "claim-A" });
+    expect(controller.getDesktopClaim()).toBeNull();
+    expect(controller.getSnapshot().phase).toBe("inactive");
+    expect(fixture.toast).toHaveBeenCalledWith("Actual audio device close failed", "error");
   });
 
   it("cancelled native task switching preserves owners and prevents a target start", async () => {

@@ -172,6 +172,7 @@ export interface ExecCellState {
   stderrFull?: string;
   terminalInteractions?: Array<{ stdin: string; processId?: string; timestamp?: number }>;
   diagnostic?: string;
+  errorMessage?: string;
   durationMs?: number;
   cleanupReceipt?: ToolCallRecord["cleanupReceipt"];
   collapsed: boolean;

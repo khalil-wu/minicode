@@ -170,6 +170,8 @@ export function cancelRetainedInputEdit(): boolean {
   const discardedAttachments = state.attachments.filter(attachment => !preservedIds.has(attachment.id));
   for (const attachment of discardedAttachments) {
     if (attachment.status === "uploading") cancelComposerUpload(attachment.id);
+  }
+  for (const attachment of state.attachments) {
     if (attachment.dataUrl?.startsWith("blob:") && !preservedPreviews.has(attachment.dataUrl)) URL.revokeObjectURL(attachment.dataUrl);
   }
   useAppStore.setState(current => {

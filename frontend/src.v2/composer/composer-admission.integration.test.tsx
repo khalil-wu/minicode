@@ -16,6 +16,7 @@ import { handleChatStreamEvent } from "../chat/chatStreamEvents";
 import { handleRuntimeEvent } from "../chat/runtimeEvents";
 import { handleNoticeEvent } from "../chat/noticeEvents";
 import { Composer } from "./Composer";
+import { loadComposerAddMenu, loadModelPickerMenu } from "./FooterRow";
 import { MessageList } from "../chat/MessageList";
 import { SideChatPanel } from "../panels/SideChatPanel";
 import { buildContextNativeAttachments, buildContextPayload } from "./contextPayload";
@@ -46,6 +47,7 @@ vi.mock("../protocol/api", async load => ({ ...await load<typeof import("../prot
 let acknowledgeClientCommand: typeof import("../hooks/useWebSocket")["acknowledgeClientCommand"];
 beforeAll(async () => {
   ({ acknowledgeClientCommand } = await vi.importActual<typeof import("../hooks/useWebSocket")>("../hooks/useWebSocket"));
+  await Promise.all([loadComposerAddMenu(), loadModelPickerMenu()]);
 });
 vi.mock("./contextPayload", () => ({
   buildContextPayload: vi.fn(async () => ""),

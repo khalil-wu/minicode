@@ -70,11 +70,16 @@ function cellMarkdown(cell: HistoryCellState): string | null {
     case "streaming_assistant_tail": return escapeDetails(cell.partialMarkdown);
     case "exec": {
       const output = [cell.stdoutFull ?? cell.stdoutPreview.join("\n"), cell.stderrFull ?? cell.stderrPreview.join("\n")].filter(Boolean).join("\n");
+      const errorDetail = [cell.errorMessage, cell.diagnostic]
+        .filter((value): value is string => Boolean(value?.trim()))
+        .filter((value, index, list) => list.indexOf(value) === index)
+        .join("\n");
       const status = cell.exitCode == null ? cell.status : cell.exitCode === 0 ? "Success" : `Failed with exit code ${cell.exitCode}`;
       const reviews = formatAutomaticReviews(cell.automaticApprovalReviews);
       return `<details><summary>Ran <code>${htmlText(cell.command)}</code></summary>\n\n${[
         fence(`$ ${escapeDetails(cell.command)}`, "bash"),
         ...(output ? [fence(escapeDetails(output), "text")] : []),
+        ...(errorDetail ? [escapeDetails(errorDetail)] : []),
         ...(reviews ? [escapeDetails(reviews)] : []),
         status,
       ].join("\n\n")}\n\n</details>`;

@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   preferences: { urlOpenTarget: "external-browser", localUrlOpenTarget: "in-app-browser", externalBrowserLinkShortcut: "unassigned" },
 }));
 vi.mock("../../desktop/runtime", () => ({
+  runtime: () => (typeof window !== "undefined" ? window.__MINICODE_RUNTIME__ : undefined),
   isDesktop: () => true,
   desktop: () => ({ preferences: sidebarWidthHost, openPreferredPath: mocks.openPreferredPath }),
   getDesktopPreferences: async () => mocks.preferences,

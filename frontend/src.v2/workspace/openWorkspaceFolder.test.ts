@@ -18,6 +18,7 @@ const runtimeMocks = vi.hoisted(() => ({
 }));
 
 vi.mock("../desktop/runtime", () => ({
+  runtime: () => (typeof window !== "undefined" ? window.__MINICODE_RUNTIME__ : undefined),
   desktop: () => ({
     preferences: sidebarWidthHost,
     pickWorkspaceDirectory: runtimeMocks.pickWorkspaceDirectory,

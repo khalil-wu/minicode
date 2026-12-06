@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.hoisted(() => {
@@ -66,7 +66,15 @@ it("keeps unanswered async questions visible across process folding while stream
     conversationId: "async-question-owner",
     draft: "KEEP_MAIN_COMPOSER_DRAFT",
     promptDrafts: {},
-    messages: [],
+    messages: [{
+      id: "async-live-assistant",
+      role: "assistant",
+      turnId: "async-live-turn",
+      content: "",
+      isStreaming: true,
+      timestamp: 1,
+      artifacts: [],
+    }],
     conversationMessages: {},
     sideChats: {},
   });
@@ -102,6 +110,19 @@ it("keeps unanswered async questions visible across process folding while stream
     fireEvent.click(screen.getByRole("button", { name: "收起处理步骤" }));
     expect(screen.getByRole("radio", { name: "B" }).getAttribute("aria-checked")).toBe("true");
 
+    act(() => {
+      useAppStore.setState({
+        messages: [{
+          id: "async-live-assistant",
+          role: "assistant",
+          turnId: "async-live-turn",
+          content: "Independent work finished.",
+          isStreaming: false,
+          timestamp: 1,
+          artifacts: [],
+        }],
+      });
+    });
     rerender(<ChatTurn
       conversationId="async-question-owner"
       turn={{
@@ -112,7 +133,9 @@ it("keeps unanswered async questions visible across process folding while stream
       }}
     />);
 
-    expect(screen.queryByRole("radio", { name: "B" })).toBeNull();
+    // W4FE2-13: Unanswered async questions remain visible as read-only history with disabled controls once the turn settles.
+    expect(screen.getByText("未回答")).toBeTruthy();
+    expect((screen.getByRole("radio", { name: "B" }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.queryByRole("button", { name: "发送回答" })).toBeNull();
     expect(screen.getByText("Independent work finished.")).toBeTruthy();
     expect(useAppStore.getState().promptDrafts[ownerKey]?.userInputDraft?.answers[

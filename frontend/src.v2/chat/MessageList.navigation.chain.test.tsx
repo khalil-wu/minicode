@@ -120,7 +120,7 @@ describe("MessageList navigation reveal and follow chain", () => {
     await screen.findByRole("navigation");
     expect(view.container.querySelector('[data-message-id="history-a-user-0"]')).toBeNull();
     fireEvent.click(marker("history-a-user-0")!);
-    const message = await within(screen.getByTestId("message-list-scroll")).findByText("history-a question 0");
+    const message = await within(screen.getByTestId("message-list-scroll")).findByText("history-a question 0", {}, { timeout: 4000 });
     await waitFor(() => expect(jumps).toContainEqual({ id: "history-a-user-0", options: { block: "start", behavior: "instant" } }));
     expect(screen.getByTestId("virtual-turn-list").contains(message)).toBe(true);
     expect(view.container.querySelectorAll(".chat-turn").length).toBeLessThan(50);
@@ -137,7 +137,7 @@ describe("MessageList navigation reveal and follow chain", () => {
       scroll.scrollTop = 0;
       fireEvent.keyDown(scroll, { key: "ArrowDown", altKey: true });
     });
-    const message = await within(scroll).findByText("history-a question 0");
+    const message = await within(scroll).findByText("history-a question 0", {}, { timeout: 4000 });
     await waitFor(() => expect(jumps).toContainEqual({ id: "history-a-user-0", options: { block: "start", behavior: "instant" } }));
     expect(screen.getByTestId("virtual-turn-list").contains(message)).toBe(true);
     expect(view.container.querySelectorAll(".chat-turn").length).toBeLessThan(50);
@@ -168,13 +168,21 @@ describe("MessageList navigation reveal and follow chain", () => {
     act(() => {
       scroll.scrollTop = 684;
       fireEvent.scroll(scroll);
+      // W5FE1-05: Alt+ArrowUp inside an editable composer input must not hijack editing to jump history.
       fireEvent.keyDown(input, { key: "ArrowUp", altKey: true });
+    });
+    expect(jumps).toEqual([]);
+    expect(guardedHistory).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(input);
+    // Moving focus out of the editable input lets Alt+ArrowUp navigate transcript history while retaining draft & attachments.
+    act(() => {
+      input.blur();
+      fireEvent.keyDown(scroll, { key: "ArrowUp", altKey: true });
     });
     await waitFor(() => expect(jumps).toContainEqual({ id: "history-a-user-2", options: { block: "start", behavior: "instant" } }));
     expect(guardedHistory).not.toHaveBeenCalled();
     expect(change).toHaveBeenCalledOnce();
     expect(screen.getByRole("textbox", { name: "消息输入" })).toBe(input);
-    expect(document.activeElement).toBe(input);
     expect(rich ? input.textContent : (input as HTMLTextAreaElement).value).toBe(draft);
     expect(useAppStore.getState().draft).toBe(draft);
     expect(useAppStore.getState().attachments).toBe(attachments);

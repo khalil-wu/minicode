@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ToolCallCard } from "./ToolCallCard";
@@ -152,36 +152,54 @@ describe("ToolCallCard", () => {
     expect(document.querySelector('img[src*="google.com/s2/favicons"]')).toBeNull();
   });
 
-  it("delivers both explicit browser opens from a single web result", () => {
+  it("delivers both explicit browser opens from a single web result", async () => {
+    const previousRuntime = window.__MINICODE_RUNTIME__;
+    window.__MINICODE_RUNTIME__ = {
+      desktop: {
+        platformInfo: { isDesktop: true },
+        preferences: {
+          get: async () => ({
+            urlOpenTarget: "in-app-browser",
+            localUrlOpenTarget: "in-app-browser",
+            externalBrowserLinkShortcut: "unassigned",
+          }),
+          onChanged: () => () => {},
+        },
+      },
+    } as never;
     const requests: string[] = [];
     const unsubscribe = subscribeBrowserRequests((request) => requests.push(request.url));
-    render(React.createElement(ToolCallCard, {
-      viewMode: "verbose",
-      record: {
-        id: "web-browser-clicks",
-        name: "web_search",
-        args: { query: "MiniCode app commands" },
-        resultKind: "search",
-        activityKind: "webSearch",
-        status: "success",
-        summary: "[1] MiniCode app commands\nURL: https://developers.openai.com/minicode/app\nSnippet: Commands and UI.",
-        startedAt: 1000,
-        finishedAt: 1500,
-      },
-    }));
+    try {
+      render(React.createElement(ToolCallCard, {
+        viewMode: "verbose",
+        record: {
+          id: "web-browser-clicks",
+          name: "web_search",
+          args: { query: "MiniCode app commands" },
+          resultKind: "search",
+          activityKind: "webSearch",
+          status: "success",
+          summary: "[1] MiniCode app commands\nURL: https://developers.openai.com/minicode/app\nSnippet: Commands and UI.",
+          startedAt: 1000,
+          finishedAt: 1500,
+        },
+      }));
 
-    fireEvent.click(screen.getByRole("button", { name: "MiniCode app commands" }));
-    expect(requests).toEqual(["https://developers.openai.com/minicode/app"]);
-    fireEvent.click(screen.getByRole("button", { name: "在浏览器中打开" }));
+      fireEvent.click(screen.getByRole("button", { name: "MiniCode app commands" }));
+      await waitFor(() => expect(requests).toEqual(["https://developers.openai.com/minicode/app"]));
+      fireEvent.click(screen.getByRole("button", { name: "在浏览器中打开" }));
 
-    expect(requests).toEqual([
-      "https://developers.openai.com/minicode/app",
-      "https://developers.openai.com/minicode/app",
-    ]);
-    expect(mockStoreState.rightStackTab).toBe("browser");
-    expect(openLivePreviewMock).not.toHaveBeenCalled();
-    expect(sendMock).not.toHaveBeenCalled();
-    unsubscribe();
+      await waitFor(() => expect(requests).toEqual([
+        "https://developers.openai.com/minicode/app",
+        "https://developers.openai.com/minicode/app",
+      ]));
+      expect(mockStoreState.rightStackTab).toBe("browser");
+      expect(openLivePreviewMock).not.toHaveBeenCalled();
+      expect(sendMock).not.toHaveBeenCalled();
+    } finally {
+      unsubscribe();
+      window.__MINICODE_RUNTIME__ = previousRuntime;
+    }
   });
 
   it("renders summary mode as a non-expandable compact activity line", () => {

@@ -626,16 +626,19 @@ export const RichComposerEditor = forwardRef<ComposerInputHandle, Props>((props,
         return event.defaultPrevented;
       },
       handlePaste(view, event) {
-        latest.current.onPaste(event);
-        if (event.defaultPrevented) return true;
-        const text = event.clipboardData!.getData("text/plain");
+        const hasClipboardFiles = Array.from(event.clipboardData?.items ?? []).some(item => item.kind === "file");
+        const text = event.clipboardData?.getData("text/plain") ?? "";
         const conversationId = conversationIdFromReference(text.trim());
         const inCode = view.state.selection.$from.parent.type.spec.code || view.state.selection.$from.marks().some(mark => mark.type.spec.code);
-        if (latest.current.referenceMentions !== false && conversationId && !inCode) {
+        if (!hasClipboardFiles && latest.current.referenceMentions !== false && conversationId && !inCode) {
           const conversation = useAppStore.getState().conversations.find(item => item.id === conversationId);
           const reference = { kind: "url" as const, name: conversation?.title || text.trim(), path: text.trim() };
           view.dispatch(view.state.tr.replaceSelectionWith(schema.nodes.context_mention.create({ reference })).insertText(" ").scrollIntoView());
           return true;
+        }
+        if (hasClipboardFiles || !inCode) {
+          latest.current.onPaste(event);
+          if (event.defaultPrevented) return true;
         }
         if (plainTextMode.current) {
           if (text) view.dispatch(view.state.tr.replaceSelection(Slice.maxOpen(literalComposerDocument(text.replace(/\r\n?/g, "\n"), latest.current.referenceMentions).content))

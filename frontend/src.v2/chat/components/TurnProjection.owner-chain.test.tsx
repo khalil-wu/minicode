@@ -25,6 +25,7 @@ vi.mock("../openAttachmentPreview", () => ({
 }));
 vi.mock("../../lib/file-icons", () => ({ fileIcon: () => null, folderIcon: () => null }));
 vi.mock("../openWebTarget", () => ({ openWebTarget: mocks.openWeb }));
+vi.mock("../../lib/open-preferred-target", () => ({ openPreferredWebLink: mocks.openWeb }));
 
 import { useAppStore } from "../../stores";
 import { UserMessageCell } from "../cells/UserMessageCell";
@@ -56,6 +57,7 @@ const originalRequestGit = useAppStore.getState().requestGitChanges;
 
 beforeEach(() => {
   vi.resetAllMocks();
+  window.localStorage.clear();
   mocks.sendCommand.mockReturnValue(true);
   mocks.openWeb.mockReturnValue(true);
   mocks.showConfirm.mockResolvedValue(true);
@@ -184,7 +186,11 @@ describe("turn actions and outcome ownership", () => {
     })} />);
     expect(screen.getByText("搜索结果（1）")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "MiniCode documentation" }));
-    expect(mocks.openWeb).toHaveBeenCalledWith("https://example.com/docs");
+    expect(mocks.openWeb).toHaveBeenCalledWith(
+      "https://example.com/docs",
+      "A",
+      expect.objectContaining({ ctrlKey: false, metaKey: false, altKey: false, shiftKey: false }),
+    );
   });
 
   it("keeps fetched page text intact when it contains a numbered source section", () => {

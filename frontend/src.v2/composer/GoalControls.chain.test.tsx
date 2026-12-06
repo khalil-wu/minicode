@@ -1,9 +1,9 @@
 /* @vitest-environment jsdom */
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { FooterRow } from "./FooterRow";
+import { FooterRow, loadComposerAddMenu, loadModelPickerMenu } from "./FooterRow";
 import { GoalBar } from "./GoalBar";
 import { GoalPanel } from "../panels/GoalPanel";
 import { useAppStore } from "../stores";
@@ -46,6 +46,10 @@ const tr = (key: Parameters<typeof translate>[1], values?: Parameters<typeof tra
 const reply = (id: string, text: string, status = "active", revision = 10): CommandResultEvent => ({ type: "command.result", command: "goal",
   level: "success", message: "Updated", data: { conversation_id: id, revision,
     goal: text ? { text, status, id: `goal-${id}`, updated_at: new Date().toISOString() } : {} } });
+
+beforeAll(async () => {
+  await Promise.all([loadComposerAddMenu(), loadModelPickerMenu()]);
+});
 
 beforeEach(() => {
   wsState.current = null;

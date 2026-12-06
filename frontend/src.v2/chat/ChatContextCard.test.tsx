@@ -850,6 +850,10 @@ describe("ChatContextCard", () => {
       ["bg-other", "running"],
     ]));
     const retainedActivityView = render(<ActivityTab />);
+    const runsToggle = retainedActivityView.container.querySelector('section[aria-label="运行项"] button.activity-sidebar-section-header');
+    if (runsToggle && runsToggle.getAttribute("aria-expanded") === "false") {
+      fireEvent.click(runsToggle);
+    }
     fireEvent.click(screen.getByText("npm run dev"));
     await screen.findByLabelText("后台进程详情");
     expect(fetchSpy).toHaveBeenCalledWith("conv-active", "bg-2", 0, expect.any(AbortSignal));

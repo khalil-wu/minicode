@@ -221,7 +221,8 @@ it("W10FW8-08: closes CodeReviewPage and PluginEditorPage when popstate navigate
     window.dispatchEvent(new PopStateEvent("popstate"));
   });
   expect(getCodeReviewRoute().open).toBe(false);
-  expect(screen.queryByText("Code review route")).toBeNull();
+  expect(screen.queryByRole("main")).toBeNull();
+  expect(screen.getByText("Code review route").closest("[hidden]")).toBeTruthy();
 
   act(() => {
     window.history.replaceState(null, "", "/plugins/demo%40local/edit");

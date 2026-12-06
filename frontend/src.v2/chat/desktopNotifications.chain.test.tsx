@@ -48,7 +48,7 @@ describe("real control facts to desktop notification identity and visibility", (
     render(<div className="chat-pane" />);
     handleControlEvent(request(kind));
     expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ kind, requestId: "request-1", turnId: "turn-1", messageId: "message-1", taskId: "task-1",
-      target: { kind: "conversation", conversationId: "conversation-A" }, conversationVisible: true }));
+      target: { kind: "conversation", conversationId: "conversation-A", requestId: "request-1", approvalId: "request-1", turnId: "turn-1", focusPrompt: true }, conversationVisible: true }));
     expect(kind === "permission" ? useAppStore.getState().pendingApproval?.requestId : useAppStore.getState().pendingAskUser?.requestId).toBe("request-1");
     expect(useAppStore.getState().draft).toBe("Unsent source draft");
   });
@@ -61,7 +61,7 @@ describe("real control facts to desktop notification identity and visibility", (
     render(<div className="chat-pane" />);
     useAppStore.setState(state);
     handleControlEvent(request("question"));
-    expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ conversationVisible: false, target: { kind: "conversation", conversationId: "conversation-A" } }));
+    expect(mocks.notify).toHaveBeenCalledWith(expect.objectContaining({ conversationVisible: false, target: { kind: "conversation", conversationId: "conversation-A", requestId: "request-1", approvalId: "request-1", turnId: "turn-1", focusPrompt: true } }));
   });
 
   it("a chat kept mounted behind the Code editor is not visible", () => {

@@ -273,6 +273,9 @@ const execCell = (record: ToolCallRecord, item?: TurnActivityItem): ExecCellStat
       ? record.developerDetail || record.errorInfo?.developer_detail
         || (record.errorKind !== "approval_rejected" && record.errorKind !== "approval_aborted" ? getRecordOutputText(record) : undefined)
       : undefined,
+    errorMessage: record.status !== "success"
+      ? (record.errorInfo?.user_message || record.errorInfo?.user_summary || record.userSummary || undefined)
+      : undefined,
     outputArtifact: record.artifactId && !recordHasImageArtifact(record) ? {
       artifactId: record.artifactId,
       kind: canonicalArtifactKind(record.artifactKind, record.artifactMediaType, record),

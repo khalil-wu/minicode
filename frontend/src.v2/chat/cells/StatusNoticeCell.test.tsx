@@ -21,7 +21,7 @@ describe("StatusNoticeCell", () => {
       />,
     );
 
-    expect(container.querySelector("svg.lucide")).toBeTruthy();
+    expect(container.querySelector("svg.status-notice-glyph")).toBeTruthy();
     expect(container.textContent).not.toContain("✓");
   });
 

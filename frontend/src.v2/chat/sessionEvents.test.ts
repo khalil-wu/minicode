@@ -597,7 +597,7 @@ describe("handleSessionEvent", () => {
       console.info("PERF", JSON.stringify({ scenario: "session-provider-restore", records: 300,
         inspectorNotifications, elapsedMs: performance.now() - started }));
       expect(inspectorNotifications).toBeLessThanOrEqual(2); // Clear old owner, then publish the restored batch.
-      expect(useAppStore.getState().inspectorEntries).toHaveLength(50);
+      expect(useAppStore.getState().inspectorEntries).toHaveLength(300);
       expect(useAppStore.getState().inspectorEntries.at(-1)).toMatchObject({ targetId: "restore-trace-299", conversationId: "restore-perf-owner" });
       expect(useAppStore.getState().messages).toHaveLength(300);
     } finally { stop(); }

@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => {
   Object.defineProperty(globalThis, "matchMedia", { configurable: true, value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) });
@@ -16,9 +16,13 @@ import { useAppStore } from "../stores";
 beforeEach(() => useAppStore.setState({ composerPlainTextMode: true }));
 vi.mock("./RichComposerEditor", async () => ({ RichComposerEditor: (await import("../../test/literal-composer-editor")).LiteralComposerEditor }));
 
-import { Composer } from "./Composer";
+import { Composer, loadComposerMenuOverlay, loadPromptHistoryOverlay } from "./Composer";
 import { SideChatPanel } from "../panels/SideChatPanel";
 import { appendPromptHistory } from "./prompt-history";
+
+beforeAll(async () => {
+  await Promise.all([loadComposerMenuOverlay(), loadPromptHistoryOverlay()]);
+});
 
 beforeEach(() => {
   localStorage.clear();
