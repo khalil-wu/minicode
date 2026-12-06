@@ -235,6 +235,14 @@ def _validate_extension_tool_protocol(messages: list[LLMMessage]) -> None:
                 # Code Mode async notifications are valid tool-role history
                 # items matching history_store.py:107-109.
                 continue
+            from backend.agent.history_store import is_standalone_named_tool_output
+
+            if is_standalone_named_tool_output(message):
+                if pending:
+                    raise ValueError(
+                        "extension context separates tool calls from their results"
+                    )
+                continue
             call_id = str(message.tool_call_id or "").strip()
             if call_id not in pending:
                 raise ValueError(

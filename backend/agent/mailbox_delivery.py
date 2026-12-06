@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
+from collections.abc import Mapping, Sequence
 from typing import Any, Callable
 
 from backend.agent.context import ContextBuilder
@@ -12,12 +14,161 @@ from backend.agent.runtime import AgentRuntime
 from backend.agent.runtime_records import source_agent_status_value
 from backend.agent.state import AgentState
 from backend.agent.agent_identity import AgentPath, coordination_agent_id
+from backend.llm.native_compaction import native_compaction_windows
 from backend.llm.responses_input import agent_message_response_item
 from backend.tools.base import truncate_tool_result
 from backend.permissions.checker import normalize_permission_mode_token
 
 
 logger = logging.getLogger(__name__)
+
+
+def _canonical_agent_item_fingerprint(item: Mapping[str, Any]) -> str:
+    payload = {
+        "type": "agent_message",
+        "author": item.get("author"),
+        "recipient": item.get("recipient"),
+        "content": item.get("content"),
+    }
+    encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return "agent:" + hashlib.sha256(encoded).hexdigest()
+
+
+def _text_delivery_fingerprint(text: str) -> str:
+    normalized = str(text or "").strip().encode("utf-8")
+    return "text:" + hashlib.sha256(normalized).hexdigest()
+
+
+def delivery_evidence_fingerprint(model_input: Mapping[str, Any]) -> str:
+    """Stable delivery fingerprint for a mailbox or parent notification payload."""
+    provider_items = model_input.get("provider_items")
+    if isinstance(provider_items, list) and provider_items:
+        first = provider_items[0]
+        if isinstance(first, Mapping) and first.get("type") == "agent_message":
+            return _canonical_agent_item_fingerprint(first)
+    return _text_delivery_fingerprint(str(model_input.get("content") or ""))
+
+
+def collect_message_delivery_fingerprints(messages: Sequence[Any]) -> set[str]:
+    """Collect fingerprints of all agent/user delivery payloads visible in messages."""
+    found: set[str] = set()
+    for message in messages:
+        windows = native_compaction_windows(message)
+        if windows:
+            for window in windows:
+                for item in window.get("output") or ():
+                    if not isinstance(item, Mapping):
+                        continue
+                    if item.get("type") == "agent_message":
+                        found.add(_canonical_agent_item_fingerprint(item))
+                    elif item.get("role") == "user":
+                        raw_content = item.get("content")
+                        if isinstance(raw_content, str):
+                            if raw_content.strip():
+                                found.add(_text_delivery_fingerprint(raw_content))
+                        elif isinstance(raw_content, list):
+                            parts: list[str] = []
+                            for part in raw_content:
+                                if isinstance(part, Mapping) and part.get("type") in {"input_text", "text"}:
+                                    text = str(part.get("text") or "")
+                                    if text.strip():
+                                        found.add(_text_delivery_fingerprint(text))
+                                        parts.append(text)
+                            if parts:
+                                found.add(_text_delivery_fingerprint("\n".join(parts)))
+            continue
+        for item in (getattr(message, "provider_items", None) or ()):
+            if isinstance(item, Mapping) and item.get("type") == "agent_message":
+                found.add(_canonical_agent_item_fingerprint(item))
+        content = str(getattr(message, "content", "") or "")
+        if content.strip():
+            found.add(_text_delivery_fingerprint(content))
+        user_parts = getattr(message, "user_text_parts", None)
+        if callable(user_parts) and getattr(message, "role", "") == "user":
+            try:
+                for part in user_parts():
+                    if str(part or "").strip():
+                        found.add(_text_delivery_fingerprint(str(part)))
+            except Exception:
+                pass
+    return found
+
+
+def reconcile_delivered_mail_after_compaction(
+    state: AgentState | None,
+    *,
+    pre_history: Sequence[Any],
+    post_history: Sequence[Any],
+    sampled_through: int = 0,
+) -> None:
+    """Drop un-sampled pending delivery IDs/claims whose payload did not survive compaction.
+
+    Never acknowledges dropped notifications or claims so they remain replayable
+    instead of being falsely acknowledged after the next ordinary inference.
+    """
+    if state is None or not isinstance(state.prompt_context, dict):
+        return
+    prompt_context = state.prompt_context
+    present = collect_message_delivery_fingerprints(post_history)
+
+    pre_unsampled_agent_fps: set[str] = set()
+    for message in pre_history:
+        seq = getattr(message, "timestamp_ms", None)
+        is_unsampled = seq is None or int(seq or 0) > sampled_through
+        if not is_unsampled:
+            continue
+        for item in (getattr(message, "provider_items", None) or ()):
+            if isinstance(item, Mapping) and item.get("type") == "agent_message":
+                pre_unsampled_agent_fps.add(_canonical_agent_item_fingerprint(item))
+
+    all_unsampled_agents_dropped = bool(
+        pre_unsampled_agent_fps and not (pre_unsampled_agent_fps & present)
+    )
+
+    parent_evidence = prompt_context.get("delivered_parent_notification_evidence")
+    raw_parent_ids = prompt_context.get("delivered_parent_notification_ids")
+    if isinstance(raw_parent_ids, list) and raw_parent_ids:
+        if isinstance(parent_evidence, dict) and parent_evidence:
+            kept_ids: list[str] = []
+            for nid in raw_parent_ids:
+                key = str(nid or "").strip()
+                if not key:
+                    continue
+                fp = parent_evidence.get(key)
+                if fp is None or fp in present:
+                    kept_ids.append(key)
+                else:
+                    parent_evidence.pop(key, None)
+            if kept_ids:
+                prompt_context["delivered_parent_notification_ids"] = kept_ids
+            else:
+                prompt_context.pop("delivered_parent_notification_ids", None)
+            if not parent_evidence:
+                prompt_context.pop("delivered_parent_notification_evidence", None)
+        elif all_unsampled_agents_dropped:
+            prompt_context.pop("delivered_parent_notification_ids", None)
+
+    claim_evidence = prompt_context.get("delivered_swarm_claim_evidence")
+    raw_claims = prompt_context.get("delivered_swarm_message_claims")
+    if isinstance(raw_claims, list) and raw_claims:
+        if isinstance(claim_evidence, dict) and claim_evidence:
+            kept_claims = []
+            for claim in raw_claims:
+                token = str(getattr(claim, "claim_token", "") or "")
+                fp = claim_evidence.get(token)
+                if fp is None or fp in present:
+                    kept_claims.append(claim)
+                else:
+                    claim_evidence.pop(token, None)
+            if kept_claims:
+                prompt_context["delivered_swarm_message_claims"] = kept_claims
+            else:
+                prompt_context.pop("delivered_swarm_message_claims", None)
+            if not claim_evidence:
+                prompt_context.pop("delivered_swarm_claim_evidence", None)
+        elif all_unsampled_agents_dropped:
+            prompt_context.pop("delivered_swarm_message_claims", None)
+    state.prompt_context = prompt_context
 
 
 def _run_is_conversation_leader(
@@ -606,35 +757,81 @@ async def inject_subagent_mailbox_updates(
 
     max_seq = max(int(getattr(message, "seq", 0) or 0) for message in messages)
 
+    injected_inputs: list[tuple[list[Any], dict[str, Any]]] = []
     try:
         if before_inject is not None:
             before_inject()
-        for model_input in mailbox_agent_input_messages(messages):
-            if model_input.get("content_kind") == "agent_message_board.notification":
-                ctx.append_message_board_notification(model_input["content"])
-            elif model_input["provider_items"]:
-                ctx.append_agent_input_messages([model_input])
+        legacy_batch: list[Any] = []
+        for message in messages:
+            if getattr(message, "content_kind", "") == "agent_message_board.notification":
+                if legacy_batch:
+                    legacy_input = {"content": format_subagent_mailbox_injection(legacy_batch), "provider_items": []}
+                    ctx.append_user(legacy_input["content"])
+                    injected_inputs.append((list(legacy_batch), legacy_input))
+                    legacy_batch.clear()
+                board_input = {
+                    "content": message.content,
+                    "provider_items": [],
+                    "content_kind": "agent_message_board.notification",
+                }
+                ctx.append_message_board_notification(board_input["content"])
+                injected_inputs.append(([message], board_input))
+            elif getattr(message, "author_agent_path", ""):
+                if legacy_batch:
+                    legacy_input = {"content": format_subagent_mailbox_injection(legacy_batch), "provider_items": []}
+                    ctx.append_user(legacy_input["content"])
+                    injected_inputs.append((list(legacy_batch), legacy_input))
+                    legacy_batch.clear()
+                item = agent_message_response_item(
+                    author=message.author_agent_path,
+                    recipient=message.recipient_agent_path,
+                    content=message.content,
+                    encrypted_content=message.encrypted_content,
+                    trigger_turn=message.delivery_mode == "trigger_turn",
+                )
+                native_input = {"content": "", "provider_items": [item]}
+                ctx.append_agent_input_messages([native_input])
+                injected_inputs.append(([message], native_input))
             else:
-                ctx.append_user(model_input["content"])
+                legacy_batch.append(message)
+        if legacy_batch:
+            legacy_input = {"content": format_subagent_mailbox_injection(legacy_batch), "provider_items": []}
+            ctx.append_user(legacy_input["content"])
+            injected_inputs.append((list(legacy_batch), legacy_input))
     except Exception:
         release_claims = getattr(runtime, "release_swarm_message_claims", None)
         if claims and callable(release_claims):
             release_claims(claims)
         raise
     if claims:
+        message_fingerprints: dict[str, str] = {}
+        for batch_messages, model_input in injected_inputs:
+            fp = delivery_evidence_fingerprint(model_input)
+            for msg in batch_messages:
+                msg_id = str(getattr(msg, "message_id", "") or "")
+                if msg_id:
+                    message_fingerprints[msg_id] = fp
         pending_claims = prompt_context.get("delivered_swarm_message_claims")
         if not isinstance(pending_claims, list):
             pending_claims = []
+        claim_evidence = prompt_context.get("delivered_swarm_claim_evidence")
+        if not isinstance(claim_evidence, dict):
+            claim_evidence = {}
         known_tokens = {
             str(getattr(claim, "claim_token", "") or "")
             for claim in pending_claims
         }
-        pending_claims.extend(
-            claim
-            for claim in claims
-            if str(getattr(claim, "claim_token", "") or "") not in known_tokens
-        )
+        for claim in claims:
+            token = str(getattr(claim, "claim_token", "") or "")
+            if token not in known_tokens:
+                pending_claims.append(claim)
+                known_tokens.add(token)
+            msg_id = str(getattr(getattr(claim, "message", None), "message_id", "") or "")
+            if token and msg_id in message_fingerprints:
+                claim_evidence[token] = message_fingerprints[msg_id]
         prompt_context["delivered_swarm_message_claims"] = pending_claims
+        if claim_evidence:
+            prompt_context["delivered_swarm_claim_evidence"] = claim_evidence
     high_water = max(since_seq, max_seq, observed_highwater)
     prompt_context[highwater_key] = high_water
     state.prompt_context = prompt_context
@@ -924,6 +1121,11 @@ async def inject_parent_notifications(
                 prompt_context["collected_subagent_ids"] = sorted(collected)
             already_injected.add(notification_id)
             prompt_context["delivered_parent_notification_ids"] = sorted(already_injected)
+            parent_evidence = prompt_context.get("delivered_parent_notification_evidence")
+            if not isinstance(parent_evidence, dict):
+                parent_evidence = {}
+            parent_evidence[notification_id] = delivery_evidence_fingerprint(model_input)
+            prompt_context["delivered_parent_notification_evidence"] = parent_evidence
             state.prompt_context = prompt_context
             if callable(mark_delivered):
                 mark_delivered(

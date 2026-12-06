@@ -49,6 +49,34 @@ def estimate_message_tokens(
     return estimate_llm_message_tokens(LLMMessage(role="assistant", content=str(content or ""), tool_calls=tool_calls))
 
 
+def is_standalone_named_tool_output(message: LLMMessage) -> bool:
+    """Return True for a legal named FunctionCallOutput with call_id=None.
+
+    Mirrors ``codex-rs/core/src/context_manager/normalize.rs:200-207``: only
+    ``FunctionCallOutput { call_id: Some(call_id), .. }`` without a matching
+    call is an orphan; standalone named client/context outputs with no
+    ``call_id`` are valid history items.
+    """
+    if message.role != "tool":
+        return False
+    if str(message.tool_call_id or "").strip():
+        return False
+    if not str(message.name or "").strip():
+        return False
+    if message.client_authored or message.content_kind in {
+        "turn.tool_output",
+        "additional_context.tool_output",
+    }:
+        return True
+    return any(
+        isinstance(item, dict)
+        and item.get("type") == "function_call_output"
+        and (item.get("call_id") is None or not str(item.get("call_id") or "").strip())
+        and bool(str(item.get("name") or "").strip())
+        for item in (message.provider_items or ())
+    )
+
+
 def repair_tool_messages(
     messages: list[LLMMessage],
 ) -> tuple[list[LLMMessage], int, int]:
@@ -105,6 +133,10 @@ def repair_tool_messages(
         if message.role == "tool":
             call_id = str(message.tool_call_id or "").strip()
             if message.content_kind == "code_mode.notify" and call_id:
+                repaired.append(message)
+                continue
+            if is_standalone_named_tool_output(message):
+                flush_pending()
                 repaired.append(message)
                 continue
             if call_id and call_id in pending_ids:

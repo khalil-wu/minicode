@@ -993,6 +993,55 @@ def _extract_command_actions(data: Mapping[str, Any]) -> list[dict[str, Any]] | 
     return [copy.deepcopy(dict(item)) for item in raw if isinstance(item, Mapping)]
 
 
+def _normalize_dynamic_content_items(raw_items: Any) -> list[dict[str, Any]]:
+    """Normalize dynamic tool contentItems into canonical Codex v2 order."""
+    if not isinstance(raw_items, list):
+        return []
+    normalized: list[dict[str, Any]] = []
+    for item in raw_items:
+        if not isinstance(item, Mapping):
+            continue
+        itype = str(item.get("type") or "").strip()
+        if itype in {"inputText", "input_text", "text"}:
+            normalized.append({"type": "inputText", "text": str(item.get("text") or "")})
+        elif itype in {"inputImage", "input_image"}:
+            url = str(item.get("imageUrl") or item.get("image_url") or "")
+            normalized.append({"type": "inputImage", "imageUrl": url})
+        elif itype in {"inputAudio", "input_audio"}:
+            url = str(item.get("audioUrl") or item.get("audio_url") or "")
+            normalized.append({"type": "inputAudio", "audioUrl": url})
+    return normalized
+
+
+def _dynamic_content_items_to_native_output(
+    canonical_items: list[dict[str, Any]],
+) -> str | list[dict[str, Any]]:
+    """Convert dynamic tool output items into ordered Responses FunctionCallOutputBody.
+
+    Mirrors ``codex-rs/protocol/src/models.rs:2389-2407`` and
+    ``codex-rs/core/src/tools/context.rs:605-610``.
+    """
+    native_items: list[dict[str, Any]] = []
+    for item in canonical_items:
+        itype = item.get("type")
+        if itype == "inputText":
+            native_items.append({"type": "input_text", "text": str(item.get("text") or "")})
+        elif itype == "inputImage":
+            native_items.append({
+                "type": "input_image",
+                "image_url": str(item.get("imageUrl") or ""),
+                "detail": "high",
+            })
+        elif itype == "inputAudio":
+            native_items.append({
+                "type": "input_audio",
+                "audio_url": str(item.get("audioUrl") or ""),
+            })
+    if len(native_items) == 1 and native_items[0]["type"] == "input_text":
+        return native_items[0]["text"]
+    return native_items
+
+
 def build_v2_tool_item(
     call_id: str,
     tool_name: str,
@@ -1015,6 +1064,7 @@ def build_v2_tool_item(
     mcp_app_ui: Mapping[str, Any] | None = None,
     mcp_app_resource_uri: str | None = None,
     image_generation: Mapping[str, Any] | None = None,
+    dynamic_content_items: list[Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Build a valid Codex v2 ThreadItem payload for live events and thread history."""
     item_id = str(call_id or "").strip() or f"tool_{uuid.uuid4().hex[:8]}"
@@ -1300,7 +1350,10 @@ def build_v2_tool_item(
     }
     if is_terminal:
         item["success"] = not is_error
-        item["contentItems"] = [{"type": "inputText", "text": output}] if output else []
+        if dynamic_content_items is not None:
+            item["contentItems"] = _normalize_dynamic_content_items(dynamic_content_items)
+        else:
+            item["contentItems"] = [{"type": "inputText", "text": output}] if output else []
         item["aggregatedOutput"] = output
     return item
 
@@ -1702,6 +1755,79 @@ def validate_and_normalize_tool_output(
     }
 
 
+def build_turn_tool_output_message(tool_output_spec: Mapping[str, Any]) -> Any:
+    """Build the canonical LLMMessage for AppServer `turn/start` `toolOutput`.
+
+    Mirrors ``codex-rs/core/src/session/turn_input.rs:1110-1147``:
+    - preserves orphan named outputs (`call_id=None, name=Some(...)`) as native
+      `function_call_output` items;
+    - sets `LLMMessage.client_authored = True` iff `retain=True` so V2
+      compaction retention checks the exact provenance flag.
+    """
+    from backend.llm.base import LLMMessage
+
+    name = str(tool_output_spec["name"]).strip()
+    namespace = tool_output_spec.get("namespace")
+    call_id = tool_output_spec.get("call_id")
+    retain = bool(tool_output_spec.get("retain", False))
+    raw_out_val = tool_output_spec["output"]
+    if isinstance(raw_out_val, list):
+        wire_output: Any = []
+        for entry in raw_out_val:
+            if not isinstance(entry, Mapping):
+                wire_output.append(copy.deepcopy(entry))
+                continue
+            etype = str(entry.get("type") or "").strip()
+            if etype in {"inputText", "input_text", "text"}:
+                wire_output.append({"type": "input_text", "text": str(entry.get("text") or "")})
+            elif etype in {"inputImage", "input_image"}:
+                img_item: dict[str, Any] = {
+                    "type": "input_image",
+                    "image_url": str(entry.get("imageUrl") or entry.get("image_url") or ""),
+                }
+                if entry.get("detail") is not None:
+                    img_item["detail"] = entry.get("detail")
+                wire_output.append(img_item)
+            elif etype in {"inputAudio", "input_audio"}:
+                wire_output.append({
+                    "type": "input_audio",
+                    "audio_url": str(entry.get("audioUrl") or entry.get("audio_url") or ""),
+                })
+            else:
+                wire_output.append(copy.deepcopy(dict(entry)))
+        out_text = json.dumps(wire_output, ensure_ascii=False)
+    elif isinstance(raw_out_val, str):
+        wire_output = raw_out_val
+        out_text = raw_out_val
+    else:
+        wire_output = copy.deepcopy(raw_out_val)
+        out_text = json.dumps(raw_out_val, ensure_ascii=False)
+
+    fco_item: dict[str, Any] = {
+        "type": "function_call_output",
+        "call_id": call_id,
+        "name": name,
+        "output": wire_output,
+    }
+    if namespace:
+        fco_item["namespace"] = namespace
+    return LLMMessage(
+        role="tool",
+        content=out_text,
+        name=name,
+        tool_call_id=call_id,
+        provider_items=[fco_item],
+        is_user_input=False,
+        content_kind="turn.tool_output",
+        content_metadata={
+            "tool_name": name,
+            "namespace": namespace,
+            "retain": retain,
+        },
+        client_authored=retain,
+    )
+
+
 def validate_and_normalize_permissions_profile(
     raw_permissions: Any,
     *,
@@ -1841,6 +1967,7 @@ def response_item_to_llm_message_and_v2(
             is_user_input=(role == "user"),
             content_kind="client_injected" if role == "developer" else "",
             content_metadata={"client_authored": True} if role == "developer" else {},
+            client_authored=(role == "developer"),
         )
         v2_item: dict[str, Any] | None = None
         item_id = str(item.get("id") or f"item_{uuid.uuid4().hex[:12]}").strip()
@@ -1881,11 +2008,14 @@ def response_item_to_llm_message_and_v2(
             out_text = raw_out
         else:
             out_text = json.dumps(raw_out, ensure_ascii=False)
+        item_name = str(item.get("name") or "").strip() or None
         msg = LLMMessage(
             role="tool",
             content=out_text,
-            tool_call_id=call_id,
+            name=item_name,
+            tool_call_id=call_id or None,
             provider_items=[raw_copy],
+            client_authored=bool(item.get("client_authored") or item.get("retain")),
         )
         v2_output_item = build_v2_function_call_output_item(
             str(item.get("id") or call_id or f"fco_{uuid.uuid4().hex[:12]}"),
@@ -2927,8 +3057,15 @@ def _create_app_server_dynamic_tool(
             )
 
         async def execute(self, args: dict[str, Any], context: Any = None) -> ToolResult:
+            cancel_message = "dynamic tool call was cancelled before receiving a response"
             if active_turn.cancel_event.is_set():
-                return ToolResult("Dynamic tool call cancelled.", is_error=True, status="cancelled")
+                return ToolResult(
+                    cancel_message,
+                    is_error=True,
+                    status="cancelled",
+                    native_tool_output=cancel_message,
+                    runtime_metadata={"dynamic_content_items": []},
+                )
             call_id = str(getattr(context, "tool_call_id", "") or f"dyn_{uuid.uuid4().hex[:12]}")
             req_params: dict[str, Any] = {
                 "threadId": thread_id,
@@ -2955,14 +3092,27 @@ def _create_app_server_dynamic_tool(
                 if cancel_task in done and req_task not in done:
                     req_task.cancel()
                     await asyncio.gather(req_task, return_exceptions=True)
-                    return ToolResult("Dynamic tool call cancelled.", is_error=True, status="cancelled")
+                    return ToolResult(
+                        cancel_message,
+                        is_error=True,
+                        status="cancelled",
+                        native_tool_output=cancel_message,
+                        runtime_metadata={"dynamic_content_items": []},
+                    )
                 response = req_task.result()
             except asyncio.CancelledError:
                 req_task.cancel()
                 await asyncio.gather(req_task, return_exceptions=True)
                 raise
             except Exception as exc:
-                return ToolResult(f"Dynamic tool call failed: {exc}", is_error=True, status="failed")
+                err_msg = f"Dynamic tool call failed: {exc}"
+                return ToolResult(
+                    err_msg,
+                    is_error=True,
+                    status="failed",
+                    native_tool_output=err_msg,
+                    runtime_metadata={"dynamic_content_items": []},
+                )
             finally:
                 if not cancel_task.done():
                     cancel_task.cancel()
@@ -2970,40 +3120,53 @@ def _create_app_server_dynamic_tool(
                 await safe_notify("serverRequest/resolved", {"threadId": thread_id, "requestId": rpc_request_id})
 
             if not isinstance(response, Mapping):
-                return ToolResult("Dynamic tool returned invalid response.", is_error=True, status="failed")
+                err_msg = "Dynamic tool returned invalid response."
+                return ToolResult(
+                    err_msg,
+                    is_error=True,
+                    status="failed",
+                    native_tool_output=err_msg,
+                    runtime_metadata={"dynamic_content_items": []},
+                )
             success = bool(response.get("success", False))
             raw_items = response.get("contentItems")
             if raw_items is None:
                 raw_items = response.get("content_items")
-            items = list(raw_items) if isinstance(raw_items, list) else []
+            canonical_items = _normalize_dynamic_content_items(raw_items)
+            native_output = _dynamic_content_items_to_native_output(canonical_items)
             text_parts: list[str] = []
             images: list[dict[str, Any]] = []
             audios: list[dict[str, Any]] = []
-            for item in items:
-                if not isinstance(item, Mapping):
-                    continue
-                itype = str(item.get("type") or "")
-                if itype in {"inputText", "input_text", "text"}:
-                    text_parts.append(str(item.get("text") or ""))
-                elif itype in {"inputImage", "input_image"}:
-                    url = str(item.get("imageUrl") or item.get("image_url") or "")
-                    if url.startswith("data:") and "," in url:
+            for item in canonical_items:
+                itype = item["type"]
+                if itype == "inputText":
+                    text_parts.append(item["text"])
+                elif itype == "inputImage":
+                    url = item["imageUrl"]
+                    if url[:5].lower() == "data:" and "," in url:
                         meta_part, b64 = url[5:].split(",", 1)
                         media_type = meta_part.split(";", 1)[0].lower() or "image/png"
                         images.append({"media_type": media_type, "data": b64})
-                elif itype in {"inputAudio", "input_audio"}:
-                    url = str(item.get("audioUrl") or item.get("audio_url") or "")
-                    if url.startswith("data:") and "," in url:
+                elif itype == "inputAudio":
+                    url = item["audioUrl"]
+                    if url[:5].lower() == "data:" and "," in url:
                         meta_part, b64 = url[5:].split(",", 1)
                         media_type = meta_part.split(";", 1)[0].lower() or "audio/wav"
                         audios.append({"media_type": media_type, "data": b64})
-            content = "\n".join(text_parts) if text_parts else ("" if success else "Dynamic tool call failed.")
+            non_empty_texts = [t for t in text_parts if t.strip()]
+            content = (
+                "\n".join(non_empty_texts)
+                if non_empty_texts
+                else ("\n".join(text_parts) if text_parts else ("" if success else "Dynamic tool call failed."))
+            )
             return ToolResult(
                 content=content,
                 images=images,
                 audios=audios,
                 is_error=not success,
                 status="success" if success else "failed",
+                native_tool_output=native_output,
+                runtime_metadata={"dynamic_content_items": canonical_items},
             )
 
     return _DynamicClientTool()
@@ -4277,39 +4440,8 @@ async def run_thread_turn(
         for ctx_entry in additional_context_items:
             context_builder.append_additional_context_entry(ctx_entry)
         if tool_output_spec is not None:
-            from backend.llm.base import LLMMessage
-
-            raw_out_val = tool_output_spec["output"]
-            out_text = (
-                raw_out_val
-                if isinstance(raw_out_val, str)
-                else json.dumps(raw_out_val, ensure_ascii=False)
-            )
-            fco_item: dict[str, Any] = {
-                "type": "function_call_output",
-                "call_id": tool_output_spec.get("call_id"),
-                "name": tool_output_spec["name"],
-                "output": copy.deepcopy(raw_out_val),
-            }
-            if tool_output_spec.get("namespace"):
-                fco_item["namespace"] = tool_output_spec["namespace"]
-            if tool_output_spec.get("retain"):
-                fco_item["retain"] = True
-            rendered_tool_out = f'<function_call_output name="{tool_output_spec["name"]}">\n{out_text}\n</function_call_output>'
-            tool_out_msg = LLMMessage(
-                role="user",
-                content=rendered_tool_out,
-                name=tool_output_spec["name"],
-                provider_items=[fco_item],
-                is_user_input=False,
-                content_kind="turn.tool_output",
-                content_metadata={
-                    "tool_name": tool_output_spec["name"],
-                    "namespace": tool_output_spec.get("namespace"),
-                    "retain": bool(tool_output_spec.get("retain", False)),
-                },
-            )
-            context_builder._history_store.append(tool_out_msg, raw_content=rendered_tool_out)
+            tool_out_msg = build_turn_tool_output_message(tool_output_spec)
+            context_builder._history_store.append(tool_out_msg, raw_content=tool_out_msg.content)
 
         if active_turn.cancel_event.is_set():
             status = "interrupted"
@@ -6131,6 +6263,15 @@ async def run_thread_turn(
                         if isinstance(data.get("image_generation"), Mapping)
                         else (data.get("imageGeneration") if isinstance(data.get("imageGeneration"), Mapping) else None)
                     )
+                    raw_dynamic_content_items = (
+                        data.get("dynamic_content_items")
+                        if isinstance(data.get("dynamic_content_items"), list)
+                        else (
+                            data.get("contentItems")
+                            if isinstance(data.get("contentItems"), list)
+                            else (data.get("content_items") if isinstance(data.get("content_items"), list) else None)
+                        )
+                    )
                     is_image_view = v2_item_type == "imageView"
                     if is_image_view and not is_error:
                         resolved_path = _extract_image_view_path(targs, data, output_text)
@@ -6165,6 +6306,8 @@ async def run_thread_turn(
                         call_record["mcpAppResourceUri"] = raw_mcp_app_resource_uri
                     if raw_image_generation is not None:
                         call_record["imageGeneration"] = copy.deepcopy(dict(raw_image_generation))
+                    if raw_dynamic_content_items is not None:
+                        call_record["contentItems"] = _normalize_dynamic_content_items(raw_dynamic_content_items)
                     if command_id:
                         call_record["processId"] = command_id
                     if tool_visibility:
@@ -6219,6 +6362,7 @@ async def run_thread_turn(
                                 mcp_app_ui=raw_mcp_app_ui,
                                 mcp_app_resource_uri=raw_mcp_app_resource_uri,
                                 image_generation=raw_image_generation,
+                                dynamic_content_items=raw_dynamic_content_items,
                             )
                         )
                 elif etype == "turn.diff.updated":

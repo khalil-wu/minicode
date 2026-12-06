@@ -9,7 +9,14 @@ from backend.agent.message import AgentEvent
 from backend.agent.response_utils import append_assistant_history
 
 
-def retain_provider_follow_up(*, state: Any, stream_state: Any, stream_text: Any, context_builder: Any) -> Iterator[AgentEvent]:
+def retain_provider_follow_up(
+    *,
+    state: Any,
+    stream_state: Any,
+    stream_text: Any,
+    context_builder: Any,
+    turn_kernel: Any = None,
+) -> Iterator[AgentEvent]:
     text = stream_text.full_text
     if stream_text.final_candidate_item_id and stream_text.saw_final_answer_phase:
         yield AgentEvent.agent_message_completed(
@@ -28,3 +35,9 @@ def retain_provider_follow_up(*, state: Any, stream_state: Any, stream_text: Any
     state.mark_transition("provider_follow_up")
     stream_text.reset_for_retry()
     stream_text.saw_final_answer_phase = False
+    if turn_kernel is not None:
+        reopen = getattr(turn_kernel, "accept_mailbox_for_current_turn", None) or getattr(
+            turn_kernel, "accept_mailbox_after_tool_item", None
+        )
+        if callable(reopen):
+            reopen()

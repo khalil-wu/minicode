@@ -204,6 +204,7 @@ class TurnIterationRuntime:
                     config_stack=run_context.plugin_capability_config, force_reload=True)
                 self.context.bind_skill_manager(skills, self.workspace_root, config_stack=run_context.plugin_capability_config)
                 run_context.skill_manager = self.context.skill_manager
+                self.skill_manager = self.context.skill_manager
         if run_context.environment_manager is not None:
             from backend.agent.environment_runtime import refresh_run_environment_capabilities
             from backend.workspace.executor_local_policy import local_sandbox_policy
@@ -278,6 +279,8 @@ class TurnIterationRuntime:
             # environment and instruction binding that follows runs for both
             # branches and previously appeared twice on the reuse path.
             self.context.bind_skill_manager(prepared.skill_manager, self.workspace_root)
+            run_context.skill_manager = self.context.skill_manager
+            self.skill_manager = self.context.skill_manager
             primary = run_context.turn_environments.primary()
             policy = local_sandbox_policy(primary.permission_scope.sandbox_context()) if primary is not None and not primary.is_remote else None
             self.tool_context.sandbox_policy = policy
@@ -662,10 +665,16 @@ class TurnIterationRuntime:
                 return apply_context_snapshot_delta(admission_snapshot, changes)
 
             try:
-                if self.skill_manager is not None:
+                active_skill_manager = (
+                    self.context.skill_manager
+                    or run_context.skill_manager
+                    or self.skill_manager
+                )
+                if active_skill_manager is not None:
+                    self.skill_manager = active_skill_manager
                     primary = run_context.turn_environments.primary() if run_context.turn_environments is not None else None
                     async for skill_event in activate_turn_skills(
-                        self.skill_manager,
+                        active_skill_manager,
                         boundary_input.content,
                         self.state,
                         self.tool_context.run_context.mcp_manager if self.tool_context.run_context else None,

@@ -1,13 +1,93 @@
 """Project host-admitted input and tool results into Responses items."""
 from __future__ import annotations
 
+import base64
+import binascii
 from copy import deepcopy
 import json
+import logging
 import re
 from typing import Any, Literal, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from backend.llm.base import LLMMessage, ToolCallEvent
+
+logger = logging.getLogger(__name__)
+
+MAX_PROMPT_IMAGE_INPUT_BYTES = 1024 * 1024 * 1024
+IMAGE_PROCESSING_ERROR_PLACEHOLDER = (
+    "image content omitted because it could not be processed"
+)
+IMAGE_TOO_LARGE_PLACEHOLDER = (
+    "image content omitted because it exceeded the supported size limit; use a smaller image"
+)
+UNSUPPORTED_LOW_DETAIL_PLACEHOLDER = (
+    "image content omitted because detail 'low' is not supported; use 'high', 'original', or 'auto'"
+)
+REMOTE_IMAGE_URL_PLACEHOLDER = (
+    "image content omitted because remote image URLs are not supported"
+)
+
+
+def prepare_output_image_item(item: dict[str, Any]) -> dict[str, Any]:
+    """Prepare one inline ``input_image`` tool output item per ``codex-rs/core/src/image_preparation.rs``."""
+    if not isinstance(item, dict) or item.get("type") != "input_image" or "image_url" not in item:
+        return item
+    image_url = item.get("image_url")
+    if not isinstance(image_url, str) or not image_url.strip():
+        logger.warning("Failed to prepare tool output image: missing image_url")
+        return {"type": "input_text", "text": IMAGE_PROCESSING_ERROR_PLACEHOLDER}
+    scheme = image_url.partition(":")[0].lower() if ":" in image_url else ""
+    if scheme in {"http", "https"}:
+        logger.warning("Failed to prepare tool output image: remote image URLs are not supported")
+        return {"type": "input_text", "text": REMOTE_IMAGE_URL_PLACEHOLDER}
+    if scheme != "data":
+        return item
+    raw_detail = str(item.get("detail") or "").strip().lower()
+    if raw_detail == "low":
+        logger.warning("Failed to prepare tool output image: detail 'low' is not supported")
+        return {"type": "input_text", "text": UNSUPPORTED_LOW_DETAIL_PLACEHOLDER}
+    effective_detail = "original" if raw_detail == "original" else "high"
+    rest = image_url[5:]
+    if "," not in rest:
+        logger.warning("Failed to prepare tool output image: missing comma separator")
+        return {"type": "input_text", "text": IMAGE_PROCESSING_ERROR_PLACEHOLDER}
+    metadata, payload = rest.split(",", 1)
+    if not any(part.strip().lower() == "base64" for part in metadata.split(";")[1:]):
+        logger.warning("Failed to prepare tool output image: only base64 data URLs are supported")
+        return {"type": "input_text", "text": IMAGE_PROCESSING_ERROR_PLACEHOLDER}
+    if len(payload) > MAX_PROMPT_IMAGE_INPUT_BYTES:
+        logger.warning("Failed to prepare tool output image: base64 payload exceeds size limit")
+        return {"type": "input_text", "text": IMAGE_TOO_LARGE_PLACEHOLDER}
+    try:
+        decoded = base64.b64decode(payload, validate=True)
+    except (binascii.Error, ValueError):
+        logger.warning("Failed to prepare tool output image: invalid base64 payload")
+        return {"type": "input_text", "text": IMAGE_PROCESSING_ERROR_PLACEHOLDER}
+    if not decoded:
+        logger.warning("Failed to prepare tool output image: empty image payload")
+        return {"type": "input_text", "text": IMAGE_PROCESSING_ERROR_PLACEHOLDER}
+    if len(decoded) > MAX_PROMPT_IMAGE_INPUT_BYTES:
+        logger.warning("Failed to prepare tool output image: decoded image exceeds size limit")
+        return {"type": "input_text", "text": IMAGE_TOO_LARGE_PLACEHOLDER}
+    from backend.tools.view_image import prepare_image_for_prompt
+
+    try:
+        prepared = prepare_image_for_prompt(decoded, detail=effective_detail)
+    except ValueError:
+        logger.warning("Failed to prepare tool output image: image could not be decoded")
+        return {"type": "input_text", "text": IMAGE_PROCESSING_ERROR_PLACEHOLDER}
+    encoded = base64.b64encode(prepared.bytes).decode("ascii")
+    return {
+        **item,
+        "image_url": f"data:{prepared.media_type};base64,{encoded}",
+        "detail": effective_detail,
+    }
+
+
+def prepare_output_image_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Prepare inline ``input_image`` items in-order, degrading failures to reference placeholders."""
+    return [prepare_output_image_item(item) for item in items]
 
 
 def agent_message_response_item(*, author: str, recipient: str, content: str = "",
@@ -160,13 +240,28 @@ def _responses_function_call_output_item(message: LLMMessage) -> dict[str, Any]:
     if message.tool_search_output is not None:
         return {"type": "tool_search_output", "call_id": call_id,
             "status": "completed", "execution": "client", "tools": deepcopy(message.tool_search_output)}
+    is_standalone_named = (
+        not call_id
+        and bool((message.name or "").strip())
+        and (
+            message.client_authored
+            or message.content_kind in {"turn.tool_output", "additional_context.tool_output"}
+        )
+    )
     if message.native_tool_output is not None:
         raw_out = deepcopy(message.native_tool_output)
         if isinstance(raw_out, list):
             from backend.llm.audio_preparation import prepare_output_content_items
 
-            raw_out = prepare_output_content_items(raw_out)
-        return {"type": "function_call_output", "call_id": call_id, "output": raw_out}
+            raw_out = prepare_output_image_items(prepare_output_content_items(raw_out))
+        payload: dict[str, Any] = {
+            "type": "function_call_output",
+            "call_id": None if is_standalone_named else call_id,
+            "output": raw_out,
+        }
+        if is_standalone_named:
+            payload["name"] = message.name.strip()
+        return payload
     if message.history_notes_output is not None:
         return {"type": "function_call_output", "call_id": call_id,
             "output": deepcopy(message.history_notes_output)}
@@ -223,12 +318,12 @@ def _responses_function_call_output_item(message: LLMMessage) -> dict[str, Any]:
         wire_output: str | list[dict[str, Any]] = output_items
     else:
         wire_output = output
-    payload: dict[str, Any] = {
+    payload = {
         "type": "function_call_output",
-        "call_id": None if (message.client_authored and not call_id and (message.name or "").strip()) else call_id,
+        "call_id": None if is_standalone_named else call_id,
         "output": wire_output,
     }
-    if message.client_authored and not call_id and (message.name or "").strip():
+    if is_standalone_named:
         payload["name"] = message.name.strip()
     if status:
         payload["status"] = status

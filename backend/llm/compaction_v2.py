@@ -109,7 +109,96 @@ def _is_retained_client_developer_item(item: dict) -> bool:
     )
 
 
-def retained_input(
+def _is_retained_pending_mail(item: dict, seq: int | None, first_pending_seq: int) -> bool:
+    """Retain unsampled mail up to the 10k-token bound (compact_pending_input.rs:21-29)."""
+    return (
+        item.get("type") == "agent_message"
+        and seq is not None
+        and seq >= first_pending_seq
+        and estimate_responses_item_tokens(item) <= 10_000
+    )
+
+
+def _message_sequence(message: LLMMessage) -> int | None:
+    raw = getattr(message, "timestamp_ms", None)
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        seq = int(raw)
+    except (TypeError, ValueError):
+        return None
+    return seq if seq > 0 else None
+
+
+def _window_item_sequences(window: dict) -> list[int | None]:
+    output = window.get("output") or []
+    raw_seqs = window.get("item_sequences")
+    if isinstance(raw_seqs, list) and len(raw_seqs) == len(output):
+        parsed: list[int | None] = []
+        for entry in raw_seqs:
+            if entry is None or isinstance(entry, bool):
+                parsed.append(None)
+            else:
+                try:
+                    val = int(entry)
+                except (TypeError, ValueError):
+                    val = 0
+                parsed.append(val if val > 0 else None)
+        return parsed
+    return [None] * len(output)
+
+
+def _pending_mail_sequence(messages: list[LLMMessage], sampled_through: int | None) -> int | None:
+    """Find the earliest unsampled agent_message sequence (compact_pending_input.rs:12-19)."""
+    if sampled_through is None:
+        return None
+    earliest: int | None = None
+    for message in messages:
+        windows = native_compaction_windows(message)
+        if windows:
+            for window in windows:
+                for item, seq in zip(window["output"], _window_item_sequences(window)):
+                    if item.get("type") == "agent_message" and seq is not None and seq > sampled_through:
+                        if earliest is None or seq < earliest:
+                            earliest = seq
+            continue
+        if message.input_origin == "agent":
+            seq = _message_sequence(message)
+            if seq is not None and seq > sampled_through and any(
+                isinstance(item, dict) and item.get("type") == "agent_message"
+                for item in (message.provider_items or ())
+            ):
+                if earliest is None or seq < earliest:
+                    earliest = seq
+    return earliest
+
+
+def _strip_non_wire_tool_output_fields(item: dict) -> dict:
+    cleaned = deepcopy(item)
+    cleaned.pop("retain", None)
+    return cleaned
+
+
+def _insert_summary(
+    retained: list[dict],
+    retained_sequences: list[int | None],
+    summary: dict,
+    pending_sequence: int | None,
+) -> tuple[list[dict], list[int | None]]:
+    """Position the compaction checkpoint before pending unsampled mail (compact_pending_input.rs:31-49)."""
+    position = len(retained)
+    if pending_sequence is not None:
+        for index, seq in enumerate(retained_sequences):
+            if seq is not None and seq >= pending_sequence:
+                position = index
+                break
+    return (
+        [*retained[:position], summary, *retained[position:]],
+        [*retained_sequences[:position], None, *retained_sequences[position:]],
+    )
+
+
+def _select_retained_input(
     adapter,
     messages: list[LLMMessage],
     *,
@@ -117,67 +206,101 @@ def retained_input(
     charge_images: bool = True,
     retain_client_developer_messages: bool = False,
     retain_client_tool_outputs: bool = True,
-) -> list[dict]:
-    candidates = []
+    sampled_through: int | None = None,
+) -> tuple[list[dict], list[int | None], int | None]:
+    pending_sequence = _pending_mail_sequence(messages, sampled_through)
+    candidates: list[tuple[dict, int | None]] = []
     for message in messages:
         windows = native_compaction_windows(message)
         if windows:
-            candidates.extend(deepcopy(item) for window in windows for item in window["output"]
-                if item.get("role") == "user"
-                or item.get("type") == "agent_message" and _retained_agent_item(item)
-                or (retain_client_tool_outputs and _is_retained_client_tool_output_item(item))
-                or (retain_client_developer_messages and _is_retained_client_developer_item(item)))
+            for window in windows:
+                for item, seq in zip(window["output"], _window_item_sequences(window)):
+                    if (
+                        item.get("role") == "user"
+                        or (
+                            item.get("type") == "agent_message"
+                            and (
+                                _retained_agent_item(item)
+                                or (
+                                    pending_sequence is not None
+                                    and _is_retained_pending_mail(item, seq, pending_sequence)
+                                )
+                            )
+                        )
+                        or (retain_client_tool_outputs and _is_retained_client_tool_output_item(item))
+                        or (retain_client_developer_messages and _is_retained_client_developer_item(item))
+                    ):
+                        candidates.append((deepcopy(item), seq))
         elif message.input_origin == "agent":
-            candidates.extend(deepcopy(item) for item in message.provider_items
-                if item.get("type") == "agent_message" and _retained_agent_item(item))
-        elif message.client_authored:
+            seq = _message_sequence(message)
+            for item in message.provider_items:
+                if item.get("type") == "agent_message" and (
+                    _retained_agent_item(item)
+                    or (
+                        pending_sequence is not None
+                        and _is_retained_pending_mail(item, seq, pending_sequence)
+                    )
+                ):
+                    candidates.append((deepcopy(item), seq))
+        elif message.client_authored or (
+            message.content_kind == "turn.tool_output"
+            and bool((message.content_metadata or {}).get("retain"))
+        ):
+            seq = _message_sequence(message)
             retained_items = [
-                deepcopy(item)
+                _strip_non_wire_tool_output_fields(item)
                 for item in message.provider_items
                 if isinstance(item, dict) and _is_retained_client_tool_output_item(item)
             ] if retain_client_tool_outputs else []
             if retained_items:
-                candidates.extend(retained_items)
+                candidates.extend((item, seq) for item in retained_items)
             elif (
                 retain_client_tool_outputs
                 and message.role == "tool"
                 and not (message.tool_call_id or "").strip()
                 and bool((message.name or "").strip())
             ):
-                candidates.append(_responses_function_call_output_item(message))
-            elif retain_client_developer_messages and message.role == "developer":
+                candidates.append((_responses_function_call_output_item(message), seq))
+            elif retain_client_developer_messages and message.role == "developer" and message.client_authored:
                 dev_items = [
                     {**deepcopy(item), "client_authored": True}
                     for item in message.provider_items
                     if isinstance(item, dict) and item.get("role") == "developer"
                 ]
                 if dev_items:
-                    candidates.extend(dev_items)
+                    candidates.extend((item, seq) for item in dev_items)
                 elif (message.content or "").strip():
-                    candidates.append({
-                        "type": "message",
-                        "role": "developer",
-                        "content": [{"type": "input_text", "text": message.content}],
-                        "client_authored": True,
-                    })
+                    candidates.append((
+                        {
+                            "type": "message",
+                            "role": "developer",
+                            "content": [{"type": "input_text", "text": message.content}],
+                            "client_authored": True,
+                        },
+                        seq,
+                    ))
         elif message.role == "user" and (message.is_user_input or message.input_origin == "hook"
                 or (message.accepted_input or {}).get("kind") in {"user.goal", "user.goal.omitted"}):
+            seq = _message_sequence(message)
             accepted_id = (message.accepted_input or {}).get("model_item_id")
             retained_message = message if accepted_id is not None else replace(message,
                 content=message.user_text_parts()[-1], runtime_context="")
             items = adapter._build_responses_input([retained_message])
-            candidates.extend({"type": "message", **item} for item in items
-                if accepted_id is None or item.get("id") == accepted_id)
-    retained = []
+            candidates.extend(
+                ({"type": "message", **item}, seq)
+                for item in items
+                if accepted_id is None or item.get("id") == accepted_id
+            )
+    retained: list[tuple[dict, int | None]] = []
     remaining = max_tokens
-    for item in reversed(candidates):
+    for item, seq in reversed(candidates):
         if remaining <= 0:
             break
         item_type = item.get("type")
         if item_type in {"agent_message", "function_call_output"}:
             count = max(1, estimate_responses_item_tokens(item))
             if count <= remaining:
-                retained.append(item)
+                retained.append((item, seq))
                 remaining -= count
             continue
         content = item["content"]
@@ -186,7 +309,7 @@ def retained_input(
             item = {**item, "content": content}
         count = max(1, sum(_part_tokens(part, charge_images=charge_images) for part in content))
         if count <= remaining:
-            retained.append(item)
+            retained.append((item, seq))
             remaining -= count
             continue
         bounded_parts = _bounded_parts(content, remaining, charge_images=charge_images)
@@ -201,10 +324,36 @@ def retained_input(
                         "unknown" if key == "content_item_kinds" else {"provenance": {"type": "unknown"}}
                         for index in positions] if key in {"content_item_kinds", "content_item_metadata"} else value
                     for key, value in metadata.items()}
-            retained.append(item)
+            retained.append((item, seq))
         remaining = 0
     retained.reverse()
-    return retained
+    return (
+        [item for item, _ in retained],
+        [seq for _, seq in retained],
+        pending_sequence,
+    )
+
+
+def retained_input(
+    adapter,
+    messages: list[LLMMessage],
+    *,
+    max_tokens: int = 64_000,
+    charge_images: bool = True,
+    retain_client_developer_messages: bool = False,
+    retain_client_tool_outputs: bool = True,
+    sampled_through: int | None = None,
+) -> list[dict]:
+    items, _, _ = _select_retained_input(
+        adapter,
+        messages,
+        max_tokens=max_tokens,
+        charge_images=charge_images,
+        retain_client_developer_messages=retain_client_developer_messages,
+        retain_client_tool_outputs=retain_client_tool_outputs,
+        sampled_through=sampled_through,
+    )
+    return items
 
 
 @dataclass(frozen=True)
@@ -215,9 +364,18 @@ class PreparedCompaction:
     origin: str
     request_url: str
     headers: dict = field(repr=False)
+    retained_sequences: list[int | None] = field(default_factory=list, repr=False)
+    pending_mail_sequence: int | None = None
 
 
-def prepare_request(adapter, messages, *, tools, metadata) -> PreparedCompaction:
+def prepare_request(
+    adapter,
+    messages,
+    *,
+    tools,
+    metadata,
+    sampled_through: int | None = None,
+) -> PreparedCompaction:
     adapter.validate_context(messages)
     settings = adapter._settings
     payload, _, _ = adapter._responses_request_payload(messages, tools, metadata)
@@ -227,19 +385,28 @@ def prepare_request(adapter, messages, *, tools, metadata) -> PreparedCompaction
         payload["text"] = {key: value for key, value in payload["text"].items() if key != "format"}
         if not payload["text"]:
             payload.pop("text")
-    return PreparedCompaction(settings, payload,
-        retained_input(
-            adapter,
-            messages,
-            charge_images=adapter._compaction_image_budget,
-            retain_client_developer_messages=bool(
-                getattr(adapter, "_retain_client_developer_messages", False)
-            ),
-            retain_client_tool_outputs=bool(
-                getattr(adapter, "_retain_client_tool_outputs", True)
-            ),
+    retained_items, retained_sequences, pending_mail_sequence = _select_retained_input(
+        adapter,
+        messages,
+        charge_images=adapter._compaction_image_budget,
+        retain_client_developer_messages=bool(
+            getattr(adapter, "_retain_client_developer_messages", False)
         ),
-        adapter.native_context_origin, adapter._responses_url(), adapter._responses_headers())
+        retain_client_tool_outputs=bool(
+            getattr(adapter, "_retain_client_tool_outputs", True)
+        ),
+        sampled_through=sampled_through,
+    )
+    return PreparedCompaction(
+        settings,
+        payload,
+        retained_items,
+        adapter.native_context_origin,
+        adapter._responses_url(),
+        adapter._responses_headers(),
+        retained_sequences=retained_sequences,
+        pending_mail_sequence=pending_mail_sequence,
+    )
 
 
 async def compact(adapter, messages, *, tools, metadata, turn_context, background=False, prepared=None):
@@ -288,9 +455,23 @@ async def compact(adapter, messages, *, tools, metadata, turn_context, backgroun
             raise RuntimeError("Remote compaction V2 stream closed before response.completed")
         if len(outputs) != 1:
             raise ValueError(f"Remote compaction V2 expected exactly one compaction output item, got {len(outputs)}")
-        window = validate_compaction_window({"type": NATIVE_COMPACTION_TYPE, "origin": request.origin,
-            "model": settings.model, "response_id": _get_attr_or_item(completed, "id", ""),
-            "output": [*request.retained, outputs[0]], "compaction_model_hash": settings.comp_hash})
+        window_output, window_sequences = _insert_summary(
+            request.retained,
+            request.retained_sequences,
+            outputs[0],
+            request.pending_mail_sequence,
+        )
+        window_payload = {
+            "type": NATIVE_COMPACTION_TYPE,
+            "origin": request.origin,
+            "model": settings.model,
+            "response_id": _get_attr_or_item(completed, "id", ""),
+            "output": window_output,
+            "compaction_model_hash": settings.comp_hash,
+        }
+        if any(seq is not None for seq in window_sequences):
+            window_payload["item_sequences"] = window_sequences
+        window = validate_compaction_window(window_payload)
         context.record["compaction_output_items"] = len(window["output"])
         return LLMMessage(role="assistant", provider_items=[window])
 

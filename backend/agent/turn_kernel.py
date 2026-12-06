@@ -371,9 +371,20 @@ class TurnKernel:
             return False
         return self.defer_mailbox_to_next_turn()
 
+    def accept_mailbox_for_current_turn(self) -> bool:
+        """Reopen mailbox delivery for this active turn when continuing sampling."""
+        return self._turn_input_queue.accept_mailbox_delivery_for_current_turn(self.run_record.run_id)
+
     def accept_mailbox_after_tool_item(self) -> bool:
         """Mirror Codex's accepted tool receipt without opening a new epoch."""
-        return self._turn_input_queue.accept_mailbox_delivery_for_current_turn(self.run_record.run_id)
+        return self.accept_mailbox_for_current_turn()
+
+    def has_pending_input(self) -> bool:
+        """Return True when the active turn queue still holds queued user or board input."""
+        return bool(
+            self._turn_input_queue.pending_count() > 0
+            or self._turn_input_queue.has_message_board_notifications()
+        )
 
     def complete_for_terminal_reason(self, reason: str | None) -> AgentEvent | None:
         terminal_status = self.state.terminal_status

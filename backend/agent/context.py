@@ -425,6 +425,39 @@ def _sanitize_provider_items(raw_items: Any) -> list[dict[str, Any]]:
                 safe["content"] = safe_content
                 sanitized.append(safe)
             continue
+        if item_type == "message":
+            role_val = safe.get("role")
+            raw_content = safe.get("content")
+            if (
+                isinstance(role_val, str)
+                and role_val.strip()
+                and (
+                    isinstance(raw_content, str)
+                    or (
+                        isinstance(raw_content, list)
+                        and all(isinstance(part, dict) for part in raw_content)
+                    )
+                )
+            ):
+                sanitized.append(safe)
+            continue
+        if item_type == "function_call_output":
+            raw_call_id = safe.get("call_id")
+            raw_name = safe.get("name")
+            has_call_id = isinstance(raw_call_id, str) and bool(raw_call_id.strip())
+            has_standalone_name = (
+                (raw_call_id is None or (isinstance(raw_call_id, str) and not raw_call_id.strip()))
+                and isinstance(raw_name, str)
+                and bool(raw_name.strip())
+            )
+            if "output" in safe and (has_call_id or has_standalone_name):
+                sanitized.append(safe)
+            continue
+        if item_type == "custom_tool_call_output":
+            raw_call_id = safe.get("call_id")
+            if "output" in safe and isinstance(raw_call_id, str) and raw_call_id.strip():
+                sanitized.append(safe)
+            continue
         if item_type not in {
             "agent_message",
             "reasoning",
@@ -939,6 +972,8 @@ class ContextBuilder:
         self._request_history_estimate = 0
         self._request_history_count = 0
         self._request_usage_accepted = False
+        self._sampled_through_timestamp_ms = 0
+        self._request_sampled_through_timestamp_ms = 0
         self._pending_hydration_usage_prefix_count = 0
         self._pending_hydration_model_output_prefix_count = 0
         self._observed_prompt_estimate = 0
@@ -1139,6 +1174,7 @@ class ContextBuilder:
                 model_context_window=self._model_context_window_config.model_context_window,
                 model_auto_compact_token_limit=self._model_context_window_config.model_auto_compact_token_limit,
                 model_auto_compact_token_limit_scope=self._model_context_window_config.model_auto_compact_token_limit_scope,
+                model_post_turn_compact_threshold_percent=self._model_context_window_config.model_post_turn_compact_threshold_percent,
             )
 
     def bind_context_window_model(self, snapshot: Any, *, startup: bool = False,
@@ -5188,18 +5224,50 @@ class ContextBuilder:
             "entries": entries,
         }
 
+    @staticmethod
+    def _max_message_sequence(messages: list[LLMMessage]) -> int:
+        highest = 0
+        for message in messages:
+            raw_ts = getattr(message, "timestamp_ms", None)
+            if raw_ts is not None and not isinstance(raw_ts, bool):
+                try:
+                    highest = max(highest, int(raw_ts))
+                except (TypeError, ValueError):
+                    pass
+            for window in native_compaction_windows(message):
+                raw_seqs = window.get("item_sequences")
+                if isinstance(raw_seqs, list):
+                    for entry in raw_seqs:
+                        if entry is not None and not isinstance(entry, bool):
+                            try:
+                                highest = max(highest, int(entry))
+                            except (TypeError, ValueError):
+                                pass
+        return highest
+
     def begin_provider_request(self, messages: list[LLMMessage], tools: list[dict[str, Any]]) -> None:
         """Capture the admitted input before streamed tool items change history."""
         self._request_prompt_estimate = estimate_llm_context_tokens(messages) + self._estimate_tool_tokens(tools)
         self._request_history_estimate = self._history_tokens_total
         self._request_history_count = len(self._history)
         self._request_usage_accepted = False
+        self._request_sampled_through_timestamp_ms = self._max_message_sequence(messages)
         window = self._context_window_state
         if window.last_response_total_tokens is None:
             window.last_response_total_tokens = self._request_prompt_estimate
             window.last_usage_history_count = self._request_history_count
         if window.prefill_input_tokens is None:
             window.prefill_input_tokens = self._request_prompt_estimate
+
+    def mark_regular_inference_sampled(self, messages: list[LLMMessage] | None = None) -> int:
+        """Advance delivery proof only after a regular model request succeeds."""
+        if messages is not None:
+            through = max(self._max_message_sequence(messages), self._request_sampled_through_timestamp_ms)
+        else:
+            through = self._request_sampled_through_timestamp_ms
+        if through > self._sampled_through_timestamp_ms:
+            self._sampled_through_timestamp_ms = through
+        return self._sampled_through_timestamp_ms
 
     def record_actual_usage(
         self, usage: UsageInfo | None, provider_raw: dict[str, Any] | None = None
@@ -6260,9 +6328,19 @@ class ContextBuilder:
                     conversation_id=self._conversation_id or str(raw_execution_metadata.get("conversation_id") or ""),
                     provider_lifecycle_runtime=getattr(getattr(execution, "run_context", None), "lifecycle_runtime", None),
                 )
+            from backend.llm.compaction_v2 import prepare_request
+
+            prepared_v2 = prepare_request(
+                self._llm,
+                messages,
+                tools=tools,
+                metadata=effective_metadata,
+                sampled_through=self._sampled_through_timestamp_ms,
+            )
             replacement = await self._llm.compact_context_v2(messages, tools=tools,
                 metadata=effective_metadata,
-                turn_context=self._llm_turn_context)
+                turn_context=self._llm_turn_context,
+                prepared=prepared_v2)
         else:
             replacement = await self._llm.compact_context(messages, turn_context=self._llm_turn_context)
         if replacement_llm is not None:
@@ -6286,6 +6364,7 @@ class ContextBuilder:
         self, history: list[LLMMessage], *, removed_prefix: int, recent_count: int, restore_state: AgentState | None,
     ) -> None:
         """Publish a successful replacement and reset its derived context state."""
+        pre_compact_history = list(self._history)
         pre_compact_snapshot = self.export_snapshot()
         pre_compact_snapshot.pop("inactive_context_windows", None)
         self._last_pre_compaction_snapshot = pre_compact_snapshot
@@ -6362,6 +6441,15 @@ class ContextBuilder:
         self._context_sampling_usage = None
         self._context_window_state.advance()
         self._request_usage_accepted = False
+        if restore_state is not None:
+            from backend.agent.mailbox_delivery import reconcile_delivered_mail_after_compaction
+
+            reconcile_delivered_mail_after_compaction(
+                restore_state,
+                pre_history=pre_compact_history,
+                post_history=self._history,
+                sampled_through=self._sampled_through_timestamp_ms,
+            )
         self._restore_recent_files_after_compaction(restore_state)
 
     async def _compaction_chat(
@@ -6669,6 +6757,8 @@ class ContextBuilder:
         self._request_usage_accepted = False
         self._pending_hydration_usage_prefix_count = 0
         self._pending_hydration_model_output_prefix_count = 0
+        self._sampled_through_timestamp_ms = 0
+        self._request_sampled_through_timestamp_ms = 0
         self._side_conversation_boundary_index = None
         self._side_conversation_mode = "temporary"
 
@@ -6730,7 +6820,7 @@ class ContextBuilder:
                 value = getattr(message, key)
                 if value:
                     serialized[key] = value
-            for key in ("is_error", "private_model_only", "is_user_input"):
+            for key in ("is_error", "private_model_only", "is_user_input", "client_authored"):
                 if getattr(message, key):
                     serialized[key] = True
             if message.content_metadata:
@@ -6845,6 +6935,7 @@ class ContextBuilder:
             "guardian_evidence": self.guardian_evidence.checkpoint(),
             "history": sanitized_history,
             "history_frozen_count": frozen_count,
+            **({"sampled_through_timestamp_ms": int(self._sampled_through_timestamp_ms)} if self._sampled_through_timestamp_ms > 0 else {}),
             **({"turn_admissions": admissions} if admissions else {}),
             "reference_context_item": deepcopy(self._reference_context_item),
             "turn_context_items": turn_context_items,
@@ -7142,6 +7233,7 @@ class ContextBuilder:
             # context; importing history must not guess from text spelling.
             raw["runtime_context"] = str(raw.get("runtime_context") or "")
             raw["is_user_input"] = role == "user" and raw.get("is_user_input") is True
+            raw["client_authored"] = raw.get("client_authored") is True
             sanitized.append(raw)
         return sanitized
 
@@ -7229,6 +7321,7 @@ class ContextBuilder:
                     history_notes_output=deepcopy(raw.get("history_notes_output")),
                     native_tool_output=deepcopy(raw.get("native_tool_output")),
                     private_model_only=raw.get("private_model_only") is True,
+                    client_authored=raw.get("client_authored") is True,
                     images=raw["images"],
                     documents=raw["documents"],
                     attachment_refs=raw["attachment_refs"],
@@ -7308,6 +7401,16 @@ class ContextBuilder:
         except (TypeError, ValueError):
             self._history_frozen_count = 0
         self._last_message_timestamp_ms = 0
+        raw_sampled_through = snapshot.get("sampled_through_timestamp_ms", 0)
+        try:
+            self._sampled_through_timestamp_ms = (
+                max(0, int(raw_sampled_through))
+                if not isinstance(raw_sampled_through, bool) and raw_sampled_through is not None
+                else 0
+            )
+        except (TypeError, ValueError):
+            self._sampled_through_timestamp_ms = 0
+        self._request_sampled_through_timestamp_ms = 0
         self._persistent_notes = [
             {
                 "kind": str(note.get("kind", "")),

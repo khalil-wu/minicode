@@ -47,6 +47,7 @@ class CodeCell:
     max_output_tokens: int = 10000
     task: asyncio.Task | None = None
     status: str = "running"
+    terminated: bool = False
     error: str = ""
     discarded_calls: int = 0
     pending_tools: dict[str, str] = field(default_factory=dict)
@@ -154,6 +155,7 @@ class CodeExecutionRuntime:
             return ToolResult(json.dumps(report, ensure_ascii=False), is_error=True, status="failed", error_kind="code_cell_unavailable",
                               runtime_metadata={"code_cell": report})
         if terminate and cell.status == "running":
+            cell.terminated = True
             cell.cancel.set()
             if not cell.task.cancelling():
                 cell.task.cancel()
@@ -327,6 +329,8 @@ class CodeExecutionRuntime:
         jobs: set[asyncio.Task] = set()
         timers: dict[str, asyncio.Task] = {}
         terminal_status = "failed"
+        vm_completed = False
+        pending_store_writes: dict[str, Any] = {}
         async def timer(request):
             await asyncio.sleep(request["delay"] / 1000)
             await cell.replies.put({"id": request["id"], "timer": True})
@@ -366,12 +370,13 @@ class CodeExecutionRuntime:
                     cell.output.append(item)
                 if yield_seen or packet["yielded"]:
                     cell.changed.set()
-                for update in packet["updates"]:
-                    self.store.put(update["key"], update["value"])
                 if packet["done"]:
+                    vm_completed = True
                     terminal_status = "failed" if packet["error"] else "completed"
                     cell.error = packet["error"]
                     cell.discarded_calls = packet["pending_tools"]
+                    for update in packet.get("updates") or ():
+                        pending_store_writes[update["key"]] = update["value"]
                     break
                 tool_requests = [request for request in packet["requests"] if request["kind"] == "tool"]
                 if tool_requests:
@@ -418,6 +423,7 @@ class CodeExecutionRuntime:
                     replies.append(cell.replies.get_nowait())
                 packet = await vm.step("deliver", replies)
         except asyncio.CancelledError:
+            cell.terminated = True
             terminal_status = "cancelled"
             cell.error = "Script cancelled; inspect nested tool outcomes before retrying writes."
             raise
@@ -443,6 +449,14 @@ class CodeExecutionRuntime:
                         terminal_status = "failed"
                         cell.error = f"{cell.error}\nCode host cleanup: {error}".strip()
                 cell.image_artifacts.clear()
+                if cell.terminated:
+                    terminal_status = "cancelled"
+                elif vm_completed and pending_store_writes and terminal_status != "cancelled":
+                    try:
+                        self.store.commit_writes(pending_store_writes)
+                    except Exception as error:
+                        terminal_status = "failed"
+                        cell.error = f"{type(error).__name__}: {error}"
                 cell.status = terminal_status
                 self.store.receipts[cell.id] = CodeCellReceipt(
                     cell.id, cell.status, cell.error, cell.output, cell.discarded_calls, cell.output_segments
@@ -454,6 +468,7 @@ class CodeExecutionRuntime:
         self._closed = True
         active = [cell for cell in self.cells.values() if cell.task is not None and not cell.task.done()]
         for cell in active:
+            cell.terminated = True
             cell.cancel.set()
             if not cell.task.cancelling():
                 cell.task.cancel()

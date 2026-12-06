@@ -680,9 +680,9 @@
 
   const pending = new Map(), timers = new Map();
   const resultSources = new WeakMap();
-  let requests = [], flushedOutput = [], notifications = [], updates = [], storage = Object.create(null);
+  let requests = [], flushedOutput = [], notifications = [], storedWrites = Object.create(null), storage = Object.create(null);
   let collector = new BoundedOutput();
-  let sequence = 0, done = false, exited = false, error = "", yielded = false;
+  let sequence = 0, done = false, exited = false, aborted = false, error = "", yielded = false;
   const EXIT = {};
 
   function emit(entry) {
@@ -855,7 +855,7 @@
       if (typeof key !== "string") throw new TypeError("store key must be a string");
       const detached = parse(stringify(value));
       storage[key] = detached;
-      updates.push({ key, value: detached });
+      storedWrites[key] = detached;
     },
     load(key) {
       if (done || exited) return undefined;
@@ -930,14 +930,21 @@
         }
       }
     } else if (operation === "abort") {
-      error = truncateDiagnostic(String(payload ?? "")); done = true;
+      aborted = true; error = truncateDiagnostic(String(payload ?? "")); done = true;
     }
     if (operation === "drain") {
-      if (done || exited) {
+      const completed = done || exited;
+      if (completed) {
         flushCollector(false);
       }
+      const updates = completed && !aborted
+        ? Object.entries(storedWrites).map(([key, value]) => ({ key, value }))
+        : [];
+      if (completed) {
+        storedWrites = Object.create(null);
+      }
       const packet = stringify({ requests, output: flushedOutput, notifications, updates, done, error, yielded, pending_tools: pending.size });
-      requests = []; flushedOutput = []; notifications = []; updates = []; yielded = false;
+      requests = []; flushedOutput = []; notifications = []; yielded = false;
       return packet;
     }
     return "";

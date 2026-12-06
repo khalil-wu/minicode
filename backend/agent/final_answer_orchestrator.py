@@ -113,6 +113,12 @@ async def orchestrate_final_answer(
     for event in empty_recovery.events:
         yield event
     if empty_recovery.action in {"retry", "terminate"}:
+        if empty_recovery.action == "retry" and turn_kernel is not None:
+            reopen = getattr(turn_kernel, "accept_mailbox_for_current_turn", None) or getattr(
+                turn_kernel, "accept_mailbox_after_tool_item", None
+            )
+            if callable(reopen):
+                reopen()
         yield FinalAnswerOutcome(empty_recovery.action, degraded_reason)
         return
 
@@ -127,6 +133,7 @@ async def orchestrate_final_answer(
             provider_items=provider_items,
             memory_consolidation=tool_context.metadata.get("internal_session_source") == "memory_consolidation",
             turn_usage=turn_usage,
+            turn_kernel=turn_kernel,
         ), deadline=budget_runtime.active_phase_deadline(), cancel_event=tool_context.cancel_event,
             run_context=tool_context.run_context, llm=context_builder._llm)
     except PhaseDeadlineExceeded:
@@ -138,6 +145,12 @@ async def orchestrate_final_answer(
     for event in stop_hook_acceptance.events:
         yield event
     if stop_hook_acceptance.action in {"retry", "terminate"}:
+        if stop_hook_acceptance.action == "retry" and turn_kernel is not None:
+            reopen = getattr(turn_kernel, "accept_mailbox_for_current_turn", None) or getattr(
+                turn_kernel, "accept_mailbox_after_tool_item", None
+            )
+            if callable(reopen):
+                reopen()
         yield FinalAnswerOutcome(stop_hook_acceptance.action, degraded_reason)
         return
 

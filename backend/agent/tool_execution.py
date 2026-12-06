@@ -2590,6 +2590,8 @@ def store_result(
                     break
     if isinstance(truncated.runtime_metadata.get("image_generation"), dict):
         result_event.data["image_generation"] = deepcopy(truncated.runtime_metadata["image_generation"])
+    if isinstance(truncated.runtime_metadata.get("dynamic_content_items"), list):
+        result_event.data["dynamic_content_items"] = deepcopy(truncated.runtime_metadata["dynamic_content_items"])
     if committed_record.recipient_id is not None:
         result_event.data["recipient_id"] = committed_record.recipient_id
     if committed_record.recipient_ids:
@@ -2658,8 +2660,10 @@ def store_result_events(
             artifact_bytes=result.artifact_bytes if result.artifact_bytes is not None else first["bytes"])
     audio_events: list[AgentEvent] = []
     # Nested code-mode calls keep their raw audio for selection by audio().
-    # Direct calls and selected cell outputs share this persistence boundary.
-    if result.audios and tool_ctx is not None and tool_ctx.result_sink is None:
+    # Direct calls whose audio is delivered natively via native_tool_output
+    # (such as dynamic tools) preserve raw model audio rather than replacing it
+    # with playback-only text notes.
+    if result.audios and result.native_tool_output is None and tool_ctx is not None and tool_ctx.result_sink is None:
         references = []
         for audio in result.audios:
             media_type = audio["media_type"].lower()

@@ -135,14 +135,12 @@ class ThinkingStreamSanitizer:
 
         while self._pending:
             if self._active_memory_citation_tag is not None:
-                open_tag, close_tag = self._active_memory_citation_tag
+                _, close_tag = self._active_memory_citation_tag
                 closing_index = self._pending.find(close_tag)
                 if closing_index >= 0:
                     self._memory_citation_body += self._pending[:closing_index]
                     if parse_memory_citation([self._memory_citation_body]) is not None:
                         self.citations.append(self._memory_citation_body)
-                    else:
-                        visible.append(open_tag + self._memory_citation_body + close_tag)
                     self._memory_citation_body = ""
                     self._pending = self._pending[closing_index + len(close_tag):]
                     self._active_memory_citation_tag = None
@@ -265,23 +263,13 @@ class ThinkingStreamSanitizer:
         """Release text held while waiting for a tag that never completed."""
         visible = self._drain(final=True)
         if self._active_memory_citation_tag is not None:
-            open_tag, close_tag = self._active_memory_citation_tag
             body = self._memory_citation_body + self._pending
-            has_mismatched_close = any(
-                other_close != close_tag and other_close in body
-                for _, other_close in _MEMORY_CITATION_TAGS
-            )
-            if not has_mismatched_close and parse_memory_citation([body]) is not None:
-                # Match Codex citation.rs EOF auto-close contract: extract valid
-                # unterminated memory citations and never leak control markup.
+            if parse_memory_citation([body]) is not None:
+                # Match Codex citation.rs / inline_hidden_tag.rs EOF auto-close:
+                # once a full citation opener is seen, hide the control markup
+                # unconditionally regardless of whether body parses cleanly.
                 self.citations.append(body)
-                tail = ""
-            elif not has_mismatched_close and body.lstrip().startswith(
-                ("<citation_entries>", "<rollout_ids>", "<thread_ids>")
-            ):
-                tail = ""
-            else:
-                tail = open_tag + body
+            tail = ""
         else:
             tail = "" if self._inside_reasoning else self._pending
         self._pending = ""

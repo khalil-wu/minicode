@@ -36,6 +36,7 @@ async def apply_stop_hook_policy(
     provider_items: list[dict[str, Any]],
     memory_consolidation: bool = False,
     turn_usage: Any = None,
+    turn_kernel: Any = None,
 ) -> AcceptanceResult:
     hook_manager = context_builder.hook_manager
     if memory_consolidation and hook_manager is not None:
@@ -142,4 +143,10 @@ async def apply_stop_hook_policy(
         )
     context_builder.append_user(feedback)
     stream_text.reset_for_retry()
+    if turn_kernel is not None:
+        reopen = getattr(turn_kernel, "accept_mailbox_for_current_turn", None) or getattr(
+            turn_kernel, "accept_mailbox_after_tool_item", None
+        )
+        if callable(reopen):
+            reopen()
     return AcceptanceResult("retry", events)

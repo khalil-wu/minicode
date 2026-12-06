@@ -84,11 +84,35 @@ class TurnIterationExecutor:
     async def settle_context(self, *, needs_follow_up, tool_schemas):
         async for event in settle_context_window(self.context_builder, self.agent_state, needs_follow_up=needs_follow_up):
             yield event
+        tool_context = getattr(self, "tool_context", None)
+        turn_kernel = getattr(self, "turn_kernel", None)
+        request_metadata = getattr(self, "llm_request_metadata", None)
+        cancel_event = getattr(tool_context, "cancel_event", None)
+        if not needs_follow_up:
+            from backend.services.context_budget import run_post_turn_compaction
+
+            async for event in run_post_turn_compaction(
+                self.context_builder,
+                self.agent_state,
+                tool_schemas,
+                request_metadata=request_metadata,
+                turn_kernel=turn_kernel,
+                cancel_event=cancel_event,
+            ):
+                yield event
         owner = self.context_builder._async_compaction
-        if owner is not None:
-            owner.maybe_start(self.context_builder, self.agent_state, execution=self.tool_context.model_execution,
-                tools=tool_schemas, metadata=self.llm_request_metadata, run_context=self.tool_context.run_context,
-                rollout_budget=self.budget_runtime.rollout_budget, phase="post_turn")
+        if owner is not None and tool_context is not None:
+            budget_runtime = getattr(self, "budget_runtime", None)
+            owner.maybe_start(
+                self.context_builder,
+                self.agent_state,
+                execution=tool_context.model_execution,
+                tools=tool_schemas,
+                metadata=request_metadata,
+                run_context=tool_context.run_context,
+                rollout_budget=budget_runtime.rollout_budget if budget_runtime is not None else None,
+                phase="post_turn",
+            )
 
     def __init__(
         self,
@@ -150,7 +174,9 @@ class TurnIterationExecutor:
         self.emit_event = emit_event
         self.turn_budget_controller = turn_budget_controller
 
-    def _ack_consumed_parent_notifications(self) -> None:
+    def _ack_consumed_parent_notifications(
+        self, *, sampled_messages: list[LLMMessage] | None = None
+    ) -> None:
         prompt_context = (
             self.agent_state.prompt_context
             if isinstance(self.agent_state.prompt_context, dict)
@@ -163,18 +189,34 @@ class TurnIterationExecutor:
         ack = getattr(self.runtime, "ack_parent_notification", None)
         if not notification_ids or not callable(ack):
             return
+        evidence = prompt_context.get("delivered_parent_notification_evidence")
+        present: set[str] | None = None
+        if sampled_messages is not None and isinstance(evidence, dict) and evidence:
+            from backend.agent.mailbox_delivery import collect_message_delivery_fingerprints
+
+            present = collect_message_delivery_fingerprints(sampled_messages)
         parent_run_id = str(getattr(self.run_record, "run_id", "") or "")
         conversation_id = str(getattr(self.run_record, "conversation_id", "") or "")
         for notification_id in notification_ids:
+            if present is not None and notification_id in evidence and evidence[notification_id] not in present:
+                # Dropped before regular sampling: do not falsely acknowledge.
+                evidence.pop(notification_id, None)
+                continue
             ack(
                 notification_id,
                 parent_run_id=parent_run_id,
                 conversation_id=conversation_id,
             )
+            if isinstance(evidence, dict):
+                evidence.pop(notification_id, None)
         prompt_context.pop("delivered_parent_notification_ids", None)
+        if isinstance(evidence, dict) and not evidence:
+            prompt_context.pop("delivered_parent_notification_evidence", None)
         self.agent_state.prompt_context = prompt_context
 
-    def _ack_consumed_swarm_messages(self) -> None:
+    def _ack_consumed_swarm_messages(
+        self, *, sampled_messages: list[LLMMessage] | None = None
+    ) -> None:
         prompt_context = (
             self.agent_state.prompt_context
             if isinstance(self.agent_state.prompt_context, dict)
@@ -184,21 +226,56 @@ class TurnIterationExecutor:
         ack = getattr(self.runtime, "ack_swarm_message_claims", None)
         if not isinstance(claims, list) or not claims or not callable(ack):
             return
-        acked = int(ack(claims) or 0)
-        if acked == len(claims):
+        evidence = prompt_context.get("delivered_swarm_claim_evidence")
+        sampled_claims = claims
+        unsampled_claims: list[Any] = []
+        if sampled_messages is not None and isinstance(evidence, dict) and evidence:
+            from backend.agent.mailbox_delivery import collect_message_delivery_fingerprints
+
+            present = collect_message_delivery_fingerprints(sampled_messages)
+            sampled_claims = []
+            for claim in claims:
+                token = str(getattr(claim, "claim_token", "") or "")
+                if token in evidence and evidence[token] not in present:
+                    unsampled_claims.append(claim)
+                    evidence.pop(token, None)
+                else:
+                    sampled_claims.append(claim)
+        if unsampled_claims:
+            release = getattr(self.runtime, "release_swarm_message_claims", None)
+            if callable(release):
+                release(unsampled_claims)
+        if not sampled_claims:
+            prompt_context.pop("delivered_swarm_message_claims", None)
+            if isinstance(evidence, dict) and not evidence:
+                prompt_context.pop("delivered_swarm_claim_evidence", None)
+            self.agent_state.prompt_context = prompt_context
+            return
+        acked = int(ack(sampled_claims) or 0)
+        if acked == len(sampled_claims):
+            if isinstance(evidence, dict):
+                for claim in sampled_claims:
+                    evidence.pop(str(getattr(claim, "claim_token", "") or ""), None)
+                if not evidence:
+                    prompt_context.pop("delivered_swarm_claim_evidence", None)
             prompt_context.pop("delivered_swarm_message_claims", None)
             self.agent_state.prompt_context = prompt_context
             return
         self.agent_state.mark_transition(
             "subagent_mailbox_ack_fenced",
-            claimed=len(claims),
+            claimed=len(sampled_claims),
             acked=acked,
         )
 
-    async def _ack_consumed_parent_notifications_async(self) -> None:
+    async def _ack_consumed_parent_notifications_async(
+        self, *, sampled_messages: list[LLMMessage] | None = None
+    ) -> None:
         from backend.async_cleanup import to_thread_cancel_safe
 
-        await to_thread_cancel_safe(self._ack_consumed_parent_notifications)
+        await to_thread_cancel_safe(
+            self._ack_consumed_parent_notifications,
+            sampled_messages=sampled_messages,
+        )
 
     async def _renew_swarm_claims_once_async(self) -> None:
         from backend.async_cleanup import to_thread_cancel_safe
@@ -214,10 +291,15 @@ class TurnIterationExecutor:
             return
         await to_thread_cancel_safe(renew, claims, lease_ms=MAILBOX_MESSAGE_LEASE_MS)
 
-    async def _ack_consumed_swarm_messages_async(self) -> None:
+    async def _ack_consumed_swarm_messages_async(
+        self, *, sampled_messages: list[LLMMessage] | None = None
+    ) -> None:
         from backend.async_cleanup import to_thread_cancel_safe
 
-        await to_thread_cancel_safe(self._ack_consumed_swarm_messages)
+        await to_thread_cancel_safe(
+            self._ack_consumed_swarm_messages,
+            sampled_messages=sampled_messages,
+        )
 
     async def _renew_swarm_message_claims(self, stop: asyncio.Event) -> None:
         """Keep claimed mailbox input fenced for the whole provider request."""
@@ -371,12 +453,15 @@ class TurnIterationExecutor:
                 stream_text=stream_text,
             )
             return
-        await self._ack_consumed_swarm_messages_async()
-        await self._ack_consumed_parent_notifications_async()
+        mark_sampled = getattr(self.context_builder, "mark_regular_inference_sampled", None)
+        if callable(mark_sampled):
+            mark_sampled(messages)
+        await self._ack_consumed_swarm_messages_async(sampled_messages=messages)
+        await self._ack_consumed_parent_notifications_async(sampled_messages=messages)
 
         if stream_state.end_turn is False and not stream_state.tool_calls:
             for event in retain_provider_follow_up(state=self.agent_state, stream_state=stream_state,
-                stream_text=stream_text, context_builder=self.context_builder):
+                stream_text=stream_text, context_builder=self.context_builder, turn_kernel=self.turn_kernel):
                 yield event
             async for event in self.settle_context(needs_follow_up=True, tool_schemas=tool_schemas):
                 yield event
