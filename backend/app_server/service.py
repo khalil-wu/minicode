@@ -79,6 +79,9 @@ from backend.skills.loader import SkillDiscoveryCache, SkillLoader
 from backend.skills.manager import SkillManager
 from backend.skills.runtime_roots import RuntimeSkillRoots
 from backend.workspace.executor_fs_native import remove_file
+from .outgoing import OutgoingMessageQueue
+from .request_serialization import RequestSerializationQueues
+from .remote_control import normalize_params as normalize_remote_control_params
 from .extended_handlers import AppServerExtendedHandlersMixin
 from .protocol import (
     INTERNAL_ERROR,
@@ -3464,6 +3467,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
         self._project_store_cache: Any | None = project_store
         self.time_provider: Any | None = time_provider
         self._remote_control_handle = remote_control_handle
+        self._request_serialization_queues = RequestSerializationQueues()
+        self._outgoing = OutgoingMessageQueue()
         self._draining: bool = False
         self._explicit_gateway_oauth: bool = False
         from backend.mcp.event_stream import ACTIVATION_TIMEOUT_SECONDS, McpEventStreamManager
@@ -4544,6 +4549,7 @@ class AppServerService(AppServerExtendedHandlersMixin):
 
     def bind(self, session: JsonRpcSession) -> None:
         """Register all JSON-RPC 2.0 request and notification handlers onto a session."""
+        session.configure_shared_dispatch(self._request_serialization_queues, self._outgoing, normalize_remote_control_params)
         handlers = {
             "initialize": self.handle_initialize,
             "server/diagnostics": self.handle_server_diagnostics,
@@ -4739,6 +4745,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
     def unbind(self, session: JsonRpcSession) -> None:
         """Detach a disconnected client session without closing shared server state."""
         self._sessions.discard(session)
+        self._request_serialization_queues.discard_connection(session)
+        self._outgoing.detach(session)
         session_key = id(session)
         for proc_key in [k for k in self._exec_processes if k[0] == session_key]:
             entry = self._exec_processes.pop(proc_key, None)
@@ -5062,6 +5070,8 @@ class AppServerService(AppServerExtendedHandlersMixin):
     async def shutdown(self) -> None:
         """Cancel any active turn tasks owned by this service session."""
         self._draining = True
+        self._request_serialization_queues.close()
+        await self._outgoing.aclose()
         for active in list(self._active_turns.values()):
             active.termination_reason = active.termination_reason or "shutdown"
             if active.run_context is not None and not str(getattr(active.run_context, "cancel_reason", "") or "").strip():

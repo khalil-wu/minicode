@@ -3,13 +3,26 @@ from __future__ import annotations
 
 import base64
 import binascii
+from dataclasses import dataclass
 import re
-from typing import Any
+from typing import Any, Callable
 
 from .protocol import INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST, JsonRpcError
 
 
 UNAVAILABLE_MESSAGE = "User verification is not available in this build or account."
+
+
+@dataclass(frozen=True)
+class GuardedResponse:
+    """Provider result revalidated synchronously after outgoing capacity is reserved."""
+
+    payload: Any
+    check: Callable[[], None]
+
+
+def cancelled_error() -> JsonRpcError:
+    return JsonRpcError(INTERNAL_ERROR, "User verification was cancelled.", {"type": "cancelled", "reason": "interrupted"})
 
 
 def unavailable_error() -> JsonRpcError:
@@ -58,10 +71,10 @@ def validate_challenge(params: dict[str, Any]) -> None:
         raise invalid() from None
 
 
-def unavailable_response(method: str, params: dict[str, Any], origin: str) -> dict[str, Any]:
+def unavailable_response(method: str, params: dict[str, Any], origin: str) -> dict[str, Any] | GuardedResponse:
     validate_params(method, params)
     if method == "userVerification/status":
-        return {"credentialId": None, "unavailableReason": "providerUnavailable", "unavailableMessage": UNAVAILABLE_MESSAGE}
+        return GuardedResponse({"credentialId": None, "unavailableReason": "providerUnavailable", "unavailableMessage": UNAVAILABLE_MESSAGE}, lambda: None)
     # A network peer must sign with its own device; reject before challenge validation.
     if origin in {"websocket", "remoteControl"}:
         raise unavailable_error()

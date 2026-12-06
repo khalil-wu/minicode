@@ -306,20 +306,41 @@ async def test_cancel_does_not_signal_turn_elicitation_or_cancel_operations(serv
 
 
 @pytest.mark.asyncio
-async def test_cancel_token_remains_registered_until_response_write_completes(service_factory):
+async def test_cancel_context_ends_at_guarded_commit_before_response_write(service_factory):
+    from backend.app_server.user_verification import unavailable_response
+
+    service = service_factory()
+    observed = []
+
+    async def status(params, session):
+        observed.append(session.user_verification_cancellation())
+        return unavailable_response("userVerification/status", params, session.connection_origin)
+
+    service.handle_user_verification_status = status
     transport = QueueTransport()
-    async with connected(service_factory(), transport=transport) as client:
+    async with connected(service, transport=transport) as client:
+        handled = asyncio.Event()
+        original_cancel = client.session._request_handlers["userVerification/cancel"]
+
+        async def cancel(params, session):
+            result = original_cancel(params, session)
+            if asyncio.iscoroutine(result):
+                result = await result
+            handled.set()
+            return result
+
+        client.session.register_request("userVerification/cancel", cancel)
         transport.block_id = "status"
         await client.send("userVerification/status", {}, request_id="status")
         await asyncio.wait_for(transport.write_entered.wait(), 5)
-        tokens = client.session._user_verification_requests[(str, "status")]
-        token = next(iter(tokens))
-        assert (await client.request("userVerification/cancel", {"requestId": "status"}))["result"] == {}
-        assert token.is_set() and tokens
+        assert client.session._user_verification_requests == {}
+        token = observed[0]
+        cancel_id = await client.send("userVerification/cancel", {"requestId": "status"})
+        await asyncio.wait_for(handled.wait(), 5)
+        assert not token.is_set()  # Cancellation after central commit is a completed/unknown no-op.
         transport.write_release.set()
-        # No native proof is generated in this build. This verifies token lifetime,
-        # not the separate native guarded enqueue contract.
         assert (await client.receive("status"))["result"]["credentialId"] is None
+        assert (await client.receive(cancel_id))["result"] == {}
         assert client.session._user_verification_requests == {}
 
 
