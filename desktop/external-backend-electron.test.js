@@ -148,6 +148,7 @@ test("external FastAPI attests its native host and runs real WS, browser and LSP
   const html = path.join(root, "oracle.html");
   fs.writeFileSync(html, oraclePage(workspace), "utf8");
   const entry = path.join(root, "owned-close-entry.cjs"), nativeCloseFile = path.join(root, "native-close.json");
+  const nativeHideFile = path.join(root, "native-hide.json");
   const nativeQuitFile = path.join(root, "native-quit.json");
   fs.writeFileSync(entry, `const { app, BrowserWindow } = require('electron');
 const assert = require('node:assert/strict'), fs = require('node:fs');
@@ -156,6 +157,10 @@ const recordQuit = () => fs.writeFileSync(${JSON.stringify(nativeQuitFile)}, JSO
 recordQuit();
 app.once('browser-window-created', (_, window) => {
   const windowId = window.id;
+  window.once('hide', () => {
+    fs.writeFileSync(${JSON.stringify(nativeHideFile)}, JSON.stringify({ windowId, hidden: true }), 'utf8');
+    process.stdout.write('[external] native window hidden\\n');
+  });
   window.once('closed', () => {
     fs.writeFileSync(${JSON.stringify(nativeCloseFile)}, JSON.stringify({ windowId, closed: true }), 'utf8');
     process.stdout.write('[external] native window closed\\n');
@@ -174,7 +179,11 @@ app.once('will-quit', () => {
 if (process.platform === 'darwin') {
   require('node:readline').createInterface({ input: process.stdin }).once('line', command => {
     assert.equal(command, 'quit');
-    assert.equal(BrowserWindow.getAllWindows().length, 0);
+    const windows = BrowserWindow.getAllWindows();
+    // DESK-004: Closing the last primary macOS window hides it rather than destroying
+    // renderer/LSP resources until an explicit Quit occurs.
+    assert.equal(windows.length, 1);
+    assert.equal(windows[0].isVisible(), false);
     assert.equal(quit.beforeQuitWindows.length, 0);
     quit.explicitQuitRequested = true;
     recordQuit();
@@ -260,33 +269,42 @@ require(${JSON.stringify(path.join(__dirname, "main.js"))});
       assert.equal(names.includes("browser_control"), false);
     }
     assert.equal(report.runtimeFields.some(key => /embeddedBrowserToken|desktopLifecycleToken|bridgeToken/i.test(key)), false);
-    const nativeClose = await waitUntil(() => fs.existsSync(nativeCloseFile) ? JSON.parse(fs.readFileSync(nativeCloseFile, "utf8")) : null,
-      value => value?.closed === true, "The renderer did not close its actual native window", 10000);
-    assert.ok(nativeClose.windowId > 0);
     if (process.platform === "darwin") {
+      const nativeHide = await waitUntil(() => fs.existsSync(nativeHideFile) ? JSON.parse(fs.readFileSync(nativeHideFile, "utf8")) : null,
+        value => value?.hidden === true, "The renderer did not hide its last macOS primary window on close", 10000);
+      assert.ok(nativeHide.windowId > 0);
       assert.equal(desktop.exitCode, null, "Closing the last macOS window must preserve the app until Quit");
-      const released = await waitUntil(() => request("/oracle/language-state"), value => value.clients.length === 0,
-        "The closed native window did not release its original language clients", 10000);
-      assert.deepEqual(released.clients, []);
       assert.deepEqual(JSON.parse(fs.readFileSync(nativeQuitFile, "utf8")),
         {explicitQuitRequested:false, beforeQuitWindows:[], willQuitEvents:0});
       desktop.stdin.end("quit\n");
     }
+    const nativeClose = await waitUntil(() => fs.existsSync(nativeCloseFile) ? JSON.parse(fs.readFileSync(nativeCloseFile, "utf8")) : null,
+      value => value?.closed === true, "The renderer did not close its actual native window", 10000);
+    assert.ok(nativeClose.windowId > 0);
     assert.deepEqual(await waitExit(desktop, 10000), {code:0, signal:null});
+    const released = await waitUntil(() => request("/oracle/language-state"), value => value.clients.length === 0,
+      "The closed native window did not release its original language clients", 10000);
+    assert.deepEqual(released.clients, []);
     assert.match(desktopOutput(), /\[external\] native window closed/);
     assert.match(desktopOutput(), /\[external\] before-quit observed/);
     assert.match(desktopOutput(), /\[external\] normal Quit completed/);
-    if (process.platform === "darwin") assert.match(desktopOutput(), /\[external\] requested Quit after close/);
+    if (process.platform === "darwin") {
+      assert.match(desktopOutput(), /\[external\] native window hidden/);
+      assert.match(desktopOutput(), /\[external\] requested Quit after close/);
+    }
     const nativeQuit = JSON.parse(fs.readFileSync(nativeQuitFile, "utf8"));
     assert.equal(nativeQuit.explicitQuitRequested, process.platform === "darwin");
     assert.ok(nativeQuit.beforeQuitWindows.length >= 1);
-    assert.equal(nativeQuit.beforeQuitWindows.every(count => count === 0), true);
+    assert.equal(nativeQuit.beforeQuitWindows.at(-1), 0);
     assert.equal(nativeQuit.willQuitEvents, 1);
-    assert.ok(desktopOutput().indexOf("[external] native window closed") < desktopOutput().indexOf("[external] before-quit observed"));
-    assert.ok(desktopOutput().indexOf("[external] before-quit observed") < desktopOutput().indexOf("[external] normal Quit completed"));
     if (process.platform === "darwin") {
-      assert.ok(desktopOutput().indexOf("[external] native window closed") < desktopOutput().indexOf("[external] requested Quit after close"));
+      assert.ok(desktopOutput().indexOf("[external] native window hidden") < desktopOutput().indexOf("[external] requested Quit after close"));
       assert.ok(desktopOutput().indexOf("[external] requested Quit after close") < desktopOutput().indexOf("[external] before-quit observed"));
+      assert.ok(desktopOutput().indexOf("[external] before-quit observed") < desktopOutput().indexOf("[external] native window closed"));
+      assert.ok(desktopOutput().indexOf("[external] native window closed") < desktopOutput().indexOf("[external] normal Quit completed"));
+    } else {
+      assert.ok(desktopOutput().indexOf("[external] native window closed") < desktopOutput().indexOf("[external] before-quit observed"));
+      assert.ok(desktopOutput().indexOf("[external] before-quit observed") < desktopOutput().indexOf("[external] normal Quit completed"));
     }
     process.stdout.write(`[external-quit-evidence] ${JSON.stringify(nativeQuit)}\n`);
     assert.equal(backend.exitCode, null, "Closing the desktop must preserve its externally owned backend process");

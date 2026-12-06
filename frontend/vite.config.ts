@@ -232,8 +232,10 @@ export default defineConfig(async ({ command, mode }) => {
                     || normalized.includes("/micromark")
                     || normalized.includes("/mdast-")
                     || normalized.includes("/hast-")
+                    || normalized.includes("/unist-")
+                    || normalized.includes("/vfile")
                     || normalized.includes("/katex/")
-                    || /\/node_modules\/(?:markdown-it|mdurl|linkify-it|uc\.micro|punycode\.js|entities)\//.test(normalized)
+                    || /\/node_modules\/(?:@ungap\/structured-clone|bail|ccount|character-entities(?:-[^/]+)?|character-reference-invalid|comma-separated-tokens|decode-named-character-reference|dequal|devlop|entities|escape-string-regexp|estree-util-[^/]+|extend|hastscript|html-url-attributes|html-void-elements|inline-style-parser|is-alphabetical|is-alphanumerical|is-decimal|is-hexadecimal|is-plain-obj|linkify-it|longest-streak|markdown-it|markdown-table|mdurl|parse-entities|parse5|property-information|punycode\.js|space-separated-tokens|stringify-entities|style-to-js|style-to-object|trim-lines|trough|uc\.micro|web-namespaces|zwitch)\//.test(normalized)
                   );
                 },
                 priority: 45,

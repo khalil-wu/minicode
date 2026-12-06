@@ -172,7 +172,16 @@ const composerRecovery = loadComposerDrafts().then(records => {
           state.requestConversationSwitch(context.conversationId!);
         });
       }
-    } else void recovered.refreshConversationDraftSelection(recoveredId);
+    } else if (recovered.isConnected) {
+      void recovered.refreshConversationDraftSelection(recoveredId);
+    } else {
+      const stop = useAppStore.subscribe(state => {
+        if (state.activeConversationDraftId !== recoveredId) { stop(); return; }
+        if (!state.isConnected) return;
+        stop();
+        void state.refreshConversationDraftSelection(recoveredId);
+      });
+    }
   }
 }).catch(error => {
   const message = error instanceof Error ? error.message : String(error);
