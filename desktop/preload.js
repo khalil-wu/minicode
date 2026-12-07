@@ -676,7 +676,8 @@ const runtimeConfig = {
       listTree: (path) => ipcRenderer.invoke("minicode:fs:listTree", path),
       searchFiles: (rootPath, query, limit) => ipcRenderer.invoke("minicode:fs:searchFiles", rootPath, query, limit),
       searchFilesByKind: (rootPath, query, limit, kind) => ipcRenderer.invoke("minicode:fs:searchFiles", rootPath, query, limit, kind),
-      readFile: (path) => ipcRenderer.invoke("minicode:fs:readFile", path),
+      readFile: (path, options) => options ? ipcRenderer.invoke("minicode:fs:readFile", path, options)
+        : ipcRenderer.invoke("minicode:fs:readFile", path),
       deletePath: (path, recursive, confirm) => ipcRenderer.invoke("minicode:fs:deletePath", path, recursive, confirm),
       prepareDrag: (filePath) => ipcRenderer.invoke("minicode:fs:prepareDrag", { path: filePath }),
       startDrag: (filePath) => Boolean(ipcRenderer.sendSync("minicode:fs:startDrag", { path: filePath })),

@@ -38,6 +38,8 @@ export interface FsFileResponse {
   readOnly?: boolean;
   read_only?: boolean;
   encoding?: "utf-8" | "utf-8-bom" | "utf-16le" | "utf-16be" | "gb18030" | string;
+  byte_hash?: string;
+  guessed_encoding?: string;
 }
 
 export type FsDeletePathResult =
@@ -1712,7 +1714,7 @@ export interface MiniCodeDesktop {
     }>;
     searchFiles(rootPath: string, query: string, limit?: number): Promise<FsSearchResult[]>;
     searchFilesByKind?(rootPath: string, query: string, limit?: number, kind?: "file" | "folder" | "all"): Promise<FsSearchResult[]>;
-    readFile(path: string): Promise<FsFileResponse>;
+    readFile(path: string, options?: { encoding?: string; autoGuessEncoding?: boolean }): Promise<FsFileResponse>;
     deletePath(path: string, recursive?: boolean, confirm?: boolean): Promise<FsDeletePathResult>;
     prepareDrag?(filePath: string): Promise<boolean>;
     startDrag?(filePath: string): boolean;
@@ -2155,16 +2157,17 @@ export const trustWorkspace = async (path: string): Promise<string | null> =>
 
 // --- Filesystem ---
 
-export const fsReadFileInfo = async (path: string): Promise<FsFileResponse | null> => {
+export const fsReadFileInfo = async (path: string, options?: { encoding?: string; autoGuessEncoding?: boolean }): Promise<FsFileResponse | null> => {
   const root = workspaceViewRoot();
   const owner = registeredSettingsEditorOwner(path, root) ?? workspaceRequestOwner();
   if (owner || workspaceHasConversation()) {
     const { readWorkspaceFile } = await import("../protocol/workspace");
-    return await readWorkspaceFile(workspaceRequestPath(path, root), root, undefined, owner);
+    return options?.encoding ? await readWorkspaceFile(workspaceRequestPath(path, root), root, undefined, owner, options.encoding)
+      : await readWorkspaceFile(workspaceRequestPath(path, root), root, undefined, owner);
   }
   const fs = desktop()?.fs;
   if (!fs) return null;
-  return await fs.readFile(path);
+  return options ? await fs.readFile(path, options) : await fs.readFile(path);
 };
 
 const normalizeFsEntry = (entry: unknown): FsEntry | null => {

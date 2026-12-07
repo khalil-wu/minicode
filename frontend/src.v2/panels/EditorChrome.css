@@ -318,7 +318,7 @@
 .mc-editor-status-size { font-variant-numeric: tabular-nums; }
 .mc-editor-status-encoding { flex: 0 0 auto; font-variant-numeric: tabular-nums; }
 .mc-editor-status-eol { flex: 0 0 auto; font-variant-numeric: tabular-nums; }
-button.mc-editor-status-eol {
+button:is(.mc-editor-status-eol, .mc-editor-status-encoding) {
   display: inline-flex;
   align-items: center;
   height: 22px;
@@ -330,8 +330,8 @@ button.mc-editor-status-eol {
   font: inherit;
   cursor: pointer;
 }
-button.mc-editor-status-eol:hover { background: var(--surface-hover); color: var(--text-primary); }
-button.mc-editor-status-eol:focus-visible { outline: 1px solid var(--accent-primary); outline-offset: -1px; }
+button:is(.mc-editor-status-eol, .mc-editor-status-encoding):hover { background: var(--surface-hover); color: var(--text-primary); }
+button:is(.mc-editor-status-eol, .mc-editor-status-encoding):focus-visible { outline: 1px solid var(--accent-primary); outline-offset: -1px; }
 /* Compound specificity (0,3,0) guards ALL editor status bars against select-menu.css width:100% / min-height:36px / wrap leaks. */
 .mc-editor-status .mc-select-menu:is(.mc-editor-indent-select, .mc-editor-language-select),
 .mc-editor-indent-select { width: auto; flex: 0 0 auto; }

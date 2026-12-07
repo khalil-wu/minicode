@@ -2480,6 +2480,12 @@ export interface EditorTab {
   content: string;
   original: string;
   contentHash?: string;
+  encoding?: string;
+  diskEncoding?: string;
+  byteHash?: string;
+  diskContent?: string;
+  encodingDirty?: boolean;
+  encodingVersion?: number;
   loading: boolean;
   error?: string | null;
   externalChanged?: boolean;
@@ -2527,6 +2533,7 @@ export interface EditorSlice {
   ) => void;
   setActiveTab: (path: string) => void;
   setEditorTabLanguage: (path: string, language?: string) => void;
+  setEditorTabEncoding: (path: string, encoding: string) => void;
   updateTabContent: (path: string, content: string) => void;
   adoptEditorModelChanges: (changes: Array<{ path: string; content: string; original: string; contentHash: string; sizeBytes?: number }>, workspaceRoot: string) => void;
   markTabLoaded: (
@@ -2534,9 +2541,9 @@ export interface EditorSlice {
     content: string,
     error?: string | null,
     contentHash?: string,
-    meta?: Pick<EditorTab, "largeFile" | "loadWarning" | "sizeBytes" | "readOnly" | "workspaceOwner">,
+    meta?: Pick<EditorTab, "largeFile" | "loadWarning" | "sizeBytes" | "readOnly" | "workspaceOwner" | "encoding" | "byteHash">,
   ) => void;
-  markTabSaved: (path: string, savedContent: string, contentHash?: string, sizeBytes?: number, workspaceRoot?: string, workspaceOwner?: import("../protocol/workspace-owner").WorkspaceRequestOwner) => void;
+  markTabSaved: (path: string, savedContent: string, contentHash?: string, sizeBytes?: number, workspaceRoot?: string, workspaceOwner?: import("../protocol/workspace-owner").WorkspaceRequestOwner, encodingMeta?: Pick<EditorTab, "encoding" | "byteHash" | "encodingVersion" | "diskContent">) => void;
   markTabExternalChanged: (path: string, options?: { workspaceRoot?: string; changed?: boolean }) => void;
   rebindEditorTabOwners: (workspaceRoot: string, owner: Pick<import("../protocol/workspace-owner").WorkspaceRequestOwner, "session_id" | "conversation_id">) => void;
 }

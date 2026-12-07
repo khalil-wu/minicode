@@ -3,6 +3,8 @@
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const { Buffer } = require("node:buffer");
+const { decodeText, guessEncoding } = require("./text-codec");
 const { pathToFileURL } = require("node:url");
 const { execFile } = require("node:child_process");
 const { Worker } = require("node:worker_threads");
@@ -2646,7 +2648,7 @@ function registerIpcHandlers() {
     return ctx.embeddedBrowserManager?.readDraggedImageForOwner?.(event.sender.id, rawUrl.trim()) ?? null;
   }));
 
-  ipcMain.handle("minicode:fs:readFile", withMainSender("minicode:fs:readFile", async (_event, targetPath) => {
+  ipcMain.handle("minicode:fs:readFile", withMainSender("minicode:fs:readFile", async (_event, targetPath, options) => {
     const fullPath = assertReadablePath(targetPath, "File");
     const stat = await fs.promises.stat(fullPath);
     const MAX_READ_SIZE = 2 * 1024 * 1024; // Keep desktop editor reads aligned with the backend workspace API.
@@ -2654,10 +2656,11 @@ function registerIpcHandlers() {
       throw new Error(`File too large (${(stat.size / 1024 / 1024).toFixed(1)}MB). Max ${MAX_READ_SIZE / 1024 / 1024}MB.`);
     }
     const raw = await fs.promises.readFile(fullPath);
-    if (!isProbablyTextBuffer(raw, fullPath)) {
+    const decoded = decodeText(raw, options?.encoding);
+    if (!isProbablyTextBuffer(Buffer.from(decoded.content, "utf8"), fullPath)) {
       throw new Error("Only UTF-8 text files are supported.");
     }
-    const content = raw.toString("utf8");
+    const content = decoded.content;
     return {
       workspace_root: path.dirname(fullPath),
       path: fullPath,
@@ -2665,7 +2668,9 @@ function registerIpcHandlers() {
       content,
       content_hash: hashFileContent(content),
       size_bytes: stat.size,
-      encoding: "utf-8",
+      encoding: decoded.encoding,
+      byte_hash: decoded.byte_hash,
+      ...(options?.autoGuessEncoding ? { guessed_encoding: guessEncoding(raw) } : {}),
       modified_at: stat.mtime.toISOString(),
       language_hint: path.extname(fullPath).slice(1) || "text",
       read_only: !isWithinTrustedWorkspace(fullPath),

@@ -136,7 +136,11 @@ export function WorkbenchStatusBar() {
           <span className="mc-workbench-statusbar-text" data-status-priority="2">{snapshot.indentLabel}</span>
         )}
         {snapshot?.encoding && (
-          <span className="mc-workbench-statusbar-text" data-status-priority="3" title={tr("文件编码")}>{snapshot.encoding}</span>
+          <button type="button" className="mc-workbench-statusbar-item" data-testid="workbench-statusbar-encoding"
+            data-status-priority="3" aria-haspopup="dialog" disabled={!snapshot.onChangeEncoding}
+            title={isEn ? "Select Encoding" : "选择文件编码"} onClick={() => snapshot.onChangeEncoding?.()}>
+            {snapshot.encoding}
+          </button>
         )}
         {snapshot?.eol && (
           snapshot.onToggleEol && !snapshot.readOnly ? (

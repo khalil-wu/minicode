@@ -6,6 +6,8 @@ export interface WorkspaceFileResponse {
   path: string;
   content: string;
   content_hash?: string;
+  encoding?: string;
+  byte_hash?: string;
   size?: number;
   size_bytes?: number;
   modified_at?: string;
@@ -48,7 +50,7 @@ export interface WorkspaceFilePreviewResponse {
 
 export type WorkspaceCompareWriteResult =
   | { ok: true; file: WorkspaceFileResponse }
-  | { ok: false; conflict: true; actualHash?: string; message: string }
+  | { ok: false; conflict: true; actualHash?: string; expectedByteHash?: string; actualByteHash?: string; message: string }
   | { ok: false; conflict: false; message: string };
 
 export interface WorkspaceTreeNode {
@@ -106,8 +108,8 @@ const ws = (
   return url.toString();
 };
 
-export const readWorkspaceFile = async (path: string, workspaceRoot: string, signal?: AbortSignal, owner?: WorkspaceRequestOwner): Promise<WorkspaceFileResponse> => {
-  const r = await fetchWithTimeout(ws("/file", workspaceRoot, { path: owner?.path_uri ?? path }, owner), { headers: authHeaders(), signal });
+export const readWorkspaceFile = async (path: string, workspaceRoot: string, signal?: AbortSignal, owner?: WorkspaceRequestOwner, encoding?: string): Promise<WorkspaceFileResponse> => {
+  const r = await fetchWithTimeout(ws("/file", workspaceRoot, { path: owner?.path_uri ?? path, encoding }, owner), { headers: authHeaders(), signal });
   if (!r.ok) {
     throw new ApiError(r.status, await errorMessageFromWorkspaceResponse(r));
   }
@@ -182,13 +184,15 @@ const conflictPayload = async (response: Response): Promise<WorkspaceCompareWrit
     const payload = await response.json();
     const detail = payload?.detail;
     if (detail && typeof detail === "object") {
-      if (typeof detail.actual_hash !== "string") {
+      if (typeof detail.actual_hash !== "string" && typeof detail.actual_byte_hash !== "string") {
         return { ok: false, conflict: false, message: typeof detail.message === "string" ? detail.message : "Workspace request failed." };
       }
       return {
         ok: false,
         conflict: true,
         actualHash: typeof detail.actual_hash === "string" ? detail.actual_hash : undefined,
+        expectedByteHash: typeof detail.expected_byte_hash === "string" ? detail.expected_byte_hash : undefined,
+        actualByteHash: typeof detail.actual_byte_hash === "string" ? detail.actual_byte_hash : undefined,
         message: typeof detail.message === "string" ? detail.message : "File has changed on disk.",
       };
     }
@@ -208,12 +212,14 @@ export const compareWriteWorkspaceFile = async (
   content: string,
   workspaceRoot: string,
   owner?: WorkspaceRequestOwner,
+  options?: { encoding?: string; sourceEncoding?: string; expectedByteHash?: string },
 ): Promise<WorkspaceCompareWriteResult> => {
   try {
     const r = await fetchWithTimeout(ws("/file/compare-write", workspaceRoot, {}, owner), {
       method: "PUT",
       headers: authHeaders({ "content-type": "application/json" }),
-      body: JSON.stringify({ path: owner?.path_uri ?? workspaceRequestPath(path, workspaceRoot), expected_hash: expectedHash, content }),
+      body: JSON.stringify({ path: owner?.path_uri ?? workspaceRequestPath(path, workspaceRoot), expected_hash: expectedHash, content,
+        encoding: options?.encoding, source_encoding: options?.sourceEncoding, expected_byte_hash: options?.expectedByteHash }),
     });
     if (r.ok) {
       return { ok: true, file: (await r.json()) as WorkspaceFileResponse };
