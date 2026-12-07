@@ -2776,14 +2776,20 @@ class ContextBuilder:
                 messages.extend(side_emit_messages)
                 side_fragments_inserted = True
             if message.timestamp_ms in self._withheld_media_timestamps:
+                retained = build_attachment_input_plan(
+                    message.attachment_refs, llm=self._llm,
+                    attachment_store=self._attachment_store,
+                    conversation_id=str(getattr(state, "conversation_id", "") or ""),
+                    workspace_root=str(workspace_root or ""), retain_native_media=True,
+                )
                 references = ", ".join(
-                    f"read_artifact('{ref['artifact_id']}')"
-                    for ref in message.attachment_refs if ref.get("artifact_id")
+                    json.dumps(item["path"], ensure_ascii=False)
+                    for item in retained.retained_files
                 )
                 notice = (
                     "[media-size recovery] Native media is temporarily omitted from this request "
                     "after a provider size rejection. Original attachments are retained. "
-                    + (f"Read them using {references}, or retry with a supported model." if references
+                    + (f"Original file paths: {references}. Inspect them with the available file tools, or retry with a supported model." if references
                        else "Retry with a supported model to inspect the retained media.")
                 )
                 typed_size_placeholder = (
@@ -2812,10 +2818,24 @@ class ContextBuilder:
                         inlined_texts.append(item)
                         attachment_tokens_left -= tokens
                     else:
+                        from backend.attachments.materializer import materialize_attachment_bytes
+
+                        text_bytes = item["content"].encode("utf-8")
+                        text_path = materialize_attachment_bytes(
+                            conversation_id=str(getattr(state, "conversation_id", "") or ""),
+                            attachment_id=f"{item['artifact_id']}-text-{hashlib.sha256(text_bytes).hexdigest()[:12]}",
+                            file_name=f"{item['file_name']}.extracted.txt",
+                            media_type="text/plain", kind="text", raw_bytes=text_bytes,
+                        )
+                        retrieval = (
+                            f"Read the complete extracted text at {json.dumps(str(text_path), ensure_ascii=False)} "
+                            "in sections with the available file tools before answering about its contents."
+                            if text_path is not None else
+                            "The extracted text could not be staged as a readable file; retry with a supported model."
+                        )
                         hints.append(
                             f"- {item['file_name']}: the complete extracted PDF text exceeds the remaining input budget. "
-                            f"Read it in sections with read_artifact('{item['artifact_id']}', offset=1, limit=100) "
-                            "before answering about its contents. The original file and complete extracted text are retained."
+                            f"{retrieval} The original file and complete extracted text are retained."
                         )
                 plan = replace(plan, inlined_texts=inlined_texts, text_hints=hints)
                 message = replace(message, documents=[], content=self._with_attachment_text_fallback(message.content, plan))
@@ -3490,7 +3510,7 @@ class ContextBuilder:
     ) -> str:
         # Inline small text attachments verbatim into the user message so the
         # model sees them directly (and they persist in history for follow-up
-        # turns), then append read_artifact hints for any remaining large docs.
+        # turns), then append retained file paths for any remaining large docs.
         chunks: list[str] = [user_message] if user_message else []
         if not user_message.strip() and (
             attachment_plan.inlined_texts
@@ -5648,8 +5668,8 @@ class ContextBuilder:
             blocks.append(
                 f"### {title}\n"
                 "This is structured session state restored after compaction. "
-                "Continue from this task checkpoint. For commands, keep the existing command_id, "
-                "use monitor with next_cursor, and observe the exit before dependent work.\n"
+                "Continue from this task checkpoint. For running commands, poll the existing "
+                "session_id with write_stdin and empty chars, and observe the exit before dependent work.\n"
                 f"```json\n{rendered}\n```"
             )
         return blocks
@@ -5658,20 +5678,19 @@ class ContextBuilder:
         if self._background_commands is None:
             return None
         observed = {record.command_id for record in state.tool_calls if record.command_id}
-        cursors = {
-            record.command_id: record.output_cursor for record in state.tool_calls
-            if record.command_id and record.output_cursor is not None
-        }
+        owner = state.conversation_id or state.prompt_context.get("session_id", "")
         return [
-            {"command_id": command["command_id"], "status": command["status"],
+            {"command_id": command["command_id"], "session_id": live.unified_session_id,
+             "status": command["status"],
              "command": command["command"][:1000], "cwd": command["cwd"],
-             "exit_code": command["exit_code"], "next_cursor": cursors.get(command["command_id"], 0),
+             "exit_code": command["exit_code"],
              "output_path": command["output_path"]}
             for command in self._background_commands.list_commands(
                 include_completed=True,
-                conversation_id=state.conversation_id or state.prompt_context.get("session_id", ""),
+                conversation_id=owner,
             )
             if command["status"] == "running" or command["command_id"] in observed
+            if (live := self._background_commands.get_status(command["command_id"], conversation_id=owner)) is not None
         ] or None
 
     def reset_command_world_state(self) -> None:

@@ -156,6 +156,7 @@ class AttachmentInputPlan:
     text_hints: list[str] = field(default_factory=list)
     inlined_texts: list[dict[str, str]] = field(default_factory=list)
     unavailable: list[dict[str, str]] = field(default_factory=list)
+    retained_files: list[dict[str, str]] = field(default_factory=list)
 
 
 class AttachmentUnavailableError(RuntimeError):
@@ -201,6 +202,7 @@ def build_attachment_input_plan(
     hints: list[str] = []
     inlined_texts: list[dict[str, str]] = []
     unavailable: list[dict[str, str]] = []
+    retained_files: list[dict[str, str]] = []
     total_media_bytes = 0
     use_unified_budget = True if unified_image_budget is None else bool(unified_image_budget)
     effective_media_budget = (
@@ -217,6 +219,18 @@ def build_attachment_input_plan(
         kind = str(attachment.get("kind") or "").strip()
         artifact_id = str(attachment.get("artifact_id") or "").strip()
         data = str(attachment.get("data") or "").strip()
+        if not data:
+            from backend.attachments.materializer import decode_inline_attachment_bytes
+
+            inline_bytes, detected_mime = decode_inline_attachment_bytes(attachment)
+            if inline_bytes:
+                import base64 as _b64
+
+                data = _b64.b64encode(inline_bytes).decode("ascii")
+                if not media_type and detected_mime:
+                    media_type = detected_mime
+                if not kind and (media_type or "").startswith("image/"):
+                    kind = "image"
         stored_attachment: dict[str, Any] = {}
         payload = None
         if artifact_id and attachment_store is not None:
@@ -262,6 +276,44 @@ def build_attachment_input_plan(
         source_path = str(stored_attachment.get("source_path") or "")
         if source_path:
             hints.append(f"- {file_name}: original file path: {source_path}")
+        staged_local_path = ""
+        if conversation_id:
+            from backend.attachments.materializer import (
+                is_conversation_upload_path,
+                materialize_attachment_bytes,
+            )
+
+            for candidate_container in (stored_attachment, attachment):
+                candidate_local = str(
+                    candidate_container.get("local_path") or candidate_container.get("path") or ""
+                ).strip()
+                if candidate_local and is_conversation_upload_path(
+                    candidate_local,
+                    conversation_id=conversation_id,
+                ):
+                    staged_local_path = candidate_local
+                    break
+            if not staged_local_path and data:
+                from backend.attachments.materializer import decode_inline_attachment_bytes
+
+                decoded_bytes, _ = decode_inline_attachment_bytes({"data": data, "media_type": media_type})
+                if decoded_bytes:
+                    staged_obj = materialize_attachment_bytes(
+                        conversation_id=conversation_id,
+                        attachment_id=artifact_id,
+                        file_name=file_name,
+                        media_type=media_type,
+                        kind=kind,
+                        raw_bytes=decoded_bytes,
+                    )
+                    if staged_obj is not None:
+                        staged_local_path = str(staged_obj)
+        readable_path = source_path or staged_local_path
+        if readable_path:
+            retained_files.append({"file_name": file_name, "path": readable_path})
+        source_hint = _attachment_source_hint(
+            artifact_id, path=readable_path, fallback="the retained attachment",
+        )
         parse_error = str(source_metadata.get("parse_error") or "").strip()
         parse_warning = str(source_metadata.get("parse_warning") or "").strip()
         try:
@@ -282,10 +334,10 @@ def build_attachment_input_plan(
         )
         if kind == "image" and data:
             metadata_hint = _attachment_source_hint(
-                artifact_id, fallback="the attachment metadata"
+                artifact_id, path=readable_path, fallback="the attachment metadata"
             )
             if not retain_native_media and not _supports_native_images(mode, capability_llm):
-                hints.append(unsupported_image_hint(file_name, artifact_id))
+                hints.append(unsupported_image_hint(file_name, artifact_id, path=readable_path))
             elif len(images) + len(documents) >= NATIVE_MEDIA_COUNT_LIMIT:
                 hints.append(
                     f"- {file_name}: native media input skipped because the request already contains "
@@ -344,7 +396,7 @@ def build_attachment_input_plan(
                 )
         elif kind == "image":
             metadata_hint = _attachment_source_hint(
-                artifact_id, fallback="the attachment metadata"
+                artifact_id, path=readable_path, fallback="the attachment metadata"
             )
             hints.append(
                 f"- {file_name}: image attachment has no inline native image bytes available; "
@@ -355,6 +407,7 @@ def build_attachment_input_plan(
         ):
             text_hint = _attachment_source_hint(
                 artifact_id,
+                path=readable_path,
                 fallback="the extracted attachment text if available",
             )
             if (
@@ -404,6 +457,7 @@ def build_attachment_input_plan(
         if parse_error:
             diagnostic_hint = _attachment_source_hint(
                 artifact_id,
+                path=readable_path,
                 fallback="the attachment diagnostic metadata",
             )
             if used_native and media_type == PDF_MEDIA_TYPE and retain_native_media:
@@ -440,11 +494,10 @@ def build_attachment_input_plan(
         if artifact_id and kind != "image":
             if used_native and media_type == PDF_MEDIA_TYPE:
                 hints.append(
-                    f"- {file_name}: {'original PDF is retained' if retain_native_media else 'native PDF is attached'}; extracted text is available via "
-                    f"read_artifact('{artifact_id}')."
+                    f"- {file_name}: {'original PDF is retained' if retain_native_media else 'native PDF is attached'}; "
+                    f"the original is available as {source_hint}."
                 )
             else:
-                source_hint = f"read_artifact('{artifact_id}')"
                 if input_source == "pasted_text":
                     hints.append(
                         f"- {file_name}: this file is the user's pasted message body. Before responding, "
@@ -464,11 +517,12 @@ def build_attachment_input_plan(
         text_hints=_dedupe(hints),
         inlined_texts=inlined_texts,
         unavailable=unavailable,
+        retained_files=retained_files,
     )
 
 
-def unsupported_image_hint(file_name: str, artifact_id: str = "") -> str:
-    metadata_hint = _attachment_source_hint(artifact_id, fallback="the attachment metadata")
+def unsupported_image_hint(file_name: str, artifact_id: str = "", *, path: str = "") -> str:
+    metadata_hint = _attachment_source_hint(artifact_id, path=path, fallback="the attachment metadata")
     return (
         f"- {file_name}: the active model/API does not support native image input, "
         "so the image pixels were not sent to the model. "
@@ -494,12 +548,14 @@ def _primary_llm_adapter(llm: Any | None) -> Any | None:
 def _attachment_source_hint(
     artifact_id: str,
     *,
+    path: str = "",
     fallback: str,
 ) -> str:
-    sources: list[str] = []
-    if artifact_id:
-        sources.append(f"read_artifact('{artifact_id}')")
-    return " or ".join(sources) if sources else fallback
+    if path:
+        import json
+
+        return f"the file at {json.dumps(path, ensure_ascii=False)}"
+    return f"retained attachment {artifact_id!r}" if artifact_id else fallback
 
 
 def _detect_llm_wire_mode(llm: Any | None) -> str:

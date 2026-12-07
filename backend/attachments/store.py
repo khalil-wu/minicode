@@ -659,6 +659,7 @@ class AttachmentStore:
         if not source or not target:
             return 0
         shared = 0
+        shared_upload_names: set[str] = set()
         failures: list[tuple[str, Exception]] = []
         candidate_paths = [path for path in self._base_dir.glob("*.json")
                            if path != self._index_path and (artifact_ids is None or path.stem in artifact_ids)]
@@ -682,12 +683,23 @@ class AttachmentStore:
                         continue
                     _write_owner_scopes(metadata, updated_scopes)
                     atomic_write_text(path, json.dumps(payload, ensure_ascii=False, indent=2))
+                    attachment = metadata.get("attachment")
+                    if isinstance(attachment, dict):
+                        from backend.attachments.materializer import is_conversation_upload_path
+
+                        local_path = str(attachment.get("local_path") or attachment.get("path") or "")
+                        if local_path and is_conversation_upload_path(local_path, conversation_id=source):
+                            shared_upload_names.add(Path(local_path).name)
                     shared += 1
                 except FileNotFoundError:
                     continue
                 except (OSError, ValueError, UnicodeError) as exc:
                     failures.append((path.stem, exc))
         self._raise_read_errors(failures)
+        if shared > 0 and source != target:
+            from backend.attachments.materializer import copy_conversation_uploads
+
+            copy_conversation_uploads(source, target, filenames=shared_upload_names)
         return shared
 
     def _path_for(self, artifact_id: str) -> Path:

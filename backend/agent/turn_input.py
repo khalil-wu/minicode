@@ -134,11 +134,21 @@ class TurnInput:
         data = getattr(command, "data", {})
         if not isinstance(data, dict):
             data = {}
-        attachments = tuple(
+        raw_attachments = [
             dict(item)
             for item in (data.get("attachments") or [])
             if isinstance(item, dict)
-        )
+        ]
+        conv_id = str(data.get("conversation_id") or "").strip()
+        if conv_id and raw_attachments:
+            from backend.attachments.materializer import materialize_conversation_attachments
+
+            raw_attachments = materialize_conversation_attachments(
+                raw_attachments,
+                conversation_id=conv_id,
+                workspace_root=str(data.get("workspace_root") or ""),
+            )
+        attachments = tuple(raw_attachments)
         selected_skills = tuple(
             {
                 "name": str(item.get("name") or "").strip(),

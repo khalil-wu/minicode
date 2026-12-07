@@ -142,9 +142,19 @@ class AttachmentUploadContext:
         repr=False,
         compare=False,
     )
+    rollback_created_conversation: Callable[[], None] | None = field(
+        default=None,
+        repr=False,
+        compare=False,
+    )
 
     def release(self) -> None:
         self.release_upload()
+
+    def rollback_if_created(self) -> None:
+        if callable(self.rollback_created_conversation):
+            with suppress(Exception):
+                self.rollback_created_conversation()
 
 
 class ChatApiServiceError(Exception):
@@ -626,6 +636,8 @@ def reserve_attachment_upload_context(
     with session._attachment_upload_lock:
         requested_id = str(conversation_id or "").strip()
         conversation = None
+        created_new_conversation = False
+        previous_active_id = session.active_conversation_id
         if requested_id:
             conversation = session.conversation_repo.get_conversation(requested_id)
             if conversation is None or conversation.archived:
@@ -646,19 +658,38 @@ def reserve_attachment_upload_context(
                 conversation = session.conversation_repo.create_conversation(
                     workspace_root=creation_workspace,
                 )
+                created_new_conversation = True
                 session.active_conversation_id = conversation.id
 
         fixed_conversation_id = conversation.id
-        conversation = session.session_lifecycle.bind_execution_for_operation(conversation)
-        owner_workspace_root = session.session_lifecycle.workspace_root_for_conversation(conversation)
-        if workspace_root and canonical_workspace_root(workspace_root) != canonical_workspace_root(owner_workspace_root):
-            raise ChatApiServiceError(409, "The target conversation belongs to another workspace.")
-        upload_token = ws_manager.reserve_attachment_upload(fixed_conversation_id)
-        if upload_token is None:
-            raise ChatApiServiceError(
-                409,
-                "The target conversation is being deleted; retry the upload after it settles.",
-            )
+
+        def _rollback_orphan_conversation() -> None:
+            if not created_new_conversation:
+                return
+            with session._attachment_upload_lock:
+                current = session.conversation_repo.get_conversation(fixed_conversation_id)
+                if current is not None and not getattr(current, "transcript", None):
+                    delete_fn = getattr(session.conversation_repo, "delete_conversation", None)
+                    if callable(delete_fn):
+                        with suppress(Exception):
+                            delete_fn(fixed_conversation_id)
+                if session.active_conversation_id == fixed_conversation_id:
+                    session.active_conversation_id = previous_active_id
+
+        try:
+            conversation = session.session_lifecycle.bind_execution_for_operation(conversation)
+            owner_workspace_root = session.session_lifecycle.workspace_root_for_conversation(conversation)
+            if workspace_root and canonical_workspace_root(workspace_root) != canonical_workspace_root(owner_workspace_root):
+                raise ChatApiServiceError(409, "The target conversation belongs to another workspace.")
+            upload_token = ws_manager.reserve_attachment_upload(fixed_conversation_id)
+            if upload_token is None:
+                raise ChatApiServiceError(
+                    409,
+                    "The target conversation is being deleted; retry the upload after it settles.",
+                )
+        except BaseException:
+            _rollback_orphan_conversation()
+            raise
         return AttachmentUploadContext(
             session_id=session_id,
             conversation_id=fixed_conversation_id,
@@ -667,6 +698,7 @@ def reserve_attachment_upload_context(
             artifact_store=session.artifact_store,
             attachment_store=attachment_store,
             release_upload=lambda: ws_manager.release_attachment_upload(upload_token),
+            rollback_created_conversation=_rollback_orphan_conversation if created_new_conversation else None,
         )
 
 
@@ -689,8 +721,10 @@ def upload_document_payload(
             workspace_root=workspace_root,
         )
     except ValueError as exc:
+        context.rollback_if_created()
         raise ChatApiServiceError(400, str(exc)) from exc
     except Exception as exc:
+        context.rollback_if_created()
         logger.exception("Failed to ingest uploaded document '%s': %s", file_name, exc)
         raise ChatApiServiceError(500, "Failed to ingest uploaded document.") from exc
 
@@ -698,9 +732,42 @@ def upload_document_payload(
     if source_path:
         attachment["source_path"] = source_path
     if conversation_id:
+        from backend.attachments.materializer import materialize_conversation_attachment
+
         native_data = str(attachment.get("data") or "")
         persisted_attachment = dict(attachment)
         persisted_attachment.pop("data", None)
+        staged_local: Path | None = None
+
+        def _cleanup_failed_upload() -> None:
+            if staged_local is not None:
+                with suppress(OSError):
+                    Path(staged_local).unlink(missing_ok=True)
+            if context.artifact_store is not None and callable(getattr(context.artifact_store, "delete_one", None)):
+                with suppress(Exception):
+                    context.artifact_store.delete_one(
+                        result.artifact_id,
+                        conversation_id=conversation_id,
+                        workspace_root=str(workspace_root or ""),
+                    )
+            context.rollback_if_created()
+
+        try:
+            staged_local = materialize_conversation_attachment(
+                persisted_attachment,
+                conversation_id=conversation_id,
+                workspace_root=workspace_root,
+                raw_bytes=raw_content,
+            )
+        except Exception as exc:
+            _cleanup_failed_upload()
+            logger.exception("Failed to stage uploaded attachment '%s': %s", file_name, exc)
+            raise ChatApiServiceError(500, "Failed to stage uploaded attachment.") from exc
+        if staged_local is None:
+            _cleanup_failed_upload()
+            raise ChatApiServiceError(500, "Failed to stage uploaded attachment.")
+        attachment["local_path"] = str(staged_local)
+        attachment["path"] = str(staged_local)
         try:
             context.attachment_store.save(
                 artifact_id=result.artifact_id,
@@ -714,12 +781,17 @@ def upload_document_payload(
                 native_data=native_data,
             )
         except ValueError as exc:
+            _cleanup_failed_upload()
             logger.info("Rejected uploaded attachment '%s': %s", file_name, exc)
             status_code = 413 if "exceeds the" in str(exc).lower() else 400
             raise ChatApiServiceError(status_code, str(exc)) from exc
         except OSError as exc:
+            _cleanup_failed_upload()
             logger.exception("Failed to persist uploaded attachment '%s': %s", file_name, exc)
             raise ChatApiServiceError(500, "Failed to persist uploaded attachment.") from exc
+        except BaseException:
+            _cleanup_failed_upload()
+            raise
 
     # The binary body already crossed the HTTP upload boundary and is stored in
     # AttachmentStore. Keep the WebSocket payload reference-only so a PDF or

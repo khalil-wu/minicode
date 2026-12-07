@@ -5321,6 +5321,17 @@ class SessionAgentRunnerMixin:
         run_trace = turn_trace_shared(f"turn[{conversation.id}]")
         run_trace.mark("run.start")
         normalized_attachments = list(attachments or [])
+        if normalized_attachments and conversation.id:
+            from backend.attachments.materializer import materialize_conversation_attachments
+
+            normalized_attachments = await to_thread_cancel_safe(
+                materialize_conversation_attachments,
+                normalized_attachments,
+                conversation_id=conversation.id,
+                workspace_root=str(run_workspace_root or ""),
+                attachment_store=getattr(self, "attachment_store", None),
+                artifact_store=getattr(self, "artifact_store", None),
+            )
         # These values are host capabilities or concrete runtime owners, never
         # transport metadata. A local adapter/checkpoint resume may supply
         # ordinary correlation fields, but it must not shadow the live Pi
@@ -5680,6 +5691,17 @@ class SessionAgentRunnerMixin:
                 if consumed_steer is not None
                 else [dict(item) for item in normalized_attachments]
             )
+            if admitted_attachments and conversation.id:
+                from backend.attachments.materializer import materialize_conversation_attachments
+
+                admitted_attachments = await to_thread_cancel_safe(
+                    materialize_conversation_attachments,
+                    admitted_attachments,
+                    conversation_id=conversation.id,
+                    workspace_root=str(run_workspace_root or ""),
+                    attachment_store=getattr(self, "attachment_store", None),
+                    artifact_store=getattr(self, "artifact_store", None),
+                )
             input_metadata = {key: admitted_input[key] for key in USER_INPUT_METADATA_KEYS if key in admitted_input}
             if source_key in admitted_input:
                 input_metadata["submitted_content"] = admitted_input[source_key]

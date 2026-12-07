@@ -107,6 +107,44 @@ async def _broadcast_conversation_lists(
     return errors
 
 
+def ensure_conversation_upload_paths(
+    session: "WebSocketSession",
+    conversation: Any,
+) -> None:
+    """Materialize any user message attachments lacking a readable local file path on disk."""
+    field = conversation.get if isinstance(conversation, dict) else lambda key: getattr(conversation, key, None)
+    conv_id = str(field("id") or "").strip()
+    if not conv_id:
+        return
+    transcript = field("transcript")
+    if not isinstance(transcript, list) or not transcript:
+        return
+    ws_root = str(
+        field("execution_cwd")
+        or field("workspace_root")
+        or ""
+    )
+    from backend.attachments.materializer import materialize_conversation_attachment
+
+    att_store = getattr(session, "attachment_store", None)
+    art_store = getattr(session, "artifact_store", None)
+    for msg in transcript:
+        if not isinstance(msg, dict) or msg.get("role") != "user":
+            continue
+        atts = msg.get("attachments")
+        if not isinstance(atts, list):
+            continue
+        for att in atts:
+            if isinstance(att, dict):
+                materialize_conversation_attachment(
+                    att,
+                    conversation_id=conv_id,
+                    workspace_root=ws_root,
+                    attachment_store=att_store,
+                    artifact_store=art_store,
+                )
+
+
 async def _switch_active_sessions_to_conversation_workspace(
     session: "WebSocketSession",
     conversation: Any,
@@ -134,6 +172,7 @@ async def _switch_active_sessions_to_conversation_workspace(
             current = await to_thread_cancel_safe(owner_session.conversation_repo.get_conversation, conversation_id)
             if current is None:
                 raise RuntimeError("conversation disappeared after workspace activation")
+            await to_thread_cancel_safe(ensure_conversation_upload_paths, owner_session, current)
             await owner_session.send_payload(
                 await asyncio.to_thread(build_conversation_switched_payload,
                     current,
@@ -1370,6 +1409,7 @@ async def handle_conversation_switch(session: "WebSocketSession", data: dict[str
         return True
     from backend.services.conversation_payload_service import restore_tool_artifact_sources
     view = await asyncio.to_thread(restore_tool_artifact_sources, view, session.artifact_store)
+    await to_thread_cancel_safe(ensure_conversation_upload_paths, session, view)
     target = ConversationRecord.from_dict(view)
     if not session.session_lifecycle.foreground_navigation_is_current():
         await session.emit_command_result("conversation.switch", "A newer selection replaced this request.", level="warning",
@@ -1439,6 +1479,7 @@ async def _publish_conversation_switch(
             current_view = await asyncio.to_thread(session.conversation_repo.get_conversation_view, owner)
             if current_view is not None:
                 current_view = await asyncio.to_thread(restore_tool_artifact_sources, current_view, session.artifact_store)
+                await to_thread_cancel_safe(ensure_conversation_upload_paths, session, current_view)
             if owner != session.active_conversation_id or generation != session.conversation_runtime._hydration_generation or not session.session_lifecycle.foreground_navigation_is_current():
                 return
             runtime_snapshot = session.runtime_snapshot(include_capabilities=False)
