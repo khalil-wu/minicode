@@ -461,6 +461,8 @@ def test_retired_rest_chat_does_not_start_an_unowned_turn(monkeypatch) -> None:
     with TestClient(app) as client:
         response = client.post("/api/chat", json={"message": "hello", "max_iterations": 3})
     assert response.status_code == 404
+    assert response.json() == {"detail": "Not Found"}
+    assert "/api/chat" not in app.openapi()["paths"]
     assert calls == []
 
 

@@ -428,7 +428,10 @@ def test_marketplace_skill_validation_precedes_activation(monkeypatch, tmp_path)
 
 
 def test_retired_extensions_marketplace_api_is_not_exposed(monkeypatch) -> None:
+    calls = []
+
     async def fake_marketplace(installed_names=None, **_kwargs):
+        calls.append((installed_names, _kwargs))
         return {
             "skills": [],
             "mcp": [],
@@ -439,9 +442,12 @@ def test_retired_extensions_marketplace_api_is_not_exposed(monkeypatch) -> None:
             "generated_at": "2026-04-26T00:00:00Z",
         }
 
-    monkeypatch.setattr("backend.api.routes_skills.list_extensions_marketplace", fake_marketplace)
+    monkeypatch.setattr("backend.skills.marketplace.list_extensions_marketplace", fake_marketplace)
 
     with TestClient(app) as client:
         response = client.get("/api/extensions/marketplace")
 
     assert response.status_code == 404
+    assert response.json() == {"detail": "Not Found"}
+    assert "/api/extensions/marketplace" not in app.openapi()["paths"]
+    assert calls == []

@@ -1,4 +1,4 @@
-"""Chat REST endpoint and document upload endpoint."""
+"""Desktop conversation, attachment and document upload routes."""
 
 from __future__ import annotations
 
@@ -329,9 +329,8 @@ async def conversation_message_turn_diff(
     return result
 
 
-@router.post("/api/chat", response_model=ChatResponse)
 async def chat(request: ChatRequest) -> ChatResponse:
-    """Synchronous REST chat endpoint for simple calls and tests."""
+    """Legacy in-process chat helper; not a desktop HTTP route."""
     return ChatResponse(
         **(
             await run_rest_chat(

@@ -15,10 +15,9 @@ from fastapi import APIRouter, HTTPException, Query, Response
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from backend.skills.marketplace import bundled_skill_detail, list_extensions_marketplace
+from backend.skills.marketplace import bundled_skill_detail
 from backend.services.skills_api_service import (
     catalog_plugin_skill_detail_payload,
-    extensions_marketplace_payload,
     install_skill_from_marketplace,
     remove_skill,
     import_skill,
@@ -210,20 +209,6 @@ async def get_bundled_skill_detail_api(skill_name: str, response: Response) -> d
         raise HTTPException(404, detail="Skill not found") from error
     except ValueError as error:
         raise HTTPException(400, detail=str(error)) from error
-
-
-@router.get("/api/extensions/marketplace")
-async def get_extensions_marketplace_api(response: Response, refresh: bool = False) -> dict[str, Any]:
-    """List upstream Skills and MCP catalog entries with explicit source availability."""
-    response.headers["Cache-Control"] = "no-store"
-    from backend.api.routes_health import get_mcp_manager
-
-    return await extensions_marketplace_payload(
-        skill_manager=_state.bootstrap.skill_manager if _state.bootstrap is not None else None,
-        mcp_manager=get_mcp_manager(),
-        list_marketplace=list_extensions_marketplace,
-        force_refresh=refresh,
-    )
 
 
 def _is_symlink_or_reparse(path: Path) -> bool:

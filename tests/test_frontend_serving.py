@@ -77,7 +77,7 @@ def test_theme_boot_script_is_available_in_both_frontend_modes(monkeypatch, tmp_
 
 def test_retired_ui_preferences_api_does_not_create_a_second_preferences_owner(monkeypatch, tmp_path) -> None:
     state_data = tmp_path / "isolated-state" / "data"
-    monkeypatch.setattr(main, "DATA_ROOT", state_data)
+    monkeypatch.setenv("MINICODE_STATE_ROOT", str(state_data.parent))
     monkeypatch.chdir(tmp_path)
     client = TestClient(main.app)
 
@@ -86,5 +86,7 @@ def test_retired_ui_preferences_api_does_not_create_a_second_preferences_owner(m
         response = getattr(client, method)("/api/ui/preferences?session_id=session_audit",
                                            **({"json": payload} if payload is not None else {}))
         assert response.status_code == 404
+        assert response.json() == {"detail": "Not Found"}
+    assert "/api/ui/preferences" not in main.app.openapi()["paths"]
     assert not (state_data / "ui_preferences").exists()
     assert not (tmp_path / "data" / "ui_preferences").exists()

@@ -1,9 +1,9 @@
 """
 MiniCode Backend entry point.
 
-Provides two interfaces:
-  - POST /api/chat  - REST API (Phase 1 compatible, synchronous blocking)
-  - WS   /ws        - WebSocket (streaming, full Agent Loop)
+Hosts the desktop HTTP APIs and WebSocket transports:
+  - WS /ws             - Streaming desktop session
+  - WS /ws/app-server  - Codex JSON-RPC app-server session
 
 Startup initialisation:
   - MCP Server manager (loads from .mcp.json and starts)
@@ -23,7 +23,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
-from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from backend.api.status_gzip import StatusGzipMiddleware
 from fastapi.responses import FileResponse, Response
@@ -33,12 +33,11 @@ from starlette.websockets import WebSocketState
 from backend.agent.message import AgentEvent
 from backend.artifact.store import ArtifactStore
 from backend.bootstrap.app import AppBootstrap
-from backend.config import DATA_ROOT, PROJECT_ROOT, load_config
+from backend.config import PROJECT_ROOT, load_config
 from backend.public_asset_root import PUBLIC_ASSET_ROOT
 from backend.runtime_env import ensure_utf8_console_logging
 from backend.version import __version__
 from backend.llm.model_registry import create_session_llm as _create_session_llm
-from backend.ui.preferences import UIPreferencesStore
 from backend.workspace import create_workspace_router
 from backend.ws.manager import _dispose_unadopted_connection_resources
 
@@ -555,43 +554,6 @@ async def index():
             logger.debug("Vite not running, serving local index.html: %s", exc)
             return FileResponse(str(FRONTEND_SRC / "index.html"))
     return FileResponse(str(FRONTEND_SRC / "index.html"))
-
-
-# ── UI Preferences API ──
-
-@app.get("/api/ui/preferences")
-async def get_ui_preferences(session_id: str = Query(..., min_length=1)) -> dict[str, Any]:
-    """Get user UI preferences (layout, panel sizes, theme overrides)."""
-    store = UIPreferencesStore(DATA_ROOT / "ui_preferences")
-    try:
-        prefs = await asyncio.to_thread(store.get, session_id)
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    except TimeoutError as exc:
-        raise HTTPException(
-            status_code=503,
-            detail="UI preferences store is temporarily busy; please retry.",
-        ) from exc
-    return prefs.to_dict()
-
-
-@app.put("/api/ui/preferences")
-async def update_ui_preferences(
-    preferences: dict[str, Any],
-    session_id: str = Query(..., min_length=1)
-) -> dict[str, Any]:
-    """Save UI preferences."""
-    store = UIPreferencesStore(DATA_ROOT / "ui_preferences")
-    try:
-        updated = await asyncio.to_thread(store.update, session_id, preferences)
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    except TimeoutError as exc:
-        raise HTTPException(
-            status_code=503,
-            detail="UI preferences store is temporarily busy; please retry.",
-        ) from exc
-    return {"status": "ok", "preferences": updated.to_dict()}
 
 
 # ── WebSocket endpoint ──
