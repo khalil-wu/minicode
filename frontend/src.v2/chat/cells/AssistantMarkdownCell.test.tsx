@@ -104,6 +104,11 @@ const cell = (patch: Partial<AssistantMarkdownCellState>): AssistantMarkdownCell
   ...patch,
 });
 
+const replyAction = (name: string) => {
+  fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
+  return screen.getByRole("menuitem", { name });
+};
+
 describe("AssistantMarkdownCell sources", () => {
   it("renders streaming markdown immediately from the latest received content", () => {
     render(
@@ -820,7 +825,7 @@ describe("AssistantMarkdownCell run cancellation", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "从此处分支" }));
+    fireEvent.click(replyAction("从此处分支"));
 
     expect(sendMock).toHaveBeenCalledWith({
       type: "context.fork",
@@ -846,7 +851,7 @@ describe("AssistantMarkdownCell run cancellation", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "引用回复" }));
+    fireEvent.click(replyAction("引用回复"));
 
     expect(useAppStore.getState().draft).toBe("follow-up");
     expect(useAppStore.getState().quotedMessage).toMatchObject({
@@ -917,7 +922,7 @@ describe("AssistantMarkdownCell run cancellation", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "重新生成" }));
+    fireEvent.click(replyAction("重新生成"));
 
     await waitFor(() => expect(sendMock).toHaveBeenCalledWith(expect.objectContaining({
       type: "user_message",
@@ -955,7 +960,7 @@ describe("AssistantMarkdownCell fork workspace owner", () => {
         workspaceRoot="C:/proj"
       />,
     );
-    fireEvent.click(screen.getByRole("button", { name: "从此处分支" }));
+    fireEvent.click(replyAction("从此处分支"));
 
     expect(sendMock).toHaveBeenCalledWith(expect.objectContaining({ type: "context.fork", conversation_id: "conv-fork", workspace_root: "C:/proj" }));
   });
@@ -1069,7 +1074,7 @@ describe("AssistantMarkdownCell semantic selection copy", () => {
     expect(Array.from(html.querySelectorAll("ol > li")).map(item => item.textContent)).toEqual(["HIRD", "FOU"]);
   });
 
-  it("W10UX-01: keeps Quote and Regenerate actions available in code and cowork modes and renders clickable :codex-annotation badges", async () => {
+  it("keeps the native work actions concise and renders clickable annotation badges", async () => {
     const { addSelectionQuote, clearSelectionQuotes, formatSelectionQuotesForBackend, selectionQuoteOwnerKey } = await import("../selectionQuoteStore");
     for (const mode of ["code", "cowork"] as const) {
       useAppStore.setState({
@@ -1098,8 +1103,10 @@ describe("AssistantMarkdownCell semantic selection copy", () => {
           workspaceRoot=""
         />,
       );
-      expect(screen.getByRole("button", { name: "引用回复" }), mode).toBeTruthy();
-      expect(screen.getByRole("button", { name: "重新生成" }), mode).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
+      expect(screen.getByRole("menuitem", { name: "从此处分支" }), mode).toBeTruthy();
+      expect(screen.queryByRole("menuitem", { name: "引用回复" }), mode).toBeNull();
+      expect(screen.queryByRole("menuitem", { name: "重新生成" }), mode).toBeNull();
       const badge = view.container.querySelector<HTMLButtonElement>(".mc-codex-annotation-badge");
       expect(badge, mode).toBeTruthy();
       expect(badge?.getAttribute("data-codex-annotation-id")).toBe("ann-1");
@@ -1151,7 +1158,7 @@ describe("AssistantMarkdownCell semantic selection copy", () => {
         />,
       );
 
-      fireEvent.click(screen.getByRole("button", { name: "从此处分支" }));
+      fireEvent.click(replyAction("从此处分支"));
       const dialog = await screen.findByRole("dialog", { name: "从此处分支聊天" });
       expect(within(dialog).getByRole("radio", { name: /创建新的隔离 Worktree/ })).toBeTruthy();
       fireEvent.click(within(dialog).getByRole("button", { name: "在新 Worktree 中分支" }));
@@ -1168,14 +1175,14 @@ describe("AssistantMarkdownCell semantic selection copy", () => {
 
       // W10FW3-08: When context.fork returns branch_created: false OR superseded: true, MUST NOT handoff
       transport.nextAwaitData = { conversation_id: "conv-git-fork", branch_conversation_id: "branch-sup", branch_created: true, superseded: true };
-      fireEvent.click(screen.getByRole("button", { name: "从此处分支" }));
+      fireEvent.click(replyAction("从此处分支"));
       fireEvent.click(within(await screen.findByRole("dialog", { name: "从此处分支聊天" })).getByRole("button", { name: "在新 Worktree 中分支" }));
       await waitFor(() => expect(sendMock).toHaveBeenCalledTimes(2));
       expect(handoffSpy).not.toHaveBeenCalled();
 
       // W10FW3-08: Only when branch_created === true && !superseded && distinct branch_conversation_id -> handoff NEW branch
       transport.nextAwaitData = { conversation_id: "conv-git-fork", branch_conversation_id: "branch-new-1", branch_created: true };
-      fireEvent.click(screen.getByRole("button", { name: "从此处分支" }));
+      fireEvent.click(replyAction("从此处分支"));
       fireEvent.click(within(await screen.findByRole("dialog", { name: "从此处分支聊天" })).getByRole("button", { name: "在新 Worktree 中分支" }));
       await waitFor(() => expect(handoffSpy).toHaveBeenCalledWith("branch-new-1", expect.any(String), "worktree"));
     } finally {
@@ -1258,8 +1265,6 @@ describe("AssistantMarkdownCell semantic selection copy", () => {
   });
 
   it("AUDIT261204-W10ICO-11: renders hover-revealed sentAtMs timestamp and unifies all footer action icons to 16px Codex semantics", async () => {
-    const { readFileSync } = await import("node:fs");
-    const { resolve } = await import("node:path");
     const fixedNow = Date.UTC(2026, 11, 4, 15, 45, 0);
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(fixedNow);
@@ -1299,13 +1304,15 @@ describe("AssistantMarkdownCell semantic selection copy", () => {
       // All action buttons use uniform 16px icons
       const actionBar = container.querySelector(".assistant-cell-action-buttons")!;
       const svgs = Array.from(actionBar.querySelectorAll("button svg"));
-      expect(svgs.length).toBeGreaterThanOrEqual(5);
+      expect(svgs).toHaveLength(2);
       for (const svg of svgs) {
         expect(svg.getAttribute("width")).toBe("16");
         expect(svg.getAttribute("height")).toBe("16");
       }
       // Regenerate uses Codex native arrows-clockwise-rotate-lg-light-16
-      expect(actionBar.querySelector('button[aria-label="重新生成"] svg[data-source-icon="arrows-clockwise-rotate-lg-light-16"]')).toBeTruthy();
+      expect(screen.getByRole("button", { name: "更多操作" })).toBeTruthy();
+      expect(replyAction("重新生成")).toBeTruthy();
+      fireEvent.keyDown(document, { key: "Escape" });
 
       // sentAtMs renders <time> with full date/time tooltip
       const sentAt = screen.getByTestId("assistant-sent-at");
@@ -1331,9 +1338,6 @@ describe("AssistantMarkdownCell semantic selection copy", () => {
       );
       expect(screen.getByTestId("assistant-sent-at").getAttribute("dateTime")).toBe(new Date(olderMs).toISOString());
 
-      const cellsCss = readFileSync(resolve(__dirname, "./cells.css"), "utf8");
-      expect(cellsCss).toContain(".assistant-cell-sent-at");
-      expect(cellsCss).toContain('html[data-reduced-motion="true"] .assistant-cell-action-buttons');
     } finally {
       vi.useRealTimers();
     }

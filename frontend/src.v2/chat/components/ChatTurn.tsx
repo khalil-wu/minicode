@@ -340,6 +340,7 @@ export const HistoryCellRenderer = memo(function HistoryCellRenderer({
       return <AssistantMarkdownCell
         cell={cell}
         isTranscriptMode={isTranscriptMode}
+        isLatestTurn={isLatestTurn}
         conversationId={conversationId}
         turnId={turnId}
         sourceThreadId={sourceThreadId}

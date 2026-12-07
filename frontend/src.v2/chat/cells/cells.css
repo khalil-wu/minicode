@@ -1053,6 +1053,7 @@ button.user-cell-attachment-chip:hover {
   transition: opacity var(--transition-fast);
 }
 
+.assistant-cell-wrap[data-latest-turn="true"] .assistant-cell-action-buttons,
 .assistant-cell-wrap:hover .assistant-cell-action-buttons,
 .assistant-cell-wrap:focus-within .assistant-cell-action-buttons {
   opacity: 1;
@@ -1060,6 +1061,7 @@ button.user-cell-attachment-chip:hover {
 }
 
 .assistant-cell-sent-at {
+  opacity: 0;
   margin-inline-start: 6px;
   color: var(--text-tertiary);
   font-size: var(--text-xs);
@@ -1067,6 +1069,11 @@ button.user-cell-attachment-chip:hover {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   user-select: none;
+}
+
+.assistant-cell-wrap:hover .assistant-cell-sent-at,
+.assistant-cell-wrap:focus-within .assistant-cell-sent-at {
+  opacity: 1;
 }
 
 @media (prefers-reduced-motion: reduce) {
