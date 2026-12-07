@@ -553,9 +553,11 @@ def test_file_command_catalog_never_uses_another_active_workspace(
     import backend.commands.catalog as catalog_module
 
     monkeypatch.setattr(catalog_module, "get_explicit_active_workspace_root", lambda: workspace_b)
-    monkeypatch.setattr(catalog_module, "_get_managed_minicode_dir", lambda: tmp_path / "managed")
     monkeypatch.setattr(markdown_scopes_module, "get_minicode_config_home_dir", lambda: tmp_path / "user")
 
+    # Exercise explicit source ingestion while preserving the requested owner.
+    monkeypatch.setattr(catalog_module, "_file_command_sources", lambda root:
+        [(root / ".minicode" / "commands", "project", False)] if root is not None else [])
     commands = get_file_command_catalog(
         workspace_a,
         resolve_active_workspace=False,

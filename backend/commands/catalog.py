@@ -7,10 +7,8 @@ from typing import Any
 
 import yaml
 
-from backend.agent.instruction_discovery import _get_managed_minicode_dir
 from backend.agent.markdown_scopes import (
     file_identity,
-    get_markdown_directories,
 )
 from backend.workspace.state import get_explicit_active_workspace_root
 
@@ -323,30 +321,6 @@ _COMPOSER_COMMAND_CATALOG: tuple[dict[str, Any], ...] = (
         "source": "builtin",
         "enabled": False,
         "availability": _availability(scope="session"),
-    },
-    {
-        "id": "cmd-effort",
-        "name": "effort",
-        "command": "effort",
-        "label": "/effort",
-        "description": "Set a reasoning effort advertised by the active model.",
-        "template": "/effort high",
-        "search_text": "local effort reasoning none minimal low medium high xhigh max ultra",
-        "type": "local",
-        "kind": "local",
-        "source": "builtin",
-        "enabled": True,
-        "availability": _availability(scope="session"),
-        "args": [
-            {"value": "none", "description": "关闭 reasoning（供应商支持时）"},
-            {"value": "minimal", "description": "最少推理"},
-            {"value": "low", "description": "最快，适合简单任务"},
-            {"value": "medium", "description": "平衡速度与质量"},
-            {"value": "high", "description": "更深入的推理"},
-            {"value": "xhigh", "description": "OpenAI 官方最高推理档"},
-            {"value": "max", "description": "最强推理，最慢"},
-            {"value": "ultra", "description": "模型声明支持时使用 Ultra"},
-        ],
     },
     {
         "id": "cmd-skill-local",
@@ -1021,7 +995,6 @@ _SUPPORTS_INLINE_ARGS_COMMANDS: frozenset[str] = frozenset({
     "side",
     "btw",
     "resume",
-    "effort",
     "fast",
     "pin",
     "personality",
@@ -1092,25 +1065,9 @@ _COMMAND_FRONTMATTER_RE = re.compile(r"\A\ufeff?---[ \t]*\r?\n(.*?)\r?\n---[ \t]
 
 
 def _file_command_sources(workspace_root: Path | None) -> list[tuple[Path, str, bool]]:
-    command_dirs = [
-        (scope.path, scope.source, False)
-        for scope in get_markdown_directories(
-            "commands",
-            workspace_root,
-            managed_root=_get_managed_minicode_dir(),
-            session_project_root=get_explicit_active_workspace_root(),
-        )
-    ]
-    skill_dirs = [
-        (scope.path, scope.source, True)
-        for scope in get_markdown_directories(
-            "skills",
-            workspace_root,
-            managed_root=_get_managed_minicode_dir(),
-            session_project_root=get_explicit_active_workspace_root(),
-        )
-    ]
-    return [*command_dirs, *skill_dirs]
+    # The desktop publishes native skills/extensions, not recursive CC command roots.
+    # Explicit catalog sources may still be supplied by an owning extension.
+    return []
 
 
 def _file_command_dirs(workspace_root: Path | None) -> list[tuple[Path, str]]:
@@ -1260,12 +1217,7 @@ def get_composer_command_catalog(
     *,
     resolve_active_workspace: bool = True,
 ) -> list[dict[str, Any]]:
-    """Custom file commands first, builtins after (cc loadAllCommands order).
-
-    cc resolves slash commands by first match over this order, so a project
-    ``commands/review.md`` shadows the builtin ``/review`` instead of being
-    silently dropped.
-    """
+    """Merge explicitly supplied command sources with desktop builtins."""
     builtins = [deepcopy(entry) for entry in _COMPOSER_COMMAND_CATALOG]
     seen: set[str] = set()
     merged: list[dict[str, Any]] = []

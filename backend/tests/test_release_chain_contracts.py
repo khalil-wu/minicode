@@ -33,7 +33,7 @@ def test_projectless_instructions_do_not_borrow_process_workspace(instruction_ro
     (root / '.git').mkdir()
     (root / 'AGENTS.md').write_text('PRIVATE_PROJECT_GUIDANCE', encoding='utf-8')
     (root / 'user').mkdir()
-    (root / 'user' / 'INSTRUCTIONS.md').write_text('PERSONAL_GUIDANCE', encoding='utf-8')
+    (root / 'user' / 'AGENTS.md').write_text('PERSONAL_GUIDANCE', encoding='utf-8')
     monkeypatch.chdir(root)
     bundle = discovery.load_project_guideline_bundle(workspace_dir=None)
     assert 'PERSONAL_GUIDANCE' in bundle.rendered_markdown
@@ -49,7 +49,7 @@ def test_configured_fallback_is_loaded_from_project_directory(instruction_roots)
     assert 'TEAM_FALLBACK_GUIDANCE' in bundle.rendered_markdown
 
 
-def test_windows_utf8_bom_keeps_skill_discovery_and_conditional_rule_scope(instruction_roots, monkeypatch):
+def test_windows_utf8_bom_keeps_skills_without_enabling_legacy_rules(instruction_roots, monkeypatch):
     root = instruction_roots
     (root / '.git').mkdir()
     skill = root / 'skills' / 'windows'
@@ -64,7 +64,7 @@ def test_windows_utf8_bom_keeps_skill_discovery_and_conditional_rule_scope(instr
     rules.mkdir(parents=True)
     (rules / 'python.md').write_text('---\npaths: ["*.py"]\n---\nWINDOWS_PYTHON_RULE', encoding='utf-8-sig')
     assert 'WINDOWS_PYTHON_RULE' not in discovery.load_project_guidelines(root)
-    assert 'WINDOWS_PYTHON_RULE' in discovery.load_matching_project_rules(root, ['main.py'])
+    assert discovery.load_matching_project_rules(root, ['main.py']) == ''
 
 
 def test_active_editor_file_loads_scoped_instructions_before_any_tool(instruction_roots):
@@ -81,8 +81,9 @@ def test_active_editor_file_loads_scoped_instructions_before_any_tool(instructio
     builder = ContextBuilder(workspace_root=root)
     instructions = builder._build_prompt_parts(state, root).render_user_instructions()
     assert instructions.index('ROOT_GUIDANCE') < instructions.index('SCOPED_GUIDANCE')
-    assert 'PYTHON_GUIDANCE' in instructions
-    assert f'Scope: {root / "src"}' in instructions
+    assert 'PYTHON_GUIDANCE' not in instructions
+    assert 'Scope:' not in instructions
+    assert '# Project Guidelines & Memory' not in instructions
     assert str(target) in builder._build_environment_context_xml(state)
     populate_prompt_context(state=state, metadata={}, workspace_root=root, permission_context=PermissionContext(mode='confirm'))
     assert str(target) not in builder._build_environment_context_xml(state)

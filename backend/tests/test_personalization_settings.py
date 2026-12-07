@@ -55,11 +55,11 @@ def test_personalization_settings_save_and_discover_full_local_instructions(
     instructions: str,
 ) -> None:
     user_dir = tmp_path / ".minicode"
-    instructions_file = user_dir / "INSTRUCTIONS.md"
+    instructions_file = user_dir / "AGENTS.md"
     workspace = tmp_path / "workspace"
     (workspace / ".git").mkdir(parents=True)
     (workspace / ".minicode").mkdir()
-    project_file = workspace / ".minicode" / "INSTRUCTIONS.md"
+    project_file = workspace / "AGENTS.md"
     project_instructions = "Project guidance keeps its independent byte budget."
     project_file.write_text(project_instructions, encoding="utf-8")
     clears = []
@@ -101,7 +101,7 @@ def test_personalization_settings_save_and_discover_full_local_instructions(
     assert authored in bundle.rendered_markdown
 
 
-def test_global_agents_migration_preserves_legacy_and_uses_same_prompt_owner(tmp_path, monkeypatch):
+def test_global_agents_migration_preserves_legacy_without_implicit_prompt_injection(tmp_path, monkeypatch):
     from backend.agent.user_instructions import canonical_user_instructions_path
 
     user_dir = tmp_path / "user"
@@ -130,7 +130,8 @@ def test_global_agents_migration_preserves_legacy_and_uses_same_prompt_owner(tmp
     }
     assert not canonical.exists()
     bundle = instruction_discovery.load_project_guideline_bundle(workspace)
-    assert next(block.path for block in bundle.blocks if block.source_kind == "user_instruction") == legacy
+    assert not any(block.source_kind == "user_instruction" for block in bundle.blocks)
+    assert "Legacy authored guidance" not in bundle.rendered_markdown
 
     saved = routes_llm.update_personalization_settings_api(
         PersonalizationUpdateRequest(instructions="Canonical guidance"), Response(),
@@ -261,7 +262,7 @@ async def test_user_instructions_refresh_within_same_turn_on_update_clear_and_re
     step4 = await builder.build(state)
     assert "R8_LAST_GOOD" in "\n".join(m.content for m in step4 if m.role == "user")
 
-    # Simulate unreadable user instruction block (e.g., chmod 000 handled inside _read_blocks)
+    # The native global provider retains its last successful value after a read error.
     try:
         user_file.chmod(0o000)
         instruction_discovery.clear_guideline_cache()
@@ -269,7 +270,7 @@ async def test_user_instructions_refresh_within_same_turn_on_update_clear_and_re
             step4_unreadable = await builder.build(state)
         fragments4u = [m for m in step4_unreadable if m.role == "user" and "# AGENTS.md instructions" in str(m.content)]
         assert len(fragments4u) == 1 and "R8_LAST_GOOD" in fragments4u[0].content
-        assert any("Retaining last successful host user instructions" in record.message for record in caplog.records)
+        assert any("Failed to read global AGENTS.md instructions" in record.message for record in caplog.records)
     finally:
         user_file.chmod(0o600)
 

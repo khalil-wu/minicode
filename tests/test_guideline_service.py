@@ -52,18 +52,19 @@ def test_guideline_bundle_preserves_native_instruction_priority_and_provenance()
         assert "legacy style rule" not in bundle.rendered_markdown
 
 
-def test_guideline_bundle_loads_instruction_fallback_without_legacy_rules() -> None:
+def test_guideline_bundle_loads_explicit_fallback_without_legacy_rules() -> None:
     with _workspace_tmp_dir() as workspace_dir:
-        minicode_dir = workspace_dir / ".minicode"
-        (minicode_dir / "rules").mkdir(parents=True)
-        (minicode_dir / "INSTRUCTIONS.md").write_text("project instructions", encoding="utf-8")
-        (minicode_dir / "rules" / "global.md").write_text("project rule", encoding="utf-8")
-
-        bundle = load_project_guideline_bundle(workspace_dir=workspace_dir, include_user_instructions=False)
-        assert [block.path.name for block in bundle.blocks] == ["INSTRUCTIONS.md"]
-        assert bundle.blocks[0].source_kind == "project_instruction"
-        assert "project instructions" in bundle.rendered_markdown
-        assert "project rule" not in bundle.rendered_markdown
+        legacy = workspace_dir / ".minicode"
+        (legacy / "rules").mkdir(parents=True)
+        (legacy / "INSTRUCTIONS.md").write_text("legacy instructions", encoding="utf-8")
+        (legacy / "rules" / "global.md").write_text("legacy rule", encoding="utf-8")
+        (workspace_dir / "WORKFLOW.md").write_text("project instructions", encoding="utf-8")
+        excluded = load_project_guideline_bundle(workspace_dir, include_user_instructions=False)
+        assert excluded.blocks == ()
+        bundle = load_project_guideline_bundle(workspace_dir, include_user_instructions=False,
+            project_doc_fallback_filenames=["WORKFLOW.md"])
+        assert [block.path.name for block in bundle.blocks] == ["WORKFLOW.md"]
+        assert bundle.rendered_markdown == "project instructions"
 
 
 def test_guideline_bundle_loads_nested_instructions_root_to_cwd() -> None:
@@ -74,16 +75,16 @@ def test_guideline_bundle_loads_nested_instructions_root_to_cwd() -> None:
         nested.mkdir(parents=True)
         (project_root / ".minicode").mkdir()
         (nested / ".minicode").mkdir()
-        (project_root / ".minicode" / "INSTRUCTIONS.md").write_text("root instructions", encoding="utf-8")
-        (nested / ".minicode" / "INSTRUCTIONS.local.md").write_text("nested instructions", encoding="utf-8")
+        (project_root / "AGENTS.md").write_text("root instructions", encoding="utf-8")
+        (nested / "AGENTS.override.md").write_text("nested instructions", encoding="utf-8")
 
         project_blocks = _project_blocks(
             load_project_guideline_bundle(workspace_dir=nested)
         )
 
         assert [block.path for block in project_blocks] == [
-            project_root / ".minicode" / "INSTRUCTIONS.md",
-            nested / ".minicode" / "INSTRUCTIONS.local.md",
+            project_root / "AGENTS.md",
+            nested / "AGENTS.override.md",
         ]
 
 
@@ -96,48 +97,35 @@ def test_instruction_walk_stops_at_project_root() -> None:
         (project_root / ".git").mkdir()
         (parent / ".minicode").mkdir()
         (project_root / ".minicode").mkdir()
-        (parent / ".minicode" / "INSTRUCTIONS.md").write_text("outside instructions", encoding="utf-8")
-        (project_root / ".minicode" / "INSTRUCTIONS.md").write_text("repo instructions", encoding="utf-8")
+        (parent / "AGENTS.md").write_text("outside instructions", encoding="utf-8")
+        (project_root / "AGENTS.md").write_text("repo instructions", encoding="utf-8")
 
         project_blocks = _project_blocks(
             load_project_guideline_bundle(workspace_dir=nested)
         )
         paths = [block.path for block in project_blocks]
 
-        assert parent / ".minicode" / "INSTRUCTIONS.md" not in paths
-        assert project_root / ".minicode" / "INSTRUCTIONS.md" in paths
+        assert parent / "AGENTS.md" not in paths
+        assert project_root / "AGENTS.md" in paths
 
 
-def test_native_managed_user_and_project_instructions_exclude_recursive_legacy_rules(monkeypatch) -> None:
-    with _workspace_tmp_dir() as temp_dir:
-        root = Path(temp_dir)
-        managed = root / "managed"
-        user = root / "user" / ".minicode"
-        workspace = root / "workspace"
-        (managed / "rules" / "nested").mkdir(parents=True)
-        (user / "rules" / "nested").mkdir(parents=True)
-        workspace.mkdir()
-        (managed / "INSTRUCTIONS.md").write_text("managed instructions", encoding="utf-8")
-        (managed / "rules" / "nested" / "policy.md").write_text(
-            "managed rule", encoding="utf-8"
-        )
-        (user / "INSTRUCTIONS.md").write_text("user instructions", encoding="utf-8")
-        (user / "rules" / "nested" / "style.md").write_text(
-            "user rule", encoding="utf-8"
-        )
-        (workspace / ".minicode").mkdir()
-        (workspace / ".minicode" / "INSTRUCTIONS.md").write_text("project instructions", encoding="utf-8")
+def test_native_user_and_project_instructions_exclude_managed_and_recursive_legacy_rules(monkeypatch) -> None:
+    with _workspace_tmp_dir() as root:
+        managed, user, workspace = root / "managed", root / "user", root / "workspace"
+        for base in (managed, user, workspace / ".minicode"):
+            (base / "rules" / "nested").mkdir(parents=True)
+            (base / "INSTRUCTIONS.md").write_text("legacy instructions", encoding="utf-8")
+            (base / "rules" / "nested" / "style.md").write_text("legacy rule", encoding="utf-8")
+        (managed / "AGENTS.md").write_text("managed file is not a native provider", encoding="utf-8")
+        (user / "AGENTS.md").write_text(" user instructions ", encoding="utf-8")
+        (workspace / "AGENTS.md").write_text(" project instructions ", encoding="utf-8")
         monkeypatch.setattr(instruction_discovery, "_get_managed_minicode_dir", lambda: managed)
         monkeypatch.setattr(instruction_discovery, "get_minicode_config_home_dir", lambda: user)
         instruction_discovery.clear_guideline_cache()
-
-        blocks = load_project_guideline_bundle(workspace_dir=workspace).blocks
-        owned_blocks = [block for block in blocks if root in block.path.parents]
-        kinds = [block.source_kind for block in owned_blocks]
-
-        assert kinds == ["managed_instruction", "user_instruction", "project_instruction"]
-        assert "managed rule" not in "\n".join(block.content for block in owned_blocks)
-        assert "user rule" not in "\n".join(block.content for block in owned_blocks)
+        bundle = load_project_guideline_bundle(workspace)
+        assert [block.source_kind for block in bundle.blocks] == ["user_instruction", "project_instruction"]
+        assert [block.path for block in bundle.blocks] == [user / "AGENTS.md", workspace / "AGENTS.md"]
+        assert bundle.rendered_markdown == "user instructions\n\n--- project-doc ---\n\n project instructions "
 
 
 def test_guideline_bundle_prefers_local_instruction_override() -> None:
@@ -145,15 +133,15 @@ def test_guideline_bundle_prefers_local_instruction_override() -> None:
         workspace_dir = Path(temp_dir)
         minicode_dir = workspace_dir / ".minicode"
         minicode_dir.mkdir()
-        (minicode_dir / "INSTRUCTIONS.md").write_text("base instructions", encoding="utf-8")
-        (minicode_dir / "INSTRUCTIONS.local.md").write_text(
+        (workspace_dir / "AGENTS.md").write_text("base instructions", encoding="utf-8")
+        (workspace_dir / "AGENTS.override.md").write_text(
             "override instructions", encoding="utf-8"
         )
 
         bundle = load_project_guideline_bundle(workspace_dir=workspace_dir)
         project_blocks = _project_blocks(bundle)
 
-        assert [block.path.name for block in project_blocks] == ["INSTRUCTIONS.local.md"]
+        assert [block.path.name for block in project_blocks] == ["AGENTS.override.md"]
         assert "override instructions" in bundle.rendered_markdown
         assert "base instructions" not in bundle.rendered_markdown
 
@@ -164,7 +152,7 @@ def test_guideline_bundle_supports_additional_directories() -> None:
         extra_dir = workspace_dir / "packages" / "feature-a"
         extra_dir.mkdir(parents=True)
         (extra_dir / ".minicode").mkdir()
-        (extra_dir / ".minicode" / "INSTRUCTIONS.md").write_text("feature guidance", encoding="utf-8")
+        (extra_dir / "AGENTS.md").write_text("feature guidance", encoding="utf-8")
 
         bundle = load_project_guideline_bundle(
             workspace_dir=workspace_dir,
@@ -173,7 +161,7 @@ def test_guideline_bundle_supports_additional_directories() -> None:
         project_blocks = _project_blocks(bundle)
 
         assert len(project_blocks) == 1
-        assert project_blocks[0].path == extra_dir / ".minicode" / "INSTRUCTIONS.md"
+        assert project_blocks[0].path == extra_dir / "AGENTS.md"
         assert project_blocks[0].scope == str(extra_dir)
 
 
@@ -181,7 +169,7 @@ def test_guideline_bundle_cache_invalidates_when_files_change() -> None:
     with _workspace_tmp_dir() as temp_dir:
         workspace_dir = Path(temp_dir)
         (workspace_dir / ".minicode").mkdir()
-        guideline_path = workspace_dir / ".minicode" / "INSTRUCTIONS.md"
+        guideline_path = workspace_dir / "AGENTS.md"
         guideline_path.write_text("first guidance", encoding="utf-8")
 
         first = load_project_guideline_bundle(workspace_dir=workspace_dir)
@@ -196,7 +184,7 @@ def test_guideline_bundle_cache_invalidates_when_files_change() -> None:
 def test_guideline_include_skips_non_text_files() -> None:
     with _workspace_tmp_dir() as workspace_dir:
         (workspace_dir / ".minicode").mkdir()
-        (workspace_dir / ".minicode" / "INSTRUCTIONS.md").write_text(
+        (workspace_dir / "AGENTS.md").write_text(
             "root guidance\n@../payload.pdf",
             encoding="utf-8",
         )
@@ -209,39 +197,20 @@ def test_guideline_include_skips_non_text_files() -> None:
         assert all(block.path.name != "payload.pdf" for block in bundle.blocks)
 
 
-def test_guideline_hooks_receive_include_parent_and_compact_reason(
-    monkeypatch,
-) -> None:
+def test_raw_at_references_and_compact_load_do_not_create_hooks() -> None:
     with _workspace_tmp_dir() as workspace_dir:
-        (workspace_dir / ".minicode").mkdir()
-        root = workspace_dir / ".minicode" / "INSTRUCTIONS.md"
-        child = workspace_dir / ".minicode" / "child.md"
+        root, child = workspace_dir / "AGENTS.md", workspace_dir / "child.md"
         root.write_text("root\n@child.md", encoding="utf-8")
-        child.write_text("child", encoding="utf-8")
-        calls: list[dict[str, str]] = []
-
-        def capture(path, source_kind, **kwargs) -> None:
-            calls.append({"path": str(path), "source_kind": source_kind, **kwargs})
-            return True
-
+        child.write_text("child content must not be loaded", encoding="utf-8")
         class Owner:
-            pass
-
-        owner = Owner()
-
-        monkeypatch.setattr(instruction_discovery, "_schedule_instructions_loaded_hook", capture)
-        instruction_discovery.clear_guideline_cache()
-        load_project_guideline_bundle(
-            workspace_dir=workspace_dir,
-            load_reason="compact",
-            hook_manager=owner,
-        )
-
-        root_call = next(call for call in calls if call["path"] == str(root))
-        child_call = next(call for call in calls if call["path"] == str(child))
-        assert root_call["load_reason"] == "compact"
-        assert child_call["load_reason"] == ""
-        assert child_call["parent_file_path"] == str(root)
+            async def run_instructions_loaded(self, **kwargs):
+                raise AssertionError("Native instruction discovery has no InstructionsLoaded hook")
+            def _track_async_task(self, *args):
+                raise AssertionError("No task may be scheduled")
+        bundle = load_project_guideline_bundle(workspace_dir, load_reason="compact",
+            hook_manager=Owner(), include_user_instructions=False)
+        assert bundle.rendered_markdown == "root\n@child.md"
+        assert [block.path for block in bundle.blocks] == [root]
 
 
 def test_legacy_rules_remain_excluded_even_when_a_touched_path_matches() -> None:
@@ -301,28 +270,15 @@ def test_cached_guidelines_do_not_emit_a_non_native_instructions_loaded_hook(tmp
     assert "Keep the source contract" in load_project_guidelines(tmp_path)
 
 
-def test_legacy_conditional_import_graph_is_not_implicitly_loaded(tmp_path, monkeypatch):
+def test_legacy_conditional_import_graph_is_not_implicitly_loaded(tmp_path):
     workspace = tmp_path / "repo"
     rules = workspace / ".minicode" / "rules"
     rules.mkdir(parents=True)
     (workspace / ".git").mkdir()
-    root = rules / "python.md"
-    root.write_text("---\npaths: src/**/*.py\n---\npython root\n@shared.txt\n@nested.md\n@../../../outside.txt", encoding="utf-8")
+    (rules / "python.md").write_text("---\npaths: src/**/*.py\n---\npython root\n@shared.txt\n@nested.md\n@../../../outside.txt", encoding="utf-8")
     (rules / "shared.txt").write_text("shared constraint\n@python.md", encoding="utf-8")
     (rules / "nested.md").write_text("---\npaths: frontend/**/*.ts\n---\nnot a Python constraint", encoding="utf-8")
     (tmp_path / "outside.txt").write_text("must not enter model context", encoding="utf-8")
-    calls = []
-
-    def capture(path, source_kind, **kwargs):
-        calls.append((path, kwargs))
-        return True
-
-    monkeypatch.setattr(instruction_discovery, "_schedule_instructions_loaded_hook", capture)
-    initial = load_project_guidelines(workspace)
-    target = workspace / "src" / "module.py"
-    matched = load_matching_project_rules(workspace, [target])
-
-    assert "python root" not in initial and "shared constraint" not in initial
-    assert matched == ""
-    assert "must not enter model context" not in initial
-    assert not any(path == rules / "shared.txt" for path, _ in calls)
+    bundle = load_project_guideline_bundle(workspace, include_user_instructions=False)
+    assert bundle.blocks == ()
+    assert load_matching_project_rules(workspace, [workspace / "src" / "module.py"]) == ""

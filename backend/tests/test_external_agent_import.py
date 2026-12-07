@@ -183,7 +183,9 @@ async def test_detect_select_import_reaches_native_consumers_without_modifying_s
     assert agent.effort == "xhigh" and agent.permission_mode == "plan"
     assert not agent.model and not agent.tools
     from backend.commands.catalog import get_file_command_catalog
-    assert any(command["command"] == "review" and "Review $ARGUMENTS" in command["template"] for command in get_file_command_catalog(project, resolve_active_workspace=False))
+    assert get_file_command_catalog(project, resolve_active_workspace=False) == []
+    imported_command = next(item for item in detected["items"] if item["item_type"] == "commands")
+    assert "Review $ARGUMENTS" in Path(imported_command["target_path"]).read_text()
     from backend.mcp.config_file import read_mcp_config
     assert read_mcp_config(service.state_dir / ".mcp.json")["servers"][0]["name"] == "fixture-server"
     from backend.hooks.discovery import discover_hook_snapshot

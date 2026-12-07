@@ -136,8 +136,9 @@ def test_template_slash_expands_prompt_with_extra_context(tmp_path, monkeypatch)
     assert {key: review[key] for key in ("mode", "cwd", "gitRoot")} == {
         "mode": "uncommitted", "cwd": str(workspace), "gitRoot": str(workspace),
     }
-    assert review["isolated_review_policy"]["approval_policy"] == "never"
-    assert review["isolated_review_policy"]["disable_collab"] is True
+    assert "isolated_review_policy" not in review
+    assert "Review the current code changes (staged, unstaged, and untracked files) and provide concise, actionable feedback in a normal Markdown response." in next_content
+    assert set(review) == {"mode", "cwd", "gitRoot"}
 
 
 def test_skill_dir_token_expands_without_warning() -> None:
@@ -398,11 +399,6 @@ def test_legacy_file_command_roots_are_not_registered_as_native_slashes(
     nested.mkdir(parents=True)
     (project / ".git").mkdir()
     monkeypatch.setenv("MINICODE_CONFIG_DIR", str(user_root))
-    monkeypatch.setattr(
-        command_catalog,
-        "_get_managed_minicode_dir",
-        lambda: managed_root,
-    )
     managed = _write_file_command(
         managed_root / "commands",
         "audit",
@@ -431,11 +427,6 @@ def test_legacy_file_command_hard_links_do_not_publish_native_slashes(
     managed_root = tmp_path / "managed"
     user_root = tmp_path / "user-minicode"
     monkeypatch.setenv("MINICODE_CONFIG_DIR", str(user_root))
-    monkeypatch.setattr(
-        command_catalog,
-        "_get_managed_minicode_dir",
-        lambda: managed_root,
-    )
     original = _write_file_command(
         managed_root / "commands",
         "managed-name",
@@ -480,11 +471,6 @@ def test_worktree_does_not_import_legacy_main_repo_slashes(
         "main repo fallback",
     )
     monkeypatch.setenv("MINICODE_CONFIG_DIR", str(tmp_path / "user-minicode"))
-    monkeypatch.setattr(
-        command_catalog,
-        "_get_managed_minicode_dir",
-        lambda: tmp_path / "managed",
-    )
 
     commands = get_file_command_catalog(worktree)
 

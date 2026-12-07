@@ -462,34 +462,6 @@ async def _handle_status(
     return True, ""
 
 
-async def _handle_effort(
-    ws: "WebSocketSession", arg: str, attachments: Any
-) -> tuple[bool, str]:
-    _ = attachments
-    tokens = _split_args(arg)
-    if not tokens:
-        await _emit_usage_warning(ws, "effort", "Usage: /effort [none|minimal|low|medium|high|xhigh|max|ultra]")
-        return True, ""
-    effort = _normalize_effort(tokens[0])
-    if effort is None:
-        await _emit_usage_warning(ws, "effort", "Usage: /effort [none|minimal|low|medium|high|xhigh|max|ultra]")
-        return True, ""
-    # The canonical handler resolves the target conversation's selected model,
-    # validates its declared effort levels and emits the actual outcome.
-    handled = await _dispatch_command(
-        ws,
-        "llm.config.set",
-        {
-            "reasoning_effort": effort,
-            "source": "slash:/effort",
-        },
-    )
-    if not handled:
-        await _emit_command_unavailable(ws, "effort")
-        return True, ""
-    return True, ""
-
-
 async def _handle_usage(
     ws: "WebSocketSession", arg: str, attachments: Any
 ) -> tuple[bool, str]:
@@ -1638,7 +1610,6 @@ _LOCAL_COMMAND_HANDLERS: dict[str, SlashHandler] = {
     "plan": _handle_plan,
     "new": _handle_new,
     "clear": _handle_clear,
-    "effort": _handle_effort,
     "permissions": _handle_permissions,
     "memory": _handle_memory,
     "archive": _handle_archive,

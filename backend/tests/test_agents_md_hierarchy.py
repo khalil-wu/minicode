@@ -35,33 +35,23 @@ def _agent_blocks(bundle):
     return [b for b in bundle.blocks if b.source_kind == "project_instruction"]
 
 
-def test_guideline_change_metadata_covers_instructions_rules_and_imports(tmp_path: Path):
-    agents = tmp_path / ".minicode" / "INSTRUCTIONS.md"
-    agents.parent.mkdir()
-    agents.write_text("Project instructions", encoding="utf-8")
+def test_guideline_change_metadata_tracks_native_files_and_explicit_fallbacks(tmp_path: Path):
+    agents = tmp_path / "AGENTS.md"
+    imported = tmp_path / "shared-instructions.txt"
+    agents.write_text("@shared-instructions.txt", encoding="utf-8")
+    imported.write_text("Shared instructions", encoding="utf-8")
     rule = tmp_path / ".minicode" / "rules" / "python.md"
     rule.parent.mkdir(parents=True)
     rule.write_text("Python rules", encoding="utf-8")
-    imported = tmp_path / "shared-instructions.txt"
-    imported.write_text("Shared instructions", encoding="utf-8")
-    agents.write_text("@../shared-instructions.txt", encoding="utf-8")
-
-    load_project_guideline_bundle(workspace_dir=tmp_path)
-
-    assert guideline_change_metadata(agents) == {
-        "path": str(agents.resolve()),
-        "source_kind": "direct",
-    }
-    assert guideline_change_metadata(rule) == {
-        "path": str(rule.resolve()),
-        "source_kind": "direct",
-    }
-    assert guideline_change_metadata(imported) == {
-        "path": str(imported.resolve()),
-        "source_kind": "import",
-        "parent_path": str(agents.resolve()),
-    }
+    load_project_guideline_bundle(tmp_path, include_user_instructions=False)
+    assert guideline_change_metadata(agents) == {"path": str(agents.resolve()), "source_kind": "direct"}
+    assert guideline_change_metadata(rule) is None
+    assert guideline_change_metadata(imported) is None
     assert guideline_change_metadata(tmp_path / "README.md") is None
+    agents.unlink()
+    load_project_guideline_bundle(tmp_path, include_user_instructions=False,
+        project_doc_fallback_filenames=["shared-instructions.txt"])
+    assert guideline_change_metadata(imported) == {"path": str(imported.resolve()), "source_kind": "direct"}
 
 
 def test_find_project_root_stops_at_git_marker():
@@ -89,11 +79,11 @@ def test_hierarchical_instructions_merge_root_first():
         root = Path(tmp).resolve()
         (root / ".git").mkdir()
         (root / ".minicode").mkdir()
-        (root / ".minicode" / "INSTRUCTIONS.md").write_text("ROOT level guidance", encoding="utf-8")
+        (root / "AGENTS.md").write_text("ROOT level guidance", encoding="utf-8")
         sub = root / "pkg" / "service"
         sub.mkdir(parents=True)
         (sub / ".minicode").mkdir()
-        (sub / ".minicode" / "INSTRUCTIONS.md").write_text("SERVICE level guidance", encoding="utf-8")
+        (sub / "AGENTS.md").write_text("SERVICE level guidance", encoding="utf-8")
 
         bundle = load_project_guideline_bundle(workspace_dir=sub)
         blocks = _agent_blocks(bundle)
@@ -107,8 +97,8 @@ def test_local_instruction_override_takes_precedence_over_default():
         root = Path(tmp).resolve()
         (root / ".git").mkdir()
         (root / ".minicode").mkdir()
-        (root / ".minicode" / "INSTRUCTIONS.md").write_text("default content", encoding="utf-8")
-        (root / ".minicode" / "INSTRUCTIONS.local.md").write_text("OVERRIDE content", encoding="utf-8")
+        (root / "AGENTS.md").write_text("default content", encoding="utf-8")
+        (root / "AGENTS.override.md").write_text("OVERRIDE content", encoding="utf-8")
 
         bundle = load_project_guideline_bundle(workspace_dir=root)
         blocks = _agent_blocks(bundle)
@@ -122,7 +112,7 @@ def test_project_instruction_total_byte_cap():
         root = Path(tmp).resolve()
         (root / ".git").mkdir()
         (root / ".minicode").mkdir()
-        (root / ".minicode" / "INSTRUCTIONS.md").write_text("X" * (INSTRUCTIONS_MAX_BYTES + 5000), encoding="utf-8")
+        (root / "AGENTS.md").write_text("X" * (INSTRUCTIONS_MAX_BYTES + 5000), encoding="utf-8")
 
         bundle = load_project_guideline_bundle(workspace_dir=root)
         block = _agent_blocks(bundle)[0]
@@ -139,8 +129,8 @@ def test_configured_project_root_marker_controls_instruction_hierarchy():
         (root / ".workspace-root").write_text("", encoding="utf-8")
         (root / ".minicode").mkdir()
         (sub / ".minicode").mkdir()
-        (root / ".minicode" / "INSTRUCTIONS.md").write_text("ROOT guidance", encoding="utf-8")
-        (sub / ".minicode" / "INSTRUCTIONS.md").write_text("SUB guidance", encoding="utf-8")
+        (root / "AGENTS.md").write_text("ROOT guidance", encoding="utf-8")
+        (sub / "AGENTS.md").write_text("SUB guidance", encoding="utf-8")
 
         bundle = load_project_guideline_bundle(
             workspace_dir=sub,
@@ -149,8 +139,8 @@ def test_configured_project_root_marker_controls_instruction_hierarchy():
 
         blocks = _agent_blocks(bundle)
         assert [block.path for block in blocks] == [
-            root / ".minicode" / "INSTRUCTIONS.md",
-            sub / ".minicode" / "INSTRUCTIONS.md",
+            root / "AGENTS.md",
+            sub / "AGENTS.md",
         ]
 
 
@@ -161,8 +151,8 @@ def test_empty_project_root_markers_disable_parent_traversal():
         sub.mkdir(parents=True)
         (root / ".minicode").mkdir()
         (sub / ".minicode").mkdir()
-        (root / ".minicode" / "INSTRUCTIONS.md").write_text("ROOT guidance", encoding="utf-8")
-        (sub / ".minicode" / "INSTRUCTIONS.md").write_text("SUB guidance", encoding="utf-8")
+        (root / "AGENTS.md").write_text("ROOT guidance", encoding="utf-8")
+        (sub / "AGENTS.md").write_text("SUB guidance", encoding="utf-8")
 
         bundle = load_project_guideline_bundle(
             workspace_dir=sub,
@@ -170,7 +160,7 @@ def test_empty_project_root_markers_disable_parent_traversal():
         )
 
         blocks = _agent_blocks(bundle)
-        assert [block.path for block in blocks] == [sub / ".minicode" / "INSTRUCTIONS.md"]
+        assert [block.path for block in blocks] == [sub / "AGENTS.md"]
 
 
 def test_agents_md_is_loaded_root_first_without_minicode_wrapper(tmp_path):
@@ -193,27 +183,20 @@ def test_agents_md_is_loaded_root_first_without_minicode_wrapper(tmp_path):
     )
 
 
-def test_root_agents_imports_remain_available_from_nested_cwd(tmp_path):
+def test_root_agents_at_references_remain_raw_from_nested_cwd(tmp_path):
     root = tmp_path / "repo"
     nested = root / "pkg" / "service"
     nested.mkdir(parents=True)
     (root / ".git").mkdir()
-    (root / "AGENTS.md").write_text(
-        "@docs/workflow.md\n@../outside.md", encoding="utf-8"
-    )
+    raw = "@docs/workflow.md\n@../outside.md"
+    (root / "AGENTS.md").write_text(raw, encoding="utf-8")
     shared = root / "docs" / "workflow.md"
     shared.parent.mkdir()
     shared.write_text("shared project workflow", encoding="utf-8")
     (tmp_path / "outside.md").write_text("outside project", encoding="utf-8")
-
-    bundle = load_project_guideline_bundle(workspace_dir=nested)
-
-    assert [block.path for block in bundle.blocks if block.source_kind == "project_instruction"] == [
-        root / "AGENTS.md",
-        shared,
-    ]
-    assert "shared project workflow" in bundle.rendered_markdown
-    assert "outside project" not in bundle.rendered_markdown
+    bundle = load_project_guideline_bundle(nested, include_user_instructions=False)
+    assert [block.path for block in bundle.blocks] == [root / "AGENTS.md"]
+    assert bundle.rendered_markdown == raw
 
 
 def test_native_agents_override_takes_precedence_over_legacy_minicode_instructions(tmp_path):
@@ -295,7 +278,7 @@ def test_project_doc_max_bytes_zero_disables_project_instructions():
         root = Path(tmp).resolve()
         (root / ".git").mkdir()
         (root / ".minicode").mkdir()
-        (root / ".minicode" / "INSTRUCTIONS.md").write_text("must not load", encoding="utf-8")
+        (root / "AGENTS.md").write_text("must not load", encoding="utf-8")
 
         bundle = load_project_guideline_bundle(
             workspace_dir=root,
@@ -310,7 +293,7 @@ def test_project_doc_truncation_uses_raw_bytes_and_lossy_utf8():
         root = Path(tmp).resolve()
         (root / ".git").mkdir()
         (root / ".minicode").mkdir()
-        (root / ".minicode" / "INSTRUCTIONS.md").write_bytes(b" A\xffB ")
+        (root / "AGENTS.md").write_bytes(b" A\xffB ")
 
         bundle = load_project_guideline_bundle(
             workspace_dir=root,
@@ -328,8 +311,8 @@ def test_instruction_discovery_resolves_symlink_paths(tmp_path):
     (physical / ".git").mkdir()
     (physical / ".minicode").mkdir()
     (nested / ".minicode").mkdir()
-    (physical / ".minicode" / "INSTRUCTIONS.md").write_text("root", encoding="utf-8")
-    (nested / ".minicode" / "INSTRUCTIONS.md").write_text("nested", encoding="utf-8")
+    (physical / "AGENTS.md").write_text("root", encoding="utf-8")
+    (nested / "AGENTS.md").write_text("nested", encoding="utf-8")
     logical = tmp_path / "logical-repo"
     try:
         logical.symlink_to(physical, target_is_directory=True)
@@ -339,8 +322,8 @@ def test_instruction_discovery_resolves_symlink_paths(tmp_path):
     bundle = load_project_guideline_bundle(workspace_dir=logical / "pkg")
 
     assert [block.path for block in _agent_blocks(bundle)] == [
-        physical / ".minicode" / "INSTRUCTIONS.md",
-        physical / "pkg" / ".minicode" / "INSTRUCTIONS.md",
+        logical / "AGENTS.md",
+        logical / "pkg" / "AGENTS.md",
     ]
 
 
@@ -413,8 +396,8 @@ def test_no_git_project_uses_cwd_only():
         # both should load, root-first.
         (base / ".minicode").mkdir()
         (sub / ".minicode").mkdir()
-        (base / ".minicode" / "INSTRUCTIONS.md").write_text("BASE guidance", encoding="utf-8")
-        (sub / ".minicode" / "INSTRUCTIONS.md").write_text("SUB guidance", encoding="utf-8")
+        (base / "AGENTS.md").write_text("BASE guidance", encoding="utf-8")
+        (sub / "AGENTS.md").write_text("SUB guidance", encoding="utf-8")
 
         bundle = load_project_guideline_bundle(workspace_dir=sub)
         md = bundle.rendered_markdown

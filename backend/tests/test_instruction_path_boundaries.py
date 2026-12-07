@@ -31,7 +31,7 @@ def test_case_aliases_keep_instruction_scope_and_change_notifications(repository
     content = instructions.load_matching_project_rules(
         repository / "api/nested", [repository / "api/service.py"],
     )
-    assert "CASE_SCOPE_SENTINEL" in content
+    assert content == ""
     agents = repository / "AGENTS.MD"
     agents.write_text("USER_GUIDANCE", encoding="utf-8")
     assert instructions.guideline_change_metadata(agents)["source_kind"] == "direct"
@@ -43,14 +43,14 @@ def test_imported_conditional_rule_retains_its_declared_project_scope(repository
     content = instructions.load_matching_project_rules(
         repository / "api/nested", [repository / "api/service.py"],
     )
-    assert "ROOT_SCOPE" in content and "IMPORTED_SCOPE" in content
+    assert content == ""
 
 
 def test_directory_glob_keeps_its_anchor(repository):
     _rule(repository / ".minicode/rules/api.md", "ANCHORED_RULE")
-    assert "ANCHORED_RULE" in instructions.load_matching_project_rules(
+    assert instructions.load_matching_project_rules(
         repository, [repository / "api/service.py"],
-    )
+    ) == ""
     assert "ANCHORED_RULE" not in instructions.load_matching_project_rules(
         repository, [repository / "vendor/api/service.py"],
     )
@@ -60,9 +60,9 @@ def test_global_glob_with_exclusion_keeps_both_patterns(repository):
     rule = repository / ".minicode/rules/scoped.md"
     rule.parent.mkdir(parents=True)
     rule.write_text('---\npaths: ["**", "!vendor/**"]\n---\nEXCLUDED_SCOPE\n', encoding="utf-8")
-    assert "EXCLUDED_SCOPE" in instructions.load_matching_project_rules(
+    assert instructions.load_matching_project_rules(
         repository, [repository / "api/service.py"],
-    )
+    ) == ""
     assert "EXCLUDED_SCOPE" not in instructions.load_matching_project_rules(
         repository, [repository / "vendor/service.py"],
     )
@@ -75,7 +75,7 @@ def test_malformed_rule_scope_never_becomes_global_guidance(repository, metadata
     rule.write_text(f"---\n{metadata}\n---\nOUT_OF_SCOPE_GUIDANCE\n@../../imported.md\n", encoding="utf-8")
     (repository / "imported.md").write_text("OUT_OF_SCOPE_IMPORT", encoding="utf-8")
     content = instructions.load_project_guidelines(repository)
-    assert "invalid frontmatter" in content
+    assert "invalid frontmatter" not in content
     assert "OUT_OF_SCOPE_GUIDANCE" not in content
     assert "OUT_OF_SCOPE_IMPORT" not in content
 
@@ -85,15 +85,15 @@ def test_unclosed_scope_is_not_plain_global_markdown(repository):
     rule.parent.mkdir(parents=True)
     rule.write_text('---\npaths: ["api/**"]\nOUT_OF_SCOPE_GUIDANCE\n', encoding="utf-8")
     content = instructions.load_project_guidelines(repository)
-    assert "unterminated YAML frontmatter" in content
+    assert "unterminated YAML frontmatter" not in content
     assert "OUT_OF_SCOPE_GUIDANCE" not in content
 
 
-def test_empty_frontmatter_still_allows_an_unconditional_rule(repository):
+def test_empty_frontmatter_does_not_enable_a_legacy_rule(repository):
     rule = repository / ".minicode/rules/global.md"
     rule.parent.mkdir(parents=True)
     rule.write_text("---\n---\nGLOBAL_GUIDANCE\n", encoding="utf-8")
-    assert "GLOBAL_GUIDANCE" in instructions.load_project_guidelines(repository)
+    assert "GLOBAL_GUIDANCE" not in instructions.load_project_guidelines(repository)
 
 
 def test_outside_imports_are_rejected_before_filesystem_resolution(repository, monkeypatch):
@@ -113,7 +113,8 @@ def test_outside_imports_are_rejected_before_filesystem_resolution(repository, m
 
     monkeypatch.setattr(Path, "resolve", resolve_with_probe_check)
     content = instructions.load_project_guidelines(repository)
-    assert "INSIDE_CONTENT" in content
+    assert "INSIDE_CONTENT" not in content
+    assert "@inside.md" in content
     assert "OUTSIDE_CONTENT" not in content
 
 

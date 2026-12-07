@@ -1636,16 +1636,11 @@ class ContextBuilder:
                     if warnings
                     else None
                 )
-            inherited_user = self._inherited_user_instructions.strip()
-            project_md = bundle.rendered_markdown.strip()
-            if inherited_user and project_md:
-                project_body = project_md.removeprefix("# Project Guidelines & Memory").strip()
-                if inherited_user.startswith("# Project Guidelines & Memory"):
-                    return f"\n\n{inherited_user}\n\n{project_body}" if project_body else f"\n\n{inherited_user}"
-                return f"\n\n# Project Guidelines & Memory\n{inherited_user}\n\n{project_body}" if project_body else f"\n\n{inherited_user}"
-            if inherited_user:
-                return f"\n\n{inherited_user}" if not inherited_user.startswith("\n") else inherited_user
-            return bundle.rendered_markdown
+            inherited_user = self._inherited_user_instructions
+            project_text = bundle.rendered_markdown
+            if inherited_user and project_text:
+                return inherited_user + instruction_discovery.AGENTS_MD_SEPARATOR + project_text
+            return inherited_user or project_text
 
         if getattr(instruction_discovery.load_project_guidelines, "__module__", "") != instruction_discovery.__name__:
             return instruction_discovery.load_project_guidelines(
@@ -1668,10 +1663,10 @@ class ContextBuilder:
         )
         user_blocks = [
             block for block in getattr(bundle, "blocks", ())
-            if getattr(block, "source_kind", "") in {"managed_instruction", "managed_rule", "user_instruction", "user_rule"}
+            if getattr(block, "source_kind", "") == "user_instruction"
         ]
         self._last_host_user_instructions = (
-            "\n\n# Project Guidelines & Memory\n" + "\n\n".join(block.to_markdown() for block in user_blocks)
+            "\n\n".join(block.content for block in user_blocks)
             if user_blocks
             else ""
         )

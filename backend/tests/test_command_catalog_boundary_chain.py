@@ -40,6 +40,8 @@ async def test_catalog_read_reuses_published_context_but_dispatch_rebinds_curren
 
 @pytest.mark.asyncio
 async def test_slow_file_command_scan_yields_and_keeps_the_requested_workspace(tmp_path, monkeypatch):
+    monkeypatch.setattr("backend.commands.catalog._file_command_sources", lambda root:
+        [(root / ".minicode" / "commands", "project", False)] if root is not None else [])
     from backend.commands.catalog import get_enabled_composer_command_catalog
     from backend.ws.handlers.misc import handle_commands_list
 
@@ -77,6 +79,8 @@ async def test_slow_file_command_scan_yields_and_keeps_the_requested_workspace(t
 
 @pytest.mark.asyncio
 async def test_ws_command_uses_its_workspace_and_replay_retains_accepted_template(tmp_path, monkeypatch):
+    monkeypatch.setattr("backend.commands.catalog._file_command_sources", lambda root:
+        [(root / ".minicode" / "commands", "project", False)] if root is not None else [])
     a, b = tmp_path / "workspace-a", tmp_path / "workspace-b"
     for root, body in ((a, "A owned prompt"), (b, "B foreign prompt")):
         directory = root / ".minicode" / "commands"
@@ -84,7 +88,6 @@ async def test_ws_command_uses_its_workspace_and_replay_retains_accepted_templat
         (root / ".git").mkdir()
         (directory / "owned.md").write_text(body, encoding="utf-8")
     monkeypatch.setenv("MINICODE_CONFIG_DIR", str(tmp_path / "config"))
-    monkeypatch.setattr("backend.commands.catalog._get_managed_minicode_dir", lambda: tmp_path / "managed")
     monkeypatch.setattr("backend.commands.catalog.get_explicit_active_workspace_root", lambda: b)
     session, conversation, _ = session_for(tmp_path, monkeypatch)
     session.conversation_repo.update_workspace_binding(conversation.id, workspace_root=str(a), execution_cwd=str(a))
@@ -116,13 +119,14 @@ async def test_ws_command_uses_its_workspace_and_replay_retains_accepted_templat
 
 @pytest.mark.asyncio
 async def test_command_preparation_keeps_context_prefix_and_original_display(tmp_path, monkeypatch):
+    monkeypatch.setattr("backend.commands.catalog._file_command_sources", lambda root:
+        [(root / ".minicode" / "commands", "project", False)] if root is not None else [])
     root = tmp_path / "command-workspace"
     directory = root / ".minicode" / "commands"
     directory.mkdir(parents=True)
     (root / ".git").mkdir()
     (directory / "owned.md").write_text("Prepared $ARGUMENTS", encoding="utf-8")
     monkeypatch.setenv("MINICODE_CONFIG_DIR", str(tmp_path / "config"))
-    monkeypatch.setattr("backend.commands.catalog._get_managed_minicode_dir", lambda: tmp_path / "managed")
     session, conversation, _ = session_for(tmp_path, monkeypatch)
     session.conversation_repo.update_workspace_binding(conversation.id, workspace_root=str(root), execution_cwd=str(root))
     monkeypatch.setattr(session, "_ensure_extension_commands_for_conversation", AsyncMock(return_value=None))
