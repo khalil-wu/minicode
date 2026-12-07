@@ -519,7 +519,7 @@ async def test_real_create_dispatch_projects_fixed_cwd_without_project_membershi
         await _release_session(session)
 
 
-def test_real_pipe_selected_shell_input_keeps_cwd_variables_and_restart_shell(tmp_path, trusted_ledger):
+def test_real_native_terminal_input_keeps_cwd_variables_and_restart_shell(tmp_path, trusted_ledger):
     async def verify():
         repository = ConversationRepository(tmp_path / "conversations")
         conversation = repository.create_conversation(projectless_base=str(tmp_path / "tasks"), initial_prompt="shell chain")
@@ -553,14 +553,14 @@ def test_real_pipe_selected_shell_input_keeps_cwd_variables_and_restart_shell(tm
         selected = "cmd" if os.name == "nt" else "system"
 
         async def wait_output(marker):
-            while marker not in "".join(output):
+            while not any(ending in "".join(output) for ending in (f"\n{marker}\r\n", f"\n{marker}\n")):
                 await asyncio.sleep(0.01)
 
         try:
             await handle_terminal_create(session, {"conversation_id": conversation.id, "shell": selected})
             first_id = session.active_terminal_session_id
             first = session.terminal_manager.get_session(first_id)
-            assert first.is_alive and first.terminal_mode == "pipe"
+            assert first.is_alive and first.terminal_mode == ("pipe" if os.name == "nt" else "pty")
             assert first.shell.startswith("cmd.exe") if os.name == "nt" else first.shell.startswith(os.environ.get("SHELL", "/bin/bash"))
             assert payloads[-1]["cwd"] == str(root)
             commands = "set MINICODE_SHELL_PROOF=actual-state\rcd nested\recho %MINICODE_SHELL_PROOF%\recho %CD%\recho shell-state-done\r" if os.name == "nt" else "MINICODE_SHELL_PROOF=actual-state\ncd nested\necho $MINICODE_SHELL_PROOF\npwd\necho shell-state-done\n"

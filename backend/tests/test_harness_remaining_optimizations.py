@@ -256,7 +256,10 @@ def test_two_compactions_restore_live_command_handle_cursor_and_latest_exit(tmp_
     def commands(*, include_completed, conversation_id):
         assert include_completed and conversation_id == "conv"
         return [dict(command)]
-    builder.bind_background_commands(SimpleNamespace(list_commands=commands))
+    def get_status(command_id, *, conversation_id):
+        assert command_id == "owned-command" and conversation_id == "conv"
+        return SimpleNamespace(unified_session_id=7001)
+    builder.bind_background_commands(SimpleNamespace(list_commands=commands, get_status=get_status))
     async def summarize(*args, **kwargs): return "Summary without command identifiers."
     monkeypatch.setattr(builder, "_summarize_early", summarize)
     builder.append_user("start work")
@@ -268,7 +271,8 @@ def test_two_compactions_restore_live_command_handle_cursor_and_latest_exit(tmp_
         notes = builder.export_snapshot()["persistent_notes"]
         restored = next(note["content"] for note in notes if note["kind"] == "post_compaction_structured_state")
         assert '"command_id": "owned-command"' in restored
-        assert '"next_cursor": 64' in restored
+        assert '"session_id": 7001' in restored
+        assert "next_cursor" not in restored
         assert f'"status": "{command["status"]}"' in restored
 
 

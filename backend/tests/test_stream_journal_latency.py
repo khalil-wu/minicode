@@ -58,7 +58,9 @@ def test_cold_replay_keeps_model_tool_preview_separate_from_the_public_output(tm
     owner.record_event(event)
 
     live_body = builder._history[-1].content
-    assert live_body.startswith("<persisted-output>")
+    from backend.mcp.result_projection import truncate_history_output
+    assert live_body == truncate_history_output(full, {"mode": "bytes", "limit": 10_000})
+    assert "<persisted-output>" not in live_body
     assert journal.read_events()[-1].payload["content"] == full
     assert journal.reconstruct_history()[-1]["content"] == live_body
     assert "model_content" not in event.data

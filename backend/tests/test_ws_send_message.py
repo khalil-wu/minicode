@@ -297,10 +297,7 @@ def test_ui_followup_task_real_resume_restores_persisted_tool_policy(
                 context=parent_context,
             )
             assert initial.status == "completed"
-            initial_read = await ReadArtifactTool(task_tool._artifact_store).execute(
-                {"artifact_id": initial.artifact_id, "offset": 8001, "limit": 1}, context=parent_context,
-            )
-            assert not initial_read.is_error and "resumed-result-tail" in initial_read.content
+            assert initial.artifact_id is None and "resumed-result-tail" in initial.content
             starts = [
                 payload
                 for event_type, payload in emitted
@@ -328,17 +325,14 @@ def test_ui_followup_task_real_resume_restores_persisted_tool_policy(
             )
             for _ in range(500):
                 resumed = runtime.get_subagent(subagent_id)
-                if resumed is not None and resumed.status == "completed":
+                if resumed is not None and resumed.status == "completed" and runtime.subagent_execution_is_finished(subagent_id):
                     assert resumed.session_id == session.session_id
                     assert resumed.mailbox_epoch > previous_epoch
-                    artifact_id = runtime.get_subagent_snapshot(subagent_id, include_result=True)["result"]["artifact_id"]
-                    result = await ReadArtifactTool(task_tool._artifact_store).execute(
-                        {"artifact_id": artifact_id, "offset": 8001, "limit": 1}, context=parent_context,
-                    )
-                    assert not result.is_error and "resumed-result-tail" in result.content
-                    assert task_tool._artifact_store.delete_for_conversation("conversation-1") == 2
-                    assert task_tool._artifact_store.get(initial.artifact_id) is None
-                    assert task_tool._artifact_store.get(artifact_id) is None
+                    result = runtime.get_subagent_snapshot(subagent_id, include_result=True)["result"]
+                    assert not result["artifact_id"] and raw_result.startswith(result["content"].removesuffix("..."))
+                    durable = runtime._swarm_store.get_subagent_result(subagent_id)
+                    assert durable["content"] == raw_result
+                    assert task_tool._artifact_store.delete_for_conversation("conversation-1") == 0
                     return handled, subagent_id
                 await asyncio.sleep(0.01)
             raise AssertionError(runtime.get_subagent_snapshot(subagent_id, include_result=True))
