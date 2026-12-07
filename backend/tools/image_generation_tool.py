@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict
+from dataclasses import asdict, replace
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 from uuid import uuid4
@@ -27,20 +28,14 @@ class GenerateImageTool(BaseTool):
     """Generate an image through an OpenAI-compatible Images API."""
 
     name = "generate_image"
-    description = (
-        "Generate or edit an image with an OpenAI-compatible Images API. Use the "
-        "imagegen skill for image tasks. If the user provides an external API, use "
-        "its base URL, model and credentials from the conversation; otherwise use "
-        "an available image channel. Direct calls display the result; in tool_exec, "
-        "use generatedImage(result) to display the selected image."
-    )
+    description = Path(__file__).with_name("source-imagegen_description.md").read_text()
     permission = PermissionLevel.AUTO
     read_only = False
     open_world = True
     always_load = True
     mutates_workspace = True
     requires_execution_environment = True
-    workspace_path_fields = ("input_images", "output_path")
+    workspace_path_fields = ("referenced_image_paths", "input_images", "output_path")
     mutates_external_state = True
     side_effect_kind = TOOL_SIDE_EFFECT_EXTERNAL
     idempotent = False
@@ -109,86 +104,47 @@ class GenerateImageTool(BaseTool):
             required_args=("prompt",),
         )
 
+    def _source_schema(self, gif_enabled: bool) -> ToolSchema:
+        # Source tool.rs:707 uses Schemars then the tools JsonSchema subset.
+        # Unsupported min/max/default metadata is not part of that serialized subset.
+        properties = {
+            "prompt": {"type": "string"},
+            "transparent_background": {"type": "boolean",
+                "description": "Whether the output should have a transparent background. Defaults to false."},
+            "referenced_image_paths": {"type": ["array", "null"], "items": {"type": "string"}},
+            "num_last_images_to_include": {"type": ["integer", "null"]},
+        }
+        if gif_enabled:
+            properties["gif"] = {"type": ["object", "null"],
+                "description": "Set this to create a simple looping GIF with 2–16 frames. Use {} for defaults.",
+                "properties": {
+                    "frame_count": {"type": ["integer", "null"], "description": "Number of frames (2–16). Defaults to 9."},
+                    "frame_duration_ms": {"type": ["integer", "null"], "description": "Duration of each frame in milliseconds (20–2000). Defaults to 200."},
+                }}
+        from backend.tools.base import default_namespace_description
+        description = self.description
+        if gif_enabled:
+            description += "\n" + Path(__file__).with_name("source-imagegen_gif_description.md").read_text()
+        return ToolSchema(name=self.name, description=description, namespace="image_gen",
+            namespace_tool_name="imagegen", namespace_description=default_namespace_description("image_gen"),
+            parameters={"type": "object", "properties": properties, "required": ["prompt"], "additionalProperties": False},
+            output_schema={"type": "object", "properties": {"image_url": {"type": "string"}, "output_hint": {"type": "string"}},
+                "required": ["image_url"], "additionalProperties": False})
+
     def get_schema(self) -> ToolSchema:
-        return ToolSchema(
-            name=self.name,
-            description=self.description,
-            namespace="image_gen",
-            namespace_tool_name="imagegen",
-            namespace_description="Image generation",
-            parameters={
-                "type": "object",
-                "properties": {
-                    "prompt": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": 32000,
-                        "description": "A complete visual description of the image to generate.",
-                    },
-                    "size": {
-                        "type": "string",
-                        "description": "Optional output dimensions supported by the selected image API.",
-                    },
-                    "quality": {
-                        "type": "string",
-                        "description": "Optional quality supported by the selected image API.",
-                    },
-                    "model": {
-                        "type": "string",
-                        "description": "Image model supported by the API. For an explicit API, defaults to gpt-image-2.",
-                    },
-                    "transparent_background": {
-                        "type": "boolean",
-                        "description": "Request a transparent background when the selected API supports it.",
-                    },
-                    "gif": {
-                        "type": "object",
-                        "description": "Set this to create a simple looping GIF with 2–16 frames. Use {} for defaults.",
-                        "properties": {
-                            "frame_count": {
-                                "type": "integer",
-                                "minimum": 2,
-                                "maximum": 16,
-                                "description": "Number of frames (2–16). Defaults to 9.",
-                            },
-                            "frame_duration_ms": {
-                                "type": "integer",
-                                "minimum": 20,
-                                "maximum": 2000,
-                                "description": "Duration of each frame in milliseconds (20–2000). Defaults to 200.",
-                            },
-                        },
-                        "additionalProperties": False,
-                    },
-                    "input_images": {
-                        "type": "array",
-                        "items": {"type": "string", "minLength": 1},
-                        "maxItems": 16,
-                        "description": "Reference PNG, JPEG, WebP or GIF paths in the accepted execution environment. All images are attached to one edit request in this order.",
-                    },
-                    "num_last_images_to_include": {
-                        "type": "integer", "minimum": 1, "maximum": 5,
-                        "description": "Use this many most recent conversation images as edit references, instead of input_images.",
-                    },
-                    "output_path": {
-                        "type": "string",
-                        "minLength": 1,
-                        "description": "Optional new file path in the accepted execution environment. Existing files are never replaced.",
-                    },
-                },
-                "required": ["prompt"],
-                "additionalProperties": False,
-            },
-            output_schema={
-                "type": "object",
-                "properties": {
-                    "image_url": {"type": "string"},
-                    "output_hint": {"type": "string"},
-                },
-                "required": ["image_url"],
-                "additionalProperties": False,
-            },
-        )
+        return self._source_schema(False)
+
+    def model_schema(self) -> ToolSchema:
+        return self._source_schema(False)
+
+    def get_execution_schema(self) -> ToolSchema:
+        return self._source_schema(True)
+
+    def model_schema_for_policy(self, policy) -> ToolSchema:
+        return self._source_schema(policy.imagegen_gif_enabled)
+
+    def model_description_for_policy(self, policy) -> str:
+        return self._source_schema(policy.imagegen_gif_enabled).description
 
     async def _emit_progress(
         self,
@@ -230,7 +186,13 @@ class GenerateImageTool(BaseTool):
         args: dict[str, Any],
         context: ToolExecutionContext | None = None,
     ) -> ToolResult:
-        prompt = str(args.get("prompt") or "").strip()
+        from backend.agent.model_execution import ModelExecutionSnapshot
+        from backend.tools.native_image_generation import image_generation_available
+        snapshot = context.model_execution if context is not None else None
+        native = isinstance(snapshot, ModelExecutionSnapshot)
+        prompt = str(args.get("prompt") or "")
+        if not native:
+            prompt = prompt.strip()
         if not prompt:
             return ToolResult(
                 content="Image generation failed: prompt must be a non-empty string.",
@@ -242,8 +204,14 @@ class GenerateImageTool(BaseTool):
                 recoverable=False,
                 projection="error",
             )
+        if native and not image_generation_available(snapshot.config, snapshot.model_info, snapshot.model_runtime, snapshot.provider):
+            return ToolResult(content="Image generation is unavailable in this session.", is_error=True,
+                result_kind=self.result_kind, error_kind="configuration_error")
         explicit_base_url = str(args.get("api_base_url") or "").strip()
-        if explicit_base_url:
+        if native:
+            active = snapshot.config.llm
+            settings = {"enabled": True, "provider": snapshot.provider, "model": "gpt-image-2"}
+        elif explicit_base_url:
             parsed_url = urlsplit(explicit_base_url)
             for endpoint in ("/images/generations", "/images/edits"):
                 if parsed_url.path.rstrip("/").endswith(endpoint):
@@ -303,7 +271,9 @@ class GenerateImageTool(BaseTool):
                 ),
             )
 
-        adapter = OpenAIAdapter(
+        adapter = OpenAIAdapter(replace(active, model="gpt-image-2", image_model="gpt-image-2", image_size="auto", image_quality="auto"),
+            network_policy=getattr(snapshot.llm, "_application_network", snapshot.config.application_network_policy),
+            request_auth=getattr(snapshot.llm, "_provider_request_auth", None)) if native else OpenAIAdapter(
             LLMSettings(
                 api_key=str(settings["api_key"]),
                 provider=str(settings.get("provider") or "custom"),
@@ -338,7 +308,15 @@ class GenerateImageTool(BaseTool):
                     if flags is not None and callable(getattr(flags, "enabled", None)):
                         if not flags.enabled("image_generation_animation", True):
                             raise ValueError("GIF output is unavailable in this session.")
-            reference_paths = args.get("input_images", [])
+                if native:
+                    # GifOptions deserializes optional u32 values and ignores other keys.
+                    gif_options = {key: gif_options[key] for key in ("frame_count", "frame_duration_ms") if key in gif_options}
+                    for key, value in gif_options.items():
+                        if value is not None and (isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 2**32 - 1):
+                            raise ValueError(f"{key} must be an unsigned 32-bit integer")
+            reference_paths = (args.get("referenced_image_paths") or []) if native else args.get("input_images", [])
+            if native and len(reference_paths) > 5:
+                raise ValueError("`referenced_image_paths` must contain at most 5 paths")
             recent_count = args.get("num_last_images_to_include")
             output_path = args.get("output_path")
             save_error = ""
@@ -347,7 +325,9 @@ class GenerateImageTool(BaseTool):
             input_image_identities: list[dict[str, str]] = []
             response_meta: dict[str, Any] = {}
             if reference_paths and recent_count is not None:
-                raise ValueError("Use either input_images or num_last_images_to_include, not both.")
+                raise ValueError("provide only one of `referenced_image_paths` or `num_last_images_to_include`")
+            if recent_count is not None and (not isinstance(recent_count, int) or isinstance(recent_count, bool) or not 1 <= recent_count <= 5):
+                raise ValueError("`num_last_images_to_include` must be between 1 and 5")
             if (reference_paths or recent_count is not None or output_path) and context is None:
                 raise ValueError("Image file inputs and outputs require an accepted execution context.")
             if output_path:
@@ -410,7 +390,13 @@ class GenerateImageTool(BaseTool):
                 generate_kwargs["gif"] = gif_options
             if isinstance(adapter, OpenAIAdapter):
                 generate_kwargs["response_meta_sink"] = response_meta
-            images = await adapter.generate_images(prompt, **generate_kwargs)
+            if native:
+                from backend.tools.native_image_generation import native_image_request
+                images = await native_image_request(adapter, prompt, input_images=input_images,
+                    transparent_background=args.get("transparent_background") is True, gif=gif_options,
+                    context=context, response_meta_sink=response_meta)
+            else:
+                images = await adapter.generate_images(prompt, **generate_kwargs)
             if not images or not isinstance(images[0], (tuple, list)) or len(images[0]) < 2 or not images[0][0]:
                 raise ValueError("image generation returned no image data")
             primary_b64, primary_media_type = images[0]
@@ -482,6 +468,7 @@ class GenerateImageTool(BaseTool):
                         "savedPath": None,
                         "inputImages": [],
                         "generationId": None,
+                        **({"imagegenRequestId": response_meta["imagegen_request_id"]} if response_meta.get("imagegen_request_id") else {}),
                     }
                 },
                 model_observation=(
@@ -521,9 +508,9 @@ class GenerateImageTool(BaseTool):
             transparent_bg: bool | None = True
         elif resp_bg == "opaque":
             transparent_bg = False
-        elif args.get("transparent_background") is True:
+        elif not native and args.get("transparent_background") is True:
             transparent_bg = True
-        elif args.get("transparent_background") is False:
+        elif not native and args.get("transparent_background") is False:
             transparent_bg = False
         else:
             transparent_bg = None
@@ -544,6 +531,8 @@ class GenerateImageTool(BaseTool):
             "inputImages": input_image_identities,
             "generationId": generation_id,
         }
+        if response_meta.get("imagegen_request_id"):
+            image_generation_meta["imagegenRequestId"] = response_meta["imagegen_request_id"]
 
         await self._emit_progress(
             context,

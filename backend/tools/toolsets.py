@@ -145,6 +145,7 @@ class ToolsetPolicy:
     unified_exec_tty_enabled: bool = True
     supports_image_detail_original: bool = False
     native_web_literature_enabled: bool = False
+    imagegen_gif_enabled: bool = False
     hosted_web_search_tool: Mapping[str, Any] | None = field(default=None, repr=False)
     model_messages: Mapping[str, Any] | None = field(default=None, repr=False)
     coordination_options: Mapping[str, Any] | None = field(default=None, repr=False)
@@ -391,6 +392,7 @@ class ToolsetPolicy:
                 f"environments={self.environment_count}:{self.advertise_environment_tools}:{self.windows_shell_guidance}:{self.environment_login_parameter}",
                 f"image_detail_original={1 if self.supports_image_detail_original else 0}",
                 f"native_web_literature={self.native_web_literature_enabled}",
+                f"imagegen_gif={self.imagegen_gif_enabled}",
                 "hosted_web_search=" + json.dumps(self.hosted_web_search_tool, sort_keys=True, separators=(",", ":")),
                 f"unified_exec={1 if self.unified_exec_enabled else 0}",
                 f"unified_exec_tty={1 if self.unified_exec_tty_enabled else 0}",

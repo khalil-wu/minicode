@@ -113,6 +113,7 @@ def effective_toolset_policy(
     config_snapshot: Any | None = None,
     model_name: str = "",
     model_info: Any | None = None,
+    model_runtime: Any | None = None,
     is_subagent: bool = False,
     realtime_service: Any | None = None,
 ) -> ToolsetPolicy:
@@ -124,6 +125,7 @@ def effective_toolset_policy(
     config = model_execution.config if model_execution is not None else config_snapshot
     model_name = model_execution.model if model_execution is not None else model_name
     model_info = model_execution.model_info if model_execution is not None else model_info
+    model_runtime = getattr(model_execution, "model_runtime", model_runtime) if model_execution is not None else model_runtime
     if config is not None:
         from backend.tools.catalog import tool_spec_from_instance
         from backend.tools.source_tool_gates import source_execution_tool_denials
@@ -254,6 +256,10 @@ def effective_toolset_policy(
     if config is not None:
         # Legacy direct-test executors never enter the native factory surface.
         denied.add("web_search")
+    from backend.tools.native_image_generation import image_generation_available
+    if not image_generation_available(config, model_info,
+            model_runtime, getattr(model_execution, "provider", None)):
+        denied.add("generate_image")
 
     search_tool = tool_registry.get_tool("web_search")
     if isinstance(search_tool, WebSearchTool):
@@ -301,6 +307,7 @@ def effective_toolset_policy(
         supports_search_tool=supports_search_tool,
         native_web_literature_enabled=config is not None and "literature_search_query" in
             source_model_request_capabilities(model_name, model_info).get("experimental_supported_tools", []),
+        imagegen_gif_enabled=config is not None and config.feature_flags.enabled("image_generation_animation"),
         hosted_web_search_tool=hosted_spec,
         coordination_options=coordination_options,
         spawn_model_catalog=spawn_model_catalog,

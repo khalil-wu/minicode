@@ -216,34 +216,23 @@ def test_recent_images_include_cold_attachments_and_native_tool_outputs_in_order
         asyncio.run(read_recent_images(execution_context(tmp_path, cold), 2))
 
 
-def _patch_host_image_api(monkeypatch, host: str) -> None:
-    monkeypatch.setattr(
-        GenerateImageTool,
-        "_settings_for_context",
-        staticmethod(
-            lambda _ctx, *, model_override=None, api_key_override=None: {
-                "enabled": True,
-                "provider": "custom",
-                "base_url": host + "/v1",
-                "api_key": api_key_override or "",
-                "model": model_override or "fixture-image",
-                "proxy_mode": "direct",
-                "default_headers": (),
-                "auth_header": bool(api_key_override),
-                "size": "auto",
-                "quality": "auto",
-            }
-        ),
-    )
+def _native_image_model(model, host):
+    from backend.llm.provider_contracts import ModelDefinition
+    model._settings = LLMSettings(provider="custom", model="source-coding-model", api_key="source-key",
+        base_url=host + "/v1", wire_api="responses", proxy_mode="direct",
+        default_headers=(("x-openai-actor-authorization", "source-actor"),))
+    definition = ModelDefinition(provider="custom", id=model._settings.model, name="Source image model",
+        api="openai-responses", base_url=model._settings.base_url, input=("text", "image"))
+    return model, definition
 
 
 def test_direct_image_call_emits_one_real_image(image_api, tmp_path, monkeypatch):
     host, calls, encoded = image_api
-    _patch_host_image_api(monkeypatch, host)
     call = ToolCallEvent(id="direct-image", name="generate_image", arguments={
-        "prompt": "purple", "model": "fixture-image"})
+        "prompt": "purple"})
     async def run():
-        state, _, _, events, _ = await run_model(tmp_path, ScriptModel("", first_call=call), [GenerateImageTool()])
+        model, definition = _native_image_model(ScriptModel("", first_call=call), host)
+        state, _, _, events, _ = await run_model(tmp_path, model, [GenerateImageTool()], model_info=definition)
         assert state.terminal_status == "completed"
         images = [event for event in events if event.type == "image_chunk"]
         assert len(images) == 1 and images[0].data["image_data"] == encoded
@@ -255,12 +244,12 @@ def test_direct_image_call_emits_one_real_image(image_api, tmp_path, monkeypatch
 @pytest.mark.parametrize("publish", [False, True])
 def test_code_mode_publishes_only_the_selected_generated_image(image_api, tmp_path, monkeypatch, publish):
     host, calls, encoded = image_api
-    _patch_host_image_api(monkeypatch, host)
-    args = json.dumps({"prompt": "purple", "model": "fixture-image"})
+    args = json.dumps({"prompt": "purple"})
     code = "const result = await tools.image_gen.imagegen(" + args + "); "
     code += "generatedImage(result);" if publish else 'text("not selected");'
     async def run():
-        state, builder, _, events, _ = await run_model(tmp_path, ScriptModel(code), [GenerateImageTool()])
+        model, definition = _native_image_model(ScriptModel(code), host)
+        state, builder, _, events, _ = await run_model(tmp_path, model, [GenerateImageTool()], model_info=definition)
         assert state.terminal_status == "completed"
         assert not [event for event in events if event.type == "image_chunk"]
         previews = [event.data for event in events if event.type == "artifact.preview"]
@@ -294,11 +283,11 @@ def test_non_openai_workflow_projects_real_workspace_file_through_generated_imag
 
 def test_code_mode_identical_generated_images_keep_distinct_leaf_calls_and_artifacts(image_api, tmp_path, monkeypatch):
     host, calls, encoded = image_api
-    _patch_host_image_api(monkeypatch, host)
-    args = json.dumps({"prompt": "identical pixels", "model": "fixture-image"})
+    args = json.dumps({"prompt": "identical pixels"})
     code = f"const first = await tools.image_gen.imagegen({args}); const second = await tools.image_gen.imagegen({args}); generatedImage(first); generatedImage(second);"
     async def run():
-        state, _, _, events, _ = await run_model(tmp_path, ScriptModel(code), [GenerateImageTool()])
+        model, definition = _native_image_model(ScriptModel(code), host)
+        state, _, _, events, _ = await run_model(tmp_path, model, [GenerateImageTool()], model_info=definition)
         assert state.terminal_status == "completed"
         previews = [event.data for event in events if event.type == "artifact.preview"]
         terminal = [event.data for event in events if event.type == "agent.progress" and event.data["stage"] == "image_generation" and event.data["status"] == "completed"]
