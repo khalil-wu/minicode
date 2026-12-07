@@ -6297,6 +6297,7 @@ class ContextBuilder:
         self._turn_admissions = rebase_turn_admissions(
             self._turn_admissions, removed_prefix=removed_prefix,
             inserted_prefix=len(self._history) - recent_count,
+            before_history=pre_compact_history, after_history=self._history,
         )
         from backend.agent.extension_history import rebase_extension_history
         inserted_prefix = len(self._history) - recent_count

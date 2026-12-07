@@ -92,6 +92,17 @@ class Model(LLMAdapter):
         self.side_started, self.release = asyncio.Event(), asyncio.Event()
 
     async def stream_chat(self, messages, tools=None, metadata=None):
+        if (metadata or {}).get("query_source") == "compact":
+            assert tools == []
+            self.summary_inputs.append(("compact", estimate_llm_context_tokens(messages)))
+            self.side_started.set()
+            if self.mode == "reactive":
+                await self.release.wait()
+            item = {"type": "message", "role": "assistant", "status": "completed",
+                "content": [{"type": "output_text", "text": "Summary: preserve A17 and the original constraints.", "annotations": []}]}
+            yield StreamEvent(type=StreamEventType.TEXT_CHUNK, lifecycle="item_completed", provider_items=[item])
+            yield StreamEvent(type=StreamEventType.DONE, finish_reason="stop", usage=UsageInfo(input_tokens=30, output_tokens=4))
+            return
         self.main_inputs.append(messages)
         if self.mode == "reactive" and len(self.main_inputs) == 1:
             yield StreamEvent(StreamEventType.ERROR, content="prompt too long", raw={"error_type": "prompt_too_long", "provider_error_type": "prompt_too_long"})
@@ -305,7 +316,11 @@ async def test_downshift_summarizes_with_previous_model_before_smaller_model_run
     owner = RunContext(model_execution=ModelExecutionSnapshot(config,new,"offline","small-model"))
     turn = Turn(tmp_path / "downshift", new, owner=owner, settings=settings)
     turn.context.bind_llm(old)
-    seed(turn.context, 80)
+    # Source retains up to 20K user-input tokens independently of the summary.
+    # This downshift isolates removable assistant work from short constraints.
+    for index in range(80):
+        turn.context._history_store.append(LLMMessage(role="user", content=f"Preserve A17, prior turn {index}.", is_user_input=True))
+        turn.context.append_assistant("older completed work " * 200)
     await turn.run()
     assert old.summary_inputs and not new.summary_inputs
     assert old.summary_inputs[0][1] > 20000

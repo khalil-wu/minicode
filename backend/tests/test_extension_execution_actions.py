@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from backend.agent.context import ContextBuilder, clone_context_builder
+from backend.agent.context import COMPACTION_SUMMARY_PREFIX, ContextBuilder, clone_context_builder
 from backend.agent.execution_journal import ExecutionJournal
 from backend.agent.loop_session import AgentLoopSessionContext
 from backend.agent.model_execution import ModelExecutionSnapshot
@@ -18,7 +18,7 @@ from backend.agent.state import AgentState
 from backend.agent.tool_execution_gate import ToolExecutionGate
 from backend.config import PermissionSettings
 from backend.extensions.lifecycle_observer import lifecycle_observer_factory
-from backend.llm.base import ToolCallEvent
+from backend.llm.base import StreamEvent, StreamEventType, ToolCallEvent
 from backend.permissions.checker import PermissionChecker
 from backend.permissions.context import PermissionContext
 from backend.tests.test_extension_model_ownership import bind
@@ -359,10 +359,22 @@ async def test_nested_exec_uses_child_plan_permission_instead_of_parent_window(t
 @pytest.mark.asyncio
 async def test_in_turn_compaction_uses_child_history_and_emits_commit(tmp_path, monkeypatch):
     summaries = []
-    async def summarize(self, messages, **kwargs):
-        summaries.append(messages)
-        return "Historical assistant work has been summarized."
-    monkeypatch.setattr(Model, "simple_chat", summarize)
+    original_stream = Model.stream_chat
+    async def stream(self, messages, tools=None, metadata=None):
+        if (metadata or {}).get("query_source") == "compact":
+            assert tools == []
+            assert messages[-1].content == "Preserve all user constraints"
+            assert all("PARENT_HISTORY_MUST_NOT_CHANGE" not in message.content for message in messages)
+            assert not any(message.tool_calls for message in messages)
+            summaries.append(messages)
+            item = {"type": "message", "role": "assistant", "status": "completed",
+                "content": [{"type": "output_text", "text": "Historical assistant work has been summarized.", "annotations": []}]}
+            yield StreamEvent(type=StreamEventType.TEXT_CHUNK, lifecycle="item_completed", provider_items=[item])
+            yield StreamEvent(type=StreamEventType.DONE, finish_reason="stop")
+            return
+        async for event in original_stream(self, messages, tools=tools, metadata=metadata):
+            yield event
+    monkeypatch.setattr(Model, "stream_chat", stream)
 
     def factory(api):
         async def compact(params, ctx):
@@ -384,6 +396,10 @@ async def test_in_turn_compaction_uses_child_history_and_emits_commit(tmp_path, 
     assert state.terminal_status == "completed", (state.stopped_reason, events)
     assert len(summaries) == 1
     assert builder.export_snapshot()["compaction_count"] == 1
+    assert any(message.role == "user" and message.content == COMPACTION_SUMMARY_PREFIX + "Historical assistant work has been summarized."
+        for message in builder._history)
+    assert len([message for message in builder._history if any(call.id == "compact-call" for call in message.tool_calls or [])]) == 1
+    assert len([message for message in builder._history if message.tool_call_id == "compact-call"]) == 1
     assert [message.content for message in parent.builder._history] == ["PARENT_HISTORY_MUST_NOT_CHANGE"]
     assert sum(event.type == "context_compacted" for event in events) == 1
     assert any(event.payload.get("lifecycle") == "compaction_committed" for event in journal.read_events())

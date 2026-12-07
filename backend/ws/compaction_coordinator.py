@@ -163,7 +163,7 @@ def rebase_turn_admissions_after_compaction(
     before_snapshot: dict[str, Any],
     after_snapshot: dict[str, Any],
 ) -> None:
-    """Keep only admission boundaries that survived the compacted prefix."""
+    """Rebase unchanged spans and retained source user-input identities."""
 
     raw_admissions = before_snapshot.get("turn_admissions")
     if not isinstance(raw_admissions, dict):
@@ -179,7 +179,8 @@ def rebase_turn_admissions_after_compaction(
                           "history_end": int(boundary.get("history_end") or 0)}
         for message_id, boundary in raw_admissions.items() if isinstance(boundary, dict)
     }
-    retained = rebase_turn_admissions(normalized, removed_prefix=removed_prefix, inserted_prefix=inserted_prefix)
+    retained = rebase_turn_admissions(normalized, removed_prefix=removed_prefix, inserted_prefix=inserted_prefix,
+        before_history=before_history, after_history=after_history)
     if retained:
         after_snapshot["turn_admissions"] = retained
     else:

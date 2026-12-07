@@ -327,7 +327,9 @@ async def test_edit_checks_newest_admitted_user_after_reserving_transition(sessi
 @pytest.mark.asyncio
 @pytest.mark.parametrize("content", ["redo", "first"])
 async def test_idle_native_edit_hands_off_transition_and_preserves_responses_trigger(session, monkeypatch, tmp_path, content):
-    from backend.agent.provider_protocol import build_llm_request_metadata
+    from backend.agent.provider_protocol import build_llm_request_metadata, build_provider_attempt_metadata
+    from backend.agent.run_context import RunContext
+    from backend.agent.runtime_records import AgentRunRecord
     from backend.llm.openai_adapter import _responses_client_metadata
 
     owner, conversation_id = session
@@ -359,8 +361,13 @@ async def test_idle_native_edit_hands_off_transition_and_preserves_responses_tri
         assert metadata.get("input_origin", "user") == "user"
         request = build_llm_request_metadata(metadata=metadata, session_id=owner.session_id, task_id="edited-run",
             workspace_root=tmp_path, run_id="run-edit", conversation_id=conversation_id)
+        context = ContextBuilder(llm=owner.llm, conversation_id=conversation_id)
+        context.load_snapshot(owner.conversation_repo.get_conversation(conversation_id).context_snapshot)
+        request = build_provider_attempt_metadata(request, context_builder=context,
+            run_context=RunContext(responses_session_id=conversation_id),
+            run_record=AgentRunRecord(run_id="run-edit", agent_path="/root"))
         client_metadata = _responses_client_metadata(request)
-        assert client_metadata["turn_trigger"] == "edit_user_message"
+        assert "turn_trigger" not in client_metadata
         assert json.loads(client_metadata["x-codex-turn-metadata"])["turn_trigger"] == "edit_user_message"
         assert [message["id"] for message in owner.conversation_repo.get_conversation(conversation_id).transcript] == ["u1", "a1"]
     finally:

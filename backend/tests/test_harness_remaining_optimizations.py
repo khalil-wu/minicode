@@ -227,25 +227,106 @@ def test_conversation_switch_publishes_page_before_private_context_load(tmp_path
     asyncio.run(scenario())
 
 
-def test_turn_admissions_survive_delta_and_rebase_with_compaction(tmp_path, monkeypatch):
-    builder = ContextBuilder(workspace_root=tmp_path, agent_settings=AgentSettings(compaction_keep_recent_tokens=4))
-    builder.append_user("old request " * 20)
-    builder.append_assistant("old response " * 20)
-    builder.record_turn_admission("old", {"history_start": 0, "history_end": 1})
-    builder.append_user("keep")
-    builder.record_turn_admission("keep", {"history_start": 2, "history_end": 3})
-    before = builder.export_snapshot()
-    revision = builder._history_store.revision
-    async def summarize(*args, **kwargs): return "summary"
-    monkeypatch.setattr(builder, "_summarize_early", summarize)
-    asyncio.run(builder.compact())
-    delta, _ = builder.export_snapshot_delta(before, since_revision=revision)
-    after = apply_context_snapshot_delta(before, delta)
-    position = next(i for i, message in enumerate(after["history"]) if message["content"] == "keep")
-    assert after["turn_admissions"] == {"keep": {"history_start": position, "history_end": position + 1}}
-    restored = ContextBuilder(workspace_root=tmp_path)
-    restored.load_snapshot(after)
-    assert restored.export_snapshot()["turn_admissions"] == after["turn_admissions"]
+def test_turn_admissions_survive_delta_and_rebase_with_compaction(tmp_path):
+    from backend.agent.context import COMPACTION_SUMMARY_PREFIX
+    from backend.tests.test_source_local_compaction_summary import message, responses_receiver
+    from backend.ws.compaction_coordinator import rebase_turn_admissions_after_compaction
+    from backend.ws.utils import build_summary_from_transcript
+
+    async def scenario():
+        output = message("source-summary", "Completed old work; preserve the current request.")
+        events = [{"type": "response.output_item.done", "output_index": 0, "item": output}]
+        async with responses_receiver(tmp_path / "wire", events) as (adapter, requests, errors):
+            builder = ContextBuilder(llm=adapter, workspace_root=tmp_path, base_instructions="Source base",
+                agent_settings=AgentSettings(compaction_keep_recent_tokens=4))
+            builder._get_project_guidelines = lambda *args, **kwargs: ""
+            inputs = {"old": "old request " * 20, "keep": "keep"}
+            provenance = {}
+            for order, (message_id, text) in enumerate(inputs.items()):
+                start = builder.history_length
+                state = AgentState(user_message=text, workspace_root=tmp_path)
+                admitted = await builder.start_turn(text, state)
+                builder.record_admitted_user_input(admitted, text=text, turn_id=f"turn-{message_id}",
+                    message_id=message_id, acceptance_order=order)
+                builder.record_turn_admission(message_id, {"history_start": start,
+                    "history_end": builder.history_length, "run_id": f"turn-{message_id}"})
+                provenance[message_id] = dict(admitted.accepted_input)
+                if message_id == "old":
+                    builder.append_assistant("old response " * 20)
+            before = builder.export_snapshot()
+            revision = builder._history_store.revision
+            await builder.compact()
+            delta, _ = builder.export_snapshot_delta(before, since_revision=revision)
+            after = apply_context_snapshot_delta(before, delta)
+            expected = {}
+            for message_id, text in inputs.items():
+                position = next(index for index, entry in enumerate(after["history"])
+                    if entry.get("accepted_input", {}).get("message_id") == message_id)
+                entry = after["history"][position]
+                assert entry["content"] == text and entry["is_user_input"] is True
+                assert entry["accepted_input"] == provenance[message_id]
+                expected[message_id] = {"history_start": position, "history_end": position + 1,
+                    "run_id": f"turn-{message_id}"}
+            assert after["turn_admissions"] == expected
+            rebase_turn_admissions_after_compaction(before, after)
+            assert after["turn_admissions"] == expected
+            assert after["history"][-1]["content"].startswith(COMPACTION_SUMMARY_PREFIX)
+            assert not errors and len(requests) == 1
+            for message_id in inputs:
+                wire = next(item for item in requests[0]["input"]
+                    if item.get("id") == provenance[message_id]["model_item_id"])
+                assert wire["internal_chat_message_metadata_passthrough"]["turn_id"] == f"turn-{message_id}"
+
+            repo = ConversationRepository(tmp_path / "conversations")
+            saved = repo.create_conversation(context_snapshot=after, workspace_root=str(tmp_path), transcript=[
+                {"id": "old", "role": "user", "content": inputs["old"]},
+                {"id": "old-assistant", "role": "assistant", "content": "old response " * 20},
+                {"id": "keep", "role": "user", "content": inputs["keep"]},
+            ])
+            cold_repo = ConversationRepository(tmp_path / "conversations")
+            cold = cold_repo.get_conversation(saved.id)
+            restored = ContextBuilder(llm=adapter, workspace_root=tmp_path)
+            restored.load_snapshot(cold.context_snapshot)
+            assert restored.export_snapshot()["turn_admissions"] == expected
+            runtime = ConversationRuntime(conversation_repo=cold_repo, context_builder=restored,
+                build_summary_from_transcript=build_summary_from_transcript)
+            rewound = runtime.rewind_to_user_turn(conversation=cold, retry_from_message_id="keep")
+            assert rewound is not None
+            reloaded = ConversationRepository(tmp_path / "conversations").get_conversation(saved.id)
+            assert [entry["id"] for entry in reloaded.transcript] == ["old", "old-assistant"]
+            assert reloaded.context_snapshot["turn_admissions"] == {"old": expected["old"]}
+            assert [entry["content"] for entry in reloaded.context_snapshot["history"]] == [inputs["old"]]
+            assert restored._history[0].accepted_input == provenance["old"]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("legacy,duplicate", [(False, False), (True, False), (False, True)])
+def test_compaction_admission_uses_retained_source_identity_without_summary_text(legacy, duplicate):
+    from copy import deepcopy
+    from backend.ws.compaction_coordinator import rebase_turn_admissions_after_compaction
+
+    original = {"role": "user", "content": "same text", "timestamp_ms": 11,
+        "is_user_input": True, "accepted_input": {"model_item_id": "original-user", "turn_id": "original-turn"}}
+    retained = {"role": "user", "content": "same text", "timestamp_ms": 12,
+        "is_user_input": True, "accepted_input": {"model_item_id": "retained-user", "turn_id": "retained-turn"}}
+    if legacy:
+        original.pop("accepted_input")
+        retained.pop("accepted_input")
+        # Exact committed admission spans supply provenance for old snapshots.
+        original.pop("is_user_input")
+    before = {"history": [original, retained], "turn_admissions": {
+        "discarded": {"history_start": 0, "history_end": 1, "run_id": "original-turn"},
+        "retained": {"history_start": 1, "history_end": 2, "run_id": "retained-turn"},
+    }}
+    summary = {"role": "user", "content": "same text", "timestamp_ms": 11}
+    after = {"history": [deepcopy(retained), summary]}
+    if duplicate:
+        after["history"].insert(1, deepcopy(retained))
+    rebase_turn_admissions_after_compaction(before, after)
+    assert after.get("turn_admissions", {}) == ({} if duplicate else {
+        "retained": {"history_start": 0, "history_end": 1, "run_id": "retained-turn"},
+    })
 
 
 def test_two_compactions_restore_live_command_handle_cursor_and_latest_exit(tmp_path, monkeypatch):

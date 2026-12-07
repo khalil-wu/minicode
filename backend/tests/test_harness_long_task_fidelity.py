@@ -5,7 +5,7 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 from backend.agent.compaction import format_compaction_history
-from backend.agent.context import ContextBuilder
+from backend.agent.context import COMPACTION_SUMMARY_PREFIX, ContextBuilder
 from backend.agent.state import AgentState
 from backend.attachments.store import AttachmentStore
 from backend.config import AgentSettings, AppConfig, LLMSettings
@@ -45,7 +45,10 @@ def test_compaction_keeps_command_handle_error_tail_and_call_identity():
     assert len(text.encode("utf-8")) > len(messages[-1].content.encode("utf-8"))
 
 
-def test_two_compactions_and_restore_keep_attachment_originals(tmp_path, monkeypatch):
+def test_two_compactions_and_restore_keep_attachment_originals(tmp_path):
+    import json
+    from backend.tests.test_source_local_compaction_summary import message, responses_receiver
+
     store = AttachmentStore(tmp_path / "attachments")
     refs = []
     for kind, media_type in [("image", "image/png"), ("document", "application/pdf"), ("file", "text/plain")]:
@@ -53,33 +56,37 @@ def test_two_compactions_and_restore_keep_attachment_originals(tmp_path, monkeyp
         store.save(artifact_id=ref["artifact_id"], content="original constraint", native_data=PNG_DATA if kind == "image" else "aGVsbG8=",
                    metadata={"conversation_id": "audit", "workspace_root": str(tmp_path), "attachment": ref})
         refs.append(ref)
-    llm = SimpleNamespace(capabilities=ProviderCapabilities(vision=True, native_pdf=True, wire_api="responses"))
-    builder = ContextBuilder(llm=llm, conversation_id="audit", workspace_root=tmp_path,
-                             agent_settings=AgentSettings(compaction_keep_recent_tokens=1))
-    builder._attachment_store = store
-    summarized = []
+    async def scenario():
+        # Actual completed model output deliberately omits all attachment IDs.
+        summary = message("source-summary", "Continue implementing the user's constraint.")
+        events = [{"type": "response.output_item.done", "output_index": 0, "item": summary}]
+        async with responses_receiver(tmp_path / "wire", events) as (llm, requests, errors):
+            builder = ContextBuilder(llm=llm, conversation_id="audit", workspace_root=tmp_path,
+                agent_settings=AgentSettings(compaction_keep_recent_tokens=1))
+            builder._attachment_store = store
+            builder._history_store.append(LLMMessage(role="user", content="use these originals", attachment_refs=refs, is_user_input=True))
+            for iteration in range(2):
+                builder._history_store.append(LLMMessage(role="assistant", content="work completed"))
+                builder._history_store.append(LLMMessage(role="user", content=f"continue step {iteration}", is_user_input=True))
+                await builder.compact()
+                checkpoint = next(entry for entry in builder._history if entry.content.startswith(COMPACTION_SUMMARY_PREFIX))
+                assert [ref["artifact_id"] for ref in checkpoint.attachment_refs] == [ref["artifact_id"] for ref in refs]
+                assert all(not entry.attachment_refs for entry in builder._history if entry.is_user_input)
+            assert not errors and len(requests) == 2
+            assert all(request["tools"] == [] and request["stream"] is True for request in requests)
+            assert "use these originals" in json.dumps(requests[1]["input"])
+            snapshot_path = tmp_path / "saved-context.json"
+            snapshot_path.write_text(json.dumps(builder.export_snapshot()))
+            restored = ContextBuilder(llm=llm, conversation_id="audit", workspace_root=tmp_path)
+            restored._attachment_store = store
+            restored.load_snapshot(json.loads(snapshot_path.read_text()))
+            messages = await restored.build(AgentState(user_message="continue", conversation_id="audit", workspace_root=tmp_path))
+            assert sum(len(entry.images) for entry in messages) == 1
+            assert sum(len(entry.documents) for entry in messages) == 1
+            for ref in refs:
+                assert store.get(ref["artifact_id"], conversation_id="audit", workspace_root=str(tmp_path)) == "original constraint"
 
-    async def summarize(messages, focus="", *, max_tokens=None):
-        summarized.append(format_compaction_history(messages))
-        # Deliberately omit attachment identifiers from the generated summary.
-        return "Continue implementing the user's constraint."
-
-    monkeypatch.setattr(builder, "_summarize_early", summarize)
-    builder._history_store.append(LLMMessage(role="user", content="use these originals", attachment_refs=refs))
-    for iteration in range(2):
-        builder._history_store.append(LLMMessage(role="assistant", content="work completed"))
-        builder._history_store.append(LLMMessage(role="user", content=f"continue step {iteration}"))
-        asyncio.run(builder.compact())
-        assert [ref["artifact_id"] for ref in builder._history[0].attachment_refs] == [ref["artifact_id"] for ref in refs]
-    assert all("audit-image" in text and "audit-document" in text and "audit-file" in text for text in summarized)
-    restored = ContextBuilder(llm=llm, conversation_id="audit", workspace_root=tmp_path)
-    restored._attachment_store = store
-    restored.load_snapshot(builder.export_snapshot())
-    messages = asyncio.run(restored.build(AgentState(user_message="continue", conversation_id="audit", workspace_root=tmp_path)))
-    assert sum(len(message.images) for message in messages) == 1
-    assert sum(len(message.documents) for message in messages) == 1
-    for ref in refs:
-        assert store.get(ref["artifact_id"], conversation_id="audit", workspace_root=str(tmp_path)) == "original constraint"
+    asyncio.run(scenario())
 
 
 def test_memory_ignores_metadata_and_snapshot_changes_but_reprocesses_content(tmp_path):

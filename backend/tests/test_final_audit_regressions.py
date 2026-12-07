@@ -148,39 +148,34 @@ def test_invalid_mcp_schema_is_excluded_before_model_request(tmp_path, caplog, s
     assert "mcp__audit__bad" in caplog.text
 
 
-def test_small_window_compacts_an_oversized_final_tool_group_without_orphans():
-    class SummaryModel(LLMAdapter):
-        _model = "summary-test"
-        prompt = ""
+def test_small_window_compacts_an_oversized_final_tool_group_without_orphans(tmp_path):
+    import json
+    from backend.tests.test_source_local_compaction_summary import message, responses_receiver
 
-        async def stream_chat(self, messages, tools=None):
-            if False:
-                yield
+    async def scenario():
+        summary = message("source-summary", "Preserve public API; TAIL_SENTINEL found in the full scheduler source.")
+        events = [{"type": "response.output_item.done", "output_index": 0, "item": summary}]
+        async with responses_receiver(tmp_path / "wire", events) as (model, requests, errors):
+            builder = ContextBuilder(TokenBudget(total=24000), AgentSettings(compaction_keep_recent_tokens=6000), llm=model)
+            prompt = "Repair the scheduler; preserve the public API."
+            await builder.start_turn(prompt, AgentState(user_message=prompt))
+            builder.append_assistant_tool_calls([ToolCallEvent(id="large-read", name="read_file", arguments={"file_path": "scheduler.py"})])
+            # Reproduce oversized history already persisted by an older runtime.
+            snapshot = builder.export_snapshot()
+            snapshot["history"].append({"role": "tool", "name": "read_file", "tool_call_id": "large-read",
+                "content": "source output " * 4500 + "TAIL_SENTINEL"})
+            builder.load_snapshot(snapshot)
+            await builder.compact()
+            history = builder.export_snapshot()["history"]
+            assert not errors and len(requests) == 1
+            wire_history = json.dumps(requests[0]["input"])
+            assert "TAIL_SENTINEL" in wire_history and "large-read" in wire_history
+            assert requests[0]["tools"] == [] and requests[0]["stream"] is True
+            assert all(not entry.get("tool_calls") and entry["role"] != "tool" for entry in history)
+            assert any("preserve the public API" in entry["content"] for entry in history)
+            assert builder.export_snapshot()["compaction_count"] == 1
 
-        async def simple_chat(self, messages, **kwargs):
-            self.prompt = "\n".join(message.content for message in messages)
-            return ("## Goal\nRepair the scheduler.\n## Constraints & Preferences\nPreserve public API.\n"
-                    "## Progress\nRead the full source.\n## Key Decisions\nRepair the root cause.\n"
-                    "## Next Steps\nImplement and test.\n## Critical Context\nTAIL_SENTINEL found.")
-
-    model = SummaryModel()
-    budget = TokenBudget(total=24000)
-    builder = ContextBuilder(budget, AgentSettings(compaction_keep_recent_tokens=6000), llm=model)
-    prompt = "Repair the scheduler; preserve the public API."
-    asyncio.run(builder.start_turn(prompt, AgentState(user_message=prompt)))
-    builder.append_assistant_tool_calls([ToolCallEvent(id="large-read", name="read_file", arguments={"file_path": "scheduler.py"})])
-    # Reproduce oversized history already persisted by an older runtime.
-    snapshot = builder.export_snapshot()
-    snapshot["history"].append({"role": "tool", "name": "read_file", "tool_call_id": "large-read",
-                                "content": "source output " * 4500 + "TAIL_SENTINEL"})
-    builder.load_snapshot(snapshot)
-    asyncio.run(builder.compact())
-    history = builder.export_snapshot()["history"]
-    assert "TAIL_SENTINEL" in model.prompt
-    assert "large-read" in model.prompt
-    assert all(not message.get("tool_calls") and message["role"] != "tool" for message in history)
-    assert any("preserve the public API" in message["content"] for message in history)
-    assert builder.export_snapshot()["compaction_count"] == 1
+    asyncio.run(scenario())
 
 
 def test_compaction_tail_keeps_small_complete_tool_group():

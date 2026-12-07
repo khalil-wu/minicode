@@ -692,7 +692,7 @@ def test_context_fork_preserves_nested_execution_cwd_and_verified_projectless_me
 def test_context_side_query_owner_config_memory_and_provider_isolation(tmp_path: Path, monkeypatch) -> None:
     import json
     from backend import config_helpers
-    from backend.llm.base import LLMAdapter, LLMMessage
+    from backend.llm.base import LLMAdapter, LLMMessage, StreamEvent, StreamEventType
     from backend.memory.file_memory import FileMemory
     from backend.memory.manager import MemoryManager
     from backend.memory.settings import MemoryVersion
@@ -765,16 +765,19 @@ def test_context_side_query_owner_config_memory_and_provider_isolation(tmp_path:
             return "unused"
 
         async def compact_context(self, messages, **_kwargs):
-            calls.append({"op": "compact", "provider": self._settings.provider, "model": self._settings.model, "messages": list(messages), "adapter": self})
-            return "COMPACTED_SUMMARY"
+            raise AssertionError("Local compaction uses the selected model's normal stream")
 
         async def side_query(self, messages, *, options, turn_context):
             calls.append({"op": getattr(options, "operation", "side_query"), "provider": self._settings.provider, "model": self._settings.model, "messages": list(messages), "adapter": self})
             return f"reply:{self._settings.provider}:{self._settings.model}"
 
-        async def stream_chat(self, *_args, **_kwargs):
-            if False:
-                yield None
+        async def stream_chat(self, messages, tools=None, metadata=None):
+            assert metadata["query_source"] == "compact" and tools == []
+            calls.append({"op": "compact", "provider": self._settings.provider, "model": self._settings.model, "messages": list(messages), "adapter": self})
+            item = {"type": "message", "role": "assistant", "status": "completed",
+                "content": [{"type": "output_text", "text": "COMPACTED_SUMMARY", "annotations": []}]}
+            yield StreamEvent(type=StreamEventType.TEXT_CHUNK, lifecycle="item_completed", provider_items=[item])
+            yield StreamEvent(type=StreamEventType.DONE, finish_reason="stop")
 
         async def aclose(self) -> None:
             self.closed = True
