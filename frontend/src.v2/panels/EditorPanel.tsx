@@ -537,9 +537,9 @@ const readFileSnapshot = async (path: string, workingDirectory: string, owner?: 
 
 const samePendingFileRead = (left: EditorTab, right: EditorTab) => left.id === right.id
   && left.path === right.path && left.workspaceOwner === right.workspaceOwner
-  && left.content === right.content && left.original === right.original && left.contentHash === right.contentHash
+  && left.original === right.original && left.contentHash === right.contentHash
   && left.encoding === right.encoding && left.byteHash === right.byteHash && left.encodingVersion === right.encodingVersion
-  && left.recoveryPending === right.recoveryPending;
+  && Boolean(left.recoveryPending) === Boolean(right.recoveryPending);
 
 function findSymbolTrailAtPosition(
   symbols: readonly import("monaco-editor").languages.DocumentSymbol[],
@@ -1893,8 +1893,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     for (const tab of tabs) {
       if (!tab.loading || tab.recoveryPending) continue;
       const read = pending.get(tab.id);
-      // Activating, pinning or keeping a preview clones the tab but keeps the
-      // same file request. A rename, restored buffer or new owner starts a new read.
+      // The pending read can establish a disk baseline without replacing edits.
       if (read && samePendingFileRead(read.tab, tab)) continue;
       pending.set(tab.id, { tab, workspace: workingDirectory });
       void loadFileContent(tab);
@@ -1902,7 +1901,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tabs, workingDirectory]);
 
-  const applyFileSnapshot = (path: string, snapshot: FileSnapshot) => {
+  const applyFileSnapshot = (path: string, snapshot: FileSnapshot, preserveEdits = false) => {
     const warning = editorFileLimitReason(snapshot.content, snapshot.sizeBytes);
     markTabLoaded(path, warning ? "" : snapshot.content, null, snapshot.contentHash, {
       largeFile: Boolean(warning),
@@ -1912,6 +1911,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
       workspaceOwner: snapshot.workspaceOwner,
       encoding: snapshot.encoding,
       byteHash: snapshot.byteHash,
+      preserveEdits,
     });
     return warning;
   };
@@ -1939,9 +1939,9 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
       const requestOwner = resolveEditorWorkspaceOwner(tab.workspaceOwner, path, directory);
       const snapshot = await readFileSnapshot(path, directory, requestOwner, tab.diskEncoding ?? tab.encoding);
       if (snapshot != null) {
-        commit(() => applyFileSnapshot(path, snapshot));
+        commit(() => applyFileSnapshot(path, snapshot, true));
       } else {
-        commit(() => markTabLoaded(path, "", `Could not read ${path}`));
+        commit(() => markTabLoaded(path, "", `Could not read ${path}`, undefined, { preserveEdits: true }));
       }
     } catch (error) {
       const message = errorMessage(tr, error);
@@ -1949,10 +1949,10 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
         commit(() => markTabLoaded(path, "", null, undefined, {
           largeFile: true,
           loadWarning: message,
-          sizeBytes: undefined,
+          preserveEdits: true,
         }));
       } else {
-        commit(() => markTabLoaded(path, "", message || `Could not read ${path}`));
+        commit(() => markTabLoaded(path, "", message || `Could not read ${path}`, undefined, { preserveEdits: true }));
       }
     }
   };

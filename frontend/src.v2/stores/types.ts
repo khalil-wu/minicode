@@ -2541,7 +2541,7 @@ export interface EditorSlice {
     content: string,
     error?: string | null,
     contentHash?: string,
-    meta?: Pick<EditorTab, "largeFile" | "loadWarning" | "sizeBytes" | "readOnly" | "workspaceOwner" | "encoding" | "byteHash">,
+    meta?: Pick<EditorTab, "largeFile" | "loadWarning" | "sizeBytes" | "readOnly" | "workspaceOwner" | "encoding" | "byteHash"> & { preserveEdits?: boolean },
   ) => void;
   markTabSaved: (path: string, savedContent: string, contentHash?: string, sizeBytes?: number, workspaceRoot?: string, workspaceOwner?: import("../protocol/workspace-owner").WorkspaceRequestOwner, encodingMeta?: Pick<EditorTab, "encoding" | "byteHash" | "encodingVersion" | "diskContent">) => void;
   markTabExternalChanged: (path: string, options?: { workspaceRoot?: string; changed?: boolean }) => void;
