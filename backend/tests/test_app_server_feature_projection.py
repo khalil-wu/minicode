@@ -28,13 +28,13 @@ class QueueTransport:
 @pytest.mark.parametrize("environment_value, expected", [(None, False), ("true", True), ("false", False)])
 async def test_experimental_feature_rpc_reports_effective_enabled_value(monkeypatch, tmp_path, environment_value, expected):
     settings = tmp_path / "settings.json"
-    settings.write_text(json.dumps({"features": {"global_search": False, "agent_editor": True}}))
+    settings.write_text(json.dumps({"features": {"async_compaction": False, "agent_message_board": True}}))
     monkeypatch.setattr("backend.config_helpers.SETTINGS_FILE", settings)
     if environment_value is None:
-        monkeypatch.delenv("MINICODE_FEATURE_GLOBAL_SEARCH", raising=False)
+        monkeypatch.delenv("MINICODE_FEATURE_ASYNC_COMPACTION", raising=False)
     else:
-        monkeypatch.setenv("MINICODE_FEATURE_GLOBAL_SEARCH", environment_value)
-    monkeypatch.delenv("MINICODE_FEATURE_AGENT_EDITOR", raising=False)
+        monkeypatch.setenv("MINICODE_FEATURE_ASYNC_COMPACTION", environment_value)
+    monkeypatch.delenv("MINICODE_FEATURE_AGENT_MESSAGE_BOARD", raising=False)
     monkeypatch.delenv("MINICODE_FEATURE_AGENT_TRACE_EXPORT_V1", raising=False)
 
     transport = QueueTransport()
@@ -44,7 +44,8 @@ async def test_experimental_feature_rpc_reports_effective_enabled_value(monkeypa
     serving = asyncio.create_task(session.serve_forever())
 
     async def request(request_id, method):
-        await transport.incoming.put(json.dumps({"jsonrpc": "2.0", "id": request_id, "method": method, "params": {}}))
+        params = {"clientInfo": {"name": "feature-projection-test", "version": "1.0"}, "capabilities": {"experimentalApi": True}} if method == "initialize" else {}
+        await transport.incoming.put(json.dumps({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params}))
         response = await asyncio.wait_for(transport.outgoing.get(), 5)
         assert response["id"] == request_id
         assert "error" not in response, response
@@ -55,8 +56,8 @@ async def test_experimental_feature_rpc_reports_effective_enabled_value(monkeypa
         await request(2, "initialized")
         result = await request(3, "experimentalFeature/list")
         features = {item["name"]: item["enabled"] for item in result["data"]}
-        assert features["global_search"] is expected
-        assert features["agent_editor"] is True
+        assert features["async_compaction"] is expected
+        assert features["agent_message_board"] is True
         assert "agent_trace_export_v1" not in features
         assert features["guardian_denial_reconsideration"] is False
         assert features["mcp_connection_sharing"] is True

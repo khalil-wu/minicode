@@ -28,11 +28,18 @@ class _ConversationNoopLLM(LLMAdapter):
 
 
 def _install_noop_llm(monkeypatch) -> None:
-    # CI intentionally has no developer settings.json. Keep these transport
-    # tests focused on websocket behavior by selecting an explicit catalog
-    # model at the test boundary.
-    monkeypatch.setenv("OPENAI_MODEL", "gpt-5.4")
-    monkeypatch.setenv("OPENAI_AVAILABLE_MODELS", "gpt-5.4")
+    # Both test trees use this explicit transport fixture. Keep admission on
+    # the real configuration/catalog path without inheriting developer models.
+    from backend import config_helpers
+    settings_path = config_helpers.SETTINGS_FILE
+    settings = json.loads(settings_path.read_text(encoding="utf-8")) if settings_path.exists() else {}
+    if not settings.get("llm") and not settings.get("model"):
+        settings["llm"] = {"provider": "openai", "openai": {
+            "model": "gpt-5.4", "available_models": ["gpt-5.4"], "models_source": "manual",
+            "base_url": "https://fixture.invalid/v1", "auth_header": False,
+        }}
+        settings_path.parent.mkdir(parents=True, exist_ok=True)
+        settings_path.write_text(json.dumps(settings), encoding="utf-8")
     factory = lambda config, model_override=None, **kwargs: _ConversationNoopLLM()
     monkeypatch.setattr("backend.main._create_session_llm", factory)
     monkeypatch.setattr("backend.llm.model_registry.create_session_llm", factory)
@@ -50,9 +57,13 @@ def test_parent_workspace_diff_is_durable_on_its_assistant_message_and_survives_
     config_helpers.SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
     config_helpers.SETTINGS_FILE.write_text(json.dumps({
         "agent": {"code_mode_only": False},
-        "llm": {"provider": "openai", "openai": {"model": "gpt-5.4", "base_url": "https://fixture.invalid/v1", "auth_header": False}},
+        "llm": {"provider": "openai", "openai": {"model": "gpt-5.4", "available_models": ["gpt-5.4"], "models_source": "manual", "base_url": "https://fixture.invalid/v1", "auth_header": False}},
     }), encoding="utf-8")
     monkeypatch.setenv("OPENAI_AVAILABLE_MODELS", "gpt-5.4")
+    from backend.config import load_config, get_available_models
+    fixture_config = load_config(cwd=workspace)
+    assert fixture_config.llm.model == "gpt-5.4", (fixture_config.llm.provider, fixture_config.llm.model)
+    assert "gpt-5.4" in get_available_models("openai", fixture_config.config_layer_stack.effective_config())
 
     class WorkspaceDiffModel(LLMAdapter):
         def __init__(self, settings):
@@ -64,11 +75,11 @@ def test_parent_workspace_diff_is_durable_on_its_assistant_message_and_survives_
             self.calls += 1
             if self.calls == 1:
                 yield StreamEvent(type=StreamEventType.TOOL_CALL, tool_calls=[
-                    ToolCallEvent(id="owned-parser-change", name="write_file", arguments={
-                        "file_path": "parser.py", "content": "def parse(row): return row.split(',')\n",
+                    ToolCallEvent(id="owned-parser-change", name="apply_patch", arguments={
+                        "patch": "*** Begin Patch\n*** Add File: parser.py\n+def parse(row): return row.split(',')\n*** End Patch",
                     }),
-                    ToolCallEvent(id="owned-cli-change", name="write_file", arguments={
-                        "file_path": "cli.py", "content": "print('ready')\n",
+                    ToolCallEvent(id="owned-cli-change", name="apply_patch", arguments={
+                        "patch": "*** Begin Patch\n*** Add File: cli.py\n+print('ready')\n*** End Patch",
                     }),
                 ])
                 yield StreamEvent(type=StreamEventType.DONE, finish_reason="tool_calls")
@@ -85,7 +96,7 @@ def test_parent_workspace_diff_is_durable_on_its_assistant_message_and_survives_
 
     def receive(ws):
         payload = ws.receive_json()
-        assert payload.get("type") != "error", payload
+        assert payload.get("type") != "error", json.dumps(payload, ensure_ascii=False)
         return payload
 
     def receive_type(ws, event_type):
@@ -143,7 +154,7 @@ def _receive_json(ws) -> dict[str, object]:
 
 def _assert_no_unexpected_failure(payload) -> None:
     assert payload.get("type") != "error", payload
-    assert not (payload.get("type") == "command.result" and payload.get("level") == "error"), payload
+    assert not (payload.get("type") == "command.result" and payload.get("level") == "error"), json.dumps(payload, ensure_ascii=False)
     assert not (payload.get("type") == "done" and payload.get("status") in {"failed", "cancelled", "interrupted"}), payload
 
 
@@ -158,6 +169,11 @@ def _receive_next_non_task_update(ws, *, max_attempts: int = 20) -> dict[str, ob
         # Query admission publishes its captured model owner before transcript
         # events. Model-control tests validate that notification separately.
         "llm.model.updated",
+        # The MCP catalog and per-server connection state can refresh asynchronously
+        # after the initial handshake.
+        "mcp_status",
+        "mcp.lifecycle",
+        "mcp.progress",
         # A refreshed model/permission catalog is control-plane state; it is
         # not the next transcript or rule mutation asserted by these tests.
         "runtime.capabilities",
@@ -168,6 +184,11 @@ def _receive_next_non_task_update(ws, *, max_attempts: int = 20) -> dict[str, ob
     }
     for _ in range(max_attempts):
         payload = _receive_json(ws)
+        if payload.get("type") == "mcp_status":
+            assert isinstance(payload.get("servers"), list), payload
+        if payload.get("type") in {"mcp.lifecycle", "mcp.progress"}:
+            assert isinstance(payload.get("server_name"), str), payload
+            assert isinstance(payload.get("status"), str), payload
         if payload.get("type") == "runtime.capabilities":
             assert "conversation_id" in payload
             assert isinstance(payload["capabilities"], dict)
@@ -1755,87 +1776,43 @@ def test_websocket_context_fork_resolves_frontend_message_id(monkeypatch, tmp_pa
     assert branch.transcript[-1]["id"] == "assistant-answer"
 
 
-def test_websocket_session_tree_clone_merge_and_export_are_end_to_end(monkeypatch, tmp_path) -> None:
-    import json
-
+def test_websocket_rejects_retired_tree_commands_without_mutating_records(monkeypatch, tmp_path) -> None:
     from backend.conversations.repository import ConversationRepository
 
     _install_noop_llm(monkeypatch)
     monkeypatch.setattr("backend.main.CONVERSATION_DATA_DIR", tmp_path, raising=False)
     monkeypatch.setattr("backend.ws.handler.CONVERSATION_DATA_DIR", tmp_path, raising=False)
-
     repo = ConversationRepository(base_dir=tmp_path)
     parent = repo.create_conversation(
-        conversation_id="conv_tree_parent",
-        title="Tree parent",
+        conversation_id="conv_tree_parent", title="Tree parent",
         transcript=[{"id": "tree-m1", "role": "user", "content": "start"}],
         context_snapshot={"history": [{"role": "user", "content": "start"}]},
     )
     branch = repo.clone_conversation(parent.id, title="Tree branch")
     assert branch is not None
-    repo.append_transcript_message(
-        branch.id,
-        {"id": "tree-m2", "role": "assistant", "content": "branch answer"},
-    )
-    branch = repo.get_conversation(branch.id)
-    assert branch is not None
-    branch.context_snapshot = {
-        "history": [
-            {"role": "user", "content": "start"},
-            {"role": "assistant", "content": "branch answer"},
-        ]
-    }
-    repo.save_conversation(branch)
+    repo.append_transcript_message(branch.id, {"id": "tree-m2", "role": "assistant", "content": "branch answer"})
+    original_parent = repo.get_conversation(parent.id).to_dict()
+    original_branch = repo.get_conversation(branch.id).to_dict()
 
     with TestClient(app) as client:
-        with client.websocket_connect("/ws?session_id=session_test_session_tree") as ws:
-            assert _receive_json(ws)["type"] == "mcp_status"
-            assert _receive_json(ws)["type"] == "llm.model.updated"
+        with client.websocket_connect("/ws?session_id=session_test_retired_tree") as ws:
+            _receive_until_event(ws, "llm.model.updated")
+            for command in ("conversation.clone", "conversation.export", "conversation.merge"):
+                ws.send_json({"type": command, "conversation_id": branch.id,
+                              "target_conversation_id": parent.id, "include_descendants": True})
+                for _ in range(100):
+                    result = ws.receive_json()
+                    if result.get("type") == "command.result" and result.get("command") == command:
+                        break
+                else:
+                    raise AssertionError(f"Missing rejection for {command}")
+                assert result["level"] == "error"
+                assert result["message"] == f"Unsupported command '{command}'"
 
-            ws.send_json({"type": "conversation.clone", "conversation_id": parent.id})
-            cloned_list = _receive_until_event(ws, "conversation.list")
-            clone_ids = {
-                item["id"] for item in cloned_list["conversations"]
-                if item.get("parent_conversation_id") == parent.id and item["id"] != branch.id
-            }
-            assert len(clone_ids) == 1
-            clone_result = _receive_until_event(ws, "command.result")
-            assert clone_result["command"] == "conversation.clone"
-            assert clone_result["data"]["conversation_id"] in clone_ids
-
-            ws.send_json({
-                "type": "conversation.export",
-                "conversation_id": branch.id,
-                "include_descendants": True,
-            })
-            export_result = _receive_until_event(ws, "command.result")
-            assert export_result["command"] == "conversation.export"
-            export_payload = json.loads(export_result["data"]["content"])
-            assert export_payload["schema"] == "minicode.conversation.export"
-            assert export_payload["root_conversation_id"] == parent.id
-            assert {item["id"] for item in export_payload["conversations"]} >= {
-                parent.id,
-                branch.id,
-                *clone_ids,
-            }
-
-            ws.send_json({
-                "type": "conversation.merge",
-                "conversation_id": branch.id,
-                "target_conversation_id": parent.id,
-            })
-            _receive_until_event(ws, "conversation.list")
-            merge_result = _receive_until_event(ws, "command.result")
-            assert merge_result["command"] == "conversation.merge"
-            assert merge_result["data"]["status"] == "merged"
-
-    restored_repo = ConversationRepository(base_dir=tmp_path)
-    restored_parent = restored_repo.get_conversation(parent.id)
-    restored_branch = restored_repo.get_conversation(branch.id)
-    assert restored_parent is not None
-    assert [message["id"] for message in restored_parent.transcript] == ["tree-m1", "tree-m2"]
-    assert restored_branch is not None
-    assert restored_branch.merged_into_conversation_id == parent.id
+    reopened = ConversationRepository(base_dir=tmp_path)
+    assert reopened.get_conversation(parent.id).to_dict() == original_parent
+    assert reopened.get_conversation(branch.id).to_dict() == original_branch
+    assert {record.id for record in reopened.list_conversations()} == {parent.id, branch.id}
 
 
 def test_websocket_session_restore_emits_active_conversation_snapshot(monkeypatch, tmp_path) -> None:

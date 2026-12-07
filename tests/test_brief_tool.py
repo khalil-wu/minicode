@@ -67,10 +67,11 @@ def test_brief_tool_permission_and_spec() -> None:
     assert spec.exposure == "deferred"
 
 
-def test_brief_tool_is_registered() -> None:
+def test_brief_tool_requires_explicit_legacy_compat_registration() -> None:
     registry = _build_tool_registry(ArtifactStore())
-
-    assert registry.get_tool("send_message") is not None
+    assert registry.get_tool("reply") is None
+    compatible = _build_tool_registry(ArtifactStore(), include_legacy_tools=True)
+    assert isinstance(compatible.get_tool("reply"), BriefTool)
 
 
 @pytest.mark.asyncio

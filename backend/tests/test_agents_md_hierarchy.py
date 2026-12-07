@@ -216,7 +216,7 @@ def test_root_agents_imports_remain_available_from_nested_cwd(tmp_path):
     assert "outside project" not in bundle.rendered_markdown
 
 
-def test_minicode_instruction_overrides_agents_file_in_same_scope(tmp_path):
+def test_native_agents_override_takes_precedence_over_legacy_minicode_instructions(tmp_path):
     root = tmp_path / "repo"
     (root / ".git").mkdir(parents=True)
     (root / ".minicode").mkdir()
@@ -230,9 +230,10 @@ def test_minicode_instruction_overrides_agents_file_in_same_scope(tmp_path):
 
     blocks = _agent_blocks(bundle)
     assert [block.path for block in blocks] == [
-        root / ".minicode" / "INSTRUCTIONS.md"
+        root / "AGENTS.override.md"
     ]
-    assert "agents override" not in bundle.rendered_markdown
+    assert "agents override" in bundle.rendered_markdown
+    assert "minicode native" not in bundle.rendered_markdown
 
 
 def test_shared_agents_file_is_read_without_deprecation_warning(tmp_path, caplog):
@@ -272,7 +273,7 @@ def test_project_doc_fallback_filename_is_used_after_instruction_candidates():
         root = Path(tmp).resolve()
         (root / ".git").mkdir()
         (root / ".minicode").mkdir()
-        (root / ".minicode" / "WORKFLOW.md").write_text("fallback guidance", encoding="utf-8")
+        (root / "WORKFLOW.md").write_text("fallback guidance", encoding="utf-8")
 
         fallback = load_project_guideline_bundle(
             workspace_dir=root,
@@ -281,12 +282,12 @@ def test_project_doc_fallback_filename_is_used_after_instruction_candidates():
         assert [block.path.name for block in _agent_blocks(fallback)] == ["WORKFLOW.md"]
 
         clear_guideline_cache()
-        (root / ".minicode" / "INSTRUCTIONS.md").write_text("primary guidance", encoding="utf-8")
+        (root / "AGENTS.md").write_text("primary guidance", encoding="utf-8")
         primary = load_project_guideline_bundle(
             workspace_dir=root,
             project_doc_fallback_filenames=["WORKFLOW.md"],
         )
-        assert [block.path.name for block in _agent_blocks(primary)] == ["INSTRUCTIONS.md"]
+        assert [block.path.name for block in _agent_blocks(primary)] == ["AGENTS.md"]
 
 
 def test_project_doc_max_bytes_zero_disables_project_instructions():

@@ -148,7 +148,7 @@ def test_workspace_read_accepts_exact_byte_limit(tmp_path, content):
 
 @pytest.mark.parametrize("limit, status", [(16, 400), (2, 413)])
 def test_workspace_read_distinguishes_encoding_and_size_errors(tmp_path, limit, status):
-    (tmp_path / "sample.txt").write_bytes(b"\xff\xfe\xfd\xfc")
+    (tmp_path / "sample.txt").write_bytes(b"\x89PNG\r\n\x1a\n\x00")
     service = WorkspaceService(lambda: tmp_path, max_file_bytes=limit)
 
     with pytest.raises(HTTPException) as failure:

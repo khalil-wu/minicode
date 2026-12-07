@@ -122,7 +122,7 @@ def test_project_index_does_not_cross_directory_links_or_dependency_junctions(tm
 
 def test_project_index_reports_failed_file_reads_without_claiming_complete_data(tmp_path):
     _write(tmp_path, "valid.ts", "export {}")
-    _write(tmp_path, "invalid.ts", b"\xff\xfe")
+    _write(tmp_path, "invalid.ts", b"\x89PNG\r\n\x1a\n\x00")
     _write(tmp_path, "oversized.ts", b"x" * 65)
 
     index = WorkspaceService(lambda: tmp_path, max_file_bytes=64).project_index()

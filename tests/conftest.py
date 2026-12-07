@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import json
 from pathlib import Path
 
 import pytest
@@ -19,16 +20,28 @@ class _NoProviderAdapter(LLMAdapter):
 
 
 @pytest.fixture(autouse=True)
-def provide_websocket_regression_model(monkeypatch: pytest.MonkeyPatch, request) -> None:
+def provide_websocket_regression_model(monkeypatch: pytest.MonkeyPatch, request, isolate_runtime_data_dirs) -> None:
     """Give hand-built websocket sessions the same explicit model on CI."""
 
     if request.path.name in {
         "test_regressions_websocket.py",
         "test_smoke_api.py",
         "test_smoke_websocket.py",
+        "test_conversations.py",
+        "test_chat_runtime_resilience.py",
     }:
-        monkeypatch.setenv("OPENAI_MODEL", "gpt-5.4")
-        monkeypatch.setenv("OPENAI_AVAILABLE_MODELS", "gpt-5.4")
+        from backend import config_helpers
+
+        # Model admission reads the effective configuration catalog, not legacy
+        # OPENAI_MODEL / OPENAI_AVAILABLE_MODELS environment variables.
+        config_helpers.SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        config_helpers.SETTINGS_FILE.write_text(json.dumps({
+            "llm": {"provider": "openai", "openai": {
+                "model": "gpt-5.4", "available_models": ["gpt-5.4", "gpt-5.4-mini"],
+                "models_source": "manual", "base_url": "https://fixture.invalid/v1",
+                "auth_header": False,
+            }},
+        }), encoding="utf-8")
 
 
 @pytest.fixture(autouse=True)
@@ -66,6 +79,7 @@ def isolate_runtime_data_dirs(monkeypatch: pytest.MonkeyPatch, tmp_path, isolate
 
     monkeypatch.setattr("backend.config_helpers.SETTINGS_FILE", settings_file, raising=False)
     monkeypatch.setattr("backend.vault.store.VAULT_FILE", vault_file, raising=False)
+    monkeypatch.setattr("backend.llm.provider_models.PROVIDER_MODELS_FILE", state_root / "models-store.json", raising=False)
     monkeypatch.setattr("backend.conversations.repository.CONVERSATION_DATA_DIR", conversations, raising=False)
     monkeypatch.setattr("backend.ws.handler.CONVERSATION_DATA_DIR", conversations, raising=False)
     monkeypatch.setattr("backend.attachments.store.ATTACHMENT_DATA_DIR", attachments, raising=False)

@@ -379,8 +379,8 @@ def test_context_builder_updates_previous_compaction_summary() -> None:
 
     prompt = llm.simple_messages[0][-1].content
     assert summary == llm.response
-    assert "<previous-summary>\n## Goal\nPreserve this goal\n</previous-summary>" in prompt
-    assert "<conversation>" in prompt
+    assert "Previous checkpoint summary:\n## Goal\nPreserve this goal" in prompt
+    assert prompt.count("Preserve this goal") == 1
     assert "[User]: new progress" in prompt
     assert COMPACTION_SUMMARY_PREFIX not in prompt
 

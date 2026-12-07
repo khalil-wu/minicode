@@ -55,7 +55,11 @@ def test_streamable_http_uses_official_transport_and_bearer_header(monkeypatch) 
     context = asyncio.run(client._sdk_transport_context())
 
     assert context is sentinel
-    assert captured["kwargs"]["headers"] == {"Authorization": "Bearer secret-token"}
+    from backend.mcp.client import is_valid_w3c_traceparent
+    headers = captured["kwargs"]["headers"]
+    assert headers["Authorization"] == "Bearer secret-token"
+    assert is_valid_w3c_traceparent(headers["traceparent"])
+    assert set(headers) == {"Authorization", "traceparent"}
     assert captured["kwargs"]["timeout"] == 60.0
     assert captured["kwargs"]["sse_read_timeout"] == 300.0
 

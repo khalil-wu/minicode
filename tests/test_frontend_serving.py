@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock
 
@@ -76,30 +75,16 @@ def test_theme_boot_script_is_available_in_both_frontend_modes(monkeypatch, tmp_
     assert response.headers["content-type"].startswith("application/javascript")
 
 
-def test_ui_preferences_use_the_configured_runtime_data_root(monkeypatch, tmp_path) -> None:
+def test_retired_ui_preferences_api_does_not_create_a_second_preferences_owner(monkeypatch, tmp_path) -> None:
     state_data = tmp_path / "isolated-state" / "data"
     monkeypatch.setattr(main, "DATA_ROOT", state_data)
     monkeypatch.chdir(tmp_path)
     client = TestClient(main.app)
 
-    response = client.put("/api/ui/preferences?session_id=session_audit", json={"sidebar_width": 420})
-
-    assert response.status_code == 200
-    saved = state_data / "ui_preferences" / "ui_prefs_session_audit.json"
-    assert json.loads(saved.read_text(encoding="utf-8"))["sidebar_width"] == 420
-    assert client.get("/api/ui/preferences?session_id=session_audit").json()["sidebar_width"] == 420
+    for method, payload in (("get", None), ("put", {"sidebar_width": 420}),
+                            ("put", {"compact_mode": "false"})):
+        response = getattr(client, method)("/api/ui/preferences?session_id=session_audit",
+                                           **({"json": payload} if payload is not None else {}))
+        assert response.status_code == 404
+    assert not (state_data / "ui_preferences").exists()
     assert not (tmp_path / "data" / "ui_preferences").exists()
-
-
-def test_ui_preferences_real_error_routes_return_422_without_changing_state(monkeypatch, tmp_path) -> None:
-    import backend.main as main_module
-
-    monkeypatch.setattr(main_module, "DATA_ROOT", tmp_path / "state-data")
-    client = TestClient(main_module.app)
-    assert client.put("/api/ui/preferences?session_id=owner", json={"sidebar_width": 420}).status_code == 200
-    saved = tmp_path / "state-data/ui_preferences/ui_prefs_owner.json"
-    original = saved.read_bytes()
-    invalid = client.put("/api/ui/preferences?session_id=owner", json={"compact_mode": "false"})
-    assert invalid.status_code == 422
-    assert saved.read_bytes() == original
-    assert client.get("/api/ui/preferences", params={"session_id": "../owner"}).status_code == 422

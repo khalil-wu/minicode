@@ -39,7 +39,7 @@ class _RpcHarness:
         self.notifications: list[dict[str, Any]] = []
 
     async def init(self) -> None:
-        await self.rpc("initialize", {"clientInfo": {"name": "test", "version": "1.0"}})
+        await self.rpc("initialize", {"clientInfo": {"name": "test", "version": "1.0"}, "capabilities": {"experimentalApi": True}})
         await self.transport.incoming.put(
             json.dumps({"jsonrpc": "2.0", "method": "initialized", "params": {}})
         )

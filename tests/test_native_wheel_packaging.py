@@ -93,8 +93,34 @@ def test_native_build_rejects_a_wrong_target_or_changed_file_before_copying(nati
     assert copied == []
 
 
-@pytest.mark.parametrize("host", ["macosx-14.0-arm64", "linux-aarch64"])
-def test_native_build_does_not_advertise_unprovided_platforms(native_commands, monkeypatch, host):
+@pytest.mark.parametrize("host,target", [
+    ("macosx-14.0-arm64", "aarch64-apple-darwin"),
+    ("linux-aarch64", "aarch64-unknown-linux-gnu"),
+])
+def test_native_build_checks_mapped_platform_resources_before_copying(native_commands, tmp_path, monkeypatch, host, target):
+    native_commands["__file__"] = str(tmp_path / "setup.py")
     monkeypatch.setattr(native_commands["sysconfig"], "get_platform", lambda: host)
-    with pytest.raises(KeyError, match=host.replace("-", "_")):
-        native_commands["NativeBuild"](native_commands["NativeDistribution"]()).run()
+    copied = []
+    monkeypatch.setattr(native_commands["build_py"], "run", lambda command: copied.append(command))
+    distribution = native_commands["NativeDistribution"]()
+    command = native_commands["NativeBuild"](distribution)
+    command.build_lib = str(tmp_path / "build-lib")
+    assert command._resolve_target(host.replace("-", "_")) == target
+    if host.startswith("linux"):
+        with pytest.raises(FileNotFoundError, match=target):
+            command.run()
+        assert copied == []
+    else:
+        # macOS has a supported Python fallback; optional resources are warned
+        # about while public assets are still staged and the wheel stays native.
+        public = tmp_path / "frontend/public"
+        for directory in ("apps", "pets"):
+            (public / directory).mkdir(parents=True)
+        (public / "theme-boot.js").write_text("// fixture theme boot", encoding="utf-8")
+        warnings = []
+        monkeypatch.setattr(command, "warn", warnings.append)
+        command.run()
+        assert copied == [command]
+        assert len(warnings) == 2 and all(target in warning for warning in warnings)
+        assert (Path(command.build_lib) / "backend/public/theme-boot.js").is_file()
+        assert native_commands["NativeWheel"](distribution).get_tag() == ("py3", "none", host.replace("-", "_"))

@@ -159,16 +159,20 @@ def test_scheduler_handlers_share_global_fallback_scheduler(monkeypatch, tmp_pat
     asyncio.run(handle_scheduler_add(
         add_session,
         {
+            "scheduler_scope": "global",
+            "execution_workspace_root": "",
             "name": "Daily check",
             "prompt": "inspect the repo",
             "schedule": "0 9 * * 1-5",
         },
     ))
 
+    assert add_session.events[-1].get("level") != "error", add_session.events
     list_session = _FakeSession()
-    asyncio.run(handle_scheduler_list(list_session, {}))
+    asyncio.run(handle_scheduler_list(list_session, {"scheduler_scope": "global"}))
 
-    tasks = _last_payload(list_session, "scheduler.list")["tasks"]
+    tasks = list_session.events[-1]["data"]["tasks"]
+    assert list_session.events[-1]["command"] == "scheduler.list"
     assert [task["name"] for task in tasks] == ["Daily check"]
     assert add_session.events[-1]["type"] == "command.result"
     assert add_session.events[-1]["command"] == "scheduler.add"

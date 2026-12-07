@@ -10,7 +10,7 @@
       "padding_length": 262139,
       "before_hex": "e4b0",
       "after_hex": "73",
-      "expected_suffix": "�s",
+      "expected_suffix": "\ufffds",
       "expected_utf16_length": 262141,
       "expected_content_hash": "3c06ca055c89ed3762ccc5d5120e9ea6ef81b2e23efd169ba3d5b45c6692a0cc",
       "raw_byte_hash": "94b49e2a807441e78fde03e60f5969d063c8fc053e24e3d5c3be131fb4ceb181"
@@ -34,7 +34,7 @@
       "padding_length": 262138,
       "before_hex": "f09080",
       "after_hex": "73",
-      "expected_suffix": "�s",
+      "expected_suffix": "\ufffds",
       "expected_utf16_length": 262140,
       "expected_content_hash": "700db596b40c5463555db2160214a348d2450e780b7f5c4da49360cf51393411",
       "raw_byte_hash": "198778399d6080c6517c14b20b9dbd63fd522b4b01f42fcf48db55c29c321dac"
@@ -46,7 +46,7 @@
       "padding_length": 262140,
       "before_hex": "f0",
       "after_hex": "73",
-      "expected_suffix": "�s",
+      "expected_suffix": "\ufffds",
       "expected_utf16_length": 262142,
       "expected_content_hash": "9683c36b33d2772c6ce1712956b7b1263a4c621a49c087a472cc8f653475ca4d",
       "raw_byte_hash": "d05196b172f58e463e1fac2ff259846803fb5d90e473b1c4187a06796764cb7d"
@@ -58,7 +58,7 @@
       "padding_length": 262140,
       "before_hex": "f0",
       "after_hex": "9073",
-      "expected_suffix": "�s",
+      "expected_suffix": "\ufffds",
       "expected_utf16_length": 262142,
       "expected_content_hash": "9683c36b33d2772c6ce1712956b7b1263a4c621a49c087a472cc8f653475ca4d",
       "raw_byte_hash": "5565835daa25f141bb2c9ccf0e5c15414b6540a32da81a4540847d831a35b30e"
@@ -70,7 +70,7 @@
       "padding_length": 262140,
       "before_hex": "f0",
       "after_hex": "908073",
-      "expected_suffix": "�s",
+      "expected_suffix": "\ufffds",
       "expected_utf16_length": 262142,
       "expected_content_hash": "9683c36b33d2772c6ce1712956b7b1263a4c621a49c087a472cc8f653475ca4d",
       "raw_byte_hash": "1020c39d4818c4f28e7ee9939d9a7ca1ba825893fa7ce1a4f9cdef0ff46a9d62"
@@ -82,7 +82,7 @@
       "padding_length": 262139,
       "before_hex": "f090",
       "after_hex": "8073",
-      "expected_suffix": "�s",
+      "expected_suffix": "\ufffds",
       "expected_utf16_length": 262141,
       "expected_content_hash": "3c06ca055c89ed3762ccc5d5120e9ea6ef81b2e23efd169ba3d5b45c6692a0cc",
       "raw_byte_hash": "1105802526437fa9dcd84b128dc1c3107e2535d401f05ce7565a3f86aa96e869"
@@ -130,7 +130,7 @@
       "padding_length": 262139,
       "before_hex": "e080",
       "after_hex": "73",
-      "expected_suffix": "�s",
+      "expected_suffix": "\ufffds",
       "expected_utf16_length": 262141,
       "expected_content_hash": "3c06ca055c89ed3762ccc5d5120e9ea6ef81b2e23efd169ba3d5b45c6692a0cc",
       "raw_byte_hash": "ddeefa2bfa8965c61dc99ae5b56026738bbe5122f125d0fe903ff717a48b1ef6"
@@ -142,7 +142,7 @@
       "padding_length": 262140,
       "before_hex": "c0",
       "after_hex": "80",
-      "expected_suffix": "��",
+      "expected_suffix": "\ufffd\ufffd",
       "expected_utf16_length": 262142,
       "expected_content_hash": "35dbead89147c80a72a890778579f521cb38702766a8e6c2972c1f7b66a114de",
       "raw_byte_hash": "ec86e3def8007b4d2329fc34071bfeca7ca9e62c3c91e0a482be72066caf7340"
@@ -154,7 +154,7 @@
       "padding_length": 262139,
       "before_hex": "eda0",
       "after_hex": "80",
-      "expected_suffix": "���",
+      "expected_suffix": "\ufffd\ufffd\ufffd",
       "expected_utf16_length": 262142,
       "expected_content_hash": "33bad7d40d3898ff8a7bc6f3357d720aba6b7fb3b2fedad152936966a0b5cfd7",
       "raw_byte_hash": "4a9ec9acd480dac3c61fc1799da03aa5ef6afc98bb12f925e041a61d796f3ee7"
@@ -166,7 +166,7 @@
       "padding_length": 262140,
       "before_hex": "f0",
       "after_hex": "90",
-      "expected_suffix": "�",
+      "expected_suffix": "\ufffd",
       "expected_utf16_length": 262141,
       "expected_content_hash": "009ad481e90bc92de36e93343407b11a9980e40b415dba40d0207fd59455978a",
       "raw_byte_hash": "b74f396348d7c9dd5282fb5cbebdf7de2928821e41c019ff2d5943c0a2dd2169"

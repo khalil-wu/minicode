@@ -84,12 +84,12 @@ def hooks_for(root: Path, updated=None, *, enabled=True) -> HookManager | None:
         {
             "hooks": {
                 event: [{"matcher": ".*", "hooks": [handler]}]
-                for event in ("PreToolUse", "PostToolUse", "PostToolUseFailure")
+                for event in ("PreToolUse", "PostToolUse")
             }
         },
         workspace_root=root,
     )
-    assert len(manager.snapshot.executable_entries) == 3
+    assert len(manager.snapshot.executable_entries) == 2
     assert all(
         e.trust_status == HookTrustStatus.TRUSTED
         for e in manager.snapshot.executable_entries

@@ -154,8 +154,9 @@ def test_desktop_startup_failure_surface_exists_and_is_wired() -> None:
     assert error_preload.exists()
 
     page_source = error_html.read_text(encoding="utf-8")
-    assert "Retry startup" in page_source
-    assert "Quit MiniCode" in page_source
+    assert 'id="retry"' in page_source
+    assert 'id="quit"' in page_source
+    assert 'src="./startup-error.js"' in page_source
 
 
 def test_frontend_build_defaults_to_file_safe_relative_assets() -> None:

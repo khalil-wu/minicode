@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from pathlib import Path
 from contextlib import aclosing
 from types import SimpleNamespace
 
@@ -286,6 +287,7 @@ def test_actual_host_callback_owner_holds_process_claim_after_public_done(
 ):
     from backend import sdk
     from backend.services import chat_api_service, scheduled_task_runner
+    monkeypatch.setattr("backend.workspace.trust.is_workspace_trusted", lambda root: Path(root).resolve() == tmp_path.resolve())
 
     async def scenario():
         entered, release = asyncio.Event(), asyncio.Event()
