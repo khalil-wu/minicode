@@ -515,12 +515,12 @@ def test_query_terminal_and_journal_share_checkpoint_receipt(
         runtime.close(release_lease=True)
 
 
-def test_noop_compaction_does_not_advance_context_revision() -> None:
+def test_unbound_compaction_failure_does_not_advance_context_revision() -> None:
     context = ContextBuilder()
     context.append_user("too short to compact")
     before = context.export_snapshot()
 
-    with pytest.raises(CompactionNoopError, match="Nothing to compact"):
+    with pytest.raises(RuntimeError, match="No LLM is bound to this context for compaction"):
         asyncio.run(context.compact())
     after = context.export_snapshot()
 

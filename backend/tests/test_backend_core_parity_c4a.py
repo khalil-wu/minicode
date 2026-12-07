@@ -139,7 +139,7 @@ async def test_core_006_real_process_exec_and_write_stdin_consume_once_and_prese
             "print('PHASE_B_🌍:' + line.strip(), flush=True)\n"
             "print('EXIT_TAIL', flush=True)\n"
         )
-        first = await execute_command(exec_tool, {"cmd": _py_cmd(code), "yield_time_ms": 600}, context)
+        first = await execute_command(exec_tool, {"cmd": _py_cmd(code), "tty": True, "yield_time_ms": 600}, context)
         assert not first.is_error
         command_id = first.runtime_metadata["command_id"]
         session_id = first.runtime_metadata["session_id"]
@@ -177,7 +177,7 @@ async def test_core_006_real_process_exec_and_write_stdin_consume_once_and_prese
         assert "PHASE_B_🌍:ping" in second_out
         assert "EXIT_TAIL" in second_out
 
-        # Polling again after exit yields empty delta.
+        # The native terminal receipt reclaims its public process id on exit.
         after_exit = await write_tool._write_stdin(
             manager,
             command_id,
@@ -189,7 +189,8 @@ async def test_core_006_real_process_exec_and_write_stdin_consume_once_and_prese
             wait_ms=0,
             cursor=None,
         )
-        assert after_exit.runtime_metadata["unified_exec_output"]["output"] == ""
+        assert after_exit.is_error
+        assert after_exit.native_tool_output == f"write_stdin failed: Unknown process id {session_id}"
 
         # Independent full transcript via monitor(cursor=0) still has everything.
         transcript = await MonitorTool().execute({"command_id": command_id, "cursor": 0, "max_chars": 10000}, context)
@@ -246,18 +247,19 @@ async def test_core_006_concurrent_polls_and_split_utf8_bytes_consume_each_byte_
     )
     assert r3.runtime_metadata["unified_exec_output"]["output"] == "中\n"
 
-    # Delta truncation reports original_token_count for ONLY the consumed delta (not prior output).
+    # This collector retains the delta and records its later projection budget.
     big_delta = "X" * 1000
     with out_file.open("ab") as fh:
         fh.write(big_delta.encode("utf-8"))
     command.output_bytes = out_file.stat().st_size
     r4 = await tool._write_stdin(
         manager, command.command_id, "", conversation_id="owner", close_stdin=False,
-        context=context, approval_args={"session_id": 1002, "chars": "", "max_chars": 40}, wait_ms=0, cursor=None,
+        context=context, approval_args={"session_id": 1002, "chars": "", "max_output_tokens": 10}, wait_ms=0, cursor=None,
     )
     u4 = r4.runtime_metadata["unified_exec_output"]
-    assert "bytes omitted" in u4["output"]
+    assert u4["output"] == big_delta
     assert u4["original_token_count"] == 250
+    assert r4.runtime_metadata["unified_exec_max_output_tokens"] == 10
 
 
 # ---------------------------------------------------------------------------

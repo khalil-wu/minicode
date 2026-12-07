@@ -682,7 +682,7 @@ def test_canonical_background_poll_terminate_and_clean_keep_scoped_command_items
             assert await _request("thread/backgroundTerminals/terminate", {"threadId": thread_a, "processId": str(sid_a)}) == {"terminated": False}
             state["session_id"] = sid_a
             _, rejected_poll_before = await _turn(thread_a, "poll", "call_poll_terminated")
-            assert "not found" in state["output"].lower()
+            assert state["output"] == "write_stdin failed: Unknown process id 1000"
             assert not any(m.get("method") == "item/commandExecution/terminalInteraction" for m in rpc.transport.all_messages[rejected_poll_before:])
             assert (await _request("thread/backgroundTerminals/list", {"threadId": thread_a}))["data"] == []
             assert len((await _request("thread/backgroundTerminals/list", {"threadId": thread_b}))["data"]) == 1
@@ -900,7 +900,7 @@ def test_background_shell_survives_turn_projects_single_item_isolates_threads_an
                 {"threadId": thread_b, "input": [{"type": "text", "text": "inspect foreign"}]},
             )
             await rpc.wait_for_notification("turn/completed", after_index=before_foreign)
-            assert "not found" in (state["foreign_result"] or "").lower()
+            assert state["foreign_result"] == "write_stdin failed: Unknown process id 1000"
             assert _pid_alive(os_pid), "Foreign thread probe must never kill thread A's process"
             foreign_read = await rpc.rpc(70, "thread/read", {"threadId": thread_b, "includeTurns": True})
             assert not any(i.get("type") == "commandExecution" for t in foreign_read["thread"]["turns"] for i in t["items"])
