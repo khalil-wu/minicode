@@ -1806,279 +1806,116 @@ def test_run_agent_loop_hides_preamble_when_model_calls_tools() -> None:
     assert _final_text(events) == "done"
 
 
-def test_run_agent_loop_requires_explicit_model_query_for_empty_web_search() -> None:
-    expected_query = "today Beijing weather"
+def test_run_agent_loop_preserves_empty_and_explicit_native_web_commands(tmp_path) -> None:
+    from backend.agent.model_execution import ModelExecutionSnapshot
+    from backend.tests.test_source_web_search_chain import config_and_model
+    from backend.tools.native_web_search import NativeWebSearchTool
 
-    class _RepairableWebSearchTool(BaseTool):
-        name = "web_search"
-        description = "Search web"
-        read_only = True
+    explicit = {"search_query": [{"q": "today Beijing weather"}]}
 
-        def __init__(self) -> None:
-            self.calls: list[dict[str, object]] = []
-
-        def get_schema(self) -> ToolSchema:
-            return ToolSchema(
-                name=self.name,
-                description=self.description,
-                parameters={
-                    "type": "object",
-                    "properties": {"query": {"type": "string"}},
-                    "required": ["query"],
-                },
-            )
-
-        async def execute(self, args: dict[str, object], context=None) -> ToolResult:
-            self.calls.append(dict(args))
-            return ToolResult(
-                content="北京天气：晴，20℃。",
-                display_summary=f"Searched web: {args.get('query')}",
-                result_kind="search",
-                evidence_type="candidate",
-            )
-
-    class _EmptyWebSearchThenAnswerLLM(LLMAdapter):
-        def __init__(self) -> None:
+    class NativeSearchModel(LLMAdapter):
+        def __init__(self):
             self.calls = 0
+            self.requests = []
 
-        async def stream_chat(
-            self,
-            messages: list[LLMMessage],
-            tools: list[dict[str, object]] | None = None,
-        ):
+        async def standalone_web_search(self, request, *, metadata=None):
+            self.requests.append(request)
+            return {"output": "Provider-owned search output"}
+
+        async def stream_chat(self, messages, tools=None):
             self.calls += 1
-            if self.calls == 1:
-                yield StreamEvent(
-                    type=StreamEventType.TOOL_CALL,
-                    tool_calls=[ToolCallEvent(id="web_empty", name="web_search", arguments={})],
-                )
-                yield StreamEvent(type=StreamEventType.DONE)
+            if self.calls <= 2:
+                arguments = {} if self.calls == 1 else explicit
+                call_id = "web_empty" if self.calls == 1 else "web_explicit"
+                yield StreamEvent(type=StreamEventType.TOOL_CALL,
+                    tool_calls=[ToolCallEvent(call_id, "web__run", arguments)])
+                yield StreamEvent(type=StreamEventType.DONE, finish_reason="tool_calls")
                 return
-
-            if self.calls == 2:
-                yield StreamEvent(
-                    type=StreamEventType.TOOL_CALL,
-                    tool_calls=[
-                        ToolCallEvent(
-                            id="web_explicit",
-                            name="web_search",
-                            arguments={"query": expected_query},
-                        )
-                    ],
-                )
-                yield StreamEvent(type=StreamEventType.DONE)
-                return
-
-            assert any(
-                msg.role == "assistant"
-                and msg.tool_calls
-                and msg.tool_calls[0].arguments == {"query": expected_query}
-                for msg in messages
-            )
-            assert any(msg.role == "tool" and msg.tool_call_id == "web_explicit" for msg in messages)
-            yield StreamEvent(
-                type=StreamEventType.TEXT_CHUNK,
-                content="Based on unverified search snippets, on 2026-06-01 Beijing may be sunny, 20C.",
-            )
+            assert any(message.role == "assistant" and message.tool_calls
+                and message.tool_calls[0].arguments == explicit for message in messages)
+            yield StreamEvent(type=StreamEventType.TEXT_CHUNK, content="Provider search completed.")
             yield StreamEvent(type=StreamEventType.DONE)
 
-        async def simple_chat(self, messages: list[LLMMessage]) -> str:
-            return "unused"
+        async def simple_chat(self, messages):
+            raise AssertionError("Native web must not start an auxiliary model request")
 
-    class _AutoPermissionChecker:
-        def policy_snapshot(self):
-            return {}
-
-        def check(self, tool_name: str, args=None, context=None):
-            from backend.tools.base import PermissionLevel
-
-            return PermissionLevel.AUTO
-
-        def get_denial_reason(self, tool_name: str, args=None, context=None):
-            return None
-
-    web_tool = _RepairableWebSearchTool()
+    model = NativeSearchModel()
+    config, definition = config_and_model(lite=True)
     registry = ToolRegistry()
-    registry.register(web_tool)
-    events = asyncio.run(
-        _collect_events(
-            run_agent_loop(
-                user_message="today Beijing weather",
-                llm=_EmptyWebSearchThenAnswerLLM(),
-                tool_registry=registry,
-                artifact_store=ArtifactStore(),
-                    permission_checker=_AutoPermissionChecker(),
-                    agent_settings=AgentSettings(
-                        max_iterations=3,
-                        stream_retry_delay_seconds=0,
-                    ),
-                token_budget=TokenBudget(),
-            )
-        )
-    )
-
-    tool_calls = [event.data for event in events if event.type == "tool_call"]
-    tool_results = [event.data for event in events if event.type == "tool_result"]
-    text = _final_text(events)
-
-    assert web_tool.calls == [{"query": expected_query}]
-    assert tool_calls[0]["args"] == {}
-    assert tool_results[0]["status"] == "blocked"
-    assert "missing required argument" in tool_results[0]["summary"]
-    assert tool_calls[1]["args"] == {"query": expected_query}
-    assert tool_results[1]["status"] == "success"
-    assert "2026-06-01" in text
-    assert "unverified search snippets" in text
+    registry.register(NativeWebSearchTool())
+    artifacts = ArtifactStore(storage_dir=tmp_path / "artifacts")
+    try:
+        events = asyncio.run(_collect_events(run_agent_loop(
+            user_message="today Beijing weather", llm=model, tool_registry=registry,
+            artifact_store=artifacts, permission_checker=PermissionChecker(PermissionSettings(), tmp_path),
+            permission_context=PermissionContext(mode="bypass", workspace_root=tmp_path),
+            agent_settings=AgentSettings(max_iterations=3), token_budget=TokenBudget(),
+            run_context=RunContext(model_execution=ModelExecutionSnapshot(config=config, llm=model,
+                provider=definition.provider, model=definition.id, model_info=definition)))))
+    finally:
+        artifacts.shutdown()
+    calls = [event.data for event in events if event.type == "tool_call"]
+    results = [event.data for event in events if event.type == "tool_result"]
+    assert [request["commands"] for request in model.requests] == [{}, explicit]
+    assert [call["args"] for call in calls] == [{}, explicit]
+    assert [result["status"] for result in results] == ["success", "success"]
+    assert _final_text(events) == "Provider search completed."
 
 
-def test_run_agent_loop_requires_explicit_model_url_for_empty_web_fetch() -> None:
-    class _SearchTool(BaseTool):
-        name = "web_search"
-        description = "Search web"
-        read_only = True
+def test_run_agent_loop_requires_explicit_native_open_reference(tmp_path) -> None:
+    from backend.agent.model_execution import ModelExecutionSnapshot
+    from backend.tests.test_source_web_search_chain import config_and_model
+    from backend.tools.native_web_search import NativeWebSearchTool
 
-        def get_schema(self) -> ToolSchema:
-            return ToolSchema(
-                name=self.name,
-                description=self.description,
-                parameters={
-                    "type": "object",
-                    "properties": {"query": {"type": "string"}},
-                    "required": ["query"],
-                },
-            )
+    search = {"search_query": [{"q": "weather in Beijing city today"}]}
+    missing_reference = {"open": [{}]}
+    explicit_open = {"open": [{"ref_id": "https://weather.example/beijing"}]}
 
-        async def execute(self, args: dict[str, object], context=None) -> ToolResult:
-            return ToolResult(
-                content=(
-                    "Search returned 1 candidate source.\n"
-                    "[1] Beijing Weather\n"
-                    "    URL: https://weather.example/beijing\n"
-                    "    Snippet: Beijing weather candidate."
-                ),
-                result_kind="search",
-                evidence_type="candidate",
-            )
-
-    class _FetchTool(BaseTool):
-        name = "web_fetch"
-        description = "Fetch page"
-        read_only = True
-
-        def __init__(self) -> None:
-            self.calls: list[dict[str, object]] = []
-
-        def get_schema(self) -> ToolSchema:
-            return ToolSchema(
-                name=self.name,
-                description=self.description,
-                parameters={
-                    "type": "object",
-                    "properties": {"url": {"type": "string"}},
-                    "required": ["url"],
-                },
-            )
-
-        async def execute(self, args: dict[str, object], context=None) -> ToolResult:
-            self.calls.append(dict(args))
-            return ToolResult(
-                content="Beijing weather fetched page",
-                source_url=str(args.get("url")),
-                result_kind="web",
-                evidence_type="fetched",
-            )
-
-    class _SearchThenEmptyFetchLLM(LLMAdapter):
-        def __init__(self) -> None:
+    class NativeOpenModel(LLMAdapter):
+        def __init__(self):
             self.calls = 0
+            self.requests = []
 
-        async def stream_chat(
-            self,
-            messages: list[LLMMessage],
-            tools: list[dict[str, object]] | None = None,
-        ):
+        async def standalone_web_search(self, request, *, metadata=None):
+            self.requests.append(request)
+            return {"output": "Provider-owned page output"}
+
+        async def stream_chat(self, messages, tools=None):
             self.calls += 1
-            if self.calls == 1:
-                yield StreamEvent(
-                    type=StreamEventType.TOOL_CALL,
-                    tool_calls=[
-                        ToolCallEvent(
-                            id="search_weather",
-                            name="web_search",
-                            arguments={"query": "weather in Beijing city today"},
-                        )
-                    ],
-                )
-                yield StreamEvent(type=StreamEventType.DONE)
+            if self.calls <= 3:
+                arguments = [search, missing_reference, explicit_open][self.calls - 1]
+                call_id = ["search_weather", "open_missing", "open_explicit"][self.calls - 1]
+                yield StreamEvent(type=StreamEventType.TOOL_CALL,
+                    tool_calls=[ToolCallEvent(call_id, "web__run", arguments)])
+                yield StreamEvent(type=StreamEventType.DONE, finish_reason="tool_calls")
                 return
-            if self.calls == 2:
-                yield StreamEvent(
-                    type=StreamEventType.TOOL_CALL,
-                    tool_calls=[ToolCallEvent(id="fetch_empty", name="web_fetch", arguments={})],
-                )
-                yield StreamEvent(type=StreamEventType.DONE)
-                return
-            if self.calls == 3:
-                yield StreamEvent(
-                    type=StreamEventType.TOOL_CALL,
-                    tool_calls=[
-                        ToolCallEvent(
-                            id="fetch_explicit",
-                            name="web_fetch",
-                            arguments={"url": "https://weather.example/beijing"},
-                        )
-                    ],
-                )
-                yield StreamEvent(type=StreamEventType.DONE)
-                return
-
-            assert any(msg.role == "tool" and msg.tool_call_id == "fetch_explicit" for msg in messages)
-            yield StreamEvent(type=StreamEventType.TEXT_CHUNK, content="On 2026-06-04, Beijing weather answer")
+            assert any(message.tool_call_id == "open_explicit" for message in messages)
+            yield StreamEvent(type=StreamEventType.TEXT_CHUNK, content="Explicit source page completed.")
             yield StreamEvent(type=StreamEventType.DONE)
 
-        async def simple_chat(self, messages: list[LLMMessage]) -> str:
-            return "unused"
+        async def simple_chat(self, messages):
+            raise AssertionError("Native web must not start an auxiliary model request")
 
-    class _AutoPermissionChecker:
-        def policy_snapshot(self):
-            return {}
-
-        def check(self, tool_name: str, args=None, context=None):
-            from backend.tools.base import PermissionLevel
-
-            return PermissionLevel.AUTO
-
-        def get_denial_reason(self, tool_name: str, args=None, context=None):
-            return None
-
-    fetch_tool = _FetchTool()
+    model = NativeOpenModel()
+    config, definition = config_and_model(lite=True)
     registry = ToolRegistry()
-    registry.register(_SearchTool())
-    registry.register(fetch_tool)
-
-    events = asyncio.run(
-        _collect_events(
-            run_agent_loop(
-                user_message="weather in Beijing city today",
-                llm=_SearchThenEmptyFetchLLM(),
-                tool_registry=registry,
-                artifact_store=ArtifactStore(),
-                permission_checker=_AutoPermissionChecker(),
-                agent_settings=AgentSettings(
-                    max_iterations=4,
-                ),
-                token_budget=TokenBudget(),
-            )
-        )
-    )
-
-    tool_results = [event.data for event in events if event.type == "tool_result"]
-    text = _final_text(events)
-
-    assert fetch_tool.calls == [{"url": "https://weather.example/beijing"}]
-    assert [result["status"] for result in tool_results] == ["success", "blocked", "success"]
-    assert "url" in tool_results[1]["summary"]
-    assert text == "On 2026-06-04, Beijing weather answer"
+    registry.register(NativeWebSearchTool())
+    artifacts = ArtifactStore(storage_dir=tmp_path / "artifacts")
+    try:
+        events = asyncio.run(_collect_events(run_agent_loop(
+            user_message="weather in Beijing city today", llm=model, tool_registry=registry,
+            artifact_store=artifacts, permission_checker=PermissionChecker(PermissionSettings(), tmp_path),
+            permission_context=PermissionContext(mode="bypass", workspace_root=tmp_path),
+            agent_settings=AgentSettings(max_iterations=4), token_budget=TokenBudget(),
+            run_context=RunContext(model_execution=ModelExecutionSnapshot(config=config, llm=model,
+                provider=definition.provider, model=definition.id, model_info=definition)))))
+    finally:
+        artifacts.shutdown()
+    results = [event.data for event in events if event.type == "tool_result"]
+    assert [request["commands"] for request in model.requests] == [search, explicit_open]
+    assert [result["status"] for result in results] == ["success", "blocked", "success"]
+    assert "ref_id" in results[1]["developer_detail"]
+    assert _final_text(events) == "Explicit source page completed."
 
 
 def test_run_agent_loop_discards_tool_preamble_draft() -> None:
@@ -3014,221 +2851,176 @@ def test_run_agent_loop_executes_same_provider_tool_id_twice_in_one_model_step()
     assert all(result["is_error"] is False for result in tool_results[:2])
 
 
-def test_run_agent_loop_allows_similar_web_searches_for_independent_evidence() -> None:
-    class _AutoPermissionChecker:
-        def policy_snapshot(self):
-            return {}
+def test_run_agent_loop_allows_similar_web_searches_for_independent_evidence(tmp_path) -> None:
+    from backend.agent.model_execution import ModelExecutionSnapshot
+    from backend.tests.test_source_web_search_chain import config_and_model
+    from backend.tools.native_web_search import NativeWebSearchTool
 
-        def check(self, tool_name: str, args=None, context=None):
-            from backend.tools.base import PermissionLevel
-
-            return PermissionLevel.AUTO
-
-        def get_denial_reason(self, tool_name: str, args=None, context=None):
-            return None
-
-    web_tool = _CountingTool("web_search")
-    registry = ToolRegistry()
-    registry.register(web_tool)
     state = AgentState(user_message="find today's LLM paper")
-    state.record_tool_call(
-        "web_search",
-        {"query": "2026 May arxiv LLM paper"},
-        "搜索 '2026 May arxiv LLM paper' 未返回结果。",
-    )
-    state.record_tool_call(
-        "web_search",
-        {"query": "site:arxiv.org 2026 May LLM paper"},
-        "No results returned.",
-    )
-    llm = _ToolCallingLLM([
-        ToolCallEvent(
-            id="web_1",
-            name="web_search",
-            arguments={"query": "arxiv 2026 May LLM paper"},
-        )
-    ])
+    for query in ("2026 May arxiv LLM paper", "site:arxiv.org 2026 May LLM paper"):
+        state.record_tool_call("web__run", {"search_query": [{"q": query}]}, "No results returned.")
+    commands = {"search_query": [{"q": "arxiv 2026 May LLM paper"}]}
+    model = _ToolCallingLLM([ToolCallEvent("web_1", "web__run", commands)])
+    requests = []
 
-    events = asyncio.run(
-        _collect_events(
-            run_agent_loop(
-                user_message="find today's LLM paper",
-                llm=llm,
-                tool_registry=registry,
-                artifact_store=ArtifactStore(),
-                permission_checker=_AutoPermissionChecker(),
-                agent_settings=AgentSettings(max_iterations=2),
-                token_budget=TokenBudget(),
-                state=state,
-            )
-        )
-    )
+    async def native_search(request, *, metadata=None):
+        requests.append(request)
+        return {"output": "Independent source evidence"}
 
-    tool_results = [event.data for event in events if event.type == "tool_result"]
-    assert web_tool.calls == 1
-    assert tool_results[0]["is_error"] is False
-    assert tool_results[0]["status"] == "success"
-    assert state.tool_calls[-1].status == "success"
-    assert "web_search" not in state.disabled_tools
-
-
-def test_run_agent_loop_allows_distinct_web_search_after_soft_budget() -> None:
-    class _AutoPermissionChecker:
-        def policy_snapshot(self):
-            return {}
-
-        def check(self, tool_name: str, args=None, context=None):
-            from backend.tools.base import PermissionLevel
-
-            return PermissionLevel.AUTO
-
-        def get_denial_reason(self, tool_name: str, args=None, context=None):
-            return None
-
-    web_tool = _CountingTool("web_search")
+    model.standalone_web_search = native_search
+    config, definition = config_and_model(lite=True)
     registry = ToolRegistry()
-    registry.register(web_tool)
+    registry.register(NativeWebSearchTool())
+    artifacts = ArtifactStore(storage_dir=tmp_path / "artifacts")
+    try:
+        events = asyncio.run(_collect_events(run_agent_loop(
+            user_message=state.user_message, llm=model, tool_registry=registry,
+            artifact_store=artifacts, permission_checker=PermissionChecker(PermissionSettings(), tmp_path),
+            permission_context=PermissionContext(mode="bypass", workspace_root=tmp_path),
+            agent_settings=AgentSettings(max_iterations=2), token_budget=TokenBudget(), state=state,
+            run_context=RunContext(model_execution=ModelExecutionSnapshot(config=config, llm=model,
+                provider=definition.provider, model=definition.id, model_info=definition)))))
+    finally:
+        artifacts.shutdown()
+    results = [event.data for event in events if event.type == "tool_result"]
+    assert [request["commands"] for request in requests] == [commands]
+    assert results[0]["is_error"] is False and results[0]["status"] == "success"
+    assert state.tool_calls[-1].status == "success"
+    assert "web__run" not in state.disabled_tools
+
+
+def test_run_agent_loop_allows_native_web_after_six_previous_results(tmp_path) -> None:
+    from backend.agent.model_execution import ModelExecutionSnapshot
+    from backend.tests.test_source_web_search_chain import config_and_model
+    from backend.tools.native_web_search import NativeWebSearchTool
+
     state = AgentState(user_message="search a lot")
     for index in range(6):
-        state.record_tool_call(
-            "web_search",
-            {"query": f"confirmed source {index}"},
-            f"Result {index}",
-        )
-    llm = _ToolCallingLLM([
-        ToolCallEvent(
-            id="web_budget",
-            name="web_search",
-            arguments={"query": "one more source"},
-        )
-    ])
+        state.record_tool_call("web__run", {"search_query": [{"q": f"confirmed source {index}"}]}, f"Result {index}")
+    commands = {"search_query": [{"q": "one more source"}]}
+    model = _ToolCallingLLM([ToolCallEvent("web_after_six", "web__run", commands)])
+    requests = []
 
-    events = asyncio.run(
-        _collect_events(
-            run_agent_loop(
-                user_message="search a lot",
-                llm=llm,
-                tool_registry=registry,
-                artifact_store=ArtifactStore(),
-                permission_checker=_AutoPermissionChecker(),
-                agent_settings=AgentSettings(max_iterations=2),
-                token_budget=TokenBudget(),
-                state=state,
-            )
-        )
-    )
+    async def native_search(request, *, metadata=None):
+        requests.append(request)
+        return {"output": "Additional source evidence"}
 
-    tool_results = [event.data for event in events if event.type == "tool_result"]
-    assert web_tool.calls == 1
-    assert tool_results[0]["is_error"] is False
-    assert "\u641c\u7d22\u9884\u7b97\u5df2\u8fbe" not in tool_results[0]["summary"]
-    assert state.tool_calls[-1].status == "success"
-    assert "web_search" not in state.disabled_tools
-
-
-def test_run_agent_loop_keeps_web_tools_available_after_repeated_similar_searches() -> None:
-    class _AutoPermissionChecker:
-        def policy_snapshot(self):
-            return {}
-
-        def check(self, tool_name: str, args=None, context=None):
-            from backend.tools.base import PermissionLevel
-
-            return PermissionLevel.AUTO
-
-        def get_denial_reason(self, tool_name: str, args=None, context=None):
-            return None
-
-    web_tool = _CountingTool("web_search")
+    model.standalone_web_search = native_search
+    config, definition = config_and_model(lite=True)
     registry = ToolRegistry()
-    registry.register(web_tool)
+    registry.register(NativeWebSearchTool())
+    artifacts = ArtifactStore(storage_dir=tmp_path / "artifacts")
+    try:
+        events = asyncio.run(_collect_events(run_agent_loop(
+            user_message=state.user_message, llm=model, tool_registry=registry,
+            artifact_store=artifacts, permission_checker=PermissionChecker(PermissionSettings(), tmp_path),
+            permission_context=PermissionContext(mode="bypass", workspace_root=tmp_path),
+            agent_settings=AgentSettings(max_iterations=2), token_budget=TokenBudget(), state=state,
+            run_context=RunContext(model_execution=ModelExecutionSnapshot(config=config, llm=model,
+                provider=definition.provider, model=definition.id, model_info=definition)))))
+    finally:
+        artifacts.shutdown()
+    results = [event.data for event in events if event.type == "tool_result"]
+    assert [request["commands"] for request in requests] == [commands]
+    assert results[0]["is_error"] is False and results[0]["status"] == "success"
+    assert state.tool_calls[-1].status == "success"
+    assert "web__run" not in state.disabled_tools
+
+
+def test_run_agent_loop_keeps_web_tools_available_after_repeated_similar_searches(tmp_path) -> None:
+    from backend.agent.model_execution import ModelExecutionSnapshot
+    from backend.tests.test_source_web_search_chain import config_and_model
+    from backend.tools.native_web_search import NativeWebSearchTool
+
+    commands = {"search_query": [{"q": "same retry query"}]}
+
+    class NativeRepeatedModel(LLMAdapter):
+        def __init__(self):
+            self.calls = 0
+            self.requests = []
+            self.tool_names_by_call = []
+
+        async def standalone_web_search(self, request, *, metadata=None):
+            self.requests.append(request)
+            return {"output": "Observed source"}
+
+        async def stream_chat(self, messages, tools=None):
+            self.calls += 1
+            self.tool_names_by_call.append({item["function"]["name"] for item in tools or []})
+            yield StreamEvent(type=StreamEventType.TOOL_CALL,
+                tool_calls=[ToolCallEvent(f"web_{self.calls}", "web__run", commands)])
+            yield StreamEvent(type=StreamEventType.DONE, finish_reason="tool_calls")
+
+        async def simple_chat(self, messages):
+            raise AssertionError("Native web must not start an auxiliary model request")
+
     state = AgentState(user_message="search a lot")
-    state.record_tool_call(
-        "web_search",
-        {"query": "same retry query"},
-        "Result 1",
-    )
-    state.record_tool_call(
-        "web_search",
-        {"query": "retry same query"},
-        "Result 2",
-    )
-    llm = _PersistentRepeatedWebSearchLLM()
-
-    events = asyncio.run(
-        _collect_events(
-            run_agent_loop(
-                user_message="search a lot",
-                llm=llm,
-                tool_registry=registry,
-                artifact_store=ArtifactStore(),
-                permission_checker=_AutoPermissionChecker(),
-                agent_settings=AgentSettings(max_iterations=4),
-                token_budget=TokenBudget(),
-                state=state,
-            )
-        )
-    )
-
-    assert web_tool.calls == 4
-    assert llm.calls == 4
-    assert all("web_search" in names for names in llm.tool_names_by_call)
-    assert state.stopped_reason == "max_iterations"
-    assert state.terminal_status == "failed"
+    for query in ("same retry query", "retry same query"):
+        state.record_tool_call("web__run", {"search_query": [{"q": query}]}, "Observed source")
+    model = NativeRepeatedModel()
+    config, definition = config_and_model(lite=True)
+    registry = ToolRegistry()
+    registry.register(NativeWebSearchTool())
+    artifacts = ArtifactStore(storage_dir=tmp_path / "artifacts")
+    try:
+        events = asyncio.run(_collect_events(run_agent_loop(
+            user_message=state.user_message, llm=model, tool_registry=registry,
+            artifact_store=artifacts, permission_checker=PermissionChecker(PermissionSettings(), tmp_path),
+            permission_context=PermissionContext(mode="bypass", workspace_root=tmp_path),
+            agent_settings=AgentSettings(max_iterations=4), token_budget=TokenBudget(), state=state,
+            run_context=RunContext(model_execution=ModelExecutionSnapshot(config=config, llm=model,
+                provider=definition.provider, model=definition.id, model_info=definition)))))
+    finally:
+        artifacts.shutdown()
+    assert [request["commands"] for request in model.requests] == [commands] * 4
+    assert model.calls == 4 and all("web__run" in names for names in model.tool_names_by_call)
+    assert state.stopped_reason == "max_iterations" and state.terminal_status == "failed"
     assert any(event.type == "error" for event in events)
-    assert "web_search" not in state.disabled_tools
-    assert "web_fetch" not in state.disabled_tools
-    assert state.reply == ""
+    assert "web__run" not in state.disabled_tools and state.reply == ""
     assert [event.data.get("status") for event in events if event.type == "done"] == ["failed"]
     assert _final_text(events) == ""
 
 
-def test_low_stakes_meme_turn_limits_prefetched_web_searches() -> None:
-    class _AutoPermissionChecker:
-        def policy_snapshot(self):
-            return {}
+def test_low_stakes_meme_turn_dispatches_every_native_web_command(tmp_path) -> None:
+    from backend.agent.model_execution import ModelExecutionSnapshot
+    from backend.tests.test_source_web_search_chain import config_and_model
+    from backend.tools.native_web_search import NativeWebSearchTool
 
-        def check(self, tool_name: str, args=None, context=None):
-            from backend.tools.base import PermissionLevel
+    commands = [
+        {"search_query": [{"q": "雪碧巧乐兹 梗"}]},
+        {"search_query": [{"q": "张雪峰 巧乐兹"}]},
+        {"search_query": [{"q": "雪碧巧乐兹 来源"}]},
+        {"open": [{"ref_id": "https://www.zhihu.com/question/123"}]},
+    ]
+    model = _ToolCallingLLM([ToolCallEvent(f"native_{index}", "web__run", args)
+        for index, args in enumerate(commands)])
+    requests = []
 
-            return PermissionLevel.AUTO
+    async def native_search(request, *, metadata=None):
+        requests.append(request)
+        return {"output": "Provider-owned evidence"}
 
-        def get_denial_reason(self, tool_name: str, args=None, context=None):
-            return None
-
-    web_tool = _CountingTool("web_search")
-    fetch_tool = _CountingTool("web_fetch")
+    model.standalone_web_search = native_search
+    config, definition = config_and_model(lite=True)
     registry = ToolRegistry()
-    registry.register(web_tool)
-    registry.register(fetch_tool)
-    llm = _ToolCallingLLM([
-        ToolCallEvent(id="web_1", name="web_search", arguments={"query": "雪碧巧乐兹 梗"}),
-        ToolCallEvent(id="web_2", name="web_search", arguments={"query": "张雪峰 巧乐兹"}),
-        ToolCallEvent(id="web_3", name="web_search", arguments={"query": "雪碧巧乐兹 来源"}),
-        ToolCallEvent(id="fetch_1", name="web_fetch", arguments={"url": "https://www.zhihu.com/question/123"}),
-    ])
-
+    registry.register(NativeWebSearchTool())
     state = AgentState(user_message="雪碧巧乐兹是什么梗")
-    events = asyncio.run(
-        _collect_events(
-            run_agent_loop(
-                user_message="雪碧巧乐兹是什么梗",
-                llm=llm,
-                tool_registry=registry,
-                artifact_store=ArtifactStore(),
-                permission_checker=_AutoPermissionChecker(),
-                agent_settings=AgentSettings(max_iterations=2),
-                token_budget=TokenBudget(),
-                state=state,
-            )
-        )
-    )
-
-    tool_results = [event.data for event in events if event.type == "tool_result"]
-    assert web_tool.calls == 3
-    assert fetch_tool.calls == 1
-    assert not any("\u641c\u7d22\u9884\u7b97\u5df2\u8fbe" in result["summary"] for result in tool_results)
-    assert "web_fetch" not in state.disabled_tools
+    artifacts = ArtifactStore(storage_dir=tmp_path / "artifacts")
+    try:
+        events = asyncio.run(_collect_events(run_agent_loop(
+            user_message=state.user_message, llm=model, tool_registry=registry,
+            artifact_store=artifacts, permission_checker=PermissionChecker(PermissionSettings(), tmp_path),
+            permission_context=PermissionContext(mode="bypass", workspace_root=tmp_path),
+            agent_settings=AgentSettings(max_iterations=2), token_budget=TokenBudget(), state=state,
+            run_context=RunContext(model_execution=ModelExecutionSnapshot(config=config, llm=model,
+                provider=definition.provider, model=definition.id, model_info=definition)))))
+    finally:
+        artifacts.shutdown()
+    results = [event.data for event in events if event.type == "tool_result"]
+    assert [request["commands"] for request in requests] == commands
+    assert len(results) == 4 and all(result["status"] == "success" for result in results)
+    assert "web__run" not in state.disabled_tools
+    assert registry.get_tool("web_search") is None and registry.get_tool("web_fetch") is None
 
 
 def test_cost_tracker_uses_only_explicit_provider_cost() -> None:

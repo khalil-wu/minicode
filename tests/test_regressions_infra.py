@@ -348,7 +348,8 @@ def test_task_tool_runs_subagent_with_events_and_isolated_context() -> None:
     assert set(event_types[1:-1]) <= {"subagent.progress"}
     assert event_types.count("subagent.progress") >= 1
     assert emitted[0][1]["role"] == "explore"
-    assert "read-only exploration agent" in llm.prompts[0]
+    assert llm.prompts[0].endswith("Find how routing is wired.")
+    assert "<environment_context>" in llm.prompts[0]
     assert "task" in TaskTool._build_permission_context(
         "explore",
         ToolExecutionContext(
