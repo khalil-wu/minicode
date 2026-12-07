@@ -131,7 +131,7 @@ async def test_real_authorized_native_search_uses_current_provider_route_history
         workspace_root=tmp_path, conversation_id="source-conversation", tool_call_id="native-search",
         sandbox_policy=SandboxPolicy.bypass(), tool_registry=registry, model_execution=snapshot,
         run_context=owner, permission_checker=PermissionChecker(config.permissions, tmp_path),
-        metadata={ACTIVE_TOOLSET_POLICY_METADATA_KEY: active, "_source_responses_metadata": {"turn_id": "source-turn"}})
+        metadata={ACTIVE_TOOLSET_POLICY_METADATA_KEY: active, "_source_responses_metadata": {"turn_id": "source-turn", "request_kind": "turn"}})
     args = {"literature_search_query": [{"q": "source query", "domains": ["primary.test"]}], "response_length": "short"}
     try:
         call = ToolCallEvent(id=context.tool_call_id, name="web__run", arguments=args)
@@ -149,7 +149,7 @@ async def test_real_authorized_native_search_uses_current_provider_route_history
         assert str(request.url) == "https://source.invalid/v1/alpha/search?source=fixture"
         assert request.headers["authorization"] == "Bearer active-provider-key"
         assert request.headers["x-active-provider"] == "retained"
-        assert json.loads(request.headers["x-codex-turn-metadata"]) == {"turn_id": "source-turn"}
+        assert json.loads(request.headers["x-codex-turn-metadata"]) == {"turn_id": "source-turn", "request_kind": "turn"}
         payload = json.loads(request.content)
         assert payload["id"] == "source-session" and payload["model"] == model.id
         assert payload["commands"] == args and payload["max_output_tokens"] == 1200

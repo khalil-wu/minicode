@@ -305,7 +305,8 @@ async def test_concurrent_phase1_requests_leave_active_main_lease_and_continuati
             assert len(main_records) == 2
             assert main_records[0].connection is main_records[1].connection
             assert main_records[1].body["previous_response_id"] == f"main-{main_records[0].index}"
-            assert main_records[1].body["input"] == [{"role": "user", "content": "CONTINUE_MAIN"}]
+            assert main_records[1].body["input"] == [{"type": "message", "role": "user",
+                "content": [{"type": "input_text", "text": "CONTINUE_MAIN"}]}]
         finally:
             release_main.set()
             release_memory.set()

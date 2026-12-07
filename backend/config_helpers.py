@@ -128,6 +128,8 @@ class LLMSettings:
     env_key: str = ""
     env_key_instructions: str = ""
     responses_api_metadata: tuple[tuple[str, str], ...] = ()
+    # ModelProviderInfo's runtime-only opt-in; serialized settings never read it.
+    include_internal_metadata: bool = False
 
 
 @dataclass(frozen=True)

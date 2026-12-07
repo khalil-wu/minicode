@@ -1133,6 +1133,7 @@ def _valid_http_header_value(value: Any) -> str | None:
 
 def _responses_side_client_metadata(
     options: SideQueryOptions | None,
+    *, include_internal: bool = False,
 ) -> dict[str, str]:
     """Project Pi's standalone auxiliary-session identity."""
 
@@ -1147,10 +1148,8 @@ def _responses_side_client_metadata(
     if turn_id:
         metadata["turn_id"] = turn_id
     if options.source_responses_metadata is not None:
-        source = dict(options.source_responses_metadata)
-        metadata["x-codex-turn-metadata"] = json.dumps(source, ensure_ascii=True, separators=(",", ":"))
-        if "root_turn_id" in source:
-            metadata["root_turn_id"] = source["root_turn_id"]
+        metadata = _responses_client_metadata({**metadata,
+            "_source_responses_metadata": options.source_responses_metadata}, include_internal=include_internal)
         if options.source_window_id is not None:
             metadata["x-codex-window-id"] = options.source_window_id
         if options.source_subagent_header is not None:
@@ -1158,8 +1157,24 @@ def _responses_side_client_metadata(
     return metadata
 
 
+def _responses_include_internal_metadata(settings: LLMSettings, destination: str) -> bool:
+    # ModelProvider::include_internal_metadata: the built-in OpenAI provider
+    # has its runtime flag set by create_openai_provider, even with a base override.
+    if settings.include_internal_metadata or settings.provider == "openai":
+        return True
+    try:
+        url = urlsplit(destination)
+        host = url.hostname or ""
+    except ValueError:
+        return False
+    return url.scheme == "https" and (host in {
+        "api.openai.com", "chatgpt.com", "chat.openai.com", "chatgpt-staging.com",
+    } or host.endswith((".chatgpt.com", ".chatgpt-staging.com")))
+
+
 def _responses_client_metadata(
     request_metadata: dict[str, Any] | None,
+    *, include_internal: bool = False,
 ) -> dict[str, str]:
     """Project MiniCode turn identity into Codex Responses client metadata.
 
@@ -1267,10 +1282,16 @@ def _responses_client_metadata(
         attribution = source.pop("mcp_attribution", None)
         if source.get("request_kind") is not None:
             client_metadata["x-codex-turn-metadata"] = json.dumps(source, ensure_ascii=True, separators=(",", ":"))
-        if attribution is not None:
-            serialized = json.dumps(attribution, ensure_ascii=False, separators=(",", ":"))
-            client_metadata["mcp_attribution"] = (serialized if len(serialized.encode()) <= 16 * 1024
-                else '{"status":"attribution_error","error_reason":"payload_too_large"}')
+        if include_internal and attribution is not None:
+            try:
+                serialized = json.dumps(attribution, ensure_ascii=False, separators=(",", ":"))
+                encoded_bytes = len(serialized.encode("utf-8"))
+            except (TypeError, ValueError, OverflowError, RecursionError, UnicodeError):
+                serialized = '{"status":"attribution_error","error_reason":"serialization_failed"}'
+            else:
+                if encoded_bytes > 16 * 1024:
+                    serialized = '{"status":"attribution_error","error_reason":"payload_too_large"}'
+            client_metadata["mcp_attribution"] = serialized
     return client_metadata
 
 
@@ -4216,7 +4237,8 @@ class OpenAIAdapter(LLMAdapter):
         internal_source = metadata.get("internal_session_source") if metadata is not None else None
         if internal_source is not None:
             request_metadata["x-openai-subagent"] = internal_source
-        client_metadata = _responses_client_metadata(request_metadata)
+        client_metadata = _responses_client_metadata(request_metadata,
+            include_internal=_responses_include_internal_metadata(self._settings, self._responses_url()))
         prompt_cache_key = self._model_prompt_cache_key(_responses_prompt_cache_key(client_metadata), model=model)
         prompt_cache_enabled = True
         explicit_prompt_cache = bool(
@@ -6333,7 +6355,8 @@ class OpenAIAdapter(LLMAdapter):
         )
         if not explicit_side_model and self._settings.provider == "gcp" and side_options is not None and side_options.operation == "memory_phase1_extraction":
             model = "gpt-6-luna"
-        client_metadata = _responses_side_client_metadata(side_options)
+        client_metadata = _responses_side_client_metadata(side_options,
+            include_internal=_responses_include_internal_metadata(self._settings, self._responses_url()))
         prompt_cache_enabled = side_options is None or side_options.enable_prompt_cache
         prompt_cache_key = (
             self._model_prompt_cache_key(_responses_prompt_cache_key(client_metadata), model=model) if prompt_cache_enabled else ""

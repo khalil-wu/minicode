@@ -123,7 +123,7 @@ def context_for(tmp_path, snapshot, registry, active):
         workspace_root=tmp_path, conversation_id="source-image", tool_call_id="source-generation", turn_id="source-turn",
         sandbox_policy=SandboxPolicy.bypass(), model_execution=snapshot, run_context=owner, tool_registry=registry,
         permission_checker=PermissionChecker(snapshot.config.permissions, tmp_path),
-        metadata={ACTIVE_TOOLSET_POLICY_METADATA_KEY: active, "_source_responses_metadata": {"turn_id": "source-turn"}})
+        metadata={ACTIVE_TOOLSET_POLICY_METADATA_KEY: active, "_source_responses_metadata": {"turn_id": "source-turn", "request_kind": "turn"}})
 
 
 @pytest.mark.asyncio
@@ -154,7 +154,7 @@ async def test_real_authorized_source_imagegen_posts_fixed_json_request_and_curr
     assert headers["Authorization"] == "Bearer active-key"
     assert headers["x-openai-actor-authorization"] == "source-actor"
     assert headers["x-codex-image-turn-id"] == "source-turn"
-    assert json.loads(headers["x-codex-turn-metadata"]) == {"turn_id": "source-turn"}
+    assert json.loads(headers["x-codex-turn-metadata"]) == {"turn_id": "source-turn", "request_kind": "turn"}
     payload = json.loads(raw)
     assert payload == {"prompt": arguments["prompt"], "model": "gpt-image-2", "size": "auto", "quality": "auto",
         "background": "transparent" if edit else "opaque", **({"images": [{"image_url": "data:image/png;base64," +
