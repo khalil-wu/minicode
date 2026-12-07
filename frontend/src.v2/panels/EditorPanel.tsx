@@ -3519,6 +3519,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
                 }}
                 title={tab.path}
               >
+                {isCodeWorkbench && active && <span className="mc-editor-connected-tab-fill" aria-hidden="true" />}
                 <button
                   type="button"
                   role="tab"
