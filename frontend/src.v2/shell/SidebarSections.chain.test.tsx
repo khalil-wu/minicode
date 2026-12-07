@@ -15,7 +15,7 @@ const mocks = vi.hoisted(() => ({ fetch: vi.fn(), prompt: vi.fn(), confirm: vi.f
   sessionId: "original-window-session", sections: [] as SidebarSection[] }));
 vi.mock("../hooks/useWebSocket", () => ({ getWebSocket: () => ({ sessionId: mocks.sessionId }) }));
 vi.mock("../desktop/runtime", () => ({ isDesktop: () => false, desktop: () => undefined, revealPath: vi.fn(), openExternal: vi.fn() }));
-vi.mock("../overlays/DialogService", () => ({ showConfirm: mocks.confirm, showPrompt: mocks.prompt }));
+vi.mock("../overlays/DialogService", async importOriginal => ({ ...await importOriginal<object>(), showConfirm: mocks.confirm, showPrompt: mocks.prompt }));
 vi.mock("../overlays/ToastContainer", () => ({ pushToast: vi.fn() }));
 vi.mock("../chat/archiveConversation", () => ({ setConversationArchived: mocks.archive }));
 vi.mock("../protocol/api", async importOriginal => ({ ...await importOriginal<object>(),
@@ -58,7 +58,16 @@ beforeEach(() => {
     pendingApproval: null, approvalQueue: [], pendingDiffReview: null, diffReviewQueue: [], pendingAskUser: null, askUserQueue: [],
     runtimeSession: null, sidebarOrder: null });
 });
-afterEach(() => cleanup());
+afterEach(() => {
+  act(() => document.querySelector<HTMLButtonElement>(".mc-sidebar-rename-close")?.click());
+  cleanup();
+});
+
+async function saveSectionName(name: string) {
+  const input = await screen.findByRole("textbox", { name: "分区名称" });
+  fireEvent.change(input, { target: { value: name } });
+  fireEvent.submit(input.closest("form")!);
+}
 
 it("keeps a grouped project's real expansion, unique selected row and section-aware numbered navigation", async () => {
   const request = vi.fn();
@@ -161,16 +170,16 @@ it("keeps the project's chats in its section when the committed project inventor
 });
 
 it("uses Source's empty create name and original session without adding a directory or appearance control", async () => {
-  mocks.prompt.mockResolvedValue("   ");
   render(<ConversationsTab conversationId="project-0" onSetConfirmDialog={vi.fn()} />);
   const group = await screen.findByRole("region", { name: "Source section" });
   fireEvent.click(within(group).getByRole("button", { name: "分组选项：Source section" }));
   fireEvent.click(screen.getByRole("menuitem", { name: "新建分组" }));
+  await saveSectionName("   ");
   await waitFor(() => expect(mocks.fetch.mock.calls.some(([_url, options]) => options?.method === "POST")).toBe(true));
   const [url, options] = mocks.fetch.mock.calls.find(([_url, current]) => current?.method === "POST")!;
   expect(url.searchParams.get("session_id")).toBe("original-window-session");
-  expect(JSON.parse(options.body)).toEqual({ name: "新建分组" });
-  expect(mocks.prompt).toHaveBeenCalledWith(expect.objectContaining({ title: "新建分组", placeholder: "分组名称", allowEmpty: true }));
+  expect(JSON.parse(options.body)).toEqual({ name: "新建分区" });
+  expect(mocks.prompt).not.toHaveBeenCalled();
   expect(screen.queryByRole("button", { name: /外观|appearance|folder picker/i })).toBeNull();
 });
 
@@ -194,19 +203,17 @@ it("creates a row's new section after its current projected section", async () =
   const current = { ...section(["thread:direct"]), id: "current-section", name: "Current section" };
   act(() => window.dispatchEvent(new CustomEvent(SIDEBAR_SECTIONS_EVENT, { detail: [current] })));
   const group = await screen.findByRole("region", { name: "Current section" });
-  mocks.prompt.mockResolvedValue("Fresh group");
   fireEvent.click(within(group).getByRole("button", { name: "会话操作" }));
   fireEvent.click(screen.getByRole("menuitem", { name: "分区", exact: true }));
   expect(screen.getByRole("menuitemcheckbox", { name: "Current section" }).getAttribute("aria-checked")).toBe("true");
   expect(screen.getByRole("menuitem", { name: "从“Current section”中移除" })).toBeTruthy();
   fireEvent.click(screen.getByRole("menuitem", { name: "新建分区…" }));
-  await waitFor(() => expect(mocks.fetch.mock.calls.some(([url, options]) => url.pathname === "/api/thread-metadata/sections/move" && options?.method === "POST")).toBe(true));
+  await saveSectionName("Fresh group");
+  await waitFor(() => expect(mocks.fetch.mock.calls.some(([url, options]) => url.pathname === "/api/thread-metadata/sections" && options?.method === "POST")).toBe(true));
   const [createUrl, createOptions] = mocks.fetch.mock.calls.find(([url, options]) => url.pathname === "/api/thread-metadata/sections" && options?.method === "POST")!;
   expect(createUrl.searchParams.get("session_id")).toBe("original-window-session");
-  expect(JSON.parse(createOptions.body)).toEqual({ name: "Fresh group", after_section_id: "current-section" });
-  const [moveUrl, moveOptions] = mocks.fetch.mock.calls.find(([url, options]) => url.pathname === "/api/thread-metadata/sections/move" && options?.method === "POST")!;
-  expect(moveUrl.searchParams.get("session_id")).toBe("original-window-session");
-  expect(JSON.parse(moveOptions.body)).toEqual({ kind: "thread", id: "direct", section_id: "created-section" });
+  expect(JSON.parse(createOptions.body)).toEqual({ name: "Fresh group", item_keys: ["thread:direct"], after_section_id: "current-section" });
+  expect(mocks.fetch.mock.calls.some(([url, options]) => url.pathname === "/api/thread-metadata/sections/move" && options?.method === "POST")).toBe(false);
   expect(useAppStore.getState().draft).toBe("Keep the active draft");
 });
 
@@ -214,17 +221,87 @@ it("does not create a row section on a different session after its name prompt",
   render(<ConversationsTab conversationId="direct" onSetConfirmDialog={vi.fn()} />);
   const group = await screen.findByRole("region", { name: "Source section" });
   const row = within(group).getByText("Direct source task").closest<HTMLElement>('[data-session-row="true"]')!;
-  let submit!: (name: string) => void;
-  mocks.prompt.mockImplementationOnce(() => new Promise<string>(resolve => { submit = resolve; }));
   fireEvent.click(within(row).getByRole("button", { name: "会话操作" }));
   fireEvent.click(screen.getByRole("menuitem", { name: "分区", exact: true }));
   fireEvent.click(screen.getByRole("menuitem", { name: "新建分区…" }));
-  expect(mocks.prompt).toHaveBeenCalledOnce();
+  await screen.findByRole("dialog", { name: "新建分区" });
 
   mocks.sessionId = "replacement-window-session";
-  await act(async () => submit("Fresh group"));
+  await saveSectionName("Fresh group");
+  await screen.findByRole("dialog", { name: "新建分区" });
   expect(mocks.fetch.mock.calls.some(([, options]) => options?.method === "POST")).toBe(false);
   expect(useAppStore.getState().draft).toBe("Keep the active draft");
+});
+
+it("closes a same-name source rename without PATCH or Undo and keeps both reader state and draft", async () => {
+  const { dispatchQueuedMessageHistory, resetQueuedMessageHistoryForTests } = await import("../composer/queued-message-undo");
+  resetQueuedMessageHistoryForTests();
+  render(<ConversationsTab conversationId="direct" onSetConfirmDialog={vi.fn()} />);
+  const group = await screen.findByRole("region", { name: "Source section" });
+  fireEvent.click(within(group).getByRole("button", { name: "分组选项：Source section" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "编辑" }));
+  await saveSectionName("  Source section  ");
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(mocks.fetch.mock.calls.some(([, options]) => options?.method === "PATCH")).toBe(false);
+  expect(dispatchQueuedMessageHistory("undo")).toBe(false);
+  expect(useAppStore.getState().conversationId).toBe("project-0");
+  expect(useAppStore.getState().draft).toBe("Keep the active draft");
+  resetQueuedMessageHistoryForTests();
+});
+
+it("holds the actual section dialog through failed HTTP save, preserves draft and retries through the same owner", async () => {
+  const base = mocks.fetch.getMockImplementation()!;
+  let reject!: (error: Error) => void;
+  mocks.fetch.mockImplementation((url: URL, options?: RequestInit) => options?.method === "PATCH"
+    ? new Promise((_resolve, fail) => { reject = fail; }) : base(url, options));
+  render(<ConversationsTab conversationId="direct" onSetConfirmDialog={vi.fn()} />);
+  const group = await screen.findByRole("region", { name: "Source section" });
+  fireEvent.click(within(group).getByRole("button", { name: "分组选项：Source section" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "编辑" }));
+  await saveSectionName("  Retry section  ");
+  const input = screen.getByRole<HTMLInputElement>("textbox", { name: "分区名称" });
+  expect(input.readOnly).toBe(true);
+  fireEvent.keyDown(input, { key: "Escape" });
+  expect(screen.getByRole("dialog", { name: "重命名分区" })).toBeTruthy();
+  await act(async () => { reject(new Error("Actual HTTP fixture failure")); });
+  expect((await screen.findByRole("alert")).textContent).toBe("无法保存更改。请重试");
+  expect(input.value).toBe("  Retry section  ");
+  expect(useAppStore.getState().draft).toBe("Keep the active draft");
+  mocks.fetch.mockImplementation(base);
+  fireEvent.submit(input.closest("form")!);
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  const saves = mocks.fetch.mock.calls.filter(([, options]) => options?.method === "PATCH");
+  expect(saves).toHaveLength(2);
+  expect(saves.every(([url, options]) => url.searchParams.get("session_id") === "original-window-session" && options.body === JSON.stringify({ name: "Retry section" }))).toBe(true);
+});
+
+it("records row create Undo and redoes one create with members through the actual dialog", async () => {
+  const { dispatchQueuedMessageHistory, resetQueuedMessageHistoryForTests, waitForQueuedMessageHistory } = await import("../composer/queued-message-undo");
+  resetQueuedMessageHistoryForTests();
+  try {
+    render(<ConversationsTab conversationId="direct" onSetConfirmDialog={vi.fn()} />);
+    const group = await screen.findByRole("region", { name: "Source section" });
+    const row = within(group).getByText("Direct source task").closest<HTMLElement>('[data-session-row="true"]')!;
+    fireEvent.click(within(row).getByRole("button", { name: "会话操作" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "分区", exact: true }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "新建分区…" }));
+    await saveSectionName("Created section");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    mocks.fetch.mockClear();
+    expect(dispatchQueuedMessageHistory("undo")).toBe(true);
+    await act(async () => { await waitForQueuedMessageHistory(); });
+    expect(mocks.fetch.mock.calls.map(([url, options]) => [url.pathname, options.method])).toEqual([
+      ["/api/thread-metadata/sections/move", "POST"], ["/api/thread-metadata/sections/created-section", "DELETE"],
+    ]);
+    mocks.fetch.mockClear();
+    expect(dispatchQueuedMessageHistory("redo")).toBe(true);
+    await act(async () => { await waitForQueuedMessageHistory(); });
+    expect(mocks.fetch.mock.calls).toHaveLength(1);
+    const [url, options] = mocks.fetch.mock.calls[0];
+    expect(url.pathname).toBe("/api/thread-metadata/sections");
+    expect(JSON.parse(options.body)).toEqual({ name: "Created section", item_keys: ["thread:direct"], after_section_id: "source-section" });
+    expect(useAppStore.getState().draft).toBe("Keep the active draft");
+  } finally { resetQueuedMessageHistoryForTests(); }
 });
 
 it("W10UX-11: resolves cross-section DnD targets (including empty sections) and records undo/redo for section CRUD and batch archive", async () => {
@@ -279,9 +356,9 @@ it("W10UX-11: resolves cross-section DnD targets (including empty sections) and 
     const group = await screen.findByRole("region", { name: "Source section" });
 
     // Rename section -> undo restores previous name -> redo reapplies new name
-    mocks.prompt.mockResolvedValueOnce("Renamed section");
     fireEvent.click(within(group).getByRole("button", { name: "分组选项：Source section" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "编辑" }));
+    await saveSectionName("Renamed section");
     await waitFor(() => expect(mocks.fetch.mock.calls.some(([url, opt]) => url.pathname === "/api/thread-metadata/sections/source-section" && opt?.method === "PATCH")).toBe(true));
     mocks.fetch.mockClear();
     expect(dispatchQueuedMessageHistory("undo")).toBe(true);

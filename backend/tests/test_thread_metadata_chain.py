@@ -3,7 +3,7 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from uuid import UUID
 
 import httpx
@@ -210,6 +210,205 @@ async def test_actual_http_sections_preserve_appearance_and_broadcast_only_the_o
     sessions["original-session"].send_conversation_list.assert_awaited()
     sessions["same-store-window"].send_conversation_list.assert_awaited()
     sessions["other-store-window"].send_conversation_list.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_source_create_with_members_is_one_owning_store_mutation_and_cold_projection(stores, monkeypatch):
+    repository, sessions, app = stores
+    first = repository.thread_sections.create("First")
+    last = repository.thread_sections.create("Last")
+    moved = repository.create_conversation(sidebar_section_id=first["id"], transcript=[{"id": "u", "role": "user", "content": "Keep original transcript"}])
+    hidden = repository.create_conversation(sidebar_section_id=last["id"])
+    repository.set_archived(hidden.id, True)
+    pinned = repository.create_conversation()
+    repository.set_conversation_pinned(pinned.id, True)
+    kept = repository.create_conversation(sidebar_section_id=first["id"])
+    original_records = {identifier: repository.get_conversation(identifier).to_dict() for identifier in [moved.id, hidden.id, kept.id]}
+    original_hidden = repository.thread_sections.find_thread_placement(hidden.id)
+    writes = []
+    write = repository.thread_sections._write
+    pin_revision = repository.get_conversation(pinned.id).revision
+    committed = Mock(wraps=repository.directory.committed)
+    monkeypatch.setattr(repository.directory, "committed", committed)
+
+    def observe(sections):
+        assert repository.get_conversation(pinned.id).pinned is True
+        assert repository.get_conversation(pinned.id).revision == pin_revision
+        committed.assert_not_called()
+        writes.append(sections)
+        write(sections)
+
+    monkeypatch.setattr(repository.thread_sections, "_write", observe)
+    keys = [f"thread:{moved.id}", f"thread:{pinned.id}"]
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://metadata") as client:
+        result = await client.post("/api/thread-metadata/sections", params={"session_id": "original-session"},
+            json={"name": "  Atomic Source  ", "item_keys": keys, "after_section_id": first["id"]})
+    assert result.status_code == 200, result.text
+    created = result.json()["section"]
+    assert created["name"] == "Atomic Source" and created["item_keys"] == keys
+    assert len(writes) == 1
+    cold = ConversationRepository(repository.storage_root)
+    sections = cold.thread_sections.list()
+    assert [item["id"] for item in sections] == [first["id"], created["id"], last["id"]]
+    assert sections[0]["item_keys"] == [f"thread:{kept.id}"]
+    assert sections[1]["item_keys"] == keys
+    assert cold.thread_sections.find_thread_placement(hidden.id) == original_hidden
+    assert {identifier: cold.get_conversation(identifier).to_dict() for identifier in original_records} == original_records
+    assert cold.get_conversation(pinned.id).pinned is False
+    assert cold.get_conversation(pinned.id).revision == pin_revision + 1
+    committed.assert_called_once()
+    sessions["original-session"].send_conversation_list.assert_awaited_once()
+    sessions["same-store-window"].send_conversation_list.assert_awaited_once()
+    sessions["other-store-window"].send_conversation_list.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("keys", [["thread:missing"], ["unsupported:value"], ["thread:"]])
+async def test_source_create_rejects_stale_or_invalid_members_before_any_save_or_receipt(stores, keys):
+    repository, sessions, app = stores
+    repository.thread_sections.create("Existing")
+    before = repository.thread_sections.path.read_bytes()
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://metadata") as client:
+        result = await client.post("/api/thread-metadata/sections", params={"session_id": "original-session"},
+            json={"name": "New section", "item_keys": keys})
+    assert result.status_code == 409, result.text
+    assert repository.thread_sections.path.read_bytes() == before
+    for session in sessions.values():
+        session.send_conversation_list.assert_not_awaited()
+        session.send_payload.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("replace_before_failure", [False, True])
+async def test_source_create_save_failure_restores_pins_members_and_all_original_records(stores, monkeypatch, replace_before_failure):
+    repository, sessions, app = stores
+    section = repository.thread_sections.create("Existing")
+    member = repository.create_conversation(sidebar_section_id=section["id"])
+    pinned = repository.create_conversation(transcript=[{"id": "u", "role": "user", "content": "Original pinned transcript"}], context_snapshot={"original": "pinned context"})
+    repository.set_conversation_pinned(pinned.id, True)
+    records = {identifier: repository.get_conversation(identifier).to_dict() for identifier in [member.id, pinned.id]}
+    paths = [repository.thread_sections.path, repository._pinned_order_path, repository._store_revision_path,
+        *[repository._manifest_path_for(identifier) for identifier in records]]
+    snapshots = {path: path.read_bytes() for path in paths}
+    write = repository.thread_sections._write
+    committed = Mock(wraps=repository.directory.committed)
+    monkeypatch.setattr(repository.directory, "committed", committed)
+
+    def replaced_then_failed(sections):
+        assert repository.get_conversation(pinned.id).to_dict() == records[pinned.id]
+        committed.assert_not_called()
+        if replace_before_failure:
+            write(sections)
+        raise OSError("Own fixture: section replacement failure")
+
+    monkeypatch.setattr(repository.thread_sections, "_write", replaced_then_failed)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://metadata") as client:
+        result = await client.post("/api/thread-metadata/sections", params={"session_id": "original-session"},
+            json={"name": "New section", "item_keys": [f"thread:{member.id}", f"thread:{pinned.id}"]})
+    assert result.status_code == 500, result.text
+    assert {path: path.read_bytes() for path in paths} == snapshots
+    cold = ConversationRepository(repository.storage_root)
+    assert {identifier: cold.get_conversation(identifier).to_dict() for identifier in records} == records
+    assert cold.thread_sections.list()[0]["item_keys"] == [f"thread:{member.id}"]
+    assert cold.get_pinned_order(cold.list_conversations())["pinned_conversation_ids"] == [pinned.id]
+    committed.assert_not_called()
+    for session in sessions.values():
+        session.send_conversation_list.assert_not_awaited()
+        session.send_payload.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("published_before_failure", [False, True])
+async def test_source_create_late_manifest_failure_preserves_semantics_without_rewinding_committed_revision(stores, monkeypatch, published_before_failure):
+    repository, sessions, app = stores
+    existing = repository.thread_sections.create("Existing")
+    pinned = repository.create_conversation(transcript=[{"id": "u", "role": "user", "content": "Retain history"}])
+    repository.set_conversation_pinned(pinned.id, True)
+    before = repository.get_conversation(pinned.id).to_dict()
+    sections_before = repository.thread_sections.path.read_bytes()
+    order_before = repository._pinned_order_path.read_bytes()
+    original_commit = repository._commit_metadata
+    committed = Mock(wraps=repository.directory.committed)
+    monkeypatch.setattr(repository.directory, "committed", committed)
+    attempts = []
+
+    def fail_unpin(record, **kwargs):
+        attempts.append(record.pinned)
+        if not record.pinned:
+            assert repository.thread_sections.list()[-1]["name"] == "Prepared placement"
+            if published_before_failure:
+                original_commit(record, **kwargs)
+            raise OSError("Own fixture: late manifest publication failure")
+        return original_commit(record, **kwargs)
+
+    monkeypatch.setattr(repository, "_commit_metadata", fail_unpin)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://metadata") as client:
+        result = await client.post("/api/thread-metadata/sections", params={"session_id": "original-session"},
+            json={"name": "Prepared placement", "item_keys": [f"thread:{pinned.id}"]})
+    assert result.status_code == 500, result.text
+    assert repository.thread_sections.path.read_bytes() == sections_before
+    assert repository._pinned_order_path.read_bytes() == order_before
+    cold = ConversationRepository(repository.storage_root)
+    restored = cold.get_conversation(pinned.id).to_dict()
+    revision = restored.pop("revision")
+    original_revision = before.pop("revision")
+    assert restored == before
+    assert revision == original_revision + (2 if published_before_failure else 0)
+    assert committed.call_count == (2 if published_before_failure else 0)
+    assert attempts == ([False, True] if published_before_failure else [False])
+    assert cold.thread_sections.list() == [{**existing, "item_keys": []}]
+    for session in sessions.values():
+        session.send_conversation_list.assert_not_awaited()
+        session.send_payload.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fail_project_save", [False, True])
+async def test_source_create_project_member_uses_the_existing_registry_and_restores_it_on_save_failure(stores, tmp_path, monkeypatch, fail_project_save):
+    repository, sessions, app = stores
+    root = tmp_path / "named-project"
+    root.mkdir()
+    projects = RecentProjectStore()
+    project = projects.create("Actual project", [str(root)])
+    existing = repository.thread_sections.create("Existing")
+    pinned = repository.create_conversation(transcript=[{"id": "u", "role": "user", "content": "Original"}])
+    repository.set_conversation_pinned(pinned.id, True)
+    before_record = repository.get_conversation(pinned.id).to_dict()
+    original_section = repository.thread_sections.path.read_bytes()
+    registry_bytes = projects._store_path.read_bytes()
+    original_save = RecentProjectStore._save
+    committed = Mock(wraps=repository.directory.committed)
+    monkeypatch.setattr(repository.directory, "committed", committed)
+    if fail_project_save:
+        def replaced_then_failed(store, items):
+            original_save(store, items)
+            raise OSError("Own fixture: registry replacement failure")
+        monkeypatch.setattr(RecentProjectStore, "_save", replaced_then_failed)
+    key = "project:" + canonical_file_path_key(project.path)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://metadata") as client:
+        result = await client.post("/api/thread-metadata/sections", params={"session_id": "original-session"},
+            json={"name": "Project section", "item_keys": [key, key, f"thread:{pinned.id}"], "after_section_id": existing["id"]})
+    cold = ConversationRepository(repository.storage_root)
+    if fail_project_save:
+        assert result.status_code == 500, result.text
+        assert repository.thread_sections.path.read_bytes() == original_section
+        assert projects._store_path.read_bytes() == registry_bytes
+        assert cold.get_conversation(pinned.id).to_dict() == before_record
+        committed.assert_not_called()
+        for session in sessions.values():
+            session.send_conversation_list.assert_not_awaited()
+            session.send_payload.assert_not_awaited()
+    else:
+        assert result.status_code == 200, result.text
+        assert cold.thread_sections.list()[1]["item_keys"] == [key, f"thread:{pinned.id}"]
+        assert RecentProjectStore().list()[0].pinned is False
+        assert cold.get_conversation(pinned.id).pinned is False
+        assert cold.get_conversation(pinned.id).revision == before_record["revision"] + 1
+        committed.assert_called_once()
+        for identity in ["original-session", "same-store-window"]:
+            sessions[identity].send_conversation_list.assert_awaited_once()
+            assert any(call.args[0]["type"] == "workspace.recent.list" for call in sessions[identity].send_payload.await_args_list)
+        sessions["other-store-window"].send_conversation_list.assert_not_awaited()
 
 
 @pytest.mark.parametrize("url,expected", [

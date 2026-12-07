@@ -1147,5 +1147,16 @@
   "sidebarElectron.sortMenu.manual": "Manual order",
   "sidebar.recents.sort": "Sort by",
   "sidebar.projects.optionsTooltip": "Options",
-  "sidebarCustomSections.createSection": "New section"
+  "sidebarCustomSections.createSection": "New section",
+  "sidebarElectron.customSections.defaultName": "New section",
+  "sidebarElectron.customSections.createTitle": "New section",
+  "sidebarElectron.customSections.editTitle": "Rename section",
+  "sidebarElectron.customSections.namePlaceholder": "Section name",
+  "sidebarElectron.customSections.nameAriaLabel": "Section name",
+  "sidebarElectron.customSections.save": "Save",
+  "sidebarElectron.renameThreadDialogCancel": "Cancel",
+  "sidebarElectron.renameThreadSaveFailed": "Couldn't save your changes. Try again",
+  "codex.dialog.closeButton": "Close dialog",
+  "appUndo.sidebarSectionCreated": "Section creation undone",
+  "appUndo.sidebarSectionUpdated": "Section changes undone"
 }

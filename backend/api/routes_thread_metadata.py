@@ -72,6 +72,7 @@ class SectionWrite(BaseModel):
     name: str = Field(min_length=1)
     appearance: SectionAppearance | None = None
     after_section_id: str | None = None
+    item_keys: list[str] = Field(default_factory=list)
 
 
 class SectionMove(BaseModel):
@@ -98,7 +99,10 @@ def sections(response: Response, session_id: str = Query(..., min_length=1)):
 async def create_section(request: SectionWrite, background_tasks: BackgroundTasks, session_id: str = Query(..., min_length=1)):
     repository = _repository(session_id)
     section = await _mutate(repository, background_tasks, lambda: repository.thread_sections.create(request.name,
-        appearance=request.appearance.model_dump() if request.appearance is not None else None, after_section_id=request.after_section_id))
+        appearance=request.appearance.model_dump() if request.appearance is not None else None, after_section_id=request.after_section_id,
+        item_keys=request.item_keys))
+    if any(key.startswith("project:") for key in section["item_keys"]):
+        background_tasks.add_task(publish_project_metadata)
     return {"section": section}
 
 

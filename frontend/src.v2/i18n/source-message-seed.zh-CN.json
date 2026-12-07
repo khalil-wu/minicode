@@ -1147,5 +1147,16 @@
   "sidebarElectron.sortMenu.manual": "手动排序",
   "sidebar.recents.sort": "排序方式",
   "sidebar.projects.optionsTooltip": "选项",
-  "sidebarCustomSections.createSection": "新建分区"
+  "sidebarCustomSections.createSection": "新建分区",
+  "sidebarElectron.customSections.defaultName": "新建分区",
+  "sidebarElectron.customSections.createTitle": "新建分区",
+  "sidebarElectron.customSections.editTitle": "重命名分区",
+  "sidebarElectron.customSections.namePlaceholder": "分区名称",
+  "sidebarElectron.customSections.nameAriaLabel": "分区名称",
+  "sidebarElectron.customSections.save": "保存",
+  "sidebarElectron.renameThreadDialogCancel": "取消",
+  "sidebarElectron.renameThreadSaveFailed": "无法保存更改。请重试",
+  "codex.dialog.closeButton": "关闭对话框",
+  "appUndo.sidebarSectionCreated": "分区创建已撤销",
+  "appUndo.sidebarSectionUpdated": "分区更改已撤销"
 }

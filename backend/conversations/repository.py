@@ -2374,6 +2374,32 @@ class ConversationRepository:
             return True
         return self._mutate_meta(conversation_id, mutate, touch_updated_at=False)
 
+    def _unpin_conversations_after(
+        self, conversation_ids: list[str], before_commit: Callable[[], None],
+    ) -> None:
+        """Prepare pin metadata, then publish it after the placement save.
+
+        The callback owns its existing section/project files. A callback
+        failure publishes no pin manifest or directory receipt. Subsequent
+        manifest commits retain their normal per-record revision boundary;
+        this does not create a transaction across those separate files.
+        """
+        identifiers = list(dict.fromkeys(conversation_ids))
+        with self._store_lock(*identifiers):
+            prepared = []
+            for identifier in identifiers:
+                record = self._load_record_for_mutation(identifier, copy_history=False)
+                if record is None:
+                    raise ValueError("Conversation not found")
+                if record.pinned:
+                    record.pinned, record.pinned_at = False, ""
+                    prepared.append(record)
+            before_commit()
+            for record in prepared:
+                self._update_pinned_order_membership(record.id, False)
+                self._commit_metadata(record)
+                self._cache_record(record)
+
     def _read_pinned_order(self) -> dict[str, Any]:
         if not self._pinned_order_path.exists():
             return {"thread_ids": [], "sort_mode": "manual"}

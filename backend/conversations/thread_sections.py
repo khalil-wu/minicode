@@ -105,16 +105,76 @@ class ThreadSectionStore:
         with file_mutation_locks([self.path]):
             return self._read()
 
-    def create(self, name, *, appearance=None, after_section_id=None):
+    def create(self, name, *, appearance=None, after_section_id=None, item_keys=None):
         name, validated_appearance = self._validate_name_and_appearance(name, appearance, validate_appearance=True)
-        section = {"id": new_uuid7(), "name": name, "appearance": validated_appearance, "item_keys": []}
-        with file_mutation_locks([self.path]):
+        if item_keys is None:
+            item_keys = []
+        if not isinstance(item_keys, list) or any(not isinstance(key, str) for key in item_keys):
+            raise ValueError("Section members must be a list of resource keys")
+        keys = []
+        for key in item_keys:
+            kind, _, identity = key.partition(":")
+            if kind not in {"thread", "project"} or not identity:
+                raise ValueError("Section members must reference a thread or project")
+            keys.append("project:" + canonical_file_path_key(identity) if kind == "project" else key)
+        keys = list(dict.fromkeys(keys))
+        thread_ids = [key[7:] for key in keys if key.startswith("thread:")]
+        project_ids = [key[8:] for key in keys if key.startswith("project:")]
+        repository = self.repository
+        projects = RecentProjectStore() if project_ids else None
+        # Existing placement/pinning owners acquire record locks before section
+        # locks. Keep that order for the source Jn → owEK.O7 single mutation.
+        with repository._store_lock(*thread_ids), file_mutation_locks([self.path]), file_mutation_locks(
+            [repository._pinned_order_path, *([projects._store_path] if projects is not None else [])]
+        ):
+            records = {identifier: repository.get_conversation(identifier) for identifier in thread_ids}
+            if any(record is None for record in records.values()):
+                raise ValueError("Conversation not found")
+            registered = {canonical_file_path_key(project.path): project for project in projects.list()} if projects is not None else {}
+            if any(identifier not in registered for identifier in project_ids):
+                raise ValueError("Project not found")
             sections = self._read()
             if len(sections) >= MAX_SECTIONS:
                 raise ValueError(f"Cannot exceed {MAX_SECTIONS} thread sections")
+            section = {"id": new_uuid7(), "name": name, "appearance": validated_appearance, "item_keys": keys}
+            if keys:
+                section["item_entered_at"] = {key: int(time.time()) for key in keys}
             position = next((index + 1 for index, item in enumerate(sections) if item["id"] == after_section_id), len(sections))
-            sections.insert(position, section)
-            self._write(sections)
+            moved = set(keys)
+            next_sections = deepcopy(sections)
+            for previous in next_sections:
+                previous["item_keys"] = [key for key in previous["item_keys"] if key not in moved]
+                entered = previous.get("item_entered_at")
+                if isinstance(entered, dict):
+                    previous["item_entered_at"] = {key: value for key, value in entered.items() if key not in moved}
+            next_sections.insert(position, section)
+            pinned = {identifier: record.pinned_at for identifier, record in records.items() if record.pinned}
+            paths = [self.path, repository._pinned_order_path, *([projects._store_path] if projects is not None else [])]
+            snapshots = {path: path.read_text(encoding="utf-8") if path.exists() else None for path in paths}
+            try:
+                def save_placement():
+                    self._write(next_sections)
+                    for identifier in project_ids:
+                        if registered[identifier].pinned:
+                            projects.update(registered[identifier].path, {"pinned": False})
+                repository._unpin_conversations_after(thread_ids, save_placement)
+            except Exception:
+                # A placement failure has not committed any pin revision.
+                # If a later manifest already published, restore its semantic
+                # pin state through the same owner with a newer revision.
+                for identifier, pinned_at in pinned.items():
+                    def restore_pin(record, original_pinned_at=pinned_at):
+                        if record.pinned and record.pinned_at == original_pinned_at:
+                            return False
+                        record.pinned, record.pinned_at = True, original_pinned_at
+                        return True
+                    repository._mutate_meta(identifier, restore_pin, touch_updated_at=False)
+                for path, snapshot in snapshots.items():
+                    if snapshot is None:
+                        path.unlink(missing_ok=True)
+                    else:
+                        atomic_write_text(path, snapshot, encoding="utf-8")
+                raise
         return section
 
     def update(self, section_id, name, **updates):

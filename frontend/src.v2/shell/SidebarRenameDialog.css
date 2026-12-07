@@ -1,0 +1,113 @@
+/* gbnW → JNtf compact dialog → mUDD sections → zLIa default input / ygO2 medium buttons. */
+.mc-sidebar-rename-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-dialog);
+  display: grid;
+  place-items: center;
+  background: var(--dialog-overlay);
+  font-family: var(--font-ui);
+}
+
+.mc-sidebar-rename-dialog {
+  position: relative;
+  box-sizing: border-box;
+  width: 420px;
+  max-width: 92vw;
+  overflow: hidden;
+  border-radius: var(--radius-3xl-base, 20px);
+  outline: none;
+  background: color-mix(in oklab, var(--codex-surface-elevated-secondary) 90%, transparent);
+  color: var(--text-primary);
+  box-shadow: 0 0 0 .5px var(--codex-border-default), 0 4px 8px -2px #0000001a;
+  backdrop-filter: blur(24px);
+}
+
+.mc-sidebar-rename-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  margin: 0;
+  padding: 20px;
+  font-size: var(--text-base);
+  line-height: 1.5;
+  letter-spacing: normal;
+}
+
+.mc-sidebar-rename-section {
+  display: flex;
+  width: 100%;
+  flex-direction: column;
+  padding-top: 12px;
+}
+
+.mc-sidebar-rename-section:first-child { padding-top: 0; }
+.mc-sidebar-rename-heading { min-width: 0; gap: 4px; }
+.mc-sidebar-rename-heading h2 {
+  min-width: 0;
+  margin: 0;
+  font-size: var(--text-heading-md);
+  font-weight: 600;
+  line-height: 28px;
+  letter-spacing: -.36px;
+}
+
+.mc-sidebar-rename-heading p { margin: 0; color: var(--text-tertiary); font-size: var(--text-base); line-height: 1.5; letter-spacing: normal; }
+.mc-sidebar-rename-fields { gap: 8px; }
+.mc-sidebar-rename-input {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--color-border-primary-outline, light-dark(#0d0d0d29, #ffffff40));
+  border-radius: var(--radius-md-base, 8px);
+  outline: none;
+  background: var(--color-background-primary-soft, light-dark(#ededed, #303030));
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--text-sm);
+}
+
+.mc-sidebar-rename-input::placeholder { color: var(--text-tertiary); }
+.mc-sidebar-rename-input:focus { border-color: var(--focus-ring); }
+.mc-sidebar-rename-input[aria-invalid="true"] { border-color: var(--state-danger); box-shadow: 0 0 0 2px color-mix(in oklab, var(--state-danger) 20%, transparent); }
+.mc-sidebar-rename-error { color: var(--state-danger); font-size: var(--text-sm); line-height: 1.5; }
+.mc-sidebar-rename-actions { display: flex; width: 100%; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 12px; }
+.mc-sidebar-rename-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 16px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-full);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--text-base);
+  font-weight: 500;
+  line-height: 18px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.mc-sidebar-rename-button[data-color="outline"] { background: var(--color-background-neutral-soft-alpha, light-dark(#0d0d0d14, #ffffff1f)); }
+.mc-sidebar-rename-button[data-color="primary"] { background: var(--color-background-primary-solid, light-dark(#181818, #f3f3f3)); color: var(--color-text-primary-solid, light-dark(#fff, #0d0d0d)); }
+.mc-sidebar-rename-button[data-color="outline"]:hover:not(:disabled), .mc-sidebar-rename-close:hover { background: var(--codex-background-secondary-ghost-hover); }
+.mc-sidebar-rename-button[data-color="primary"]:hover:not(:disabled) { background: var(--color-background-primary-solid-hover, light-dark(#303030, #ededed)); }
+.mc-sidebar-rename-button:disabled { opacity: .4; cursor: default; }
+.mc-sidebar-rename-button:focus-visible, .mc-sidebar-rename-close:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 0; }
+.mc-sidebar-rename-spinner { display: inline-flex; flex-shrink: 0; }
+.mc-sidebar-rename-close {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  display: inline-flex;
+  padding: 4px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: color-mix(in oklab, var(--text-primary) 80%, transparent);
+  line-height: 0;
+  cursor: pointer;
+}

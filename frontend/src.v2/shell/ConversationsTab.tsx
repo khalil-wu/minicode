@@ -28,6 +28,7 @@ import { useAppStore } from "../stores";
 import type { AgentProgressEntry, AppStore, ChatMessage, ConversationMeta } from "../stores/types";
 import type { ClientCommand, CommandResultEvent } from "../protocol/events";
 import { showConfirm, showPrompt } from "../overlays/DialogService";
+import { showSidebarRenameDialog } from "./SidebarRenameDialog";
 import { copyText } from "../lib/clipboard";
 import * as wsOutbox from "../protocol/ws-outbox";
 import { canonicalWorkspacePath, workspaceDisplayName } from "../lib/workspace-display";
@@ -342,7 +343,7 @@ export const ConversationsTab = memo(function ConversationsTab({
   onExitActivityView?: () => void;
   onAttentionChange?: (needsAttention: boolean) => void;
 }) {
-  const { t: tr, locale } = useI18n();
+  const { t: tr, locale, formatMessage } = useI18n();
   const [localActivityOverride, setLocalActivityOverride] = useState<boolean | null>(null);
   useEffect(() => {
     setLocalActivityOverride(null);
@@ -467,65 +468,67 @@ export const ConversationsTab = memo(function ConversationsTab({
     onClick: () => { dispatchQueuedMessageHistory("undo"); },
   }), [locale]);
   const editSection = useCallback(async (section?: SidebarSection, threadId?: string) => {
-    const rowSessionId = threadId ? getWebSocket()?.sessionId : undefined;
-    if (threadId && !rowSessionId) return;
-    const name = await showPrompt({ title: tr(section ? "编辑分组" : "新建分组"), message: tr("按你的方式组织聊天和项目"),
-      defaultValue: section?.name ?? "", placeholder: tr("分组名称"), allowEmpty: !section,
-      confirmLabel: tr(section ? "保存" : "创建分组") });
-    if (name === null || (threadId && getWebSocket()?.sessionId !== rowSessionId)) return;
-    const isEn = locale === "en-US";
-    const resolvedName = name.trim() || tr("新建分组");
-    try {
-      const previousSectionId = threadId ? (sectionByThread.get(threadId) ?? null) : null;
-      const result = await mutateSections<{ section: SidebarSection }>(section ? `/sections/${section.id}` : "/sections",
-        { name: resolvedName, ...(!section && threadId && previousSectionId
-          ? { after_section_id: previousSectionId } : {}) }, section ? "PATCH" : "POST");
-      if (threadId) {
-        if (getWebSocket()?.sessionId !== rowSessionId) return;
-        await mutateSections("/sections/move", { kind: "thread", id: threadId, section_id: result.section.id });
-      }
-      if (section) {
-        const previousName = section.name;
-        if (previousName !== resolvedName) {
+    const rowSessionId = getWebSocket()?.sessionId;
+    if (!rowSessionId) return;
+    await showSidebarRenameDialog({
+      initialValue: section?.name ?? "", trimOnSave: true, requireNonEmpty: Boolean(section),
+      messages: {
+        title: { id: section ? "sidebarElectron.customSections.editTitle" : "sidebarElectron.customSections.createTitle" },
+        subtitle: { id: "sidebarElectron.customSections.dialogSubtitle" },
+        placeholder: { id: "sidebarElectron.customSections.namePlaceholder" },
+        ariaLabel: { id: "sidebarElectron.customSections.nameAriaLabel" },
+        submit: { id: section ? "sidebarElectron.customSections.save" : "sidebarElectron.customSections.create" },
+      },
+      onSave: async name => {
+        if (getWebSocket()?.sessionId !== rowSessionId) return Boolean(section);
+        const resolvedName = name || formatMessage({ id: "sidebarElectron.customSections.defaultName" });
+        if (section?.name === resolvedName) return true;
+        const previousSectionId = threadId ? (sectionByThread.get(threadId) ?? null) : null;
+        const result = await mutateSections<{ section: SidebarSection }>(section ? `/sections/${section.id}` : "/sections",
+          { name: resolvedName, ...(!section && threadId ? { item_keys: [`thread:${threadId}`] } : {}), ...(!section && threadId && previousSectionId
+            ? { after_section_id: previousSectionId } : {}) }, section ? "PATCH" : "POST");
+        if (section) {
+          const previousName = section.name;
+          if (previousName !== resolvedName) {
+            recordAppUndo({
+              ownerId: `section:rename:${section.id}`,
+              expiresAfterMs: 60_000,
+              switchToOwnerOnRestore: false,
+              undoToast: formatMessage({ id: "appUndo.sidebarSectionUpdated" }),
+              redoToast: null,
+              undo: async () => { await mutateSections(`/sections/${section.id}`, { name: previousName }, "PATCH"); },
+              redo: async () => { await mutateSections(`/sections/${section.id}`, { name: resolvedName }, "PATCH"); },
+            });
+          }
+        } else if (result?.section?.id) {
+          let currentSectionId = result.section.id;
+          const afterSectionId = threadId && previousSectionId ? previousSectionId : undefined;
           recordAppUndo({
-            ownerId: `section:rename:${section.id}`,
+            ownerId: `section:create:${currentSectionId}`,
             expiresAfterMs: 60_000,
             switchToOwnerOnRestore: false,
-            undoToast: isEn ? `Restored section "${previousName}"` : `已恢复分组名称「${previousName}」`,
-            redoToast: isEn ? `Renamed section to "${resolvedName}"` : `已重命名分组为「${resolvedName}」`,
-            undo: async () => { await mutateSections(`/sections/${section.id}`, { name: previousName }, "PATCH"); },
-            redo: async () => { await mutateSections(`/sections/${section.id}`, { name: resolvedName }, "PATCH"); },
+            undoToast: formatMessage({ id: "appUndo.sidebarSectionCreated" }),
+            redoToast: null,
+            undo: async () => {
+              if (threadId) {
+                await mutateSections("/sections/move", { kind: "thread", id: threadId, section_id: previousSectionId });
+              }
+              await mutateSections(`/sections/${currentSectionId}`, undefined, "DELETE");
+            },
+            redo: async () => {
+              const recreated = await mutateSections<{ section: SidebarSection }>("/sections", {
+                name: resolvedName,
+                ...(threadId ? { item_keys: [`thread:${threadId}`] } : {}),
+                ...(afterSectionId ? { after_section_id: afterSectionId } : {}),
+              }, "POST");
+              currentSectionId = recreated.section.id;
+            },
           });
         }
-      } else if (result?.section?.id) {
-        let currentSectionId = result.section.id;
-        const afterSectionId = threadId && previousSectionId ? previousSectionId : undefined;
-        recordAppUndo({
-          ownerId: `section:create:${currentSectionId}`,
-          expiresAfterMs: 60_000,
-          switchToOwnerOnRestore: false,
-          undoToast: isEn ? `Removed section "${resolvedName}"` : `已撤销新建分组「${resolvedName}」`,
-          redoToast: isEn ? `Recreated section "${resolvedName}"` : `已重新创建分组「${resolvedName}」`,
-          undo: async () => {
-            if (threadId) {
-              await mutateSections("/sections/move", { kind: "thread", id: threadId, section_id: previousSectionId });
-            }
-            await mutateSections(`/sections/${currentSectionId}`, undefined, "DELETE");
-          },
-          redo: async () => {
-            const recreated = await mutateSections<{ section: SidebarSection }>("/sections", {
-              name: resolvedName,
-              ...(afterSectionId ? { after_section_id: afterSectionId } : {}),
-            }, "POST");
-            currentSectionId = recreated.section.id;
-            if (threadId) {
-              await mutateSections("/sections/move", { kind: "thread", id: threadId, section_id: currentSectionId });
-            }
-          },
-        });
-      }
-    } catch (error) { pushToast(String(error), "error"); }
-  }, [locale, mutateSections, sectionByThread, tr]);
+        return true;
+      },
+    });
+  }, [formatMessage, mutateSections, sectionByThread]);
   const removeSection = useCallback(async (id: string) => {
     const index = sections.findIndex(item => item.id === id);
     const snapshot = index >= 0 ? sections[index] : null;
