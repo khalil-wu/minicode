@@ -234,7 +234,7 @@ it("updates title, localized enable errors, controls, and document.lang when des
       runtime.locale = "en-GB";
       pushLocale?.("en-GB");
     });
-    expect(document.documentElement.lang).toBe("en-US");
+    expect(document.documentElement.lang).toBe("en-GB");
 
     act(() => {
       runtime.locale = "zh-CN";

@@ -1739,7 +1739,7 @@ it("DESK-018: BrowserBookmarksSettings persists bookmark edits, JSON imports, an
   bookmarksStore.items = [
     { id: "bm-1", title: "Original Docs", url: "https://docs.example.com/", folder: "Work", createdAt: 1000 },
   ];
-  render(<LanguageProvider><BrowserBookmarksSettings active /></LanguageProvider>);
+  render(<LanguageProvider locale="zh-CN"><BrowserBookmarksSettings active /></LanguageProvider>);
 
   // Initial desktop sync loads persisted bookmark
   expect(await screen.findByText(/Original Docs/)).toBeTruthy();

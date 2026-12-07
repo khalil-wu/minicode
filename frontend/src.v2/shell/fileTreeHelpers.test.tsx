@@ -1,3 +1,4 @@
+/* @vitest-environment jsdom */
 import { isValidElement } from "react";
 import reactIcon from "@iconify-icons/material-icon-theme/react";
 import cssIcon from "@iconify-icons/material-icon-theme/css";
