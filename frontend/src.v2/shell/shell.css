@@ -1129,7 +1129,8 @@ html[data-theme="light"] .workbench-home {
   pointer-events: auto;
 }
 
-.mc-sidebar-section-actions > .mc-icon-button { --mc-icon-button-size: 26px; }
+.mc-sidebar-section-actions > .mc-icon-button,
+.mc-sidebar-section-actions > .mc-tip > .mc-icon-button { --mc-icon-button-size: 26px; }
 .mc-sidebar-section-body { overflow: hidden; }
 .mc-sidebar-section-list { display: flex; flex-direction: column; gap: 1px; padding-top: 4px; }
 

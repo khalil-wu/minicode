@@ -800,11 +800,8 @@ export const ConversationsTab = memo(function ConversationsTab({
     new Map(recentWorkspaces.filter(project => project.named).map(project => [workspaceGroupIdentity(project.path), project.name]))), [workspaceConversations, sidebarProjects, recentWorkspaces]);
   const projectGroups = useMemo(() => new Map([...allProjectGroups].filter(([, group]) => !sectionProjectKeys.has(workspaceGroupIdentity(group.path)))), [allProjectGroups, sectionProjectKeys]);
   const compareConversationsBySortMode = useCallback((left: ConversationMeta, right: ConversationMeta) => {
-    if (sidebarSortMode === "created_at") {
-      return (right.createdAt || right.updatedAt || "").localeCompare(left.createdAt || left.updatedAt || "");
-    }
     return (right.updatedAt || "").localeCompare(left.updatedAt || "");
-  }, [sidebarSortMode]);
+  }, []);
   const allOrderedProjectGroups = useMemo(() => (
     orderSidebarItems(Array.from(allProjectGroups.entries(), ([projectKey, group]) => ({
       projectKey,

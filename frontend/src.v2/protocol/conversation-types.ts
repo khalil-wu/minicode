@@ -318,7 +318,7 @@ export interface ConversationRecordPayload extends ConversationSummaryPayload {
 
 export interface SidebarOrderPayload {
   revision: number;
-  sort_mode: "manual" | "updated_at" | "created_at";
+  sort_mode: "manual" | "updated_at";
   project_order: string[];
   project_thread_orders: Record<string, string[]>;
   recent_thread_ids: string[];
@@ -683,7 +683,7 @@ export interface ConversationPinReorderCommand {
 
 export interface SidebarSortSetCommand {
   type: "sidebar.sort.set";
-  mode: "manual" | "updated_at" | "created_at";
+  mode: "manual" | "updated_at";
   project_thread_seeds: Record<string, string[]>;
 }
 

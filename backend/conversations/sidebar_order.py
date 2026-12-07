@@ -11,6 +11,14 @@ def empty_sidebar_order() -> dict[str, Any]:
             "project_thread_orders": {}, "recent_thread_ids": []}
 
 
+def normalize_sidebar_order(saved: dict[str, Any]) -> dict[str, Any]:
+    # Native pSzu.$6 retires these legacy modes on read. MiniCode's manual
+    # occurrence schema already has valid saved slots; keep them and revision.
+    if saved.get("sort_mode") in {None, "created_at", "priority"}:
+        return {**saved, "sort_mode": "updated_at"}
+    return saved
+
+
 def project_key(project_id: str) -> str:
     return canonical_file_path_key(project_id).replace("\\", "/").rstrip("/") if project_id else ""
 
@@ -41,9 +49,8 @@ def replace_visible_slots(current: list[str], visible_ids: list[str], moved_id: 
 
 def thread_orders(conversations: list[Any], saved: dict[str, Any]) -> tuple[list[str], dict[str, list[str]]]:
     # Archived and pinned rows retain their occurrence slots while hidden.
-    sort_by_created = saved.get("sort_mode") == "created_at"
     threads = sorted((item for item in conversations if item.conversation_type == "main"),
-                     key=lambda item: (item.created_at if sort_by_created else item.updated_at, item.id), reverse=True)
+                     key=lambda item: (item.updated_at, item.id), reverse=True)
     projects: dict[str, list[str]] = {}
     project_keys: dict[str, str] = {}
     for item in threads:

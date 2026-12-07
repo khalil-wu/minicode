@@ -2435,12 +2435,13 @@ class ConversationRepository:
                     self.directory.reordered(self._advance_store_revision_unlocked())
                 return ordered
 
-    def _read_sidebar_order(self) -> dict[str, Any]:
-        from backend.conversations.sidebar_order import empty_sidebar_order
+    def _read_sidebar_order(self, *, normalize: bool = True) -> dict[str, Any]:
+        from backend.conversations.sidebar_order import empty_sidebar_order, normalize_sidebar_order
 
         if not self._sidebar_order_path.exists():
             return empty_sidebar_order()
-        return json.loads(self._sidebar_order_path.read_text(encoding="utf-8"))
+        state = json.loads(self._sidebar_order_path.read_text(encoding="utf-8"))
+        return normalize_sidebar_order(state) if normalize else state
 
     def _write_sidebar_order(self, state: dict[str, Any], *, advance_inventory: bool = True) -> None:
         # Callers own the repository store lock, including the membership they
@@ -2459,14 +2460,15 @@ class ConversationRepository:
             return {"sidebar_order": {**state, "recent_thread_ids": recent, "project_thread_orders": projects}}
 
     def set_sidebar_sort_mode(self, mode: str, project_seeds: dict[str, list[str]]) -> None:
-        from backend.conversations.sidebar_order import project_key, thread_orders
+        from backend.conversations.sidebar_order import normalize_sidebar_order, project_key, thread_orders
 
-        if mode not in {"manual", "updated_at", "created_at"}:
-            raise ValueError("Sidebar sort mode must be manual, updated_at, or created_at")
+        if mode not in {"manual", "updated_at"}:
+            raise ValueError("Sidebar sort mode must be manual or updated_at")
         with self._store_lock():
-            state = self._read_sidebar_order()
-            if state["sort_mode"] == mode:
+            state = self._read_sidebar_order(normalize=False)
+            if state.get("sort_mode") == mode:
                 return
+            state = normalize_sidebar_order(state)
             summaries = self._list_conversations_unlocked()
             by_id = {item.id: item for item in summaries if item.conversation_type == "main"}
             orders = dict(state["project_thread_orders"])

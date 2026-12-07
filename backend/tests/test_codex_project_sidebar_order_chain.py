@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -102,6 +103,43 @@ def test_source_common_sort_menu_restores_manual_order_and_does_not_change_proje
     assert repository.get_pinned_order(repository.list_conversations())["pinned_sort_mode"] == "manual"
 
 
+@pytest.mark.parametrize("legacy_mode", ["created_at", "priority", None, pytest.param("missing", id="missing")])
+@pytest.mark.parametrize("selected_mode", ["manual", "updated_at"])
+def test_source_legacy_sort_read_keeps_manual_slots_and_revision_until_next_explicit_choice(tmp_path, legacy_mode, selected_mode):
+    repository = ConversationRepository(tmp_path / "conversations")
+    project = tmp_path / "Project"
+    alpha, hidden, bravo, pinned = seed(repository, project, ["alpha", "hidden", "bravo", "pinned"])
+    repository.set_sidebar_sort_mode("manual", {str(project): [bravo, hidden, alpha, pinned]})
+    repository.set_archived(hidden, True)
+    repository.set_conversation_pinned(pinned, True)
+    saved = repository._read_sidebar_order()
+    persisted = {**saved}
+    if legacy_mode == "missing":
+        persisted.pop("sort_mode")
+    else:
+        persisted["sort_mode"] = legacy_mode
+    repository._sidebar_order_path.write_text(json.dumps(persisted), encoding="utf-8")
+    original_bytes = repository._sidebar_order_path.read_bytes()
+    original_inventory_revision = repository.list_conversations_with_revision()[1]
+    original_records = {item.id: repository.get_conversation(item.id).to_dict() for item in repository.list_conversations()}
+    cold = ConversationRepository(repository.storage_root)
+    projected = order(cold)
+    assert projected == {**saved, "sort_mode": "updated_at"}
+    assert cold._sidebar_order_path.read_bytes() == original_bytes
+    assert cold.list_conversations_with_revision()[1] == original_inventory_revision
+    assert {identifier: cold.get_conversation(identifier).to_dict() for identifier in original_records} == original_records
+    cold.set_sidebar_sort_mode(selected_mode, {str(project): [alpha, bravo]})
+    restored = order(ConversationRepository(repository.storage_root))
+    assert restored["sort_mode"] == selected_mode
+    assert json.loads(cold._sidebar_order_path.read_bytes())["sort_mode"] == selected_mode
+    assert restored["revision"] == saved["revision"] + 1
+    assert restored["project_order"] == saved["project_order"]
+    assert restored["project_thread_orders"] == saved["project_thread_orders"]
+    assert restored["recent_thread_ids"] == saved["recent_thread_ids"]
+    assert cold.get_pinned_order(cold.list_conversations())["pinned_conversation_ids"] == [pinned]
+    assert {identifier: cold.get_conversation(identifier).to_dict() for identifier in original_records} == original_records
+
+
 def test_source_recent_occurrence_order_is_independent_from_project_occurrence(tmp_path):
     repository = ConversationRepository(tmp_path / "conversations")
     project = tmp_path / "Project"
@@ -200,6 +238,26 @@ class Session:
 
     async def send_event(self, event):
         self.events.append(event.to_ws_message())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("unsupported_mode", ["created_at", "priority"])
+async def test_sidebar_handler_rejects_retired_sort_actions_without_a_write_or_peer_receipt(tmp_path, unsupported_mode):
+    repository = ConversationRepository(tmp_path / "conversations")
+    project = tmp_path / "Project"
+    alpha, bravo = seed(repository, project, ["alpha", "bravo"])
+    repository.set_sidebar_sort_mode("manual", {str(project): [bravo, alpha]})
+    original = repository._sidebar_order_path.read_bytes()
+    revision = repository.list_conversations_with_revision()[1]
+    origin, peer = Session(repository, "sort-origin"), Session(repository, "sort-peer")
+    origin.ws_manager = peer.ws_manager = SimpleNamespace(iter_sessions=lambda: [origin, peer])
+    assert await handle_sort_mode(origin, {"mode": unsupported_mode, "project_thread_seeds": {}}) is True
+    assert origin.events[0]["type"] == "command.result"
+    assert origin.events[0]["command"] == "sidebar.sort.set"
+    assert origin.events[0]["level"] == "error"
+    assert len(origin.events) == 1 and peer.events == []
+    assert repository._sidebar_order_path.read_bytes() == original
+    assert repository.list_conversations_with_revision()[1] == revision
 
 
 @pytest.mark.asyncio

@@ -1,9 +1,10 @@
 import { useRef, useState } from "react";
 import { ContextMenu } from "../components/ContextMenu";
+import { Tip } from "../components/Tooltip";
 import { useI18n } from "../i18n";
 import { SidebarSortSourceIcon } from "../lib/sidebar-sort-icons";
 
-export type SidebarSortMode = "manual" | "updated_at" | "created_at";
+export type SidebarSortMode = "manual" | "updated_at";
 export type SidebarOrganizeMode = "project" | "connection" | "list";
 
 export const SidebarSortMenu = ({ section, mode, onSelect, organizeMode, onSelectOrganize, onNewSection }: {
@@ -14,33 +15,32 @@ export const SidebarSortMenu = ({ section, mode, onSelect, organizeMode, onSelec
   onSelectOrganize?: (mode: SidebarOrganizeMode) => void;
   onNewSection?: () => void;
 }) => {
-  const { t: tr, locale } = useI18n();
-  const pick = (zh: string, en: string) => (locale === "en-US" ? en : zh);
+  const { formatMessage } = useI18n();
   const trigger = useRef<HTMLButtonElement>(null);
   const [position, setPosition] = useState<{ x: number; y: number } | null>(null);
-  const label = section === "projects" ? tr("项目侧栏选项") : tr("聊天侧栏选项");
-  return <>
-    <button ref={trigger} type="button" className="btn-ghost mc-icon-button" aria-label={label} title={label}
+  const label = formatMessage({ id: section === "projects" ? "sidebarElectron.flatProjectSidebar.projectOptionsLabel" : "sidebarElectron.flatProjectSidebar.chatOptionsLabel" });
+  const button = <button ref={trigger} type="button" className="btn-ghost mc-icon-button" aria-label={label}
       aria-haspopup="menu" aria-expanded={position !== null} onClick={event => {
         const bounds = event.currentTarget.getBoundingClientRect();
         setPosition(position ? null : { x: bounds.left, y: bounds.bottom + 4 });
-      }}><SidebarSortSourceIcon kind="options" /></button>
+      }}><SidebarSortSourceIcon kind="options" /></button>;
+  return <>
+    {section === "projects" ? <Tip content={formatMessage({ id: "sidebar.projects.optionsTooltip" })}>{button}</Tip> : button}
     {position && <ContextMenu position={position} anchor={trigger.current!} align="start" onClose={() => setPosition(null)} returnFocusTo={trigger.current!} ariaLabel={label}
       items={[
         ...(organizeMode && onSelectOrganize ? [{
-          label: pick("组织方式", "Organize sidebar"),
+          id: "organize-sidebar", label: formatMessage({ id: "sidebarElectron.groupByMenu.submenuTitle" }), icon: <SidebarSortSourceIcon kind="organize" />,
           submenu: [
-            { label: pick("按项目", "By project"), checked: organizeMode === "project", onClick: () => onSelectOrganize("project") },
-            { label: pick("按远程主机", "By remote host"), checked: organizeMode === "connection", onClick: () => onSelectOrganize("connection") },
-            { label: pick("单列表", "In one list"), checked: organizeMode === "list", onClick: () => onSelectOrganize("list") },
+            { id: "organize-project", label: formatMessage({ id: "sidebarElectron.flatProjectSidebar.byProject" }), icon: <SidebarSortSourceIcon kind="project" />, checkType: "radio" as const, checked: organizeMode === "project", onClick: () => onSelectOrganize("project") },
+            { id: "organize-connection", label: formatMessage({ id: "sidebarElectron.groupByMenu.connection" }), icon: <SidebarSortSourceIcon kind="connection" />, checkType: "radio" as const, checked: organizeMode === "connection", onClick: () => onSelectOrganize("connection") },
+            { id: "organize-list", label: formatMessage({ id: "sidebarElectron.flatProjectSidebar.inOneList" }), icon: <SidebarSortSourceIcon kind="list" />, checkType: "radio" as const, checked: organizeMode === "list", onClick: () => onSelectOrganize("list") },
           ],
         }] : []),
-        { label: tr("排序方式"), icon: <SidebarSortSourceIcon kind="sort" />, submenu: [
-          { label: tr("最近活动"), checked: mode === "updated_at", onClick: () => onSelect("updated_at") },
-          { label: pick("按创建时间", "Created"), checked: mode === "created_at", onClick: () => onSelect("created_at") },
-          { label: tr("手动"), checked: mode === "manual", onClick: () => onSelect("manual") },
+        { id: "sort-sidebar", label: formatMessage({ id: section === "projects" ? "sidebarElectron.chatsSortMenu.title" : "sidebar.recents.sort" }), icon: <SidebarSortSourceIcon kind="sort" />, submenu: [
+          { id: "sort-updated_at", label: formatMessage({ id: "sidebarElectron.sortMenu.updated" }), icon: <SidebarSortSourceIcon kind="updated" />, checkType: "radio", checked: mode === "updated_at", onClick: () => onSelect("updated_at") },
+          { id: "sort-manual", label: formatMessage({ id: "sidebarElectron.sortMenu.manual" }), icon: <SidebarSortSourceIcon kind="manual" />, checkType: "radio", checked: mode === "manual", onClick: () => onSelect("manual") },
         ] },
-        ...(onNewSection ? [{ label: "", separator: true }, { label: tr("新建分组"), onClick: onNewSection }] : []),
+        ...(section === "chats" && onNewSection ? [{ id: "section-separator", label: "", separator: true }, { id: "new-section", label: formatMessage({ id: "sidebarCustomSections.createSection" }), icon: <SidebarSortSourceIcon kind="new-section" />, onClick: onNewSection }] : []),
       ]} />}
   </>;
 };

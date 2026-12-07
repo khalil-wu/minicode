@@ -314,6 +314,26 @@ def test_project_heads_and_manual_pages_keep_saved_order(directory_case, tmp_pat
     assert set(reversed(selected[-5:])).issubset({item["id"] for item in inventory["conversations"]})
 
 
+@pytest.mark.parametrize("legacy_mode", ["created_at", "priority"])
+def test_source_legacy_modes_page_by_last_update_without_overwriting_saved_occurrences(directory_case, legacy_mode):
+    repo, records = directory_case
+    repo.set_sidebar_sort_mode("manual", {})
+    saved = repo._read_sidebar_order()
+    repo._sidebar_order_path.write_text(json.dumps({**saved, "sort_mode": legacy_mode}), encoding="utf-8")
+    original = repo._sidebar_order_path.read_bytes()
+    repo.rename_conversation(records[0].id, "Oldest creation with newest activity")
+    cold = ConversationRepository(repo.storage_root)
+    cold.directory.ensure_current()
+    first = cold.directory.sidebar_page(limit=8)
+    second = cold.directory.sidebar_page(limit=8, cursor=first["next_cursor"])
+    expected = [item.id for item in sorted(cold.list_conversations(), key=lambda item: (item.updated_at, item.id), reverse=True)]
+    assert ids(first) + ids(second) == expected[:16]
+    assert ids(first)[0] == records[0].id
+    assert ids(first)[0] != records[-1].id
+    assert cold.get_sidebar_order(cold.list_conversations())["sidebar_order"]["sort_mode"] == "updated_at"
+    assert cold._sidebar_order_path.read_bytes() == original
+
+
 def test_named_project_pages_include_legacy_source_folders_without_reassigning_explicit_membership(directory_case, tmp_path):
     from backend.workspace.recent_projects import RecentProjectStore
 

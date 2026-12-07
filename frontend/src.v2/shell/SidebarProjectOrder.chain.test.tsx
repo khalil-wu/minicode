@@ -34,8 +34,8 @@ const recent = () => screen.getByRole("region", { name: "最近" });
 const rowTitles = (region: HTMLElement) => [...region.querySelectorAll("[data-session-row]")].map(row => row.querySelector("button")!.textContent!.trim());
 const primary = (region: HTMLElement, title: string) => within(region).getByRole("button", { name: title, exact: true });
 const openSort = (section: "项目" | "聊天") => {
-  fireEvent.click(screen.getByRole("button", { name: `${section}侧栏选项` }));
-  fireEvent.click(screen.getByRole("menuitem", { name: "排序方式" }));
+  fireEvent.click(screen.getByRole("button", { name: `${section}侧边栏选项` }));
+  fireEvent.click(screen.getByRole("menuitem", { name: section === "项目" ? "聊天排序方式" : "排序方式" }));
 };
 beforeEach(() => {
   revision = 0; mocks.send.mockReset().mockImplementation(async (command: { type: string }) => ({ type: "command.result", command: command.type, level: "success", message: "", data: {} }));
@@ -102,21 +102,22 @@ it("both actual Source options menus share the same sort action and expose real 
   });
   render(<ConversationsTab conversationId="alpha" onSetConfirmDialog={vi.fn()} />);
   openSort("项目");
-  expect(screen.getByRole("menuitemradio", { name: "最近活动" }).getAttribute("aria-checked")).toBe("true");
-  fireEvent.click(screen.getByRole("menuitemradio", { name: "手动" }));
+  expect(screen.getAllByRole("menuitemradio").map(item => item.textContent?.trim())).toEqual(["最近更新", "手动排序"]);
+  expect(screen.getByRole("menuitemradio", { name: "最近更新" }).getAttribute("aria-checked")).toBe("true");
+  fireEvent.click(screen.getByRole("menuitemradio", { name: "手动排序" }));
   await waitFor(() => expect(mocks.send).toHaveBeenCalledWith({ type: "sidebar.sort.set", mode: "manual", project_thread_seeds: {
     "C:/Alpha": ["charlie", "bravo", "alpha"], "C:/Other": ["other"],
   } }, "sidebar.sort.set", expect.anything()));
   openSort("聊天");
-  const manual = screen.getByRole("menuitemradio", { name: "手动" });
+  const manual = screen.getByRole("menuitemradio", { name: "手动排序" });
   expect(manual.getAttribute("aria-checked")).toBe("true");
   manual.focus();
   fireEvent.keyDown(manual, { key: "ArrowUp" });
-  expect(document.activeElement).toBe(screen.getByRole("menuitemradio", { name: "按创建时间" }));
-  fireEvent.keyDown(document.activeElement!, { key: "ArrowUp" });
-  expect(document.activeElement).toBe(screen.getByRole("menuitemradio", { name: "最近活动" }));
+  expect(document.activeElement).toBe(screen.getByRole("menuitemradio", { name: "最近更新" }));
+  fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
+  expect(document.activeElement).toBe(manual);
   fireEvent.keyDown(document.activeElement!, { key: "Escape" });
-  expect(document.activeElement).toBe(screen.getByRole("button", { name: "聊天侧栏选项" }));
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "聊天侧边栏选项" }));
 });
 
 it("a rejected reorder restores canonical order without changing drafts, unread or another occurrence", async () => {

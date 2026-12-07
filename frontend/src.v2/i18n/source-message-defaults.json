@@ -1137,5 +1137,15 @@
   "settings.general.macMenuBar.saveError": "Could not save menu bar preference",
   "settings.overview.general-settings": "Set your app language and other preferences",
   "settings.openSourceLicenses.title": "Open source licenses",
-  "settings.openSourceLicenses.subtitle": "Third-party notices for dependencies included in this app"
+  "settings.openSourceLicenses.subtitle": "Third-party notices for dependencies included in this app",
+  "sidebarElectron.groupByMenu.submenuTitle": "Organize sidebar",
+  "sidebarElectron.chatsSortMenu.title": "Sort chats by",
+  "sidebarElectron.flatProjectSidebar.byProject": "By project",
+  "sidebarElectron.groupByMenu.connection": "By connection",
+  "sidebarElectron.flatProjectSidebar.inOneList": "In one list",
+  "sidebarElectron.sortMenu.updated": "Last updated",
+  "sidebarElectron.sortMenu.manual": "Manual order",
+  "sidebar.recents.sort": "Sort by",
+  "sidebar.projects.optionsTooltip": "Options",
+  "sidebarCustomSections.createSection": "New section"
 }

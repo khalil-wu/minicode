@@ -1137,5 +1137,15 @@
   "settings.general.macMenuBar.saveError": "未能保存菜单栏偏好设置",
   "settings.overview.general-settings": "设置应用语言和其他偏好",
   "settings.openSourceLicenses.title": "打开源许可证",
-  "settings.openSourceLicenses.subtitle": "本应用所含依赖项的第三方声明"
+  "settings.openSourceLicenses.subtitle": "本应用所含依赖项的第三方声明",
+  "sidebarElectron.groupByMenu.submenuTitle": "整理侧边栏",
+  "sidebarElectron.chatsSortMenu.title": "聊天排序方式",
+  "sidebarElectron.flatProjectSidebar.byProject": "分项目显示",
+  "sidebarElectron.groupByMenu.connection": "按远程主机",
+  "sidebarElectron.flatProjectSidebar.inOneList": "合并显示",
+  "sidebarElectron.sortMenu.updated": "最近更新",
+  "sidebarElectron.sortMenu.manual": "手动排序",
+  "sidebar.recents.sort": "排序方式",
+  "sidebar.projects.optionsTooltip": "选项",
+  "sidebarCustomSections.createSection": "新建分区"
 }
