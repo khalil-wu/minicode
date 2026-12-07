@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { GitBranch, RotateCcw, Trash2 } from "../lib/icons";
+import { GitBranch, RotateCcw } from "../lib/icons";
 import { useI18n } from "../i18n";
 import { ContextMenu } from "../components/ContextMenu";
 import { canOpenThreadWindow, openThreadWindow } from "./threadWindowActions";
@@ -16,7 +16,7 @@ const threadMenuShortcut = (binding: string[] | undefined, defaultBinding: strin
 };
 
 export const ConversationMenuSurface = ({
-  anchor, position, menuId, conversationId, conversationType, environment, archived, canCopy,
+  anchor, position, menuId, conversationId, conversationType, environment, archived, canCopy, isIsolated,
   pinned = false, hasUnreadTurn = false, currentProject = "", projectOptions = [], onPin, onReadState, onProjectChange,
   sectionOptions = [], currentSection, onSectionChange, onNewSection,
   onRename, onCopy, onCopyLink, onCopyMarkdown, onFork, onDelete, onArchive, onClose,
@@ -97,12 +97,21 @@ export const ConversationMenuSurface = ({
             { label: isEn ? "New section…" : "新建分区…", icon: threadMenuIcon("section"), onClick: onNewSection },
           ],
         }] : []),
-        ...(onFork ? [{
-          label: isEn ? "Fork chat" : "创建聊天分叉",
+      ] : []),
+      ...(!archived && onFork ? [
+        { label: "", separator: true },
+        {
+          label: isEn ? "Branch chat" : "创建聊天分支",
           icon: <GitBranch size={14} aria-hidden="true" />,
-          shortcut: formatShortcutForDisplay(shortcutBindings.forkThread),
-          onClick: onFork,
-        }] : []),
+          submenu: [{
+            label: isIsolated
+              ? (isEn ? "Branch chat in the same worktree" : "在同一工作树中创建聊天分支")
+              : (isEn ? "Branch chat" : "创建聊天分支"),
+            icon: threadMenuIcon(isIsolated ? "worktree" : "local"),
+            onClick: onFork,
+          }],
+        },
+        { label: "", separator: true },
       ] : []),
       { label: tr("复制"), icon: threadMenuIcon("copy"), submenu: [
         { label: isEn ? "Copy deeplink" : "复制深度链接", icon: threadMenuIcon("copy"), shortcut: formatShortcutForDisplay(shortcutBindings.copyDeeplink), onClick: onCopyLink },
@@ -111,9 +120,8 @@ export const ConversationMenuSurface = ({
       ] },
       { label: archived ? tr("取消归档") : tr("归档"), icon: archived ? <RotateCcw size={14} /> : threadMenuIcon("archive"), shortcut: archived ? undefined : threadMenuShortcut(shortcutBindings.archiveThread, "Mod+Shift+A", "A"), onClick: onArchive },
       ...(onDelete ? [{
-        label: tr("删除"),
-        icon: <Trash2 size={14} aria-hidden="true" />,
-        shortcut: formatShortcutForDisplay(shortcutBindings.deleteChat),
+        label: isEn ? "Permanently delete" : "永久删除",
+        icon: threadMenuIcon("delete"),
         danger: true,
         onClick: onDelete,
       }] : []),

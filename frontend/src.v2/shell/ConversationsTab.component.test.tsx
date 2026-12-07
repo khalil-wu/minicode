@@ -10,7 +10,7 @@ import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from 'vite
 const { sendClientCommandMock, openWorkspaceFolderMock, showConfirmMock, showPromptMock, desktopBridgeRef } = vi.hoisted(() => ({
   sendClientCommandMock: vi.fn(() => true),
   openWorkspaceFolderMock: vi.fn(async (): Promise<string | null> => 'C:\\OpenedProject'),
-  showConfirmMock: vi.fn(async () => false),
+  showConfirmMock: vi.fn<typeof import('../overlays/DialogService').showConfirm>(async () => false),
   showPromptMock: vi.fn(async (): Promise<string | null> => null),
   desktopBridgeRef: { current: undefined as unknown },
 }))
@@ -32,7 +32,7 @@ vi.mock('../protocol/ws-outbox', () => ({
 import { useAppStore } from '../stores'
 import type { ConversationWorkbenchState } from '../stores/types'
 import { ConversationsTab } from './ConversationsTab'
-import { LONG_COMMAND_RESULT_TIMEOUT_MS, sendClientCommandAwaitResult, sendConversationDeleteCommand } from '../protocol/ws-outbox'
+import { sendClientCommandAwaitResult, sendConversationDeleteCommand } from '../protocol/ws-outbox'
 import { pushToast } from '../overlays/ToastContainer'
 import { handleRuntimeEvent } from '../chat/runtimeEvents'
 import { LanguageProvider } from '../i18n'
@@ -200,43 +200,6 @@ describe('ConversationsTab project navigation', () => {
     readerUnchanged()
   })
 
-  it('runs dirty handoff through stash preflight and fingerprinted execute for the menu owner', async () => {
-    const readerUnchanged = prepareOtherWorktree()
-    vi.mocked(sendClientCommandAwaitResult).mockResolvedValueOnce({
-      type: 'command.result', command: 'conversation.worktree.handoff.preflight', level: 'warning', message: 'Dirty source',
-      data: { allowed: false, checks: [{
-        code: 'source.dirty', severity: 'blocking',
-        message: "Commit changes, or choose 'stash' to move tracked and untracked changes safely.",
-      }] },
-    }).mockResolvedValueOnce({
-      type: 'command.result', command: 'conversation.worktree.handoff.preflight', level: 'success', message: 'Stash admitted',
-      data: { allowed: true, fingerprint: 'stash-owner-fingerprint', dirty_action: 'stash', checks: [{ severity: 'warning', message: 'Untracked files will be restored' }] },
-    }).mockResolvedValueOnce({
-      type: 'command.result', command: 'conversation.worktree.handoff.execute', level: 'success', message: 'Other task moved', data: { completed: true },
-    })
-    render(<ConversationsTab conversationId="conv-represented" showRecent={false} onSetConfirmDialog={vi.fn()} />)
-    await clickOtherMenuAction('移到本地工作区')
-    const modal = await screen.findByTestId('thread-handoff-modal')
-    expect(within(modal).getByText('检测到未提交改动')).toBeTruthy()
-    fireEvent.click(within(modal).getByRole('button', { name: '暂存后继续' }))
-    await waitFor(() => expect(sendClientCommandAwaitResult).toHaveBeenCalledTimes(2))
-    await waitFor(() => expect(within(modal).getByText(/Untracked files will be restored/)).toBeTruthy())
-    fireEvent.click(within(modal).getByRole('button', { name: '移动任务' }))
-    await waitFor(() => expect(sendClientCommandAwaitResult).toHaveBeenCalledTimes(3))
-    expect(sendClientCommandAwaitResult).toHaveBeenNthCalledWith(1, {
-      type: 'conversation.worktree.handoff.preflight', conversation_id: 'conv-other', target: 'local',
-    }, 'conversation.worktree.handoff.preflight', { silent: true, timeoutMs: LONG_COMMAND_RESULT_TIMEOUT_MS })
-    expect(sendClientCommandAwaitResult).toHaveBeenNthCalledWith(2, {
-      type: 'conversation.worktree.handoff.preflight', conversation_id: 'conv-other', target: 'local', dirty_action: 'stash',
-    }, 'conversation.worktree.handoff.preflight', { silent: true, timeoutMs: LONG_COMMAND_RESULT_TIMEOUT_MS })
-    expect(sendClientCommandAwaitResult).toHaveBeenNthCalledWith(3, {
-      type: 'conversation.worktree.handoff.execute', conversation_id: 'conv-other', target: 'local',
-      fingerprint: 'stash-owner-fingerprint', dirty_action: 'stash',
-    }, 'conversation.worktree.handoff.execute', { silent: true, timeoutMs: LONG_COMMAND_RESULT_TIMEOUT_MS })
-    await waitFor(() => expect(pushToast).toHaveBeenCalledExactlyOnceWith('Other task moved', 'success', 5000))
-    readerUnchanged()
-  })
-
   it('copies the clicked background thread as real Markdown and a deep link without switching the reader', async () => {
     prepareOtherWorktree()
     useAppStore.setState({ conversationMessages: { ...useAppStore.getState().conversationMessages, 'conv-other': [
@@ -303,20 +266,6 @@ describe('ConversationsTab project navigation', () => {
     }, 'conversation.rename'))
     expect(pushToast).toHaveBeenCalledWith('Thread name must not be empty', 'error', 6000)
     expect(useAppStore.getState().conversations[0].title).toBe('Existing workspace task')
-  })
-
-  it('stops handoff at blocking preflight and reports the backend reasons', async () => {
-    const readerUnchanged = prepareOtherWorktree()
-    vi.mocked(sendClientCommandAwaitResult).mockResolvedValueOnce({
-      type: 'command.result', command: 'conversation.worktree.handoff.preflight', level: 'warning', message: 'Cannot move',
-      data: { allowed: false, checks: [{ severity: 'blocking', message: 'Another task owns the local checkout' }] },
-    })
-    render(<ConversationsTab conversationId="conv-represented" showRecent={false} onSetConfirmDialog={vi.fn()} />)
-    await clickOtherMenuAction('移到本地工作区')
-    await waitFor(() => expect(pushToast).toHaveBeenCalledExactlyOnceWith('Another task owns the local checkout', 'warning', 6000))
-    expect(sendClientCommandAwaitResult).toHaveBeenCalledTimes(1)
-    expect(showConfirmMock).not.toHaveBeenCalled()
-    readerUnchanged()
   })
 
   it('reports a native clipboard rejection for the clicked worktree path', async () => {
@@ -522,12 +471,39 @@ describe('ConversationsTab project navigation', () => {
     expect(within(screen.getByRole('region', { name: '工作区 Represented' })).getByText('Existing workspace task')).toBeTruthy()
   })
 
-  it('does not expose session deletion from the conversation menu', () => {
-    const onSetConfirmDialog = vi.fn()
-    render(<ConversationsTab conversationId="conv-represented" onSetConfirmDialog={onSetConfirmDialog} />)
-    fireEvent.click(within(screen.getByRole('region', { name: '工作区 Represented' })).getByRole('button', { name: '会话操作' }))
-    expect(screen.queryByRole('menuitem', { name: '删除' })).toBeNull()
-    expect(onSetConfirmDialog).not.toHaveBeenCalled()
+  it.each([false, true])('opens the sidebar deletion confirmation for the clicked row (accept=%s)', async (accept) => {
+    const { showConfirm } = await vi.importActual<typeof import('../overlays/DialogService')>('../overlays/DialogService')
+    showConfirmMock.mockImplementationOnce(showConfirm)
+    const target = {
+      id: 'delete-target', title: 'Background chat to delete', updatedAt: '2026-08-16T00:00:00.000Z',
+      workspaceRoot: 'C:\\Represented', gitIsolated: true,
+    }
+    useAppStore.setState({
+      appMode: 'code', isConnected: true, draft: 'Preserve the active chat draft',
+      conversations: [...useAppStore.getState().conversations, target],
+    })
+    render(<ConversationsTab conversationId="conv-represented" onSetConfirmDialog={vi.fn()} />)
+    const row = screen.getByRole('button', { name: target.title, exact: true }).closest('[data-session-row="true"]') as HTMLElement
+    const actions = within(row).getByRole('button', { name: '会话操作' })
+    actions.focus()
+    fireEvent.click(actions)
+    await act(async () => fireEvent.click(screen.getByRole('menuitem', { name: '永久删除', exact: true })))
+    const dialog = await screen.findByRole('dialog', { name: '要删除聊天吗？' })
+    expect(within(dialog).getByText('此操作将永久删除该聊天、其子智能体聊天及所有关联的侧边聊天。删除后无法恢复。')).toBeTruthy()
+    const confirm = within(dialog).getByRole('button', { name: '删除', exact: true })
+    expect(document.activeElement).toBe(confirm)
+    expect(sendClientCommandAwaitResult).not.toHaveBeenCalled()
+    await act(async () => fireEvent.click(accept ? confirm : within(dialog).getByRole('button', { name: '取消', exact: true })))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    if (accept) {
+      expect(sendClientCommandAwaitResult).toHaveBeenCalledExactlyOnceWith({
+        type: 'conversation.delete', conversation_id: target.id, cleanup_worktree: true,
+      }, 'conversation.delete')
+    } else {
+      expect(sendClientCommandAwaitResult).not.toHaveBeenCalled()
+      expect(document.activeElement).toBe(actions)
+    }
+    expect(useAppStore.getState()).toMatchObject({ conversationId: 'conv-represented', draft: 'Preserve the active chat draft' })
   })
 
   it('keeps the other chat unchanged while renaming from a project row', async () => {
@@ -991,7 +967,7 @@ describe('ConversationsTab project navigation', () => {
     expect(container.querySelectorAll('svg.mc-session-status-error').length).toBe(1)
   })
 
-  it('requires permission-widening confirmation before moving a conversation into another project (W11UI-17)', async () => {
+  it('confirms the project assignment for the selected conversation', async () => {
     useAppStore.setState({
       isConnected: true,
       conversationId: 'conv-free',
@@ -1014,7 +990,10 @@ describe('ConversationsTab project navigation', () => {
     showConfirmMock.mockResolvedValueOnce(false)
     fireEvent.click(targetOption)
     await waitFor(() => expect(showConfirmMock).toHaveBeenCalledTimes(1))
-    expect(showConfirmMock.mock.calls[0][0].message).toContain('读写与配置访问权限')
+    expect(showConfirmMock).toHaveBeenCalledWith(expect.objectContaining({
+      title: '将对话移至项目？',
+      message: '确认将「Loose chat」从「未关联项目」移至项目「TargetProject」？（c:/targetproject，共 1 个来源文件夹）',
+    }))
     expect(sendClientCommandAwaitResult).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'conversation.project.set' }), expect.anything(), expect.anything())
 
     // Confirm -> sends conversation.project.set
@@ -1124,7 +1103,7 @@ describe('ConversationsTab project navigation', () => {
     expect(screen.queryByTestId('sidebar-activity-heading')).toBeNull()
   })
 
-  it('W14A-HOLD-04 (W8FE1-19): switches to inactive conversation and waits before sending context.fork', async () => {
+  it.each([false, true])('waits for the sidebar fork owner and handles superseded=%s after the fork result', async (superseded) => {
     const today = new Date().toISOString()
     const wsOutbox = await import('../protocol/ws-outbox')
     const awaitSpy = vi.mocked(wsOutbox.sendClientCommandAwaitResult)
@@ -1132,6 +1111,7 @@ describe('ConversationsTab project navigation', () => {
     const callOrder: string[] = []
     const switchMock = vi.fn((targetId: string) => {
       callOrder.push(`switch:${targetId}`)
+      if (targetId !== 'conv-other-2') return
       useAppStore.setState({ pendingConversationSwitchId: targetId })
       window.setTimeout(() => {
         useAppStore.setState({ conversationId: targetId, pendingConversationSwitchId: null })
@@ -1144,7 +1124,7 @@ describe('ConversationsTab project navigation', () => {
         command: command.type,
         level: 'success',
         message: '',
-        data: { branch_conversation_id: 'conv-forked-2' },
+        data: { branch_conversation_id: 'conv-forked-2', superseded },
       } as never
     })
     const originalSwitch = useAppStore.getState().requestConversationSwitch
@@ -1160,12 +1140,25 @@ describe('ConversationsTab project navigation', () => {
     try {
       render(<ConversationsTab conversationId="conv-active-1" onSetConfirmDialog={vi.fn()} />)
       const targetBtn = screen.getByRole('button', { name: 'Inactive fork target' })
+      const row = targetBtn.closest<HTMLElement>('[data-session-row="true"]')!
+      fireEvent.click(within(row).getByRole('button', { name: '会话操作', exact: true }))
+      expect(screen.queryByRole('menuitem', { name: '创建聊天分支', exact: true })).toBeNull()
+      fireEvent.keyDown(screen.getByRole('menu', { name: '会话操作' }), { key: 'Escape' })
       fireEvent.contextMenu(targetBtn)
-      const forkItem = await screen.findByRole('menuitem', { name: /分支聊天|Branch chat/i })
-      fireEvent.click(forkItem)
+      fireEvent.click(await screen.findByRole('menuitem', { name: '创建聊天分支', exact: true }))
+      const forkChoices = screen.getByRole('menu', { name: '创建聊天分支' })
+      fireEvent.click(within(forkChoices).getByRole('menuitem', { name: '创建聊天分支', exact: true }))
 
       await waitFor(() => expect(callOrder).toContain('context.fork:conv-other-2'))
       expect(callOrder.indexOf('switch:conv-other-2')).toBeLessThan(callOrder.indexOf('context.fork:conv-other-2'))
+      expect(awaitSpy).toHaveBeenCalledWith({
+        type: 'context.fork',
+        conversation_id: 'conv-other-2',
+        create_branch: true,
+        activate: true,
+      }, 'context.fork')
+      if (superseded) expect(switchMock).not.toHaveBeenCalledWith('conv-forked-2')
+      else expect(switchMock).toHaveBeenCalledWith('conv-forked-2')
     } finally {
       useAppStore.setState({ requestConversationSwitch: originalSwitch })
     }

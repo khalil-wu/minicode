@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ClientCommand, CommandResultEvent } from "../protocol/events";
 import { registerWebSocketSender, rejectAllPendingCommandResults, resolveClientCommandResult } from "../protocol/ws-outbox";
@@ -11,6 +11,7 @@ import {
   validateHandoffBranchName,
 } from "./thread-handoff-state";
 import { pushToast } from "../overlays/ToastContainer";
+import { useAppStore } from "../stores";
 
 vi.mock("../overlays/ToastContainer", () => ({ pushToast: vi.fn() }));
 
@@ -28,10 +29,20 @@ beforeEach(() => {
   vi.mocked(pushToast).mockReset();
   registerWebSocketSender(command => { commands.push(command); return true; });
 });
-afterEach(() => { registerWebSocketSender(null); rejectAllPendingCommandResults("test ended"); cleanup(); });
+afterEach(async () => {
+  registerWebSocketSender(null);
+  await act(async () => {
+    rejectAllPendingCommandResults("test ended");
+    // Handoff dialogs mount outside the testing library's React root.
+    for (const dialog of screen.queryAllByTestId("thread-handoff-modal")) {
+      fireEvent.keyDown(dialog, { key: "Escape" });
+    }
+  });
+  cleanup();
+});
 
 async function start(id = "owner-a", target: "local" | "worktree" = "worktree") {
-  let operation!: Promise<void>;
+  let operation!: Promise<boolean>;
   const previousCount = commands.length;
   act(() => { operation = handoffConversationWorktree(id, "Task A", target); });
   await waitFor(() => expect(commands).toHaveLength(previousCount + 1));
@@ -107,20 +118,89 @@ it("reports an unavailable selected branch and never executes its obsolete finge
   expect(pushToast).toHaveBeenCalledExactlyOnceWith("Branch was checked out elsewhere", "warning", 6000);
 });
 
-it("keeps dirty return-local on the existing stash and confirmation chain without branch inventory", async () => {
+it("keeps dirty return-local on the existing stash and confirmation chain for its captured owner", async () => {
+  const before = useAppStore.getState();
+  const reader = {
+    conversationId: "reader",
+    pendingConversationSwitchId: null,
+    workingDirectory: "C:/reader",
+    draft: "Unsent reader draft",
+  };
+  const messages = [{ id: "saved-input", role: "user" as const, content: "Saved input", timestamp: 1, artifacts: [] }];
+  const conversationMessages = { [reader.conversationId]: messages };
+  useAppStore.setState({ ...reader, messages, conversationMessages });
+  try {
+    const { operation } = await start("owner-a", "local");
+    expect(commands[0]).toMatchObject({
+      type: "conversation.worktree.handoff.preflight", conversation_id: "owner-a", target: "local",
+    });
+    expect(commands[0]).not.toHaveProperty("dirty_action");
+    await act(async () => answer(commands[0], {
+      allowed: false,
+      checks: [{ code: "source.dirty", severity: "blocking", message: "Dirty source" }],
+    }, "blocked", "warning"));
+    const dirtyDialog = await screen.findByRole("dialog", { name: "检测到未提交改动" });
+    expect(commands).toHaveLength(1);
+    fireEvent.click(within(dirtyDialog).getByRole("button", { name: "暂存后继续" }));
+    await waitFor(() => expect(commands).toHaveLength(2));
+    expect(commands[1]).toMatchObject({
+      type: "conversation.worktree.handoff.preflight", conversation_id: "owner-a", target: "local", dirty_action: "stash",
+    });
+    await act(async () => answer(commands[1], {
+      allowed: true,
+      fingerprint: "stash",
+      checks: [{ severity: "warning", message: "Untracked files will be restored" }],
+      dirty_action: "stash",
+      reuse_branch: false,
+    }));
+    const confirmation = within(await screen.findByRole("dialog", { name: "将“Task A”移到本地检出？" }));
+    expect(confirmation.getByText(/Untracked files will be restored/)).toBeTruthy();
+    expect(confirmation.queryByRole("button", { name: /本地检出分支/ })).toBeNull();
+    expect(commands).toHaveLength(2);
+    fireEvent.click(confirmation.getByRole("button", { name: "移动任务" }));
+    await waitFor(() => expect(commands).toHaveLength(3));
+    expect(commands[2]).toMatchObject({
+      type: "conversation.worktree.handoff.execute", conversation_id: "owner-a",
+      target: "local", fingerprint: "stash", dirty_action: "stash",
+    });
+    expect(commands[2]).not.toHaveProperty("local_branch");
+    await act(async () => {
+      answer(commands[2], { completed: true }, "Other task moved");
+      expect(await operation).toBe(true);
+    });
+    expect(pushToast).toHaveBeenCalledExactlyOnceWith("Other task moved", "success", 5000);
+    const after = useAppStore.getState();
+    expect(after).toMatchObject(reader);
+    expect(after.messages).toBe(messages);
+    expect(after.conversationMessages).toBe(conversationMessages);
+    expect(after.conversationWorkbenchStates).toBe(before.conversationWorkbenchStates);
+  } finally {
+    useAppStore.setState({
+      conversationId: before.conversationId,
+      pendingConversationSwitchId: before.pendingConversationSwitchId,
+      workingDirectory: before.workingDirectory,
+      draft: before.draft,
+      messages: before.messages,
+      conversationMessages: before.conversationMessages,
+    });
+  }
+});
+
+it("reports an initial blocking reason without confirming or executing the handoff", async () => {
   const { operation } = await start("owner-a", "local");
-  await act(async () => answer(commands[0], { allowed: false, checks: [{ code: "source.dirty", severity: "blocking", message: "dirty" }] }, "blocked", "warning"));
-  fireEvent.click(await screen.findByRole("button", { name: "暂存后继续" }));
-  await waitFor(() => expect(commands).toHaveLength(2));
-  expect(commands[1]).toMatchObject({ type: "conversation.worktree.handoff.preflight", target: "local", dirty_action: "stash" });
-  await act(async () => answer(commands[1], { allowed: true, fingerprint: "stash", checks: [], dirty_action: "stash", reuse_branch: false }));
-  expect(await screen.findByRole("dialog", { name: "将“Task A”移到本地检出？" })).toBeTruthy();
-  expect(screen.queryByText("本地工作区将切换到")).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "移动任务" }));
-  await waitFor(() => expect(commands).toHaveLength(3));
-  expect(commands[2]).toMatchObject({ type: "conversation.worktree.handoff.execute", target: "local", fingerprint: "stash", dirty_action: "stash" });
-  expect(commands[2]).not.toHaveProperty("local_branch");
-  await act(async () => { answer(commands[2], { completed: true }); await operation; });
+  await act(async () => {
+    answer(commands[0], {
+      allowed: false,
+      checks: [{ severity: "blocking", message: "Another task owns the local checkout" }],
+    }, "Cannot move", "warning");
+    expect(await operation).toBe(false);
+  });
+  expect(commands).toHaveLength(1);
+  expect(commands[0]).toMatchObject({
+    type: "conversation.worktree.handoff.preflight", conversation_id: "owner-a", target: "local",
+  });
+  expect(screen.queryByTestId("thread-handoff-modal")).toBeNull();
+  expect(pushToast).toHaveBeenCalledExactlyOnceWith("Another task owns the local checkout", "warning", 6000);
 });
 
 it("releases the owner after an execution error so retry starts a fresh real preflight", async () => {

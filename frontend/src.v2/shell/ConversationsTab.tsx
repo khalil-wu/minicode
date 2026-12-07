@@ -1170,7 +1170,7 @@ export const ConversationsTab = memo(function ConversationsTab({
           : typeof result.data?.forked_conversation_id === "string"
             ? result.data.forked_conversation_id
             : "";
-      if (forkedId && forkedId !== id) {
+      if (forkedId && forkedId !== id && result.data?.superseded !== true) {
         requestConversationSwitch(forkedId);
       }
       pushToast(isEn ? "Branched chat" : "已创建分支聊天", "success");
@@ -1181,34 +1181,20 @@ export const ConversationsTab = memo(function ConversationsTab({
 
   const deleteConversation = useCallback(async (id: string) => {
     const isEn = locale === "en-US";
-    const state = useAppStore.getState();
-    const target = state.conversations.find((c) => c.id === id);
+    const target = useAppStore.getState().conversations.find((conversation) => conversation.id === id);
     if (!target) return;
-    const attachedSideChats = Object.values(state.sideChats ?? {}).filter(
-      (sc) => sc && sc.parentConversationId === id,
-    );
-    const attachedChildren = state.conversations.filter(
-      (c) => c.id !== id && c.parentConversationId === id,
-    );
-    const attachedSubagents = state.conversationId === id
-      ? state.subagents
-      : (state.conversationAgentStates[id]?.subagents ?? []);
-    const sideCount = attachedSideChats.length + attachedChildren.filter(c => c.conversationType === "side_chat").length;
-    const subagentCount = attachedSubagents.length + attachedChildren.filter(c => c.conversationType !== "side_chat").length;
-    const cascadeNote = (sideCount > 0 || subagentCount > 0)
-      ? (isEn
-          ? `\n\nThis will also permanently delete ${subagentCount} attached subagent(s) and ${sideCount} side chat(s).`
-          : `\n\n此操作还会一并永久删除关联的 ${subagentCount} 个子代理记录与 ${sideCount} 个侧边聊天。`)
-      : "";
     const confirmed = await showConfirm({
-      title: isEn ? `Delete "${target.title}"?` : `永久删除「${target.title}」？`,
-      message: (isEn
-        ? "This permanently deletes this chat and cannot be undone."
-        : "这会永久删除此聊天且无法恢复。") + cascadeNote,
+      title: isEn ? "Delete chat?" : "要删除聊天吗？",
+      message: isEn
+        ? "This permanently deletes the chat, its subagent chats, and any attached side chats. This cannot be undone."
+        : "此操作将永久删除该聊天、其子智能体聊天及所有关联的侧边聊天。删除后无法恢复。",
       confirmLabel: tr("删除"),
+      cancelLabel: tr("取消"),
       danger: true,
+      initialFocus: "confirm",
     });
     if (!confirmed) return;
+    const failureMessage = isEn ? "Couldn't delete the chat. Try again." : "无法删除聊天。请重试。";
     try {
       const result = await wsOutbox.sendClientCommandAwaitResult(
         {
@@ -1219,7 +1205,7 @@ export const ConversationsTab = memo(function ConversationsTab({
         "conversation.delete",
       );
       if (!wsOutbox.commandResultSucceeded(result)) {
-        pushToast(result.message || (isEn ? "Failed to delete chat." : "删除聊天失败。"), "error", 6000);
+        pushToast(result.message || failureMessage, "error", 6000);
         return;
       }
       const partialFailed = Boolean(
@@ -1235,10 +1221,10 @@ export const ConversationsTab = memo(function ConversationsTab({
           7000,
         );
       } else {
-        pushToast(isEn ? "Chat deleted" : "已永久删除聊天", "success");
+        pushToast(isEn ? "Chat deleted" : "聊天已删除", "success");
       }
     } catch (error) {
-      pushToast(error instanceof Error ? error.message : (isEn ? "Failed to delete chat." : "删除聊天失败。"), "error", 6000);
+      pushToast(error instanceof Error ? error.message : failureMessage, "error", 6000);
     }
   }, [locale, tr]);
 
@@ -1413,9 +1399,9 @@ export const ConversationsTab = memo(function ConversationsTab({
   const setProject = useCallback((id: string, projectId: string) => {
     const state = useAppStore.getState();
     const conversation = state.conversations.find((item) => item.id === id);
-    const targetKey = projectId ? canonicalWorkspacePath(projectId) : "";
+    const targetKey = projectId ? workspaceGroupIdentity(projectId) : "";
     const targetProject = targetKey
-      ? state.recentWorkspaces.find((workspace) => canonicalWorkspacePath(workspace.path) === targetKey)
+      ? state.recentWorkspaces.find((workspace) => workspaceGroupIdentity(workspace.path) === targetKey)
       : undefined;
     const currentWorkspace = conversation?.workspaceRoot || "";
     const sameProject = Boolean(
@@ -1432,8 +1418,8 @@ export const ConversationsTab = memo(function ConversationsTab({
       void showConfirm({
         title: isEn ? "Move conversation to project?" : "将对话移至项目？",
         message: isEn
-          ? `Move "${conversation?.title || id}" from "${sourceLabel}" to project "${targetLabel}"? (${projectId}, ${folderCount} source folder(s))\n\nModels and tools in this conversation will gain read/write and configuration access (AGENTS.md, rules, hooks) to the target project.`
-          : `确认将「${conversation?.title || id}」从「${sourceLabel}」移至项目「${targetLabel}」？（目标路径：${projectId}，共 ${folderCount} 个来源文件夹）\n\n移入后，此对话中的模型与工具将获得目标项目目录的读写与配置访问权限（包括项目 AGENTS.md、规则与钩子）。`,
+          ? `Move "${conversation?.title || id}" from "${sourceLabel}" to project "${targetLabel}"? (${projectId}, ${folderCount} source folder(s))`
+          : `确认将「${conversation?.title || id}」从「${sourceLabel}」移至项目「${targetLabel}」？（${projectId}，共 ${folderCount} 个来源文件夹）`,
         confirmLabel: isEn ? "Move to project" : "移至项目",
         cancelLabel: tr("取消"),
       }).then((confirmed) => {

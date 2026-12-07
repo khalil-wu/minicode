@@ -28,7 +28,7 @@ beforeEach(() => {
   mocks.confirm.mockResolvedValue(true);
   mocks.inventory.mockResolvedValue([]);
   useAppStore.setState({ conversationId: "A", pendingConversationSwitchId: null, workingDirectory: "C:/A", sideChatOpen: false, activeSideChatId: null, sideChats: {}, appMode: "code",
-    rightPanelOpen: false, commandPaletteOpen: false, isStreaming: true, isConnected: true,
+    rightPanelOpen: false, commandPaletteOpen: false, isStreaming: true, conversationStreaming: {}, isConnected: true,
     shortcutBindings: structuredClone(DEFAULT_SHORTCUT_BINDINGS), scheduledTasks: [],
     conversations: [{ id: "A", title: "Chat A", workspaceRoot: "C:/A", updatedAt: "today" }, { id: "B", title: "Chat B", workspaceRoot: "C:/B", updatedAt: "today" }],
     messages: [{ id: "a-user", role: "user", content: "Inspect project A", timestamp: 1 }],
@@ -146,14 +146,30 @@ it("copies the source deeplink and working directory through the Copy submenu", 
   expect(mocks.copy).toHaveBeenCalledWith("C:/A", "工作区路径");
 });
 
-it("uses the current full-history endpoint for Fork and lets the canonical switched event activate it", async () => {
+it("creates a chat on the current checkout and activates it from the canonical switched event", async () => {
+  useAppStore.setState({ activeConversationDraftId: null, pendingConversationCreateId: null, isStreaming: false });
+  let finish!: (result: ServerEvent) => void;
+  mocks.send.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
   render(<ChatActionsButton />); open();
   openSubmenu(screen.getByRole("menuitem", { name: "分叉" }));
   fireEvent.click(screen.getByRole("menuitem", { name: "创建聊天分支" }));
-  await waitFor(() => expect(mocks.send).toHaveBeenCalledWith({ type: "context.fork", conversation_id: "A", workspace_root: "C:/A",
-    message_id: "a-user", create_branch: false, activate: true }, "context.fork"));
+  const command = { type: "context.fork", conversation_id: "A", workspace_root: "C:/A",
+    message_id: "a-user", create_branch: true, activate: true };
+  expect(mocks.send).toHaveBeenCalledExactlyOnceWith(command, "context.fork");
   expect(useAppStore.getState().conversationId).toBe("A");
-  expect(mocks.send).not.toHaveBeenCalledWith(expect.objectContaining({ type: "conversation.clone" }), expect.anything());
+
+  act(() => handleSessionEvent({ type: "conversation.switched", conversation_id: "fork-A",
+    client_command_id: "header-fork", client_command_type: "context.fork",
+    conversation: { id: "fork-A", title: "Fork of Chat A", workspace_root: "C:/A", parent_conversation_id: "A",
+      updated_at: "today", transcript: [] } } as ServerEvent,
+  { textStreamBuffer: { push: vi.fn(), flush: vi.fn(), destroy: vi.fn() },
+    thinkingStreamBuffer: { push: vi.fn(), flush: vi.fn(), destroy: vi.fn() } }));
+  expect(useAppStore.getState()).toMatchObject({ conversationId: "fork-A", workingDirectory: "C:/A" });
+
+  await act(async () => finish({ type: "command.result", command: "context.fork", conversation_id: "A", level: "success",
+    data: { parent_conversation_id: "A", branch_conversation_id: "fork-A", branch_created: true, branch_activated: true } } as ServerEvent));
+  expect(useAppStore.getState().conversationId).toBe("fork-A");
+  expect(mocks.send).toHaveBeenCalledTimes(1);
 });
 
 it("presents the Work continuation labels and only exposes new-worktree Fork for a known repository", async () => {
