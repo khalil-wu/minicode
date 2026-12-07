@@ -191,9 +191,9 @@ def test_code_mode_catalog_lists_nested_tools_without_disabled_capabilities(tmp_
     execution = next(schema for schema in schemas if schema["function"]["name"] == "exec")
 
     assert "apply_patch" not in names
-    assert "tools.apply_patch(" in execution["function"]["description"]
-    assert "tools.exec_command(" not in execution["function"]["description"]
-    assert "tools.apply_patch(" in execution["_minicode_freeform"]["description"]
+    assert "declare const tools: { apply_patch(input: string):" in execution["function"]["description"]
+    assert "declare const tools: { exec_command(args:" not in execution["function"]["description"]
+    assert "declare const tools: { apply_patch(input: string):" in execution["_minicode_freeform"]["description"]
 
 
 def test_model_tool_modes_choose_distinct_direct_surfaces(tmp_path) -> None:

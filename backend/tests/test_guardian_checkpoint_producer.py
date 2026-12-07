@@ -139,7 +139,7 @@ def test_typed_encrypted_agent_message_reaches_responses_input_without_json_text
             sent = endpoint.requests[-1][1]["input"]
             assert sent[0] == item
             assert sent[1]["role"] == "user"
-            assert sent[1]["content"] == "Review this action"
+            assert sent[1]["content"] == [{"type": "input_text", "text": "Review this action"}]
             assert messages[0].provider_items == [item]
 
     asyncio.run(scenario())

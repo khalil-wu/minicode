@@ -212,12 +212,22 @@ def input_texts(request):
 def source_metadata(request):
     client = request["body"]["client_metadata"]
     header = request["headers"]["x-codex-turn-metadata"]
-    assert client["x-codex-turn-metadata"] == header
     assert header.isascii()
-    source = json.loads(header)
+    source = json.loads(client["x-codex-turn-metadata"])
+    assert json.loads(header) == {key: value for key, value in source.items() if key != "tool_namespaces_info"}
     assert {"agent_name", "context_window_id", "window_number", "history_ingest_requested"} <= set(source)
-    for name, value in source.items():
-        assert client[name] == (value if isinstance(value, str) else json.dumps(value, ensure_ascii=True, separators=(",", ":")))
+    # responses_metadata.rs::client_metadata projects identity only; dispatch
+    # facts remain in the canonical turn blob and its bounded HTTP header.
+    for name, target in (
+        ("installation_id", "x-codex-installation-id"),
+        ("session_id", "session_id"), ("thread_id", "thread_id"), ("turn_id", "turn_id"),
+        ("window_id", "x-codex-window-id"),
+        ("parent_thread_id", "x-codex-parent-thread-id"),
+        ("parent_turn_id", "parent_turn_id"), ("root_turn_id", "root_turn_id"),
+    ):
+        if source.get(name) is not None:
+            assert client[target] == str(source[name])
+    assert not {"agent_name", "context_window_id", "window_number", "history_ingest_requested"} & client.keys()
     return client, source
 
 
