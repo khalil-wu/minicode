@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+import shlex
 
 from backend.agent.loop_session import AgentLoopSessionContext
 from backend.agent.query_engine import AgentSession, QueryEngine, QuerySubmission
@@ -32,8 +33,8 @@ class _ReadSkillThenAnswerLLM(LLMAdapter):
                 type=StreamEventType.TOOL_CALL,
                 tool_calls=[ToolCallEvent(
                     id="call_read_skill",
-                    name="read_file",
-                    arguments={"file_path": str(self.skill_file)},
+                    name="exec_command",
+                    arguments={"cmd": "cat " + shlex.quote(str(self.skill_file))},
                 )],
                 tool_calls_committed=True,
             )

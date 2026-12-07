@@ -4,10 +4,13 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from backend.agent.loop import run_agent_loop
+from backend.agent.model_execution import ModelExecutionSnapshot
 from backend.agent.progress import agent_progress
 from backend.agent.query_terminal import QueryTerminalTransaction
+from backend.agent.run_context import RunContext
 from backend.artifact.store import ArtifactStore
-from backend.config import AgentSettings, PermissionSettings
+from backend.config import AgentSettings, AppConfig, LLMSettings, PermissionSettings
+from backend.feature_flags import FeatureFlags
 from backend.llm.base import (
     LLMAdapter,
     StreamEvent,
@@ -20,6 +23,7 @@ from backend.llm.base import (
 from backend.permissions.checker import PermissionChecker
 from backend.permissions.context import PermissionContext
 from backend.tools.base import BaseTool, ToolResult, ToolSchema
+from backend.tools.native_web_search import NativeWebSearchTool
 from backend.tools.registry import ToolRegistry
 
 
@@ -449,8 +453,8 @@ class _NonFinalWebSearchDelayedFinalBatchLLM(LLMAdapter):
             tool_calls=[
                 ToolCallEvent(
                     id="web_streamed",
-                    name="web_search",
-                    arguments={"query": "MiniCode streaming executor"},
+                    name="web__run",
+                    arguments={"search_query": [{"q": "MiniCode streaming executor"}]},
                 )
             ],
             tool_calls_final=False,
@@ -462,8 +466,8 @@ class _NonFinalWebSearchDelayedFinalBatchLLM(LLMAdapter):
             tool_calls=[
                 ToolCallEvent(
                     id="web_streamed",
-                    name="web_search",
-                    arguments={"query": "MiniCode streaming executor"},
+                    name="web__run",
+                    arguments={"search_query": [{"q": "MiniCode streaming executor"}]},
                 )
             ],
             tool_calls_final=True,
@@ -472,6 +476,13 @@ class _NonFinalWebSearchDelayedFinalBatchLLM(LLMAdapter):
 
     async def simple_chat(self, messages):
         return ""
+
+    async def standalone_web_search(self, request, *, metadata=None):
+        assert request["commands"] == {"search_query": [{"q": "MiniCode streaming executor"}]}
+        self.markers.append("web_started")
+        await asyncio.sleep(0.05)
+        self.markers.append("web_finished")
+        return {"output": "[1] MiniCode docs — https://example.test"}
 
 
 class _UnsafeThenSafeNonFinalBlocksLLM(LLMAdapter):
@@ -720,31 +731,6 @@ class _WriteFileTool(BaseTool):
         )
 
 
-class _WebSearchContextTool(BaseTool):
-    name = "web_search"
-    description = "Search deterministic web context."
-    read_only = True
-    open_world = True
-
-    def __init__(self, markers: list[str]) -> None:
-        self.markers = markers
-
-    def get_schema(self) -> ToolSchema:
-        return ToolSchema(
-            name=self.name,
-            description=self.description,
-            parameters={"type": "object", "properties": {"query": {"type": "string"}}},
-        )
-
-    async def execute(self, args, context=None):
-        self.markers.append("web_started")
-        await asyncio.sleep(0.05)
-        self.markers.append("web_finished")
-        return ToolResult(
-            content="[1] MiniCode docs — https://example.test", status="success"
-        )
-
-
 def _run(
     llm: LLMAdapter,
     *,
@@ -752,6 +738,7 @@ def _run(
     tool: BaseTool | None = None,
     tools: list[BaseTool] | None = None,
     user_message: str = "检查项目",
+    model_execution: ModelExecutionSnapshot | None = None,
 ):
     async def _go():
         td = tempfile.mkdtemp()
@@ -770,6 +757,7 @@ def _run(
             ),
             agent_settings=AgentSettings(max_iterations=max_iterations),
             permission_context=PermissionContext(mode="bypass"),
+            run_context=RunContext(model_execution=model_execution),
         ):
             events.append(ev)
         return events
@@ -1322,11 +1310,19 @@ def test_safe_final_tool_batch_waits_for_trailing_done_and_executes_once():
     ].count("inspect_final") == 1
 
 
-def test_builtin_web_search_non_final_block_waits_for_settled_message():
+def test_native_web_search_non_final_block_waits_for_settled_message():
     markers: list[str] = []
+    model = _NonFinalWebSearchDelayedFinalBatchLLM(markers)
+    config = AppConfig(
+        llm=LLMSettings(api_key="fixture", provider="openai", model="source-search", wire_api="responses",
+            supports_hosted_web_search=True),
+        feature_flags=FeatureFlags({"standalone_web_search": True}),
+    )
     events = _run(
-        _NonFinalWebSearchDelayedFinalBatchLLM(markers),
-        tool=_WebSearchContextTool(markers),
+        model,
+        tool=NativeWebSearchTool(),
+        model_execution=ModelExecutionSnapshot(config=config, llm=model,
+            provider="openai", model="source-search"),
     )
 
     assert markers.index("final_batch") < markers.index("web_started")
