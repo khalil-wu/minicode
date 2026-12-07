@@ -27,7 +27,8 @@ import { initialSessionSyncSnapshot } from "../../test/initial-session-sync";
 import { useSidebarSections } from "../protocol/thread-metadata";
 import { resetEditorDraftStorageForTests } from "../stores/editor-drafts";
 import { pushToast } from "../overlays/ToastContainer";
-import type { ClientCommand } from "../protocol/events";
+import type { ClientCommand, ServerEvent } from "../protocol/events";
+import { normalizeInboundServerEvent } from "../protocol/server-event-validation";
 import { sendClientCommandAwaitResult, sendPromptResponseCommand } from "../protocol/ws-outbox";
 import { InlineAgentPrompt } from "../chat/InlineAgentPrompt";
 import { getToolCallsFromMessage } from "../lib/content-blocks";
@@ -40,6 +41,7 @@ import {
   resetPendingClientCommandAcksForTests,
   resetRecentInboundEventIdsForTests,
   commitProcessedInboundEvent,
+  eventsFromSessionReplay,
   getLastReceivedServerSeqForTests,
   getPendingClientCommandAckIdsForTests,
   skipUndeliverableInboundEvent,
@@ -561,6 +563,94 @@ describe("useWebSocketConnection socket ownership", () => {
     expect(useAppStore.getState().reconnectAttempt).toBe(0);
     expect(useAppStore.getState().reconnectMaxAttempts).toBeNull();
     expect(useAppStore.getState().isConnected).toBe(true);
+  });
+
+  const replayAtDurableCursor = () => ({
+    type: "session.replay",
+    last_seq: 1,
+    current_seq: 5,
+    replayed_events: 2,
+    events: [
+      { type: "thinking_delta", conversation_id: "conv-recovered", message_id: "assistant-recovered",
+        content: "Recovered thought", source: "provider", visibility: "timeline", provider_reasoning_type: "reasoning_summary_text",
+        seq: 3, previous_replay_seq: 1, event_id: "cursor-thinking-3" },
+      { type: "done", conversation_id: "conv-recovered", message_id: "assistant-recovered", status: "completed",
+        usage: { input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, input_includes_cache_read: false },
+        seq: 5, previous_replay_seq: 3, event_id: "cursor-done-5" },
+    ],
+  });
+
+  const incompleteReplays = () => {
+    const replay = replayAtDurableCursor();
+    return [
+      { ...replay, current_seq: 6 },
+      { ...replay, replayed_events: 1, events: replay.events.slice(0, 1) },
+      { ...replay, replayed_events: 0, events: [] },
+    ];
+  };
+
+  it("rejects incomplete replay cursor boundaries in both parser and recovery decoder", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    commitProcessedInboundEvent({ type: "done", conversation_id: "conv-recovered", seq: 1, previous_replay_seq: 0 } as ServerEvent);
+    for (const replay of incompleteReplays()) {
+      expect(normalizeInboundServerEvent(replay)).toBeNull();
+      expect(() => eventsFromSessionReplay(replay as ServerEvent)).toThrow("advertised current cursor");
+      expect(getLastReceivedServerSeqForTests()).toBe(1);
+    }
+    warn.mockRestore();
+  });
+
+  it("rejects incomplete replay cursor boundaries when the decoder is invoked directly", () => {
+    commitProcessedInboundEvent({ type: "done", conversation_id: "conv-recovered", seq: 1, previous_replay_seq: 0 } as ServerEvent);
+    for (const replay of incompleteReplays()) {
+      expect(() => eventsFromSessionReplay(replay as ServerEvent)).toThrow("advertised current cursor");
+      expect(getLastReceivedServerSeqForTests()).toBe(1);
+    }
+  });
+
+  it("keeps socket recovery pending after incomplete replay cursor boundaries", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    render(<Harness />);
+    act(() => vi.advanceTimersByTime(0));
+    const first = MockWebSocket.instances[0];
+    act(() => openWithInitialSync(first));
+    act(() => first.emitMessage({ type: "done", conversation_id: "conv-recovered", message_id: "prior-answer", status: "completed",
+      usage: { input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, input_includes_cache_read: false },
+      seq: 1, previous_replay_seq: 0, event_id: "cursor-prior-1" }));
+    act(() => first.emit("close", 1006));
+    act(() => vi.advanceTimersByTime(1_500));
+    const recovered = MockWebSocket.instances[1];
+    act(() => openWithInitialSync(recovered));
+    act(() => recovered.emitMessage({ type: "session.restored", active_conversation_id: "conv-recovered",
+      conversation_switched_follows: false, last_seq: 1, current_seq: 5, replayed_events: 2, requested_last_seq: 1,
+      session: { active_conversation_id: "conv-recovered" } }));
+
+    for (const replay of incompleteReplays()) {
+      act(() => recovered.emitMessage(replay));
+      expect(useAppStore.getState()).toMatchObject({ isConnected: false, connectionPhase: "reconnecting", reconnectAttempt: 1 });
+      expect(getLastReceivedServerSeqForTests()).toBe(1);
+      expect(sentCommandCount(recovered, "skills.list")).toBe(0);
+    }
+
+    // The producer's current_seq is the durable cursor: live-only wire seqs
+    // 2, 4 and tail seq 6 are absent, while the 1 -> 3 -> 5 chain is complete.
+    act(() => recovered.emitMessage(replayAtDurableCursor()));
+    await flushQueuedCommands();
+    expect(useAppStore.getState()).toMatchObject({ isConnected: true, connectionPhase: "connected", reconnectAttempt: 0 });
+    expect(getLastReceivedServerSeqForTests()).toBe(5);
+    expect(sentCommandCount(recovered, "skills.list")).toBe(1);
+    warn.mockRestore();
+  });
+
+  it("accepts a complete replay cursor boundary across live-only sequence gaps", () => {
+    commitProcessedInboundEvent({ type: "done", conversation_id: "conv-recovered", seq: 1, previous_replay_seq: 0 } as ServerEvent);
+    const replay = replayAtDurableCursor();
+    expect(normalizeInboundServerEvent(replay)).toMatchObject({ type: "session.replay", current_seq: 5 });
+    const events = eventsFromSessionReplay(replay as ServerEvent);
+    expect(events.map(event => event.seq)).toEqual([3, 5]);
+    events.forEach(commitProcessedInboundEvent);
+    expect(getLastReceivedServerSeqForTests()).toBe(5);
+    expect(eventsFromSessionReplay({ type: "session.replay", last_seq: 5, current_seq: 5, replayed_events: 0, events: [] } as ServerEvent)).toEqual([]);
   });
 
   it("restores background A while reading B and commits replayed terminal evidence after an idle snapshot", () => {

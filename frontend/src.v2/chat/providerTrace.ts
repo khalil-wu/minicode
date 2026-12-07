@@ -2,7 +2,6 @@ import type {
   PromptCacheDiagnostic,
   PromptSectionDelta,
   PromptSectionSummary,
-  PromptSectionSummaryRow,
   ProviderRawMetadata,
   ProviderRawOutputItem,
   ProviderTimelineEvent,
@@ -433,15 +432,6 @@ export const providerPromptSectionSummary = (summary?: PromptSectionSummary): st
     })
     .filter(Boolean);
   return `${totalSections} sections · ${totalChars} chars${layerParts.length ? ` · ${layerParts.join(" · ")}` : ""}`;
-};
-
-const promptSectionRowLabel = (row?: PromptSectionSummaryRow): string => {
-  if (!row || typeof row !== "object") return "";
-  const name = String(row.name || "section").trim();
-  const layer = String(row.layer || "unknown").trim();
-  const chars = numberField(row.chars);
-  const cacheBreak = row.cache_break ? " cache-break" : "";
-  return `${name} (${layer}, ${chars} chars${cacheBreak})`;
 };
 
 export const providerPromptLargestSections = (summary?: PromptSectionSummary, limit = 3): string => {

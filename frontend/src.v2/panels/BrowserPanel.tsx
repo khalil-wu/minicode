@@ -6,7 +6,6 @@ import {
   ArrowRight,
   ArrowUp,
   Bug,
-  Camera,
   Crosshair,
   ExternalLink,
   FileDiff,
@@ -25,11 +24,8 @@ import {
   Scan,
   Search,
   Settings2,
-  SlidersHorizontal,
-  Smartphone,
   ShieldCheck,
   Star,
-  Trash2,
   TerminalSquare,
   Volume2,
   VolumeX,
@@ -124,11 +120,9 @@ import {
   normalizeBookmarkUrl,
   removeBrowserBookmark,
   removeDesktopBrowserBookmarks,
-  saveBookmarksBarMode,
   saveBrowserBookmarks,
   syncDesktopBrowserBookmarks,
   toggleBrowserBookmark,
-  type BookmarksBarMode,
   type BrowserAutocompleteItem,
   type BrowserBookmark,
 } from "./browserBookmarks";
@@ -897,22 +891,6 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       scheduleZoomBannerHide();
     }).catch((err) => pushToast(err instanceof Error ? err.message : String(err), "error"));
   }, [scheduleZoomBannerHide]);
-
-  const handleCopyScreenshot = useCallback(() => {
-    const api = desktop()?.embeddedBrowser;
-    if (!api?.pageCommand || !activeIdRef.current || !ownerRef.current) return;
-    void api.pageCommand({
-      id: activeIdRef.current,
-      conversationId: ownerRef.current,
-      action: "copy-screenshot",
-    }).then((res) => {
-      if (res?.copied === false) {
-        pushToast(res.error || (locale === "en-US" ? "Failed to copy page screenshot" : "复制页面截图失败"), "error");
-        return;
-      }
-      pushToast(locale === "en-US" ? "Page screenshot copied to clipboard" : "已复制页面截图到剪贴板", "success");
-    }).catch((err) => pushToast(err instanceof Error ? err.message : String(err), "error"));
-  }, [locale]);
 
   useLayoutEffect(() => {
     setAiViewportByTab({});
