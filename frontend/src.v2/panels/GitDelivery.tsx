@@ -23,6 +23,7 @@ import { NativeScmInput } from "./NativeScmInput";
 import { NativeScmActionButton } from "./NativeScmActionButton";
 import { ScmHistoryPane } from "./ScmHistoryPane";
 import { formatShortcutForDisplay } from "../lib/keyboard-shortcuts";
+import { startCommitEditor } from "../protocol/commit-editor";
 
 interface DeliveryStatus extends Partial<WorkspaceRequestOwner> {
   registration_id?: string;
@@ -399,7 +400,6 @@ function GitDeliveryPanel({ workspaceRoot, stagedCount, onChanged, refreshKey = 
   }, [isCode, active, historyOpen, status?.is_git_repo, refreshKey]);
 
   const commit = async (amendCommit = false) => {
-    if (!message.trim() && !amendCommit) { codeInputFocus.current?.(); return; }
     const snapshot = loaded.current;
     if (!snapshot || !owns(snapshot) || busy || confirmingRef.current) return;
     let stageAll = false;
@@ -411,6 +411,16 @@ function GitDeliveryPanel({ workspaceRoot, stagedCount, onChanged, refreshKey = 
           : "没有要提交的暂存更改。是否暂存所有更改并直接提交？", confirmLabel: isEn ? "Yes" : "是" });
       } finally { confirmingRef.current = false; }
       if (!stageAll || !owns(snapshot)) return;
+    }
+    if (!message.trim() && !amendCommit) {
+      setBusy("commit"); setError("");
+      try {
+        await startCommitEditor(workspaceRoot, snapshot.value.registration_id ? workspaceFileOwner(snapshot.value) : snapshot.owner,
+          { expected_branch: snapshot.value.branch, expected_registration_id: snapshot.value.registration_id ?? "", stage_all: stageAll },
+          () => { useAppStore.getState().invalidateGitOverview(workspaceRoot); setRevision(value => value + 1); onChanged(); });
+      } catch (reason) { if (owns(snapshot)) setError(reason instanceof Error ? reason.message : String(reason)); }
+      finally { setBusy(""); }
+      return;
     }
     void run("commit", { amend: amendCommit, stageAll });
   };

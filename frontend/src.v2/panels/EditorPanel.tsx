@@ -2,7 +2,7 @@ import { useI18n, type Translate } from "../i18n";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { lazy, Suspense } from "react";
 import type { EditorProps as MonacoEditorProps } from "@monaco-editor/react";
-import { ArrowLeft, ArrowRight, Braces, ChevronDown, Circle, CircleAlert, CircleX, FileCode2, FileWarning, FolderTree, GitBranch, GitCompare, Image, LockKeyhole, MessageSquare, MoreHorizontal, Pin, RefreshCw, Sparkles, X } from "../lib/icons";
+import { ArrowLeft, ArrowRight, Braces, Check, ChevronDown, Circle, CircleAlert, CircleX, FileCode2, FileWarning, FolderTree, GitBranch, GitCompare, Image, LockKeyhole, MessageSquare, MoreHorizontal, Pin, RefreshCw, Sparkles, X } from "../lib/icons";
 import { fileGlyphColor, fileIcon } from "../lib/file-icons";
 import { defaultUrlTransform } from "react-markdown";
 import { useAppStore } from "../stores";
@@ -71,6 +71,7 @@ import {
 } from "./EditorInlineEditBar";
 import { EditorInlineZone } from "./EditorInlineZone";
 import { captureWorkspaceGitRefreshOwner, isWorkspaceGitRefreshCurrent } from "../lib/refreshWorkspaceGitSnapshot";
+import { closeCommitEditor, commitEditorSession, readCommitEditorFile, saveCommitEditorFile } from "../protocol/commit-editor";
 import {
   applyConflictResolution,
   mergeConflictMonacoEdit,
@@ -749,6 +750,9 @@ const editorScmContextKey = (): string => {
 };
 
 const readFileSnapshot = async (path: string, workingDirectory: string, owner?: WorkspaceRequestOwner, encoding?: string): Promise<FileSnapshot | null> => {
+  const commitFile = commitEditorSession(path, workingDirectory) ? await readCommitEditorFile(path, workingDirectory) : null;
+  if (commitFile) return { content: commitFile.content, contentHash: commitFile.content_hash, byteHash: commitFile.byte_hash,
+    encoding: commitFile.encoding, sizeBytes: commitFile.size_bytes, workspaceOwner: workspaceFileOwner(commitFile) };
   if (!isEditablePath(path)) return null;
   const registeredOwner = registeredSettingsEditorOwner(path, workingDirectory);
   const readOwner = registeredOwner ?? owner;
@@ -2801,7 +2805,9 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
         // Both single-file and project saves share the backend's guarded mutation
         // queue and acknowledge the exact submitted buffer, preserving newer edits.
         const saveOwner = resolveEditorWorkspaceOwner(tab.workspaceOwner, savePath, saveWorkspace);
-        const result = saveEncoding || sourceEncoding || expectedByteHash
+        const result = commitEditorSession(savePath, saveWorkspace)
+          ? (await saveCommitEditorFile(savePath, saveWorkspace, expectedHash, saveContent, { encoding: saveEncoding, sourceEncoding, expectedByteHash }))!
+          : saveEncoding || sourceEncoding || expectedByteHash
           ? await compareWriteWorkspaceFile(savePath, expectedHash, saveContent, saveWorkspace, saveOwner, {
             encoding: saveEncoding, sourceEncoding, expectedByteHash,
           })
@@ -3326,8 +3332,11 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     if (!initialTab) return Promise.resolve(true);
     if ((expectedId && initialTab.id !== expectedId) || (initialTab.pinned && !allowPinned)) return Promise.resolve(false);
     if (!initialTab.recoveryPending && !editorTabHasChanges(initialTab)) {
-      closeEditorTab(initialTab.path);
-      return Promise.resolve(true);
+      if (!commitEditorSession(initialTab.path, workingDirectory)) { closeEditorTab(initialTab.path); return Promise.resolve(true); }
+      return closeCommitEditor(initialTab.path, workingDirectory).then(accepted => {
+        if (accepted) closeEditorTab(initialTab.path);
+        return accepted;
+      });
     }
     const pending = pendingCloseTabsRef.current.get(initialTab.id);
     if (pending) return pending;
@@ -3380,10 +3389,12 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
             }
             return false;
           }
+          if (commitEditorSession(savedTab.path, workingDirectory) && !await closeCommitEditor(savedTab.path, workingDirectory)) return false;
           closeEditorTab(savedTab.path);
           return true;
         }
       }
+      if (commitEditorSession(tab.path, workingDirectory) && !await closeCommitEditor(tab.path, workingDirectory)) return false;
       closeEditorTab(tab.path);
       return true;
     })().finally(() => pendingCloseTabsRef.current.delete(initialTab.id));
@@ -3795,6 +3806,15 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
       <MessageSquare size={14} />
       {compactToolbar ? tr("提问") : `${tr("提问")} · ${askSelectionShortcut}`}
     </button>}
+    {activeTab && commitEditorSession(activeTab.path, workingDirectory) && <>
+      <button type="button" className="mc-icon-button mc-icon-button-compact" aria-label={isEn ? "Accept Commit Message" : "接受提交说明"}
+        title={isEn ? "Accept Commit Message" : "接受提交说明"} onClick={() => void handleCloseTab(activeTab.path)}><Check size={16} /></button>
+      <button type="button" className="mc-icon-button mc-icon-button-compact" aria-label={isEn ? "Discard Commit Message" : "放弃提交说明"}
+        title={isEn ? "Discard Commit Message" : "放弃提交说明"} onClick={() => {
+          const target = activeTab;
+          void closeCommitEditor(target.path, workingDirectory, true).then(closed => { if (closed) closeEditorTab(target.path); });
+        }}><X size={16} /></button>
+    </>}
     <EditorActions
       onAction={runEditorAction}
       onSaveAll={() => void saveAll()}
