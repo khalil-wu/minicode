@@ -3840,7 +3840,6 @@ class ContextBuilder:
         blocks = [
             self._worktree_preference_context,
             ContextBuilder._build_agent_mode_block(state),
-            ContextBuilder._build_permission_plan_block(state),
             ContextBuilder._build_turn_aborted_block(state),
         ]
         return "\n\n".join(block for block in blocks if block.strip())
@@ -4246,43 +4245,6 @@ class ContextBuilder:
             "<agent_mode>\n"
             f"mode: {_xml_text(mode)}\n" + "\n".join(guidance) + "\n</agent_mode>"
         )
-
-    @staticmethod
-    def _build_permission_plan_block(state: AgentState) -> str:
-        prompt_context = ContextBuilder._prompt_context(state)
-        if prompt_context.get("collaboration_mode") == "plan":
-            return ""
-        permission = prompt_context.get("environment", {}).get("permission", {})
-        mode = str(permission.get("mode") or "").strip().lower()
-        plan_path = str(prompt_context.get("plan_file_path") or "").strip()
-        if mode != "plan" or not plan_path:
-            return ""
-        exists = bool(prompt_context.get("plan_file_exists"))
-        writable = prompt_context.get("plan_file_writable", True) is not False
-        lines = [
-            "# Permission Plan Mode",
-            f"plan_file_path: {_xml_text(plan_path)}",
-            f"plan_file_exists: {'true' if exists else 'false'}",
-            f"plan_file_writable: {'true' if writable else 'false'}",
-        ]
-        if writable:
-            if exists:
-                lines.append(
-                    "A session plan file already exists at `plan_file_path`. Read it with `read_file` first, "
-                    "then update it with `edit_file` or `write_file`. All other workspace files are read-only."
-                )
-            else:
-                lines.append(
-                    "Create your plan only at `plan_file_path` using `write_file` (or `edit_file` once it exists). "
-                    "All other workspace files are read-only."
-                )
-            lines.append("Once the session plan file is ready, call `exit_plan_mode` to submit it for user approval.")
-        else:
-            lines.append(
-                "Writing to `plan_file_path` is currently denied by environment or permission policy; "
-                "do not claim write access or attempt unpermitted edits."
-            )
-        return "<plan_mode>\n" + "\n".join(lines) + "\n</plan_mode>"
 
     @staticmethod
     def _build_turn_aborted_block(state: AgentState) -> str:
