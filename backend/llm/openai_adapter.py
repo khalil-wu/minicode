@@ -2272,6 +2272,7 @@ _OPENAI_PASSIVE_RESPONSE_STREAM_EVENTS = frozenset(
         # the HTTP/WebSocket boundary, including metadata-only routing tokens.
         "response.metadata",
         "codex.response.metadata",
+        "codex.rate_limits",
         "responsesapi.websocket_timing",
     }
 )

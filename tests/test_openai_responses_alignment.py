@@ -2065,6 +2065,18 @@ def test_installed_openai_response_stream_union_is_explicitly_classified() -> No
     }
 
 
+def test_native_rate_limit_metadata_does_not_become_model_content_or_a_terminal():
+    adapter, _ = _adapter([
+        SimpleNamespace(type="codex.rate_limits", rate_limits={"limit_id": "codex", "plan_type": "pro"}),
+        _completed_response(text="Actual answer"),
+    ])
+    events = asyncio.run(_collect(adapter.stream_chat([LLMMessage(role="user", content="hello")])))
+    assert events[0].type == StreamEventType.TRANSPORT_ACTIVITY
+    assert events[0].content == "" and events[0].raw == {}
+    assert "".join(event.content for event in events if event.type == StreamEventType.TEXT_CHUNK) == "Actual answer"
+    assert events[-1].type == StreamEventType.DONE
+
+
 def test_main_responses_fails_closed_for_unknown_stream_event_without_payload_leak() -> None:
     adapter, _responses = _adapter(
         [
