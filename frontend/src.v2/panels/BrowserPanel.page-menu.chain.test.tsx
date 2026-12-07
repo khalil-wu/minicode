@@ -166,11 +166,13 @@ describe("BrowserPanel → BrowserPageActions → ContextMenu real trigger", () 
   it("W4FE2-06/07/16/18: exposes reversible bookmarks bar menu, inspector toggle, address-bar permission prompt, and safe empty tablist navigation", async () => {
     render(<BrowserPanel />); await ready();
 
-    // W4FE2-16: Console/Network inspector is reachable via toolbar button and closes cleanly
-    const inspectorBtn = screen.getByTestId("browser-inspector-toggle");
-    fireEvent.click(inspectorBtn);
+    // The page menu owns the inspector toggle; both transitions reach the same panel.
+    await open();
+    fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "页面诊断" }));
     expect(await screen.findByRole("region", { name: "页面诊断" })).toBeTruthy();
-    fireEvent.click(inspectorBtn);
+    await open();
+    expect(screen.getByRole("menuitemcheckbox", { name: "页面诊断" }).getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "页面诊断" }));
     expect(screen.queryByRole("region", { name: "页面诊断" })).toBeNull();
 
     // W4FE2-07: Non-blocking address-bar site permission prompt bar uses real embeddedBrowser events & respondPermission IPC

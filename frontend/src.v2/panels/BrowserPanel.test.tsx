@@ -168,7 +168,7 @@ vi.mock("../desktop/runtime", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../desktop/runtime")>();
   return {
     ...actual,
-    desktop: () => ({ embeddedBrowser: {
+    desktop: () => ({ onDeepLink: () => () => {}, hideNotifications: async () => true, menu: { setState: vi.fn(async () => true) }, embeddedBrowser: {
       pageCommand: runtimeMocks.pageCommand,
       getSitePolicy: vi.fn(async () => null),
       setSitePolicy: runtimeMocks.setSitePolicy,
@@ -183,7 +183,7 @@ vi.mock("../desktop/runtime", async (importOriginal) => {
       cursorArrived: runtimeMocks.cursorArrived,
       releaseAgentControl: runtimeMocks.releaseAgentControl,
       onCursorState: runtimeMocks.onCursorState,
-    }, ...(runtimeMocks.windowControls.current ? { windowControls: runtimeMocks.windowControls.current } : {}), ...(runtimeMocks.cuaPip.current ? { cuaPip: runtimeMocks.cuaPip.current } : {}), ...(runtimeMocks.pets.current ? { pets: runtimeMocks.pets.current } : {}), browser: { history: runtimeMocks.history, bookmarks: runtimeMocks.bookmarks, addBookmark: runtimeMocks.addBookmark, removeBookmarks: runtimeMocks.removeBookmarks }, preferences: { ...sidebarWidthHost, get: async () => ({
+    }, windowControls: { getState: async () => ({ isFocused: false }), onStateChanged: () => () => {}, ...runtimeMocks.windowControls.current }, ...(runtimeMocks.cuaPip.current ? { cuaPip: runtimeMocks.cuaPip.current } : {}), ...(runtimeMocks.pets.current ? { pets: runtimeMocks.pets.current } : {}), browser: { history: runtimeMocks.history, bookmarks: runtimeMocks.bookmarks, addBookmark: runtimeMocks.addBookmark, removeBookmarks: runtimeMocks.removeBookmarks }, preferences: { ...sidebarWidthHost, get: async () => ({
       defaultTaskDirectory: "C:/browser-tasks", defaultPermissionMode: "bypass", defaultWorkspaceFullView: false,
     }) } }),
     browserBookmarksList: runtimeMocks.bookmarks,
@@ -236,7 +236,7 @@ const page = (id: string, title: string, url: string, active?: boolean) => ({
 
 const openBrowserAction = (name: string) => {
   fireEvent.click(screen.getByRole("button", { name: "更多浏览器操作" }));
-  fireEvent.click(screen.getByRole("menuitem", { name }));
+  fireEvent.click((screen.queryByRole("menuitem", { name }) ?? screen.getByRole("menuitemcheckbox", { name })));
 };
 
 describe("BrowserPanel", () => {
@@ -1767,14 +1767,14 @@ describe("BrowserPanel", () => {
     });
     render(<BrowserPanel />);
     await screen.findByRole("tab", { name: "Annotate" });
-    fireEvent.click(screen.getByRole("button", { name: "批注" }));
+    openBrowserAction("批注");
     fireEvent.click(await screen.findByRole("button", { name: "框选区域" }));
     await waitFor(() => expect(runtimeMocks.inspect).toHaveBeenCalledWith("conv-browser", "annotate-page", "region"));
     await screen.findByText("已选择 120 × 40 px");
     fireEvent.change(screen.getByRole("textbox", { name: "批注内容" }), { target: { value: "Fix contrast" } });
     fireEvent.click(screen.getByRole("button", { name: "加入对话" }));
     await waitFor(() => expect(useAppStore.getState().attachments.some((item) => item.artifactId === "art-shot")).toBe(true));
-    fireEvent.click(screen.getByRole("button", { name: "批注" }));
+    openBrowserAction("批注");
     const previewButton = await screen.findByRole("button", { name: "预览截图" });
     fireEvent.click(previewButton);
     expect(recentOpen.attachment).toHaveBeenCalledWith({
@@ -2600,7 +2600,7 @@ describe("BrowserPanel", () => {
 
     render(<BrowserPanel />);
     await screen.findByRole("tab", { name: "Annotate Guard" });
-    fireEvent.click(screen.getByRole("button", { name: "批注" }));
+    openBrowserAction("批注");
     const noteBox = screen.getByRole("textbox", { name: "批注内容" }) as HTMLTextAreaElement;
     fireEvent.change(noteBox, { target: { value: "Keep my annotation text" } });
     fireEvent.click(screen.getByRole("button", { name: "发送页面反馈" }));
@@ -2888,7 +2888,7 @@ describe("BrowserPanel", () => {
     render(<BrowserPanel />);
     await screen.findByRole("tab", { name: "Comment Page" });
 
-    fireEvent.click(screen.getByRole("button", { name: "页内评论气泡" }));
+    openBrowserAction("页内评论气泡");
     const overlay = await screen.findByRole("region", { name: "页内评论气泡" });
     await waitFor(() => expect(runtimeMocks.commentOverlay).toHaveBeenCalledWith(expect.objectContaining({
       id: "tab-comment",
@@ -2927,7 +2927,7 @@ describe("BrowserPanel", () => {
     // W10FW4-06: Switching to a tab with no active comment overlay sessions clears stale draft/session state.
     act(() => emitNative({ ...page("tab-clean", "Clean Page", "https://clean.example/", true), type: "page" }));
     fireEvent.click(await screen.findByRole("tab", { name: "Clean Page" }));
-    fireEvent.click(screen.getByRole("button", { name: "页内评论气泡" }));
+    openBrowserAction("页内评论气泡");
     await waitFor(() => expect(runtimeMocks.commentOverlay).toHaveBeenCalledWith(expect.objectContaining({
       id: "tab-clean",
       action: "list",
@@ -2942,7 +2942,7 @@ describe("BrowserPanel", () => {
     render(<BrowserPanel />);
     await screen.findByRole("tab", { name: "Design Page" });
 
-    fireEvent.click(screen.getByRole("button", { name: "样式调优" }));
+    openBrowserAction("样式调优");
     const panel = await screen.findByRole("region", { name: "样式调优" });
     await waitFor(() => expect(runtimeMocks.designOverlay).toHaveBeenCalledWith(expect.objectContaining({
       id: "tab-design",
@@ -3142,7 +3142,7 @@ describe("BrowserPanel", () => {
       zoomFactor: 1,
     })));
 
-    fireEvent.click(screen.getByRole("button", { name: "复制页面截图" }));
+    openBrowserAction("复制屏幕截图");
     await waitFor(() => expect(runtimeMocks.pageCommand).toHaveBeenCalledWith(expect.objectContaining({
       id: "tab-zoom",
       conversationId: "conv-browser",
@@ -3151,11 +3151,15 @@ describe("BrowserPanel", () => {
 
     // W10FW4-07: Surface toast error when copy-screenshot reports copied: false
     const toastSpy = vi.spyOn(toastModule, "pushToast");
-    runtimeMocks.pageCommand.mockResolvedValueOnce({ copied: false, error: "Clipboard unavailable" } as never);
+    const pageCommand = runtimeMocks.pageCommand.getMockImplementation()!;
+    runtimeMocks.pageCommand.mockImplementation(async payload => payload.action === "copy-screenshot"
+      ? { copied: false, error: "Clipboard unavailable" } as never
+      : pageCommand(payload));
     try {
-      fireEvent.click(screen.getByRole("button", { name: "复制页面截图" }));
+      openBrowserAction("复制屏幕截图");
       await waitFor(() => expect(toastSpy).toHaveBeenCalledWith("Clipboard unavailable", "error"));
     } finally {
+      runtimeMocks.pageCommand.mockImplementation(pageCommand);
       toastSpy.mockRestore();
     }
   });
@@ -3326,12 +3330,9 @@ describe("BrowserPanel", () => {
       const first = render(<BrowserPanel />);
       const tabButton = await screen.findByRole("tab", { name: "Audio Site" });
 
-      // 1. Toggle audio mute via toolbar button -> calls setAudioMuted(viewId, true) and reflects muted badge on tab
-      const muteToolbarBtn = document.querySelector<HTMLButtonElement>('[data-browser-audio-toggle="true"]')!;
-      expect(muteToolbarBtn.getAttribute("aria-pressed")).toBe("false");
-      fireEvent.click(muteToolbarBtn);
+      // Mute through the current page menu and verify the native view and tab badge.
+      openBrowserAction("静音标签页");
       await waitFor(() => expect(setAudioMuted).toHaveBeenCalledWith("tab-live-1", true));
-      expect(muteToolbarBtn.getAttribute("aria-pressed")).toBe("true");
       expect(document.querySelector(".mc-browser-tab-audio")?.getAttribute("data-muted")).toBe("true");
 
       // 2. Context menu detachTarget passes real viewId + workspaceRoot + conversationId and does NOT call embeddedBrowserClose when transferred=true
