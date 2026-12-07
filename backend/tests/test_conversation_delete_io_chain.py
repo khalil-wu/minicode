@@ -71,3 +71,54 @@ def test_delete_disk_io_keeps_event_loop_and_new_conversation_owner_available(mo
         assert repository.get_conversation(other.id).context_snapshot["scratch"] == "Unchanged other conversation"
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("preserve_message_board", [False, True])
+def test_delete_hands_cleanup_to_runtime_published_after_cold_probe(monkeypatch, tmp_path, preserve_message_board):
+    from backend.agent import runtime as runtime_module
+
+    async def run() -> None:
+        runtime = runtime_module.AgentRuntime(
+            metrics_file=tmp_path / "metrics.jsonl", swarm_store_dir=tmp_path / "swarm",
+            enable_lease_heartbeat=False,
+        )
+        target = runtime.start_run(conversation_id="delete-publication-target", run_id="target-run")
+        other = runtime.start_run(conversation_id="keep-publication-other", run_id="other-run")
+        runtime.complete_run(target.run_id)
+        runtime.complete_run(other.run_id)
+        published = []
+        cold_purge = runtime_module.purge_persisted_conversation_runtime
+
+        def publish_before_cold_purge(conversation_id, **kwargs):
+            published.append(runtime)
+            return cold_purge(conversation_id, **kwargs)
+
+        monkeypatch.setattr(runtime_module, "default_runtime_if_initialized", lambda: published[0] if published else None)
+        monkeypatch.setattr(runtime_module, "purge_persisted_conversation_runtime", publish_before_cold_purge)
+        monkeypatch.setattr("backend.agent.checkpoint.clear_checkpoints_for_conversation", lambda _: 0)
+        monkeypatch.setattr("backend.services.goal_attachment_service.cleanup_goal_attachments_for_conversation", lambda **_: 0)
+        empty_store = SimpleNamespace(delete_for_conversation=lambda _: 0)
+        session = SimpleNamespace(
+            ws_manager=None, cleanup_tasks=set(), run_manager=SimpleNamespace(forget_conversation=lambda _: None),
+            conversation_runtime=SimpleNamespace(forget_code_store=lambda _: 0),
+            checkpoint_manager=empty_store, attachment_store=empty_store, artifact_store=empty_store,
+            diagnostic_store=empty_store,
+            fork_registry=SimpleNamespace(delete_for_conversation_across_sessions=lambda _: 0),
+            is_connected=False,
+        )
+        try:
+            counts, errors = await conversation_handlers._purge_conversation_runtime_state(
+                session, target.conversation_id, preserve_message_board=preserve_message_board,
+            )
+            await asyncio.gather(*session.cleanup_tasks)
+            assert published == [runtime]
+            assert errors == []
+            assert counts["agent_runs"] == 1
+            assert runtime.get_run(target.run_id) is None
+            assert runtime.get_run(other.run_id) is not None
+            assert runtime._swarm_store.get_agent_run(target.run_id) is None
+            assert runtime._swarm_store.get_agent_run(other.run_id) is not None
+        finally:
+            runtime.close(release_lease=True)
+
+    asyncio.run(run())

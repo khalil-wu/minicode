@@ -524,15 +524,26 @@ async def _purge_conversation_runtime_state(
             delete_client_results_for_conversation(client_queue.path.parent, conversation_id)))
     runtime = default_runtime_if_initialized()
     if runtime is None:
-        if preserve_message_board:
-            cleanup_actions.append((
-                "agent_runtime",
-                lambda cid: purge_persisted_conversation_runtime(
-                    cid, permanent_message_board_delete=False
-                ),
-            ))
-        else:
-            cleanup_actions.append(("agent_runtime", purge_persisted_conversation_runtime))
+        def purge_cold_runtime(cid: str) -> dict[str, Any]:
+            try:
+                if preserve_message_board:
+                    return purge_persisted_conversation_runtime(
+                        cid, permanent_message_board_delete=False
+                    )
+                return purge_persisted_conversation_runtime(cid)
+            except RuntimeError:
+                # Another chat may publish the process runtime after the
+                # cold probe, before this disk worker reaches its lease gate.
+                live_runtime = default_runtime_if_initialized()
+                if live_runtime is None:
+                    raise
+                if preserve_message_board:
+                    return live_runtime.purge_conversation(
+                        cid, permanent_message_board_delete=False
+                    )
+                return live_runtime.purge_conversation(cid)
+
+        cleanup_actions.append(("agent_runtime", purge_cold_runtime))
 
     cleanup_task = asyncio.ensure_future(asyncio.gather(
         *(asyncio.to_thread(action, owner) for _, action in cleanup_actions),
