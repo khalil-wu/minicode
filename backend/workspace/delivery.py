@@ -90,29 +90,24 @@ def validate_git_switch_target(branch: str) -> str:
 
 
 def parse_git_log_graph_output(output: str) -> list[dict[str, Any]]:
-    """Parse `--format=%H%x1f%h%x1f%P%x1f%an%x1f%ar%x1f%s%x1f%D%x1f#end#%x1e` output."""
-    if not output:
-        return []
+    """Parse NUL-terminated records with the full message after the metadata lines."""
     commits: list[dict[str, Any]] = []
-    for raw_record in output.split("\x1e"):
-        record = raw_record.lstrip("\r\n")
-        if not record.strip():
+    for record in output.split("\0"):
+        fields = record.split("\n", 7)
+        if len(fields) != 8:
             continue
-        parts = record.split("\x1f")
-        if len(parts) < 6:
-            continue
-        full_hash = parts[0].strip()
+        full_hash, short_hash, parents, author, relative_date, subject, refs, message = fields
         if not full_hash:
             continue
-        refs_raw = parts[6] if len(parts) > 6 and parts[6] != "#end#" else ""
         commits.append({
             "hash": full_hash,
-            "short_hash": parts[1].strip(),
-            "parents": [p for p in parts[2].split() if p],
-            "author": parts[3],
-            "relative_date": parts[4],
-            "subject": parts[5],
-            "refs": [r.strip() for r in refs_raw.split(",") if r.strip()],
+            "short_hash": short_hash,
+            "parents": parents.split(),
+            "author": author,
+            "relative_date": relative_date,
+            "subject": subject,
+            "refs": [ref.strip() for ref in refs.split(",") if ref.strip()],
+            "message": message.removesuffix("\n"),
         })
     return commits
 
@@ -131,10 +126,13 @@ async def workspace_git_log(
 
     clamped_limit = max(1, min(100, int(limit)))
     clamped_skip = max(0, int(skip))
-    fmt = "%H%x1f%h%x1f%P%x1f%an%x1f%ar%x1f%s%x1f%D%x1f#end#%x1e"
+    fmt = "%H%n%h%n%P%n%an%n%ar%n%s%n%D%n%B"
     log_out, log_status, _ = await run_delivery_command(
         root,
-        ["git", "log", "--date-order", f"--skip={clamped_skip}", f"-n{clamped_limit + 1}", f"--format={fmt}"],
+        [
+            "git", "-c", "i18n.logOutputEncoding=UTF-8", "log", "-z", "--date-order",
+            f"--skip={clamped_skip}", f"-n{clamped_limit + 1}", f"--format={fmt}",
+        ],
         allow_failure=True,
     )
     if log_status != 0:

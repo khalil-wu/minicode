@@ -1,8 +1,18 @@
 import { useMemo, useRef, useState } from "react";
 import { ContextMenu } from "../components/ContextMenu";
+import { copyText } from "../lib/clipboard";
 import { computeGitHistoryGraph, GIT_GRAPH_PALETTE } from "./gitHistoryGraph";
 
-export interface ScmHistoryCommit { hash: string; short_hash: string; parents: string[]; author: string; relative_date: string; subject: string; refs: string[] }
+export interface ScmHistoryCommit {
+  hash: string;
+  short_hash: string;
+  parents: string[];
+  author: string;
+  relative_date: string;
+  subject: string;
+  message?: string;
+  refs: string[];
+}
 export function ScmHistoryPane({ commits, expanded, loading, error, hasMore, busy, isEn, onToggle, onLoadMore, onRefresh, onAction }: {
   commits: ScmHistoryCommit[]; expanded: boolean; loading: boolean; error: string; hasMore: boolean; busy: boolean; isEn: boolean;
   onToggle: () => void; onLoadMore: () => void; onRefresh: () => void; onAction: (action: "cherry_pick" | "reset", hash: string) => void;
@@ -10,6 +20,8 @@ export function ScmHistoryPane({ commits, expanded, loading, error, hasMore, bus
   const graph = useMemo(() => computeGitHistoryGraph(commits), [commits]);
   const [selected, setSelected] = useState("");
   const [menu, setMenu] = useState<{ hash: string; x: number; y: number; anchor: HTMLElement } | null>(null);
+  const menuCommit = menu && commits.find(item => item.hash === menu.hash);
+  const commitMessage = menuCommit?.message;
   const list = useRef<HTMLDivElement>(null);
   return <section className="mc-scm-history" aria-label={isEn ? "Source Control Graph" : "源代码管理图"}>
     <div className="mc-scm-history-header">
@@ -44,9 +56,20 @@ export function ScmHistoryPane({ commits, expanded, loading, error, hasMore, bus
       {error && <p role="alert">{error}</p>}
       {hasMore && <button type="button" disabled={loading} onClick={onLoadMore}>{isEn ? "Load More" : "加载更多"}</button>}
     </div>}
-    {menu && <ContextMenu position={menu} returnFocusTo={menu.anchor} onClose={() => setMenu(null)} items={[
+    {menu && menuCommit && <ContextMenu position={menu} returnFocusTo={menu.anchor} onClose={() => setMenu(null)} items={[
       { label: isEn ? "Cherry Pick" : "挑选提交", disabled: busy, onClick: () => onAction("cherry_pick", menu.hash) },
       { label: isEn ? "Reset Current Branch to Commit…" : "将当前分支重置到提交…", disabled: busy, onClick: () => onAction("reset", menu.hash) },
+      { label: "", separator: true },
+      {
+        id: "git.copyCommitId",
+        label: isEn ? "Copy Commit Hash" : "复制提交哈希",
+        onClick: () => { void copyText(menuCommit.hash, isEn ? "commit hash" : "提交哈希"); },
+      },
+      ...(typeof commitMessage === "string" ? [{
+        id: "git.copyCommitMessage",
+        label: isEn ? "Copy Commit Message" : "复制提交消息",
+        onClick: () => { void copyText(commitMessage, isEn ? "commit message" : "提交消息"); },
+      }] : []),
     ]} />}
   </section>;
 }

@@ -20,7 +20,7 @@ import type { GitPreferences } from "../protocol/git-preferences";
 import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
 import { NativeScmInput } from "./NativeScmInput";
 import { NativeScmActionButton } from "./NativeScmActionButton";
-import { ScmHistoryPane } from "./ScmHistoryPane";
+import { ScmHistoryPane, type ScmHistoryCommit } from "./ScmHistoryPane";
 import { formatShortcutForDisplay } from "../lib/keyboard-shortcuts";
 import { startCommitEditor } from "../protocol/commit-editor";
 
@@ -41,15 +41,6 @@ interface DeliveryStatus extends Partial<WorkspaceRequestOwner> {
   preferences: GitPreferences;
 }
 
-interface GitHistoryCommit {
-  hash: string;
-  short_hash: string;
-  parents: string[];
-  author: string;
-  relative_date: string;
-  subject: string;
-  refs: string[];
-}
 type GitDeliveryProps = { workspaceRoot: string; stagedCount: number; onChanged: () => void; refreshKey?: number; active?: boolean; onToggleWorktrees?: () => void };
 type LoadedDelivery = { value: DeliveryStatus; owner: WorkspaceRequestOwner | undefined; conversationId: string | null; root: string };
 export function GitDelivery(props: GitDeliveryProps) {
@@ -70,7 +61,7 @@ function GitDeliveryPanel({ workspaceRoot, stagedCount, onChanged, refreshKey = 
   const [rebaseTarget, setRebaseTarget] = useState("");
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyLoading, setHistoryLoading] = useState(false);
-  const [historyCommits, setHistoryCommits] = useState<GitHistoryCommit[]>([]);
+  const [historyCommits, setHistoryCommits] = useState<ScmHistoryCommit[]>([]);
   const [historyTags, setHistoryTags] = useState<string[]>([]);
   const [historyHasMore, setHistoryHasMore] = useState(false);
   const [historyError, setHistoryError] = useState("");
@@ -183,7 +174,7 @@ function GitDeliveryPanel({ workspaceRoot, stagedCount, onChanged, refreshKey = 
       if (!response.ok) throw new Error(errorMessageFromResponseText(await response.text(), response.statusText));
       const payload = await response.json() as {
         is_git_repo?: boolean;
-        commits?: GitHistoryCommit[];
+        commits?: ScmHistoryCommit[];
         has_more?: boolean;
         tags?: string[];
       };
