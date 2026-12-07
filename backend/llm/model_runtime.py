@@ -48,6 +48,7 @@ from backend.llm.provider_contracts import (
     ProviderRegistrationError,
     UnsupportedProviderCapabilityError,
     copy_model_info_metadata,
+    is_model_info_i64,
     normalize_tool_mode,
 )
 from backend.llm.model_runtime_definitions import (
@@ -99,6 +100,15 @@ from backend.llm.model_runtime_definitions import (
     _provider_credential_payload,
     resolve_config_value,
 )
+
+
+def _declared_model_info_i64(value: Any, *, field: str, optional: bool = True) -> int | None:
+    """Deserialize native limits without applying the host output-token policy."""
+    if value is None and optional:
+        return None
+    if not is_model_info_i64(value):
+        raise ProviderRegistrationError(f"{field} must be a signed 64-bit integer")
+    return value
 
 
 class ModelRuntime:
@@ -1362,12 +1372,19 @@ class ModelRuntime:
                         model.get("reasoning"),
                         field=f"Provider {provider_id}, model {model_label}: reasoning",
                     )
-                for key in ("context_window", "max_context_window", "max_tokens"):
+                for key in ("context_window", "max_context_window", "auto_compact_token_limit",
+                            "effective_context_window_percent"):
                     if key in model:
-                        _declared_finite_number(
+                        _declared_model_info_i64(
                             model[key],
                             field=f"Provider {provider_id}, model {model_label}: {key}",
+                            optional=key != "effective_context_window_percent",
                         )
+                if "max_tokens" in model:
+                    _declared_finite_number(
+                        model["max_tokens"],
+                        field=f"Provider {provider_id}, model {model_label}: max_tokens",
+                    )
                 model_headers = model.get("headers")
                 if model_headers is not None and not isinstance(
                     model_headers, Mapping
@@ -1443,12 +1460,19 @@ class ModelRuntime:
                 field=f"Provider {provider_id}, model {model_id}: override cost",
                 partial=True,
             )
-            for key in ("context_window", "max_context_window", "max_tokens"):
+            for key in ("context_window", "max_context_window", "auto_compact_token_limit",
+                        "effective_context_window_percent"):
                 if key in override:
-                    _declared_finite_number(
+                    _declared_model_info_i64(
                         override[key],
                         field=f"Provider {provider_id}, model {model_id}: override {key}",
+                        optional=key != "effective_context_window_percent",
                     )
+            if "max_tokens" in override:
+                _declared_finite_number(
+                    override["max_tokens"],
+                    field=f"Provider {provider_id}, model {model_id}: override max_tokens",
+                )
             raw_headers = override.get("headers")
             if raw_headers is not None and not isinstance(raw_headers, Mapping):
                 raise ProviderRegistrationError(
@@ -1985,20 +2009,28 @@ class ModelRuntime:
                         value,
                         source=f"Provider {provider_id}, model {model_id}",
                     )
-            _declared_finite_number(
+            _declared_model_info_i64(
                 model.get("max_context_window"),
                 field=f"Provider {provider_id}, model {model_id}: max_context_window",
             )
-            context_window = _declared_finite_number(
+            context_window = _declared_model_info_i64(
                 model.get("context_window"),
                 field=f"Provider {provider_id}, model {model_id}: context_window",
             )
+            for key in ("auto_compact_token_limit", "effective_context_window_percent"):
+                if key in model:
+                    _declared_model_info_i64(
+                        model[key],
+                        field=f"Provider {provider_id}, model {model_id}: {key}",
+                        optional=key != "effective_context_window_percent",
+                    )
             max_tokens = _declared_finite_number(
                 model.get("max_tokens"),
                 field=f"Provider {provider_id}, model {model_id}: max_tokens",
             )
             if (
                 context_window is not None
+                and context_window > 0
                 and max_tokens is not None
                 and max_tokens > context_window
             ):
@@ -2107,7 +2139,7 @@ class ModelRuntime:
             if definition.get("max_tokens") is not None
             else DEFAULT_MAX_OUTPUT_TOKENS
         )
-        if max_tokens > context_window:
+        if context_window > 0 and max_tokens > context_window:
             raise ProviderRegistrationError(
                 f"Provider {provider_id}, model {model_id}: "
                 "max_tokens must not exceed context_window"
@@ -2314,7 +2346,9 @@ class ModelRuntime:
             max_context_window = (
                 int(override["max_context_window"])
                 if override.get("max_context_window") is not None
-                else model.max_context_window or context_window
+                else model.max_context_window
+                if model.max_context_window_verified or model.max_context_window != 0
+                else context_window
             )
             if override.get("max_context_window") is not None or model.max_context_window_verified:
                 context_window = min(context_window, max_context_window)
@@ -2536,7 +2570,7 @@ class ModelRuntime:
                 else defaults.input if defaults is not None else ()
             )
             raw_context_window = model.get("context_window")
-            declared_context_window = _declared_finite_number(
+            declared_context_window = _declared_model_info_i64(
                 raw_context_window,
                 field=f"Provider {provider_id}, model {model_id}: context_window",
             )
@@ -2544,7 +2578,7 @@ class ModelRuntime:
                 context_window = declared_context_window
                 context_window_source = "extension"
                 context_window_verified = True
-            elif defaults is not None and defaults.context_window > 0:
+            elif defaults is not None and (defaults.context_window_verified or defaults.context_window > 0):
                 context_window = defaults.context_window
                 context_window_source = defaults.context_window_source
                 context_window_verified = defaults.context_window_verified
@@ -2562,7 +2596,7 @@ class ModelRuntime:
                 )
                 context_window_verified = context_resolution.source != "fallback"
             raw_max_context_window = model.get("max_context_window")
-            declared_max_context_window = _declared_finite_number(
+            declared_max_context_window = _declared_model_info_i64(
                 raw_max_context_window,
                 field=f"Provider {provider_id}, model {model_id}: max_context_window",
             )
@@ -2574,7 +2608,7 @@ class ModelRuntime:
                     context_window = max_context_window
                     context_window_source = "extension"
                     context_window_verified = True
-            elif defaults is not None and defaults.max_context_window > 0:
+            elif defaults is not None and (defaults.max_context_window_verified or defaults.max_context_window > 0):
                 max_context_window = defaults.max_context_window
                 max_context_window_source = defaults.max_context_window_source
                 max_context_window_verified = defaults.max_context_window_verified
@@ -2603,12 +2637,12 @@ class ModelRuntime:
                 max_tokens = DEFAULT_MAX_OUTPUT_TOKENS
                 max_output_tokens_source = "extension_default"
                 max_output_tokens_verified = False
-            if declared_max_tokens is not None and max_tokens > context_window:
+            if context_window > 0 and declared_max_tokens is not None and max_tokens > context_window:
                 raise ProviderRegistrationError(
                     f"Provider {provider_id}, model {model_id}: "
                     "max_tokens must not exceed context_window"
                 )
-            if declared_max_tokens is None and max_tokens > context_window:
+            if context_window > 0 and declared_max_tokens is None and max_tokens > context_window:
                 max_tokens = context_window
                 max_output_tokens_source = "context_window_clamp"
                 max_output_tokens_verified = True

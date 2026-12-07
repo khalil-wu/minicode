@@ -485,6 +485,11 @@ def test_model_metadata_normalizes_claude_and_codex_catalog_fields() -> None:
         },
         "codex-core-shape": {
             "reasoning_effort_levels": ["low", "ultra", "focused"],
+            "supported_reasoning_levels": [
+                {"effort": "low", "description": "Low"},
+                {"effort": "ultra", "description": "Ultra"},
+                {"effort": "focused", "description": "Focused"},
+            ],
             "source": "provider",
         },
         "codex-app-server-shape": {

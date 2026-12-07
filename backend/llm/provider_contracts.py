@@ -39,11 +39,27 @@ MODEL_INFO_FIELDS = frozenset({
 })
 
 
+def is_model_info_i64(value: Any) -> bool:
+    """Whether a value can deserialize as a native ModelInfo signed integer."""
+    return type(value) is int and -(2**63) <= value < 2**63
+
+
 def copy_model_info_metadata(value: Mapping[str, Any] | None) -> dict[str, Any]:
     """Copy declared ModelInfo fields, including explicit null and empty values."""
-    return deepcopy({
-        key: item for key, item in (value or {}).items() if key in MODEL_INFO_FIELDS
-    })
+    result = {key: item for key, item in (value or {}).items() if key in MODEL_INFO_FIELDS}
+    # These native fields are signed Rust i64 values. The descriptor must not
+    # promote bools, fractions or values outside that range into model limits;
+    # zero, negative values and integers above the JS-safe range are valid.
+    for key in ("context_window", "max_context_window", "auto_compact_token_limit",
+                "effective_context_window_percent"):
+        if key not in result:
+            continue
+        item = result[key]
+        if item is None and key != "effective_context_window_percent":
+            continue
+        if not is_model_info_i64(item):
+            del result[key]
+    return deepcopy(result)
 
 
 def normalize_tool_mode(value: Any) -> str:

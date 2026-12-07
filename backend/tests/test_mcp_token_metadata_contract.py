@@ -225,7 +225,7 @@ async def test_failed_logout_keeps_credentials_and_subscription_intent(monkeypat
     assert manager._resource_subscriptions[config.name] == {"resource://fixture"}
 
 
-@pytest.mark.parametrize("value", [True, 1.5, float("inf"), float("nan"), -1, MAX_SAFE_INTEGER + 1, "9" * 5000])
+@pytest.mark.parametrize("value", [True, 1.5, float("inf"), float("nan"), 2**63, -(2**63)-1, "9" * 5000])
 def test_invalid_live_and_saved_limits_never_gain_provider_authority(value):
     discovered = _extract_model_discovery({"data": [{"id": "fixture", "context_window": value, "max_context_window": value, "max_output_tokens": value}]})
     saved = _coerce_model_metadata({"fixture": {"context_window": value, "max_context_window": value, "max_output_tokens": value}})
@@ -234,6 +234,17 @@ def test_invalid_live_and_saved_limits_never_gain_provider_authority(value):
     assert saved == {}
     projected = get_provider_model_metadata({"model": "fixture", "model_metadata": saved}, "fixture")
     assert projected["context_window_verified"] is False
+
+
+@pytest.mark.parametrize("value", [0, -1, -(2**63), MAX_SAFE_INTEGER + 1, 2**63-1])
+def test_native_signed_i64_limits_survive_live_and_saved_descriptor_copy(value):
+    raw = {"context_window": value, "max_context_window": value,
+        "auto_compact_token_limit": value, "effective_context_window_percent": value}
+    discovered = _extract_model_discovery({"data": [{"id": "fixture", **raw}]})
+    saved = _coerce_model_metadata({"fixture": raw})
+    assert discovered.model_metadata["fixture"] == saved["fixture"]
+    for key, expected in raw.items():
+        assert saved["fixture"][key] == expected
 
 
 @pytest.mark.parametrize("value", [128000, 128000.0, "128000", "00000128000", MAX_SAFE_INTEGER])
