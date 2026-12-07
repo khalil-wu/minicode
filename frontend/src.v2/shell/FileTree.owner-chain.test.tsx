@@ -17,6 +17,7 @@ vi.mock("../desktop/runtime", () => ({
 }));
 vi.mock("../protocol/workspace", () => ({
   listWorkspaceTree: vi.fn(), searchWorkspaceFiles: vi.fn(),
+  fetchWorkspaceGitStatus: vi.fn(async () => ({ is_git_repo: false, branch: "", staged: [], modified: [], untracked: [] })),
   writeWorkspaceFile: mocks.writeWorkspaceFile, createWorkspaceDirectory: mocks.createWorkspaceDirectory,
 }));
 vi.mock("../overlays/DialogService", () => ({ showPrompt: mocks.showPrompt, showAlert: mocks.showAlert }));
