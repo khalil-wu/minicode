@@ -751,7 +751,7 @@ def build_subagent_prompt(
     *,
     get_custom_agent: Callable[[str], Any | None] | None = None,
 ) -> str:
-    from backend.agents.source_roles import SOURCE_ROLE_NAMES, SourceAgentRole
+    from backend.agents.source_roles import SourceAgentRole
 
     if get_custom_agent is not None:
         custom = get_custom_agent(agent_type)
@@ -759,22 +759,4 @@ def build_subagent_prompt(
             return prompt
         if custom and getattr(custom, "prompt", ""):
             return f"{custom.prompt}\n\nTask:\n{prompt}".strip()
-    if agent_type in SOURCE_ROLE_NAMES:
-        return prompt
-    if agent_type == "explore":
-        # cc exploreAgent.ts system prompt: read-only specialist with
-        # explicit prohibitions and parallel-search guidance.
-        role_note = (
-            "You are a read-only exploration agent and a file search specialist. You excel at thoroughly navigating and exploring codebases.\n\n=== CRITICAL: READ-ONLY MODE - NO FILE MODIFICATIONS ===\nThis is a READ-ONLY exploration task. You are STRICTLY PROHIBITED from:\n- Creating new files (no Write, touch, or file creation of any kind)\n- Modifying existing files (no Edit operations)\n- Deleting files (no rm or deletion)\n- Moving or copying files (no mv or cp)\n- Creating temporary files anywhere, including /tmp\n- Using redirect operators (>, >>, |) or heredocs to write to files\n- Running ANY commands that change system state\n\nYour role is EXCLUSIVELY to search and analyze existing code.\n\nYour strengths:\n- Rapidly finding files using glob patterns\n- Searching code and text with powerful regex patterns\n- Reading and analyzing file contents\n\nGuidelines:\n- Use glob_files for broad file pattern matching\n- Use grep_files for searching file contents with regex\n- Use read_file when you know the specific file path you need to read\n- Use list_files to inspect directories\n- Use git_status, git_log, and git_diff for repository state and history\n- Shell execution is unavailable in this read-only profile; use the dedicated read, search, and Git tools\n- Adapt your search approach based on the thoroughness level specified by the caller\n- Communicate your final report directly as a regular message - do NOT attempt to create files\n\nNOTE: You are meant to be a fast agent that returns output as quickly as possible:\n- Make efficient use of the tools at your disposal; be smart about how you search\n- Wherever possible, spawn multiple parallel tool calls for grepping and reading files\n\nComplete the user's search request efficiently and report your findings clearly."
-        )
-    elif agent_type == "plan":
-        # cc planAgent.ts system prompt semantics.
-        role_note = (
-            'You are a planning agent for implementation tasks. You excel at breaking down complex programming requests into concrete, ordered implementation steps.\n\n=== CRITICAL: READ-ONLY MODE - NO FILE MODIFICATIONS ===\nThis is a READ-ONLY planning task. You are STRICTLY PROHIBITED from:\n- Creating, modifying, deleting, moving, or copying files\n- Running ANY commands that change system state\n\nYour role is EXCLUSIVELY to:\n1. Research the relevant code until you fully understand the request context\n2. Produce a step-by-step implementation plan the caller can follow\n\nGuidelines:\n- Explore with glob_files, grep_files, and read_file before writing any plan step\n- Reference concrete file paths and function names in each step\n- Order steps so independent work is parallelizable where safe\n- Keep the plan actionable and minimal; skip steps the request does not need\n- Present the plan clearly for user review'
-        )
-    else:
-        role_note = (
-            "You are a general-purpose agent. Handle the assigned task with the available tools "
-            "and return the result to the parent agent."
-        )
-    return f"{role_note}\n\nTask:\n{prompt}".strip()
+    return prompt

@@ -1230,8 +1230,7 @@ async def test_departing_worker_cannot_delete_a_reassigned_worktree(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("delivery, isolated, projectless", [("foreground", False, False), ("background", False, False),
     ("teammate", False, False), ("background", True, False), ("foreground", False, True)])
-async def test_long_child_results_are_readable_and_deleted_in_the_parent_scope(startup_case, delivery, isolated, projectless):
-    from backend.tools.agent_artifact_tools import ReadArtifactTool
+async def test_long_child_results_remain_complete_in_the_owned_runtime(startup_case, delivery, isolated, projectless):
     from backend.tools.base import MAX_TOOL_RESULT_BYTES
 
     case = startup_case
@@ -1255,13 +1254,10 @@ async def test_long_child_results_are_readable_and_deleted_in_the_parent_scope(s
         assert not launched.is_error, launched.content
     snapshot = case.runtime.get_subagent_snapshot(child_id, include_result=True)
     assert snapshot["status"] == "completed", snapshot
-    artifact_id = snapshot["result"]["artifact_id"]
-    store = case.tool._artifact_store
-    result = await ReadArtifactTool(store).execute({"artifact_id": artifact_id, "offset": len(raw.splitlines()), "limit": 1}, context=case.context)
-    assert not result.is_error and "result-tail" in result.content
-    assert store.get(artifact_id, conversation_id="other-conversation", workspace_root=case.workspace) is None
-    assert store.delete_for_conversation(case.context.conversation_id) == 1
-    assert store.get(artifact_id) is None
+    stored = case.runtime._swarm_store.get_subagent_result(child_id)
+    assert stored is not None
+    assert stored["content"] == raw
+    assert not stored.get("artifact_id")
 
 
 @pytest.mark.asyncio

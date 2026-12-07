@@ -10,7 +10,7 @@ import pytest
 
 from backend.agent.state import AgentState
 from backend.permissions.context import PermissionContext, ToolExecutionContext
-from backend.tools.base import MAX_TOOL_RESULT_BYTES, BaseTool, PermissionLevel, ToolResult, ToolSchema
+from backend.tools.base import BaseTool, PermissionLevel, ToolResult, ToolSchema
 from backend.tools.contracts import ToolSpec
 from backend.tools.registry import ToolRegistry
 from backend.tools.subagent_context import (
@@ -29,7 +29,7 @@ from backend.tools.subagent_context import (
     subagent_toolset_policy,
     transition_subagent_permission_mode,
 )
-from backend.tools.agent_tools import TaskTool, _externalize_large_subagent_result
+from backend.tools.agent_tools import TaskTool
 from backend.artifact.store import ArtifactStore
 from backend.tools.tool_search import ToolSearchTool
 from backend.tools.toolsets import (
@@ -736,22 +736,10 @@ def test_subagent_keeps_all_parent_deny_rules() -> None:
     assert "task" in ctx.tool_deny_rules
 
 
-def test_builtin_subagent_prompt_keeps_role_and_assigned_task() -> None:
-    prompt = build_subagent_prompt("explore", "Inspect the API routes.")
-
-    assert "Inspect the API routes." in prompt
-    # cc exploreAgent.ts role wording (ported verbatim).
-    assert "file search specialist" in prompt
-    assert "READ-ONLY MODE" in prompt
-    assert "Final response contract" not in prompt
-
-
-def test_subagent_prompt_does_not_inject_language_or_report_contracts() -> None:
-    prompt = build_subagent_prompt("explore", "调研成都天气并给出来源。")
-
-    assert "调研成都天气并给出来源。" in prompt
-    assert "所有可见进展" not in prompt
-    assert "## Result" not in prompt
+@pytest.mark.parametrize("agent_type", ["default", "explorer", "worker", "explore", "plan"])
+def test_builtin_subagent_prompt_preserves_the_assigned_task(agent_type) -> None:
+    task = "Inspect the API routes and report what you find."
+    assert build_subagent_prompt(agent_type, task) == task
 
 
 def test_custom_subagent_prompt_keeps_custom_role_and_task() -> None:
@@ -888,24 +876,3 @@ def test_toolset_policy_rejects_malformed_durable_shapes() -> None:
                 ]
             }
         )
-
-
-def test_large_subagent_result_is_externalized_to_artifact(tmp_path) -> None:
-    store = ArtifactStore(storage_dir=tmp_path / "artifacts")
-    raw = "delegated evidence\n" + ("x" * (MAX_TOOL_RESULT_BYTES + 1_000))
-
-    compact, artifact_id = _externalize_large_subagent_result(
-        store,
-        subagent_id="researcher",
-        content=raw,
-        conversation_id="owner",
-        workspace_root=str(tmp_path),
-    )
-
-    assert artifact_id
-    assert len(compact) < len(raw)
-    assert f"artifact_id: {artifact_id}" in compact
-    assert store.get(artifact_id, conversation_id="owner", workspace_root=tmp_path) == raw
-    assert store.get(artifact_id, conversation_id="another", workspace_root=tmp_path) is None
-    assert store.delete_for_conversation("owner") == 1
-    assert store.get(artifact_id) is None
