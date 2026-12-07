@@ -419,10 +419,18 @@ class EmbeddedBrowserService:
                 navigation_error = await _navigation_policy_error(resolved_url, context)
                 if navigation_error:
                     return {"ok": False, "status": "blocked", "error_kind": "network_policy",
-                        "error": "Browser navigation was blocked: this target is not an active preview owned by the current session and conversation. For workspace HTML, navigate using the workspace-relative HTML path. For a preview URL, check preview_server(action='status'); start or restart the owned preview and verify its new URL before navigating. Do not guess a localhost port or bypass the private-network boundary. " + navigation_error,
-                        "user_summary": "浏览器访问受限：目标不是当前会话正在运行的预览。请检查预览服务状态，或直接使用工作区内的 HTML 路径。",
+                        "error": (
+                            "Browser navigation was blocked: this target is not an active preview owned by the current "
+                            "session and conversation. Use the current URL of an active preview in this conversation, "
+                            "or navigate to an HTML file using its workspace-relative path. "
+                            "Do not guess a localhost port or bypass the private-network boundary. " + navigation_error
+                        ),
+                        "user_summary": "浏览器访问受限：目标不是当前会话正在运行的预览。请使用当前预览地址，或通过工作区相对路径打开 HTML 文件。",
                         "developer_detail": navigation_error, "recoverable": True, "projection": "error",
-                        "model_observation": "Preview ownership or liveness must be established before local browser navigation. Check status/verify or navigate a workspace HTML path; do not bypass the boundary."}
+                        "model_observation": (
+                            "Use the current URL of an active preview owned by this session and conversation, "
+                            "or navigate to a workspace-relative HTML path."
+                        )}
         self._operations[admitted.captured.operation_id]["execution_arguments"] = deepcopy(args)
         if action != "upload_files":
             return await self._execute_request(admitted, args)

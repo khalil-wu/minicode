@@ -56,7 +56,6 @@ export type SessionRowProps = {
   onCopyMarkdown: (id: string) => void;
   onHandoff: (id: string, target: "local" | "worktree") => void;
   onCopy: (path?: string) => void;
-  onCopyPath?: (id: string) => void;
   onPin: (id: string, pinned: boolean) => void;
   onReadState: (id: string, hasUnreadTurn: boolean, expectedRevision: string) => void;
   onProjectChange: (id: string, projectId: string) => void;
@@ -159,7 +158,6 @@ const SessionRowComponent = ({
   onCopyMarkdown,
   onHandoff,
   onCopy,
-  onCopyPath,
   onPin, onReadState, onProjectChange, currentProject, projectName, projectAppearance, projectOptions,
   sectionOptions, currentSection, onSectionChange, onNewSection, pullRequest, pullRequestStatus,
   treeDepth = 0,
@@ -749,7 +747,6 @@ const SessionRowComponent = ({
           onCopyLink={() => onCopyLink(c.id)}
           onCopyMarkdown={() => onCopyMarkdown(c.id)}
           onCopy={() => onCopy(c.executionCwd || c.worktreePath || c.workspaceRoot)}
-          onCopyPath={onCopyPath ? () => onCopyPath(c.id) : undefined}
           onFork={onFork ? () => onFork(c.id) : undefined}
           onDelete={onDelete ? () => onDelete(c.id) : undefined}
           onHandoff={() => onHandoff(c.id, c.gitIsolated ? "local" : "worktree")}

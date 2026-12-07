@@ -10,6 +10,8 @@ import pytest
 from backend.agent.final_tool_request import canonical_tool_request_digest
 from backend.agent.state import AgentState
 from backend.config import PermissionSettings
+from backend.mcp.client import MCPToolDef
+from backend.mcp.registry import MCPToolProxy
 from backend.permissions.checker import PermissionChecker
 from backend.permissions.context import PermissionContext, ToolExecutionContext
 from backend.terminal.manager import BackgroundCommand, BackgroundCommandManager
@@ -17,7 +19,6 @@ from backend.tools import ast_tools, tree_sitter_parser
 from backend.tools.ast_tools import FindReferencesTool, GoToDefinitionTool
 from backend.tools.mcp_tools import GetMcpPromptTool
 from backend.tools.monitor_tool import MonitorTool
-from backend.tools.preview_tool import PreviewServerTool
 from backend.tools.registry import ToolRegistry
 from backend.tools.tool_search import ToolSearchTool
 from backend.tools.toolsets import ToolsetPolicy
@@ -199,22 +200,25 @@ def test_monitor_schema_and_semantics_reject_before_execution(args):
 def test_tool_search_registry_and_permission_changes_refresh_activation(tmp_path):
     async def run():
         registry = ToolRegistry()
-        registry.register(PreviewServerTool())
+        tool = MCPToolProxy(
+            "catalog", MCPToolDef("inspect_counter", "Inspect a counter", annotations={"readOnlyHint": True}), None,
+        )
+        registry.register(tool)
         search = ToolSearchTool(registry)
         registry.register(search)
         state = AgentState(user_message="audit")
         checker = PermissionChecker(PermissionSettings())
         context = ToolExecutionContext(permission=PermissionContext(), tool_registry=registry, permission_checker=checker, workspace_root=tmp_path,
             metadata={"_agent_state": state, "_toolset_policy": ToolsetPolicy(supports_search_tool=True)})
-        result = await search.execute({"query": "preview_server"}, context)
-        assert [tool["name"] for namespace in result.tool_search_output for tool in namespace["tools"]] == ["preview_server"]
-        assert state.loaded_deferred_tools == {"preview_server"}
-        context.permission = replace(context.permission, tool_deny_rules=["preview_server"])
-        result = await search.execute({"query": "preview_server"}, context)
+        result = await search.execute({"query": "inspect_counter"}, context)
+        assert [tool["name"] for namespace in result.tool_search_output for tool in namespace["tools"]] == [tool.model_tool_name]
+        assert state.loaded_deferred_tools == {tool.name}
+        context.permission = replace(context.permission, tool_deny_rules=[tool.name])
+        result = await search.execute({"query": "inspect_counter"}, context)
         assert result.tool_search_output == []
         context.permission = replace(context.permission, tool_deny_rules=[])
-        registry.unregister("preview_server")
-        result = await search.execute({"query": "preview_server"}, context)
+        registry.unregister(tool.name)
+        result = await search.execute({"query": "inspect_counter"}, context)
         assert result.tool_search_output == []
     asyncio.run(run())
 

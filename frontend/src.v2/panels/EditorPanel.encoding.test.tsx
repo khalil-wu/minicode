@@ -10,6 +10,7 @@ import { EditorPanel } from "./EditorPanel";
 import type { EditorTab } from "../stores/types";
 
 const mocks = vi.hoisted(() => {
+  document.queryCommandSupported = () => false;
   Object.defineProperty(globalThis, "CSS", { configurable: true, value: { escape: (value: string) => value.replace(/[^\w-]/g, character => `\\${character}`) } });
   return { read: vi.fn(), write: vi.fn(), confirm: vi.fn(), toast: vi.fn() };
 });

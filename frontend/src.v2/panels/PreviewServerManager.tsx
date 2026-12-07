@@ -1,5 +1,5 @@
 import { useI18n, type Translate } from "../i18n";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { FileCog, Play, RefreshCw, RotateCcw, Server, ShieldCheck, Square, X } from "../lib/icons";
 import { useAppStore } from "../stores";
@@ -34,7 +34,10 @@ const processLabel = (tr: Translate, process?: PreviewLaunchProcessInfo): string
   return ({ starting: tr("进程已启动，等待服务"), running: tr("进程运行中"), ready: tr("已提供服务网址"), stopping: tr("正在停止"), exited: tr("已停止"), crashed: tr("进程异常退出"), unhealthy: tr("服务状态异常") })[process.status];
 };
 
-export const PreviewServerManager = ({ onOpenChange }: { onOpenChange?: (open: boolean) => void } = {}) => {
+export const PreviewServerManager = ({ commandAnchor, onOpenChange }: {
+  commandAnchor?: RefObject<HTMLElement | null>;
+  onOpenChange?: (open: boolean) => void;
+} = {}) => {
   const { t: tr } = useI18n();
   const panelVisible = usePanelVisible();
   const conversationId = useAppStore((state) => state.conversationId) || "";
@@ -42,47 +45,55 @@ export const PreviewServerManager = ({ onOpenChange }: { onOpenChange?: (open: b
   const connected = useAppStore((state) => state.isConnected);
   const openRequest = useAppStore((state) => state.previewServiceManagerRequest);
   const processes = useAppStore((state) => selectPreviewForConversation(state, conversationId).previewLaunchProcesses);
-  const [open, setOpen] = useState(false);
+  const [openScope, setOpenScope] = useState<string | null>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const anchorRef = commandAnchor ?? triggerRef;
   const wasOpenRef = useRef(false);
   const scopeKey = JSON.stringify([conversationId, workspaceRoot]);
-  const show = useCallback(() => setOpen(true), []);
-  const dismiss = useCallback(() => setOpen(false), []);
-  useEffect(() => { setOpen(false); }, [scopeKey]);
+  const open = panelVisible && openScope === scopeKey;
+  const show = useCallback(() => {
+    if (!anchorRef.current?.isConnected) return false;
+    setOpenScope(scopeKey);
+    return true;
+  }, [anchorRef, scopeKey]);
+  const dismiss = useCallback(() => setOpenScope(null), []);
   useEffect(() => {
-    if (!panelVisible) setOpen(false);
-  }, [panelVisible]);
+    if (openScope && !open) dismiss();
+  }, [openScope, open, dismiss]);
   useEffect(() => {
     if (wasOpenRef.current === open) return;
     wasOpenRef.current = open;
     onOpenChange?.(open);
   }, [open, onOpenChange]);
   useEffect(() => {
-    if (!openRequest) return;
+    if (!openRequest || useAppStore.getState().previewServiceManagerRequest !== openRequest) return;
     const matchesScope = openRequest.conversationId === conversationId
       && workspaceRootsEqual(openRequest.workspaceRoot, workspaceRoot);
-    if (!matchesScope) {
-      useAppStore.setState({ previewServiceManagerRequest: null });
-      return;
-    }
-    if (!panelVisible) return;
-    show();
+    if (matchesScope && (!panelVisible || !show())) return;
     useAppStore.setState({ previewServiceManagerRequest: null });
   }, [openRequest, conversationId, workspaceRoot, panelVisible, show]);
-  const close = useCallback(() => { setOpen(false); triggerRef.current?.focus(); }, []);
+  const close = useCallback(() => { dismiss(); anchorRef.current?.focus({ preventScroll: true }); }, [anchorRef, dismiss]);
+  const anchor = anchorRef.current;
   const activeCount = processes.filter((process) => !["exited", "crashed"].includes(process.status) || process.cleanup_pending).length;
   return <>
-    <button ref={triggerRef} type="button" className="mc-preview-services-trigger" aria-label={tr("管理预览服务")} title={tr("管理预览服务")}
-      aria-haspopup="dialog" aria-expanded={open} onClick={() => open ? close() : show()}>
-      <Server size={15} /><span>{tr("服务")}{activeCount ? ` ${activeCount}` : ""}</span>
-    </button>
-    {open && createPortal(<PreviewServicesMenu key={scopeKey} scope={{ conversation_id: conversationId, workspace_root: workspaceRoot }} connected={connected}
-      trigger={triggerRef.current!} onClose={close} onAnchorUnavailable={dismiss} />, document.body)}
+    {!commandAnchor && (
+      <button ref={triggerRef} type="button" className="mc-preview-services-trigger" aria-label={tr("管理预览服务")} title={tr("管理预览服务")}
+        aria-haspopup="dialog" aria-expanded={open} onClick={() => open ? close() : show()}>
+        <Server size={15} /><span>{tr("服务")}{activeCount ? ` ${activeCount}` : ""}</span>
+      </button>
+    )}
+    {open && anchor && createPortal(<PreviewServicesMenu scope={{ conversation_id: conversationId, workspace_root: workspaceRoot }} connected={connected}
+      anchor={anchor} togglesFromAnchor={!commandAnchor} onClose={close} onDismiss={dismiss} />, document.body)}
   </>;
 };
 
-const PreviewServicesMenu = ({ scope, connected, trigger, onClose, onAnchorUnavailable }: {
-  scope: PreviewServiceScope; connected: boolean; trigger: HTMLElement; onClose: () => void; onAnchorUnavailable: () => void;
+const PreviewServicesMenu = ({ scope, connected, anchor, togglesFromAnchor, onClose, onDismiss }: {
+  scope: PreviewServiceScope;
+  connected: boolean;
+  anchor: HTMLElement;
+  togglesFromAnchor: boolean;
+  onClose: () => void;
+  onDismiss: () => void;
 }) => {
   const { t: tr } = useI18n();
   const configs = useAppStore((state) => selectPreviewForConversation(state, scope.conversation_id).previewLaunchConfigs);
@@ -161,13 +172,13 @@ const PreviewServicesMenu = ({ scope, connected, trigger, onClose, onAnchorUnava
   useLayoutEffect(() => {
     const menu = menuRef.current!;
     const place = () => {
-      if (!trigger.isConnected) { onAnchorUnavailable(); return; }
-      let ancestor: HTMLElement | null = trigger;
+      if (!anchor.isConnected) { onDismiss(); return; }
+      let ancestor: HTMLElement | null = anchor;
       while (ancestor) {
-        if (ancestor.hidden || getComputedStyle(ancestor).display === "none") { onAnchorUnavailable(); return; }
+        if (ancestor.hidden || getComputedStyle(ancestor).display === "none") { onDismiss(); return; }
         ancestor = ancestor.parentElement;
       }
-      const rect = trigger.getBoundingClientRect();
+      const rect = anchor.getBoundingClientRect();
       const width = Math.max(0, Math.min(menu.offsetWidth, window.innerWidth - 24));
       const contentHeight = menu.scrollHeight + Math.max(0, menu.offsetHeight - menu.clientHeight);
       const below = window.innerHeight - rect.bottom - 6 - 12;
@@ -186,7 +197,7 @@ const PreviewServicesMenu = ({ scope, connected, trigger, onClose, onAnchorUnava
     const resize = new ResizeObserver(place);
     const visibility = new MutationObserver(place);
     resize.observe(menu);
-    let ancestor: HTMLElement | null = trigger;
+    let ancestor: HTMLElement | null = anchor;
     while (ancestor) {
       resize.observe(ancestor);
       visibility.observe(ancestor, { attributes: true, attributeFilter: ["hidden", "style", "class"], childList: true });
@@ -196,7 +207,7 @@ const PreviewServicesMenu = ({ scope, connected, trigger, onClose, onAnchorUnava
     window.addEventListener("resize", place);
     window.addEventListener("scroll", followScroll, true);
     return () => { resize.disconnect(); visibility.disconnect(); window.removeEventListener("resize", place); window.removeEventListener("scroll", followScroll, true); };
-  }, [trigger, onAnchorUnavailable]);
+  }, [anchor, onDismiss]);
   useLayoutEffect(() => { menuRef.current!.focus(); }, []);
   useLayoutEffect(() => {
     if (!hadMenuFocusRef.current || !previewServiceScopeIsCurrent(scope)) return;
@@ -219,7 +230,11 @@ const PreviewServicesMenu = ({ scope, connected, trigger, onClose, onAnchorUnava
     }
   }, [loading, busy, scope.conversation_id, scope.workspace_root]);
   useEffect(() => {
-    const outside = (event: PointerEvent) => { if (!menuRef.current!.contains(event.target as Node) && !trigger.contains(event.target as Node)) onClose(); };
+    const outside = (event: PointerEvent) => {
+      if (!(event.target instanceof Node) || menuRef.current?.contains(event.target)) return;
+      if (togglesFromAnchor && anchor.contains(event.target)) return;
+      onDismiss();
+    };
     const escape = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
       const menu = menuRef.current;
@@ -238,7 +253,7 @@ const PreviewServicesMenu = ({ scope, connected, trigger, onClose, onAnchorUnava
       document.removeEventListener("pointerdown", outside);
       document.removeEventListener("keydown", escape);
     };
-  }, [trigger, onClose]);
+  }, [anchor, togglesFromAnchor, onClose, onDismiss]);
   const rows = useMemo(() => [
     ...configs.map((config) => ({ config, process: processes.find((process) => process.name === config.name), name: config.name })),
     ...processes.filter((process) => !configs.some((config) => config.name === process.name)).map((process) => ({ config: undefined, process, name: process.name })),

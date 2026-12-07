@@ -1237,14 +1237,6 @@ export const ConversationsTab = memo(function ConversationsTab({
     }
   }, [locale, tr]);
 
-  const copyConversationFullPath = useCallback((id: string) => {
-    const target = conversationsRef.current.find((c) => c.id === id);
-    const root = target?.executionCwd || target?.worktreePath || target?.workspaceRoot || "";
-    const fullPath = root ? `${root.replace(/[\\/]+$/, "")}/${id}` : id;
-    setMenuFor(null);
-    void copyText(fullPath, locale === "en-US" ? "Conversation path" : "对话路径", locale === "en-US" ? "Copied conversation path" : "已复制对话路径");
-  }, [locale]);
-
   const handleSwitch = useCallback((id: string, rowId: string) => {
     setMenuFor(null);
     setSelectedRow({ conversationId: id, rowId });
@@ -1512,7 +1504,6 @@ export const ConversationsTab = memo(function ConversationsTab({
       onCopyMarkdown={copyConversationMarkdown}
       onHandoff={handoffWorktree}
       onCopy={copyConversationPath}
-      onCopyPath={copyConversationFullPath}
       onPin={setPinned} onReadState={setReadState} onProjectChange={setProject}
       projectOptions={projectOptions}
       sectionOptions={sections} currentSection={sectionByThread.get(conversation.id)} onSectionChange={moveToSection}
@@ -1528,7 +1519,6 @@ export const ConversationsTab = memo(function ConversationsTab({
     archiveConversation,
     forkConversation,
     deleteConversation,
-    copyConversationFullPath,
     cancelRename,
     copyConversationLink,
     copyConversationMarkdown,

@@ -2801,6 +2801,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
           const bounds = event.currentTarget.getBoundingClientRect();
           setMoreMenuPosition(moreMenuPosition ? null : { x: bounds.right - 190, y: bounds.bottom + 4 });
         }}><MoreHorizontal size={16} /></button>
+        <PreviewServerManager commandAnchor={moreMenuButtonRef} onOpenChange={() => window.requestAnimationFrame(syncBounds)} />
       </div>
 
       {sitePermissionPrompt && sitePermissionPrompt.tabId === activeTab.id && (

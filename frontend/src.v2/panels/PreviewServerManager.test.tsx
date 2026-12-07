@@ -73,23 +73,43 @@ const setPreviewViewport = (width: number, height: number) => {
   Object.defineProperty(window, "innerHeight", { configurable: true, value: height, writable: true });
 };
 
+const PreviewCommandHost = ({ deferBrowser = false }: { deferBrowser?: boolean }) => {
+  const browserVisible = useAppStore((state) => state.rightStackTab === "browser");
+  return (
+    <>
+      <CommandPalette />
+      <PanelVisibilityContext.Provider value={browserVisible}>
+        {browserVisible && !deferBrowser && <BrowserPanel />}
+      </PanelVisibilityContext.Provider>
+    </>
+  );
+};
+
+const choosePreviewManagerCommand = (confirm: "click" | "enter" = "click") => {
+  act(() => useAppStore.setState({ commandPaletteOpen: true }));
+  const input = screen.getByRole("combobox");
+  fireEvent.change(input, { target: { value: "管理预览服务" } });
+  if (confirm === "enter") fireEvent.keyDown(input, { key: "Enter" });
+  else fireEvent.click(screen.getByRole("option", { name: /管理预览服务/ }));
+};
+
 describe("preview services menu", () => {
-  it("keeps the real BrowserPanel services menu anchored through viewport changes without replacing its address, logs or drafts", async () => {
+  it("keeps the command-opened BrowserPanel services menu anchored through viewport changes without replacing its address, logs or drafts", async () => {
     setPreviewViewport(1440, 900); previewMenuLayout();
     desktopRuntimeMocks.isDesktop = true;
     desktopRuntimeMocks.list.mockResolvedValue([{ id: "anchor-browser", title: "Local preview", url: config.url, active: true, loading: false }]);
     running = [{ ...config, id: "anchor-process", pid: 123, status: "ready", output_tail: [{ stream: "stdout", line: "Keep service log" }] }];
     const dirtyTab = { id: "preview-buffer", path: "C:/project/dirty.ts", content: "Unsaved preview buffer", original: "Disk", loading: false };
-    useAppStore.setState({ draft: "Keep preview menu draft", editorTabs: [dirtyTab] });
-    render(<BrowserPanel />);
-    const trigger = await screen.findByRole("button", { name: "管理预览服务" });
+    useAppStore.setState({ appMode: "code", rightStackTab: "browser", rightPanelOpen: true, draft: "Keep preview menu draft", editorTabs: [dirtyTab] });
+    render(<PreviewCommandHost />);
+    const trigger = await screen.findByRole("button", { name: "更多浏览器操作" });
+    expect(screen.queryByRole("button", { name: "管理预览服务" })).toBeNull();
     let right = 1420;
     vi.spyOn(trigger, "getBoundingClientRect").mockImplementation(() => ({ left: right - 60, right, top: 50, bottom: 80, width: 60, height: 30, x: right - 60, y: 50, toJSON: () => ({}) }));
     const address = screen.getByRole("textbox", { name: "搜索或输入网址" }) as HTMLInputElement;
     fireEvent.focus(address); fireEvent.change(address, { target: { value: "http://127.0.0.1:4173/unsent-address" } });
     address.setSelectionRange(7, 16);
-    fireEvent.pointerDown(trigger, { button: 0 }); fireEvent.mouseDown(trigger, { button: 0 });
-    fireEvent.pointerUp(trigger, { button: 0 }); fireEvent.mouseUp(trigger, { button: 0 }); fireEvent.click(trigger);
+    choosePreviewManagerCommand();
     const menu = await screen.findByRole("dialog", { name: "预览服务管理" });
     await screen.findByText(/Keep service log/);
     await waitFor(() => expect(screen.getByRole("button", { name: "刷新服务" })).toHaveProperty("disabled", false));
@@ -218,24 +238,9 @@ describe("preview services menu", () => {
 
   it("mounts PreviewServerManager inside BrowserPanel and opens via CommandPalette across workspace, empty/disconnected, and A/B switches", async () => {
     desktopRuntimeMocks.isDesktop = true;
-    const HostShell = () => {
-      const rightStackTab = useAppStore((state) => state.rightStackTab);
-      return (
-        <>
-          <CommandPalette />
-          <PanelVisibilityContext.Provider value={rightStackTab === "browser"}>
-            {rightStackTab === "browser" && <BrowserPanel />}
-          </PanelVisibilityContext.Provider>
-        </>
-      );
-    };
-
-    useAppStore.setState({ appMode: "code", commandPaletteOpen: true, rightStackTab: "files" });
-    render(<HostShell />);
-
-    const input = screen.getByRole("combobox");
-    fireEvent.change(input, { target: { value: "管理预览服务" } });
-    fireEvent.click(screen.getByRole("option", { name: /管理预览服务/ }));
+    useAppStore.setState({ appMode: "code", rightStackTab: "files" });
+    const host = render(<PreviewCommandHost />);
+    choosePreviewManagerCommand();
 
     expect(useAppStore.getState().rightStackTab).toBe("browser");
     const dialog = await screen.findByRole("dialog", { name: "预览服务管理" });
@@ -245,14 +250,14 @@ describe("preview services menu", () => {
 
     fireEvent.keyDown(dialog, { key: "Escape" });
     expect(screen.queryByRole("dialog", { name: "预览服务管理" })).toBeNull();
-    expect(document.activeElement).toBe(screen.getByRole("button", { name: "管理预览服务" }));
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "更多浏览器操作" }));
+    expect(screen.queryByRole("button", { name: "管理预览服务" })).toBeNull();
 
     // Empty workspace shows scoped guidance with disabled config/refresh actions.
     act(() => {
-      useAppStore.setState({ workingDirectory: "", rightStackTab: "files", commandPaletteOpen: true });
+      useAppStore.setState({ workingDirectory: "", rightStackTab: "files" });
     });
-    fireEvent.change(screen.getByRole("combobox"), { target: { value: "管理预览服务" } });
-    fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
+    choosePreviewManagerCommand("enter");
     const emptyDialog = await screen.findByRole("dialog", { name: "预览服务管理" });
     expect(emptyDialog.textContent).toContain("选择项目会话后即可管理服务。");
     expect((screen.getByRole("button", { name: "刷新服务" }) as HTMLButtonElement).disabled).toBe(true);
@@ -264,31 +269,21 @@ describe("preview services menu", () => {
     act(() => {
       useAppStore.setState({ workingDirectory: "C:/project", isConnected: false });
     });
-    fireEvent.click(screen.getByRole("button", { name: "管理预览服务" }));
+    choosePreviewManagerCommand();
     const offlineDialog = await screen.findByRole("dialog", { name: "预览服务管理" });
     expect(offlineDialog.textContent).toContain("后端尚未连接，连接后可读取和管理服务。");
     expect((screen.getByRole("button", { name: "刷新服务" }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.keyDown(offlineDialog, { key: "Escape" });
 
-    // Switching A -> B before reveal must discard A's queued request without opening it on B.
+    // Switching A -> B before reveal must discard A's real command request without opening it on B.
     commands.length = 0;
-    act(() => {
-      useAppStore.setState({
-        rightStackTab: "files",
-        isConnected: true,
-        conversationId: "A",
-        workingDirectory: "C:/project",
-        previewServiceManagerRequest: { conversationId: "A", workspaceRoot: "C:/project" },
-      });
-    });
-    act(() => {
-      useAppStore.setState({
-        conversationId: "B",
-        workingDirectory: "C:/project-b",
-        rightStackTab: "browser",
-      });
-    });
-    await waitFor(() => expect(screen.getByRole("button", { name: "管理预览服务" })).toBeTruthy());
+    host.rerender(<PreviewCommandHost deferBrowser />);
+    act(() => useAppStore.setState({ rightStackTab: "files", isConnected: true }));
+    choosePreviewManagerCommand("enter");
+    expect(useAppStore.getState().previewServiceManagerRequest).toEqual({ conversationId: "A", workspaceRoot: "C:/project" });
+    act(() => useAppStore.setState({ conversationId: "B", workingDirectory: "C:/project-b" }));
+    host.rerender(<PreviewCommandHost />);
+    await screen.findByRole("button", { name: "更多浏览器操作" });
     expect(screen.queryByRole("dialog", { name: "预览服务管理" })).toBeNull();
     expect(useAppStore.getState().previewServiceManagerRequest).toBeNull();
     expect(commands.filter((command) => command.type === "preview.launch.config")).toHaveLength(0);
@@ -403,6 +398,7 @@ describe("preview services menu", () => {
     fireEvent.click(refreshBtn());
     act(() => useAppStore.setState({ conversationId: "B", workingDirectory: "C:/project-b" }));
     expect(screen.queryByRole("dialog", { name: "预览服务管理" })).toBeNull();
+    expect(commands.filter(command => command.type === "preview.launch.config" && command.conversation_id === "B")).toHaveLength(0);
     externalInput.focus();
     act(() => releaseConfig());
     expect(screen.queryByRole("dialog", { name: "预览服务管理" })).toBeNull();

@@ -9,12 +9,10 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from backend.permissions.context import PermissionContext, ToolExecutionContext
 from backend.preview import launcher
 from backend.preview.verifier import PreviewVerification
 from backend.services.workspace_service import resolve_requested_workspace
 from backend.subprocesses import spawn_exec
-from backend.tools.preview_tool import PreviewServerTool
 from backend.ws.handlers.preview import handle_preview_launch_start
 
 
@@ -309,59 +307,5 @@ def test_preview_start_handler_does_not_accept_late_http_success(monkeypatch, tm
         if completion != "live":
             assert "stopped" in verified.data["error"]
             assert launched.status == completion
-
-    asyncio.run(scenario())
-
-
-@pytest.mark.parametrize("static", [False, True], ids=["launch", "static"])
-@pytest.mark.parametrize("verify", [False, True], ids=["immediate", "verification"])
-@pytest.mark.parametrize("completion", ["live", "exited", "crashed", "stopping"])
-def test_preview_tool_start_reports_the_current_process_state(
-    monkeypatch, tmp_path: Path, static: bool, verify: bool, completion: str,
-) -> None:
-    async def scenario():
-        launched = _launch_fixture(tmp_path)
-
-        monkeypatch.setattr(launcher, "_RUNNING", {launched.id: launched})
-
-        def complete():
-            if completion != "live":
-                launched.status = completion
-                launched.process.returncode = {"exited": 0, "crashed": 7, "stopping": None}[completion]
-                launched.stderr_tail.append("fixture diagnostic")
-
-        async def start(*args, **kwargs):
-            if not verify:
-                complete()
-            return launched
-
-        async def wait_until_ready(url, **kwargs):
-            complete()
-            return PreviewVerification(url, ok=True, status_code=200, elapsed_ms=5)
-
-        monkeypatch.setattr(launcher, "start_preview_launch", start)
-        monkeypatch.setattr(launcher, "start_static_preview", start)
-        monkeypatch.setattr("backend.preview.verifier.wait_until_ready", wait_until_ready)
-        context = ToolExecutionContext(
-            permission=PermissionContext(),
-            session_id=launched.session_id,
-            conversation_id=launched.conversation_id,
-            workspace_root=tmp_path,
-        )
-        arguments = {"action": "start"}
-        if static:
-            arguments["path"] = "index.html"
-        if verify:
-            arguments["timeout"] = 1
-        result = await PreviewServerTool().execute(arguments, context)
-
-        assert result.is_error is (completion != "live")
-        if completion == "live":
-            assert json.loads(result.content)["status"] == ("ready" if verify else "starting")
-        elif completion == "stopping":
-            assert "stopped" in result.content
-        else:
-            assert f"code {launched.process.returncode}" in result.content
-            assert "fixture diagnostic" in result.content
 
     asyncio.run(scenario())
