@@ -76,6 +76,9 @@ class ConversationRuntime:
         store = self._code_stores.get(conversation_id)
         if store is None:
             return 0
+        await store.interrupt_active_cells()
+        if store.pending_tasks():
+            raise RuntimeError(f"Code cells for {conversation_id} have pending tool cleanup")
         await store.aclose()
         return self.forget_code_store(conversation_id)
 
