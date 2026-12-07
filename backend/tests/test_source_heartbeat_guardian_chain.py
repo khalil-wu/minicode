@@ -215,11 +215,18 @@ async def test_actual_async_http_both_windows_keep_references_and_committed_deli
 @pytest.mark.parametrize("content_item_kinds", [True, False])
 async def test_actual_openai_sync_http_after_native_compaction_and_cold_restore_starts_window_with_full_body(tmp_path, reuse_parent_compaction, content_item_kinds):
     checkpoint = raw_checkpoint(id="cmp-heartbeat")
+    original_ids = []
     async def respond(request, reader, writer):
         if request.path.endswith("/compact"):
-            accepted = [item for item in request.body["input"] if item.get("type") == "message" and item.get("role") == "user"]
+            user_items = [item for item in request.body["input"] if item.get("type") == "message" and item.get("role") == "user"]
+            accepted = [item for item in user_items if item.get("id") in original_ids]
             assert len(accepted) == 3
             assert len({item["id"] for item in accepted}) == 3
+            assert [item["id"] for item in accepted] == original_ids
+            # Native compaction receives contextual user fragments alongside
+            # accepted input. Their role alone is not proof of user admission.
+            context_items = [item for item in user_items if item.get("id") not in original_ids]
+            assert "<environment_context>" in wire_text(context_items)
             for index, item in enumerate(accepted):
                 assert item["id"].startswith("msg_") and item["id"] != f"input-{index}"
                 assert item["content"] == [{"type": "input_text", "text": heartbeat(index)}]
@@ -252,7 +259,7 @@ async def test_actual_openai_sync_http_after_native_compaction_and_cold_restore_
         builder.bind_guardian_model(model)
         await builder.compact()
         assert [entry[1].message_id for entry in live_user_messages(builder)] == ["input-1", "input-2"]
-        assert [item["id"] for item in endpoint.requests[0].body["input"] if item.get("type") == "message"] == original_ids
+        assert [item["id"] for item in endpoint.requests[0].body["input"] if item.get("id") in original_ids] == original_ids
         assert builder.guardian_evidence.reconciled_context(live_user_messages(builder)).latest_user_turn_id == "turn-2"
         cold = ContextBuilder(llm=adapter)
         cold.load_snapshot(json.loads(json.dumps(builder.export_snapshot())))
@@ -274,6 +281,12 @@ async def test_actual_openai_sync_http_after_native_compaction_and_cold_restore_
             assert "Codex-verified invoked user-owned skill paths" not in text
             assert [item for item in review["input"] if item.get("type") == "compaction"] == ([checkpoint] if reuse_parent_compaction else [])
             assert len(cold.guardian_evidence.transcript) == 3
+            (tmp_path / "heartbeat-wire-evidence.json").write_text(json.dumps({
+                "original_ids": original_ids,
+                "requests": [{"path": request.path, "body": request.body} for request in endpoint.requests],
+                "compacted_snapshot": builder.export_snapshot(),
+                "cold_snapshot": cold.export_snapshot(),
+            }, ensure_ascii=False, indent=2))
         finally:
             await host.aclose()
             await adapter.aclose()
