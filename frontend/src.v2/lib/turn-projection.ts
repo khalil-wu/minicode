@@ -212,7 +212,7 @@ export const activityKindFromToolRecord = (record: ToolCallRecord): TurnActivity
   // same built-in lifecycle and must not degrade into a generic row.
   if (["read_file", "read_artifact", "read"].includes(name)) return "fileRead";
   if (["grep_files", "glob_files", "search_files", "grep", "glob"].includes(name)) return "workspaceSearch";
-  if (["web_fetch", "webfetch", "web_search", "websearch", "open_page", "find_in_page"].includes(name)) return "webSearch";
+  if (["web_fetch", "webfetch", "web_search", "websearch", "web__run", "web.run", "open_page", "find_in_page"].includes(name)) return "webSearch";
   if (["browser_control", "browser", "computer"].includes(name)) return "browser";
   if (["run_command", "exec_command", "shell_command", "bash", "write_stdin", "commandexecution"].includes(name)) return "commandExecution";
   if (["write_file", "edit_file", "apply_patch", "filechange", "edit", "write", "multiedit", "notebookedit"].includes(name)) return "fileChange";

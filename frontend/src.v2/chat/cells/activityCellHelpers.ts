@@ -1,3 +1,4 @@
+import { nativeWebSearchSources } from "../../protocol/native-web-search";
 import type { ActivityCellState, HistoryCellState } from "./cellTypes";
 import { purifyToolErrorText } from "../errorMessages";
 import { readableToolLabel } from "../toolDisplayName";
@@ -469,7 +470,36 @@ function formatWebSearchQueries(rawQueries: string[]): { summary: string; domain
   return { summary: queryText, domains };
 }
 
+function nativeQueryDetail(query: string): { summary: string; domains: string[] } {
+  const domains: string[] = [];
+  const stripped = query.replace(/\bsite:([^\s]+)/giu, (match, domain: string) => {
+    try {
+      const host = new URL(`https://${domain}`).hostname.replace(/^www\./u, "");
+      if (!domains.includes(host)) domains.push(host);
+      return "";
+    } catch { return match; }
+  });
+  if (!domains.length) return { summary: query, domains };
+  const text = stripped.replace(/\bOR\b/gu, " ").replace(/\s+/gu, " ").trim();
+  return { summary: text ? `${text} | ${domains.join(" · ")}` : query, domains };
+}
+
 export function parseWebSearchAction(record: ActivityToolRecord): ParsedWebSearchAction {
+  if (record.webSearch || ["web__run", "web.run"].includes(record.name.toLowerCase())) {
+    const details = record.webSearch;
+    const action = details?.action;
+    if (action?.type === "openPage") return { kind: "open_page", target: action.url || "", queries: [], domains: [], url: action.url || undefined };
+    if (action?.type === "findInPage") {
+      const target = action.pattern && action.url ? `'${action.pattern}' in ${action.url}`
+        : action.pattern ? `'${action.pattern}'` : action.url || "";
+      return { kind: "find_in_page", target, queries: [], domains: [], url: action.url || undefined, pattern: action.pattern || undefined };
+    }
+    const queries = action?.type === "search" ? action.queries || (action.query === null ? [] : [action.query]) : [];
+    const first = action?.type === "search" ? action.query?.trim() || queries.map(query => query.trim()).find(Boolean) || "" : "";
+    const { summary, domains } = nativeQueryDetail(first);
+    const target = (action?.type === "search" && !action.query?.trim() && queries.length > 1 && summary ? `${summary} ...` : summary).trim();
+    return { kind: "search", target: target || details?.query || "", queries, domains };
+  }
   const args = record.args && typeof record.args === "object"
     ? record.args as Record<string, unknown>
     : {};
@@ -526,6 +556,10 @@ export function extractWebSearchSources(records: readonly ActivityToolRecord[]):
   };
 
   for (const record of records) {
+    if (record.webSearch || ["web__run", "web.run"].includes(record.name.toLowerCase())) {
+      for (const source of nativeWebSearchSources(record.webSearch?.results ?? null)) pushUrl(source.url, source.title);
+      continue;
+    }
     const args = record.args && typeof record.args === "object" ? record.args as Record<string, unknown> : {};
     const recordExtra = record as ActivityToolRecord & {
       sources?: unknown;

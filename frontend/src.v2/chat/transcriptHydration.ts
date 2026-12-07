@@ -1,3 +1,4 @@
+import { isNativeWebSearchDetails } from "../protocol/native-web-search";
 import { normalizeUserMessageFormat } from "./localUserMessageFormats";
 import { normalizeSourceImageMetadata } from "../components/image-preview/image-preview-source-metadata";
 import { isGuardianAssessment } from "../protocol/guardian-types";
@@ -424,6 +425,7 @@ export const toToolCallRecord = (value: unknown): ToolCallRecord | null => {
       : typeof tool.display_summary === "string"
         ? tool.display_summary
         : undefined,
+    webSearch: isNativeWebSearchDetails(tool.webSearch ?? tool.native_web_search) ? (tool.webSearch ?? tool.native_web_search) as ToolCallRecord["webSearch"] : undefined,
     mcpSource: isMcpToolSource(tool.mcpSource ?? tool.mcp_source) ? (tool.mcpSource ?? tool.mcp_source) as ToolCallRecord["mcpSource"] : undefined,
     mcpResult: isMcpToolResult(tool.mcpResult ?? tool.mcp_result) ? (tool.mcpResult ?? tool.mcp_result) as ToolCallRecord["mcpResult"] : undefined,
     mcpApp: isMcpAppReceipt(tool.mcpApp ?? tool.mcp_app) ? (tool.mcpApp ?? tool.mcp_app) as ToolCallRecord["mcpApp"] : undefined,

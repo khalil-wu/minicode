@@ -1855,6 +1855,8 @@ export type PendingToolCallResume = {
   outputFiles?: ToolCallRecord["outputFiles"];
   output_files?: import("../protocol/streaming-types").ToolResultEvent["output_files"];
   mcpSource?: ToolCallRecord["mcpSource"];
+  webSearch?: ToolCallRecord["webSearch"];
+  native_web_search?: ToolCallRecord["webSearch"];
   mcp_source?: ToolCallRecord["mcpSource"];
   mcpResult?: ToolCallRecord["mcpResult"];
   mcp_result?: ToolCallRecord["mcpResult"];

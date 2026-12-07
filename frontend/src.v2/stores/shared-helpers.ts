@@ -1,3 +1,4 @@
+import { isNativeWebSearchDetails } from "../protocol/native-web-search";
 import type {
   AppStore,
   ChatMessage,
@@ -964,6 +965,7 @@ const pendingToolCallToRecord = (
   id: tc.id,
   name: tc.name,
   args: tc.args ?? {},
+  webSearch: isNativeWebSearchDetails(tc.webSearch ?? tc.native_web_search) ? tc.webSearch ?? tc.native_web_search : undefined,
   mcpSource: isMcpToolSource(tc.mcpSource ?? tc.mcp_source) ? tc.mcpSource ?? tc.mcp_source : undefined,
   mcpResult: isMcpToolResult(tc.mcpResult ?? tc.mcp_result) ? tc.mcpResult ?? tc.mcp_result : undefined,
   outputFiles: tc.outputFiles ?? tc.output_files?.map(file => ({
@@ -1024,6 +1026,8 @@ export const mergeResumeToolCalls = (
             status: isTerminalToolCallStatus(existing.record.status)
               ? existing.record.status
               : record.status,
+            webSearch: isTerminalToolCallStatus(existing.record.status)
+              ? existing.record.webSearch ?? record.webSearch : record.webSearch ?? existing.record.webSearch,
             mcpSource: isTerminalToolCallStatus(existing.record.status)
               ? existing.record.mcpSource ?? record.mcpSource : record.mcpSource ?? existing.record.mcpSource,
             mcpResult: isTerminalToolCallStatus(existing.record.status)

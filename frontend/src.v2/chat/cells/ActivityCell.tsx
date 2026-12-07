@@ -76,6 +76,7 @@ import { useProcessDisclosure } from "../../agent-loop/components/useProcessDisc
 import { useI18n } from "../../i18n";
 import { activityKindFromToolRecord } from "../../lib/turn-projection";
 import { McpToolCallCell } from "./McpToolCallCell";
+import { isNativeWebSearchRecord, NativeWebSearchCell } from "./NativeWebSearchCell";
 
 const isPublicFaviconHost = (host: string): boolean => {
   const clean = host.trim().toLowerCase();
@@ -109,8 +110,9 @@ type ActivityCellProps = { cell: ActivityCellState; conversationId?: string; wor
 export const ActivityCell = memo(function ActivityCell(props: ActivityCellProps) {
   const { cell, conversationId, workspaceRoot } = props;
   const records = cell.toolCallRecords ?? [];
-  if (!records.some(record => record.mcpSource && !record.streamingAnnouncement)) return <GenericActivityCell {...props} />;
+  if (!records.some(record => isNativeWebSearchRecord(record) || record.mcpSource && !record.streamingAnnouncement)) return <GenericActivityCell {...props} />;
   return <>{records.map(record => {
+    if (isNativeWebSearchRecord(record)) return <NativeWebSearchCell key={record.id} record={record} conversationId={conversationId} />;
     const reviews = cell.automaticApprovalReviews?.filter(review => review.target_item_id === record.id || records.length === 1);
     if (record.mcpSource && !record.streamingAnnouncement) return <McpToolCallCell key={record.id} record={record}
       conversationId={conversationId ?? ""} reviews={reviews} guardianDeclined={cell.guardianDeclined} />;

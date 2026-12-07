@@ -131,7 +131,7 @@ const workLabel = (cell: AgentLoopProcessCell): WorkLabel | undefined => {
   if (cell.kind === "activity" && isWebFetchActivity(cell)) return "Fetch";
   if (cell.kind === "activity" && cell.activityKind === "webSearch") {
     const names = (cell.toolCallRecords ?? []).map((record) => String(record.name || "").toLowerCase());
-    if (names.length > 0 && names.every((name) => /web_search|websearch/.test(name))) return "WebSearch";
+    if (names.length > 0 && names.every((name) => /web_search|websearch|^web(?:__|\.)run$/.test(name))) return "WebSearch";
   }
   if (cell.kind === "activity" && cell.activityKind === "browser") return "Browse";
   return undefined;

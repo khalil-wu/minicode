@@ -319,6 +319,7 @@ export interface ToolErrorInfo {
 }
 
 export interface ToolResultEvent {
+  native_web_search?: import("./native-web-search").NativeWebSearchDetails;
   mcp_source?: import("./mcp-tool-source").McpToolSource;
   mcp_result?: import("./mcp-tool-result").McpToolResult;
   mcp_app_resource_uri?: string;

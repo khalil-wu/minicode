@@ -82,6 +82,7 @@ const extractCommandIdFromArgs = (args?: Record<string, unknown>): string | unde
 };
 
 export interface ToolCallRecord {
+  webSearch?: import("../protocol/native-web-search").NativeWebSearchDetails;
   mcpSource?: import("../protocol/mcp-tool-source").McpToolSource;
   mcpResult?: import("../protocol/mcp-tool-result").McpToolResult;
   mcpAppResourceUri?: string;
@@ -236,6 +237,7 @@ export const mergeToolCallResultRecord = (
     return {
       ...existing,
       summary: existing.summary ?? incoming.summary,
+      webSearch: existing.webSearch ?? incoming.webSearch,
       mcpSource: existing.mcpSource ?? incoming.mcpSource,
       mcpResult: existing.mcpResult ?? incoming.mcpResult,
       mcpApp: existing.mcpApp ?? incoming.mcpApp,
@@ -524,6 +526,7 @@ export const reduceToolCallResult = (
     waitingOn: undefined,
     blockingReason: undefined,
     summary: e.summary,
+    webSearch: e.native_web_search ?? base.webSearch,
     mcpSource: e.mcp_source ?? base.mcpSource,
     mcpResult: e.mcp_result ?? base.mcpResult,
     mcpApp: e.mcp_app ?? base.mcpApp,

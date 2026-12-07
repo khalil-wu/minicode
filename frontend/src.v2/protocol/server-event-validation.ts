@@ -1,3 +1,4 @@
+import { isNativeWebSearchDetails } from "./native-web-search";
 import { isGuardianAssessment } from "./guardian-types";
 import { SERVER_EVENT_TYPES, type ServerEvent, type ServerEventType } from "./events";
 import {
@@ -1571,6 +1572,7 @@ const hasValidSemanticPayload = (
       && (!("mcp_source" in value) || isMcpToolSource(value.mcp_source));
   }
   if (type === "tool_result") {
+    valid = valid && (!("native_web_search" in value) || isNativeWebSearchDetails(value.native_web_search));
     const retryableArtifactFields = [
       ["artifact_id", 1_024],
       ["artifact_kind", 64],
