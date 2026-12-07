@@ -1838,6 +1838,14 @@ def build_slash_command_handler(entry: dict[str, Any]) -> SlashHandler | None:
     if not command_name or not bool(entry.get("enabled", True)):
         return None
     command_type = str(entry.get("type", "")).strip().lower()
+    if command_name == "init" and entry.get("source") == "builtin":
+        # Source SlashCommand::Init submits the embedded prompt as-is.
+        prompt = str(entry.get("template", ""))
+
+        async def source_init(_ws, _arg, _attachments):
+            return False, prompt
+
+        return source_init
     if command_name == "review" and entry.get("source") == "builtin":
         return _handle_code_review
     if command_type == "local":

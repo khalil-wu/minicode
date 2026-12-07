@@ -212,26 +212,33 @@ def test_restored_files_share_small_window_with_tool_schemas_and_runtime_guidanc
     assert not builder.needs_compaction(state, tool_schemas=schemas)
 
 
-def test_small_window_externalizes_fresh_tool_output_and_preserves_full_source(tmp_path, monkeypatch):
+def test_small_window_uses_source_history_projection_without_externalizing_native_output(tmp_path, monkeypatch):
     from backend.agent import tool_result_persistence as persistence
     from backend.tools.base import ToolResult
     storage = tmp_path / "results"
     monkeypatch.setattr(persistence, "TOOL_RESULT_DATA_DIR", storage)
     builder = ContextBuilder(TokenBudget(total=24000), workspace_root=tmp_path, conversation_id="small-window")
     builder.append_user("Inspect source")
-    builder.append_assistant_tool_calls([ToolCallEvent(id="small", name="read_file", arguments={"file_path": "small.py"})])
-    builder.append_tool_result("small", "read_file", ToolResult(content="already read"))
+    builder.append_assistant_tool_calls([ToolCallEvent(id="small", name="exec_command", arguments={"cmd": "cat small.py"})])
+    builder.append_tool_result("small", "exec_command", ToolResult(content="already read", native_tool_output="already read"))
     existing = builder._history[-1].content
     state = AgentState(user_message="Inspect source", workspace_root=tmp_path)
     builder.begin_provider_request(asyncio.run(builder.build(state)), [])
     builder.record_actual_usage(UsageInfo(input_tokens=12000))
-    builder.append_assistant_tool_calls([ToolCallEvent(id="large", name="read_file", arguments={"file_path": "large.py"})])
+    builder.append_assistant_tool_calls([ToolCallEvent(id="large", name="exec_command", arguments={"cmd": "cat large.py"})])
     source = "source line\n" * 3500 + "EXACT_END"
-    builder.append_tool_result("large", "read_file", ToolResult(content=source))
-    assert builder._history[-1].content.startswith("<persisted-output>")
-    assert "Full output saved to:" in builder._history[-1].content
+    result = ToolResult(content=source, native_tool_output=source)
+    builder.append_tool_result("large", "exec_command", result)
+    projected = builder._history[-1]
+    assert projected.content.startswith("source line\n") and projected.content.endswith("EXACT_END")
+    assert "chars truncated" in projected.content
+    assert projected.native_tool_output == projected.content
+    # Source's 20% serialization allowance retains 12,000 bytes of text;
+    # the omission marker is outside that allowance.
+    assert len(projected.content.encode()) == 12000 + len(f"…{len(source) - 12000} chars truncated…".encode())
+    assert "<persisted-output>" not in projected.content and "Full output saved to:" not in projected.content
+    assert result.content == source and result.native_tool_output == source
     assert next(message.content for message in builder._history if message.tool_call_id == "small") == existing
     assert builder._last_actual_prompt_tokens == 12000
     stored = list(storage.glob("large_*.txt"))
-    assert len(stored) == 1
-    assert source in stored[0].read_text(encoding="utf-8")
+    assert stored == []

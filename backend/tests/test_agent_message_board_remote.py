@@ -399,12 +399,12 @@ async def test_remote_factory_and_real_executor_use_the_captured_policy_without_
 @pytest.mark.asyncio
 async def test_request_and_readiness_share_the_source_30_second_deadline(tmp_path, monkeypatch):
     deadlines = []
-    async def wait_for(awaitable, timeout):
-        deadlines.append(timeout)
-        return await asyncio.wait_for(awaitable, timeout=.03)
+    def timeout(delay):
+        deadlines.append(delay)
+        return asyncio.timeout(.03)
     class AsyncioDeadlineProxy:
         def __getattr__(self, name):
-            return wait_for if name == "wait_for" else getattr(asyncio, name)
+            return timeout if name == "timeout" else getattr(asyncio, name)
     monkeypatch.setattr(remote, "asyncio", AsyncioDeadlineProxy())
     async with service() as server:
         server.send_ready = False

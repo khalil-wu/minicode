@@ -76,13 +76,14 @@ def test_permission_plan_serializes_owner_path_writability_and_clears_on_exit(tm
     asyncio.run(builder.start_turn(state.user_message, state))
     first_messages = asyncio.run(builder.build(state))
     first_user_text = next(m.content for m in reversed(first_messages) if m.role == "user")
-    assert "<plan_mode>" in first_user_text
-    assert f"plan_file_path: {plan_a}" in first_user_text
-    assert "plan_file_exists: false" in first_user_text
-    assert "plan_file_writable: true" in first_user_text
-    assert "exit_plan_mode" in first_user_text
+    assert "<plan_mode>" not in first_user_text
+    assert "exit_plan_mode" not in first_user_text
+    assert state.prompt_context["plan_file_path"] == str(plan_a)
+    assert state.prompt_context["plan_file_exists"] is False
+    assert state.prompt_context["plan_file_writable"] is True
+    assert any("# Collaboration Mode: Default" in str(m.content) for m in first_messages if m.role == "developer")
 
-    # When environment/denylist blocks writing to plan_a, the prompt must report plan_file_writable: false honestly.
+    # The permission owner keeps the actual grant without advertising phantom tools.
     blocked_permission = PermissionContext(
         mode="plan",
         workspace_root=tmp_path,
@@ -91,8 +92,8 @@ def test_permission_plan_serializes_owner_path_writability_and_clears_on_exit(tm
     populate_prompt_context(state=state, metadata={"agent_mode": "build"}, workspace_root=tmp_path, permission_context=blocked_permission)
     blocked_messages = asyncio.run(builder.build(state))
     blocked_text = next(m.content for m in reversed(blocked_messages) if m.role == "user")
-    assert "plan_file_writable: false" in blocked_text
-    assert "currently denied" in blocked_text
+    assert state.prompt_context["plan_file_writable"] is False
+    assert "exit_plan_mode" not in blocked_text
 
     # Leaving permission plan clears the old owner path and does not leak it to build or conversational plan.
     populate_prompt_context(state=state, metadata={"agent_mode": "build"}, workspace_root=tmp_path, permission_context=PermissionContext(mode="confirm", workspace_root=tmp_path))
@@ -100,6 +101,7 @@ def test_permission_plan_serializes_owner_path_writability_and_clears_on_exit(tm
     exited_text = next(m.content for m in reversed(exited_messages) if m.role == "user")
     assert "<plan_mode>" not in exited_text
     assert str(plan_a) not in exited_text
+    assert all(key not in state.prompt_context for key in ("plan_file_path", "plan_file_exists", "plan_file_writable"))
 
     conv_state = AgentState(user_message="Conversational plan only")
     populate_prompt_context(state=conv_state, metadata={"agent_mode": "plan"}, workspace_root=tmp_path, permission_context=PermissionContext(mode="confirm", workspace_root=tmp_path))

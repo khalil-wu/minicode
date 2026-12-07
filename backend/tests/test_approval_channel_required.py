@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
+from pathlib import Path
 
 from backend.agent.context import ContextBuilder
 from backend.agent.state import AgentState
@@ -68,23 +70,23 @@ class _ReadTool(BaseTool):
         return ToolResult(content="file body", display_summary="read_file ok")
 
 
-def _run(tool: BaseTool, call: ToolCallEvent, *, mode: str) -> list:
+def _run(tool: BaseTool, call: ToolCallEvent, *, mode: str, workspace: Path) -> list:
     async def collect() -> list:
         registry = ToolRegistry()
         registry.register(tool)
-        checker = PermissionChecker(permission_settings_from_config({}))
-        permission = checker.build_context(mode=mode)
+        checker = PermissionChecker(permission_settings_from_config({}), workspace)
+        permission = replace(checker.build_context(mode=mode), workspace_root=workspace)
         events = []
         async for event in execute_tool_batch(
             [call],
             ctx=ContextBuilder(TokenBudget()),
-            state=AgentState(user_message="do it"),
+            state=AgentState(user_message="do it", workspace_root=workspace),
             tool_registry=registry,
             permission_checker=checker,
             approval_handler=None,
             skill_manager=None,
             permission_context=permission,
-            tool_ctx=ToolExecutionContext(permission=permission),
+            tool_ctx=ToolExecutionContext(permission=permission, workspace_root=workspace),
         ):
             events.append(event)
         return events
@@ -92,7 +94,7 @@ def _run(tool: BaseTool, call: ToolCallEvent, *, mode: str) -> list:
     return asyncio.run(collect())
 
 
-def test_mutating_tool_is_refused_when_no_one_can_approve() -> None:
+def test_mutating_tool_is_refused_when_no_one_can_approve(tmp_path) -> None:
     tool = _WriteTool()
     events = _run(
         tool,
@@ -100,6 +102,7 @@ def test_mutating_tool_is_refused_when_no_one_can_approve() -> None:
             id="w1", name="write_file", arguments={"file_path": "a.txt", "content": "x"}
         ),
         mode="confirm",
+        workspace=tmp_path,
     )
 
     results = [event for event in events if event.type == "tool_result"]
@@ -108,7 +111,7 @@ def test_mutating_tool_is_refused_when_no_one_can_approve() -> None:
     assert tool.executed is False, "an unapprovable mutation must not run"
 
 
-def test_bypass_mode_executes_workspace_mutation_without_an_approval_channel() -> None:
+def test_bypass_mode_executes_workspace_mutation_without_an_approval_channel(tmp_path) -> None:
     tool = _WriteTool()
     events = _run(
         tool,
@@ -116,6 +119,7 @@ def test_bypass_mode_executes_workspace_mutation_without_an_approval_channel() -
             id="w2", name="write_file", arguments={"file_path": "a.txt", "content": "x"}
         ),
         mode="bypass",
+        workspace=tmp_path,
     )
 
     results = [event for event in events if event.type == "tool_result"]
@@ -124,12 +128,13 @@ def test_bypass_mode_executes_workspace_mutation_without_an_approval_channel() -
     assert tool.executed is True
 
 
-def test_read_only_tool_keeps_running_without_an_approval_channel() -> None:
+def test_read_only_tool_keeps_running_without_an_approval_channel(tmp_path) -> None:
     tool = _ReadTool()
     events = _run(
         tool,
         ToolCallEvent(id="r1", name="read_file", arguments={"file_path": "a.txt"}),
         mode="confirm",
+        workspace=tmp_path,
     )
 
     results = [event for event in events if event.type == "tool_result"]

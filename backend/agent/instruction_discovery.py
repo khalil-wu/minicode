@@ -357,16 +357,16 @@ def _instruction_candidates(
     project_root_markers: tuple[str, ...],
     project_doc_fallback_filenames: tuple[str, ...],
 ) -> list[tuple[Path, str, str, int]]:
-    """Resolve MiniCode's project instruction hierarchy for a scope."""
+    """Prefer Source AGENTS files; retain MiniCode files as legacy fallbacks."""
     chain = _instruction_scope_chain(scope_dir, project_root_markers)
     candidates: list[tuple[Path, str, str, int]] = []
     for depth, directory in enumerate(chain):
         chosen: Path | None = None
         for candidate in (
-            directory / PROJECT_INSTRUCTIONS_LOCAL_FILENAME,
-            directory / PROJECT_INSTRUCTIONS_FILENAME,
             directory / SHARED_INSTRUCTIONS_OVERRIDE_FILENAME,
             directory / SHARED_INSTRUCTIONS_FILENAME,
+            directory / PROJECT_INSTRUCTIONS_LOCAL_FILENAME,
+            directory / PROJECT_INSTRUCTIONS_FILENAME,
             *(
                 base / filename
                 for filename in project_doc_fallback_filenames

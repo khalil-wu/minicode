@@ -11,6 +11,7 @@ import backend.tools.agent_tools as agent_tools
 import backend.tools.subagent_support as subagent_support
 from backend.services.tool_registry_factory import build_tool_registry as _build_tool_registry
 from backend.artifact.store import ArtifactStore
+from backend.config import AppConfig, LLMSettings
 from backend.tools.agent_tools import TaskTool
 
 
@@ -210,9 +211,14 @@ def test_task_tool_schema_exposes_discovered_custom_agent(monkeypatch):
     assert "Available types:" in agent_type_schema["description"]
 
 
-def test_default_registry_exposes_async_task_and_plan_exit_tools():
-    registry = _build_tool_registry(ArtifactStore(), llm_provider=lambda: object())
-    assert registry.get_tool("task") is not None
-    assert registry.get_tool("task_stop") is not None
-    assert registry.get_tool("task_status") is not None
-    assert registry.get_tool("exit_plan_mode") is not None
+def test_default_registry_exposes_source_collaboration_tools_without_legacy_tasks(tmp_path):
+    artifacts = ArtifactStore(storage_dir=tmp_path / "artifacts")
+    try:
+        registry = _build_tool_registry(artifacts, workspace_root=tmp_path,
+            config=AppConfig(llm=LLMSettings(api_key="", model="source-model")), llm_provider=lambda: object())
+        for name in ("multi_agent_v1__spawn_agent", "send_input", "resume_agent", "multi_agent_v1__wait_agent", "close_agent"):
+            assert registry.get_tool(name) is not None
+        for name in ("task", "task_stop", "task_status", "exit_plan_mode"):
+            assert registry.get_tool(name) is None
+    finally:
+        artifacts.shutdown()

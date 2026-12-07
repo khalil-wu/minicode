@@ -6,6 +6,7 @@ import base64
 from contextlib import asynccontextmanager
 import json
 import os
+import re
 from pathlib import Path
 import secrets
 import shutil
@@ -334,8 +335,15 @@ async def _provider(command):
         tool_outputs = [message for message in body["messages"] if message["role"] == "tool"]
         if body.get("tools") and not tool_outputs:
             delta = {"tool_calls": [{"index": 0, "id": "actual-remote-command", "type": "function", "function": {
-                "name": "run_command", "arguments": json.dumps({"command": command, "yield_time_ms": 60000,
-                    "timeout": 90, "login": False})}}]}
+                "name": "exec_command", "arguments": json.dumps({"cmd": command, "yield_time_ms": 1000,
+                    "login": False})}}]}
+            finish = "tool_calls"
+        elif tool_outputs and "actual remote command survived detach" not in str(tool_outputs[-1].get("content", "")):
+            match = re.search(r"session ID (\d+)", str(tool_outputs[-1].get("content", "")))
+            assert match, tool_outputs[-1]
+            delta = {"tool_calls": [{"index": 0, "id": "actual-remote-stdin", "type": "function", "function": {
+                "name": "write_stdin", "arguments": json.dumps({"session_id": int(match[1]), "chars": "",
+                    "yield_time_ms": 60000, "max_output_tokens": 2000})}}]}
             finish = "tool_calls"
         else:
             delta = {"content": "remote harness completed" if tool_outputs else "Owned fixture title"}

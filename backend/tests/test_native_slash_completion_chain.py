@@ -116,6 +116,30 @@ async def test_goal_completion_follows_real_durable_mutation_without_a_model_adm
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("arguments", ["", " ignored arguments"])
+async def test_source_init_dispatches_exact_prompt_with_original_display_and_owner(native_session, tmp_path, arguments):
+    root = tmp_path / "init-repository"
+    root.mkdir()
+    original = root / "AGENTS.md"
+    original.write_text("Keep the contributor's existing instructions.\n", encoding="utf-8")
+    native_session.conversation_repo.update_workspace_binding(native_session.active_conversation_id, workspace_root=str(root))
+    native_session.session_lifecycle.workspace_root = root
+    entry = next(item for item in get_composer_command_catalog(None, resolve_active_workspace=False) if item["command"] == "init")
+    native_session.command_registry.register_slash("/init", build_slash_command_handler(entry))
+    request = command(native_session, "/init" + arguments)
+    events = await dispatch(native_session, request)
+    native_session.start_agent_run.assert_awaited_once()
+    call = native_session.start_agent_run.await_args
+    assert call.args[0] == entry["template"]
+    assert call.kwargs["metadata"]["display_content"] == request.data["display_content"]
+    assert call.kwargs["metadata"]["user_message_id"] == request.data["user_message_id"]
+    assert call.kwargs["metadata"]["client_command_id"] == request.data["client_command_id"]
+    assert original.read_text() == "Keep the contributor's existing instructions.\n"
+    assert not (root / ".minicode" / "INSTRUCTIONS.md").exists()
+    assert not any(event["command"] in {"init", "user_message"} for event in events)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("content,level", [("/goal pause", "error"), ("/permissions invalid-mode", "warning")])
 async def test_real_handler_refusal_keeps_its_level_without_a_fabricated_model_turn(native_session, content, level):
     events = await dispatch(native_session, command(native_session, content))

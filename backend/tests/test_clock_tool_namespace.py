@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
+import shlex
 from pathlib import Path
 from typing import Any, AsyncIterator
 
@@ -222,7 +224,7 @@ async def test_app_server_turn_dispatches_clock_namespace_and_rejects_unnamespac
     sample_file = tmp_path / "hello.txt"
     sample_file.write_text("clock-parity-check\n", encoding="utf-8")
 
-    # Turn 1: call namespaced clock.curr_time + regular read_file in same turn (no mis-mapping).
+    # Turn 1: call namespaced clock.curr_time and native exec_command together.
     # Turn 2: call un-namespaced curr_time -> must fail with "does not exist".
     llm = _ClockScriptedLLM(
         [
@@ -235,9 +237,10 @@ async def test_app_server_turn_dispatches_clock_namespace_and_rejects_unnamespac
                     native_name="curr_time",
                 ),
                 ToolCallEvent(
-                    id="call_read_file",
-                    name="read_file",
-                    arguments={"file_path": str(sample_file)},
+                    id="call_exec_command",
+                    name="exec_command",
+                    arguments={"cmd": ("Get-Content -LiteralPath '" + str(sample_file).replace("'", "''") + "'"
+                        if os.name == "nt" else "cat -- " + shlex.quote(str(sample_file))), "login": False},
                 ),
             ],
             [],
@@ -279,11 +282,11 @@ async def test_app_server_turn_dispatches_clock_namespace_and_rejects_unnamespac
         )
         assert not any(t.get("type") == "function" and t.get("name") == "curr_time" for t in resp_tools)
 
-        # Verify Turn 1 follow-up request received valid UTC time AND regular read_file succeeded
+        # Verify the follow-up request receives UTC time and the actual native file read.
         t1_followup_results = llm.captured_tool_results[1]
         assert re.search(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC", t1_followup_results["call_clock_ns"])
         assert "does not exist" not in t1_followup_results["call_clock_ns"]
-        assert "clock-parity-check" in t1_followup_results["call_read_file"]
+        assert "clock-parity-check" in t1_followup_results["call_exec_command"]
 
         # Turn 2: bare un-namespaced curr_time must be rejected
         t2 = await rpc.rpc("turn/start", {"threadId": thread_id, "input": [{"type": "text", "text": "bare call"}]})

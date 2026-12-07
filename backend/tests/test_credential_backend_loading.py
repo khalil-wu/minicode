@@ -54,8 +54,10 @@ try:
         permission_context=PermissionContext(mode="confirm", workspace_root=workspace),
         toolset_policy=ToolsetPolicy(code_mode_only=True, environment_count=1),
     )
-    executor = next(schema["function"] for schema in schemas if schema["function"]["name"] == "tool_exec")
-    assert "tools.read_file" in executor["description"]
+    executor = next(schema["function"] for schema in schemas if schema["function"]["name"] == "exec")
+    assert "await tools.name(args)" in executor["description"]
+    assert registry.get_tool("exec_command") is not None
+    assert registry.get_tool("read_file") is None
     assert "keyring" not in sys.modules
 finally:
     artifacts.shutdown()

@@ -33,10 +33,7 @@ from backend.services.code_review_service import review_template_prompt
 
 _REVIEW_PROMPT = review_template_prompt()
 
-_INIT_PROMPT = """Generate a file named .minicode/INSTRUCTIONS.md that serves as a contributor guide for this repository.
-Before writing, check whether .minicode/INSTRUCTIONS.md already exists. If it does, do not overwrite or modify it.
-If the repository has an existing AGENTS.md, CLAUDE.md, or similar agent instruction file, read it first and carry the still-accurate parts across; leave the original file in place.
-Create a concise repository-specific guide with actionable sections for project structure, build/test/development commands, coding conventions, testing, and commit or pull-request guidance. Omit sections that do not apply and do not invent project facts."""
+_INIT_PROMPT = Path(__file__).with_name("source-init-prompt.md").read_text(encoding="utf-8")
 
 
 _BUILTIN_COMMAND_CATALOG: tuple[dict[str, Any], ...] = (
@@ -422,20 +419,6 @@ _COMPOSER_COMMAND_CATALOG: tuple[dict[str, Any], ...] = (
         "availability": _availability(scope="session"),
     },
     {
-        "id": "cmd-agent-editor-local",
-        "name": "agent-editor",
-        "command": "agent-editor",
-        "label": "/agent-editor",
-        "description": "打开智能体编辑器，管理自定义子智能体角色",
-        "template": "/agent-editor",
-        "search_text": "local agent editor custom agents subagent roles 智能体 编辑器 自定义 角色",
-        "type": "local",
-        "kind": "local",
-        "source": "builtin",
-        "enabled": True,
-        "availability": _availability(scope="session"),
-    },
-    {
         "id": "cmd-new-local",
         "name": "new",
         "command": "new",
@@ -632,7 +615,7 @@ _COMPOSER_COMMAND_CATALOG: tuple[dict[str, Any], ...] = (
         "name": "init",
         "command": "init",
         "label": "/init",
-        "description": "分析代码库并生成 .minicode/INSTRUCTIONS.md 项目说明",
+        "description": "生成 AGENTS.md 项目说明",
         "template": _INIT_PROMPT,
         "search_text": "template init instructions agentsmd documentation bootstrap",
         "type": "template",

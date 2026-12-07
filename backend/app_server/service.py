@@ -918,14 +918,12 @@ def _serialize_thread(
     selection = dict(getattr(summary_or_record, "model_selection", {}) or {})
     provider = str(selection.get("provider") or "").strip()
     model = str(selection.get("model") or "").strip()
-    title = str(getattr(summary_or_record, "title", "") or "")
     name = _extract_thread_name(summary_or_record)
     preview = preview_override if preview_override is not None else _extract_thread_preview(summary_or_record)
     updated_sec = _to_unix_sec(getattr(summary_or_record, "updated_at", None))
     recency_raw = getattr(summary_or_record, "content_updated_at", None) or getattr(summary_or_record, "updated_at", None)
     payload: dict[str, Any] = {
         "id": str(summary_or_record.id),
-        "title": title,
         "name": name,
         "preview": preview,
         "cwd": str(getattr(summary_or_record, "execution_cwd", "") or getattr(summary_or_record, "workspace_root", "") or ""),
