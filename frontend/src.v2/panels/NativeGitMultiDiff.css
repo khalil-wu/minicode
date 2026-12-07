@@ -25,7 +25,7 @@
 .mc-native-git-multidiff .monaco-icon-label .label-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mc-native-git-multidiff .monaco-icon-label .label-description { margin-left: 4px; opacity: .7; font-size: 12px; white-space: nowrap; }
 .mc-native-git-multidiff .monaco-icon-label.strikethrough .label-name { text-decoration: line-through; }
-.mc-native-multidiff-title-actions .monaco-action-bar .action-item .action-label { padding: 3px; }
+.mc-native-multidiff-title-actions .monaco-action-bar .action-item .action-label { box-sizing: content-box; padding: 3px; }
 
 /* Native Menu's generated stylesheet uses Workbench variables. The standalone
    theme supplies colors through monaco-component; these installed Modern values

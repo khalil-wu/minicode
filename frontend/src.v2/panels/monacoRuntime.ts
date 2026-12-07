@@ -2,6 +2,7 @@
 // Colorization can happen before the editor and its language workers load.
 // Register the native services used by internal/common/workers.js now; keep
 // the actual editor contributions and language providers on their lazy paths.
+import "./nativeMultiDiffEditorService";
 import "monaco-editor/platform/actionWidget/browser/actionWidget.js";
 import "monaco-editor/editor/common/services/treeViewsDndService.js";
 import "monaco-editor/editor/contrib/codelens/browser/codeLensCache.js";

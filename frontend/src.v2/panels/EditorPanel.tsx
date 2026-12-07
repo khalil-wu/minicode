@@ -4694,7 +4694,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
                   <ChevronDown size={14} aria-hidden="true" />
                 </button>
               )}
-              {activeTab?.gitGraphComparison ? <Suspense fallback={null}><NativeGitMultiDiffTitle comparison={activeTab.gitGraphComparison} /></Suspense> : editorToolbarActions}
+              {activeTab?.gitGraphComparison ? <Suspense fallback={null}><NativeGitMultiDiffTitle comparison={activeTab.gitGraphComparison} onSplit={direction => splitCodeGroup("primary", direction)} /></Suspense> : editorToolbarActions}
             </div>
           )}
         </div>

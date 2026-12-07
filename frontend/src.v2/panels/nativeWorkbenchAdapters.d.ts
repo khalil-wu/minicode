@@ -34,6 +34,7 @@ declare module "monaco-editor/platform/quickinput/browser/quickInputService.js" 
 declare module "monaco-editor/editor/browser/widget/multiDiffEditor/multiDiffEditorWidget.js" {
   export class MultiDiffEditorWidget { constructor(element: HTMLElement, factory: unknown, instantiation: unknown); _widgetImpl: any; _dimension: { set(value: { width: number; height: number }, transaction: undefined): void }; _viewModel: { get(): any; read(reader: any): any; set(value: unknown, transaction: undefined): void }; dispose(): void; }
 }
+declare module "monaco-editor/editor/browser/widget/multiDiffEditor/multiDiffEditorWidgetImpl.js" { export const MultiDiffEditorWidgetImpl: new (...args: any[]) => any; }
 declare module "monaco-editor/editor/browser/widget/multiDiffEditor/diffEditorItemTemplate.js" { export const DiffEditorItemTemplate: new (...args: any[]) => any; }
 declare module "monaco-editor/base/common/observableInternal/reactions/autorun.js" { export const autorun: (compute: (reader: any) => unknown) => { dispose(): void }; }
 declare module "monaco-editor/base/browser/dom.js" {
@@ -56,7 +57,8 @@ declare module "monaco-editor/base/common/observableInternal/observables/derived
 declare module "monaco-editor/platform/list/browser/listService.js" { export const WorkbenchCompressibleObjectTree: new (...args: any[]) => any; export const ListService: new (...args: any[]) => any; export const IListService: unknown; }
 declare module "monaco-editor/platform/actions/common/actions.js" { export const IMenuService: unknown; export const Action2: new (...args: any[]) => any; export const registerAction2: (constructor: new (...args: any[]) => any) => { dispose(): void }; export const MenuRegistry: any; export const MenuId: any; }
 declare module "monaco-editor/platform/actions/common/menuService.js" { export class MenuService { constructor(commands: unknown, keybindings: unknown, storage: unknown); dispose(): void; } }
-declare module "monaco-editor/platform/contextview/browser/contextView.js" { export const IContextMenuService: unknown; }
+declare module "monaco-editor/platform/contextview/browser/contextView.js" { export const IContextMenuService: unknown; export const IContextViewService: unknown; }
+declare module "monaco-editor/platform/contextview/browser/contextViewService.js" { export class ContextViewService { constructor(layout: unknown); dispose(): void; } }
 declare module "monaco-editor/platform/contextview/browser/contextMenuService.js" {
   export class ContextMenuService {
     constructor(telemetry: unknown, notification: unknown, contextView: unknown, keybindings: unknown, menus: unknown, contextKeys: unknown);
@@ -67,6 +69,8 @@ declare module "monaco-editor/platform/contextview/browser/contextMenuService.js
 declare module "monaco-editor/platform/actions/browser/toolbar.js" { export const MenuWorkbenchToolBar: new (...args: any[]) => any; }
 declare module "monaco-editor/platform/actions/browser/menuEntryActionViewItem.js" { export const createActionViewItem: (instantiation: any, action: any, options: any) => any; }
 declare module "monaco-editor/platform/instantiation/common/instantiation.js" { export const createDecorator: (name: string) => unknown; }
+declare module "monaco-editor/platform/instantiation/common/extensions.js" { export const registerSingleton: (id: unknown, constructor: new (...args: any[]) => any, type: number) => void; }
+declare module "monaco-editor/base/common/observableInternal/transaction.js" { export const transaction: (callback: (tx: any) => void) => void; }
 declare module "monaco-editor/platform/contextkey/common/contextkey.js" { export const ContextKeyExpr: any; }
 declare module "monaco-editor/base/common/color.js" { export const Color: any; }
 

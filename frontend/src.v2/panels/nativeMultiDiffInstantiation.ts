@@ -19,6 +19,7 @@ import { DiffEditorOptions } from "monaco-editor/editor/browser/widget/diffEdito
 import { StandaloneServices } from "monaco-editor/editor/standalone/browser/standaloneServices.js";
 import { setHoverDelegateFactory } from "monaco-editor/base/browser/ui/hover/hoverDelegateFactory.js";
 import { WorkbenchHoverDelegate } from "monaco-editor/platform/hover/browser/hover.js";
+import { bindNativeMultiDiffTemplateRatio, type NativeMultiDiffSplitRatio } from "./nativeMultiDiffSplitRatio";
 
 type Instantiation = {
   createInstance<T>(constructor: new (...args: any[]) => T, ...args: unknown[]): T;
@@ -37,10 +38,11 @@ export function bindNativeWorkbenchHoverDelegateFactory() {
   setHoverDelegateFactory((placement, instantHover) => root.createInstance(WorkbenchHoverDelegate, placement, { instantHover }, {}));
 }
 
-export type NativeMultiDiffVariant = "noCards" | "cards";
+export type NativeMultiDiffVariant = "noCards" | "cards" | "noCardsNonCompact";
 export function nativeMultiDiffVariantConfiguration(variant: NativeMultiDiffVariant) {
-  return variant === "cards" ? { classNames: ["multiDiffEditor-compact", "multiDiffEditor-card"], horizontalInsets: { left: 9, right: 9 }, headerHeight: 40, contentBottomPadding: 0 }
-    : { classNames: ["multiDiffEditor-compact"], horizontalInsets: { left: 0, right: 0 }, headerHeight: 32, contentBottomPadding: 8 };
+  return variant === "noCardsNonCompact" ? { classNames: ["multiDiffEditor-standard"], horizontalInsets: { left: 9, right: 9 }, headerHeight: 40, contentBottomPadding: 0, headerClickToCollapse: false }
+    : variant === "cards" ? { classNames: ["multiDiffEditor-compact", "multiDiffEditor-card"], horizontalInsets: { left: 9, right: 9 }, headerHeight: 40, contentBottomPadding: 0, headerClickToCollapse: true }
+    : { classNames: ["multiDiffEditor-compact"], horizontalInsets: { left: 0, right: 0 }, headerHeight: 32, contentBottomPadding: 8, headerClickToCollapse: true };
 }
 function addNativeBinaryPlaceholder(template: any, label: string, variant: NativeMultiDiffVariant, openDiffLabel: string) {
   const configuration = nativeMultiDiffVariantConfiguration(variant);
@@ -105,12 +107,29 @@ function addNativeBinaryPlaceholder(template: any, label: string, variant: Nativ
   }));
 }
 
-function wrapInstantiation(source: Instantiation, binaryLabel: string, variant: NativeMultiDiffVariant, openDiffLabel: string): Instantiation {
+type NativeMultiDiffOptions = { ratio?: NativeMultiDiffSplitRatio; sideBySide?: any; automatic?: any };
+type VariantSource = NativeMultiDiffVariant | { get(): NativeMultiDiffVariant };
+function wrapInstantiation(source: Instantiation, binaryLabel: string, variantSource: VariantSource, openDiffLabel: string, options: NativeMultiDiffOptions): Instantiation {
   return {
     createInstance: <T,>(constructor: new (...args: any[]) => T, ...args: unknown[]) => {
       const result = source.createInstance(constructor, ...args);
       bindNativeWorkbenchHoverDelegateFactory();
-      if (constructor === DiffEditorItemTemplate) addNativeBinaryPlaceholder(result, binaryLabel, variant, openDiffLabel);
+      if (constructor === DiffEditorItemTemplate) {
+        const variant = typeof variantSource === "string" ? variantSource : variantSource.get();
+        const template = result as any;
+        addNativeBinaryPlaceholder(template, binaryLabel, variant, openDiffLabel);
+        if (options.ratio) bindNativeMultiDiffTemplateRatio(template, options.ratio);
+        if (options.sideBySide) {
+          // Installed template's updateOptions merges _optionsOverride on every
+          // data bind; recycling a template must retain the configured view.
+          const updateOptions = template.editor.updateOptions.bind(template.editor);
+          template.editor.updateOptions = (value: any) => updateOptions({ ...value, renderSideBySide: options.sideBySide.get(), useInlineViewWhenSpaceIsLimited: options.automatic?.get() ?? true, hideOriginalLineNumbers: variant !== "noCardsNonCompact" });
+          template._register(autorun(reader => {
+            options.sideBySide.read(reader); options.automatic?.read(reader);
+            if (template._viewModel.read(reader)) template.editor.updateOptions({});
+          }));
+        }
+      }
       // Installed Lwe's option branch, offset 2277660. Monaco's native layout
       // already reads this observable, but its option owner only exposes compact.
       if (constructor === DiffEditorOptions) {
@@ -121,7 +140,7 @@ function wrapInstantiation(source: Instantiation, binaryLabel: string, variant: 
     },
     createChild: (collection, store) => {
       const child = source.createChild(collection, store);
-      const facade = wrapInstantiation(child, binaryLabel, variant, openDiffLabel);
+      const facade = wrapInstantiation(child, binaryLabel, variantSource, openDiffLabel, options);
       collection.set(IInstantiationService, facade);
       return facade;
     },
@@ -130,10 +149,10 @@ function wrapInstantiation(source: Instantiation, binaryLabel: string, variant: 
   };
 }
 
-export function nativeMultiDiffInstantiation(source: Instantiation, binaryLabel: string, variant: NativeMultiDiffVariant = "noCards", openDiffLabel = "Open Diff", collection = new ServiceCollection()): Instantiation {
+export function nativeMultiDiffInstantiation(source: Instantiation, binaryLabel: string, variant: VariantSource = "noCards", openDiffLabel = "Open Diff", collection = new ServiceCollection(), options: NativeMultiDiffOptions = {}): Instantiation {
   bindNativeWorkbenchHoverDelegateFactory();
   const child = source.createChild(collection);
-  const facade = wrapInstantiation(child, binaryLabel, variant, openDiffLabel);
+  const facade = wrapInstantiation(child, binaryLabel, variant, openDiffLabel, options);
   collection.set(IInstantiationService, facade);
   return facade;
 }

@@ -25,6 +25,8 @@ export function defineMiniCodeMonacoTheme(monaco: { editor: { defineTheme: (name
   const useCodeDefaults = appMode === "code" && !appearanceColors[theme] && (!codeThemeId || codeThemeId === "codex");
   // VS Code's default Light Modern and Dark Modern editor surfaces.
   const background = useCodeDefaults ? (isLight ? "#ffffff" : "#1f1f1f") : color("--editor-background");
+  // Installed theme-defaults/themes/light_modern.json foreground mapping.
+  const foreground = useCodeDefaults && isLight ? "#3B3B3B" : color("--editor-foreground");
   const data: editor.IStandaloneThemeData = {
     base: theme === "light" ? "vs" : "vs-dark",
     inherit: false,
@@ -66,7 +68,8 @@ export function defineMiniCodeMonacoTheme(monaco: { editor: { defineTheme: (name
       "editor.background": background,
       // Installed Light Modern/Dark Modern editor-group separators.
       "editorGroup.border": isLight ? "#E5E5E5" : "#FFFFFF17",
-      "editor.foreground": color("--editor-foreground"),
+      ...(useCodeDefaults && isLight ? { foreground, "descriptionForeground": foreground, "icon.foreground": foreground } : {}),
+      "editor.foreground": foreground,
       "editorGhostText.foreground": color("--editor-ghost-foreground"),
       "editorGutter.background": background,
       "editorLineNumber.foreground": color("--editor-line-number"),

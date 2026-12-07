@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type * as Monaco from "monaco-editor";
 import { StandaloneServices, StandaloneCommandService } from "monaco-editor/editor/standalone/browser/standaloneServices.js";
 import { IInstantiationService } from "monaco-editor/platform/instantiation/common/instantiation.js";
-import { MultiDiffEditorWidget } from "monaco-editor/editor/browser/widget/multiDiffEditor/multiDiffEditorWidget.js";
+import type { MultiDiffEditorWidget } from "monaco-editor/editor/browser/widget/multiDiffEditor/multiDiffEditorWidget.js";
 import { ServiceCollection } from "monaco-editor/platform/instantiation/common/serviceCollection.js";
 import { IContextKeyService } from "monaco-editor/platform/contextkey/common/contextkey.js";
 import { createDecorator } from "monaco-editor/platform/instantiation/common/instantiation.js";
@@ -18,7 +18,11 @@ import { configureMiniCodeMonacoWorkers } from "./monacoLanguageServices";
 import { defineMiniCodeMonacoTheme, miniCodeMonacoThemeName } from "./monacoTheme";
 import { NativeMultiDiffViewModel, type NativeDiffDocument } from "./nativeMultiDiffViewModel";
 import { nativeGitComparisonUrl, readNativeGitComparisonFiles, openNativeGitResource, type NativeGitComparison, type NativeGitComparisonFile } from "./nativeGitComparison";
-import { nativeMultiDiffInstantiation, bindNativeMultiDiffNavigation } from "./nativeMultiDiffInstantiation";
+import { nativeMultiDiffInstantiation, nativeMultiDiffVariantConfiguration } from "./nativeMultiDiffInstantiation";
+import { observeNativeMultiDiffConfiguration } from "./nativeMultiDiffConfiguration";
+import { createNativeMultiDiffSplitRatio } from "./nativeMultiDiffSplitRatio";
+import { NativeConfiguredMultiDiffWidget } from "./nativeConfiguredMultiDiffWidget";
+import { autorun } from "monaco-editor/base/common/observableInternal/reactions/autorun.js";
 import "./NativeGitMultiDiff.css";
 
 /** The shipped native virtualized MultiDiff widget and DiffEditorViewModels. */
@@ -57,24 +61,27 @@ export function NativeGitMultiDiff({ comparison }: { comparison: NativeGitCompar
       context.createKey("activeEditor", "multiDiffEditor"); scopedDisposables.push(context);
       const editorService: { activeEditorPane?: NativeMultiDiffController } = {};
       const services = new ServiceCollection([IContextKeyService, context], [nativeMultiDiffEditorServiceId, editorService], [createDecorator("storageService"), nativeMultiDiffStorage]);
-      instantiation = nativeMultiDiffInstantiation(StandaloneServices.get(IInstantiationService), locale === "en-US" ? "Binary file changed" : "二进制文件已更改", "noCards", locale === "en-US" ? "Open Diff" : "打开差异", services);
+      const configuration = observeNativeMultiDiffConfiguration(); scopedDisposables.push(configuration);
+      const ratio = createNativeMultiDiffSplitRatio(configuration.enabled);
+      instantiation = nativeMultiDiffInstantiation(StandaloneServices.get(IInstantiationService), locale === "en-US" ? "Binary file changed" : "二进制文件已更改", configuration.variant, locale === "en-US" ? "Open Diff" : "打开差异", services, { ratio, sideBySide: configuration.sideBySide, automatic: configuration.automatic });
       services.set(ICommandService, new StandaloneCommandService(instantiation));
       const menus = instantiation.createInstance(MenuService); services.set(IMenuService, menus); scopedDisposables.push(menus);
       const viewModel = new NativeMultiDiffViewModel([], instantiation);
       viewModels.push(viewModel);
       const editorElement = document.createElement("div");
-      native = new MultiDiffEditorWidget(editorElement, {
-        headerClickToCollapse: true,
+      const widget = new NativeConfiguredMultiDiffWidget(editorElement, {
+        headerClickToCollapse: nativeMultiDiffVariantConfiguration(configuration.variant.get()).headerClickToCollapse,
         createResourceLabel: createNativeMultiDiffResourceLabel,
         openDiffEditor: (original: Monaco.Uri, modified: Monaco.Uri) => {
           const entry = resources.get(modified.toString()) ?? resources.get(original.toString());
           if (entry && current()) openNativeGitResource({ comparison, file: entry.file, kind: "diff", title: `${(entry.file.old_path || entry.file.path).split("/").at(-1)} ↔ ${entry.file.path.split("/").at(-1)}` });
         },
-      }, instantiation);
-      bindNativeMultiDiffNavigation(native);
+      }, instantiation, configuration.variant.get(), ratio);
+      native = widget;
+      scopedDisposables.push(autorun(reader => widget.setVariant(configuration.variant.read(reader))));
       layout = new NativeMultiDiffWithFileList(host.current, native, editorElement, instantiation, locale === "en-US" ? "Files" : "文件");
       layout.style();
-      const pane: NativeMultiDiffController = { widget: native, layout, viewModel: () => resolved, openFile: uri => {
+      const pane: NativeMultiDiffController = { host: host.current, widget: native, layout, viewModel: () => resolved, openFile: uri => {
         const entry = resources.get(uri.toString());
         if (entry && current()) openNativeGitResource({ comparison, file: entry.file, kind: "file", side: entry.side, title: (entry.side === "old" ? entry.file.old_path || entry.file.path : entry.file.path).split("/").at(-1)! });
       } };

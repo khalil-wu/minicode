@@ -113,7 +113,7 @@ export function EditorGroupPane({ group, tabs, workspace, active, theme, fontSiz
           </button>
         </div>; })}
       </div>
-      <div className="mc-editor-title-actions">{current?.gitGraphComparison ? <Suspense fallback={null}><NativeGitMultiDiffTitle comparison={current.gitGraphComparison} /></Suspense> : <EditorActions compact hideFindButton onAction={runAction}
+      <div className="mc-editor-title-actions">{current?.gitGraphComparison ? <Suspense fallback={null}><NativeGitMultiDiffTitle comparison={current.gitGraphComparison} onSplit={onSplit} /></Suspense> : <EditorActions compact hideFindButton onAction={runAction}
         supportedActions={special === undefined ? ["find", "replace", "gotoLine", "foldAll", "unfoldAll", "format", "definition", "references", "rename"] : []}
         wordWrap={wordWrap} onToggleWordWrap={() => useAppStore.getState().setWorkbenchPreferences({ wordWrap: !wordWrap })}
         minimap={preferences.minimap} showMinimap={special === undefined} onToggleMinimap={() => useAppStore.getState().setWorkbenchPreferences({ minimap: !preferences.minimap })}
