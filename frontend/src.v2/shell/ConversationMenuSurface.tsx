@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { GitBranch, RotateCcw, Trash2 } from "../lib/icons";
+import { GitBranch, RotateCcw } from "../lib/icons";
 import { useI18n } from "../i18n";
 import { ContextMenu } from "../components/ContextMenu";
 import { canOpenThreadWindow, openThreadWindow } from "./threadWindowActions";
@@ -120,9 +120,8 @@ export const ConversationMenuSurface = ({
       ] },
       { label: archived ? tr("取消归档") : tr("归档"), icon: archived ? <RotateCcw size={14} /> : threadMenuIcon("archive"), shortcut: archived ? undefined : threadMenuShortcut(shortcutBindings.archiveThread, "Mod+Shift+A", "A"), onClick: onArchive },
       ...(onDelete ? [{
-        label: tr("删除"),
-        icon: <Trash2 size={14} aria-hidden="true" />,
-        shortcut: formatShortcutForDisplay(shortcutBindings.deleteChat),
+        label: isEn ? "Permanently delete" : "永久删除",
+        icon: threadMenuIcon("delete"),
         danger: true,
         onClick: onDelete,
       }] : []),

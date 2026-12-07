@@ -10,7 +10,7 @@ import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from 'vite
 const { sendClientCommandMock, openWorkspaceFolderMock, showConfirmMock, showPromptMock, desktopBridgeRef } = vi.hoisted(() => ({
   sendClientCommandMock: vi.fn(() => true),
   openWorkspaceFolderMock: vi.fn(async (): Promise<string | null> => 'C:\\OpenedProject'),
-  showConfirmMock: vi.fn(async () => false),
+  showConfirmMock: vi.fn<typeof import('../overlays/DialogService').showConfirm>(async () => false),
   showPromptMock: vi.fn(async (): Promise<string | null> => null),
   desktopBridgeRef: { current: undefined as unknown },
 }))
@@ -522,12 +522,39 @@ describe('ConversationsTab project navigation', () => {
     expect(within(screen.getByRole('region', { name: '工作区 Represented' })).getByText('Existing workspace task')).toBeTruthy()
   })
 
-  it('does not expose session deletion from the conversation menu', () => {
-    const onSetConfirmDialog = vi.fn()
-    render(<ConversationsTab conversationId="conv-represented" onSetConfirmDialog={onSetConfirmDialog} />)
-    fireEvent.click(within(screen.getByRole('region', { name: '工作区 Represented' })).getByRole('button', { name: '会话操作' }))
-    expect(screen.queryByRole('menuitem', { name: '删除' })).toBeNull()
-    expect(onSetConfirmDialog).not.toHaveBeenCalled()
+  it.each([false, true])('opens the sidebar deletion confirmation for the clicked row (accept=%s)', async (accept) => {
+    const { showConfirm } = await vi.importActual<typeof import('../overlays/DialogService')>('../overlays/DialogService')
+    showConfirmMock.mockImplementationOnce(showConfirm)
+    const target = {
+      id: 'delete-target', title: 'Background chat to delete', updatedAt: '2026-08-16T00:00:00.000Z',
+      workspaceRoot: 'C:\\Represented', gitIsolated: true,
+    }
+    useAppStore.setState({
+      appMode: 'code', isConnected: true, draft: 'Preserve the active chat draft',
+      conversations: [...useAppStore.getState().conversations, target],
+    })
+    render(<ConversationsTab conversationId="conv-represented" onSetConfirmDialog={vi.fn()} />)
+    const row = screen.getByRole('button', { name: target.title, exact: true }).closest('[data-session-row="true"]') as HTMLElement
+    const actions = within(row).getByRole('button', { name: '会话操作' })
+    actions.focus()
+    fireEvent.click(actions)
+    await act(async () => fireEvent.click(screen.getByRole('menuitem', { name: '永久删除', exact: true })))
+    const dialog = await screen.findByRole('dialog', { name: '要删除聊天吗？' })
+    expect(within(dialog).getByText('此操作将永久删除该聊天、其子智能体聊天及所有关联的侧边聊天。删除后无法恢复。')).toBeTruthy()
+    const confirm = within(dialog).getByRole('button', { name: '删除', exact: true })
+    expect(document.activeElement).toBe(confirm)
+    expect(sendClientCommandAwaitResult).not.toHaveBeenCalled()
+    await act(async () => fireEvent.click(accept ? confirm : within(dialog).getByRole('button', { name: '取消', exact: true })))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    if (accept) {
+      expect(sendClientCommandAwaitResult).toHaveBeenCalledExactlyOnceWith({
+        type: 'conversation.delete', conversation_id: target.id, cleanup_worktree: true,
+      }, 'conversation.delete')
+    } else {
+      expect(sendClientCommandAwaitResult).not.toHaveBeenCalled()
+      expect(document.activeElement).toBe(actions)
+    }
+    expect(useAppStore.getState()).toMatchObject({ conversationId: 'conv-represented', draft: 'Preserve the active chat draft' })
   })
 
   it('keeps the other chat unchanged while renaming from a project row', async () => {

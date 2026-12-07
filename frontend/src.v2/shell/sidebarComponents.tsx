@@ -94,7 +94,7 @@ export const MenuItem = ({
   </button>
 );
 
-export const threadMenuIcon = (name: "copy" | "local" | "worktree" | "rename" | "archive" | "pin" | "unpin" | "read" | "project" | "project-target" | "remove-project" | "section" | "project-remove" | "project-folder" | "mark-read-all" | "pin-row" | "pin-row-filled" | "new-window") => (
+export const threadMenuIcon = (name: "copy" | "local" | "worktree" | "rename" | "archive" | "delete" | "pin" | "unpin" | "read" | "project" | "project-target" | "remove-project" | "section" | "project-remove" | "project-folder" | "mark-read-all" | "pin-row" | "pin-row-filled" | "new-window") => (
   name === "project-folder"
     ? <Folder size={16} aria-hidden="true" />
     : <span aria-hidden="true" style={{
