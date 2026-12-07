@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Callable
+from contextlib import aclosing
 from dataclasses import dataclass
 from typing import Any
 
@@ -131,12 +132,11 @@ async def project_tool_transition(
     and releases stream diagnostics in one place.
     """
 
-    events = execution.events
     try:
-        async for event in events:
-            yield event
+        async with aclosing(execution.events) as events:
+            async for event in events:
+                yield event
     finally:
-        await events.aclose()
         cancel_remaining()
 
 

@@ -5,11 +5,14 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
 
 from backend.sandbox.policy import SandboxEnforcement
 from backend.workspace import delivery, executor_delivery
+from backend.workspace.api import create_workspace_router
 from backend.workspace.delivery import GitDeliveryRequest
+from backend.workspace.trust import trust_created_task_directory
 
 
 async def git(root: Path, *args: str, allow_failure=False):
@@ -38,6 +41,40 @@ async def repository(tmp_path: Path):
     await git(tmp_path, "init", "--bare", "-b", "main", str(remote))
     await git(root, "remote", "add", "origin", str(remote))
     return root, remote
+
+
+@pytest.mark.asyncio
+async def test_graph_log_returns_the_full_message_for_the_commit_on_each_page(tmp_path):
+    root, _ = await repository(tmp_path)
+    trust_created_task_directory(root)
+    parent, _, _ = await git(root, "rev-parse", "HEAD")
+    message = "Graph release\n\n  保留缩进\x1e和\x1f\n\nSigned-off-by: Reviewer <test@example.invalid>\n"
+    message_file = tmp_path / "message.txt"
+    message_file.write_text(message + "\n", encoding="utf-8")
+    await git(root, "commit", "--no-gpg-sign", "--allow-empty", "--cleanup=verbatim", "-F", str(message_file))
+    full_hash, _, _ = await git(root, "rev-parse", "HEAD")
+    await git(root, "tag", "graph-v1")
+    await git(root, "config", "i18n.logOutputEncoding", "ISO-8859-1")
+
+    app = FastAPI()
+    app.include_router(create_workspace_router())
+    params = {"workspace_root": str(root), "limit": 1}
+    with TestClient(app) as client:
+        first = client.get("/api/workspace/git/log", params=params)
+        second = client.get("/api/workspace/git/log", params={**params, "skip": 1})
+
+    assert first.status_code == second.status_code == 200
+    latest, previous = first.json(), second.json()
+    assert latest["has_more"] is True
+    assert previous["has_more"] is False
+    assert [entry["hash"] for entry in latest["commits"]] == [full_hash]
+    assert [entry["hash"] for entry in previous["commits"]] == [parent]
+    head = latest["commits"][0]
+    assert head["parents"] == [parent]
+    assert head["subject"] == "Graph release"
+    assert "tag: graph-v1" in head["refs"]
+    assert head.get("message") == message
+    assert previous["commits"][0]["message"] == "base.txt"
 
 
 @pytest.mark.asyncio

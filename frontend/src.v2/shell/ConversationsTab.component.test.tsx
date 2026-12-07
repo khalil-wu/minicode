@@ -493,16 +493,37 @@ describe('ConversationsTab project navigation', () => {
     const confirm = within(dialog).getByRole('button', { name: '删除', exact: true })
     expect(document.activeElement).toBe(confirm)
     expect(sendClientCommandAwaitResult).not.toHaveBeenCalled()
-    await act(async () => fireEvent.click(accept ? confirm : within(dialog).getByRole('button', { name: '取消', exact: true })))
-    expect(screen.queryByRole('dialog')).toBeNull()
+    const cancel = within(dialog).getByRole('button', { name: '取消', exact: true })
     if (accept) {
-      expect(sendClientCommandAwaitResult).toHaveBeenCalledExactlyOnceWith({
-        type: 'conversation.delete', conversation_id: target.id, cleanup_worktree: true,
-      }, 'conversation.delete')
+      let reply!: (result: Awaited<ReturnType<typeof sendClientCommandAwaitResult>>) => void
+      vi.mocked(sendClientCommandAwaitResult).mockReturnValueOnce(new Promise(resolve => { reply = resolve }))
+      await act(async () => fireEvent.click(confirm))
+      const command = { type: 'conversation.delete', conversation_id: target.id, cleanup_worktree: true }
+      expect(sendClientCommandAwaitResult).toHaveBeenCalledExactlyOnceWith(command, 'conversation.delete')
+      expect(screen.getByRole('dialog')).toBe(dialog)
+      expect(confirm.getAttribute('aria-busy')).toBe('true')
+      expect(cancel.hasAttribute('disabled')).toBe(true)
+      fireEvent.click(confirm)
+      fireEvent.click(cancel)
+      fireEvent.keyDown(dialog, { key: 'Escape' })
+      expect(screen.getByRole('dialog')).toBe(dialog)
+      expect(sendClientCommandAwaitResult).toHaveBeenCalledTimes(1)
+
+      await act(async () => reply({ type: 'command.result', command: 'conversation.delete', level: 'error',
+        message: 'A resource is still closing.' }))
+      expect(pushToast).toHaveBeenCalledWith('A resource is still closing.', 'error', 6000)
+      expect(screen.getByRole('dialog')).toBe(dialog)
+      expect(confirm.hasAttribute('disabled')).toBe(false)
+      await act(async () => fireEvent.click(confirm))
+      expect(sendClientCommandAwaitResult).toHaveBeenCalledTimes(2)
+      expect(sendClientCommandAwaitResult).toHaveBeenLastCalledWith(command, 'conversation.delete')
+      expect(pushToast).toHaveBeenCalledWith('聊天已删除', 'success')
     } else {
+      await act(async () => fireEvent.click(cancel))
       expect(sendClientCommandAwaitResult).not.toHaveBeenCalled()
       expect(document.activeElement).toBe(actions)
     }
+    expect(screen.queryByRole('dialog')).toBeNull()
     expect(useAppStore.getState()).toMatchObject({ conversationId: 'conv-represented', draft: 'Preserve the active chat draft' })
   })
 

@@ -10,6 +10,9 @@ vi.mock("../overlays/DialogService", () => ({ showConfirm: transport.confirm, sh
 vi.mock("./NativeScmInput", () => ({ NativeScmInput: ({ value, label, onChange, onAccept }: { value: string; label: string; onChange: (value: string) => void; onAccept: () => void }) =>
   <textarea aria-label={label} value={value} onChange={event => onChange(event.target.value)} onKeyDown={event => { if (event.ctrlKey && event.key === "Enter") onAccept(); }} /> }));
 const root = "/native-scm";
+const firstHash = "a".repeat(40);
+const secondHash = "b".repeat(40);
+const secondMessage = "Second commit\n\n保留第二段和换行\n\nSigned-off-by: Lin <lin@example.invalid>";
 const baseline = { is_git_repo: true, branch: "feature", repo_root: root, remotes: ["origin"], upstream: "origin/feature", upstream_remote: "origin", upstream_branch: "feature",
   commits: [{ hash: "head", subject: "Latest" }], detached: false, has_changes: true, staged_count: 1, modified_count: 0, untracked_count: 0,
   ahead: 0, behind: 0, conflicts: [], preferences: { always_force_push: false, create_draft_pull_requests: true },
@@ -28,8 +31,8 @@ beforeEach(() => {
     const url = new URL(String(input));
     if (init?.method === "POST") { const payload = JSON.parse(String(init.body)); posted.push(payload); return reply(payload); }
     if (url.pathname.endsWith("/git/log")) return new Response(JSON.stringify({ commits: [
-      { hash: "full-a", short_hash: "a", parents: ["full-b"], author: "Ada", relative_date: "today", subject: "First commit", refs: ["feature"] },
-      { hash: "full-b", short_hash: "b", parents: [], author: "Lin", relative_date: "yesterday", subject: "Second commit", refs: [] },
+      { hash: firstHash, short_hash: "aaaaaaa", parents: [secondHash], author: "Ada", relative_date: "today", subject: "First commit", message: "First commit", refs: ["feature"] },
+      { hash: secondHash, short_hash: "bbbbbbb", parents: [], author: "Lin", relative_date: "yesterday", subject: "Second commit", message: secondMessage, refs: [] },
     ], has_more: false, tags: [] }));
     return new Response(JSON.stringify(status));
   }));
@@ -114,6 +117,30 @@ describe("native SCM actions and graph", () => {
     fireEvent.contextMenu(first, { clientX: 20, clientY: 40 });
     fireEvent.click(screen.getByRole("menuitem", { name: "挑选提交", exact: true }));
     await waitFor(() => expect(posted).toHaveLength(1));
-    expect(posted[0]).toMatchObject({ action: "cherry_pick", commit_hash: "full-a" });
+    expect(posted[0]).toMatchObject({ action: "cherry_pick", commit_hash: firstHash });
+  });
+
+  it("copies the full hash and message from the context menu's commit", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const originalClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    try {
+      mount();
+      const first = await screen.findByRole("option", { name: /First commit/ });
+      const second = screen.getByRole("option", { name: /Second commit/ });
+      act(() => second.focus());
+      fireEvent.contextMenu(first, { clientX: 20, clientY: 40 });
+      fireEvent.click(screen.getByRole("menuitem", { name: "复制提交哈希" }));
+      expect(writeText).toHaveBeenNthCalledWith(1, firstHash);
+
+      act(() => second.focus());
+      fireEvent.keyDown(second, { key: "F10", shiftKey: true });
+      fireEvent.click(screen.getByRole("menuitem", { name: "复制提交消息" }));
+      expect(writeText).toHaveBeenNthCalledWith(2, secondMessage);
+      expect(posted).toEqual([]);
+    } finally {
+      if (originalClipboard) Object.defineProperty(navigator, "clipboard", originalClipboard);
+      else Reflect.deleteProperty(navigator, "clipboard");
+    }
   });
 });

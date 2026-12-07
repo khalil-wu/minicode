@@ -6603,9 +6603,6 @@ async def handle_context_ledger(session: "WebSocketSession", data: dict[str, Any
 
 HANDLERS: dict[str, Any] = {
     "conversation.create": handle_conversation_create,
-    "conversation.clone": handle_conversation_clone,
-    "conversation.merge": handle_conversation_merge,
-    "conversation.export": handle_conversation_export,
     "conversation.switch": handle_conversation_switch,
     "conversation.list": handle_conversation_list,
     "conversation.rename": handle_conversation_rename,

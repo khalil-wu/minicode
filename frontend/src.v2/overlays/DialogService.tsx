@@ -44,7 +44,7 @@ interface ConfirmOptions {
   initialFocus?: "cancel" | "confirm" | "dismiss";
   subscribe?: (listener: () => void) => () => void;
   resolveOptions?: () => ConfirmOptions;
-  onConfirm?: () => Promise<string | null | void> | string | null | void;
+  onConfirm?: () => Promise<string | false | null | void> | string | false | null | void;
 }
 
 interface PromptOptions {
@@ -217,6 +217,7 @@ const ConfirmDialog = ({
           pendingRef.current = false;
           if (!mountedRef.current) return;
           setPending(false);
+          if (failure === false) return;
           if (typeof failure === "string" && failure.trim()) {
             setError(failure);
             return;

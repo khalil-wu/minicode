@@ -1183,6 +1183,8 @@ export const ConversationsTab = memo(function ConversationsTab({
     const isEn = locale === "en-US";
     const target = useAppStore.getState().conversations.find((conversation) => conversation.id === id);
     if (!target) return;
+    const failureMessage = isEn ? "Couldn't delete the chat. Try again." : "无法删除聊天。请重试。";
+    let deletionWarning: string | undefined;
     const confirmed = await showConfirm({
       title: isEn ? "Delete chat?" : "要删除聊天吗？",
       message: isEn
@@ -1192,40 +1194,35 @@ export const ConversationsTab = memo(function ConversationsTab({
       cancelLabel: tr("取消"),
       danger: true,
       initialFocus: "confirm",
+      onConfirm: async () => {
+        try {
+          const result = await wsOutbox.sendClientCommandAwaitResult({
+            type: "conversation.delete",
+            conversation_id: id,
+            cleanup_worktree: Boolean(target.gitIsolated),
+          }, "conversation.delete");
+          const deleted = result.data?.deleted;
+          if (!wsOutbox.commandResultSucceeded(result) || deleted === false || (result.level === "warning" && deleted !== true)) {
+            pushToast(result.message || failureMessage, "error", 6000);
+            return false;
+          }
+          if (result.data?.attached_deletion_incomplete
+            || (Array.isArray(result.data?.failed_attached_ids) && result.data.failed_attached_ids.length > 0)) {
+            deletionWarning = isEn
+              ? "The chat was deleted, but some attached chats could not be deleted."
+              : "聊天已删除，但部分关联聊天未能删除。";
+          } else if (result.level === "warning") {
+            deletionWarning = result.message;
+          }
+        } catch (error) {
+          pushToast(error instanceof Error ? error.message : failureMessage, "error", 6000);
+          return false;
+        }
+      },
     });
     if (!confirmed) return;
-    const failureMessage = isEn ? "Couldn't delete the chat. Try again." : "无法删除聊天。请重试。";
-    try {
-      const result = await wsOutbox.sendClientCommandAwaitResult(
-        {
-          type: "conversation.delete",
-          conversation_id: id,
-          cleanup_worktree: Boolean(target.gitIsolated),
-        },
-        "conversation.delete",
-      );
-      if (!wsOutbox.commandResultSucceeded(result)) {
-        pushToast(result.message || failureMessage, "error", 6000);
-        return;
-      }
-      const partialFailed = Boolean(
-        result.data?.attached_deletion_incomplete
-        || (Array.isArray(result.data?.failed_attached_ids) && result.data.failed_attached_ids.length > 0),
-      );
-      if (partialFailed) {
-        pushToast(
-          isEn
-            ? "Main chat deleted, but some attached subagent or side chat records could not be deleted. Refresh or clean them up manually."
-            : "主聊天已删除，但部分关联子代理或侧边聊天未能完全删除（attachedThreadDeletionIncomplete），请刷新后检查清理。",
-          "warning",
-          7000,
-        );
-      } else {
-        pushToast(isEn ? "Chat deleted" : "聊天已删除", "success");
-      }
-    } catch (error) {
-      pushToast(error instanceof Error ? error.message : failureMessage, "error", 6000);
-    }
+    if (deletionWarning) pushToast(deletionWarning, "warning", 7000);
+    else pushToast(isEn ? "Chat deleted" : "聊天已删除", "success");
   }, [locale, tr]);
 
   const handleSwitch = useCallback((id: string, rowId: string) => {

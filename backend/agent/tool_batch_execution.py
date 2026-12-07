@@ -76,6 +76,7 @@ from backend.async_cleanup import (
     cancel_and_drain,
     cancel_and_drain_receipt,
 )
+from backend.atomic_io import await_task_despite_cancellation
 from backend.llm.base import ToolCallEvent
 from backend.permissions.checker import PermissionChecker
 from backend.permissions.context import (
@@ -1759,13 +1760,21 @@ async def _flush_queue(
                 # coroutine's own finally (metadata restore, checkpoint cleanup)
                 # may not run before the frame is gone — orphaned subprocess /
                 # file handles and "Task was destroyed but it is pending!".
+                cleanup_cancellation = None
                 if pending:
-                    batch_cleanup = await cancel_and_drain_receipt(
+                    cleanup = asyncio.create_task(cancel_and_drain_receipt(
                         pending,
                         timeout=0.5,
                         label="tool batch cleanup",
                         owner=tool_ctx.pending_cleanup_tasks,
-                    )
+                    ))
+                    # Retain this single bounded drain until its per-call
+                    # receipts can be stored, then propagate any interruption.
+                    try:
+                        batch_cleanup = await asyncio.shield(cleanup)
+                    except asyncio.CancelledError as exc:
+                        cleanup_cancellation = exc
+                        batch_cleanup = await await_task_despite_cancellation(cleanup)
                     for task, tc in pending.items():
                         _bind_parallel_cleanup_receipt(
                             tc,
@@ -1799,6 +1808,8 @@ async def _flush_queue(
                     if saved is not None:
                         name, result, scope = saved
                         ctx.append_tool_result(history_call.id, name, result, **scope)
+                if cleanup_cancellation is not None:
+                    raise cleanup_cancellation
 
         else:
             for tc in batch:
