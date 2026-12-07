@@ -13,8 +13,9 @@ class _RecordingSkillExecutor:
         *,
         max_chars: int | None = None,
         context_window_tokens: int | None = None,
+        include_skills_usage_instructions: bool = True,
     ) -> str:
-        del max_chars, context_window_tokens
+        del max_chars, context_window_tokens, include_skills_usage_instructions
         self.flavors.append("minicode")
         return "catalog:minicode"
 

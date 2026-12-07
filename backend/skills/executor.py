@@ -28,7 +28,8 @@ def utf8_prefix(value: str, maximum: int) -> str:
     return encoded[:end].decode("utf-8")
 
 
-def _render_source_host_catalog(metas: list[SkillMeta], *, limit: int, token_budget: bool) -> str:
+def _render_source_host_catalog(metas: list[SkillMeta], *, limit: int, token_budget: bool,
+                                include_usage: bool) -> str:
     rank = {"builtin": 0, "managed": 1, "workspace": 2, "user": 3, "plugin": 4}
     metas = sorted(metas, key=lambda meta: (rank.get(meta.source_level, 4), meta.name, str(meta.source_path)))
     paths = [str(meta.source_path).replace("\\", "/") for meta in metas]
@@ -88,11 +89,14 @@ def _render_source_host_catalog(metas: list[SkillMeta], *, limit: int, token_bud
     lines = ["## Skills", alias_intro if aliased else plain_intro]
     if aliased:
         lines.extend(["### Skill roots", *root_lines])
-    lines.extend(["### Available skills", *rendered, "### How to use skills", alias_suffix if aliased else plain_suffix])
+    lines.extend(["### Available skills", *rendered])
+    if include_usage:
+        lines.extend(["### How to use skills", alias_suffix if aliased else plain_suffix])
     return "\n" + "\n".join(lines) + "\n"
 
 
-def _render_source_environment_catalog(metas, catalog, *, limit, token_budget, unified_catalog=None):
+def _render_source_environment_catalog(metas, catalog, *, limit, token_budget, unified_catalog=None,
+                                       include_usage=True):
     cost = (lambda value: (len(value.encode("utf-8")) + 3) // 4) if token_budget else len
     rows = [(meta.name, meta.description, "file", str(meta.source_path).replace("\\", "/")) for meta in metas]
     if unified_catalog is not None:
@@ -169,10 +173,12 @@ def _render_source_environment_catalog(metas, catalog, *, limit, token_budget, u
     sections = ["## Skills", alias_intro if aliased else plain_intro]
     if aliased:
         sections.extend(["### Skill roots", *root_lines])
-    sections.extend(["### Available skills", *rendered, "### How to use skills"])
-    if aliased:
-        sections.append(alias_instruction)
-    sections.append(_SOURCE_MESSAGES["SKILLS_HOW_TO_USE_WITH_SOURCE_LOCATORS"])
+    sections.extend(["### Available skills", *rendered])
+    if include_usage:
+        sections.append("### How to use skills")
+        if aliased:
+            sections.append(alias_instruction)
+        sections.append(_SOURCE_MESSAGES["SKILLS_HOW_TO_USE_WITH_SOURCE_LOCATORS"])
     return "\n" + "\n".join(sections) + "\n"
 
 
@@ -187,6 +193,7 @@ class SkillExecutor:
         max_chars: int | None = None,
         *,
         context_window_tokens: int | None = None,
+        include_skills_usage_instructions: bool = True,
     ) -> str:
         """Render Source host metadata separately from its full usage policy."""
         metas = [meta for meta in self._manager.list_metas() if meta.allow_implicit_invocation]
@@ -215,8 +222,10 @@ class SkillExecutor:
                 limit=limit,
                 token_budget=token_budget,
                 unified_catalog=unified_catalog,
+                include_usage=include_skills_usage_instructions,
             )
-        return _render_source_host_catalog(metas, limit=limit, token_budget=token_budget)
+        return _render_source_host_catalog(metas, limit=limit, token_budget=token_budget,
+                                           include_usage=include_skills_usage_instructions)
 
 
 

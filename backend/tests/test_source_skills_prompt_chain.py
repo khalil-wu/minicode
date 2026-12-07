@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from dataclasses import replace
 from pathlib import Path
 import json
@@ -59,6 +60,90 @@ def test_catalog_roots_aliases_utf8_budget_and_complete_main_agent_policy(tmp_pa
     assert "Do not delegate reading, summarizing, or interpreting skill instructions to a subagent" in text
     assert "continue until EOF" in text
     assert utf8_prefix("é🙂汉" * 4000, 8000).encode("utf-8") == ("é🙂汉" * 4000).encode("utf-8")[:7998]
+
+
+def test_native_usage_opt_out_keeps_host_aliases_and_selected_skill_bytes(tmp_path, monkeypatch):
+    root = tmp_path / ("long-root-" * 12)
+    for index in range(25):
+        skill(root, f"skill-{index}", "Original required source body.")
+    manager = manager_for(root, monkeypatch, ConfigLayerStack(()))
+    executor = SkillExecutor(manager)
+    full = executor.build_layer1_summary(context_window_tokens=100_000)
+    catalog = executor.build_layer1_summary(context_window_tokens=100_000,
+                                           include_skills_usage_instructions=False)
+    assert catalog == full.split("### How to use skills", 1)[0]
+    assert "### Skill roots" in catalog and "r0/skill-" in catalog
+    assert "main agent must read" not in catalog
+    assert manager.load_skill_payload("skill-0")["content"] == (root / "skill-0/SKILL.md").read_text()
+
+
+def test_native_usage_opt_out_keeps_executor_package_aliases_and_read_authority(tmp_path, monkeypatch):
+    from backend.skills.environment_catalog import ExecutorCapabilityRoot, ExecutorRootDiscovery, ExecutorSkillCatalog
+
+    manager = manager_for(tmp_path, monkeypatch, ConfigLayerStack(()))
+    root = ExecutorCapabilityRoot("selected", "remote", "file:///executor/" + "long-root-" * 12,
+                                  None, None, "linux", True, False)
+    document = "---\nname: remote-workflow\ndescription: Read the original executor workflow.\n---\nOriginal executor body."
+    catalog = ExecutorSkillCatalog((ExecutorRootDiscovery(root, {"skills": [
+        {"instructions": {"path": root.path + f"/skill-{index}/SKILL.md",
+                           "contents": document.replace("remote-workflow", f"remote-workflow-{index}")}}
+        for index in range(25)
+    ]}),))
+    manager.attach_executor_catalog(catalog)
+    executor = SkillExecutor(manager)
+    full = executor.build_layer1_summary(context_window_tokens=100_000)
+    names_only = executor.build_layer1_summary(context_window_tokens=100_000,
+                                               include_skills_usage_instructions=False)
+    assert names_only == full.split("### How to use skills", 1)[0]
+    assert "### Skill roots" in names_only and "executor package: e0/skill-" in names_only
+    assert "Pass short package locators directly to `skills.read`" not in names_only
+    entry = catalog.entries[0]
+    assert asyncio.run(catalog.read(entry.package))[2] == document.replace("remote-workflow", "remote-workflow-0")
+
+
+def test_active_model_snapshot_changes_skill_usage_and_resolved_window_after_cold_reload(tmp_path, monkeypatch):
+    root = tmp_path / "skills"
+    target = skill(root, "source-workflow")
+    description = "source-description-" * 45
+    target.write_text(f"---\nname: source-workflow\ndescription: {description}\n---\nOriginal body.")
+    manager = manager_for(root, monkeypatch, ConfigLayerStack(()))
+    model = ModelDefinition("custom", "parent", "parent", "openai-responses", "http://model-fixture",
+                            context_window=10_000, extra={"effective_context_window_percent": 50,
+                                                         "include_skills_usage_instructions": False})
+    ctx, _ = guardian_context(tmp_path, model_info=model)
+    builder = ContextBuilder(llm=ctx.llm, workspace_root=tmp_path, skill_executor=SkillExecutor(manager))
+    builder._tool_execution_context = ctx
+    builder.bind_context_window_model(ctx.model_execution)
+    state = AgentState(user_message="Inspect available skills.", workspace_root=tmp_path)
+
+    def emitted_catalog(messages):
+        return next(message.content for message in messages if "<skills_instructions>" in message.content)
+
+    first = emitted_catalog(asyncio.run(builder.build(state.user_message, state)))
+    admitted_ids = [(dict(message.accepted_input or {}), message.timestamp_ms)
+                    for message in builder._history if message.is_user_input]
+    assert "source-workflow" in first and "### How to use skills" not in first
+    assert description not in first
+    # Native world-state catalog refresh reads the newly resolved step model,
+    # including a max-window fallback, even when its slug has not changed.
+    ctx.model_execution = replace(ctx.model_execution, model_info=replace(model, context_window=0,
+        max_context_window=400_000, extra={"effective_context_window_percent": 50,
+                                         "include_skills_usage_instructions": True}))
+    builder.bind_context_window_model(ctx.model_execution)
+    second = emitted_catalog(asyncio.run(builder.build(state)))
+    assert description in second and "### How to use skills" in second
+    assert "main agent must read each required instruction or reference file itself" in second
+    snapshot = builder.export_snapshot()
+    ctx.model_execution = replace(ctx.model_execution, model_info=replace(model, extra={}))
+    restored = ContextBuilder(llm=ctx.llm, workspace_root=tmp_path, skill_executor=SkillExecutor(manager))
+    restored.load_snapshot(snapshot)
+    restored._tool_execution_context = ctx
+    restored.bind_context_window_model(ctx.model_execution)
+    cold_catalog = emitted_catalog(asyncio.run(restored.build(state)))
+    assert "source-workflow" in cold_catalog and "### How to use skills" not in cold_catalog
+    users = [message for message in restored._history if message.is_user_input]
+    assert [(dict(message.accepted_input or {}), message.timestamp_ms) for message in users] == admitted_ids
+    assert len(users) == 1 and users[0].content.endswith(state.user_message)
 
 
 def test_agent_plugin_schema_to_snapshot_direct_children_and_actual_skill_payload_limit(tmp_path, monkeypatch):

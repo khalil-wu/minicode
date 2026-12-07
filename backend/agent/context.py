@@ -1828,16 +1828,30 @@ class ContextBuilder:
 
             executor = SkillExecutor(self._skill_manager)
         build_catalog = getattr(executor, "build_layer1_summary", None)
+        model_info = self._captured_prompt_model_info()
+        # ext/skills/world_state_catalogs.rs budgets metadata from the resolved
+        # model window before its usable share, independently of usage wording.
+        window = (self._model_context_window_config.resolved_context_window(self._llm, model_info)
+                  if model_info is not None else self._budget.total)
+        include_usage = (model_info.extra.get("include_skills_usage_instructions", False) is True
+                         if model_info is not None else True)
         return (
             str(
                 build_catalog(
-                    context_window_tokens=self._budget.total,
+                    context_window_tokens=window,
+                    include_skills_usage_instructions=include_usage,
                 )
                 or ""
             )
             if callable(build_catalog)
             else ""
         )
+
+    def _captured_prompt_model_info(self) -> Any:
+        context = self._tool_execution_context
+        if context is not None and context.model_execution is not None:
+            return context.model_execution.model_info
+        return self._context_window_model_info
 
     def _captured_prompt_model_messages(self) -> tuple[Any, bool]:
         context = self._tool_execution_context
