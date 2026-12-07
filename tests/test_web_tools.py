@@ -242,11 +242,12 @@ def test_tool_result_context_string_with_web_fields() -> None:
         artifact_id="art_123",
     )
     ctx = result.to_context_string()
-    assert "[evidence: fetched, extraction: ok]" in ctx
+    assert result.evidence_type == "fetched" and result.extraction_status == "ok"
+    assert "[evidence:" not in ctx
     assert "Source: https://example.com/weather" in ctx
     assert "--- content preview ---" in ctx
     assert "北京 18.3℃" in ctx
-    assert "art_123" in ctx
+    assert result.artifact_id == "art_123" and "read_artifact" not in ctx
 
 
 def test_tool_result_context_string_failed_extraction() -> None:
@@ -258,9 +259,8 @@ def test_tool_result_context_string_failed_extraction() -> None:
         evidence_type="fetched",
     )
     ctx = result.to_context_string()
-    assert "status: error" in ctx
-    assert "evidence: fetched" in ctx
-    assert "extraction: failed" in ctx
+    assert "抓取失败: timeout" in ctx
+    assert result.is_error and result.evidence_type == "fetched" and result.extraction_status == "failed"
     assert "Source: https://example.com/broken" in ctx
 
 

@@ -12,7 +12,7 @@ import os
 import re
 import time
 from copy import copy, deepcopy
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, replace
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -76,10 +76,6 @@ from backend.agent.prompting import (
     summarize_prompt_sections,
 )
 from backend.agent.prompt_cache import prompt_cache_usage_stats
-from backend.agent.tool_result_persistence import (
-    persist_tool_result,
-    try_persist_tool_result,
-)
 from backend.tools.base import ToolResult
 from backend.tools.untrusted import wrap_untrusted_content
 from backend.agent.codex_prompts import (
@@ -268,8 +264,6 @@ def clone_context_builder(builder: "ContextBuilder", *, copy_history: bool = Tru
         "_last_prompt_section_summary",
         "_baseline_conditional_rules",
         "_pending_turn_conditional_rules",
-        "_tool_result_budget_seen_ids",
-        "_tool_result_budget_replacements",
         "_invoked_skill_payloads",
         "_consecutive_autocompact_failures",
         "_context_window_state",
@@ -576,14 +570,6 @@ POST_COMPACT_MAX_TOKENS_PER_FILE = 5_000
 # budget.
 COMPACTION_SUMMARY_MAX_OUTPUT_TOKENS = 20_000
 
-@dataclass(frozen=True, slots=True)
-class _ToolResultBudgetCandidate:
-    index: int
-    tool_call_id: str
-    tool_name: str
-    content: str
-    size: int
-
 # Bounded additional_context tool output naming (`codex-rs/context-fragments`).
 ADDITIONAL_CONTEXT_TOOL_NAMESPACE = "agent"
 _MAX_ADDITIONAL_CONTEXT_TOOL_NAME_CHARS = 128
@@ -599,13 +585,6 @@ def _derive_additional_context_tool_name(
     derived = f"additional_context_{clean}" if clean else "additional_context"
     return derived[:_MAX_ADDITIONAL_CONTEXT_TOOL_NAME_CHARS]
 
-
-# Per-message tool result budget: when a single user message's tool_result
-# blocks together exceed this many characters, the largest fresh results are
-# persisted to disk and replaced with previews. Each message is
-# evaluated independently — a 50K result in one message and a 50K result in
-# another are both under budget and untouched.
-PER_MESSAGE_TOOL_RESULT_BUDGET_CHARS = 200_000
 
 RUNTIME_CONTEXT_STRIP_KEEP_RECENT_USER_TURNS = 1
 TIME_BASED_MICROCOMPACT_CLEARED_MESSAGE = "[Old tool result content cleared]"
@@ -1054,13 +1033,6 @@ class ContextBuilder:
         self._project_doc_max_bytes: int | None = None
         self._project_instructions_trusted: bool = True
         self._project_instruction_directories: tuple[Path, ...] = ()
-        # Freeze each aggregate tool-result budget decision by
-        # tool-use ID. A result already sent inline must never be replaced on a
-        # later turn merely because newer results pushed the same wire message
-        # over budget; doing so would rewrite an established prompt-cache
-        # prefix. Persisted previews are retained verbatim for re-application.
-        self._tool_result_budget_seen_ids: set[str] = set()
-        self._tool_result_budget_replacements: dict[str, str] = {}
         # Keep exact invoked-skill content outside ordinary
         # transcript compaction and restores it after resume/compaction.
         self._invoked_skill_payloads: dict[str, dict[str, str]] = {}
@@ -2075,7 +2047,6 @@ class ContextBuilder:
         self._history_store.ensure_timestamps()
         if allow_time_based_microcompact and not self.auto_compaction_disabled:
             self.maybe_time_based_microcompact(active_state)
-        self._enforce_per_message_tool_budget()
 
         workspace_root = self._workspace_root_for_state(active_state)
         await self._ensure_environment_project_instructions()
@@ -3090,7 +3061,6 @@ class ContextBuilder:
         self._last_actual_prompt_tokens = 0
         self._last_estimated_prompt_tokens = 0
         self._invalidate_context_window_usage()
-        self._reconstruct_tool_result_budget_state()
         reset_cache_editing = getattr(self._llm, "reset_prompt_cache_editing", None)
         if callable(reset_cache_editing):
             reset_cache_editing(conversation_id=self._conversation_id)
@@ -4784,12 +4754,15 @@ class ContextBuilder:
             result = ToolResult(content=post_output.feedback, is_error=post_output.should_block,
                 runtime_metadata={"_private_model_only": result.runtime_metadata.get("_private_model_only")})
             content = result.content
-        owner_conversation_id = str(conversation_id or self._conversation_id or "").strip()
-        owner_workspace_root = workspace_root or self._workspace_root
         mcp_output = None
         code_mode_output = deepcopy(result.code_mode_output)
         history_notes_output = deepcopy(result.history_notes_output)
         native_tool_output = deepcopy(result.native_tool_output)
+        issuing = self._tool_execution_context.model_execution if self._tool_execution_context is not None else None
+        model_info = issuing.model_info if issuing is not None else self._context_window_model_info
+        settings = issuing.config.llm if issuing is not None else getattr(self._llm, "_settings", None)
+        policy = getattr(model_info, "truncation_policy", None) if model_info is not None else getattr(settings, "truncation_policy", None)
+        history_policy = policy if policy is not None else {"mode": "bytes", "limit": 10_000}
         if native_tool_output is not None:
             from backend.mcp.result_projection import mcp_output_log_text
 
@@ -4801,38 +4774,24 @@ class ContextBuilder:
         if result.mcp_result is not None:
             from backend.mcp.result_projection import budget_mcp_output, mcp_output_log_text
 
-            issuing = self._tool_execution_context.model_execution if self._tool_execution_context is not None else None
-            model_info = issuing.model_info if issuing is not None else self._context_window_model_info
-            settings = issuing.config.llm if issuing is not None else getattr(self._llm, "_settings", None)
-            policy = model_info.truncation_policy if model_info is not None else settings.truncation_policy if settings is not None else None
             original = model_info.supports_image_detail_original if model_info is not None else settings.supports_image_detail_original if settings is not None else False
             mcp_output = budget_mcp_output(result.mcp_result,
                 wall_time=result.runtime_metadata.get("mcp_wall_time_seconds", 0.0), policy=policy,
                 output_token_limit=result.runtime_metadata.get("mcp_output_token_limit"),
                 original_image_detail_supported=original)
             content = mcp_output_log_text(mcp_output)
-        # Artifact-backed results already preserve the full output and carry a
-        # bounded, readable preview. Persisting that pointer-plus-preview a
-        # second time would hide the result contract behind another
-        # unrelated preview file and leave two recovery mechanisms for one
-        # result.
-        if post_output is None and mcp_output is None and code_mode_output is None and history_notes_output is None and native_tool_output is None and not result.artifact_id and not is_user_input_result:
-            content = try_persist_tool_result(
-                content,
-                tool_call_id,
-                tool_name,
-                conversation_id=owner_conversation_id,
-                workspace_root=owner_workspace_root,
-            )
+        # Native history.rs truncates only the model-facing function output;
+        # store_result keeps the original completed payload for replay and UI.
+        # MCP/Code Mode already own their structured output budgets, while
+        # native discovery schemas retain their distinct ToolSearchOutput type.
+        if mcp_output is None and code_mode_output is None and history_notes_output is None and result.tool_search_output is None:
+            from backend.mcp.result_projection import mcp_output_log_text, truncate_history_output
 
-        # Add a structured status prefix matching the tool-result format.
-        status = "error" if result.is_error else "completed"
-        if post_output is None and mcp_output is None and code_mode_output is None and history_notes_output is None and native_tool_output is None and not is_user_input_result and not content.startswith("<persisted-output>"):
-            content = (
-                f'<function_call_result status="{status}" call_id="{tool_call_id}">\n'
-                f"{content}\n"
-                f"</function_call_result>"
-            )
+            if native_tool_output is not None:
+                native_tool_output = truncate_history_output(native_tool_output, history_policy)
+                content = mcp_output_log_text(native_tool_output)
+            elif not is_user_input_result:
+                content = truncate_history_output(content, history_policy)
 
         content_metadata: dict[str, Any] = {}
         if post_output is None and (
@@ -4875,10 +4834,6 @@ class ContextBuilder:
             if any(call.id == tool_call_id for call in self._history[index].tool_calls or [])), None)
         if call_index is not None and any(message.role != "tool" for message in self._history[call_index + 1:-1]):
             self.settle_streamed_tool_message(self._history[call_index])
-        self._enforce_per_message_tool_budget(
-            conversation_id=owner_conversation_id,
-            workspace_root=owner_workspace_root,
-        )
         self._compact_old_user_runtime_context_for_cache()
 
     def _compact_old_user_runtime_context_for_cache(
@@ -4964,190 +4919,6 @@ class ContextBuilder:
             self._last_estimated_prompt_tokens = 0
             self._invalidate_context_window_usage()
         return changed
-
-    def _enforce_per_message_tool_budget(
-        self,
-        *,
-        conversation_id: str = "",
-        workspace_root: Path | str | None = None,
-    ) -> int:
-        """Enforce a per-message aggregate budget on tool result content.
-
-        For each user message whose
-        adjacent tool_result messages together exceed the budget, the largest
-        *fresh* (never-before-seen) results are persisted to disk and replaced
-        with previews.  Once a result is seen its fate is frozen — previously
-        replaced results get the same replacement re-applied (byte-identical
-        for cache stability) and previously-unreplaced results are never
-        replaced later (would break prompt cache).
-
-        Returns the number of tool results persisted this call.
-        """
-        if not self._history:
-            return 0
-
-        # A fixed 200K-character quota can exceed an entire small model window.
-        # Externalize fresh oversized output before admission would summarize
-        # it away without the main model ever seeing the result or its pointer.
-        budget = min(PER_MESSAGE_TOOL_RESULT_BUDGET_CHARS, max(0, self._budget.history_budget) * 4)
-        newly_persisted = 0
-        content_changed = False
-
-        def candidate(index: int) -> _ToolResultBudgetCandidate | None:
-            message = self._history[index]
-            # Native discovery schemas must remain paired with tool_search_call.
-            if message.name == "request_user_input" or message.mcp_output is not None or message.code_mode_output is not None or message.history_notes_output is not None or message.native_tool_output is not None or message.tool_search_output is not None:
-                return None
-            tool_call_id = str(message.tool_call_id or "").strip()
-            if not tool_call_id:
-                return None
-            content = str(message.content or "")
-            return _ToolResultBudgetCandidate(
-                index=index,
-                tool_call_id=tool_call_id,
-                tool_name=str(message.name or "unknown"),
-                content=content,
-                size=len(content),
-            )
-
-        def replace_content(index: int, content: str) -> bool:
-            message = self._history[index]
-            if index < self._history_frozen_count:
-                return False
-            if str(message.content or "") == content:
-                return False
-            self._history[index] = LLMMessage(
-                role=message.role,
-                content=content,
-                name=message.name,
-                tool_call_id=message.tool_call_id,
-                tool_calls=message.tool_calls,
-                is_error=message.is_error,
-                images=list(message.images),
-                documents=list(message.documents),
-                phase=message.phase,
-                answer_source=message.answer_source,
-                content_kind=message.content_kind,
-                content_metadata=deepcopy(message.content_metadata),
-                provider_items=list(message.provider_items),
-                attachment_refs=list(message.attachment_refs),
-                runtime_context=message.runtime_context,
-                timestamp_ms=message.timestamp_ms,
-            )
-            return True
-
-        # Walk history and group tool results by the preceding user message.
-        # In the agent loop, tool results follow an assistant tool_calls message
-        # which follows a user message. We group all consecutive tool messages
-        # after each user turn.
-        i = 0
-        while i < len(self._history):
-            msg = self._history[i]
-            if msg.role != "user":
-                i += 1
-                continue
-
-            # Collect consecutive tool messages after this user message
-            # (there may be an assistant tool_calls message in between).
-            tool_indices: list[int] = []
-            j = i + 1
-            while j < len(self._history):
-                next_msg = self._history[j]
-                if next_msg.role == "tool":
-                    tool_indices.append(j)
-                    j += 1
-                elif next_msg.role == "assistant" and next_msg.tool_calls:
-                    j += 1  # skip assistant tool_calls message
-                else:
-                    break
-
-            if not tool_indices:
-                i = j
-                continue
-
-            candidates = [
-                item
-                for item in (candidate(index) for index in tool_indices)
-                if item is not None
-            ]
-            fresh: list[_ToolResultBudgetCandidate] = []
-            frozen_size = 0
-
-            for item in candidates:
-                if item.index < self._history_frozen_count:
-                    self._tool_result_budget_seen_ids.add(item.tool_call_id)
-                    frozen_size += item.size
-                    continue
-                replacement = self._tool_result_budget_replacements.get(
-                    item.tool_call_id
-                )
-                if replacement is not None:
-                    content_changed = (
-                        replace_content(item.index, replacement) or content_changed
-                    )
-                    continue
-                if item.tool_call_id in self._tool_result_budget_seen_ids:
-                    frozen_size += item.size
-                    continue
-                fresh.append(item)
-
-            fresh_size = sum(item.size for item in fresh)
-            selected: list[_ToolResultBudgetCandidate] = []
-            remaining = frozen_size + fresh_size
-            if remaining > budget:
-                for item in sorted(fresh, key=lambda value: value.size, reverse=True):
-                    if remaining <= budget:
-                        break
-                    selected.append(item)
-                    # Select using original sizes; persisted
-                    # previews are much smaller and need not be generated just
-                    # to choose the candidates.
-                    remaining -= item.size
-
-            selected_ids = {item.tool_call_id for item in selected}
-            for item in fresh:
-                if item.tool_call_id not in selected_ids:
-                    self._tool_result_budget_seen_ids.add(item.tool_call_id)
-
-            for item in selected:
-                persisted = persist_tool_result(
-                    item.content,
-                    item.tool_call_id,
-                    item.tool_name,
-                    force=True,
-                    conversation_id=str(conversation_id or self._conversation_id or "").strip(),
-                    workspace_root=workspace_root or self._workspace_root,
-                )
-                # A failed persistence still freezes the inline decision: the
-                # model is about to see the original result, so retrying a
-                # replacement on a later turn would break the cached prefix.
-                self._tool_result_budget_seen_ids.add(item.tool_call_id)
-                if persisted is None or persisted.saved_chars == 0:
-                    continue
-                self._tool_result_budget_replacements[
-                    item.tool_call_id
-                ] = persisted.preview
-                content_changed = (
-                    replace_content(item.index, persisted.preview) or content_changed
-                )
-                newly_persisted += 1
-
-            i = j
-
-        if content_changed:
-            self._history_store.rebuild_token_cache()
-            # Only unsent results changed. The last provider measurement still
-            # describes the frozen prefix; get_budget_snapshot adds the signed
-            # estimate delta. Clearing it here repeatedly compacted small
-            # windows on the larger, uncalibrated schema estimate.
-        if newly_persisted > 0:
-            logger.info(
-                "[PerMessageBudget] Persisted %d tool results to disk (budget: %d chars)",
-                newly_persisted,
-                budget,
-            )
-
-        return newly_persisted
 
     @property
     def token_usage(self) -> int:
@@ -5434,13 +5205,10 @@ class ContextBuilder:
                 continue
             if marker in str(message.content or ""):
                 continue
-            call_id = str(message.tool_call_id or "").strip()
             replacement = (
-                f'<function_call_result status="completed" call_id="{call_id}">\n'
                 f"{marker}\n"
                 "Do not reuse the same query or URL. Search a different reputable "
-                "source with a narrower query, then continue the user's original request.\n"
-                "</function_call_result>"
+                "source with a narrower query, then continue the user's original request."
             )
             self._history[idx] = LLMMessage(
                 role=message.role,
@@ -6256,8 +6024,6 @@ class ContextBuilder:
         rebase_extension_history(self.extension_state, removed_prefix=len(previous["history"]), inserted_prefix=len(self._history))
         self._extension_history_floor = len(self._history)
         self._withheld_media_timestamps.clear()
-        self._tool_result_budget_seen_ids.clear()
-        self._tool_result_budget_replacements.clear()
         self._pending_runtime_context_update = ""
         prior_commands = self._post_compaction_commands(state) or []
         self._command_world_state = {
@@ -6774,8 +6540,6 @@ class ContextBuilder:
         self._git_status_authority = None
         self._tool_execution_context = None
         self._guardian_reviewer_compaction_hash = None
-        self._tool_result_budget_seen_ids.clear()
-        self._tool_result_budget_replacements.clear()
         self._invoked_skill_payloads.clear()
         self._context_window_state = ContextWindowState()
         self._context_window_source_config = None
@@ -7115,7 +6879,6 @@ class ContextBuilder:
             default=0,
         )
         self._ensure_invoked_skill_messages()
-        self._reconstruct_tool_result_budget_state()
 
     def load_snapshot_partial(
         self,
@@ -7193,29 +6956,7 @@ class ContextBuilder:
         )
         if not pending_history:
             self._ensure_invoked_skill_messages()
-        self._reconstruct_tool_result_budget_state()
         return pending_history
-
-    def _reconstruct_tool_result_budget_state(self) -> None:
-        """Freeze restored budget decisions on resume.
-
-        Every tool result present in a snapshot has already crossed the
-        aggregate-budget boundary. Conservatively mark it seen so a later
-        result cannot retroactively change that prefix. Disk-backed previews
-        are also retained verbatim for byte-identical re-application.
-        """
-        self._tool_result_budget_seen_ids.clear()
-        self._tool_result_budget_replacements.clear()
-        for message in self._history:
-            if message.role != "tool":
-                continue
-            tool_call_id = str(message.tool_call_id or "").strip()
-            if not tool_call_id:
-                continue
-            content = str(message.content or "")
-            self._tool_result_budget_seen_ids.add(tool_call_id)
-            if content.startswith("<persisted-output>"):
-                self._tool_result_budget_replacements[tool_call_id] = content
 
     def prepend_history_messages(self, messages: list[LLMMessage]) -> None:
         """Prepend hydrated prefix messages via ConversationHistory."""
@@ -7229,7 +6970,6 @@ class ContextBuilder:
         self._pending_hydration_model_output_prefix_count = 0
         self._history_store.prepend_prepared(prefix)
         self._ensure_invoked_skill_messages()
-        self._reconstruct_tool_result_budget_state()
 
     @staticmethod
     def _snapshot_history_with_admissions(snapshot: dict[str, Any]) -> list[dict[str, Any]]:

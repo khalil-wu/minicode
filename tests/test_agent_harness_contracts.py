@@ -334,7 +334,7 @@ def test_tool_state_preserves_artifact_preview_for_stop_gate() -> None:
     state.record_tool_call("web_fetch", {"url": "https://example.test"}, result.to_context_string())
 
     assert "important fact: 42" in (state.tool_calls[-1].tool_output or "")
-    assert "read_artifact('art_1')" in (state.tool_calls[-1].tool_output or "")
+    assert "read_artifact" not in (state.tool_calls[-1].tool_output or "")
 
 
 def test_tool_state_preserves_structured_web_evidence_for_stop_gate() -> None:

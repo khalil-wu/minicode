@@ -5,7 +5,6 @@ import base64
 from copy import deepcopy
 import inspect
 import difflib
-import hashlib
 import json
 import logging
 import os
@@ -43,7 +42,6 @@ from backend.agent.tool_events import (
 )
 from backend.agent.tool_issues import classify_tool_issue
 from backend.tools.catalog import tool_spec_for, tool_spec_from_instance
-from backend.agent.control_tools import CONTROL_TOOL_NAMES
 from backend.async_cleanup import (
     CANCELLATION_DRAIN_TIMEOUT_SECONDS,
     cancel_and_drain_receipt,
@@ -136,11 +134,6 @@ def _tool_requires_checkpoint(tool_name: str, tool_registry: ToolRegistry) -> bo
 def _tool_streams_output(tool_name: str, tool_registry: ToolRegistry) -> bool:
     tool = tool_registry.get_tool(tool_name)
     return bool(tool is not None and getattr(tool, "streams_output", False))
-
-
-# The inline artifact preview follows the shared tool-result contract below.
-# Do not introduce a second, tool-execution-specific preview threshold here.
-SKIP_FORCED_ARTIFACT_TOOL_NAMES = {"read_artifact"}
 
 
 def _tool_turn_id(tool_ctx: ToolExecutionContext) -> str:
@@ -569,125 +562,6 @@ def _invalidate_workspace_views_after_mutation(
             file_tree_changed=True,
             clear_file_state=True,
         )
-
-
-def _artifact_store_from_tool_context(
-    tool_ctx: ToolExecutionContext | None,
-) -> Any | None:
-    if tool_ctx is None:
-        return None
-    artifact_store = getattr(tool_ctx, "artifact_store", None)
-    if artifact_store is not None:
-        return artifact_store
-    metadata = tool_ctx.metadata if isinstance(tool_ctx.metadata, dict) else {}
-    return metadata.get("artifact_store")
-
-
-def _force_artifact_for_oversized_tool_result(
-    tc: ToolCallEvent,
-    result: ToolResult,
-    tool_ctx: ToolExecutionContext | None,
-    *,
-    inline_limit: int | None = None,
-) -> ToolResult:
-    """Persist very large raw tool output and keep only stable metadata inline."""
-    from backend.tools.base import (
-        tool_result_exceeds_inline_limit,
-        truncate_tool_result,
-    )
-
-    content = result.content or ""
-    if (
-        result.artifact_id
-        or tc.name in SKIP_FORCED_ARTIFACT_TOOL_NAMES
-        or inline_limit is None
-    ):
-        return result
-    if not tool_result_exceeds_inline_limit(content, inline_limit):
-        return result
-
-    artifact_store = _artifact_store_from_tool_context(tool_ctx)
-    content_hash = hashlib.sha256(content.encode("utf-8", errors="replace")).hexdigest()
-    original_bytes = len(content.encode("utf-8", errors="replace"))
-    line_count = len(content.splitlines())
-    artifact_id = ""
-    publication_error = ""
-    if artifact_store is not None:
-        try:
-            artifact_id = artifact_store.save(
-                content=content,
-                source=f"{tc.name}({tc.id})",
-                type="tool_result",
-                conversation_id=str(getattr(tool_ctx, "conversation_id", "") or ""),
-                workspace_root=artifact_owner_workspace_root(tool_ctx),
-            )
-        except (OSError, ValueError) as exc:
-            publication_error = f"Artifact publication failed ({type(exc).__name__}: {exc})."
-            logger.warning(
-                "large tool result artifact save failed tool=%s call_id=%s error=%r",
-                tc.name, tc.id, exc,
-            )
-
-    if not artifact_id:
-        from backend.agent.tool_result_persistence import persist_tool_result
-
-        persisted = persist_tool_result(
-            content, tc.id, tc.name, force=True,
-            conversation_id=str(getattr(tool_ctx, "conversation_id", "") or ""),
-            workspace_root=artifact_owner_workspace_root(tool_ctx),
-        )
-        retention = (
-            "Full output retained in the owner-scoped tool result file."
-            if persisted is not None
-            else "Full output could not be retained; only the bounded preview is available."
-        )
-        return replace(
-            result,
-            content=persisted.preview if persisted is not None else content,
-            limitation=" ".join(part for part in (result.limitation, publication_error, retention) if part),
-        )
-
-    summary = "\n".join(
-        [
-            "Large tool result stored as artifact.",
-            f"tool: {tc.name}",
-            f"artifact_id: {artifact_id}",
-            f"original_bytes: {original_bytes}",
-            f"line_count: {line_count}",
-            f"content_hash: sha256:{content_hash}",
-            f"Call read_artifact with artifact_id='{artifact_id}' (offset/limit accepted) for the full output.",
-        ]
-    )
-    artifact_preview = result.artifact_preview
-    if result.content_preview_is_ui_only:
-        from backend.tools.untrusted import defang_untrusted_close_marker, wrap_untrusted_content
-
-        # The monitor producer owns these projections. Keep command controls
-        # beside the artifact pointer and budget its actual stdout once.
-        header = str(result.runtime_metadata.get("_command_context_header") or "")
-        if header:
-            summary = f"{header}\n{summary}"
-        output = str(result.runtime_metadata.get("stdout_preview") or "")
-        artifact_preview = wrap_untrusted_content(
-            truncate_tool_result(defang_untrusted_close_marker(output), inline_limit), "monitor",
-        )
-    elif artifact_preview is None:
-        from backend.tools.untrusted import unwrap_host_untrusted_content, wrap_untrusted_content
-
-        wrapped_source, inner_body = unwrap_host_untrusted_content(content)
-        if wrapped_source is not None:
-            artifact_preview = wrap_untrusted_content(truncate_tool_result(inner_body), wrapped_source)
-        else:
-            artifact_preview = truncate_tool_result(content)
-    return replace(
-        result,
-        content=summary,
-        artifact_id=artifact_id,
-        artifact_preview=artifact_preview,
-        display_summary=result.display_summary
-        or f"Stored large result from {tc.name} as artifact",
-        limitation=result.limitation or "large result stored as artifact",
-    )
 
 
 def _metadata_bool(metadata: dict[str, Any], key: str) -> bool:
@@ -2460,8 +2334,6 @@ def store_result(
     append_context_result: Callable[..., None] | None = None,
     preextracted_node_repl_items: list[Any] | None = None,
 ) -> AgentEvent:
-    from backend.tools.base import MAX_TOOL_RESULT_CHARS, truncate_tool_result
-
     owner = tool_ctx.run_context if tool_ctx is not None else None
     if owner is not None and not owner.is_subagent and owner.goal_accounting is not None:
         if owner.goal_accounting.conversation_id == tool_ctx.conversation_id:
@@ -2484,25 +2356,10 @@ def store_result(
     elif duration_ms is None and isinstance(started_at, (int, float)):
         duration_ms = int(max(0.0, time.time() - started_at) * 1000)
 
-    # Per-tool result budget. Tools that self-bound and artifact their overflow
-    # (read_file, web_fetch, run_command) set max_result_chars=None to opt out of
-    # the backstop, so their compact summary isn't truncated a second time.
-    cap: int | None = MAX_TOOL_RESULT_CHARS
-    if tool_registry is not None:
-        tool_obj = _tool_for_call(tc, tool_registry)
-        if tool_obj is not None:
-            cap = getattr(tool_obj, "max_result_chars", MAX_TOOL_RESULT_CHARS)
+    # Preserve the completed payload in the durable record. ContextBuilder
+    # applies the model history budget without rewriting the rollout result.
     result_for_issue = result
-    result = _force_artifact_for_oversized_tool_result(
-        tc,
-        result,
-        tool_ctx,
-        inline_limit=cap,
-    )
-    if cap is None:
-        truncated = result
-    else:
-        truncated = replace(result, content=truncate_tool_result(result.content, cap))
+    truncated = result
     display_summary = display_summary_for_result(
         tc,
         truncated,
@@ -2548,8 +2405,8 @@ def store_result(
         "_private_model_only": tool_projection.private_model_only})
     if tool_ctx is not None and tool_ctx.result_sink is not None:
         # Code-mode consumes the actual tool output; only the script's chosen
-        # output enters the model transcript. State/UI/artifact effects below
-        # still use the normal bounded representation.
+        # output enters the model transcript. State and UI keep the completed
+        # result; ContextBuilder alone applies the live history budget.
         tool_ctx.result_sink(tc, replace(context_result, content=result_for_issue.content))
     else:
         (append_context_result or ctx.append_tool_result)(

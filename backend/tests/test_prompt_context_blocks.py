@@ -536,7 +536,7 @@ def test_context_snapshot_round_trip_keeps_large_provider_visible_messages_exact
     assert [item["content"] for item in after["history"]] == [
         item["content"] for item in before["history"]
     ]
-    assert after["history"][-1]["content"].endswith(tool_content + "\n</function_call_result>")
+    assert after["history"][-1]["content"] == tool_content
     assert "快照截断" not in str(after)
     assert "snapshot" not in str(after["history"])
 

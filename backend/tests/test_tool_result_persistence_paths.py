@@ -3,7 +3,6 @@ from __future__ import annotations
 from dataclasses import replace
 from pathlib import Path
 
-from backend.agent import context as context_module
 from backend.agent.context import ContextBuilder
 from backend.agent import tool_result_persistence as persistence
 from backend.agent.checkpoint import load_latest_checkpoint, save_checkpoint
@@ -219,107 +218,35 @@ def test_read_artifact_persisted_result_is_owner_scoped(tmp_path, monkeypatch) -
     assert foreign.is_error is True
 
 
-def test_oversized_tool_results_are_persisted_before_stable_preview(tmp_path, monkeypatch) -> None:
-    result_dir = tmp_path / "tool-results"
-    monkeypatch.setattr(persistence, "TOOL_RESULT_DATA_DIR", result_dir)
-    monkeypatch.setattr(persistence, "PERSIST_THRESHOLD_CHARS", 100)
-
-    builder = ContextBuilder(token_budget=TokenBudget(total=200_000, response_reserve=1_000))
-    builder.append_tool_result("call-large", "web_fetch", ToolResult(content="payload\n" * 20_000))
-
-    stored = str(builder._history[-1].content or "")
-    assert stored.startswith("<persisted-output>")
-    assert str(result_dir) in stored
-    assert list(result_dir.glob("call-large_*.txt"))
-
-
-def test_aggregate_tool_budget_never_replaces_an_already_seen_result(
-    tmp_path, monkeypatch
-) -> None:
-    """Claude Code freezes prior inline/replaced decisions for cache stability."""
-    result_dir = tmp_path / "tool-results"
-    monkeypatch.setattr(persistence, "TOOL_RESULT_DATA_DIR", result_dir)
-    monkeypatch.setattr(context_module, "PER_MESSAGE_TOOL_RESULT_BUDGET_CHARS", 10_000)
-
-    builder = ContextBuilder(
-        token_budget=TokenBudget(total=200_000, response_reserve=1_000)
-    )
-    builder.append_user("inspect")
-    builder.append_assistant_tool_calls(
-        [ToolCallEvent(id="call-old", name="web_fetch", arguments={})]
-    )
-    builder.append_tool_result(
-        "call-old", "web_fetch", ToolResult(content="o" * 7000)
-    )
-    old_content = str(builder._history[-1].content or "")
-    assert not old_content.startswith("<persisted-output>")
-
-    builder.append_assistant_tool_calls(
-        [ToolCallEvent(id="call-new", name="web_fetch", arguments={})]
-    )
-    builder.append_tool_result(
-        "call-new", "web_fetch", ToolResult(content="n" * 7000)
-    )
-
-    tool_contents = {
-        str(message.tool_call_id): str(message.content or "")
-        for message in builder._history
-        if message.role == "tool"
-    }
-    assert tool_contents["call-old"] == old_content
-    assert tool_contents["call-new"].startswith("<persisted-output>")
-    assert list(result_dir.glob("call-new_*.txt"))
-    assert not list(result_dir.glob("call-old_*.txt"))
-
-
-def test_snapshot_restore_freezes_existing_inline_tool_results(
-    tmp_path, monkeypatch
-) -> None:
-    result_dir = tmp_path / "tool-results"
-    monkeypatch.setattr(persistence, "TOOL_RESULT_DATA_DIR", result_dir)
-    monkeypatch.setattr(context_module, "PER_MESSAGE_TOOL_RESULT_BUDGET_CHARS", 10_000)
-
-    original = ContextBuilder(
-        token_budget=TokenBudget(total=200_000, response_reserve=1_000)
-    )
-    original.append_user("inspect")
-    original.append_assistant_tool_calls(
-        [ToolCallEvent(id="call-old", name="web_fetch", arguments={})]
-    )
-    original.append_tool_result(
-        "call-old", "web_fetch", ToolResult(content="o" * 7000)
-    )
-
-    restored = ContextBuilder(
-        token_budget=TokenBudget(total=200_000, response_reserve=1_000)
-    )
-    restored.load_snapshot(original.export_snapshot())
-    restored.append_assistant_tool_calls(
-        [ToolCallEvent(id="call-new", name="web_fetch", arguments={})]
-    )
-    restored.append_tool_result(
-        "call-new", "web_fetch", ToolResult(content="n" * 7000)
-    )
-
-    tool_contents = {
-        str(message.tool_call_id): str(message.content or "")
-        for message in restored._history
-        if message.role == "tool"
-    }
-    assert not tool_contents["call-old"].startswith("<persisted-output>")
-    assert tool_contents["call-new"].startswith("<persisted-output>")
-
-
-def test_aggregate_budget_does_not_expand_a_small_result(tmp_path, monkeypatch):
+def test_large_history_uses_native_head_tail_budget_without_a_spill(tmp_path, monkeypatch):
     monkeypatch.setattr(persistence, "TOOL_RESULT_DATA_DIR", tmp_path / "tool-results")
-    monkeypatch.setattr(context_module, "PER_MESSAGE_TOOL_RESULT_BUDGET_CHARS", 1)
-    builder = ContextBuilder()
-    builder.append_user("inspect")
-    builder.append_assistant_tool_calls([ToolCallEvent(id="tiny", name="read_file", arguments={})])
-    builder.append_tool_result("tiny", "read_file", ToolResult(content="small useful result"))
-    content = builder._history[-1].content
-    assert "small useful result" in content
-    assert "persisted-output" not in content
+    builder = ContextBuilder(token_budget=TokenBudget(total=200_000, response_reserve=1_000))
+    content = "PREFIX\n" + "payload\n" * 20_000 + "\nTAIL"
+    builder.append_tool_result("call-large", "fixture", ToolResult(content=content))
+    stored = builder._history[-1].content
+    assert "PREFIX" in stored and "TAIL" in stored
+    assert "chars truncated" in stored
+    assert len(stored.encode()) < 12_100
+    assert "read_artifact" not in stored and "persisted-output" not in stored
+    assert not (tmp_path / "tool-results").exists()
+
+
+def test_cold_history_keeps_prior_budgeted_results_when_another_result_arrives(tmp_path, monkeypatch):
+    monkeypatch.setattr(persistence, "TOOL_RESULT_DATA_DIR", tmp_path / "tool-results")
+    original = ContextBuilder(token_budget=TokenBudget(total=200_000, response_reserve=1_000))
+    original.append_user("inspect")
+    original.append_assistant_tool_calls([ToolCallEvent(id="old", name="fixture", arguments={})])
+    original.append_tool_result("old", "fixture", ToolResult(content="old-head" + "x" * 60_000 + "old-tail"))
+    old_content = original._history[-1].content
+    restored = ContextBuilder(token_budget=TokenBudget(total=200_000, response_reserve=1_000))
+    restored.load_snapshot(original.export_snapshot())
+    restored.append_assistant_tool_calls([ToolCallEvent(id="new", name="fixture", arguments={})])
+    restored.append_tool_result("new", "fixture", ToolResult(content="new-head" + "y" * 60_000 + "new-tail"))
+    tools = [message for message in restored._history if message.role == "tool"]
+    assert tools[0].content == old_content
+    assert "old-head" in tools[0].content and "old-tail" in tools[0].content
+    assert "new-head" in tools[1].content and "new-tail" in tools[1].content
+    assert not (tmp_path / "tool-results").exists()
 
 
 def test_structured_tool_error_metadata_survives_copy_checkpoint_and_rest_payload(tmp_path) -> None:
