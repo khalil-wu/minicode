@@ -233,7 +233,7 @@ def test_mcp_resource_template_and_subscription_tools() -> None:
     asyncio.run(run())
 
 
-def test_default_registry_registers_mcp_resource_depth_bridges(tmp_path) -> None:
+def test_default_registry_keeps_only_source_mcp_resource_tools(tmp_path) -> None:
     registry = _build_tool_registry(
         ArtifactStore(storage_dir=tmp_path),
         mcp_manager=_ResourceManager(),
@@ -242,13 +242,17 @@ def test_default_registry_registers_mcp_resource_depth_bridges(tmp_path) -> None
     summary = registry.build_capability_summary()
 
     assert {
+        "list_mcp_resources",
+        "read_mcp_resource",
         "list_mcp_resource_templates",
+    } <= tool_names
+    assert not {
         "subscribe_mcp_resource",
         "unsubscribe_mcp_resource",
         "list_mcp_resource_notifications",
-    } <= tool_names
+    } & tool_names
     assert summary["mcp_resource_template_bridge"] is True
-    assert summary["mcp_resource_subscription_bridge"] is True
+    assert summary["mcp_resource_subscription_bridge"] is False
 
 
 def test_mcp_authentication_error_uses_structured_phase() -> None:

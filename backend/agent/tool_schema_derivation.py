@@ -257,14 +257,17 @@ def effective_toolset_policy(
         and permission_mode != "bypass"
     ):
         denied.update(workspace_bound_tool_names(tool_registry))
+    code_exec_tool = tool_registry.get_tool("exec") or tool_registry.get_tool("tool_exec")
+    mode = tool_mode if code_exec_tool is not None else "direct"
+    from backend.tools.source_tool_gates import source_mcp_resource_tool_denials
+
+    denied.update(source_mcp_resource_tool_denials(tool_registry, mode))
     policy = replace(
         (base_policy or ToolsetPolicy.default()).with_disabled_tools(denied),
         realtime_service=realtime_service if not is_subagent else None,
         unified_exec_enabled=config.feature_flags.enabled("unified_exec", True) if config is not None else True,
         unified_exec_tty_enabled=config.feature_flags.enabled("unified_exec_tty", True) if config is not None else True,
     )
-    code_exec_tool = tool_registry.get_tool("exec") or tool_registry.get_tool("tool_exec")
-    mode = tool_mode if code_exec_tool is not None else "direct"
     code_mode_config = (config.config_layer_stack.effective_config().get("code_mode", {})
         if config is not None and config.config_layer_stack is not None else {})
     namespaces = {}

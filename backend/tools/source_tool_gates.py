@@ -52,6 +52,19 @@ def source_execution_tool_denials(config: Any, registry: Any, *, model: str = ""
     return denied
 
 
+def source_mcp_resource_tool_denials(registry: Any, tool_mode: str) -> set[str]:
+    """Match spec_plan.rs:add_mcp_resource_tools for the receiving turn."""
+    names = {"list_mcp_resources", "read_mcp_resource", "list_mcp_resource_templates"}
+    if tool_mode == "code_mode_only":
+        return set()
+    for name in names:
+        manager = getattr(registry.get_tool(name), "_mcp_manager", None)
+        has_servers = getattr(manager, "has_enabled_servers", None)
+        if callable(has_servers) and has_servers():
+            return set()
+    return names
+
+
 def source_utility_tool_gates(config: Any, *, model: str = "", definition: Any = None,
                               is_subagent: bool = False) -> dict[str, bool]:
     effective = config.config_layer_stack.effective_config() if config.config_layer_stack is not None else {}
