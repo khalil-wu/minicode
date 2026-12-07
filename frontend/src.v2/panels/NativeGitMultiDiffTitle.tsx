@@ -18,11 +18,16 @@ import { createActionViewItem } from "monaco-editor/platform/actions/browser/men
 import { Emitter, Event } from "monaco-editor/base/common/event.js";
 import { IKeybindingService } from "monaco-editor/platform/keybinding/common/keybinding.js";
 import { autorun } from "monaco-editor/base/common/observableInternal/reactions/autorun.js";
+import { IConfigurationService } from "monaco-editor/platform/configuration/common/configuration.js";
 import type { MultiDiffEditorWidget } from "monaco-editor/editor/browser/widget/multiDiffEditor/multiDiffEditorWidget.js";
 import { nativeMultiDiffStorage, nativeMultiDiffStorageKeys, type NativeMultiDiffWithFileList } from "./nativeMultiDiffFileList";
 import type { NativeMultiDiffViewModel } from "./nativeMultiDiffViewModel";
 import type { NativeGitComparison } from "./nativeGitComparison";
 import { useI18n } from "../i18n";
+import { useAppStore } from "../stores";
+import { openSettings } from "../lib/settings-navigation";
+import { nativeCodeEditorsQuickAccess } from "./NativeCodeQuickInput";
+import { nativeCodeEditorGroupsServiceId, nativeCodePreferencesServiceId, nativeEditorCommandContext, type NativeCodeEditorGroupsService } from "./nativeCodeEditorGroupsService";
 import type * as Monaco from "monaco-editor";
 import { bindNativeWorkbenchHoverDelegateFactory } from "./nativeMultiDiffInstantiation";
 import { nativeMultiDiffEditorServiceId, bindNativeMultiDiffEditorPane } from "./nativeMultiDiffEditorService";
@@ -64,6 +69,30 @@ export function registerNativeMultiDiffActions(locale: string) {
   }
   add({ id: "workbench.action.splitEditor", title: title("Split Editor", "拆分编辑器"), keybinding: { primary: 2141, weight: 200 }, f1: true }, pane => pane.splitEditor?.("right"));
   add({ id: "workbench.action.splitEditorDown", title: title("Split Editor Down", "向下拆分编辑器"), f1: true }, pane => pane.splitEditor?.("down"));
+  actionDisposables.push(registerAction2(class extends Action2 {
+    constructor() { super({ id: "workbench.action.showEditorsInGroup", title: title("Show Opened Editors", "显示已打开的编辑器"), menu: { id: MenuId.EditorTitle, group: "3_open", order: 10, when: active } }); }
+    async run(accessor: any, ...args: unknown[]) { const groups = accessor.get(nativeCodeEditorGroupsServiceId) as NativeCodeEditorGroupsService; const group = nativeEditorCommandContext(args, groups).groupedEditors[0]?.group; if (group) groups.activateGroup(group); await nativeCodeEditorsQuickAccess(groups); }
+  }));
+  actionDisposables.push(registerAction2(class extends Action2 {
+    constructor() { super({ id: "workbench.action.closeEditorsInGroup", title: title("Close All", "全部关闭"), menu: { id: MenuId.EditorTitle, group: "5_close", order: 10, when: active }, keybinding: { primary: 2089 | (53 << 16), weight: 200 } }); }
+    run(accessor: any, ...args: unknown[]) { const context = nativeEditorCommandContext(args, accessor.get(nativeCodeEditorGroupsServiceId)); return Promise.all(context.groupedEditors.map(({ group }) => group.closeAllEditors({ excludeSticky: true }))); }
+  }));
+  actionDisposables.push(registerAction2(class extends Action2 {
+    constructor() { super({ id: "workbench.action.closeUnmodifiedEditors", title: title("Close Saved", "关闭已保存的编辑器"), menu: { id: MenuId.EditorTitle, group: "5_close", order: 20, when: active }, keybinding: { primary: 2089 | (51 << 16), weight: 200 } }); }
+    run(accessor: any, ...args: unknown[]) { const context = nativeEditorCommandContext(args, accessor.get(nativeCodeEditorGroupsServiceId)); return Promise.all(context.groupedEditors.map(({ group }) => group.closeEditors({ savedOnly: true, excludeSticky: true }, { preserveFocus: context.preserveFocus }))); }
+  }));
+  actionDisposables.push(registerAction2(class extends Action2 {
+    constructor() { super({ id: "workbench.action.toggleKeepEditors", title: title("Enable Preview Editors", "启用预览编辑器"), toggled: ContextKeyExpr.has("config.workbench.editor.enablePreview"), menu: { id: MenuId.EditorTitle, group: "7_settings", order: 10, when: active } }); }
+    run(accessor: any) { const configuration = accessor.get(IConfigurationService); return configuration.updateValue("workbench.editor.enablePreview", configuration.getValue("workbench.editor.enablePreview") !== true); }
+  }));
+  actionDisposables.push(registerAction2(class extends Action2 {
+    constructor() { super({ id: "workbench.action.toggleEditorGroupLock", title: title("Toggle Editor Group Lock", "切换编辑器组锁定"), toggled: ContextKeyExpr.has("groupLocked"), menu: { id: MenuId.EditorTitle, command: { id: "workbench.action.toggleEditorGroupLock", title: title("Lock Group", "锁定组"), toggled: ContextKeyExpr.has("groupLocked") }, group: "8_group_operations", order: 10, when: active }, f1: true }); }
+    run(accessor: any, ...args: unknown[]) { const group = nativeEditorCommandContext(args, accessor.get(nativeCodeEditorGroupsServiceId)).groupedEditors[0]?.group; group?.lock(!group.isLocked); }
+  }));
+  actionDisposables.push(registerAction2(class extends Action2 {
+    constructor() { super({ id: "workbench.action.configureEditor", title: title("Configure Editors", "配置编辑器"), menu: { id: MenuId.EditorTitle, group: "9_configure", order: 10, when: active } }); }
+    run(accessor: any) { return accessor.get(nativeCodePreferencesServiceId).openSettings({ jsonEditor: false, query: "workbench.editor" }); }
+  }));
   actionDisposables.push(MenuRegistry.appendMenuItem(MenuId.EditorTitle, { command: { id: "workbench.action.splitEditor", title: en ? "Split Editor Right" : "向右拆分编辑器", icon: { id: "split-horizontal" } }, alt: { id: "workbench.action.splitEditorDown", title: en ? "Split Editor Down" : "向下拆分编辑器", icon: { id: "split-vertical" } }, group: "navigation", order: 100000, when: active }));
   actionDisposables.push(MenuRegistry.appendMenuItem(MenuId.EditorTitle, { submenu: DiffViewMenu, title: en ? "Diff View" : "差异视图", group: "1_diff", order: 10, when: active }));
   const keys = nativeMultiDiffConfigurationKeys, inline = ContextKeyExpr.equals(`config.${keys.sideBySide}`, false);
@@ -91,7 +120,7 @@ export function registerNativeMultiDiffActions(locale: string) {
   StandaloneServices.get<{ updateResolver(): void }>(IKeybindingService).updateResolver();
 }
 
-export function NativeGitMultiDiffTitle({ comparison, onSplit }: { comparison: NativeGitComparison; onSplit: (direction: "right" | "down") => void }) {
+export function NativeGitMultiDiffTitle({ comparison, onSplit, editorGroups }: { comparison: NativeGitComparison; onSplit: (direction: "right" | "down") => void; editorGroups: NativeCodeEditorGroupsService }) {
   const element = useRef<HTMLDivElement>(null); const { locale } = useI18n();
   const split = useRef(onSplit); split.current = onSplit;
   useEffect(() => {
@@ -111,7 +140,13 @@ export function NativeGitMultiDiffTitle({ comparison, onSplit }: { comparison: N
       const keyboardHost = group as HTMLElement;
       const keyboardEditor = { getContainerDomNode: () => keyboardHost }, removedKeyboardHost = new Emitter<typeof keyboardEditor>();
       const keyboardEditors = { onCodeEditorAdd: Event.None, onCodeEditorRemove: Event.None, onDiffEditorAdd: Event.None, onDiffEditorRemove: removedKeyboardHost.event, listCodeEditors: () => [], listDiffEditors: () => [keyboardEditor] };
-      const collection = new ServiceCollection([IContextKeyService, context], [IEditorService, { activeEditorPane: pane }], [IStorageService, nativeMultiDiffStorage], [createDecorator("codeEditorService"), keyboardEditors]);
+      const nativeConfiguration = nativeMultiDiffConfigurationService();
+      const configurationBridge = new Proxy(nativeConfiguration, { get(target: any, key) {
+        if (key === "getValue") return (section: string, ...args: unknown[]) => section === "workbench.editor.enablePreview" ? useAppStore.getState().workbenchPreferences.previewTabs : target.getValue(section, ...args);
+        if (key === "updateValue") return (section: string, value: unknown, ...args: unknown[]) => section === "workbench.editor.enablePreview" ? Promise.resolve(useAppStore.getState().setWorkbenchPreferences({ previewTabs: value === true })) : target.updateValue(section, value, ...args);
+        const value = Reflect.get(target, key); return typeof value === "function" ? value.bind(target) : value;
+      } });
+      const collection = new ServiceCollection([IContextKeyService, context], [IEditorService, { activeEditorPane: pane }], [nativeCodeEditorGroupsServiceId, editorGroups], [nativeCodePreferencesServiceId, { openSettings: (options: { query: string }) => openSettings("appearance", { query: options.query }) }], [IConfigurationService, configurationBridge], [IStorageService, nativeMultiDiffStorage], [createDecorator("codeEditorService"), keyboardEditors]);
       const instantiation = StandaloneServices.get<any>(IInstantiationService).createChild(collection);
       // Workbench menus belong to its root container. Standalone's override
       // otherwise reparents this menu into the last active code/SCM editor.
@@ -127,6 +162,11 @@ export function NativeGitMultiDiffTitle({ comparison, onSplit }: { comparison: N
       const contextMenus = instantiation.createInstance(NativeMultiDiffContextMenuService);
       collection.set(IContextMenuService, contextMenus);
       const toolbar = instantiation.createInstance(MenuWorkbenchToolBar, element.current, MenuId.EditorTitle, { hiddenItemStrategy: -1, anchorAlignmentProvider: () => 1, menuOptions: { shouldForwardArgs: true }, toolbarOptions: { primaryGroup: (group: string) => group.startsWith("navigation") }, actionViewItemProvider: (action: any, options: any) => { const item = createActionViewItem(instantiation, action, options); if (action.item?.isSplitButton?.excludePrimaryActionFromDropdown && item?._dropdown) item._dropdown.menuActionsOrProvider = action.actions.slice(1); return item; } });
+      toolbar.context = { groupId: group?.getAttribute("data-editor-group") };
+      const preview = context.createKey("config.workbench.editor.enablePreview", useAppStore.getState().workbenchPreferences.previewTabs), locked = context.createKey("groupLocked", editorGroups.getGroup(group?.getAttribute("data-editor-group") ?? "")?.isLocked ?? false);
+      const updateGroupContexts = () => { preview.set(useAppStore.getState().workbenchPreferences.previewTabs); locked.set(editorGroups.getGroup(group?.getAttribute("data-editor-group") ?? "")?.isLocked ?? false); };
+      const unsubscribe = useAppStore.subscribe(updateGroupContexts);
+      installed.push({ dispose: unsubscribe }, editorGroups.onDidChange(updateGroupContexts));
       const configuration = observeNativeMultiDiffConfiguration();
       const sync = context.createKey(`config.${nativeMultiDiffConfigurationKeys.sync}`, true), sideBySide = context.createKey(`config.${nativeMultiDiffConfigurationKeys.sideBySide}`, true), automatic = context.createKey(`config.${nativeMultiDiffConfigurationKeys.automatic}`, true), automaticLayout = context.createKey("diffEditorAutomaticRenderSideBySide", true);
       installed.push(toolbar, contextMenus, contextViews, menus, keyboardOwner, configuration, instantiation, context, autorun(reader => {
@@ -140,6 +180,6 @@ export function NativeGitMultiDiffTitle({ comparison, onSplit }: { comparison: N
     };
     void import("./monacoRuntime").then(() => { if (cancelled) return; registerNativeMultiDiffActions(locale); listener = changed.event(value => { if (value === comparison) mount(); }); mount(); });
     return () => { cancelled = true; listener?.dispose(); installed.forEach(disposable => disposable.dispose()); };
-  }, [comparison, locale]);
+  }, [comparison, locale, editorGroups]);
   return <div ref={element} className="monaco-component mc-native-multidiff-title-actions" />;
 }

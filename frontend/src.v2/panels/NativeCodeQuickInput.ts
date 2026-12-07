@@ -18,6 +18,7 @@ import { ILogService } from "monaco-editor/platform/log/common/log.js";
 import "./NativeCodeQuickInput.css";
 
 let service: QuickInputService | undefined;
+let serviceCollection: ServiceCollection | undefined;
 let previousFocus: HTMLElement | null = null;
 
 async function nativeService() {
@@ -48,6 +49,7 @@ async function nativeService() {
       const size = dimension(); changed.fire(size); containerChanged.fire({ container: host, dimension: size });
     });
     const collection = new ServiceCollection([ILayoutService, layout]);
+    serviceCollection = collection;
     const scoped = StandaloneServices.get<{ createChild(collection: ServiceCollection): unknown }>(IInstantiationService).createChild(collection);
     service = new QuickInputService(scoped, StandaloneServices.get(IContextKeyService),
       StandaloneServices.get(IThemeService), layout, StandaloneServices.get(IConfigurationService));
@@ -81,4 +83,13 @@ export function nativeCodeInput(options: Parameters<QuickInputService["input"]>[
 
 export function nativeCodePick<T extends { label: string; description?: string; detail?: string; type?: string }>(items: T[], placeHolder: string, signal: AbortSignal) {
   return withCancellation(signal, (native, token) => native.pick(items, { placeHolder, matchOnDescription: true }, token));
+}
+
+export async function nativeCodeEditorsQuickAccess(groups: import("./nativeCodeEditorGroupsService").NativeCodeEditorGroupsService) {
+  const native = await nativeService();
+  const [{ nativeCodeEditorGroupsServiceId }, { registerNativeCodeEditorsQuickAccess, ActiveGroupEditorsQuickAccessProvider }] = await Promise.all([import("./nativeCodeEditorGroupsService"), import("./nativeCodeEditorsQuickAccess")]);
+  serviceCollection!.set(nativeCodeEditorGroupsServiceId, groups);
+  registerNativeCodeEditorsQuickAccess(groups.owner.locale());
+  previousFocus = document.activeElement as HTMLElement | null;
+  native.quickAccess.show(ActiveGroupEditorsQuickAccessProvider.PREFIX);
 }

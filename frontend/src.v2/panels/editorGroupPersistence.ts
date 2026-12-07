@@ -1,7 +1,7 @@
 import type { EditorTab } from "../stores/types";
 import { windowDraftWorkspaceKey } from "../stores/draft-window-owner";
 import { editorPathComparisonKey, editorWorkspaceKey, normalizeEditorPath, readLS, writeLS } from "../stores/shared-helpers";
-import { createEditorGroups, inputGroupCount, selectGroupInput, type EditorGroup, type EditorGroupsState, type GroupLayout } from "./editorGroupModel";
+import { createEditorGroups, inputGroupCount, resolveGroupForOpen, selectGroupInput, type EditorGroup, type EditorGroupsState, type GroupLayout } from "./editorGroupModel";
 
 const storageKey = (workspace: string) => `minicode.editorGroups:${windowDraftWorkspaceKey(editorWorkspaceKey(workspace))}`;
 const record = (value: unknown): value is Record<string, unknown> => Boolean(value && typeof value === "object" && !Array.isArray(value));
@@ -10,8 +10,8 @@ const record = (value: unknown): value is Record<string, unknown> => Boolean(val
  * remain owned by the existing editor draft/model services. */
 export function persistEditorGroups(workspace: string, state: EditorGroupsState, tabs: readonly EditorTab[]): void {
   const paths = new Map(tabs.map(tab => [tab.id, normalizeEditorPath(tab.path, workspace)]));
-  writeLS(storageKey(workspace), JSON.stringify({ version: 1, activeGroup: state.activeGroup, layout: state.layout,
-    groups: state.groups.map(group => ({ id: group.id,
+  writeLS(storageKey(workspace), JSON.stringify({ version: 1, activeGroup: state.activeGroup, groupMru: state.groupMru, groupCreation: state.groupCreation, layout: state.layout,
+    groups: state.groups.map(group => ({ id: group.id, locked: group.locked || undefined,
       inputs: group.inputs.flatMap(input => paths.has(input.tabId) ? [{ path: paths.get(input.tabId), pinned: input.pinned, sticky: input.sticky }] : []),
       active: group.active ? paths.get(group.active) ?? null : null,
       mru: group.mru.flatMap(id => paths.has(id) ? [paths.get(id)] : []),
@@ -38,7 +38,7 @@ export function loadEditorGroups(workspace: string, tabs: readonly EditorTab[], 
     const ids = new Set(inputs.map(input => input.tabId));
     const mru = Array.isArray(value.mru) ? [...new Set(value.mru.map(resolve).filter((id): id is string => Boolean(id && ids.has(id))))] : [];
     const selected = resolve(value.active);
-    groups.push({ id: value.id, inputs, active: selected && ids.has(selected) ? selected : mru[0] ?? inputs[0]?.tabId ?? null, mru });
+    groups.push({ id: value.id, inputs, active: selected && ids.has(selected) ? selected : mru[0] ?? inputs[0]?.tabId ?? null, mru, ...(value.locked === true ? { locked: true } : {}) });
   }
   if (!groups.length || !groups.some(group => group.id === "primary")) return fallback();
   const placed = new Set<string>();
@@ -57,11 +57,14 @@ export function loadEditorGroups(workspace: string, tabs: readonly EditorTab[], 
   const restoredLayout = layout(saved.layout);
   if (!restoredLayout || placed.size !== groups.length) return fallback();
   let state: EditorGroupsState = { groups, layout: restoredLayout,
+    ...(Array.isArray(saved.groupMru) ? { groupMru: [...new Set(saved.groupMru.filter((id): id is string => typeof id === "string" && placed.has(id)))] } : {}),
+    ...(Array.isArray(saved.groupCreation) ? { groupCreation: [...new Set([...saved.groupCreation.filter((id): id is string => typeof id === "string" && placed.has(id)), ...groups.map(group => group.id)])] } : {}),
     activeGroup: typeof saved.activeGroup === "string" && placed.has(saved.activeGroup) ? saved.activeGroup : "primary" };
   // Files opened during draft recovery still join the active group.
   for (const tab of tabs) if (!inputGroupCount(state, tab.id)) {
-    const group = state.groups.find(group => group.id === state.activeGroup)!;
-    state = selectGroupInput(state, state.activeGroup, tab, tabs, !tab.preview);
+    const target = resolveGroupForOpen(state, tab.id);
+    const group = target.state.groups.find(group => group.id === target.groupId)!;
+    state = selectGroupInput(target.state, target.groupId, tab, tabs, !tab.preview);
     if (tab.id !== active && group.active) state = { ...state, groups: state.groups.map(item => item.id === group.id ? { ...item, active: group.active, mru: group.mru } : item) };
   }
   return state;

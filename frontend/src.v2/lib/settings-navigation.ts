@@ -11,6 +11,7 @@ export interface SettingsReturnFocus {
 }
 
 export interface OpenSettingsOptions {
+  query?: string;
   integrationSearch?: string;
   returnFocus?: SettingsReturnFocus;
 }
@@ -62,6 +63,7 @@ export interface ConnectorOAuthCallbackIntent {
 }
 
 let pendingIntegrationSearch: string | null = null;
+let pendingSettingsQuery: string | null = null;
 let pendingMarketplaceReturnFocus: SettingsReturnFocus | null = null;
 let pendingReturnFocus: SettingsReturnFocus | null = null;
 let pendingSettingsDeepLink: SettingsDeepLinkIntent | null = null;
@@ -160,6 +162,7 @@ export const consumePendingIntegrationSearch = (): string | null => {
   pendingIntegrationSearch = null;
   return next;
 };
+export const consumePendingSettingsQuery = (): string | null => { const next = pendingSettingsQuery; pendingSettingsQuery = null; return next; };
 
 export const consumePendingReturnFocus = (): SettingsReturnFocus | null => {
   const next = pendingReturnFocus;
@@ -171,6 +174,10 @@ export const openModelsAccounts = (searchTarget?: string) => useAppStore.getStat
 
 export const openSettings = (tab?: Tab, options?: OpenSettingsOptions) => {
   if (tab === "provider") { openModelsAccounts(); return; }
+  if (options?.query !== undefined) {
+    pendingSettingsQuery = options.query;
+    if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("settings:set-search-query", { detail: { query: options.query } }));
+  }
   if (options?.integrationSearch !== undefined) {
     pendingIntegrationSearch = options.integrationSearch;
     if (typeof window !== "undefined") {

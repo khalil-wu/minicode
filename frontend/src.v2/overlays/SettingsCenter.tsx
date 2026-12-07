@@ -13,7 +13,7 @@ import { desktop, isDesktop, runtime } from "../desktop/runtime";
 import { capabilityFeatureEnabled } from "../protocol/capabilities";
 import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
 import { openDictationProviderSettings } from "../lib/dictation-preferences";
-import { openModelsAccounts, consumePendingIntegrationSearch, consumePendingReturnFocus, consumePendingSettingsDeepLink, captureMarketplaceReturnFocus, type SettingsDeepLinkIntent, type SettingsReturnFocus } from "../lib/settings-navigation";
+import { openModelsAccounts, consumePendingIntegrationSearch, consumePendingSettingsQuery, consumePendingReturnFocus, consumePendingSettingsDeepLink, captureMarketplaceReturnFocus, type SettingsDeepLinkIntent, type SettingsReturnFocus } from "../lib/settings-navigation";
 import { pushToast } from "./ToastContainer";
 import { sendClientCommand } from "../protocol/ws-outbox";
 import { useEscapeKey } from "../hooks/useFocusTrap";
@@ -456,6 +456,20 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
   }, [activeTab]);
   const [visitedTabs, setVisitedTabs] = useState<Tab[]>([activeTab]);
   const [searchTarget, setSearchTarget] = useState<{ tab: Tab; title: string; sourceTitle: string } | null>(null);
+  useEffect(() => {
+    if (!settingsOpen) return;
+    const applyQuery = (explicit?: string) => {
+      const pending = consumePendingSettingsQuery(), query = explicit ?? pending;
+      if (query === null || query === undefined) return;
+      setSettingsQuery(query);
+      if (query === "workbench.editor") setSearchTarget({ tab: "appearance", title: tr("编辑器"), sourceTitle: "编辑器" });
+      window.requestAnimationFrame(focusSettingsSearch);
+    };
+    applyQuery();
+    const onQuery = (event: Event) => applyQuery((event as CustomEvent<{ query?: string }>).detail?.query);
+    window.addEventListener("settings:set-search-query", onQuery);
+    return () => window.removeEventListener("settings:set-search-query", onQuery);
+  }, [settingsOpen, tr, focusSettingsSearch]);
   useEffect(() => {
     if (settingsOpen) setVisitedTabs((tabs) => tabs.includes(activeTab) ? tabs : [...tabs, activeTab]);
   }, [activeTab, settingsOpen]);

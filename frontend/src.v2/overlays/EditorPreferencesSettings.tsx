@@ -59,7 +59,7 @@ export function EditorPreferencesSettings({ children, canReset = false, resettin
     return saved;
   };
   return <div className="settings-appearance-advanced-shell" style={{ position: "relative" }}>
-    <details className="settings-appearance-advanced">
+    <details className="settings-appearance-advanced" data-settings-anchor="editor-advanced">
       <summary className="settings-appearance-advanced-trigger" style={{ width: "fit-content" }}><span>{t("高级")}<ChevronDown size={15} aria-hidden="true" /></span></summary>
       <div className="settings-appearance-advanced-body">
     {children}
@@ -77,7 +77,7 @@ export function EditorPreferencesSettings({ children, canReset = false, resettin
       </div>
     </section>
     <section className="settings-group">
-      <h3 className="settings-group-title">{t("编辑器")}</h3>
+      <h3 className="settings-group-title" data-settings-anchor="workbench.editor">{t("编辑器")}</h3>
       <div className="settings-card">
         <label className="settings-row"><span className="settings-row-title">{t("自动保存")}</span><SelectMenu ariaLabel={t("自动保存")} className="settings-select" align="end" value={preferences.autoSave} onValueChange={(value) => save({ autoSave: value as WorkbenchPreferences["autoSave"] })}>
           <option value="off">{t("已关闭")}</option>

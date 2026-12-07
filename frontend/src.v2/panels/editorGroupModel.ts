@@ -4,12 +4,12 @@ import { editorTabHasChanges } from "../lib/editor-encoding";
 /** Portable input identity for the installed EditorGroupModel contract. Text,
  * encoding and undo remain on the existing workspace file model, never here. */
 export interface GroupInput { tabId: string; pinned: boolean; sticky: boolean }
-export interface EditorGroup { id: string; inputs: GroupInput[]; active: string | null; mru: string[] }
+export interface EditorGroup { id: string; inputs: GroupInput[]; active: string | null; mru: string[]; locked?: boolean }
 export type GroupLayout = { group: string } | { id: string; orientation: "horizontal" | "vertical"; children: GroupLayout[]; sizes?: number[] };
-export interface EditorGroupsState { groups: EditorGroup[]; activeGroup: string; layout: GroupLayout }
+export interface EditorGroupsState { groups: EditorGroup[]; activeGroup: string; layout: GroupLayout; groupMru?: string[]; groupCreation?: string[] }
 export const createEditorGroups = (tabs: readonly EditorTab[], active: string | null): EditorGroupsState => ({
   groups: [{ id: "primary", inputs: tabs.map(tab => ({ tabId: tab.id, pinned: !tab.preview, sticky: Boolean(tab.pinned) })), active, mru: active ? [active] : [] }],
-  activeGroup: "primary", layout: { group: "primary" },
+  activeGroup: "primary", layout: { group: "primary" }, groupCreation: ["primary"],
 });
 
 export function openGroupInput(group: EditorGroup, tab: EditorTab, tabs: readonly EditorTab[], pinned = false): EditorGroup {
@@ -27,7 +27,38 @@ export function openGroupInput(group: EditorGroup, tab: EditorTab, tabs: readonl
 }
 
 export function selectGroupInput(state: EditorGroupsState, groupId: string, tab: EditorTab, tabs: readonly EditorTab[], pinned = false): EditorGroupsState {
-  return { ...state, activeGroup: groupId, groups: state.groups.map(group => group.id === groupId ? openGroupInput(group, tab, tabs, pinned) : group) };
+  return { ...activateEditorGroup(state, groupId), groups: state.groups.map(group => group.id === groupId ? openGroupInput(group, tab, tabs, pinned) : group) };
+}
+
+export function activateEditorGroup(state: EditorGroupsState, groupId: string): EditorGroupsState {
+  if (!state.groups.some(group => group.id === groupId)) return state;
+  const groupMru = [groupId, ...(state.groupMru ?? [state.activeGroup]).filter(id => id !== groupId), ...state.groups.map(group => group.id)];
+  return { ...state, activeGroup: groupId, groupMru: [...new Set(groupMru)] };
+}
+
+export function lockEditorGroup(state: EditorGroupsState, groupId: string, locked: boolean): EditorGroupsState {
+  return { ...state, groups: state.groups.map(group => group.id === groupId ? { ...group, locked } : group) };
+}
+
+export function pinPreviewGroupInputs(state: EditorGroupsState): EditorGroupsState {
+  return { ...state, groups: state.groups.map(group => ({ ...group, inputs: group.inputs.map(input => input.pinned ? input : { ...input, pinned: true }) })) };
+}
+
+/** Workbench findGroup: locking only affects an implicit open. A supplied group
+ * remains an explicit target, including when the group is locked. */
+export function resolveGroupForOpen(state: EditorGroupsState, tabId: string, direction: "right" | "down" = "right"): { state: EditorGroupsState; groupId: string } {
+  const allowed = (group: EditorGroup) => !group.locked || group.inputs.some(input => input.tabId === tabId);
+  const active = state.groups.find(group => group.id === state.activeGroup) ?? state.groups[0];
+  if (allowed(active)) return { state, groupId: active.id };
+  const order = [...new Set([...(state.groupMru ?? []), ...state.groups.map(group => group.id)])];
+  const target = order.map(id => state.groups.find(group => group.id === id)).find((group): group is EditorGroup => Boolean(group && allowed(group)));
+  if (target) return { state, groupId: target.id };
+  const id = `group-${Math.max(1, ...state.groups.map(group => Number(/^group-(\d+)$/.exec(group.id)?.[1] ?? 1))) + 1}`;
+  const created: EditorGroup = { id, inputs: [], active: null, mru: [] };
+  const index = state.groups.indexOf(active);
+  const next = { ...state, groups: [...state.groups.slice(0, index + 1), created, ...state.groups.slice(index + 1)], groupCreation: [...(state.groupCreation ?? state.groups.map(group => group.id)), id],
+    layout: splitLayout(state.layout, active.id, id, direction === "right" ? "horizontal" : "vertical") };
+  return { state: activateEditorGroup(next, id), groupId: id };
 }
 
 function splitLayout(layout: GroupLayout, groupId: string, newId: string, orientation: "horizontal" | "vertical"): GroupLayout {
@@ -43,8 +74,8 @@ export function splitEditorGroup(state: EditorGroupsState, groupId: string, newI
   const input = source.inputs.find(input => input.tabId === source.active)!;
   const created: EditorGroup = { id: newId, inputs: [{ ...input, pinned: true }], active: source.active, mru: [source.active] };
   const index = state.groups.indexOf(source);
-  return { groups: [...state.groups.slice(0, index + 1), created, ...state.groups.slice(index + 1)], activeGroup: newId,
-    layout: splitLayout(state.layout, groupId, newId, direction === "right" ? "horizontal" : "vertical") };
+  return activateEditorGroup({ ...state, groups: [...state.groups.slice(0, index + 1), created, ...state.groups.slice(index + 1)], activeGroup: newId, groupCreation: [...(state.groupCreation ?? state.groups.map(group => group.id)), newId],
+    layout: splitLayout(state.layout, groupId, newId, direction === "right" ? "horizontal" : "vertical") }, newId);
 }
 
 function removeLayout(layout: GroupLayout, id: string): GroupLayout | null {
@@ -57,15 +88,16 @@ export function removeEditorGroup(state: EditorGroupsState, id: string): EditorG
   const index = state.groups.findIndex(group => group.id === id);
   if (index < 0) return state;
   const groups = state.groups.filter(group => group.id !== id);
-  const next = { groups, layout: removeLayout(state.layout, id)!, activeGroup: state.activeGroup === id ? groups[Math.max(0, index - 1)].id : state.activeGroup };
-  if (id !== "primary") return next;
+  const next = { ...state, groups, groupMru: state.groupMru?.filter(group => group !== id), groupCreation: state.groupCreation?.filter(group => group !== id), layout: removeLayout(state.layout, id)!, activeGroup: state.activeGroup === id ? groups[Math.max(0, index - 1)].id : state.activeGroup };
+  if (id !== "primary") return state.activeGroup === id ? activateEditorGroup(next, next.activeGroup) : next;
   // Promote the surviving group without replacing its canonical file models.
   const promoted = groups[0].id;
   const rename = (layout: GroupLayout): GroupLayout => "group" in layout
     ? { group: layout.group === promoted ? "primary" : layout.group }
     : { ...layout, children: layout.children.map(rename) };
-  return { ...next, groups: groups.map(group => group.id === promoted ? { ...group, id: "primary" } : group),
-    activeGroup: next.activeGroup === promoted ? "primary" : next.activeGroup, layout: rename(next.layout) };
+  const renamed = { ...next, groups: groups.map(group => group.id === promoted ? { ...group, id: "primary" } : group),
+    activeGroup: next.activeGroup === promoted ? "primary" : next.activeGroup, groupMru: next.groupMru?.map(id => id === promoted ? "primary" : id), groupCreation: next.groupCreation?.map(id => id === promoted ? "primary" : id), layout: rename(next.layout) };
+  return state.activeGroup === id ? activateEditorGroup(renamed, renamed.activeGroup) : renamed;
 }
 export function closeGroupInput(state: EditorGroupsState, groupId: string, tabId: string): EditorGroupsState {
   const groups = state.groups.map(group => {
@@ -121,7 +153,7 @@ export function moveGroupInput(state: EditorGroupsState, sourceId: string, targe
     opened = { ...target, inputs: [...target.inputs.slice(0, position), { ...input, pinned: true, sticky }, ...target.inputs.slice(position)] };
   }
   opened = { ...opened, active: tabId, mru: [tabId, ...opened.mru.filter(id => id !== tabId)] };
-  return closeGroupInput({ ...state, activeGroup: targetId, groups: state.groups.map(group => group === target ? opened : group) }, sourceId, tabId);
+  return closeGroupInput(activateEditorGroup({ ...state, groups: state.groups.map(group => group === target ? opened : group) }, targetId), sourceId, tabId);
 }
 
 export function resizeEditorGroupLayout(state: EditorGroupsState, branch: string, sizes: number[]): EditorGroupsState {

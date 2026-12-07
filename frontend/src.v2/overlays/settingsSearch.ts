@@ -36,6 +36,7 @@ export const translateSettingsOptionDescription = (
 ): string => (option.enDescription !== undefined ? (locale === "en-US" ? option.enDescription : option.description) : tr(option.description as TranslationKey));
 
 export const SETTINGS_OPTIONS: SettingsOption[] = [
+  ...options("appearance", [["编辑器", "配置编辑器与预览标签。", "workbench.editor workbench.editor.enablePreview editor preview tabs", { enTitle: "Editor", enDescription: "Configure editors and preview tabs." }]]),
   ...options("general", [
     ["默认权限", "默认情况下，MiniCode 可以读取和编辑其工作空间中的文件。需要时，它可以请求额外访问权限。", "default permissions workspace read edit 权限 默认"],
     ["完整访问权限", "当 MiniCode 以完整访问权限运行时，它无需你的批准即可编辑你电脑上的任何文件，并运行可访问网络的命令。这会显著增加数据丢失、泄露或意外行为的风险。", "full access danger bypass 完整 访问 权限"],

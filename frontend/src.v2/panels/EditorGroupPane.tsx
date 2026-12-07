@@ -17,10 +17,12 @@ import { EditorBreadcrumbs } from "./EditorBreadcrumbs";
 const NativeGitMultiDiffTitle = lazy(() => import("./NativeGitMultiDiffTitle").then(module => ({ default: module.NativeGitMultiDiffTitle })));
 import { EditorActions, type EditorAction } from "./EditorActions";
 import type { WorkbenchPreferences } from "../lib/workbench-preferences";
+import type { NativeCodeEditorGroupsService } from "./nativeCodeEditorGroupsService";
 import { X, Circle, Pin } from "../lib/icons";
 
-export function EditorGroupPane({ group, tabs, workspace, active, theme, fontSize, wordWrap, preferences, Editor, beforeMount, saveStatus, errorCount, warningCount, onChangeEncoding, renderSpecial, onSaveAll, onContextMenu, onActivate, onSelect, onKeep, onUnstick, onClose, onCloseGroup, onSplit, onChange, onSave, onBlurSave, onEditor, draggedTabId, dropIndex, onDragStart, onDragEnd, onDragOver, onDragLeave, onDrop, onRestoreTransferredState }: {
+export function EditorGroupPane({ group, tabs, workspace, active, theme, fontSize, wordWrap, preferences, editorGroups, Editor, beforeMount, saveStatus, errorCount, warningCount, onChangeEncoding, renderSpecial, onSaveAll, onContextMenu, onActivate, onSelect, onKeep, onUnstick, onClose, onCloseGroup, onSplit, onChange, onSave, onBlurSave, onEditor, draggedTabId, dropIndex, onDragStart, onDragEnd, onDragOver, onDragLeave, onDrop, onRestoreTransferredState }: {
   group: EditorGroup; tabs: readonly EditorTab[]; workspace: string; active: boolean; theme: string; fontSize: number; wordWrap: boolean; preferences: WorkbenchPreferences;
+  editorGroups: NativeCodeEditorGroupsService;
   Editor: ComponentType<EditorProps & { fileLoading: boolean }>;
   beforeMount: NonNullable<EditorProps["beforeMount"]>;
   saveStatus: "idle" | "saved" | "error"; errorCount: number; warningCount: number; onChangeEncoding: () => void;
@@ -72,7 +74,7 @@ export function EditorGroupPane({ group, tabs, workspace, active, theme, fontSiz
   }, [active, current, cursor, preferences, isEn, tr, saveStatus, errorCount, warningCount, onChangeEncoding]);
   useEffect(() => { if (active) editorRef.current?.focus(); }, [active]);
   useEffect(() => () => { callbacks.current.onEditor(null); }, []);
-  return <section className="mc-editor-split-secondary mc-editor-group-pane" data-active-group={active || undefined} aria-label={`${isEn ? "Editor Group" : "编辑器组"} ${group.id}`}
+  return <section className={`mc-editor-split-secondary mc-editor-group-pane${group.locked ? " locked" : ""}`} data-active-group={active || undefined} aria-label={`${isEn ? "Editor Group" : "编辑器组"} ${group.id}`}
     onMouseDown={onActivate} onFocusCapture={onActivate} onKeyDownCapture={event => {
       if (event.defaultPrevented || event.nativeEvent.isComposing) return;
       if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && current) {
@@ -113,7 +115,7 @@ export function EditorGroupPane({ group, tabs, workspace, active, theme, fontSiz
           </button>
         </div>; })}
       </div>
-      <div className="mc-editor-title-actions">{current?.gitGraphComparison ? <Suspense fallback={null}><NativeGitMultiDiffTitle comparison={current.gitGraphComparison} onSplit={onSplit} /></Suspense> : <EditorActions compact hideFindButton onAction={runAction}
+      <div className="mc-editor-title-actions">{current?.gitGraphComparison ? <Suspense fallback={null}><NativeGitMultiDiffTitle comparison={current.gitGraphComparison} onSplit={onSplit} editorGroups={editorGroups} /></Suspense> : <EditorActions compact hideFindButton onAction={runAction}
         supportedActions={special === undefined ? ["find", "replace", "gotoLine", "foldAll", "unfoldAll", "format", "definition", "references", "rename"] : []}
         wordWrap={wordWrap} onToggleWordWrap={() => useAppStore.getState().setWorkbenchPreferences({ wordWrap: !wordWrap })}
         minimap={preferences.minimap} showMinimap={special === undefined} onToggleMinimap={() => useAppStore.getState().setWorkbenchPreferences({ minimap: !preferences.minimap })}

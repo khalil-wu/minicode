@@ -14,7 +14,7 @@ const mocks = vi.hoisted(() => {
   Object.defineProperty(globalThis, "CSS", { configurable: true, value: { escape: (value: string) => value.replace(/[^\w-]/g, character => `\\${character}`) } });
   return { read: vi.fn(), write: vi.fn(), confirm: vi.fn(), toast: vi.fn() };
 });
-vi.mock("@monaco-editor/react", () => ({ default: ({ value, onChange }: { value: string; onChange?: (value: string) => void }) =>
+vi.mock("@monaco-editor/react", () => ({ loader: { config: vi.fn() }, default: ({ value, onChange }: { value: string; onChange?: (value: string) => void }) =>
   <textarea data-testid="encoding-editor" value={value ?? ""} onChange={event => onChange?.(event.target.value)} /> }));
 vi.mock("../protocol/workspace", async load => ({ ...(await load<typeof import("../protocol/workspace")>()),
   readWorkspaceFile: mocks.read, compareWriteWorkspaceFile: mocks.write,

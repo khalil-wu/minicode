@@ -78,7 +78,8 @@ import { captureWorkspaceGitRefreshOwner, isWorkspaceGitRefreshCurrent } from ".
 import { closeCommitEditor, commitEditorSession, readCommitEditorFile, saveCommitEditorFile } from "../protocol/commit-editor";
 import { NativeEditorGroupGrid } from "./NativeEditorGroupGrid";
 import { EditorGroupPane } from "./EditorGroupPane";
-import { closeGroupInput, inputGroupCount, moveGroupInput, pinGroupInput, reconcileEditorGroups, resizeEditorGroupLayout, selectGroupInput, splitEditorGroup } from "./editorGroupModel";
+import { activateEditorGroup, closeGroupInput, inputGroupCount, lockEditorGroup, moveGroupInput, pinGroupInput, pinPreviewGroupInputs, reconcileEditorGroups, resizeEditorGroupLayout, resolveGroupForOpen, selectGroupInput, splitEditorGroup } from "./editorGroupModel";
+import { bindNativeCodeEditorGroupsService, NativeCodeEditorGroupsService, type NativeEditorCloseFilter, type NativeEditorCloseOptions } from "./nativeCodeEditorGroupsService";
 import { loadEditorGroups, persistEditorGroups } from "./editorGroupPersistence";
 import {
   applyConflictResolution,
@@ -1179,6 +1180,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
   const [overflowMenuAnchor, setOverflowMenuAnchor] = useState<HTMLButtonElement | null>(null);
   const [splitRatio, setSplitRatio] = useState(0.5);
   const [splitState, setSplitState] = useState<EditorSplitState>(INITIAL_EDITOR_SPLIT_STATE);
+  const preferences = useAppStore((state) => state.workbenchPreferences);
   useEffect(() => {
     let cancelled = false;
     void waitEditorDraftRecovery().then(() => { if (!cancelled) refreshGroupRecovery(version => version + 1); }, () => {});
@@ -1195,7 +1197,8 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     if (!groupRestored.current) {
       if (cachedEditorDrafts(editorWorkspaceKey(workingDirectory)) === undefined || tabs.some(tab => tab.recoveryPending)) return;
       groupRestored.current = true;
-      const next = loadEditorGroups(workingDirectory, tabs, tabs.find(tab => editorPathsEqual(tab.path, workspaceActiveTabPath, workingDirectory))?.id ?? null);
+      const restored = loadEditorGroups(workingDirectory, tabs, tabs.find(tab => editorPathsEqual(tab.path, workspaceActiveTabPath, workingDirectory))?.id ?? null);
+      const next = preferences.previewTabs ? restored : pinPreviewGroupInputs(restored);
       codeGroupsRef.current = next;
       setCodeGroups(next);
       return;
@@ -1205,19 +1208,30 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     setCodeGroups(previous => {
       let next = reconcileEditorGroups(previous, tabs);
       for (const tab of tabs) if (!inputGroupCount(next, tab.id)) {
-        const previousActive = next.groups.find(group => group.id === next.activeGroup)?.active;
-        const previousMru = next.groups.find(group => group.id === next.activeGroup)?.mru;
-        next = selectGroupInput(next, next.activeGroup, tab, tabs, !tab.preview);
+        const target = resolveGroupForOpen(next, tab.id);
+        next = target.state;
+        const previousActive = next.groups.find(group => group.id === target.groupId)?.active;
+        const previousMru = next.groups.find(group => group.id === target.groupId)?.mru;
+        next = selectGroupInput(next, target.groupId, tab, tabs, !tab.preview || !preferences.previewTabs);
         if (previousActive && !editorPathsEqual(tab.path, workspaceActiveTabPath, workingDirectory)) {
           next = { ...next, groups: next.groups.map(group => group.id === next.activeGroup
             ? { ...group, active: previousActive, mru: previousMru ?? group.mru } : group) };
         }
       }
       const active = tabs.find(tab => editorPathsEqual(tab.path, workspaceActiveTabPath, workingDirectory));
-      if (active && changed) next = selectGroupInput(next, next.activeGroup, active, tabs, !active.preview);
+      if (active && changed) { const target = resolveGroupForOpen(next, active.id); next = selectGroupInput(target.state, target.groupId, active, tabs, !active.preview || !preferences.previewTabs); }
       return next;
     });
-  }, [tabs, workspaceActiveTabPath, workingDirectory, isCodeWorkbench, groupRecoveryVersion]);
+  }, [tabs, workspaceActiveTabPath, workingDirectory, isCodeWorkbench, groupRecoveryVersion, preferences.previewTabs]);
+  const previousPreviewEnabled = useRef(preferences.previewTabs);
+  useLayoutEffect(() => {
+    const disabled = previousPreviewEnabled.current && !preferences.previewTabs;
+    previousPreviewEnabled.current = preferences.previewTabs;
+    if (!isCodeWorkbench || !disabled) return;
+    const next = pinPreviewGroupInputs(codeGroupsRef.current);
+    codeGroupsRef.current = next; setCodeGroups(next);
+    for (const tab of useAppStore.getState().editorTabs) if (tab.preview) useAppStore.getState().keepEditorTab(tab.path);
+  }, [isCodeWorkbench, preferences.previewTabs]);
   const groupInputIdentities = JSON.stringify(tabs.map(tab => [tab.id, tab.path]));
   useEffect(() => {
     if (!isCodeWorkbench || !groupRestored.current || groupWorkspace.current !== workingDirectory || codeGroupsRef.current !== codeGroups) return;
@@ -1235,7 +1249,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     }
     const group = previous.groups.find(group => group.id === groupId);
     if (!group || previous.activeGroup === groupId) return;
-    codeGroupsRef.current = { ...previous, activeGroup: groupId };
+    codeGroupsRef.current = activateEditorGroup(previous, groupId);
     setCodeGroups(codeGroupsRef.current);
     const tab = useAppStore.getState().editorTabs.find(tab => tab.id === group.active);
     if (tab) { lastGroupInput.current = tab.path; setActiveTab(tab.path); }
@@ -1450,7 +1464,6 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     renamed: import("monaco-editor").editor.ITextModel;
     viewState: unknown;
   } | null>(null);
-  const preferences = useAppStore((state) => state.workbenchPreferences);
   const codeWordWrap = preferences.wordWrap;
   const [markdownWordWrapOverrides, setMarkdownWordWrapOverrides] = useState<Record<string, boolean>>({});
   const minimap = preferences.minimap;
@@ -2846,12 +2859,15 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     return true;
   };
 
-  const handleSetActive = (path: string, target?: EditorTarget, groupId = codeGroupsRef.current.activeGroup) => {
+  const handleSetActive = (path: string, target?: EditorTarget, explicitGroupId?: string) => {
     if (isCodeWorkbench) {
-      activateCodeGroup(groupId);
-      const tab = useAppStore.getState().editorTabs.find(tab => editorPathsEqual(tab.path, path, workingDirectory));
+      const currentTabs = useAppStore.getState().editorTabs;
+      const tab = currentTabs.find(tab => editorPathsEqual(tab.path, path, workingDirectory));
       if (tab) {
-        const next = selectGroupInput(codeGroupsRef.current, groupId, tab, tabs, !tab.preview);
+        const resolved = explicitGroupId ? { state: codeGroupsRef.current, groupId: explicitGroupId } : resolveGroupForOpen(codeGroupsRef.current, tab.id);
+        codeGroupsRef.current = resolved.state;
+        activateCodeGroup(resolved.groupId);
+        const next = selectGroupInput(codeGroupsRef.current, resolved.groupId, tab, currentTabs, !tab.preview || !preferences.previewTabs);
         codeGroupsRef.current = next; setCodeGroups(next);
       }
     }
@@ -3507,18 +3523,24 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     setRightStackTab("diff");
   };
 
-  const handleCloseTab = (path: string, { allowPinned = false, expectedId }: { allowPinned?: boolean; expectedId?: string } = {}): Promise<boolean> => {
+  const confirmCloseTab = (path: string, { allowPinned = false, expectedId }: { allowPinned?: boolean; expectedId?: string } = {}): Promise<boolean> => {
     const state = useAppStore.getState();
     if (!workspaceRootsEqual(state.workingDirectory, workingDirectory)) return Promise.resolve(false);
     const initialTab = state.editorTabs.find((tab) => editorPathsEqual(tab.path, path, workingDirectory));
     if (!initialTab) return Promise.resolve(true);
     if ((expectedId && initialTab.id !== expectedId) || (initialTab.pinned && !allowPinned)) return Promise.resolve(false);
+    const saving = queuedSavePromiseRef.current.get(initialTab.id) ?? savingPathsRef.current.get(initialTab.id);
+    if (saving) return saving.then(result => {
+      const current = useAppStore.getState(), tab = current.editorTabs.find(tab => tab.id === initialTab.id);
+      // The current save owns this EditorTab. Keep that owner until the write
+      // settles; failed writes and edits made during the write retain the input.
+      if (!workspaceRootsEqual(current.workingDirectory, workingDirectory) || current.conversationId !== state.conversationId
+        || !tab || result.status !== "saved" || editorTabHasChanges(tab) || tab.recoveryPending) return false;
+      return commitEditorSession(tab.path, workingDirectory) ? closeCommitEditor(tab.path, workingDirectory) : true;
+    });
     if (!initialTab.recoveryPending && !editorTabHasChanges(initialTab)) {
-      if (!commitEditorSession(initialTab.path, workingDirectory)) { closeEditorTab(initialTab.path); return Promise.resolve(true); }
-      return closeCommitEditor(initialTab.path, workingDirectory).then(accepted => {
-        if (accepted) closeEditorTab(initialTab.path);
-        return accepted;
-      });
+      if (!commitEditorSession(initialTab.path, workingDirectory)) return Promise.resolve(true);
+      return closeCommitEditor(initialTab.path, workingDirectory);
     }
     const pending = pendingCloseTabsRef.current.get(initialTab.id);
     if (pending) return pending;
@@ -3572,16 +3594,34 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
             return false;
           }
           if (commitEditorSession(savedTab.path, workingDirectory) && !await closeCommitEditor(savedTab.path, workingDirectory)) return false;
-          closeEditorTab(savedTab.path);
           return true;
         }
+        // Workbench confirmation reverts on Discard before the group performs
+        // its close transaction. A later Cancel keeps every input open.
+        useAppStore.setState(state => ({ editorTabs: state.editorTabs.map(current => current === tab
+          ? { ...current, content: current.original, encoding: current.diskEncoding ?? current.encoding, encodingDirty: false } : current) }));
       }
       if (commitEditorSession(tab.path, workingDirectory) && !await closeCommitEditor(tab.path, workingDirectory)) return false;
-      closeEditorTab(tab.path);
       return true;
     })().finally(() => pendingCloseTabsRef.current.delete(initialTab.id));
     pendingCloseTabsRef.current.set(initialTab.id, request);
     return request;
+  };
+
+  const handleCloseTab = async (path: string, options: { allowPinned?: boolean; expectedId?: string } = {}): Promise<boolean> => {
+    const state = useAppStore.getState();
+    const initial = state.editorTabs.find(tab => editorPathsEqual(tab.path, path, workingDirectory));
+    if (!initial) return true;
+    if (!workspaceRootsEqual(state.workingDirectory, workingDirectory) || options.expectedId && initial.id !== options.expectedId
+      || initial.pinned && !options.allowPinned) return false;
+    if (!initial.recoveryPending && !editorTabHasChanges(initial) && !savingPathsRef.current.has(initial.id)
+      && !commitEditorSession(initial.path, workingDirectory)) { closeEditorTab(initial.path); return true; }
+    if (!await confirmCloseTab(path, options)) return false;
+    const current = useAppStore.getState();
+    const tab = current.editorTabs.find(tab => tab.id === initial.id);
+    if (!tab) return true;
+    if (!workspaceRootsEqual(current.workingDirectory, workingDirectory) || current.conversationId !== state.conversationId || editorTabHasChanges(tab)) return false;
+    closeEditorTab(tab.path); return true;
   };
 
   const closeCodeGroupInput = async (groupId: string, tab: EditorTab, allowSticky = false): Promise<boolean> => {
@@ -3598,13 +3638,68 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     if (nextTab) { lastGroupInput.current = nextTab.path; setActiveTab(nextTab.path); }
     return true;
   };
-  const closeCodeGroup = async (groupId: string) => {
-    const group = codeGroupsRef.current.groups.find(group => group.id === groupId);
-    for (const input of group?.inputs ?? []) {
-      const tab = useAppStore.getState().editorTabs.find(tab => tab.id === input.tabId);
-      if (tab && !await closeCodeGroupInput(groupId, tab, true)) return;
+  const closeCodeGroup = (groupId: string) => closeCodeGroupEditors(groupId, {});
+
+  const closeCodeGroupEditors = async (groupId: string, filter: NativeEditorCloseFilter, options?: NativeEditorCloseOptions): Promise<boolean> => {
+    const state = useAppStore.getState(), group = codeGroupsRef.current.groups.find(group => group.id === groupId);
+    if (!group) return true;
+    const eligible = group.inputs.filter(input => !filter.excludeSticky || !input.sticky).map(input => input.tabId);
+    const ids = [...new Set([...group.mru.filter(id => eligible.includes(id)), ...eligible])];
+    const targets = ids.map(id => state.editorTabs.find(tab => tab.id === id)).filter((tab): tab is EditorTab => Boolean(tab && (!filter.savedOnly || !tab.recoveryPending && (!editorTabHasChanges(tab) || savingPathsRef.current.has(tab.id)))));
+    // EditorGroupView confirms its complete MRU target set before closing any
+    // inactive input or the active input. Shared working copies need no prompt.
+    for (const tab of targets) {
+      if (inputGroupCount(codeGroupsRef.current, tab.id) <= 1 && !await confirmCloseTab(tab.path, { allowPinned: true, expectedId: tab.id })) return false;
+      const current = useAppStore.getState();
+      if (!workspaceRootsEqual(current.workingDirectory, workingDirectory) || current.conversationId !== state.conversationId) return false;
     }
+    let next = codeGroupsRef.current;
+    const currentTabs = useAppStore.getState().editorTabs;
+    const closing = targets.flatMap(target => {
+      const tab = currentTabs.find(tab => tab.id === target.id);
+      return tab && next.groups.find(group => group.id === groupId)?.inputs.some(input => input.tabId === tab.id && (!filter.excludeSticky || !input.sticky)) ? [tab] : [];
+    });
+    // A buffer may change while a later confirmation is open. Validate the
+    // complete accepted set once more before mutating any group input.
+    if (closing.some(tab => inputGroupCount(next, tab.id) <= 1 && (tab.recoveryPending || editorTabHasChanges(tab)))) return false;
+    for (const tab of closing) next = closeGroupInput(next, groupId, tab.id);
+    codeGroupsRef.current = next; setCodeGroups(next);
+    for (const tab of closing) if (!inputGroupCount(next, tab.id)) closeEditorTab(tab.path);
+    const active = next.groups.find(group => group.id === next.activeGroup)?.active;
+    const selected = useAppStore.getState().editorTabs.find(tab => tab.id === active);
+    if (selected && !options?.preserveFocus) { lastGroupInput.current = selected.path; setActiveTab(selected.path); }
+    return true;
   };
+  const codeWorkbenchRef = useRef<HTMLDivElement>(null);
+  const nativeEditorGroupsRef = useRef<NativeCodeEditorGroupsService | undefined>(undefined);
+  const nativeGroupOwner = {
+    state: () => codeGroupsRef.current, tabs: () => useAppStore.getState().editorTabs, workspace: () => workingDirectory, locale: () => locale,
+    isSaving: (tabId: string) => savingPathsRef.current.has(tabId), activate: activateCodeGroup,
+    open: (groupId: string, tabId: string, options?: NativeEditorCloseOptions) => {
+      const tabs = useAppStore.getState().editorTabs, tab = tabs.find(tab => tab.id === tabId); if (!tab) return;
+      const previous = codeGroupsRef.current;
+      let next = selectGroupInput(previous, groupId, tab, tabs, !tab.preview || !preferences.previewTabs);
+      if (options?.preserveFocus) next = { ...next, activeGroup: previous.activeGroup, groupMru: previous.groupMru };
+      codeGroupsRef.current = next; setCodeGroups(next);
+      if (!options?.preserveFocus) { lastGroupInput.current = tab.path; setActiveTab(tab.path); }
+    },
+    close: async (groupId: string, tabId: string, options?: NativeEditorCloseOptions) => {
+      const tab = useAppStore.getState().editorTabs.find(tab => tab.id === tabId); if (!tab) return true;
+      const focused = document.activeElement as HTMLElement | null;
+      const closed = await closeCodeGroupInput(groupId, tab, true);
+      if (options?.preserveFocus && focused?.isConnected) focused.focus();
+      return closed;
+    },
+    closeEditors: closeCodeGroupEditors,
+    lock: (groupId: string, locked: boolean) => { const next = lockEditorGroup(codeGroupsRef.current, groupId, locked); codeGroupsRef.current = next; setCodeGroups(next); },
+  };
+  const nativeEditorGroups = nativeEditorGroupsRef.current ??= new NativeCodeEditorGroupsService(nativeGroupOwner);
+  nativeEditorGroups.owner = nativeGroupOwner;
+  useLayoutEffect(() => {
+    if (!isCodeWorkbench || !codeWorkbenchRef.current) return;
+    const registration = bindNativeCodeEditorGroupsService(codeWorkbenchRef.current, nativeEditorGroups);
+    return () => registration.dispose();
+  }, [isCodeWorkbench, nativeEditorGroups]);
 
   const handleCloseTabs = async (targets: EditorTab[]) => {
     for (const tab of targets) {
@@ -4389,7 +4484,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
   };
 
   return (
-    <div className="mc-editor-panel flex-1 min-h-0 flex flex-col" data-workbench={isCodeWorkbench ? "code" : undefined}>
+    <div ref={codeWorkbenchRef} className="mc-editor-panel flex-1 min-h-0 flex flex-col" data-workbench={isCodeWorkbench ? "code" : undefined}>
       <div className="mc-editor-workspace">
         <aside id={explorerId} className="mc-editor-explorer" aria-label={tr("项目文件")} style={{ display: editorExplorerOpen ? "flex" : "none" }}>
           <FileTree />
@@ -4694,7 +4789,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
                   <ChevronDown size={14} aria-hidden="true" />
                 </button>
               )}
-              {activeTab?.gitGraphComparison ? <Suspense fallback={null}><NativeGitMultiDiffTitle comparison={activeTab.gitGraphComparison} onSplit={direction => splitCodeGroup("primary", direction)} /></Suspense> : editorToolbarActions}
+              {activeTab?.gitGraphComparison ? <Suspense fallback={null}><NativeGitMultiDiffTitle comparison={activeTab.gitGraphComparison} onSplit={direction => splitCodeGroup("primary", direction)} editorGroups={nativeEditorGroups} /></Suspense> : editorToolbarActions}
             </div>
           )}
         </div>
@@ -5391,7 +5486,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
           if (isCodeWorkbench && groupId !== "primary") {
           const group = codeGroups.groups.find(group => group.id === groupId)!;
           return <EditorGroupPane group={group} tabs={tabs} workspace={workingDirectory} active={codeGroups.activeGroup === groupId}
-            theme={monacoTheme} fontSize={codeFontSize} wordWrap={codeWordWrap} preferences={preferences} Editor={LazyMonacoEditor}
+            theme={monacoTheme} fontSize={codeFontSize} wordWrap={codeWordWrap} preferences={preferences} editorGroups={nativeEditorGroups} Editor={LazyMonacoEditor}
             beforeMount={prepareMonaco}
             saveStatus={saveStatus} errorCount={problemsSummary.errors} warningCount={problemsSummary.warnings}
             onChangeEncoding={openEncodingPicker} onSaveAll={() => { void saveAll(); }}

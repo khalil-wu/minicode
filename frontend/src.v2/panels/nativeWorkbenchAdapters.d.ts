@@ -28,9 +28,17 @@ declare module "monaco-editor/platform/quickinput/browser/quickInputService.js" 
     constructor(instantiation: unknown, contextKey: unknown, theme: unknown, host: unknown, configuration: unknown);
     input(options: { placeHolder?: string; prompt?: string; value?: string; ignoreFocusLost?: boolean; validateInput?: (value: string) => string | undefined | Promise<string | undefined> }, token?: unknown): Promise<string | undefined>;
     pick<T extends { label: string; description?: string; detail?: string; type?: string }>(items: T[], options: { placeHolder?: string; ignoreFocusLost?: boolean; canPickMany?: false; matchOnDescription?: boolean }, token?: unknown): Promise<T | undefined>;
+    readonly quickAccess: { show(value?: string, options?: unknown): void };
     dispose(): void;
   }
 }
+declare module "monaco-editor/platform/quickinput/browser/pickerQuickAccess.js" { export class PickerQuickAccessProvider { constructor(prefix: string, options?: any); provide(picker: any, token: any): { dispose(): void }; _getPicks(filter: string): any; } }
+declare module "monaco-editor/platform/quickinput/common/quickAccess.js" { export const Extensions: { Quickaccess: string }; }
+declare module "monaco-editor/platform/registry/common/platform.js" { export const Registry: { as(id: string): any }; }
+declare module "monaco-editor/editor/common/services/model.js" { export const IModelService: any; }
+declare module "monaco-editor/editor/common/languages/language.js" { export const ILanguageService: any; }
+declare module "monaco-editor/editor/common/services/getIconClasses.js" { export function getIconClasses(model: any, languages: any, resource?: any, kind?: any, icon?: any): string[]; }
+declare module "monaco-editor/base/common/fuzzyScorer.js" { export function prepareQuery(filter: string): any; }
 declare module "monaco-editor/editor/browser/widget/multiDiffEditor/multiDiffEditorWidget.js" {
   export class MultiDiffEditorWidget { constructor(element: HTMLElement, factory: unknown, instantiation: unknown); _widgetImpl: any; _dimension: { set(value: { width: number; height: number }, transaction: undefined): void }; _viewModel: { get(): any; read(reader: any): any; set(value: unknown, transaction: undefined): void }; dispose(): void; }
 }
@@ -68,7 +76,7 @@ declare module "monaco-editor/platform/contextview/browser/contextMenuService.js
 }
 declare module "monaco-editor/platform/actions/browser/toolbar.js" { export const MenuWorkbenchToolBar: new (...args: any[]) => any; }
 declare module "monaco-editor/platform/actions/browser/menuEntryActionViewItem.js" { export const createActionViewItem: (instantiation: any, action: any, options: any) => any; }
-declare module "monaco-editor/platform/instantiation/common/instantiation.js" { export const createDecorator: (name: string) => unknown; }
+declare module "monaco-editor/platform/instantiation/common/instantiation.js" { export const createDecorator: (name: string) => (target: unknown, key: unknown, index: number) => void; }
 declare module "monaco-editor/platform/instantiation/common/extensions.js" { export const registerSingleton: (id: unknown, constructor: new (...args: any[]) => any, type: number) => void; }
 declare module "monaco-editor/base/common/observableInternal/transaction.js" { export const transaction: (callback: (tx: any) => void) => void; }
 declare module "monaco-editor/platform/contextkey/common/contextkey.js" { export const ContextKeyExpr: any; }
