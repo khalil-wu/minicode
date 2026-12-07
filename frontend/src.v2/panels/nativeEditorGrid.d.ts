@@ -1,8 +1,9 @@
 declare module "monaco-editor/base/browser/ui/splitview/splitview.js" {
   export const Sizing: { Distribute: unknown };
+  interface SplitViewItem { element: HTMLElement; minimumSize: number; maximumSize: number; onDidChange: unknown; layout(size: number): void }
   export class SplitView {
-    constructor(container: HTMLElement, options?: { orientation?: 0 | 1; proportionalLayout?: boolean });
-    addView(view: { element: HTMLElement; minimumSize: number; maximumSize: number; onDidChange: unknown; layout(size: number): void }, size: number | unknown, index?: number): void;
+    constructor(container: HTMLElement, options?: { orientation?: 0 | 1; proportionalLayout?: boolean; descriptor?: { size: number; views: Array<{ size: number; view: SplitViewItem }> } });
+    addView(view: SplitViewItem, size: number | unknown, index?: number): void;
     layout(size: number): void;
     getViewSize(index: number): number;
     distributeViewSizes(): void;

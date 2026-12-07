@@ -80,6 +80,18 @@ export function closeGroupInput(state: EditorGroupsState, groupId: string, tabId
 export function inputGroupCount(state: EditorGroupsState, tabId: string): number {
   return state.groups.filter(group => group.inputs.some(input => input.tabId === tabId)).length;
 }
+
+export function resizeEditorGroupLayout(state: EditorGroupsState, branch: string, sizes: number[]): EditorGroupsState {
+  const resize = (layout: GroupLayout): GroupLayout => {
+    if ("group" in layout) return layout;
+    if (layout.id === branch) return sizes.length === layout.children.length && sizes.every(size => Number.isFinite(size) && size > 0)
+      ? { ...layout, sizes } : layout;
+    const children = layout.children.map(resize);
+    return children.some((child, index) => child !== layout.children[index]) ? { ...layout, children } : layout;
+  };
+  const layout = resize(state.layout);
+  return layout === state.layout ? state : { ...state, layout };
+}
 export function pinGroupInput(state: EditorGroupsState, groupId: string, tabId: string, sticky = false): EditorGroupsState {
   return { ...state, groups: state.groups.map(group => {
     if (group.id !== groupId) return group;

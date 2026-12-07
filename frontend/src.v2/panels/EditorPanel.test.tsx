@@ -4568,6 +4568,36 @@ describe("EditorPanel", () => {
     expect(first.isConnected).toBe(true);
   });
 
+  it("restores each Code group's selected input after remount and keeps restored group ids unique", async () => {
+    const { waitEditorDraftRecovery } = await import("../stores");
+    useAppStore.setState({ workingDirectory: "/group-restore" });
+    await waitEditorDraftRecovery();
+    useAppStore.setState({ appMode: "code", editorExplorerOpen: false,
+      editorTabs: [
+        { id: "restore-a", path: "a.ts", content: "const a = 1;", original: "const a = 1;", loading: false },
+        { id: "restore-b", path: "b.ts", content: "const b = 2;", original: "const b = 2;", loading: false },
+      ], activeTabPath: "a.ts", activeEditorPath: "a.ts" });
+    const view = render(<EditorPanel />);
+    const first = await screen.findByTestId("monaco-editor") as HTMLTextAreaElement;
+    fireEvent.keyDown(first, { key: "\\", ctrlKey: true });
+    await waitFor(() => expect(screen.getAllByTestId("monaco-editor")).toHaveLength(2));
+    const group = view.container.querySelector<HTMLElement>('[data-editor-group="group-2"]')!;
+    fireEvent.focus(within(group).getByTestId("monaco-editor"));
+    act(() => useAppStore.getState().openEditorFile("b.ts", undefined, { exact: true, preview: false }));
+    await waitFor(() => expect((within(group).getByTestId("monaco-editor") as HTMLTextAreaElement).dataset.modelPath).toContain("b.ts"));
+    view.unmount();
+    act(() => useAppStore.setState(state => ({ editorTabs: state.editorTabs.map(tab => ({ ...tab, id: `recovered-${tab.id}` })) })));
+    const restored = render(<EditorPanel />);
+    await waitFor(() => expect(screen.getAllByTestId("monaco-editor")).toHaveLength(2));
+    const primary = restored.container.querySelector<HTMLTextAreaElement>('[data-editor-group="primary"] [data-testid="monaco-editor"]')!;
+    const secondary = restored.container.querySelector<HTMLTextAreaElement>('[data-editor-group="group-2"] [data-testid="monaco-editor"]')!;
+    expect(primary.dataset.modelPath).toContain("a.ts");
+    expect(secondary.dataset.modelPath).toContain("b.ts");
+    fireEvent.keyDown(secondary, { key: "\\", ctrlKey: true });
+    await waitFor(() => expect(restored.container.querySelector('[data-editor-group="group-3"]')).toBeTruthy());
+    expect(screen.getAllByTestId("monaco-editor")).toHaveLength(3);
+  });
+
   it("W10GATE-07: keeps the primary Monaco instance mounted across split open/close and always passes keepCurrentModel=true for shared non-TS/read-only models", async () => {
     await import("./EditorSplitPane");
     const { waitEditorDraftRecovery } = await import("../stores");

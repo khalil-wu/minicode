@@ -5,11 +5,12 @@ import type { EditorProps as MonacoEditorProps } from "@monaco-editor/react";
 import { ArrowLeft, ArrowRight, Braces, Check, ChevronDown, Circle, CircleAlert, CircleX, FileCode2, FileWarning, FolderTree, GitBranch, GitCompare, Image, LockKeyhole, MessageSquare, MoreHorizontal, Pin, RefreshCw, Sparkles, X } from "../lib/icons";
 import { fileGlyphColor, fileIcon } from "../lib/file-icons";
 import { defaultUrlTransform } from "react-markdown";
-import { useAppStore } from "../stores";
+import { useAppStore, waitEditorDraftRecovery } from "../stores";
 import type { CodeSelectionRange, EditorOpenRequest, EditorTab } from "../stores/types";
 import { editorEncodingLabel, editorTabHasChanges, type EditorEncodingAction, type EditorEncodingId } from "../lib/editor-encoding";
 import { EditorEncodingPicker } from "./EditorEncodingPicker";
-import { editorPathComparisonKey, editorPathsEqual, editorStateForWorkspace, loadEditorViewState, persistEditorViewState, programmaticScrollBehavior, restoreWorkspaceEditorDrafts, mergeRestoredEditorTabs, registerTrackedEditModelRenameListener, normalizeEditorPath } from "../stores/shared-helpers";
+import { editorPathComparisonKey, editorPathsEqual, editorStateForWorkspace, editorWorkspaceKey, loadEditorViewState, persistEditorViewState, programmaticScrollBehavior, restoreWorkspaceEditorDrafts, mergeRestoredEditorTabs, registerTrackedEditModelRenameListener, normalizeEditorPath } from "../stores/shared-helpers";
+import { cachedEditorDrafts } from "../stores/editor-drafts";
 import { workspaceRawResourceUrlWithToken } from "../protocol/api";
 import { renameWorkspaceOwner, workspaceFileOwner, workspaceHasConversation, workspaceRequestOwner, workspaceViewRoot, type WorkspaceRequestOwner } from "../protocol/workspace-owner";
 import { capabilityFeatureEnabled } from "../protocol/capabilities";
@@ -74,7 +75,8 @@ import { captureWorkspaceGitRefreshOwner, isWorkspaceGitRefreshCurrent } from ".
 import { closeCommitEditor, commitEditorSession, readCommitEditorFile, saveCommitEditorFile } from "../protocol/commit-editor";
 import { NativeEditorGroupGrid } from "./NativeEditorGroupGrid";
 import { EditorGroupPane } from "./EditorGroupPane";
-import { closeGroupInput, createEditorGroups, inputGroupCount, pinGroupInput, reconcileEditorGroups, removeEditorGroup, selectGroupInput, splitEditorGroup } from "./editorGroupModel";
+import { closeGroupInput, inputGroupCount, pinGroupInput, reconcileEditorGroups, resizeEditorGroupLayout, selectGroupInput, splitEditorGroup } from "./editorGroupModel";
+import { loadEditorGroups, persistEditorGroups } from "./editorGroupPersistence";
 import {
   applyConflictResolution,
   mergeConflictMonacoEdit,
@@ -860,11 +862,13 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
   const tabs = useAppStore((s) => s.editorTabs);
   const closedEditorTabs = useAppStore((s) => s.closedEditorTabs);
   const workspaceActiveTabPath = useAppStore((s) => s.activeTabPath);
-  const [codeGroups, setCodeGroups] = useState(() => createEditorGroups(tabs, tabs.find(tab => editorPathsEqual(tab.path, workspaceActiveTabPath, workingDirectory))?.id ?? null));
+  const [codeGroups, setCodeGroups] = useState(() => loadEditorGroups(workingDirectory, tabs, tabs.find(tab => editorPathsEqual(tab.path, workspaceActiveTabPath, workingDirectory))?.id ?? null));
   const groupEditors = useRef(new Map<string, import("monaco-editor").editor.IStandaloneCodeEditor>());
   const codeGroupsRef = useRef(codeGroups); codeGroupsRef.current = codeGroups;
   const nextGroupId = useRef(1);
   const groupWorkspace = useRef(workingDirectory);
+  const groupRestored = useRef(cachedEditorDrafts(editorWorkspaceKey(workingDirectory)) !== undefined && !tabs.some(tab => tab.recoveryPending));
+  const [groupRecoveryVersion, refreshGroupRecovery] = useState(0);
   const lastGroupInput = useRef(workspaceActiveTabPath);
   const primaryGroup = codeGroups.groups.find(group => group.id === "primary");
   const activeTabPath = isCodeWorkbench && codeGroups.groups.length > 1
@@ -1194,13 +1198,25 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
   const [overflowMenuAnchor, setOverflowMenuAnchor] = useState<HTMLButtonElement | null>(null);
   const [splitRatio, setSplitRatio] = useState(0.5);
   const [splitState, setSplitState] = useState<EditorSplitState>(INITIAL_EDITOR_SPLIT_STATE);
+  useEffect(() => {
+    let cancelled = false;
+    void waitEditorDraftRecovery().then(() => { if (!cancelled) refreshGroupRecovery(version => version + 1); }, () => {});
+    return () => { cancelled = true; };
+  }, [workingDirectory]);
   useLayoutEffect(() => {
     if (!isCodeWorkbench) return;
     if (groupWorkspace.current !== workingDirectory) {
       groupWorkspace.current = workingDirectory;
+      groupRestored.current = false;
       lastGroupInput.current = workspaceActiveTabPath;
       groupEditors.current.clear();
-      setCodeGroups(createEditorGroups(tabs, tabs.find(tab => editorPathsEqual(tab.path, workspaceActiveTabPath, workingDirectory))?.id ?? null));
+    }
+    if (!groupRestored.current) {
+      if (cachedEditorDrafts(editorWorkspaceKey(workingDirectory)) === undefined || tabs.some(tab => tab.recoveryPending)) return;
+      groupRestored.current = true;
+      const next = loadEditorGroups(workingDirectory, tabs, tabs.find(tab => editorPathsEqual(tab.path, workspaceActiveTabPath, workingDirectory))?.id ?? null);
+      codeGroupsRef.current = next;
+      setCodeGroups(next);
       return;
     }
     const changed = lastGroupInput.current !== workspaceActiveTabPath;
@@ -1220,7 +1236,12 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
       if (active && changed) next = selectGroupInput(next, next.activeGroup, active, tabs, !active.preview);
       return next;
     });
-  }, [tabs, workspaceActiveTabPath, workingDirectory, isCodeWorkbench]);
+  }, [tabs, workspaceActiveTabPath, workingDirectory, isCodeWorkbench, groupRecoveryVersion]);
+  const groupInputIdentities = JSON.stringify(tabs.map(tab => [tab.id, tab.path]));
+  useEffect(() => {
+    if (!isCodeWorkbench || !groupRestored.current || groupWorkspace.current !== workingDirectory || codeGroupsRef.current !== codeGroups) return;
+    persistEditorGroups(workingDirectory, codeGroups, tabs);
+  }, [codeGroups, groupInputIdentities, workingDirectory, isCodeWorkbench, groupRecoveryVersion]);
   const activateCodeGroup = (groupId: string) => {
     const previous = codeGroupsRef.current;
     if (previous.activeGroup !== groupId) {
@@ -1239,8 +1260,9 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     if (tab) { lastGroupInput.current = tab.path; setActiveTab(tab.path); }
   };
   const splitCodeGroup = (groupId = codeGroupsRef.current.activeGroup, direction: "right" | "down" = "right") => {
-    const id = `group-${++nextGroupId.current}`;
     const previous = codeGroupsRef.current;
+    nextGroupId.current = Math.max(nextGroupId.current, ...previous.groups.map(group => Number(/^group-(\d+)$/.exec(group.id)?.[1] ?? 1)));
+    const id = `group-${++nextGroupId.current}`;
     for (const input of previous.groups.find(group => group.id === groupId)?.inputs ?? []) {
       const tab = useAppStore.getState().editorTabs.find(tab => tab.id === input.tabId);
       if (tab?.preview) useAppStore.getState().keepEditorTab(tab.path);
@@ -5299,7 +5321,8 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
         )}
       </div>
         );
-        return <NativeEditorGroupGrid layout={isCodeWorkbench ? codeGroups.layout : { group: "primary" }} groups={isCodeWorkbench ? codeGroups.groups.map(group => group.id) : ["primary"]} renderGroup={groupId => {
+        return <NativeEditorGroupGrid scope={workingDirectory} layout={isCodeWorkbench ? codeGroups.layout : { group: "primary" }} groups={isCodeWorkbench ? codeGroups.groups.map(group => group.id) : ["primary"]}
+          onSizes={(branch, sizes) => setCodeGroups(state => resizeEditorGroupLayout(state, branch, sizes))} renderGroup={groupId => {
           if (isCodeWorkbench && groupId !== "primary") {
           const group = codeGroups.groups.find(group => group.id === groupId)!;
           return <EditorGroupPane group={group} tabs={tabs} workspace={workingDirectory} active={codeGroups.activeGroup === groupId}

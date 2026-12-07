@@ -1,9 +1,9 @@
 /* @vitest-environment jsdom */
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { useEffect } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { EditorTab } from "../stores/types";
-import { closeGroupInput, createEditorGroups, inputGroupCount, pinGroupInput, reconcileEditorGroups, removeEditorGroup, selectGroupInput, splitEditorGroup } from "./editorGroupModel";
+import { closeGroupInput, createEditorGroups, inputGroupCount, pinGroupInput, reconcileEditorGroups, removeEditorGroup, resizeEditorGroupLayout, selectGroupInput, splitEditorGroup } from "./editorGroupModel";
 import { NativeEditorGroupGrid } from "./NativeEditorGroupGrid";
 
 vi.hoisted(() => Object.defineProperty(globalThis, "matchMedia", { configurable: true, value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) }));
@@ -52,5 +52,23 @@ it("keeps editor DOM and state mounted when native sashes add and remove grid gr
   state = removeEditorGroup(state, "second");
   view.rerender(<NativeEditorGroupGrid layout={state.layout} groups={state.groups.map(group => group.id)} renderGroup={id => <Editor id={id} />} />);
   expect(disposed).toEqual(["second"]);
+  expect(screen.getByRole("textbox", { name: "primary" })).toBe(first);
+});
+
+it("restores native proportions and commits Sash reset sizes without replacing the editor DOM", () => {
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(900);
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  let state = resizeEditorGroupLayout(splitEditorGroup(createEditorGroups([file("a")], "a"), "primary", "second"), "split-second", [600, 300]);
+  const changed = vi.fn((branch: string, sizes: number[]) => { state = resizeEditorGroupLayout(state, branch, sizes); });
+  const content = () => <NativeEditorGroupGrid layout={state.layout} groups={state.groups.map(group => group.id)} onSizes={changed} renderGroup={id => <textarea aria-label={id} />} />;
+  const view = render(content());
+  const first = screen.getByRole("textbox", { name: "primary" });
+  expect((view.container.querySelector('[data-editor-group="primary"]') as HTMLElement).style.width).toBe("600px");
+  const sash = view.container.querySelector(".monaco-sash")!;
+  fireEvent.doubleClick(sash);
+  expect(changed).toHaveBeenCalledWith("split-second", [450, 450]);
+  view.rerender(content());
+  expect(view.container.querySelector(".monaco-sash")).toBe(sash);
   expect(screen.getByRole("textbox", { name: "primary" })).toBe(first);
 });
