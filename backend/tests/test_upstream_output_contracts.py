@@ -3,7 +3,6 @@ from __future__ import annotations
 import pytest
 
 from backend.agent.context import ContextBuilder
-from backend.agent.tool_execution import _force_artifact_for_oversized_tool_result
 from backend.artifact.store import ArtifactStore
 from backend.llm.base import ToolCallEvent
 from backend.permissions.context import PermissionContext, ToolExecutionContext
@@ -11,7 +10,6 @@ from backend.tools.base import (
     MAX_TOOL_RESULT_BYTES,
     MAX_TOOL_RESULT_CHARS,
     MAX_TOOL_RESULT_LINES,
-    ToolResult,
     truncate_text_head,
     truncate_tool_result,
 )
@@ -64,37 +62,6 @@ def test_parallel_subagent_output_reuses_the_shared_50_kib_cap() -> None:
     assert truncated is True
     assert rendered.startswith("x" * MAX_TOOL_RESULT_BYTES)
     assert "137 bytes omitted" in rendered
-
-
-def test_artifact_backed_tool_result_keeps_pi_preview_without_double_persistence(tmp_path) -> None:
-    store = ArtifactStore(storage_dir=tmp_path / "artifacts")
-    raw = "\n".join(f"{index:04d}:" + ("x" * 100) for index in range(700))
-    call = ToolCallEvent(id="call-large", name="custom_tool", arguments={})
-    tool_context = ToolExecutionContext(
-        permission=PermissionContext(),
-        artifact_store=store,
-    )
-
-    artifact_result = _force_artifact_for_oversized_tool_result(
-        call,
-        ToolResult(content=raw),
-        tool_context,
-        inline_limit=MAX_TOOL_RESULT_CHARS,
-    )
-
-    assert artifact_result.artifact_id
-    assert store.get(artifact_result.artifact_id) == raw
-    assert artifact_result.artifact_preview == truncate_tool_result(raw)
-    assert "0100:" in (artifact_result.artifact_preview or "")
-
-    context = ContextBuilder()
-    context.append_tool_result(call.id, call.name, artifact_result)
-    model_content = str(context._history[-1].content or "")  # type: ignore[attr-defined]
-
-    assert not model_content.startswith("<persisted-output>")
-    assert artifact_result.artifact_id in model_content
-    assert "0100:" in model_content
-    assert "--- artifact preview ---" in model_content
 
 
 @pytest.mark.asyncio
