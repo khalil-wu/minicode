@@ -310,6 +310,9 @@ class BackgroundCommand:
     executor_process_id: str = ""
     executor_session_id: str = ""
     unified_session_id: int = 0
+    native_unified_exec: bool = False
+    _native_process_stored: bool = field(default=False, repr=False)
+    _native_last_used_at: float = field(default=0.0, repr=False)
     network_audit: list[dict] = field(default_factory=list, repr=False)
     startup_ready: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
     elicitations: Any = field(default=None, repr=False)
@@ -510,7 +513,62 @@ class BackgroundCommandManager:
         # The native ProcessStore releases its numeric handle after collection.
         # The existing record still owns UI completion, Hook, and output cleanup.
         self._session_id_to_command_id.pop(command.unified_session_id)
+        command._native_process_stored = False
         return "exited"
+
+    def _unified_exec_pool_entries(self) -> list[BackgroundCommand]:
+        return [
+            command
+            for session_id, command_id in self._session_id_to_command_id.items()
+            if (command := self._commands.get(command_id)) is not None
+            and command.native_unified_exec
+            and command._native_process_stored
+            and command.unified_session_id == session_id
+        ]
+
+    def _prune_unified_exec_process_if_needed(self) -> BackgroundCommand | None:
+        """Source ProcessStore soft cap, MRU 8, and interaction-lock retention."""
+        entries = self._unified_exec_pool_entries()
+        if len(entries) < MAX_BACKGROUND_COMMANDS:
+            return None
+        owners = {command.command_id: command for command in entries}
+
+        def has_exited(command):
+            process = self._processes.get(command.command_id)
+            return process.returncode is not None if process is not None else command.status != "running"
+
+        meta = [(command.command_id, command._native_last_used_at, has_exited(command)) for command in entries]
+        found_locked_exited = False
+        while (candidate_id := self._select_process_id_to_prune(meta)) is not None:
+            command = owners[candidate_id]
+            exited = has_exited(command)
+            if found_locked_exited and not exited:
+                return None
+            lock = self._stdin_locks.get(candidate_id)
+            if (
+                lock is not None and not lock.locked()
+                and self._commands.get(candidate_id) is command
+                and self._session_id_to_command_id.get(command.unified_session_id) == candidate_id
+            ):
+                self._session_id_to_command_id.pop(command.unified_session_id)
+                command._native_process_stored = False
+                return command
+            found_locked_exited = found_locked_exited or exited or has_exited(command)
+            meta = [entry for entry in meta if entry[0] != candidate_id]
+        return None
+
+    async def _store_unified_exec_process(self, command: BackgroundCommand, process, *, started_at: float) -> None:
+        """Store after start succeeds; release the selected process outside the store."""
+        if process.returncode is not None and not (
+            isinstance(process, ExecutorCommandProcess) and not process.handle.closed
+        ):
+            return
+        self._stdin_locks.setdefault(command.command_id, asyncio.Lock())
+        pruned = self._prune_unified_exec_process_if_needed()
+        command._native_process_stored = True
+        command._native_last_used_at = started_at
+        if pruned is not None:
+            await self._cancel_unscoped(pruned.command_id)
 
     def add_completion_listener(
         self,
@@ -559,6 +617,7 @@ class BackgroundCommandManager:
         original_tool_call_id: str = "",
         original_tool_args: dict[str, Any] | None = None,
         elicitations=None,
+        native_unified_exec: bool = False,
     ) -> BackgroundCommand:
         """在后台执行命令，立即返回 BackgroundCommand。"""
         owner = str(conversation_id or "").strip()
@@ -572,20 +631,21 @@ class BackgroundCommandManager:
             )
         # 清理已完成的命令并按 Codex LRU 保护策略腾出槽位
         self._cleanup_completed()
-        await self._prune_processes_if_needed()
+        if not native_unified_exec:
+            await self._prune_processes_if_needed()
 
-        running = [c for c in self._commands.values() if c.status == "running" or c.cleanup_pending]
-        if len(running) >= self._max_commands:
-            raise RuntimeError(
-                f"后台命令数已达上限（{self._max_commands}）。"
-                "请等待现有命令完成或取消后重试。"
-            )
-        if len(self._commands) >= UNIFIED_EXEC_WARNING_THRESHOLD and self._max_commands >= MAX_BACKGROUND_COMMANDS:
-            logger.warning(
-                "Unified exec process pool approaching capacity (%d/%d)",
-                len(self._commands),
-                self._max_commands,
-            )
+            running = [c for c in self._commands.values() if c.status == "running" or c.cleanup_pending]
+            if len(running) >= self._max_commands:
+                raise RuntimeError(
+                    f"后台命令数已达上限（{self._max_commands}）。"
+                    "请等待现有命令完成或取消后重试。"
+                )
+            if len(self._commands) >= UNIFIED_EXEC_WARNING_THRESHOLD and self._max_commands >= MAX_BACKGROUND_COMMANDS:
+                logger.warning(
+                    "Unified exec process pool approaching capacity (%d/%d)",
+                    len(self._commands),
+                    self._max_commands,
+                )
 
         display_command = command
         if sandbox_policy is None:
@@ -650,6 +710,7 @@ class BackgroundCommandManager:
             executor_remote=isinstance(sandbox_policy, EnvironmentCommandPolicy) and sandbox_policy.attachment.is_remote,
             executor_process_id=command_id if isinstance(sandbox_policy, EnvironmentCommandPolicy) else "",
             unified_session_id=unified_session_id,
+            native_unified_exec=native_unified_exec,
             task_output=task_output,
             lifecycle=ExecutionLifecycle(
                 run_id=command_id,
@@ -891,6 +952,9 @@ class BackgroundCommandManager:
             async def _process_ready(process: asyncio.subprocess.Process) -> None:
                 self._processes[bg_cmd.command_id] = process
 
+            async def _process_output_ready(process: asyncio.subprocess.Process) -> None:
+                await self._store_unified_exec_process(bg_cmd, process, started_at=time.monotonic())
+
             async def _stream_output(piece: str, _stream_name: str = "stdout") -> None:
                 # Keep the owned task record current so the Monitor can serve
                 # both polling snapshots and continuous output streaming.
@@ -915,6 +979,7 @@ class BackgroundCommandManager:
                     stream_callback=_stream_output,
                     **({"executor_started_callback": _executor_started, "process_id": bg_cmd.executor_process_id}
                        if isinstance(runner, ExecutorCommandRunner) else {}),
+                    **({"process_output_ready_callback": _process_output_ready} if bg_cmd.native_unified_exec else {}),
                 )
             finally:
                 stall_stop()
@@ -1075,7 +1140,13 @@ class BackgroundCommandManager:
                 invalidate_workspace_file_caches(file_tree_changed=True, clear_file_state=True,
                     mutation_policy=bg_cmd.sandbox_policy)
             await self._settle_cleanup(bg_cmd)
-            await self._notify_completed_once(bg_cmd)
+            if bg_cmd.native_unified_exec:
+                bg_cmd.output_changed.set()
+                lock = self._stdin_locks.setdefault(bg_cmd.command_id, asyncio.Lock())
+                async with lock:
+                    await self._notify_completed_once(bg_cmd)
+            else:
+                await self._notify_completed_once(bg_cmd)
 
     async def _settle_cleanup(self, bg_cmd: BackgroundCommand) -> None:
         if isinstance(bg_cmd.runner, ExecutorCommandRunner):
@@ -1156,7 +1227,8 @@ class BackgroundCommandManager:
                 )
         if not bg_cmd.cleanup_pending:
             self._processes.pop(bg_cmd.command_id, None)
-            self._stdin_locks.pop(bg_cmd.command_id, None)
+            if not bg_cmd.native_unified_exec:
+                self._stdin_locks.pop(bg_cmd.command_id, None)
             bg_cmd.runner = None
 
     async def retain_foreground_cleanup(
@@ -1574,6 +1646,8 @@ class BackgroundCommandManager:
         payload = chars.encode("utf-8")
         lock = self._stdin_locks.setdefault(command_id, asyncio.Lock())
         async with lock:
+            if command.native_unified_exec and self._session_id_to_command_id.get(command.unified_session_id) != command_id:
+                raise KeyError(command_id)
             if interacts:
                 self._verify_interaction_instance(command_id, command, process, conversation_id, interrupt=interrupt)
             elif self.get_status(command_id, conversation_id=conversation_id) is not command:
@@ -1610,6 +1684,10 @@ class BackgroundCommandManager:
                         self._verify_interaction_instance(command_id, command, process, conversation_id, interrupt=interrupt)
             if context is not None and context.cancel_event is not None and context.cancel_event.is_set():
                 raise asyncio.CancelledError
+            if command.native_unified_exec:
+                if self._session_id_to_command_id.get(command.unified_session_id) != command_id:
+                    raise KeyError(command_id)
+                command._native_last_used_at = time.monotonic()
             try:
                 if interrupt:
                     if isinstance(process, ExecutorCommandProcess):
@@ -1908,6 +1986,7 @@ class BackgroundCommandManager:
             for cid, cmd in self._commands.items()
             if cmd.status != "running"
             and not cmd.cleanup_pending
+            and not (cmd.native_unified_exec and self._session_id_to_command_id.get(cmd.unified_session_id) == cid)
             and cmd.completed_at
             and (now - cmd.completed_at) > 1800
         ]

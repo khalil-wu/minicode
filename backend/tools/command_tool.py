@@ -1388,6 +1388,8 @@ class RunCommandTool(BaseTool):
             context_task_id = str(getattr(context, "task_id", "") or "").strip()
             if context_task_id:
                 background_kwargs["task_id"] = context_task_id
+            if self.name == "exec_command":
+                background_kwargs["native_unified_exec"] = True
             bg_cmd = await background_manager.run_background(
                 **background_kwargs,
                 **({"backgrounded": False, "stream_callback": getattr(context, "stream_callback", None)}

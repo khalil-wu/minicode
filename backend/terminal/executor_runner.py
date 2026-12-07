@@ -180,7 +180,7 @@ class ExecutorCommandRunner:
 
     async def run(self, command, *, cwd, argv, tty=False, keep_stdin_open=False,
             cancel_event=None, stream_callback=None, process_started_callback=None,
-            process_ready_callback=None, executor_started_callback=None,
+            process_ready_callback=None, executor_started_callback=None, process_output_ready_callback=None,
             preserve_full_output=False, host_command=None, process_id=None, elicitations=None):
         decoders = {name: codecs.getincrementaldecoder("utf-8")(errors="replace") for name in ("stdout", "stderr")}
         tail_char_cap = max(MAX_TOOL_RESULT_BYTES * 2, 131_072)
@@ -395,6 +395,8 @@ class ExecutorCommandRunner:
                     _, ok = await await_bounded(process_started_callback(self.process.pid))
                 if ok and executor_started_callback is not None:
                     _, ok = await await_bounded(executor_started_callback(self.handle.process_id))
+                if ok and process_output_ready_callback is not None:
+                    _, ok = await await_bounded(process_output_ready_callback(self.process))
                 if not ok:
                     with anyio.CancelScope(shield=True):
                         receipt = await self.handle.aclose()

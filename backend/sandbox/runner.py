@@ -975,6 +975,10 @@ class SandboxRunner:
             [asyncio.subprocess.Process], Awaitable[None] | None
         ]
         | None = None,
+        process_output_ready_callback: Callable[
+            [asyncio.subprocess.Process], Awaitable[None] | None
+        ]
+        | None = None,
         preserve_full_output: bool = False,
         argv: list[str] | None = None,
         tty: bool = False,
@@ -1208,6 +1212,10 @@ class SandboxRunner:
                 # command. Drain before waiting for the namespace handshake:
                 # an early launcher exit otherwise loses its stderr entirely.
                 await self._await_sandbox_ready(proc)
+                if process_output_ready_callback is not None:
+                    output_ready_result = process_output_ready_callback(proc)
+                    if inspect.isawaitable(output_ready_result):
+                        await output_ready_result
                 if elicitations is not None:
                     done, _ = await elicitations.wait_any({completion_task}, self._policy.timeout or None)
                     if not done:
