@@ -270,6 +270,19 @@ const hasWorkspaceTerminalOwner = (value: Record<string, unknown>, type: ServerE
   && value.conversation_id === ""
   && isBoundedString(value.workspace_root, 32_768);
 
+const WORKSPACE_GIT_ACTION_EVENT_TYPES = new Set<ServerEventType>([
+  "diff.git_stage_file", "diff.git_unstage_file", "diff.git_revert_file",
+  "diff.git_stage_hunk", "diff.git_unstage_hunk", "diff.git_revert_hunk",
+  "diff.git_stage_all", "diff.git_unstage_all", "diff.git_revert_all",
+]);
+
+const hasWorkspaceGitActionOwner = (value: Record<string, unknown>, type: ServerEventType): boolean =>
+  WORKSPACE_GIT_ACTION_EVENT_TYPES.has(type)
+  && value.conversation_id === ""
+  && isBoundedString(value.workspace_root, 32_768)
+  && !value.workspace_root.includes("\0")
+  && (!("execution_cwd" in value) || value.execution_cwd === value.workspace_root);
+
 const CONVERSATION_OWNED_EVENT_TYPES = new Set<ServerEventType>([
   ...REALTIME_EVENT_TYPES,
   "scheduler.heartbeat.renderer_state.request",
@@ -2458,7 +2471,8 @@ export const normalizeInboundServerEvent = (value: unknown): ServerEvent | null 
   }
   if (!hasValidEnvelope(value, type) || !hasRequiredRoutingFields(value, knownType)) return null;
   if (CONVERSATION_OWNED_EVENT_TYPES.has(knownType)
-    && !isNonEmptyString(value.conversation_id) && !hasWorkspaceTerminalOwner(value, knownType)) {
+    && !isNonEmptyString(value.conversation_id) && !hasWorkspaceTerminalOwner(value, knownType)
+    && !hasWorkspaceGitActionOwner(value, knownType)) {
     console.warn("[ws] Dropping server event without conversation owner", type);
     return null;
   }
