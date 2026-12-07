@@ -56,6 +56,10 @@ export type {
   StreamResumeEvent,
   StreamEventEvent,
   RateLimitEvent,
+  TokenUsagePayload,
+  TokenUsageInfoPayload,
+  ProviderRateLimitSnapshot,
+  TokenCountEvent,
   SessionStateEvent,
   SubagentStartEvent,
   SubagentEventEvent,
@@ -660,6 +664,7 @@ import type {
   StreamResumeEvent,
   StreamEventEvent,
   RateLimitEvent,
+  TokenCountEvent,
   SessionStateEvent,
   TurnPlanUpdatedEvent,
   TurnDiffUpdatedEvent,
@@ -814,6 +819,7 @@ type ServerEventPayload =
   | ErrorEvent
   | StreamEventEvent
   | RateLimitEvent
+  | TokenCountEvent
   | SessionStateEvent
   | ContextUsageEvent
   | ContextCompactedEvent
@@ -1195,6 +1201,7 @@ export const SERVER_EVENT_TYPES: ReadonlySet<ServerEventType> = new Set<ServerEv
   "turn.diff.updated",
   // Context lifecycle
   "context_usage",
+  "token_count",
   "context_compacted",
   "context_forked",
   "context_ledger",

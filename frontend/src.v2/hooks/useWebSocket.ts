@@ -1423,7 +1423,7 @@ const CHAT_STREAM_EVENT_TYPES = new Set<string>([
 const GUARDIAN_EVENT_TYPES = new Set<string>(["guardian_assessment", "guardian_warning"]);
 const RUNTIME_EVENT_TYPES = new Set<string>([
   "agent.progress", "runtime.span", "agent.run.started", "agent.run.completed",
-  "context_usage", "context_compacted", "context_ledger", "context_forked",
+  "context_usage", "token_count", "context_compacted", "context_ledger", "context_forked",
   "context_side_query_result", "turn.plan.updated", "task.update",
   "subagent.start", "subagent.event", "subagent.progress", "subagent.done",
   "budget_update", "budget.warning", "subagent.mailbox",

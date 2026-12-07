@@ -81,6 +81,7 @@ import { providerTracePayloadFromDone } from "./providerTrace";
 import { incomingConversationMetaIsStale, isVisibleConversationMeta, normalizedConversationRevision } from "./activeConversation";
 import { modelSelectionPatch, runtimeModelSelectionPatch } from "../lib/model-selection";
 import { releaseConversationReadingState } from "./transcriptReadingState";
+import { forgetProviderRateLimits } from "./providerRateLimitState";
 import { isUserTurnBoundary } from "../lib/user-turn-boundary";
 
 type ConversationSummary = ConversationSummaryPayload;
@@ -1744,6 +1745,7 @@ export const handleSessionEvent = (
         }
         for (const removedId of removedConversationIds) {
           releaseConversationReadingState(removedId);
+          forgetProviderRateLimits(removedId);
           releasePreviewScope(removedId);
           clearPlanSidePanelsForConversation(removedId);
           useAppStore.getState().clearPendingProviderProgress(removedId);

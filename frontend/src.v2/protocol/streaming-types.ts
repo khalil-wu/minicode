@@ -112,6 +112,7 @@ export type StreamingServerEventType =
   // SDK / provider transparency
   | "stream_event"
   | "rate_limit"
+  | "token_count"
   | "session.state_changed"
   // Subagents
   | "subagent.start"
@@ -772,6 +773,43 @@ export interface RateLimitEvent {
   retry_at?: number;
   message?: string;
   recoverable?: boolean;
+}
+
+/** Core protocol TokenUsage, excluding the server-only rollout budget. */
+export interface TokenUsagePayload {
+  input_tokens: number;
+  cached_input_tokens: number;
+  cache_write_input_tokens: number;
+  output_tokens: number;
+  reasoning_output_tokens: number;
+  total_tokens: number;
+}
+
+export interface TokenUsageInfoPayload {
+  total_token_usage: TokenUsagePayload;
+  last_token_usage: TokenUsagePayload;
+  last_usage_includes_reasoning?: boolean;
+  model_context_window: number | null;
+}
+
+export interface ProviderRateLimitSnapshot {
+  limit_id: string | null;
+  limit_name: string | null;
+  normal_model_slug?: string | null;
+  primary: { used_percent: number; window_minutes: number | null; resets_at: number | null } | null;
+  secondary: { used_percent: number; window_minutes: number | null; resets_at: number | null } | null;
+  credits: { has_credits: boolean; unlimited: boolean; balance: string | null } | null;
+  individual_limit: { limit: string; used: string; remaining_percent: number; resets_at: number } | null;
+  spend_control_reached: boolean | null;
+  plan_type: string | null;
+  rate_limit_reached_type: string | null;
+}
+
+export interface TokenCountEvent {
+  type: "token_count";
+  conversation_id: string;
+  info: TokenUsageInfoPayload | null;
+  rate_limits: ProviderRateLimitSnapshot | null;
 }
 
 export interface SessionStateEvent {

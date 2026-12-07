@@ -11,6 +11,7 @@ import type {
   ContextForkedEvent,
   ContextLedgerEvent,
   ContextSideQueryResultEvent,
+  ContextUsageEvent,
   ParentNotificationsEvent,
   TurnPlanUpdatedEvent,
   RateLimitEvent,
@@ -24,6 +25,7 @@ import type {
   SubagentProgressEvent,
   SubagentStartEvent,
   TaskUpdateEvent,
+  TokenCountEvent,
 } from "../protocol/events";
 import { isReplayedEvent as isReplayedRuntimeEvent } from "../protocol/events";
 import type { McpServerStatus, SubagentMessageState, SubagentState, TodoItem } from "../stores/types";
@@ -44,6 +46,7 @@ import { eventMessageId } from "../lib/identity";
 import { adoptGeneratedConversation } from "./conversationAdoption";
 import { capturePendingUserMessageStart } from "./sendChatMessage";
 import { applyRuntimeSessionSnapshot } from "./sessionEvents";
+import { recordProviderRateLimits } from "./providerRateLimitState";
 
 const userVisibleSubagentProgress = (value?: string, explicitVisible?: boolean): string => {
   const text = String(value ?? "").trim();
@@ -674,7 +677,8 @@ export const handleRuntimeEvent = (e: ServerEvent, conversationId?: string): boo
     ? eventOwner.trim()
     : conversationId?.trim() || undefined;
   if (conversationId && isComposerConversationDeleted(conversationId)
-    && (TURN_SCOPED_RUNTIME_EVENTS.has(e.type) || e.type === "session.state_changed")) return true;
+    && (TURN_SCOPED_RUNTIME_EVENTS.has(e.type) || e.type === "session.state_changed"
+      || e.type === "token_count" || e.type === "context_usage")) return true;
   const messageId = eventMessageId(e);
   if (e.type === "agent.run.started" && (e as AgentRunStartedEvent).role === "main") {
     if (conversationId && messageId && !isReplayedRuntimeEvent(e)) capturePendingUserMessageStart(conversationId, messageId);
@@ -973,12 +977,9 @@ export const handleRuntimeEvent = (e: ServerEvent, conversationId?: string): boo
       return true;
     }
     case "context_usage": {
+      const ev = e as ContextUsageEvent;
+      recordProviderRateLimits(conversationId || "", ev.rate_limits);
       if (!isActiveConversationEvent(conversationId)) return true;
-      const ev = e as unknown as {
-        used?: number;
-        limit?: number;
-        ledger?: unknown;
-      };
       if (ev.used != null && ev.limit != null) {
         const currentUsage = useAppStore.getState().contextUsage;
         s.setContextUsage({
@@ -988,6 +989,15 @@ export const handleRuntimeEvent = (e: ServerEvent, conversationId?: string): boo
           compactSummary: currentUsage?.compactSummary,
           ledger: normalizeContextLedger(ev.ledger) ?? currentUsage?.ledger,
         });
+      }
+      return true;
+    }
+    case "token_count": {
+      const ev = e as TokenCountEvent;
+      recordProviderRateLimits(conversationId || "", ev.rate_limits);
+      if (isActiveConversationEvent(conversationId) && ev.info?.last_token_usage?.total_tokens != null && ev.info.model_context_window != null) {
+        const currentUsage = useAppStore.getState().contextUsage;
+        s.setContextUsage({ ...currentUsage, used: ev.info.last_token_usage.total_tokens, limit: ev.info.model_context_window });
       }
       return true;
     }

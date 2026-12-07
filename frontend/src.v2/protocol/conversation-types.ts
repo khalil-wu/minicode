@@ -13,7 +13,7 @@
 // Server event type strings (conversation domain)
 // ──────────────────────────────────────────────────────────────────
 
-import type { RuntimeSessionSnapshot } from "./streaming-types";
+import type { ProviderRateLimitSnapshot, RuntimeSessionSnapshot, TokenUsageInfoPayload } from "./streaming-types";
 import type { ComposerQuote, MessageContextRef } from "../stores/types";
 
 export type ConversationServerEventType =
@@ -107,6 +107,8 @@ export interface ContextUsageEvent {
   used: number;
   limit: number;
   ledger?: Omit<ContextLedgerEvent, "type" | "conversation_id">;
+  rate_limits?: ProviderRateLimitSnapshot | null;
+  token_info?: TokenUsageInfoPayload | null;
 }
 
 export interface ContextCompactedEvent {
