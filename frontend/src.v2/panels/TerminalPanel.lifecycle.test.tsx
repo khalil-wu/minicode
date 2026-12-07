@@ -24,6 +24,7 @@ const mocks = vi.hoisted(() => {
     platform: "darwin",
     clipboardRead: vi.fn(), clipboardWrite: vi.fn(),
     input: null as ((data: string) => void) | null,
+    serverSubscribers: new Set<(event: unknown) => void>(),
     output: null as ((event: { sessionId: string; conversationId: string; data: string; startCursor?: number; endCursor?: number }) => void) | null,
     list: vi.fn(), snapshot: vi.fn(), spawn: vi.fn(), restart: vi.fn(), clearPty: vi.fn(),
     write: vi.fn(), resize: vi.fn(), kill: vi.fn(), ackExit: vi.fn(), ackOutput: vi.fn(),
@@ -39,7 +40,12 @@ const mocks = vi.hoisted(() => {
   };
 });
 
-vi.mock("../hooks/useWebSocket", () => ({ getWebSocket: () => ({ subscribe: () => () => {} }) }));
+vi.mock("../hooks/useWebSocket", () => ({ getWebSocket: () => ({
+  subscribe: (callback: (event: unknown) => void) => {
+    mocks.serverSubscribers.add(callback);
+    return () => { mocks.serverSubscribers.delete(callback); };
+  },
+}) }));
 vi.mock("../desktop/runtime", async (importOriginal) => ({
   ...await importOriginal<typeof import("../desktop/runtime")>(),
   isDesktop: () => mocks.native,
@@ -207,6 +213,7 @@ describe("terminal lifecycle", () => {
     mocks.clipboardRead.mockResolvedValue("");
     mocks.clipboardWrite.mockResolvedValue(undefined);
     mocks.input = null;
+    mocks.serverSubscribers.clear();
     mocks.output = null;
     mocks.terminalOptions = {};
     mocks.instances = [];
@@ -227,6 +234,7 @@ describe("terminal lifecycle", () => {
     vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
     useAppStore.setState({
       conversationId: "conv-a", workingDirectory: "C:/conv-a", terminalSessions: [],
+      isConnected: true,
       activeTerminalSessionId: null, terminalSnapshots: {}, conversationWorkbenchStates: {},
       terminatingTerminalSessions: {}, terminalRemovalFeedbackByConversation: {},
       previewServers: [], resolvedTheme: "dark", conversations: [],
@@ -245,6 +253,160 @@ describe("terminal lifecycle", () => {
     removeThemeTokens();
     vi.unstubAllGlobals();
     document.documentElement.style.removeProperty("--font-mono");
+  });
+
+  it("waits for backend session recovery before requesting the terminal list", async () => {
+    mocks.native = false;
+    useAppStore.setState({ isConnected: false });
+    render(<TerminalPanel visible={false} />);
+    await waitFor(() => expect(mocks.instances.length).toBeGreaterThan(0));
+    expect(mocks.awaitResult).not.toHaveBeenCalled();
+    await act(async () => useAppStore.setState({ isConnected: true }));
+    await waitFor(() => expect(mocks.awaitResult).toHaveBeenCalledTimes(1));
+    expect(mocks.awaitResult.mock.calls[0][0]).toMatchObject({ type: "terminal.list", conversation_id: "conv-a" });
+  });
+
+  it("refreshes the same terminal owner after reconnection without changing the cached selection", async () => {
+    mocks.native = false;
+    useAppStore.setState({
+      terminalSessions: [{ id: "term-a", conversationId: "conv-a", cwd: "C:/conv-a", status: "running" }],
+      activeTerminalSessionId: "term-a",
+    });
+    render(<TerminalPanel visible={false} />);
+    await waitFor(() => expect(mocks.awaitResult).toHaveBeenCalledTimes(1));
+    await act(async () => useAppStore.setState({ isConnected: false }));
+    expect(mocks.awaitResult).toHaveBeenCalledTimes(1);
+    expect(useAppStore.getState().activeTerminalSessionId).toBe("term-a");
+    await act(async () => useAppStore.setState({ isConnected: true }));
+    await waitFor(() => expect(mocks.awaitResult).toHaveBeenCalledTimes(2));
+    expect(mocks.awaitResult.mock.calls[1][0]).toMatchObject({ type: "terminal.list", conversation_id: "conv-a" });
+    expect(useAppStore.getState().activeTerminalSessionId).toBe("term-a");
+  });
+
+  it.each([true, false])("keeps an unowned workspace on the backend terminal transport after recovery (desktop=%s)", async (native) => {
+    mocks.native = native;
+    useAppStore.setState({ conversationId: null, workingDirectory: "/workspace/no-chat", isConnected: false, draft: "keep no-chat draft" });
+    mocks.awaitResult.mockImplementation(async ({ type }: { type: string }) => ({ command: type, level: "success", data: {} }));
+    const handle = createRef<TerminalPanelHandle>();
+    render(<TerminalPanel ref={handle} visible={false} />);
+    await waitFor(() => expect(mocks.instances.length).toBeGreaterThan(0));
+    expect(mocks.awaitResult).not.toHaveBeenCalled();
+    expect(mocks.list).not.toHaveBeenCalled();
+
+    await act(async () => useAppStore.setState({ isConnected: true }));
+    await waitFor(() => expect(mocks.awaitResult).toHaveBeenCalledWith({
+      type: "terminal.list", conversation_id: "", workspace_root: "/workspace/no-chat",
+    }, "terminal.list"));
+    await act(async () => handle.current!.create());
+    expect(mocks.awaitResult).toHaveBeenCalledWith({
+      type: "terminal.create", cwd: "/workspace/no-chat", shell: "system",
+      conversation_id: "", workspace_root: "/workspace/no-chat",
+    }, "terminal.create");
+    expect(mocks.spawn).not.toHaveBeenCalled();
+    expect(useAppStore.getState()).toMatchObject({ conversationId: null, draft: "keep no-chat draft" });
+  });
+
+  it("hydrates and operates a workspace terminal through the existing backend lifecycle on desktop", async () => {
+    const geometry = installFitGeometry();
+    const root = "/workspace/no-chat";
+    useAppStore.setState({ conversationId: null, workingDirectory: root, draft: "keep workspace terminal draft" });
+    mocks.awaitResult.mockImplementation(async ({ type }: { type: string }) => ({
+      command: type, level: "success", data: type === "terminal.clear" ? { output_cursor: 8 } : {},
+    }));
+    const emit = (event: unknown) => act(() => { for (const callback of mocks.serverSubscribers) callback(event); });
+    const handle = createRef<TerminalPanelHandle>();
+    const view = render(<LanguageProvider locale="en-US"><TerminalPanel ref={handle} /></LanguageProvider>);
+    try {
+      await waitFor(() => expect(mocks.awaitResult).toHaveBeenCalledWith(expect.objectContaining({ type: "terminal.create", conversation_id: "", workspace_root: root }), "terminal.create"));
+      const created = { type: "terminal.created", session_id: "workspace-term", conversation_id: "", workspace_root: root, cwd: root, shell: "zsh", terminal_mode: "pty" };
+      emit({ ...created, workspace_root: "/workspace/other" });
+      emit({ ...created, workspace_root: undefined });
+      emit({ ...created, conversation_id: "stale-chat" });
+      expect(useAppStore.getState().terminalSessions).toEqual([]);
+      emit(created);
+      const terminal = await terminalFor("workspace-term");
+      emit({ type: "terminal.list", conversation_id: "", workspace_root: root, sessions: [{ session_id: "workspace-term", conversation_id: "", cwd: root, shell: "zsh", is_alive: true, terminal_mode: "pty" }] });
+      expect(mocks.send).toHaveBeenCalledWith({ type: "terminal.snapshot.request", session_id: "workspace-term", conversation_id: "", workspace_root: root });
+      emit({ type: "terminal.snapshot", session_id: "workspace-term", conversation_id: "", workspace_root: root, cwd: root, shell: "zsh", is_alive: true, terminal_mode: "pty", output: "RESTORE\n", output_start_cursor: 0, output_end_cursor: 8 });
+      await waitFor(() => expect(terminal.content).toContain("RESTORE"));
+      act(() => terminal.input!("printf current\r"));
+      expect(mocks.send).toHaveBeenCalledWith({ type: "terminal.input", session_id: "workspace-term", conversation_id: "", workspace_root: root, data: "printf current\r" });
+      mocks.fitGrid = { cols: 100, rows: 30 };
+      geometry.resize();
+      await flushFitFrames();
+      expect(mocks.send).toHaveBeenCalledWith(expect.objectContaining({ type: "terminal.resize", session_id: "workspace-term", conversation_id: "", workspace_root: root, cols: 100, rows: 30 }));
+      await act(async () => handle.current!.clear());
+      expect(mocks.awaitResult).toHaveBeenCalledWith({ type: "terminal.clear", session_id: "workspace-term", conversation_id: "", workspace_root: root }, "terminal.clear");
+      emit({ type: "terminal.output", session_id: "workspace-term", conversation_id: "", workspace_root: root, data: "AFTER", start_cursor: 8, end_cursor: 13 });
+      await waitFor(() => expect(terminal.content).toBe("AFTER"));
+      emit({ type: "terminal.exit", session_id: "workspace-term", conversation_id: "", workspace_root: root, exit_code: 7 });
+      await waitFor(() => expect(useAppStore.getState().terminalSessions[0]).toMatchObject({ status: "exited", exitCode: 7 }));
+      fireEvent.click(await screen.findByRole("button", { name: "Restart terminal" }));
+      await waitFor(() => expect(mocks.awaitResult).toHaveBeenCalledWith({ type: "terminal.restart", session_id: "workspace-term", conversation_id: "", workspace_root: root }, "terminal.restart"));
+      emit({ type: "terminal.killed", session_id: "workspace-term", conversation_id: "", workspace_root: root });
+      emit({ ...created, session_id: "workspace-replacement" });
+      await terminalFor("workspace-replacement");
+      await act(async () => { expect(await handle.current!.close("workspace-replacement")).toBe(true); });
+      expect(mocks.awaitResult).toHaveBeenCalledWith({ type: "terminal.kill", session_id: "workspace-replacement", conversation_id: "", workspace_root: root }, "terminal.kill");
+      emit({ type: "terminal.killed", session_id: "workspace-replacement", conversation_id: "", workspace_root: root });
+      expect(useAppStore.getState().terminalSessions).toEqual([]);
+      expect(useAppStore.getState().draft).toBe("keep workspace terminal draft");
+      for (const nativeCall of [mocks.list, mocks.spawn, mocks.snapshot, mocks.write, mocks.resize, mocks.clearPty, mocks.restart, mocks.kill]) expect(nativeCall).not.toHaveBeenCalled();
+    } finally {
+      view.unmount();
+      geometry.restore();
+    }
+  });
+
+  it("rejects a late list and foreign snapshots after switching between empty-owner workspaces", async () => {
+    const oldList = pending<{ command: string; level: string; message?: string; data: Record<string, unknown> }>();
+    useAppStore.setState({ conversationId: null, workingDirectory: "/workspace/a", draft: "keep B draft" });
+    mocks.awaitResult.mockImplementation(({ type, workspace_root }: { type: string; workspace_root: string }) => type === "terminal.list" && workspace_root === "/workspace/a"
+      ? oldList.promise : Promise.resolve({ command: type, level: "success", data: {} }));
+    const emit = (event: unknown) => act(() => { for (const callback of mocks.serverSubscribers) callback(event); });
+    render(<LanguageProvider locale="en-US"><TerminalPanel visible={false} /></LanguageProvider>);
+    await waitFor(() => expect(mocks.awaitResult).toHaveBeenCalledWith(expect.objectContaining({ type: "terminal.list", workspace_root: "/workspace/a" }), "terminal.list"));
+    await act(async () => useAppStore.setState({
+      workingDirectory: "/workspace/b", activeTerminalSessionId: "term-b",
+      terminalSessions: [
+        { id: "term-a", conversationId: "", workspaceRoot: "/workspace/a", cwd: "/workspace/a", shell: "zsh", status: "running" },
+        { id: "term-b", conversationId: "", workspaceRoot: "/workspace/b", cwd: "/workspace/b", shell: "zsh", status: "running" },
+      ],
+      terminalSnapshots: {
+        "term-a": { id: "term-a", conversationId: "", workspaceRoot: "/workspace/a", cwd: "/workspace/a", shell: "zsh", output: "FOREIGN-A", capturedAt: 1 },
+        "term-b": { id: "term-b", conversationId: "", workspaceRoot: "/workspace/b", cwd: "/workspace/b", shell: "zsh", output: "CURRENT-B", capturedAt: 2 },
+      },
+    }));
+    await waitFor(() => expect(mocks.awaitResult).toHaveBeenCalledWith(expect.objectContaining({ type: "terminal.list", workspace_root: "/workspace/b" }), "terminal.list"));
+    const terminal = await terminalFor("term-b");
+    await waitFor(() => expect(terminal.content).toContain("CURRENT-B"));
+    expect(mocks.instances.some(item => item.content.includes("FOREIGN-A"))).toBe(false);
+    emit({ type: "terminal.list", conversation_id: "", workspace_root: "/workspace/a", sessions: [] });
+    emit({ type: "terminal.snapshot", conversation_id: "", workspace_root: "/workspace/a", session_id: "term-b", output: "WRONG ROOT" });
+    await act(async () => oldList.resolve({ command: "terminal.list", level: "error", message: "old A refresh failure", data: {} }));
+    expect(screen.queryByText(/old A refresh failure/)).toBeNull();
+    expect(terminal.content).not.toContain("WRONG ROOT");
+    expect(useAppStore.getState()).toMatchObject({ conversationId: null, workingDirectory: "/workspace/b", activeTerminalSessionId: "term-b", draft: "keep B draft" });
+  });
+
+  it("does not project an old empty-owner startup result into the next workspace", async () => {
+    const oldCreate = pending<{ command: string; level: string; message?: string; data: Record<string, unknown> }>();
+    useAppStore.setState({ conversationId: null, workingDirectory: "/workspace/a", draft: "keep new workspace draft" });
+    mocks.awaitResult.mockImplementation(({ type }: { type: string }) => type === "terminal.create"
+      ? oldCreate.promise : Promise.resolve({ command: type, level: "success", data: {} }));
+    const handle = createRef<TerminalPanelHandle>();
+    render(<LanguageProvider locale="en-US"><TerminalPanel ref={handle} visible={false} /></LanguageProvider>);
+    await waitFor(() => expect(mocks.awaitResult).toHaveBeenCalledWith(expect.objectContaining({ type: "terminal.list" }), "terminal.list"));
+    let creating!: Promise<void>;
+    act(() => { creating = handle.current!.create(); });
+    await waitFor(() => expect(mocks.awaitResult).toHaveBeenCalledWith(expect.objectContaining({ type: "terminal.create", conversation_id: "", workspace_root: "/workspace/a" }), "terminal.create"));
+    await act(async () => useAppStore.setState({ workingDirectory: "/workspace/b" }));
+    await act(async () => {
+      oldCreate.resolve({ command: "terminal.create", level: "error", message: "old A startup failure", data: {} });
+      await creating;
+    });
+    expect(screen.queryByText(/old A startup failure/)).toBeNull();
+    expect(useAppStore.getState()).toMatchObject({ conversationId: null, workingDirectory: "/workspace/b", draft: "keep new workspace draft" });
   });
 
   it("FE-TERMINAL-TAB-ACTIVATE-MISSES-PTY-RESIZE: fits and synchronizes each cached session when it becomes active", async () => {
@@ -415,8 +577,14 @@ describe("terminal lifecycle", () => {
         expect(document.activeElement).toBe(lastTerminal);
         await terminalFor("term-b"); await flushFitFrames();
         lastTerminal.focus(); fireEvent(window, new Event("next-tab"));
-        const problems = document.getElementById("bottom-dock-tab-problems")!;
-        expect(document.activeElement).toBe(problems);
+        const ports = document.getElementById("bottom-dock-tab-ports");
+        const boundary = ports ?? document.getElementById("bottom-dock-tab-problems")!;
+        expect(document.activeElement).toBe(boundary);
+        if (ports) {
+          expect(ports.getAttribute("aria-selected")).toBe("true");
+          fireEvent(window, new Event("next-tab"));
+          expect(document.activeElement?.id).toBe("bottom-dock-tab-problems");
+        }
         expect(useAppStore.getState().activeBottomTab).toBe("problems");
         const start = document.getElementById(`bottom-dock-tab-${panel}`)!;
         fireEvent.click(start); start.focus();

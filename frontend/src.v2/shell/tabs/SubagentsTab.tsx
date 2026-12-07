@@ -229,8 +229,8 @@ const AgentRow = ({
   );
 };
 
-const AgentRelationLink = ({ agent }: { agent: AgentLink }) => (
-  <button type="button" className="subagents-relation-link" onClick={() => useAppStore.getState().setFocusedSubagentId(agent.id, agent.title)}>
+const AgentRelationLink = ({ agent, onOpen }: { agent: AgentLink; onOpen: (agent: AgentLink) => void }) => (
+  <button type="button" className="subagents-relation-link" onClick={() => onOpen(agent)}>
     <AgentAvatar identityKey={agent.id} size="small" showStatus={false} />
     <span>{agent.title}</span>
   </button>
@@ -320,6 +320,7 @@ const AgentDetail = ({
   executionMetadata,
   isLive,
   onBack,
+  onOpenRelated,
   stopping = false,
   stopError = "",
   onStop,
@@ -343,6 +344,7 @@ const AgentDetail = ({
   executionMetadata: TranscriptExecutionMetadata;
   isLive: boolean;
   onBack: () => void;
+  onOpenRelated: (agent: AgentLink) => void;
   stopping?: boolean;
   stopError?: string;
   onStop?: () => void;
@@ -481,7 +483,7 @@ const AgentDetail = ({
           {view?.canStop && view.status !== "running" && <span role="status">{statusText(view, t)}</span>}
           {view?.effectiveStatus === "blocked" && view.blockedDependencies.length > 0 && <div className="subagents-relation">
             <span>{t("正在等待")}</span>
-            {view.blockedDependencies.map((agent) => <AgentRelationLink key={agent.id} agent={agent} />)}
+            {view.blockedDependencies.map((agent) => <AgentRelationLink key={agent.id} agent={agent} onOpen={onOpenRelated} />)}
           </div>}
         </div>
         {planRequest?.planReview && <SubagentPlanReviewCard request={planRequest} review={planRequest.planReview} />}
@@ -633,12 +635,45 @@ const AgentDetail = ({
   );
 };
 
+const EMPTY_SUBAGENTS: SubagentState[] = [];
+const subagentsForOwner = (state: ReturnType<typeof useAppStore.getState>, owner: string | null) => owner === state.conversationId
+  ? state.subagents : state.conversationAgentStates[owner ?? ""]?.subagents ?? EMPTY_SUBAGENTS;
+
+const focusedOwnerRequest = (state: ReturnType<typeof useAppStore.getState>, id: string | null) => {
+  const request = state.focusedSubagentRequest;
+  return request?.id === id && (request.readOnly || (request.conversationId === state.conversationId
+    && request.workspaceRoot === state.workingDirectory)) ? request : undefined;
+};
+
+const focusedOwnerIsCurrent = (id: string, conversationId: string | null, workspaceRoot: string) => {
+  const state = useAppStore.getState();
+  const request = focusedOwnerRequest(state, id);
+  return state.focusedSubagentId === id && (request
+    ? request.conversationId === conversationId && request.workspaceRoot === workspaceRoot
+    : state.conversationId === conversationId && state.workingDirectory === workspaceRoot);
+};
+
+const ownerCanMutate = (id: string, conversationId: string, workspaceRoot: string) => {
+  const state = useAppStore.getState();
+  return state.conversationId === conversationId && state.workingDirectory === workspaceRoot
+    && !focusedOwnerRequest(state, id)?.readOnly
+    && !state.conversations.find(item => item.id === conversationId)?.archived;
+};
+
 export const SubagentsTab = () => {
   const { t, locale } = useI18n();
-  const subagents = useAppStore((state) => state.subagents);
   const [visibleGroupLimits, setVisibleGroupLimits] = useState<Map<string, number>>(() => new Map());
   const focusedAgentId = useAppStore((state) => state.focusedSubagentId);
   const requestedAgent = useAppStore((state) => state.focusedSubagentRequest);
+  const liveConversationId = useAppStore(state => state.conversationId);
+  const liveWorkingDirectory = useAppStore(state => state.workingDirectory);
+  const explicitOwner = requestedAgent?.id === focusedAgentId && (requestedAgent.readOnly
+    || (requestedAgent.conversationId === liveConversationId && requestedAgent.workspaceRoot === liveWorkingDirectory)) ? requestedAgent : undefined;
+  const conversationId = explicitOwner ? explicitOwner.conversationId : liveConversationId;
+  const workingDirectory = explicitOwner ? explicitOwner.workspaceRoot : liveWorkingDirectory;
+  const ownerArchived = useAppStore(state => Boolean(state.conversations.find(item => item.id === conversationId)?.archived));
+  const readOnly = Boolean(explicitOwner?.readOnly || ownerArchived || conversationId !== liveConversationId || workingDirectory !== liveWorkingDirectory);
+  const subagents = useAppStore(state => subagentsForOwner(state, conversationId));
   const setSelectedAgentId = useAppStore((state) => state.setFocusedSubagentId);
   const pendingActionRef = useRef<{ id: string; conversationId: string; workspaceRoot: string } | null>(null);
   const [stoppingIds, setStoppingIds] = useState<Set<string>>(() => new Set());
@@ -655,18 +690,33 @@ export const SubagentsTab = () => {
   const [transcriptError, setTranscriptError] = useState("");
   const transcriptRequestRef = useRef(0);
   const actionRequestRef = useRef(0);
+  useEffect(() => {
+    const unsubscribe = useAppStore.subscribe((state, previous) => {
+      const owner = focusedOwnerRequest(state, state.focusedSubagentId);
+      const previousOwner = focusedOwnerRequest(previous, previous.focusedSubagentId);
+      if (state.focusedSubagentId !== previous.focusedSubagentId
+        || state.focusedSubagentRequest !== previous.focusedSubagentRequest
+        || (owner ? owner.conversationId : state.conversationId) !== (previousOwner ? previousOwner.conversationId : previous.conversationId)
+        || (owner ? owner.workspaceRoot : state.workingDirectory) !== (previousOwner ? previousOwner.workspaceRoot : previous.workingDirectory)) {
+        transcriptRequestRef.current += 1;
+        actionRequestRef.current += 1;
+      }
+    });
+    return () => {
+      transcriptRequestRef.current += 1;
+      actionRequestRef.current += 1;
+      unsubscribe();
+    };
+  }, []);
   const transcriptPresentationRef = useRef<TranscriptPresentation>(emptyTranscriptPresentation());
   const views = useMemo(() => projectAgentViews(subagents), [subagents]);
   const subagentsById = useMemo(() => new Map(subagents.map(agent => [agent.id, agent])), [subagents]);
   const pendingAskUser = useAppStore((state) => state.pendingAskUser);
   const askUserQueue = useAppStore((state) => state.askUserQueue);
-  const conversationId = useAppStore((state) => state.conversationId);
-  const workingDirectory = useAppStore((state) => state.workingDirectory);
   const runtimeCapabilities = useAppStore((state) => state.runtimeCapabilities);
   const agentEditorEnabled = capabilityFeatureEnabled(runtimeCapabilities, "agent_editor", true);
   const focusedView = views.find((view) => view.id === focusedAgentId);
-  const ownedRequest = requestedAgent?.id === focusedAgentId && requestedAgent.conversationId === conversationId
-    && requestedAgent.workspaceRoot === workingDirectory ? requestedAgent : undefined;
+  const ownedRequest = explicitOwner;
   const selectedAgentId = focusedView || ownedRequest ? focusedAgentId : null;
   const selectedView = selectedAgentId ? focusedView : undefined;
   const selectedAgent = selectedAgentId ? subagentsById.get(selectedAgentId) : undefined;
@@ -695,11 +745,9 @@ export const SubagentsTab = () => {
       }, "subagent.transcript", { silent: true });
       if (
         requestId !== transcriptRequestRef.current
-        || useAppStore.getState().conversationId !== ownerConversationId
-        || useAppStore.getState().workingDirectory !== workingDirectory
-        || useAppStore.getState().focusedSubagentId !== id
+        || !focusedOwnerIsCurrent(id, ownerConversationId, workingDirectory)
       ) return;
-      const currentAgent = useAppStore.getState().subagents.find((agent) => agent.id === id);
+      const currentAgent = subagentsForOwner(useAppStore.getState(), ownerConversationId).find((agent) => agent.id === id);
       const responseEpoch = result.data?.mailbox_epoch;
       const responsePath = result.data?.agent_path;
       if (typeof responseEpoch === "number" && typeof currentAgent?.mailboxEpoch === "number"
@@ -759,9 +807,7 @@ export const SubagentsTab = () => {
       });
     } catch (error) {
       if (requestId !== transcriptRequestRef.current
-        || useAppStore.getState().conversationId !== ownerConversationId
-        || useAppStore.getState().workingDirectory !== workingDirectory
-        || useAppStore.getState().focusedSubagentId !== id) return;
+        || !focusedOwnerIsCurrent(id, ownerConversationId, workingDirectory)) return;
       setTranscriptError(error instanceof Error ? error.message : "无法读取子智能体工作记录。");
     } finally {
       if (requestId === transcriptRequestRef.current) setTranscriptLoading(false);
@@ -778,7 +824,7 @@ export const SubagentsTab = () => {
       commitTranscriptPresentation(emptyTranscriptPresentation());
       return;
     }
-    const current = useAppStore.getState().subagents.find((agent) => agent.id === selectedAgentId);
+    const current = subagentsForOwner(useAppStore.getState(), conversationId).find((agent) => agent.id === selectedAgentId);
     const hasPushedSnapshot = current?.transcriptSeq != null;
     commitTranscriptPresentation({
       ownerId: selectedAgentId,
@@ -793,6 +839,7 @@ export const SubagentsTab = () => {
   }, [
     conversationId,
     selectedAgentId,
+    requestedAgent,
     workingDirectory,
     commitTranscriptPresentation,
     loadTranscript,
@@ -884,15 +931,16 @@ export const SubagentsTab = () => {
   }, [views]);
 
   const cancelSubagent = useCallback(async (id: string) => {
-    if (!conversationId || stopInFlightRef.current.has(id)) return;
+    if (!conversationId || readOnly || stopInFlightRef.current.has(id)) return;
     const scopeSeq = stopScopeSeqRef.current;
     const ownerConversationId = conversationId;
     const ownerWorkspaceRoot = workingDirectory;
     const fallbackError = locale === "en-US" ? "Failed to stop subagent. Please try again." : "停止子智能体失败，请重试停止。";
     const isScopeCurrent = () =>
       scopeSeq === stopScopeSeqRef.current
-      && useAppStore.getState().conversationId === ownerConversationId
-      && useAppStore.getState().workingDirectory === ownerWorkspaceRoot;
+      && ownerCanMutate(id, ownerConversationId, ownerWorkspaceRoot);
+
+    if (!isScopeCurrent()) return;
 
     stopInFlightRef.current.add(id);
     setStoppingIds((current) => {
@@ -939,19 +987,20 @@ export const SubagentsTab = () => {
         });
       }
     }
-  }, [conversationId, workingDirectory, locale]);
+  }, [conversationId, workingDirectory, locale, readOnly]);
 
   const sendSubagentFollowUp = useCallback(async (id: string, message: string): Promise<boolean> => {
     const trimmed = message.trim();
-    if (!conversationId || !trimmed || followUpInFlightRef.current.has(id)) return false;
+    if (!conversationId || readOnly || !trimmed || followUpInFlightRef.current.has(id)) return false;
     const scopeSeq = stopScopeSeqRef.current;
     const ownerConversationId = conversationId;
     const ownerWorkspaceRoot = workingDirectory;
     const fallbackError = locale === "en-US" ? "Failed to send follow-up to background agent." : "向后台代理发送指令失败，请重试。";
     const isScopeCurrent = () =>
       scopeSeq === stopScopeSeqRef.current
-      && useAppStore.getState().conversationId === ownerConversationId
-      && useAppStore.getState().workingDirectory === ownerWorkspaceRoot;
+      && ownerCanMutate(id, ownerConversationId, ownerWorkspaceRoot);
+
+    if (!isScopeCurrent()) return false;
 
     followUpInFlightRef.current.add(id);
     setSendingFollowUpIds((current) => {
@@ -998,7 +1047,7 @@ export const SubagentsTab = () => {
         });
       }
     }
-  }, [conversationId, workingDirectory, locale]);
+  }, [conversationId, workingDirectory, locale, readOnly]);
 
   const transcriptIsLive = selectedView ? selectedView.status === "running" || selectedView.status === "waiting"
     : ["pending", "running", "blocked"].includes(visibleTranscript.runtimeStatus ?? "");
@@ -1009,18 +1058,19 @@ export const SubagentsTab = () => {
   const transcriptHasResult = useMemo(() => Boolean(latestTranscriptTurn
     && projectChatTurnToAgentLoop(latestTranscriptTurn).hasCompleteFinalAnswer), [latestTranscriptTurn]);
   useEffect(() => {
-    if (selectedView?.needsResult && !transcriptLoading && !transcriptHasResult
+    if (!readOnly && selectedView?.needsResult && !transcriptLoading && !transcriptHasResult
       && (visibleTranscript.source !== "none" || transcriptError)) void fetchResult(selectedView.id);
-  }, [selectedView?.id, selectedView?.needsResult, transcriptLoading, transcriptHasResult, visibleTranscript.source, transcriptError, fetchResult]);
+  }, [selectedView?.id, selectedView?.needsResult, transcriptLoading, transcriptHasResult, visibleTranscript.source, transcriptError, fetchResult, readOnly]);
 
   if (selectedAgentId) {
-    const planRequest = selectedAgent ? [pendingAskUser, ...askUserQueue].find((request) =>
+    const planRequest = selectedAgent && !readOnly ? [pendingAskUser, ...askUserQueue].find((request) =>
       ["pending", "running", "blocked"].includes(selectedAgent.status)
       && request?.conversationId === conversationId && request?.planReview?.subagentId === selectedAgentId
       && (!selectedAgent.activePlanRequestId || selectedAgent.activePlanRequestId === request.requestId),
     ) ?? undefined : undefined;
     const canInteractBackground = Boolean(
       conversationId
+      && !readOnly
       && selectedAgent
       && !selectedAgent.readOnly
       && (selectedAgent.background || selectedView?.executionMode === "background"),
@@ -1036,9 +1086,10 @@ export const SubagentsTab = () => {
         source={selectedAgent}
         planRequest={planRequest}
         onBack={() => setSelectedAgentId(null)}
+        onOpenRelated={agent => setSelectedAgentId(agent.id, agent.title, { conversationId, workspaceRoot: workingDirectory, readOnly })}
         stopping={stoppingIds.has(selectedAgentId)}
         stopError={stopErrors[selectedAgentId] ?? ""}
-        onStop={selectedView?.canStop ? () => { void cancelSubagent(selectedAgentId); } : undefined}
+        onStop={!readOnly && selectedView?.canStop ? () => { void cancelSubagent(selectedAgentId); } : undefined}
         canInteract={canInteractBackground}
         sendingFollowUp={sendingFollowUpIds.has(selectedAgentId)}
         followUpError={followUpErrors[selectedAgentId] ?? ""}

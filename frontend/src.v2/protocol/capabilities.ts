@@ -39,12 +39,21 @@ export interface AgentCapabilitiesPayload {
   version?: number;
 }
 
+export interface ModelServiceTier {
+  id: string;
+  name?: string;
+  description?: string;
+}
+
 export interface AgentProviderCapabilities {
   provider?: unknown;
   model?: unknown;
   model_selection_mode?: "default" | "model";
   default_model_selection?: { provider: string; model: string; reasoning_effort: string; conversation_id: string; working_directory: string } | null;
-  available_model_options?: { model: string; reasoning_effort_levels: string[]; default_reasoning_effort: string }[];
+  available_model_options?: { model: string; reasoning_effort_levels: string[]; default_reasoning_effort: string;
+    service_tiers?: ModelServiceTier[]; default_service_tier?: string | null }[];
+  service_tiers?: ModelServiceTier[];
+  default_service_tier?: string | null;
   wire_api?: unknown;
   provider_id?: unknown;
   base_url?: unknown;

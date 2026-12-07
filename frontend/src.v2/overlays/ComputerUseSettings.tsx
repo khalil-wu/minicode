@@ -1,15 +1,16 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button, IconButton } from "../components/Button";
 import { BrandIcon } from "../components/BrandIcon";
-import { ChevronLeft, Globe, MessageSquare, Plus, Trash2 } from "../lib/icons";
+import { ChevronDown, ChevronLeft, Trash2 } from "../lib/icons";
+import { desktop, embeddedBrowserGetSettings, embeddedBrowserSetSettings, isDesktop, onEmbeddedBrowserSettingsChanged, type BrowserUseSettings, type BrowserUseSettingsMutation, type ChromiumBrowserFamily } from "../desktop/runtime";
+import { useChromiumBrowserStatus } from "../hooks/useChromiumBrowserStatus";
+import { BrowserUsePermissions } from "./BrowserUsePermissions";
+import chromeIcon from "../../../backend/plugins/bundled/browser/assets/google-chrome.png";
+import edgeIcon from "../../../backend/plugins/bundled/browser/assets/microsoft-edge.svg";
+import braveIcon from "../../../backend/plugins/bundled/browser/assets/brave.svg";
+import operaIcon from "../../../backend/plugins/bundled/browser/assets/opera.svg";
+import vivaldiIcon from "../../../backend/plugins/bundled/browser/assets/vivaldi.svg";
 import { useI18n } from "../i18n";
-import {
-  defaultComputerUseMessagesPolicy,
-  defaultComputerUseOfficePlugins,
-  type MessagesDefaultPolicy,
-  type MessagesPermissionRuleValue,
-  type ComputerUseOfficePlugins,
-} from "../lib/workbench-preferences";
 import { useAppStore } from "../stores";
 import { pluginAssetResourceUrlWithToken } from "../protocol/api";
 import { showConfirm } from "./DialogService";
@@ -23,13 +24,92 @@ const normalizeComputerUseAppSlug = (value: string): string => {
   return slug === "google-chrome" ? "chrome" : slug;
 };
 
-type SubViewTarget = null | "messages" | "chrome" | "edge" | "safari" | string;
+type SubViewTarget = null | ChromiumBrowserFamily;
 
 const EXTERNAL_BROWSERS = [
-  { slug: "chrome", name: "Google Chrome" },
-  { slug: "edge", name: "Microsoft Edge" },
-  { slug: "safari", name: "Safari" },
+  { slug: "chrome", name: "Google Chrome", icon: chromeIcon },
+  { slug: "edge", name: "Microsoft Edge", icon: edgeIcon },
+  { slug: "brave", name: "Brave Browser", icon: braveIcon },
+  { slug: "opera", name: "Opera", icon: operaIcon },
+  { slug: "vivaldi", name: "Vivaldi", icon: vivaldiIcon },
 ] as const;
+
+// KHWn.YE in the desktop source shares one browser family between route and control.
+const normalizeSubViewTarget = (value: string | null | undefined): SubViewTarget => {
+  const family = value?.trim().toLowerCase().replace(/^browser\//, "");
+  if (family === "google-chrome") return "chrome";
+  return family && ["chrome", "edge", "brave", "opera", "vivaldi"].includes(family) ? family as SubViewTarget : null;
+};
+
+function BrowserExtensionIcon({ icon }: { icon: string }) {
+  return <span className="settings-computer-use-app-icon" style={{ position: "relative" }} aria-hidden="true">
+    <img src={icon} alt="" width={36} height={36} style={{ objectFit: "contain" }} />
+    <svg width={18} height={18} viewBox="0 0 24 24" fill="none" style={{ position: "absolute", right: 0, bottom: 0 }}>
+      <path d="M9 3H19C20.1046 3 21 3.89543 21 5V16C21 17.1046 20.1046 18 19 18H15V19C15 20.6569 13.6569 22 12 22C10.3431 22 9 20.6569 9 19V18H5C3.89543 18 3 17.1046 3 16V13H4C5.65685 13 7 11.6569 7 10C7 8.34315 5.65685 7 4 7H3V5C3 3.89543 3.89543 3 5 3H9Z" fill="white" stroke="#8E8E93" strokeWidth={2} strokeLinejoin="round" />
+    </svg>
+  </span>;
+}
+
+function BrowserExtensionPage({ family, browser, onBack }: {
+  family: ChromiumBrowserFamily; browser: ReturnType<typeof useChromiumBrowserStatus>; onBack: () => void;
+}) {
+  const { locale } = useI18n();
+  const isEn = locale === "en-US";
+  const metadata = EXTERNAL_BROWSERS.find(item => item.slug === family)!;
+  const setup = browser.setup.find(item => item.browserFamily === family);
+  const status = browser.statuses[family];
+  const storeUrl = setup?.storeUrl ?? status?.installUrl ?? null;
+  const [settings, setSettings] = useState<BrowserUseSettings | null>(null);
+  const [settingsError, setSettingsError] = useState("");
+  const [saving, setSaving] = useState(false);
+  const alive = useRef(false);
+  useEffect(() => {
+    if (!browser.loading && !setup && !status?.installedExtensionId && !status?.detectionError) onBack();
+  }, [browser.loading, setup, status, onBack]);
+  useEffect(() => {
+    alive.current = true;
+    if (!browser.localHost) return () => { alive.current = false; };
+    void Promise.resolve(embeddedBrowserGetSettings("") ?? Promise.reject(new Error("Browser Use settings are unavailable")))
+      .then(receipt => { if (alive.current) setSettings(receipt.browserUse); })
+      .catch(error => { if (alive.current) setSettingsError(String(error instanceof Error ? error.message : error)); });
+    const unsubscribe = onEmbeddedBrowserSettingsChanged(receipt => { if (alive.current) setSettings(receipt.browserUse); });
+    return () => { alive.current = false; unsubscribe?.(); };
+  }, [browser.localHost]);
+  const save = async (mutation: BrowserUseSettingsMutation) => {
+    setSaving(true);
+    try {
+      const receipt = await embeddedBrowserSetSettings({ browserUse: mutation });
+      if (!receipt) throw new Error("Browser Use settings are unavailable");
+      if (alive.current) setSettings(receipt.browserUse);
+    } finally { if (alive.current) setSaving(false); }
+  };
+  const report = (action: Promise<void> | undefined, message: string) => {
+    if (!action) { pushToast(message, "error"); return; }
+    void action.catch(() => { if (alive.current) pushToast(message, "error"); });
+  };
+  return <div className="settings-computer-use" data-testid={`computer-use-subpage-${family}`}>
+    <div className="settings-row">
+      <Button size="sm" data-testid="computer-use-subpage-back" onClick={onBack}><ChevronLeft size={14} />{isEn ? "Back" : "返回"}</Button>
+      <img src={metadata.icon} width={24} height={24} alt="" />
+      <h3 className="settings-group-title" style={{ margin: 0 }}>{metadata.name}</h3>
+      {!browser.loading && !status?.detectionError && <span role="status">{status?.installedExtensionId ? (isEn ? "Installed" : "已安装") : (isEn ? "Not installed" : "未安装")}</span>}
+      <div style={{ marginLeft: "auto", display: "flex", gap: 8 }}>
+        {status?.detectionError && <Button size="sm" onClick={browser.retry}>{isEn ? "Retry" : "重试"}</Button>}
+        <Button size="sm" disabled={!storeUrl} onClick={() => report(desktop()?.chromiumBrowser?.openUrl({ browserFamily: family, url: storeUrl! }), isEn ? "Unable to open browser extension page" : "无法打开浏览器扩展页面")}>{isEn ? "Reinstall extension" : "重新安装扩展"}</Button>
+        <Button size="sm" disabled={browser.loading || !status?.installedExtensionId || !desktop()?.chromiumBrowser} onClick={() => report(desktop()?.chromiumBrowser?.openExtensionSettings({ browserFamily: family, extensionId: status!.installedExtensionId! }), isEn ? "Unable to open browser extension settings" : "无法打开浏览器扩展设置")}>{isEn ? "Remove extension" : "移除扩展"}</Button>
+      </div>
+    </div>
+    {browser.loading && <p role="status">{isEn ? "Loading browser settings…" : "正在加载浏览器设置…"}</p>}
+    {status?.detectionError && <p role="status">{status.detectionError === "permission-denied" && desktop()?.platformInfo?.platform === "darwin"
+      ? (isEn ? `Allow this app to access ${metadata.name} in System Settings → Privacy & Security → Files & Folders, then retry` : `在系统设置 → 隐私与安全性 → 文件与文件夹中允许此应用访问 ${metadata.name}，然后重试`)
+      : (isEn ? "Check this app’s permission to read browser data, then retry" : "检查此应用读取浏览器数据的权限，然后重试")}</p>}
+    {browser.registryError && <p role="alert">{browser.registryError}</p>}
+    {browser.localHost ? settings
+      ? <BrowserUsePermissions backend="chrome" settings={settings} active saving={saving} onChange={save} />
+      : <p role={settingsError ? "alert" : "status"}>{settingsError || (isEn ? "Loading browser permissions…" : "正在加载浏览器权限…")}</p>
+      : <p role="status">{isEn ? "Browser Use permissions are unavailable for this remote host." : "此远程主机的 Browser Use 权限配置尚不可用。"}</p>}
+  </div>;
+}
 
 export function ComputerUseSettings({
   model,
@@ -43,19 +123,13 @@ export function ComputerUseSettings({
   const { t, locale } = useI18n();
   const isEn = locale === "en-US";
   const resolvedTheme = useAppStore(state => state.resolvedTheme);
-  const prefs = useAppStore(state => state.workbenchPreferences);
-  const setWorkbenchPreferences = useAppStore(state => state.setWorkbenchPreferences);
-  const clickSound = prefs.computerUseClickSound ?? "foreground";
-  const lockedBackground = prefs.computerUseLockedBackground ?? false;
-  const officePlugins = prefs.computerUseOfficePlugins ?? defaultComputerUseOfficePlugins;
-  const messagesPolicy = prefs.computerUseMessagesPolicy ?? defaultComputerUseMessagesPolicy;
-  const [subView, setSubView] = useState<SubViewTarget>(() => (deepLinkSubpath ? deepLinkSubpath : null));
-  const [newRuleTarget, setNewRuleTarget] = useState("");
-  const [newRuleAccess, setNewRuleAccess] = useState<MessagesPermissionRuleValue>("allow");
+  const [subView, setSubView] = useState<SubViewTarget>(() => normalizeSubViewTarget(deepLinkSubpath));
+  const [moreBrowsersExpanded, setMoreBrowsersExpanded] = useState(false);
+  const browser = useChromiumBrowserStatus(isDesktop());
 
   useEffect(() => {
     if (deepLinkSubpath) {
-      setSubView(deepLinkSubpath);
+      setSubView(normalizeSubViewTarget(deepLinkSubpath));
     }
   }, [deepLinkSubpath]);
 
@@ -67,157 +141,9 @@ export function ComputerUseSettings({
   };
 
   if (subView) {
-    const normalizedSub = subView.toLowerCase();
-    const isMessagesSub = normalizedSub === "messages";
-    const browserMeta = EXTERNAL_BROWSERS.find((b) => b.slug === normalizedSub);
-    const channelLabel = isMessagesSub
-      ? "Messages"
-      : browserMeta?.name || subView;
-
-    const addRule = () => {
-      const target = newRuleTarget.trim();
-      if (!target) return;
-      const scopeKey = isMessagesSub ? target : `${normalizedSub}:${target}`;
-      const filtered = messagesPolicy.rules.filter((r) => r.contact !== scopeKey && r.id !== scopeKey);
-      setWorkbenchPreferences({
-        computerUseMessagesPolicy: {
-          ...messagesPolicy,
-          rules: [...filtered, { id: scopeKey, contact: scopeKey, read: newRuleAccess, send: newRuleAccess }],
-        },
-      });
-      setNewRuleTarget("");
-    };
-
-    const removeRule = (id: string) => {
-      setWorkbenchPreferences({
-        computerUseMessagesPolicy: {
-          ...messagesPolicy,
-          rules: messagesPolicy.rules.filter((r) => r.id !== id),
-        },
-      });
-    };
-
-    const visibleRules = messagesPolicy.rules.filter((r) =>
-      isMessagesSub ? !r.contact.includes(":") : r.contact.startsWith(`${normalizedSub}:`),
-    );
-
-    return (
-      <div className="settings-computer-use" data-testid={`computer-use-subpage-${normalizedSub}`}>
-        <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 12 }}>
-          <button
-            type="button"
-            className="settings-action-button"
-            data-testid="computer-use-subpage-back"
-            onClick={closeSubView}
-          >
-            <ChevronLeft size={14} /> {isEn ? "Back" : "返回"}
-          </button>
-          <h3 className="settings-group-title" style={{ margin: 0 }}>
-            {isEn ? `${channelLabel} conversation permissions` : `${channelLabel} 会话授权管理`}
-          </h3>
-        </div>
-
-        <section className="settings-group">
-          <div className="settings-card">
-            <div className="settings-row">
-              <div className="settings-row-copy">
-                <div className="settings-row-title">{isEn ? "Default read access" : "默认读取权限"}</div>
-                <div className="settings-row-description">
-                  {isEn ? `Control whether MiniCode can read ${channelLabel} context.` : `控制 MiniCode 是否可读取 ${channelLabel} 内容。`}
-                </div>
-              </div>
-              <select
-                aria-label={isEn ? "Default read access" : "默认读取权限"}
-                data-testid="computer-use-read-default"
-                className="settings-select"
-                value={messagesPolicy.readDefault}
-                onChange={(e) =>
-                  setWorkbenchPreferences({
-                    computerUseMessagesPolicy: { ...messagesPolicy, readDefault: e.target.value as MessagesDefaultPolicy },
-                  })
-                }
-              >
-                <option value="ask">{isEn ? "Ask" : "每次询问"}</option>
-                <option value="allow">{isEn ? "Allow" : "允许"}</option>
-                <option value="allow_all">{isEn ? "Allow all" : "始终允许"}</option>
-              </select>
-            </div>
-
-            <div className="settings-row">
-              <div className="settings-row-copy">
-                <div className="settings-row-title">{isEn ? "Default send / act access" : "默认发送 / 操作权限"}</div>
-                <div className="settings-row-description">
-                  {isEn ? `Control whether MiniCode can send or act in ${channelLabel}.` : `控制 MiniCode 是否可在 ${channelLabel} 中发送或执行交互。`}
-                </div>
-              </div>
-              <select
-                aria-label={isEn ? "Default send / act access" : "默认发送 / 操作权限"}
-                data-testid="computer-use-send-default"
-                className="settings-select"
-                value={messagesPolicy.sendDefault}
-                onChange={(e) =>
-                  setWorkbenchPreferences({
-                    computerUseMessagesPolicy: { ...messagesPolicy, sendDefault: e.target.value as MessagesDefaultPolicy },
-                  })
-                }
-              >
-                <option value="ask">{isEn ? "Ask" : "每次询问"}</option>
-                <option value="allow">{isEn ? "Allow" : "允许"}</option>
-                <option value="allow_all">{isEn ? "Allow all" : "始终允许"}</option>
-              </select>
-            </div>
-          </div>
-        </section>
-
-        <section className="settings-group">
-          <h4 className="settings-group-title">{isEn ? "Per-conversation exceptions" : "会话 / 域名粒度例外"}</h4>
-          <div className="settings-card" style={{ padding: 12, display: "grid", gap: 10 }}>
-            <div style={{ display: "flex", gap: 8 }}>
-              <input
-                type="text"
-                data-testid="computer-use-rule-target-input"
-                aria-label={isEn ? "Target contact, thread, or site" : "输入联系人、会话或站点"}
-                placeholder={isMessagesSub ? (isEn ? "Contact or group name…" : "联系人或群聊名称…") : "example.com"}
-                value={newRuleTarget}
-                onChange={(e) => setNewRuleTarget(e.target.value)}
-                style={{ flex: 1 }}
-              />
-              <select
-                aria-label={isEn ? "Rule decision" : "例外策略"}
-                value={newRuleAccess}
-                onChange={(e) => setNewRuleAccess(e.target.value as MessagesPermissionRuleValue)}
-                className="settings-select"
-              >
-                <option value="allow">{isEn ? "Allow" : "允许"}</option>
-                <option value="ask">{isEn ? "Ask" : "询问"}</option>
-                <option value="never">{isEn ? "Never" : "拒绝"}</option>
-              </select>
-              <button type="button" className="settings-action-button" data-testid="computer-use-add-rule" onClick={addRule}>
-                <Plus size={14} /> {isEn ? "Add" : "添加"}
-              </button>
-            </div>
-            {visibleRules.length === 0 ? (
-              <span className="settings-note">{isEn ? "No conversation-specific rules yet." : "暂无会话级例外规则。"}</span>
-            ) : (
-              visibleRules.map((rule) => (
-                <div key={rule.id} className="settings-row" style={{ padding: "6px 0" }}>
-                  <div className="settings-row-copy">
-                    <div className="settings-row-title">{rule.contact.replace(`${normalizedSub}:`, "")}</div>
-                    <div className="settings-row-description">
-                      {isEn ? `Read: ${rule.read} · Send: ${rule.send}` : `读取：${rule.read} · 发送：${rule.send}`}
-                    </div>
-                  </div>
-                  <IconButton variant="danger" label={isEn ? `Delete ${rule.contact}` : `删除规则 ${rule.contact}`} onClick={() => removeRule(rule.id)}>
-                    <Trash2 size={14} />
-                  </IconButton>
-                </div>
-              ))
-            )}
-          </div>
-        </section>
-      </div>
-    );
+    return <BrowserExtensionPage key={`${browser.hostId}:${subView}`} family={subView} browser={browser} onBack={closeSubView} />;
   }
+
   const pluginIcon = (control: ComputerUsePluginControl) => {
     const workspaceRoot = data?.owner.workspace_root || undefined;
     if (resolvedTheme === "dark" && control.plugin_path && control.icon_variants.includes("logo-dark")) {
@@ -245,23 +171,115 @@ export function ComputerUseSettings({
       },
     });
   };
-  if (!data) return <p className="settings-note" role={model.error ? "alert" : "status"}>
-    {model.error || (model.loading ? t("正在加载允许的应用…") : t("尚未连接"))}
-  </p>;
-  return <div className="settings-computer-use">
-    {model.error && <p className="settings-note" role="alert">{model.error}</p>}
-    {!data.available && data.reason && <p className="settings-note">{data.reason}</p>}
-    <section className="settings-group" aria-labelledby="computer-use-control">
-      <h3 className="settings-group-title" id="computer-use-control">{t("控制")}</h3>
-      <div className="settings-card" aria-busy={busy}>
-        {data.controls.length === 0 ? <div className="settings-row settings-computer-use-empty"><span className="settings-note">{t("电脑操控插件不可用")}</span></div>
+
+  const desktopPlatform = desktop()?.platformInfo?.platform;
+  const supportsDesktopBrowserUse = isDesktop() && (!desktopPlatform || ["darwin", "win32", "linux"].includes(desktopPlatform));
+  const primaryFamilies: ChromiumBrowserFamily[] = desktopPlatform === "win32" ? ["chrome", "edge"] : ["chrome"];
+  const moreBrowsers = EXTERNAL_BROWSERS.filter(item => !primaryFamilies.includes(item.slug)
+    && browser.installedBrowsers.includes(item.slug) && browser.setup.some(setup => setup.browserFamily === item.slug));
+  const browserRow = (metadata: typeof EXTERNAL_BROWSERS[number]) => {
+    const status = browser.statuses[metadata.slug];
+    const setup = browser.setup.find(item => item.browserFamily === metadata.slug);
+    const installUrl = setup?.storeUrl ?? status?.installUrl ?? null;
+    const manage = status?.installedExtensionId != null || status?.detectionError != null;
+    const description = browser.loading ? (isEn ? "Use the browser extension for additional control" : "使用浏览器扩展程序获得更多控制能力")
+      : status?.detectionError ? (isEn ? "Unable to check browser extension" : "无法检查浏览器扩展程序")
+      : status?.installedExtensionId ? (isEn ? "Browser extension installed" : "浏览器扩展程序已安装")
+      : (isEn ? "Browser extension not installed" : "浏览器扩展程序未安装");
+    return <div className="settings-row settings-computer-use-control" key={metadata.slug} data-app-id={metadata.slug}>
+      <div className="settings-computer-use-app">
+        <BrowserExtensionIcon icon={metadata.icon} />
+        <div className="settings-row-copy">
+          <div className="settings-row-title">{metadata.name}</div>
+          <div className="settings-row-description">{description}</div>
+        </div>
+      </div>
+      {!browser.loading && (manage || installUrl) && <Button size="sm" data-testid={`computer-use-open-${metadata.slug}`}
+        onClick={() => {
+          if (manage) { setSubView(metadata.slug); return; }
+          const action = desktop()?.chromiumBrowser?.openUrl({ browserFamily: metadata.slug, url: installUrl! });
+          if (!action) { pushToast(isEn ? "Unable to open browser extension page" : "无法打开浏览器扩展页面", "error"); return; }
+          void action.catch(() => pushToast(isEn ? "Unable to open browser extension page" : "无法打开浏览器扩展页面", "error"));
+        }}>{manage ? t("管理") : t("安装")}</Button>}
+    </div>;
+  };
+  if (!data) {
+    return <p className="settings-note" role={model.error ? "alert" : "status"}>
+      {model.error || (model.loading ? t("正在加载允许的应用…") : t("尚未连接"))}
+    </p>;
+  }
+
+  const approvedApps = data.approved_apps;
+
+  return (
+    <div className="settings-computer-use" data-testid="computer-use-desktop-default">
+      {model.error && <p className="settings-note" role="alert">{model.error}</p>}
+      {!data.available && data.reason && <p className="settings-note">{data.reason}</p>}
+      {data.capabilities.persistent_approvals && approvedApps !== null && <section className="settings-group" aria-labelledby="computer-use-allowed-apps">
+        <h3 className="settings-group-title" id="computer-use-allowed-apps">{t("始终允许的应用")}</h3>
+        <div className="settings-card" aria-busy={busy}>
+          {approvedApps.length === 0 ? (
+            <div className="settings-row settings-computer-use-empty"><span className="settings-note">{t("暂无")}</span></div>
+          ) : (
+            approvedApps.map(app => {
+              const appSlug = normalizeComputerUseAppSlug(app.app_id || app.display_name);
+              const displaySlug = normalizeComputerUseAppSlug(app.display_name);
+              return (
+                <div className="settings-row" key={app.app_id} data-app-id={displaySlug || appSlug} data-settings-anchor={appSlug}>
+                  <div className="settings-computer-use-app">
+                    {app.icon_data_url
+                      ? <img className="settings-computer-use-app-icon" alt="" draggable={false} src={app.icon_data_url} />
+                      : <span className="settings-computer-use-app-icon settings-computer-use-app-initial" aria-hidden="true">{app.display_name.slice(0, 1).toUpperCase()}</span>}
+                    <span className="settings-row-copy"><span className="settings-row-title">{app.display_name}</span><span className="settings-row-description">{t("MiniCode 可直接使用此应用，无需询问")}</span></span>
+                  </div>
+                  {data?.capabilities.revoke_app_approval && (
+                    <IconButton variant="danger" label={t("移除 {displayName}", { displayName: app.display_name })} disabled={busy} onClick={() => void remove(app)}>
+                      <Trash2 size={16} />
+                    </IconButton>
+                  )}
+                </div>
+              );
+            })
+          )}
+        </div>
+      </section>}
+      <section className="settings-group" aria-labelledby="computer-use-control">
+        <h3 className="settings-group-title" id="computer-use-control">{t("控制")}</h3>
+        <div className="settings-card" aria-busy={busy}>
+          {supportsDesktopBrowserUse && <>
+          {EXTERNAL_BROWSERS.filter(item => primaryFamilies.includes(item.slug)).map(browserRow)}
+          {moreBrowsers.length > 0 && <div className="settings-row settings-computer-use-control">
+            <div className="settings-computer-use-app">
+              <span className="settings-computer-use-app-icon" style={{ position: "relative" }} aria-hidden="true">
+                {moreBrowsers.slice(0, 3).map((item, index, list) => <img key={item.slug} src={item.icon} alt="" width={list.length === 1 ? 36 : 24} height={list.length === 1 ? 36 : 24}
+                  style={list.length === 1 ? { objectFit: "contain" } : { position: "absolute", objectFit: "contain", top: index === 2 ? undefined : 0, bottom: index === 2 || (index === 1 && list.length === 2) ? 0 : undefined, left: index === 0 ? 0 : index === 2 ? 6 : undefined, right: index === 1 ? 0 : undefined }} />)}
+              </span>
+              <div className="settings-row-copy">
+                <div className="settings-row-title">{isEn ? "More browsers" : "更多浏览器"}</div>
+                <div className="settings-row-description">{isEn ? "Set up extensions for more browsers" : "为更多浏览器设置扩展程序"}</div>
+              </div>
+            </div>
+            <button
+              type="button"
+              className="settings-icon-button"
+              aria-expanded={moreBrowsersExpanded}
+              aria-label={isEn ? "More browsers" : "更多浏览器"}
+              onClick={() => setMoreBrowsersExpanded(v => !v)}
+              style={{ border: 0, background: "transparent" }}
+            >
+              <ChevronDown size={16} style={{ transform: moreBrowsersExpanded ? "rotate(180deg)" : undefined }} />
+            </button>
+          </div>}
+          {moreBrowsersExpanded && moreBrowsers.map(browserRow)}
+          </>}
+        {data.controls.length === 0 && !supportsDesktopBrowserUse ? <div className="settings-row settings-computer-use-empty"><span className="settings-note">{t("电脑操控插件不可用")}</span></div>
           : data.controls.map(control => {
           const iconUrl = pluginIcon(control);
           const controlAppSlug = normalizeComputerUseAppSlug(control.id || control.display_name);
           return <div className="settings-row settings-computer-use-control" key={control.id} data-app-id={controlAppSlug} data-settings-anchor={controlAppSlug}>
           <button type="button" className="settings-computer-use-plugin-details" data-plugin-id={control.plugin_id} disabled={busy}
             aria-label={t("查看插件详情 {pluginName}", { pluginName: control.display_name })} onClick={() => model.openPluginDetails(control)}>
-            <BrandIcon className="settings-computer-use-plugin-icon" value={control.display_name} inferBrand={false} fallback="plugin" size={40} iconUrl={iconUrl} />
+            <BrandIcon className="settings-computer-use-plugin-icon" value={control.display_name} inferBrand={false} fallback="plugin" size={36} iconUrl={iconUrl} />
             <span className="settings-row-copy"><span className="settings-row-title">{control.id === "any-app" ? t("任意应用") : control.display_name}</span>
               <span className="settings-row-description">{t("让 MiniCode 控制电脑上的应用。")}</span>
               {control.load_errors.length > 0 && <span className="settings-note" role="alert">{control.load_errors.join("；")}</span>}
@@ -275,158 +293,8 @@ export function ComputerUseSettings({
               aria-label={t("安装 {pluginName}", { pluginName: control.display_name })}
               onClick={() => void model.updatePlugin(control, { action: "install" })}>{t("安装")}</Button>}
         </div>; })}
-      </div>
-    </section>
-    {data.capabilities.persistent_approvals && <section className="settings-group" aria-labelledby="computer-use-allowed-apps">
-      <h3 className="settings-group-title" id="computer-use-allowed-apps">{t("始终允许的应用")}</h3>
-      <div className="settings-card" aria-busy={busy}>
-        {data.approved_apps!.length === 0 ? <div className="settings-row settings-computer-use-empty"><span className="settings-note">{t("暂无")}</span></div>
-          : data.approved_apps!.map(app => {
-            const appSlug = normalizeComputerUseAppSlug(app.app_id || app.display_name);
-            const displaySlug = normalizeComputerUseAppSlug(app.display_name);
-            return <div className="settings-row" key={app.app_id} data-app-id={displaySlug || appSlug} data-settings-anchor={appSlug}>
-            <div className="settings-computer-use-app">
-              {app.icon_data_url ? <img className="settings-computer-use-app-icon" alt="" draggable={false} src={app.icon_data_url} />
-                : <span className="settings-computer-use-app-icon settings-computer-use-app-initial" aria-hidden="true">{app.display_name.slice(0, 1).toUpperCase()}</span>}
-              <span className="settings-row-copy"><span className="settings-row-title">{app.display_name}</span><span className="settings-row-description">{t("MiniCode 可直接使用此应用，无需询问")}</span></span>
-            </div>
-            {data.capabilities.revoke_app_approval && <IconButton variant="danger" label={t("移除 {displayName}", { displayName: app.display_name })}
-              disabled={busy} onClick={() => void remove(app)}><Trash2 size={16} /></IconButton>}
-          </div>; })}
-      </div>
-    </section>}
-    {(data.navigation_visible !== false && (data.controls.some((control) => control.installed) || Boolean((data.capabilities as { sound_mode?: boolean; locked_use?: boolean }).sound_mode || (data.capabilities as { sound_mode?: boolean; locked_use?: boolean }).locked_use))) && (
-      <>
-        <section className="settings-group" aria-labelledby="computer-use-behavior">
-          <h3 className="settings-group-title" id="computer-use-behavior">{isEn ? "Interaction & Lock Screen" : "交互提示音与锁屏运行"}</h3>
-          <div className="settings-card">
-            <div className="settings-row">
-              <div className="settings-row-copy">
-                <div className="settings-row-title">{isEn ? "Click feedback sound" : "点击操作提示音"}</div>
-                <div className="settings-row-description">
-                  {isEn ? "Choose when MiniCode plays subtle click sounds during computer control." : "控制电脑操控执行点击动作时的提示音播放时机。"}
-                </div>
-              </div>
-              <select
-                aria-label={isEn ? "Click feedback sound" : "点击操作提示音"}
-                data-testid="computer-use-click-sound"
-                className="settings-select"
-                value={clickSound}
-                onChange={(e) => setWorkbenchPreferences({ computerUseClickSound: e.target.value as "foreground" | "all" | "none" })}
-              >
-                <option value="all">{isEn ? "Always" : "始终播放"}</option>
-                <option value="foreground">{isEn ? "When active window" : "仅前台"}</option>
-                <option value="none">{isEn ? "Off" : "关闭"}</option>
-              </select>
-            </div>
-            <div className="settings-row">
-              <div className="settings-row-copy">
-                <div className="settings-row-title">{isEn ? "Allow background use while screen locked" : "锁屏后台运行"}</div>
-                <div className="settings-row-description">
-                  {isEn ? "Allow scheduled or ongoing computer-use automation to continue on lock screen." : "允许电脑操控任务在屏幕锁定期间于后台安全继续执行。"}
-                </div>
-              </div>
-              <button
-                type="button"
-                className="settings-toggle"
-                role="switch"
-                data-testid="computer-use-locked-background"
-                aria-label={isEn ? "Allow background use while screen locked" : "锁屏后台运行"}
-                aria-checked={lockedBackground}
-                data-active={lockedBackground}
-                onClick={() => setWorkbenchPreferences({ computerUseLockedBackground: !lockedBackground })}
-              >
-                <span />
-              </button>
-            </div>
-          </div>
-        </section>
-
-        <section className="settings-group" aria-labelledby="computer-use-office">
-          <h3 className="settings-group-title" id="computer-use-office">{isEn ? "Office Document Controls" : "Office 文档控制插件"}</h3>
-          <div className="settings-card">
-            {([
-              { key: "excel", title: "Microsoft Excel" },
-              { key: "powerpoint", title: "Microsoft PowerPoint" },
-              { key: "word", title: "Microsoft Word" },
-            ] as ReadonlyArray<{ key: keyof ComputerUseOfficePlugins; title: string }>).map((officeApp) => {
-              const checked = Boolean(officePlugins[officeApp.key]);
-              return (
-                <div className="settings-row" key={officeApp.key}>
-                  <div className="settings-row-copy">
-                    <div className="settings-row-title">{officeApp.title}</div>
-                    <div className="settings-row-description">
-                      {isEn ? `Enable structured automation for ${officeApp.title}.` : `启用对 ${officeApp.title} 文档的结构化控制插件。`}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    className="settings-toggle"
-                    role="switch"
-                    data-testid={`computer-use-office-${officeApp.key}`}
-                    aria-label={officeApp.title}
-                    aria-checked={checked}
-                    data-active={checked}
-                    onClick={() =>
-                      setWorkbenchPreferences({
-                        computerUseOfficePlugins: { ...officePlugins, [officeApp.key]: !checked },
-                      })
-                    }
-                  >
-                    <span />
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        </section>
-
-        <section className="settings-group" aria-labelledby="computer-use-channels">
-          <h3 className="settings-group-title" id="computer-use-channels">{isEn ? "Browsers & Messages Access" : "外部浏览器与消息授权"}</h3>
-          <div className="settings-card">
-            {EXTERNAL_BROWSERS.map((browser) => (
-              <div className="settings-row" key={browser.slug}>
-                <div className="settings-row-copy" style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                  <Globe size={15} />
-                  <div>
-                    <div className="settings-row-title">{browser.name}</div>
-                    <div className="settings-row-description">
-                      {isEn ? `Session & site rules for ${browser.name}.` : `配置 ${browser.name} 读写授权与站点例外。`}
-                    </div>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  className="settings-action-button"
-                  data-testid={`computer-use-open-${browser.slug}`}
-                  onClick={() => setSubView(browser.slug)}
-                >
-                  {isEn ? "Configure" : "配置权限"}
-                </button>
-              </div>
-            ))}
-            <div className="settings-row">
-              <div className="settings-row-copy" style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                <MessageSquare size={15} />
-                <div>
-                  <div className="settings-row-title">Messages</div>
-                  <div className="settings-row-description">
-                    {isEn ? "Control read/send access per contact or conversation." : "配置原生 Messages 的读/发授权与联系人白名单。"}
-                  </div>
-                </div>
-              </div>
-              <button
-                type="button"
-                className="settings-action-button"
-                data-testid="computer-use-open-messages"
-                onClick={() => setSubView("messages")}
-              >
-                {isEn ? "Configure" : "配置权限"}
-              </button>
-            </div>
-          </div>
-        </section>
-      </>
-    )}
-  </div>;
+        </div>
+      </section>
+    </div>
+  );
 }

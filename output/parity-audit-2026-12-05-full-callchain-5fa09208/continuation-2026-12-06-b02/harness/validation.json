@@ -1,0 +1,20 @@
+{
+  "inventory_chains": 36,
+  "inventory_completed_chains": 0,
+  "inventory_file_snapshots": 189,
+  "inventory_stale_source_versions": [
+    {
+      "path": "backend/ws/event_outbox.py",
+      "recorded_sha256": "99146b5ad7b242491990dc2461e7170dc849ddd3493e82e83e3cab818a9b6049",
+      "current_sha256": "3e23b8308cd5085c8c06e5c572b09f41f5ee6ec7cfc030c52931a1a3365106aa",
+      "status": "stale-source-version; current version not re-read"
+    }
+  ],
+  "inventory_moved_anchors": [],
+  "reading_records": 23,
+  "production_full_read_not_compared": 6,
+  "probe_cases": 7,
+  "probe_boundary": "Real production batch/registry/permission/gate/transition. Event-controlled memory tool bodies. No model, network, shell, user files, WS/RPC, full QueryEngine turn or real OS process.",
+  "source_validation_errors": [],
+  "product_changes": false
+}

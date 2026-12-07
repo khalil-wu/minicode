@@ -260,6 +260,29 @@ const REQUIRED_ROUTING_FIELDS: Partial<
   },
 };
 
+const WORKSPACE_TERMINAL_EVENT_TYPES = new Set<ServerEventType>([
+  "terminal.output", "terminal.exit", "terminal.created", "terminal.killed",
+  "terminal.list", "terminal.snapshot", "terminal.resized",
+]);
+
+const hasWorkspaceTerminalOwner = (value: Record<string, unknown>, type: ServerEventType): boolean =>
+  WORKSPACE_TERMINAL_EVENT_TYPES.has(type)
+  && value.conversation_id === ""
+  && isBoundedString(value.workspace_root, 32_768);
+
+const WORKSPACE_GIT_ACTION_EVENT_TYPES = new Set<ServerEventType>([
+  "diff.git_stage_file", "diff.git_unstage_file", "diff.git_revert_file",
+  "diff.git_stage_hunk", "diff.git_unstage_hunk", "diff.git_revert_hunk",
+  "diff.git_stage_all", "diff.git_unstage_all", "diff.git_revert_all",
+]);
+
+const hasWorkspaceGitActionOwner = (value: Record<string, unknown>, type: ServerEventType): boolean =>
+  WORKSPACE_GIT_ACTION_EVENT_TYPES.has(type)
+  && value.conversation_id === ""
+  && isBoundedString(value.workspace_root, 32_768)
+  && !value.workspace_root.includes("\0")
+  && (!("execution_cwd" in value) || value.execution_cwd === value.workspace_root);
+
 const CONVERSATION_OWNED_EVENT_TYPES = new Set<ServerEventType>([
   ...REALTIME_EVENT_TYPES,
   "scheduler.heartbeat.renderer_state.request",
@@ -2339,7 +2362,7 @@ const hasValidSemanticPayload = (
       && !("session_id" in value)
       && !("data" in value)
       && (!("exit_code" in value) || Number.isSafeInteger(value.exit_code));
-    valid = isBoundedString(value.conversation_id, 1_024)
+    valid = (isBoundedString(value.conversation_id, 1_024) || hasWorkspaceTerminalOwner(value, type))
       && (streamShape !== commandShape);
   }
   if (type === "terminal.snapshot" && ("output_start_cursor" in value || "output_end_cursor" in value)) {
@@ -2447,7 +2470,9 @@ export const normalizeInboundServerEvent = (value: unknown): ServerEvent | null 
     }
   }
   if (!hasValidEnvelope(value, type) || !hasRequiredRoutingFields(value, knownType)) return null;
-  if (CONVERSATION_OWNED_EVENT_TYPES.has(knownType) && !isNonEmptyString(value.conversation_id)) {
+  if (CONVERSATION_OWNED_EVENT_TYPES.has(knownType)
+    && !isNonEmptyString(value.conversation_id) && !hasWorkspaceTerminalOwner(value, knownType)
+    && !hasWorkspaceGitActionOwner(value, knownType)) {
     console.warn("[ws] Dropping server event without conversation owner", type);
     return null;
   }

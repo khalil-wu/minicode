@@ -133,6 +133,11 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .settings-center-main {
   box-sizing: border-box;
 }
 
+.settings-workspace:not(.models-accounts-workspace) > .settings-center-main > .settings-center-content {
+  width: min(48rem, 100%);
+  padding: var(--padding-panel);
+}
+
 /* ── 侧栏：返回 / 搜索 / 分类导航 ─────────────────────────────────────── */
 
 .settings-workspace .settings-search {
@@ -143,18 +148,13 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .settings-center-main {
   align-items: center;
   gap: 8px;
   margin-bottom: 12px;
-  padding: 0 11px;
+  padding: 0 12px;
   box-sizing: border-box;
-  border: 1px solid var(--codex-border-default, var(--border-subtle));
+  border: 1px solid var(--app-color-border-heavy, light-dark(color-mix(in oklab, var(--text-primary) 12%, transparent), color-mix(in oklab, #fff 16%, transparent)));
   border-radius: var(--radius-full);
-  background: var(--codex-surface-elevated-secondary, var(--surface-base));
+  background: transparent;
   color: var(--text-secondary);
-  transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
-}
-
-.settings-workspace .settings-search:focus-within {
-  border-color: var(--focus-ring);
-  box-shadow: 0 0 0 2px color-mix(in oklab, var(--focus-ring) 26%, transparent);
+  box-shadow: none;
 }
 
 .settings-search input {
@@ -166,9 +166,9 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .settings-center-main {
   background: transparent;
   color: var(--text-primary);
   font: inherit;
-  font-size: var(--text-base);
+  font-size: var(--text-sm);
   font-weight: var(--font-ui-weight);
-  line-height: 18px;
+  line-height: 20px;
 }
 
 .settings-search input::placeholder { color: var(--text-tertiary); opacity: 1; }
@@ -259,6 +259,11 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .settings-center-main {
   border-bottom: 1px solid transparent;
 }
 
+.settings-workspace:not(.models-accounts-workspace) > .settings-center-main > .settings-page-header {
+  padding-top: 16px;
+  margin-bottom: 8px;
+}
+
 html:has(.mc-desktop-shell[data-native-titlebar="true"]) .settings-page-header {
   -webkit-app-region: drag;
 }
@@ -279,6 +284,10 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-worksp
   margin: 0;
 }
 .settings-page-header > .settings-page-heading { width: min(42rem, 100%); margin-inline: auto; padding-inline: clamp(24px, 4vw, 48px); box-sizing: border-box; align-items: stretch; }
+.settings-workspace:not(.models-accounts-workspace) > .settings-center-main > .settings-page-header > .settings-page-heading {
+  width: min(48rem, 100%);
+  padding-inline: var(--padding-panel);
+}
 .settings-page-heading-copy { display: grid; gap: 4px; min-width: 0; }
 .settings-page-header .settings-page-heading-copy { min-height: 60px; padding-block: 12px; align-content: center; box-sizing: border-box; }
 .settings-learn-more { display: inline-flex; color: var(--text-info); text-decoration: none; }
@@ -315,6 +324,13 @@ html:has(.mc-desktop-shell[data-native-titlebar="true"]) .models-accounts-worksp
   font-weight: var(--fw-regular);
   line-height: 1.25;
   letter-spacing: -0.01em;
+}
+
+.settings-workspace:not(.models-accounts-workspace) > .settings-center-main > .settings-page-header > .settings-page-heading h1 {
+  font-size: var(--text-xl);
+  font-weight: var(--fw-medium);
+  line-height: 1.2;
+  letter-spacing: inherit;
 }
 
 .settings-page-heading p {

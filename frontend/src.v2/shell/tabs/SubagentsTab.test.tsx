@@ -7,6 +7,8 @@ import { useAppStore } from "../../stores";
 import type { ChatMessage, SubagentState } from "../../stores/types";
 import { SubagentsTab } from "./SubagentsTab";
 import { CollaborationCell } from "../../chat/cells/CollaborationCell";
+import { ChatTurn } from "../../chat/components/ChatTurn";
+import { hydrateMessages } from "../../chat/transcriptHydration";
 import { projectMessagesToTurns } from "../../chat/chatSurfaceState";
 import type { CollaborationCellState } from "../../chat/cells/cellTypes";
 import * as agentViews from "../../lib/agent-view-model";
@@ -44,6 +46,91 @@ vi.mock("../../protocol/ws-outbox", () => ({
 }));
 
 describe("SubagentsTab", () => {
+  it.each([false, true])("opens a historical completion for its own transcript without changing the active parent, readonly=%s", async (readonly) => {
+    const owner = "historical-parent";
+    const parentAgents: SubagentState[] = [{ id: "live-parent-child", role: "reviewer", status: "done", displayName: "Parent child" }];
+    useAppStore.setState({ conversationId: "active-parent", workingDirectory: "/workspace/parent", subagents: parentAgents,
+      conversationAgentStates: {}, focusedSubagentId: null, focusedSubagentRequest: null,
+      conversations: [{ id: owner, title: "Historical parent", archived: readonly, workspaceRoot: "/workspace/archive" }],
+      reducedMotion: true });
+    let resolve!: (result: unknown) => void;
+    sendClientCommandAwaitResultMock.mockImplementationOnce(command => {
+      sendClientCommandMock(command);
+      return new Promise(done => { resolve = done; });
+    });
+    const messages = hydrateMessages([{ id: `saved-completion-${readonly}`, role: "assistant", content: "Completed", timestamp: 2,
+      completed_at: 4, terminal_status: "completed", blocks: [
+        { type: "progress", id: "saved-child-completion", phase: "subagent", stage: "status", status: "completed",
+          message: "Archived child completed",
+          subagent_id: "archive-child", subagent_name: "Archived child", subagent_identity: "/root/archive_child", subagent_status: "done", timestamp: 3, visibility: "timeline" },
+        ...[2, 3, 4].map(index => ({ type: "progress", id: `saved-child-completion-${index}`, phase: "subagent", stage: "status", status: "completed",
+          message: `Archived child ${index} completed`, subagent_id: `archive-child-${index}`, subagent_name: `Archived child ${index}`,
+          subagent_status: "done", timestamp: 3, visibility: "timeline" })),
+        { type: "text", item_id: "saved-final", content: "Completed", source: "model_final", status: "completed" },
+      ] }]);
+    render(<><ChatTurn turn={projectMessagesToTurns(messages, false)[0]} conversationId={owner} workspaceRoot="/workspace/archive" readOnly={readonly} /><SubagentsTab /></>);
+    const expandProcess = screen.queryByRole("button", { name: "展开处理步骤" });
+    if (expandProcess) fireEvent.click(expandProcess);
+    expect(screen.getByTestId("subagent-activity-inline-group").textContent).toContain("其他 2 个");
+    expect(screen.queryByRole("button", { name: "其他 2 个" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "打开子智能体：Archived child" }));
+    expect(screen.getByRole("region", { name: "子智能体任务详情：Archived child" })).toBeTruthy();
+    await waitFor(() => expect(sendClientCommandAwaitResultMock).toHaveBeenCalledWith({ type: "subagent.transcript",
+      subagent_id: "archive-child", conversation_id: owner, workspace_root: "/workspace/archive" }, "subagent.transcript", { silent: true }));
+    expect(useAppStore.getState().subagents).toBe(parentAgents);
+    expect(useAppStore.getState().conversationAgentStates[owner].subagents[0].id).toBe("archive-child");
+    expect(useAppStore.getState().focusedSubagentRequest).toMatchObject({ id: "archive-child", conversationId: owner, workspaceRoot: "/workspace/archive" });
+    await act(async () => resolve({ type: "command.result", command: "subagent.transcript", level: "success", message: "",
+      data: { seq: 2, model: "saved-child-model", agent_path: "/root/archive_child", mailbox_epoch: 1,
+        messages: [{ id: "saved-child-answer", role: "assistant", content: "Actual archived child result", timestamp: 5, terminal_status: "completed" }] } }));
+    expect(await screen.findByText("Actual archived child result")).toBeTruthy();
+    expect(useAppStore.getState().subagents).toBe(parentAgents);
+    expect(useAppStore.getState().conversationAgentStates[owner].subagents[0].model).toBe("saved-child-model");
+    act(() => useAppStore.getState().updateSubagent("archive-child", { status: "running", background: true, agentPath: "/root/archive_child", mailboxEpoch: 2 }, owner));
+    expect(useAppStore.getState().conversationAgentStates[owner].subagents[0].status).toBe("running");
+    expect(screen.queryByRole("button", { name: /停止|Stop/ })).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "向后台代理 Archived child 发送追问" })).toBeNull();
+    expect(sendClientCommandMock.mock.calls.every(([command]) => (command as { type: string }).type === "subagent.transcript")).toBe(true);
+    act(() => {
+      useAppStore.getState().addSubagent({ id: "archive-schema", taskId: "archive-schema-task", role: "explore", status: "done", objective: "Archived schema" }, owner);
+      useAppStore.getState().updateSubagent("archive-child", { status: "blocked", blockedBy: ["archive-schema-task"] }, owner);
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Archived schema" }));
+    await waitFor(() => expect(sendClientCommandAwaitResultMock).toHaveBeenCalledWith({ type: "subagent.transcript",
+      subagent_id: "archive-schema", conversation_id: owner, workspace_root: "/workspace/archive" }, "subagent.transcript", { silent: true }));
+    expect(useAppStore.getState().focusedSubagentRequest).toMatchObject({ id: "archive-schema", conversationId: owner, workspaceRoot: "/workspace/archive", readOnly: true });
+    expect(useAppStore.getState().subagents).toBe(parentAgents);
+  });
+
+  it.each([false, true])("ignores a delayed historical transcript receipt after selecting another owner and returning, batched=%s", async (batched) => {
+    const owner = { conversationId: "historical-parent", workspaceRoot: "/workspace/archive", readOnly: true };
+    useAppStore.setState({ conversationId: "active-parent", workingDirectory: "/workspace/parent", subagents: [], conversationAgentStates: {} });
+    const receipts: Array<(result: unknown) => void> = [];
+    sendClientCommandAwaitResultMock.mockImplementation(command => {
+      sendClientCommandMock(command);
+      return new Promise(done => { receipts.push(done); });
+    });
+    useAppStore.getState().setFocusedSubagentId("archive-child", "Archived child", owner);
+    render(<SubagentsTab />);
+    await waitFor(() => expect(receipts).toHaveLength(1));
+    act(() => {
+      useAppStore.getState().setFocusedSubagentId("other-child", "Other child", { ...owner, conversationId: "other-parent" });
+      if (batched) useAppStore.getState().setFocusedSubagentId("archive-child", "Archived child", owner);
+    });
+    await waitFor(() => expect(receipts).toHaveLength(2));
+    if (!batched) {
+      act(() => useAppStore.getState().setFocusedSubagentId("archive-child", "Archived child", owner));
+      await waitFor(() => expect(receipts).toHaveLength(3));
+    }
+    await act(async () => receipts[0]({ type: "command.result", command: "subagent.transcript", level: "success", message: "",
+      data: { seq: 99, messages: [{ id: "old-answer", role: "assistant", content: "Retired historical result", timestamp: 1, terminal_status: "completed" }] } }));
+    expect(screen.queryByText("Retired historical result")).toBeNull();
+    await act(async () => receipts.at(-1)!({ type: "command.result", command: "subagent.transcript", level: "success", message: "",
+      data: { seq: 1, messages: [{ id: "current-answer", role: "assistant", content: "Current historical result", timestamp: 2, terminal_status: "completed" }] } }));
+    expect(await screen.findByText("Current historical result")).toBeTruthy();
+    expect(useAppStore.getState().conversationId).toBe("active-parent");
+  });
+
   it("opens a persisted completion after the live list reset and loads its real child transcript", async () => {
     useAppStore.setState({ currentModel: "parent-only-model", subagents: [], messages: [
       { id: "past-user", role: "user", content: "核对工作区", timestamp: 1, artifacts: [] },
@@ -157,7 +244,7 @@ describe("SubagentsTab", () => {
   });
 
   beforeEach(() => {
-    vi.clearAllMocks();
+    vi.resetAllMocks();
     sendClientCommandMock.mockReturnValue(true);
     sendClientCommandAwaitResultMock.mockImplementation(async (command: unknown) => {
       sendClientCommandMock(command);
@@ -166,6 +253,9 @@ describe("SubagentsTab", () => {
     useAppStore.setState({
       focusedSubagentId: null,
       focusedSubagentRequest: null,
+      conversationAgentStates: {},
+      conversations: [],
+      reducedMotion: false,
       conversationId: "conversation-1",
       workingDirectory: "C:\\workspace",
       isConnected: true,

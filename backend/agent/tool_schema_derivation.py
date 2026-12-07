@@ -153,7 +153,10 @@ def effective_toolset_policy(
         coordination = source_agent_options(config, model=model_name, definition=model_info, version=multi_agent_version)
         from backend.agents.model_catalog import capture_spawn_model_catalog
 
-        if tool_registry.get_tool("task") is not None or tool_registry.get_tool("spawn_agent") is not None:
+        from backend.tools.registry import get_task_tool_delegate
+
+        task = get_task_tool_delegate(tool_registry)
+        if task is not None:
             spawn_model_catalog = capture_spawn_model_catalog(model_execution, coordination)
         v2_names = {"spawn_agent", "list_agents", "wait_agent", "interrupt_agent"}
         v1_names = set(SOURCE_V1_COORDINATION_TOOLS)
@@ -168,7 +171,6 @@ def effective_toolset_policy(
                 register_selected(SourceSendMessageTool(), replace=True)
             if tool_registry.get_tool("followup_task") is None:
                 register_selected(FollowupTaskTool())
-            task = tool_registry.get_tool("task")
             if task is not None:
                 for tool in (SpawnAgentTool(task), ListAgentsTool(), WaitAgentTool(config, options=coordination), InterruptAgentTool()):
                     existing = tool_registry.get_tool(tool.name)
@@ -200,7 +202,6 @@ def effective_toolset_policy(
             else:
                 denied.update(SOURCE_MESSAGE_BOARD_TOOLS)
         else:
-            task = tool_registry.get_tool("task")
             if task is not None:
                 for tool in (
                     SpawnAgentV1Tool(task),
@@ -262,7 +263,8 @@ def effective_toolset_policy(
         unified_exec_enabled=config.feature_flags.enabled("unified_exec", True) if config is not None else True,
         unified_exec_tty_enabled=config.feature_flags.enabled("unified_exec_tty", True) if config is not None else True,
     )
-    mode = tool_mode if tool_registry.get_tool("tool_exec") is not None else "direct"
+    code_exec_tool = tool_registry.get_tool("exec") or tool_registry.get_tool("tool_exec")
+    mode = tool_mode if code_exec_tool is not None else "direct"
     code_mode_config = (config.config_layer_stack.effective_config().get("code_mode", {})
         if config is not None and config.config_layer_stack is not None else {})
     namespaces = {}
@@ -274,7 +276,7 @@ def effective_toolset_policy(
     policy = replace(
         policy,
         code_mode_only=mode == "code_mode_only",
-        code_mode_enabled=mode != "direct" and policy.is_available(tool_registry.get_tool_spec("tool_exec")),
+        code_mode_enabled=mode != "direct" and policy.is_available(tool_registry.get_tool_spec(code_exec_tool.name)),
         supports_search_tool=supports_search_tool,
         coordination_options=coordination_options,
         spawn_model_catalog=spawn_model_catalog,

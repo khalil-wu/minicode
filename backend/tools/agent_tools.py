@@ -76,7 +76,7 @@ from backend.tools.agent_control_plane import (
     normalize_agent_task_name,
 )
 from backend.tools.base import MAX_TOOL_RESULT_BYTES, BaseTool, PermissionLevel, ToolResult, ToolSchema, artifact_owner_workspace_root
-from backend.tools.registry import ToolRegistry
+from backend.tools.registry import ToolRegistry, get_task_tool_delegate
 from backend.tools.agent_artifact_tools import ReadArtifactTool as ReadArtifactTool
 from backend.tools.agent_user_tools import RequestUserInputTool as RequestUserInputTool
 from backend.tools.agent_user_tools import BriefTool as BriefTool
@@ -3078,14 +3078,28 @@ class TaskTool(BaseTool):
                 inherited_dynamic_tools: tuple[str, ...] = ()
             else:
                 inherited_dynamic_tools = dynamic_tool_names
-            child_task_tool = tool_registry.get_tool("task")
+            child_task_tool = get_task_tool_delegate(tool_registry)
             if isinstance(child_task_tool, TaskTool):
+                parent_task_tool = child_task_tool
                 child_task_tool = copy(child_task_tool)
                 child_task_tool._schema_workspace_root = effective_child_workspace
                 child_task_tool._schema_config = llm_resolution.config
-                tool_registry.register(
-                    child_task_tool, replace=True, owner=tool_registry.get_tool_owner("task"),
-                )
+                child_task_tool._llm_provider = llm_resolution.llm
+                child_task_tool._tool_registry_provider = tool_registry
+                child_task_tool._permission_checker_provider = PermissionChecker(llm_resolution.config.permissions, effective_child_workspace)
+                child_task_tool._agent_settings_provider = llm_resolution.config.agent
+                child_task_tool._token_budget_provider = llm_resolution.config.token_budget
+                tool_registry._task_tool_delegate = child_task_tool
+                if "task" in tool_registry.list_tools():
+                    tool_registry.register(
+                        child_task_tool, replace=True, owner=tool_registry.get_tool_owner("task"),
+                    )
+                for spawn_name in ("spawn_agent", "multi_agent_v1__spawn_agent"):
+                    spawn_tool = tool_registry.get_tool(spawn_name)
+                    if getattr(spawn_tool, "task_tool", None) is parent_task_tool:
+                        child_spawn = copy(spawn_tool)
+                        child_spawn.task_tool = child_task_tool
+                        tool_registry.register(child_spawn, replace=True, owner=tool_registry.get_tool_owner(spawn_name))
             inherited_subagent_metadata = sanitize_subagent_runtime_metadata(parent_metadata)
             # Child tools may execute in an isolated worktree, but their transcript
             # is projected through the parent conversation. Keep the parent

@@ -6,8 +6,12 @@ import { useAppStore } from "../stores";
 import { useComputerUseSettings } from "../hooks/useComputerUseSettings";
 import { ComputerUseSettings } from "./ComputerUseSettings";
 import type { ComputerUsePluginControl, ComputerUseSettingsSnapshot } from "../protocol/computer-use-settings";
+import { browserUseSettings, embeddedBrowserSettings } from "../../test/browser-settings";
+import { useSettingsHostStore } from "../hooks/useSettingsHost";
 
-const mocks = vi.hoisted(() => ({ fetch: vi.fn(), confirm: vi.fn(), toast: vi.fn(), command: vi.fn(), session: "original-session" }));
+const mocks = vi.hoisted(() => ({ fetch: vi.fn(), confirm: vi.fn(), toast: vi.fn(), command: vi.fn(), session: "original-session", desktop: false,
+  platform: "darwin", settingsRequest: vi.fn(), listHosts: vi.fn(), browserStatus: vi.fn(), installedBrowsers: vi.fn(),
+  openUrl: vi.fn(), openExtensionSettings: vi.fn(), getBrowserSettings: vi.fn(), setBrowserSettings: vi.fn(), browserSettingsChanged: vi.fn() }));
 vi.mock("../protocol/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../protocol/api")>();
   return { apiBase: () => "http://owner-backend.test", authHeaders: (headers?: HeadersInit) => ({ ...headers, Authorization: "Bearer original-runtime" }),
@@ -16,6 +20,16 @@ vi.mock("../protocol/api", async (importOriginal) => {
   };
 });
 vi.mock("../hooks/useWebSocket", () => ({ getWebSocket: () => ({ sessionId: mocks.session }) }));
+vi.mock("../desktop/runtime", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../desktop/runtime")>();
+  return { ...actual, isDesktop: () => mocks.desktop, desktop: () => mocks.desktop ? { platformInfo: { platform: mocks.platform },
+    settings: { listHosts: mocks.listHosts, request: mocks.settingsRequest }, chromiumBrowser: {
+      getInstalledBrowserFamilies: mocks.installedBrowsers, getExtensionStatus: mocks.browserStatus,
+      openUrl: mocks.openUrl, openExtensionSettings: mocks.openExtensionSettings,
+    } } : null,
+    embeddedBrowserGetSettings: mocks.getBrowserSettings, embeddedBrowserSetSettings: mocks.setBrowserSettings,
+    onEmbeddedBrowserSettingsChanged: mocks.browserSettingsChanged, embeddedBrowserValidateUseOrigin: async (origin: string) => origin };
+});
 vi.mock("../hooks/useDesktopPreferences", () => ({ useDesktopPreferences: () => ({ preferences: null }) }));
 vi.mock("./DialogService", () => ({ showConfirm: mocks.confirm }));
 vi.mock("./ToastContainer", () => ({ pushToast: mocks.toast }));
@@ -35,9 +49,14 @@ const snapshot = (patch: Partial<ComputerUseSettingsSnapshot> = {}): ComputerUse
 });
 const response = (data: ComputerUseSettingsSnapshot) => new Response(JSON.stringify(data), { status: 200 });
 const deferred = <T,>() => { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done; }); return { promise, resolve }; };
-function Harness({ active = true }: { active?: boolean }) {
+const chromeId = "hehggadaopoacecdllhhajmbjkdcmajg";
+const chromeStoreUrl = `https://chromewebstore.google.com/detail/chatgpt/${chromeId}`;
+const families = ["chrome", "edge", "brave", "opera", "vivaldi"] as const;
+const browserRegistry = { browserExtensions: families.map(browserFamily => ({ browserFamily, extensionIds: [chromeId],
+  browserIconAssetPath: `assets/${browserFamily}.svg`, storeUrl: chromeStoreUrl })) };
+function Harness({ active = true, deepLinkSubpath }: { active?: boolean; deepLinkSubpath?: string }) {
   const model = useComputerUseSettings(active);
-  return <><span data-testid="navigation">{model.data?.navigation_visible ? "visible" : "hidden"}</span><ComputerUseSettings model={model} /></>;
+  return <><span data-testid="navigation">{model.data?.navigation_visible ? "visible" : "hidden"}</span><ComputerUseSettings model={model} deepLinkSubpath={deepLinkSubpath} /></>;
 }
 
 const deferConfirm = () => {
@@ -51,7 +70,22 @@ const deferConfirm = () => {
 };
 
 beforeEach(() => {
-  vi.clearAllMocks(); mocks.fetch.mockReset(); mocks.session = "original-session";
+  vi.clearAllMocks(); mocks.fetch.mockReset(); mocks.session = "original-session"; mocks.desktop = false; mocks.platform = "darwin";
+  const local = { id: "local", displayName: "Local", kind: "local" as const };
+  const remote = { id: "remote-A", displayName: "Remote A", kind: "ssh" as const };
+  useSettingsHostStore.setState({ selectedHostId: "local", hosts: [local, remote], error: "" });
+  mocks.listHosts.mockReset().mockResolvedValue([local, remote]);
+  mocks.settingsRequest.mockReset().mockImplementation(async (_hostId: string, action: string) => action === "read-plugins"
+    ? { plugins: [{ id: "browser@minicode-bundled", name: "browser", path: "/actual/plugins/browser", enabled: true }] }
+    : { content: JSON.stringify(browserRegistry) });
+  mocks.browserStatus.mockReset().mockImplementation(async ({ browserFamily }: { browserFamily: string }) => ({
+    installUrl: chromeStoreUrl, installedExtensionId: browserFamily === "chrome" ? chromeId : null,
+  }));
+  mocks.installedBrowsers.mockReset().mockResolvedValue(["chrome"]);
+  mocks.openUrl.mockReset().mockResolvedValue(undefined); mocks.openExtensionSettings.mockReset().mockResolvedValue(undefined);
+  mocks.getBrowserSettings.mockReset().mockResolvedValue(embeddedBrowserSettings({ browserUse: browserUseSettings({ chromeHistoryApprovalMode: "neverAsk" }) }));
+  mocks.setBrowserSettings.mockReset().mockImplementation(async ({ browserUse }) => embeddedBrowserSettings({ browserUse: browserUseSettings({ ...browserUse, chromeHistoryApprovalMode: browserUse.chromeHistoryApprovalMode ?? "neverAsk" }) }));
+  mocks.browserSettingsChanged.mockReset().mockReturnValue(() => {});
   mocks.confirm.mockImplementation(async (options?: { onConfirm?: () => Promise<string | void> | string | void }) => {
     const failure = await options?.onConfirm?.();
     return !(typeof failure === "string" && failure.trim());
@@ -63,6 +97,190 @@ beforeEach(() => {
     quotedMessage: { id: "kept-quote", role: "assistant", content: "Keep this quote" } });
 });
 afterEach(cleanup);
+
+it.each(["chrome", "browser/chrome", "google-chrome", "browser/google-chrome"])("canonical browser deep link %s uses the real Chrome Browser Use owner and preserves old Messages preferences", async (deepLinkSubpath) => {
+  mocks.desktop = true;
+  useAppStore.getState().setWorkbenchPreferences({ computerUseMessagesPolicy: {
+    readDefault: "ask", sendDefault: "ask", rules: [
+      { id: "chrome:existing.example", contact: "chrome:existing.example", read: "allow", send: "ask" },
+      { id: "edge:other.example", contact: "edge:other.example", read: "never", send: "never" },
+    ],
+  } });
+  const oldPolicy = useAppStore.getState().workbenchPreferences.computerUseMessagesPolicy;
+  render(<Harness deepLinkSubpath={deepLinkSubpath} />);
+  expect(await screen.findByRole("heading", { name: "Google Chrome", exact: true })).toBeTruthy();
+  const history = await screen.findByRole("button", { name: /^浏览器历史记录权限，当前：始终允许/ });
+  expect(mocks.settingsRequest.mock.calls).toContainEqual(["local", "read-plugins", { workspace_root: "C:/project-A" }]);
+  expect(mocks.settingsRequest.mock.calls).toContainEqual(["local", "read-plugin-file", {
+    plugin_id: "browser@minicode-bundled", path: "scripts/extension-ids.json", workspace_root: "C:/project-A",
+  }]);
+  expect(mocks.getBrowserSettings).toHaveBeenCalledWith("");
+  expect(screen.queryByTestId("computer-use-rule-target-input")).toBeNull();
+  expect(screen.queryByText("existing.example")).toBeNull();
+  expect(screen.queryByRole("button", { name: "管理网站设置" })).toBeNull();
+  fireEvent.click(history);
+  fireEvent.click(screen.getByRole("option", { name: "禁用", exact: true }));
+  await waitFor(() => expect(mocks.setBrowserSettings).toHaveBeenCalledWith({ browserUse: { operation: "preferences", chromeHistoryApprovalMode: "disabled" } }));
+  expect(useAppStore.getState().workbenchPreferences.computerUseMessagesPolicy).toBe(oldPolicy);
+  fireEvent.click(screen.getByTestId("computer-use-subpage-back"));
+  fireEvent.click(await screen.findByTestId("computer-use-open-chrome"));
+  expect(await screen.findByRole("heading", { name: "Google Chrome", exact: true })).toBeTruthy();
+  expect(useAppStore.getState()).toMatchObject({ draft: "Keep the unsaved draft", attachments: [{ id: "kept-file" }] });
+});
+
+it.each(["edge", "brave", "opera", "vivaldi"])("canonical browser deep link browser/%s uses supported native detection without a fake rule owner", async (family) => {
+  mocks.desktop = true;
+  render(<Harness deepLinkSubpath={`browser/${family}`} />);
+  expect(await screen.findByTestId(`computer-use-subpage-${family}`)).toBeTruthy();
+  await screen.findByRole("button", { name: /^浏览器历史记录权限，当前：/ });
+  expect(mocks.browserStatus).toHaveBeenCalledWith({ browserFamily: family });
+  expect(screen.getByText("未安装", { exact: true })).toBeTruthy();
+  expect(screen.queryByTestId("computer-use-rule-target-input")).toBeNull();
+});
+
+it("rejects a Messages deep link without an actual owner and preserves existing preferences", async () => {
+  mocks.desktop = true;
+  const oldPolicy = { readDefault: "ask" as const, sendDefault: "ask" as const, rules: [
+    { id: "Alice", contact: "Alice", read: "allow" as const, send: "ask" as const },
+    { id: "chrome:old.example", contact: "chrome:old.example", read: "never" as const, send: "never" as const },
+  ] };
+  useAppStore.getState().setWorkbenchPreferences({ computerUseMessagesPolicy: oldPolicy });
+  const saved = useAppStore.getState().workbenchPreferences.computerUseMessagesPolicy;
+  render(<Harness deepLinkSubpath="browser/messages" />);
+  expect(await screen.findByTestId("computer-use-open-chrome")).toBeTruthy();
+  expect(screen.queryByTestId("computer-use-subpage-messages")).toBeNull();
+  expect(screen.queryByTestId("computer-use-rule-target-input")).toBeNull();
+  expect(useAppStore.getState().workbenchPreferences.computerUseMessagesPolicy).toBe(saved);
+  expect(mocks.getBrowserSettings).not.toHaveBeenCalled();
+  expect(mocks.setBrowserSettings).not.toHaveBeenCalled();
+  expect(mocks.command).not.toHaveBeenCalled();
+});
+
+it.each(["safari", "not-a-browser"])("rejects unsupported browser/%s without creating a permission owner", async family => {
+  mocks.desktop = true;
+  const view = render(<Harness deepLinkSubpath={`browser/${family}`} />);
+  expect(await screen.findByTestId("computer-use-open-chrome")).toBeTruthy();
+  expect(screen.queryByTestId("computer-use-rule-target-input")).toBeNull();
+  expect(mocks.getBrowserSettings).not.toHaveBeenCalled();
+  view.rerender(<Harness deepLinkSubpath="browser/edge" />);
+  expect(await screen.findByTestId("computer-use-subpage-edge")).toBeTruthy();
+});
+
+it("keeps the initial deep link while installed-plugin inventory loads, then redirects only when both plugin and extension are absent", async () => {
+  mocks.desktop = true;
+  const pending = deferred<{ plugins: [] }>();
+  mocks.settingsRequest.mockImplementationOnce(() => pending.promise);
+  mocks.browserStatus.mockResolvedValue({ installUrl: chromeStoreUrl, installedExtensionId: null });
+  render(<Harness deepLinkSubpath="browser/chrome" />);
+  expect(screen.getByTestId("computer-use-subpage-chrome")).toBeTruthy();
+  expect(screen.queryByTestId("computer-use-desktop-default")).toBeNull();
+  await act(async () => pending.resolve({ plugins: [] }));
+  expect(await screen.findByTestId("computer-use-desktop-default")).toBeTruthy();
+  expect(screen.queryByTestId("computer-use-subpage-chrome")).toBeNull();
+});
+
+it("opens the actual detected extension settings for removal and the declared store for reinstall", async () => {
+  mocks.desktop = true;
+  render(<Harness deepLinkSubpath="browser/chrome" />);
+  const remove = await screen.findByRole("button", { name: "移除扩展", exact: true });
+  await waitFor(() => expect(remove).toHaveProperty("disabled", false));
+  fireEvent.click(remove);
+  fireEvent.click(screen.getByRole("button", { name: "重新安装扩展" }));
+  expect(mocks.openExtensionSettings).toHaveBeenCalledWith({ browserFamily: "chrome", extensionId: chromeId });
+  expect(mocks.openUrl).toHaveBeenCalledWith({ browserFamily: "chrome", url: chromeStoreUrl });
+  expect(mocks.command).not.toHaveBeenCalled();
+  expect(mocks.fetch.mock.calls.every(([url]) => new URL(url).pathname === "/api/settings/computer-use")).toBe(true);
+});
+
+it("retries native detection and keeps extension removal disabled until a real id arrives", async () => {
+  mocks.desktop = true;
+  mocks.browserStatus.mockImplementation(async ({ browserFamily }) => ({ installUrl: chromeStoreUrl, installedExtensionId: null,
+    ...browserFamily === "chrome" ? { detectionError: "permission-denied" } : {} }));
+  render(<Harness deepLinkSubpath="browser/chrome" />);
+  const retry = await screen.findByRole("button", { name: "重试", exact: true });
+  expect(screen.getByRole("button", { name: "移除扩展", exact: true })).toHaveProperty("disabled", true);
+  expect(screen.getByText(/文件与文件夹/)).toBeTruthy();
+  mocks.browserStatus.mockResolvedValue({ installUrl: chromeStoreUrl, installedExtensionId: chromeId });
+  fireEvent.click(retry);
+  await waitFor(() => expect(screen.getByRole("button", { name: "移除扩展", exact: true })).toHaveProperty("disabled", false));
+  expect(screen.queryByRole("button", { name: "重试", exact: true })).toBeNull();
+});
+
+it("uses installed local browser families and real statuses for primary rows and disclosure actions", async () => {
+  mocks.desktop = true; mocks.platform = "win32";
+  mocks.installedBrowsers.mockResolvedValue(["chrome", "edge", "brave"]);
+  render(<Harness />);
+  expect((await screen.findByTestId("computer-use-open-chrome")).textContent).toBe("管理");
+  expect(screen.getByTestId("computer-use-open-edge").textContent).toBe("安装");
+  fireEvent.click(screen.getByTestId("computer-use-open-edge"));
+  expect(mocks.openUrl).toHaveBeenCalledWith({ browserFamily: "edge", url: chromeStoreUrl });
+  expect(screen.queryByTestId("computer-use-open-brave")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "更多浏览器" }));
+  expect(screen.getByTestId("computer-use-open-brave").textContent).toBe("安装");
+  expect(screen.queryByText("Opera", { exact: true })).toBeNull();
+  expect(screen.queryByText("Vivaldi", { exact: true })).toBeNull();
+  expect(screen.queryByText("Safari", { exact: true })).toBeNull();
+});
+
+it("reads selected remote-host plugin inventory without borrowing the local Browser Use owner", async () => {
+  mocks.desktop = true;
+  useSettingsHostStore.getState().selectHost("remote-A");
+  render(<Harness deepLinkSubpath="browser/chrome" />);
+  expect(await screen.findByText("此远程主机的 Browser Use 权限配置尚不可用。")).toBeTruthy();
+  await waitFor(() => expect(mocks.settingsRequest).toHaveBeenCalledWith("remote-A", "read-plugin-file", {
+    plugin_id: "browser@minicode-bundled", path: "scripts/extension-ids.json", workspace_root: "C:/project-A",
+  }));
+  expect(mocks.getBrowserSettings).not.toHaveBeenCalled();
+  expect(mocks.installedBrowsers).not.toHaveBeenCalled();
+  expect(screen.queryByRole("button", { name: /^浏览器历史记录权限/ })).toBeNull();
+});
+
+it("retires late local permission replies after the settings host changes", async () => {
+  mocks.desktop = true;
+  const pending = deferred<ReturnType<typeof embeddedBrowserSettings>>();
+  mocks.getBrowserSettings.mockReturnValueOnce(pending.promise);
+  render(<Harness deepLinkSubpath="browser/chrome" />);
+  await waitFor(() => expect(mocks.getBrowserSettings).toHaveBeenCalledOnce());
+  act(() => useSettingsHostStore.getState().selectHost("remote-A"));
+  await screen.findByText("此远程主机的 Browser Use 权限配置尚不可用。");
+  await act(async () => pending.resolve(embeddedBrowserSettings({ browserUse: browserUseSettings({ chromeHistoryApprovalMode: "disabled" }) })));
+  expect(screen.queryByRole("button", { name: /^浏览器历史记录权限/ })).toBeNull();
+  expect(mocks.setBrowserSettings).not.toHaveBeenCalled();
+});
+
+it("retires a late registry file when the selected workspace changes", async () => {
+  mocks.desktop = true;
+  mocks.installedBrowsers.mockResolvedValue(["chrome", "brave"]);
+  const pending = deferred<{ content: string }>();
+  mocks.settingsRequest.mockImplementation(async (_host, action, payload) => {
+    if (action === "read-plugins") return { plugins: [{ id: "browser@minicode-bundled", name: "browser", path: "/actual/plugins/browser", enabled: true }] };
+    if (payload.workspace_root === "C:/project-A") return pending.promise;
+    return { content: JSON.stringify({ browserExtensions: [browserRegistry.browserExtensions[0]] }) };
+  });
+  render(<Harness />);
+  await waitFor(() => expect(mocks.settingsRequest).toHaveBeenCalledWith("local", "read-plugin-file", expect.objectContaining({ workspace_root: "C:/project-A" })));
+  act(() => useAppStore.setState({ workingDirectory: "C:/project-B" }));
+  await screen.findByTestId("computer-use-open-chrome");
+  await act(async () => pending.resolve({ content: JSON.stringify(browserRegistry) }));
+  expect(screen.queryByRole("button", { name: "更多浏览器" })).toBeNull();
+  expect(mocks.settingsRequest).toHaveBeenCalledWith("local", "read-plugin-file", expect.objectContaining({ workspace_root: "C:/project-B" }));
+});
+
+it("refreshes native status on focus only after five seconds", async () => {
+  mocks.desktop = true;
+  const now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  render(<Harness />);
+  await screen.findByTestId("computer-use-open-chrome");
+  expect(mocks.browserStatus).toHaveBeenCalledTimes(5);
+  clock.mockReturnValue(now + 4999);
+  fireEvent.focus(window);
+  expect(mocks.browserStatus).toHaveBeenCalledTimes(5);
+  clock.mockReturnValue(now + 5000);
+  fireEvent.focus(window);
+  await waitFor(() => expect(mocks.browserStatus).toHaveBeenCalledTimes(10));
+  clock.mockRestore();
+});
 
 it("reads actual approvals and confirms removal through the original authenticated owner and provider selection", async () => {
   render(<Harness />);
@@ -406,36 +624,37 @@ it("W6FE2-07: mcp_registry_version updates do not flash-blank or abort in-flight
   expect(useAppStore.getState().skillsMarketplaceSelectedPluginId).toBe("computer-use@openai-bundled");
 });
 
-it("W8FE1-12: configures clickSound, lockedBackground, Office plugins, and Chrome/Edge/Safari/Messages permission subpages", async () => {
+it("W8FE1-12: does not offer sound, lock screen, Office or Messages controls without an actual runtime owner", async () => {
   mocks.fetch.mockResolvedValue(response(snapshot({
     available: true,
-    capabilities: { sound_mode: true, locked_use: true },
+    capabilities: { persistent_approvals: true, revoke_app_approval: true, persist_modes: ["session", "always"], sound_mode: false, locked_use: false },
     controls: [anyApp({ installed: true, enabled: true, can_toggle: true })],
   })));
+  const beforePreferences = useAppStore.getState().workbenchPreferences;
   render(<Harness />);
   await screen.findByRole("switch", { name: "切换 Computer Use" });
+  // The actual backend protocol exposes sound_mode:false and locked_use:false.
+  // Office/Messages entries require their real installed plugin owners in SmCW.
+  expect(screen.queryByTestId("computer-use-click-sound")).toBeNull();
+  expect(screen.queryByTestId("computer-use-locked-background")).toBeNull();
+  expect(screen.queryByTestId("computer-use-office-excel")).toBeNull();
+  expect(screen.queryByTestId("computer-use-office-word")).toBeNull();
+  expect(screen.queryByTestId("computer-use-open-messages")).toBeNull();
+  expect(useAppStore.getState().workbenchPreferences).toBe(beforePreferences);
+  expect(mocks.command).not.toHaveBeenCalled();
+});
 
-  fireEvent.change(screen.getByTestId("computer-use-click-sound"), { target: { value: "all" } });
-  expect(useAppStore.getState().workbenchPreferences.computerUseClickSound).toBe("all");
-
-  fireEvent.click(screen.getByTestId("computer-use-locked-background"));
-  expect(useAppStore.getState().workbenchPreferences.computerUseLockedBackground).toBe(true);
-
-  fireEvent.click(screen.getByTestId("computer-use-office-excel"));
-  expect(useAppStore.getState().workbenchPreferences.computerUseOfficePlugins.excel).toBe(true);
-
-  // Navigate to Messages subpage, add rule, delete rule, return
-  fireEvent.click(screen.getByTestId("computer-use-open-messages"));
-  expect(screen.getByTestId("computer-use-subpage-messages")).toBeTruthy();
-  fireEvent.change(screen.getByTestId("computer-use-rule-target-input"), { target: { value: "Alice" } });
-  fireEvent.click(screen.getByTestId("computer-use-add-rule"));
-  expect(screen.getByText("Alice")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "删除规则 Alice" }));
-  expect(screen.queryByText("Alice")).toBeNull();
-  fireEvent.click(screen.getByTestId("computer-use-subpage-back"));
-  expect(screen.queryByTestId("computer-use-subpage-messages")).toBeNull();
-
-  // Navigate to Chrome subpage
-  fireEvent.click(screen.getByTestId("computer-use-open-chrome"));
-  expect(screen.getByTestId("computer-use-subpage-chrome")).toBeTruthy();
+it("does not invent an enabled Any App card or activate a guessed plugin when the desktop snapshot has no control", async () => {
+  mocks.desktop = true;
+  mocks.fetch.mockResolvedValue(response(snapshot({ status: "disabled", available: false,
+    capabilities: { persistent_approvals: false, revoke_app_approval: false, persist_modes: [], sound_mode: false, locked_use: false },
+    approved_apps: null, controls: [],
+  })));
+  render(<Harness />);
+  await screen.findByTestId("computer-use-open-chrome");
+  expect(screen.queryByRole("switch")).toBeNull();
+  expect(screen.queryByText("任意应用")).toBeNull();
+  expect(screen.queryByRole("region", { name: "始终允许的应用" })).toBeNull();
+  expect(mocks.fetch).toHaveBeenCalledOnce();
+  expect(mocks.command).not.toHaveBeenCalled();
 });

@@ -757,4 +757,8 @@ class WriteStdinTool(MonitorTool):
             unified.setdefault("chunk_id", uuid.uuid4().hex[:6])
             result.runtime_metadata["unified_exec_output"] = unified
             result.runtime_metadata["code_mode_result"] = unified
+            from backend.tools.command_tool import unified_exec_response_text
+
+            result.content = unified_exec_response_text(unified)
+            result.native_tool_output = result.content
         return result

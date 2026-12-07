@@ -222,3 +222,28 @@
 
 - 当时快照（`87155817` 审计部分）汇总主表103处：32旧遗漏、3漏子场景、68旧项部分重开；6 P1、94 P2、3 P3。四域 coverage 当时记录数为 frontend 319/251、backend-core 403/296、backend-services 194/172、desktop 563/478（跨域去重1118路径，含参考与局部，不代表全量对齐）。
 - 此后当前分支推进至 `HEAD 14611bba`（合入 `4c67cc42..14611bba` 多批修复提交），使已登记 coverage 中270个路径的内容 SHA-256 发生变化（frontend 78、backend-core 65、backend-services 48、desktop 79）。按 `AUDIT_PLAN.md` 规定，源码变更文件不沿用旧 SHA 覆盖率，已登记的103处差距及历史账本未处理项均须在当前 `HEAD 14611bba` 上重新核对真实代码与验收边界，同时继续推进4921项全量清单的逐文件与真实调用链对照。
+
+## 2026-12-06 并发报告交叉复核与最新版来源调查
+
+- 在 `f75d7ad5` 上重新核目录/分支/HEAD/工作树/暂存区；已存在10个域内审计WIP文件，随后另有两个后端文件并发修改，本批均不夹带提交。三个agent只写新 `cross-review-2026-12-06` 各自子目录，根只改总表验收口径和本日志。
+- 独立复核前端4个新增复合项、桌面4项及live后端10项，保留有真实消费者的缺口，撤销或收窄漏读调用者、错误参考、合成fixture导致的过度结论。前端补真实Save/route/Worktree/Diff回调，桌面补真实bridge ACK、viewer拒绝、全量清空后顺序和共享请求守卫，后端7例JWT受控验证。细节及SHA范围见 [批次记录](cross-review-2026-12-06/REVIEW.md)，不冒领原作者全文或整项UI验收。
+- 根使用隔离配置的真实Electron+当前Vite源码+真实后端复现两处UI问题：设置轨道231px但侧栏77px、搜索13px；正常模式切换点击被顶栏按钮拦截。首次路径笔误和一次Tailwind工作目录不对已修探针，最终无页面错误/配置警告。所有本次临时目录和进程收尾，无模型回合或用户状态修改。
+- 用户追问旧版回流后，根实时ls-remote确认 `desktop-updates=e9a3a17e`，其tree与任务HEAD完全相同；三个agent进一步核合并父树、dist加载、旧参考和精确父子diff。确认3f3e6cda设置比例误植、4b3a9d4f布局补偿被内联覆盖、c8eefb1f撤回父提交菜单shadow/blur；没有整套旧界面覆盖的证据。见 [来源调查](cross-review-2026-12-06/REGRESSION_ORIGIN.md)。
+- 原103项仅保留历史修复登记，删除“全部通过UI验收”的总断言；4921全量仍未完成。跨域1181最新路径包含partial/参考，过期SHA与其他作者compared状态不自动核销。本批只提交根2文件和独占新证据，不推送、不创建PR。
+
+## 2026-12-06 B01：连续调用链核查
+
+- 延续 `aff74ba2`，四路核通知、memory、environments和配置约束。新证据写独占 `continuation-2026-12-06-b01/`，不覆盖原四域正在写入的ISSUES/READ_LOG/coverage；统一明确全文未核完参考为read-not-compared，partial只表实际局部读取，不允许把“做过部分比较”重定义成整文件compared。
+- 主审读各probe并复跑通知9、记忆4、进程恢复4场景；真实配置查询4组及现装参考审批者过滤器5组另有前端agent交叉复核。3新P2与2旧项子范围详 [B01](continuation-2026-12-06-b01/REVIEW.md)，不以“观察断言通过”冒充功能修复。
+- 主审确认memory在claim前截断候选与Rust成功领取计数差异；确认进程恢复的Session级重试与普通RPC不重放必须分开；确认runtime仍保留审批者要求，缺失仅发生API投影，未写成权限绕过。配置双层rules覆写与搜索disabled字段候选保留未确认。
+- 收尾发现桌面和浏览器多个新产品WIP；只读核diff并确认通知三函数未变后，在新main.js上复跑。原SHA记录保留，独立新证据见current-source-recheck。未暂存任何产品或原域WIP。
+- 用户再次要求每页/每组件/字/按钮/字体/图标与全部harness，已扩充AUDIT_PLAN显式状态验收规则，并启动真实入口的页面/harness防漏索引和设置常规同视口截图。范围索引不计验收完成。
+
+## 2026-12-06 B02：恢复关联聊天与页面/链路续验
+
+- 从关联聊天01a246d9读取原只读授权、已完B01和待收尾清单，核cwd/分支/HEAD4421928f/索引及并发WIP，三个子审分别独占settings-general、page-inventory/page-chains、harness-inventory/harness；根补General源码报告、参考来源完整性与本批汇总。
+- 恢复的General13条阅读SHA全匹配；根重读GeneralTab/serviceTierState，沿WS setter与现装默认配置调用链完成JS9+Python3观察。页面子审独立复跑并确认默认owner、66locale与fixture边界，未将ultrafast注入当实际账户授权证据。
+- 查看器13例由根及harness子审独立复跑，收窄为同类侧栏实际入口绕过插件偏好；Web拒绝后回旧值且无重试，不再错误声称永远保留新值。补齐qV5Y SHA、修正remote-desktop记录超EOF，SidebarRight旧SHA保留过期并只补当前局部。
+- 工具关闭7例根独立复跑；实读runner/transition全文和batch清理区间，对照Rust取消abort+await。裸async-for使关闭延后进入底层finally，普通等待中task.cancel正控正常；不宣称整个取消系统失效。
+- 当前真实UI恢复231px/167px；34行5菜单重测。另4项真实设置写入/重启/恢复、实际Enter换行及权限不变验证通过，页面0异常。根查看当前/参考原图，保留参考zoom与历史隔离缺证，不做像素对齐完成断言。
+- 仅提交审计产物；gzip保留原始数据字节，未提交整包参考缓存和raw重复JSON。全量4921项仍未完成；页面122条及harness36条不是完成数。详情与当前性统计见B02/REVIEW.md。

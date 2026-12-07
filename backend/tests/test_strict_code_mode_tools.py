@@ -167,7 +167,8 @@ def test_namespace_configuration_requires_source_array_shape(field, value):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("search", [False, True])
-async def test_actual_code_host_discovers_and_calls_strict_mcp_despite_omit_and_namespace_overrides(tmp_path, monkeypatch, search):
+@pytest.mark.parametrize("canonical_registry", [False, True])
+async def test_actual_code_host_discovers_and_calls_strict_mcp_despite_omit_and_namespace_overrides(tmp_path, monkeypatch, search, canonical_registry):
     peer = MCPPeer("ACTUAL_MCP_ECHO", [MCPToolDef("echo", "Aurora MCP echo", input_schema={"type": "object"},
         annotations={"readOnlyHint": True}, meta={"anthropic/alwaysLoad": True})])
     manager = manager_fixture(tmp_path)
@@ -188,11 +189,13 @@ async def test_actual_code_host_discovers_and_calls_strict_mcp_despite_omit_and_
         else:
             code += "text(ALL_TOOLS.some(t=>t.name==='tool_search'));"
         code += "text(await tools[target.name]({}));"
-        model = ScriptModel(code)
+        exec_name, wait_name = ("exec", "wait") if canonical_registry else ("tool_exec", "tool_wait")
+        model = ScriptModel(code, exec_name=exec_name, wait_name=wait_name)
         model._settings = LLMSettings(api_key="fixture", supports_search_tool=search)
         info = ModelDefinition(provider="custom", id="fixture", name="Strict fixture", api="openai-responses",
             base_url="", supports_search_tool=search, tool_mode="code_mode_only")
-        state, _, journal, events, _ = await run_model(tmp_path, model, [proxy], code_mode_only=False, model_info=info)
+        state, _, journal, events, owner = await run_model(tmp_path, model, [proxy],
+            code_mode_only=False, model_info=info, canonical_registry=canonical_registry)
         assert state.terminal_status == "completed", model.reports
         assert peer.calls == [("echo", {})], model.reports
         assert model.reports[-1]["status"] == "completed", model.reports
@@ -201,11 +204,13 @@ async def test_actual_code_host_discovers_and_calls_strict_mcp_despite_omit_and_
         assert "ACTUAL_MCP_ECHO" in output[-1]
         for names, descriptions in zip(model.visible_tool_names, model.visible_tool_descriptions):
             assert {proxy.name, "tool_search"}.isdisjoint(names)
-            assert "Aurora MCP echo" not in descriptions["tool_exec"]
+            assert "Aurora MCP echo" not in descriptions[exec_name]
+            assert {exec_name, wait_name} <= names
         calls = {record.tool_call_id for record in state.tool_calls if record.tool_name == proxy.name}
         assert any(event.type == "tool_result" and event.data.get("id") in calls
             and event.data.get("call_source", {}).get("kind") == "code_mode" for event in events)
         assert not journal.unresolved_tool_uses()
+        assert owner.code_execution is not None
     finally:
         await manager.stop_all()
 

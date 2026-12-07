@@ -287,14 +287,6 @@ it("W11SET-11 & W8FE1-13: persists experience toggles to workbenchPreferences wi
     expect(tipsToggle.getAttribute("aria-checked")).toBe("false");
     expect(useAppStore.getState().workbenchPreferences.showEducationalTips).toBe(false);
 
-    // Consumer proof: ComposerTipsBanner hides when showEducationalTips is false
-    const { ComposerTipsBanner } = await import("../composer/ComposerTipsBanner");
-    const tipView = render(<ComposerTipsBanner />);
-    expect(tipView.queryByTestId("composer-tip-banner")).toBeNull();
-    act(() => useAppStore.getState().setWorkbenchPreferences({ showEducationalTips: true }));
-    expect(tipView.queryByTestId("composer-tip-banner")).toBeTruthy();
-    tipView.unmount();
-
     fireEvent.click(suggestionsToggle);
     expect(useAppStore.getState().workbenchPreferences.showHomepageSuggestions).toBe(false);
 

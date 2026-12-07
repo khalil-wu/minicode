@@ -14,6 +14,29 @@ const menuLayout = (width: number, height: number) => {
 };
 
 describe("ContextMenu keyboard navigation", () => {
+  it("renders optional row descriptions and reports Escape to the owning picker", () => {
+    const close = vi.fn(), escape = vi.fn(), action = vi.fn();
+    render(<ContextMenu position={{ x: 0, y: 0 }} onClose={close} onEscape={escape}
+      items={[{ label: "Standard", description: "Default speed", onClick: action }]} />);
+    const row = screen.getByRole("menuitem", { name: /Standard.*Default speed/ });
+    expect(row.querySelector(".mc-menu-description")?.textContent).toBe("Default speed");
+    fireEvent.keyDown(row, { key: "Escape", isComposing: true });
+    expect(close).not.toHaveBeenCalled();
+    fireEvent.keyDown(row, { key: "Escape" });
+    expect(close).toHaveBeenCalledOnce();
+    expect(escape).toHaveBeenCalledOnce();
+    expect(action).not.toHaveBeenCalled();
+  });
+
+  it("selects a described row without invoking the owning picker Escape callback", () => {
+    const close = vi.fn(), escape = vi.fn(), action = vi.fn();
+    render(<ContextMenu position={{ x: 0, y: 0 }} onClose={close} onEscape={escape}
+      items={[{ label: "Custom", description: "Catalog description", onClick: action }]} />);
+    fireEvent.click(screen.getByRole("menuitem", { name: /Custom.*Catalog description/ }));
+    expect(close).toHaveBeenCalledOnce();
+    expect(action).toHaveBeenCalledOnce();
+    expect(escape).not.toHaveBeenCalled();
+  });
   it.each(["pointer", "keyboard"])("closes immediately and opens again with %s", (input) => {
     vi.useFakeTimers();
     const Owner = () => {

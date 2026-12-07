@@ -162,6 +162,35 @@ export async function readFileWorkspaceComparisonOriginal(owner: WorkspaceFileOw
   return (await comparisonFileResponse(owner, path, selection, side, "raw", signal, root)).blob();
 }
 
+export interface WorkspaceGitEditorText {
+  path: string;
+  name: string;
+  content: string;
+  encoding: string;
+  byte_hash: string;
+  size_bytes: number;
+}
+
+/** Editor comparisons retain the captured request owner, including its session. */
+export async function readWorkspaceGitEditorText(path: string, root: string, source: "staged" | "unstaged" | "head",
+  side: "old" | "new", owner?: WorkspaceRequestOwner, encoding?: string, signal?: AbortSignal): Promise<WorkspaceGitEditorText> {
+  const url = new URL(`${apiBase()}/api/workspace/git/file`);
+  url.searchParams.set("workspace_root", root);
+  url.searchParams.set("file", workspaceRequestPath(path, root));
+  url.searchParams.set("source", source);
+  url.searchParams.set("side", side);
+  url.searchParams.set("format", "text");
+  if (encoding) url.searchParams.set("encoding", encoding);
+  if (owner) {
+    url.searchParams.set("session_id", owner.session_id);
+    url.searchParams.set("conversation_id", owner.conversation_id);
+    if (owner.environment_id) url.searchParams.set("environment_id", owner.environment_id);
+  }
+  const result = await fetchWithTimeout(url, { headers: authHeaders(), signal });
+  if (!result.ok) throw new ApiError(result.status, errorMessageFromResponseText(await result.text(), result.statusText));
+  return result.json();
+}
+
 export async function readFileWorkspaceComparisonDiff(owner: WorkspaceFileOwner, path: string, selection: GitReviewSelection,
   signal?: AbortSignal, root = owner.executionCwd): Promise<string> {
   const comparison = await readFileWorkspaceChanges(fileWorkspaceComparisonOwner(owner, root), selection, false, signal, root);

@@ -527,9 +527,11 @@ const SKETCH_COLORS = ["#111827", "#ef4444", "#2563eb", "#16a34a", "#f59e0b", "#
 export function ComposerSketchModal({
   onClose,
   onAttach,
+  isAvailable = () => true,
 }: {
   onClose: () => void;
   onAttach: (file: File) => void;
+  isAvailable?: () => boolean;
 }) {
   const { locale } = useI18n();
   const isEn = locale === "en-US";
@@ -539,7 +541,18 @@ export function ComposerSketchModal({
   const [strokeWidth, setStrokeWidth] = useState(3);
   const [hasStrokes, setHasStrokes] = useState(false);
 
-  useEscapeKey(onClose, true);
+  const activeRef = useRef(true);
+  const available = () => activeRef.current && isAvailable();
+  const close = () => {
+    if (!activeRef.current) return;
+    activeRef.current = false;
+    onClose();
+  };
+  useEscapeKey(close, true);
+  useEffect(() => {
+    activeRef.current = true;
+    return () => { activeRef.current = false; };
+  }, []);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -600,15 +613,16 @@ export function ComposerSketchModal({
 
   const exportSketch = () => {
     const canvas = canvasRef.current;
-    if (!canvas) return;
+    if (!canvas || !available()) return;
     if (typeof canvas.toBlob === "function") {
       canvas.toBlob((blob) => {
+        if (!available()) return;
         if (!blob) {
           pushToast(isEn ? "Failed to export sketch." : "导出草图失败。", "error");
           return;
         }
         onAttach(new File([blob], "草图.png", { type: "image/png" }));
-        onClose();
+        close();
       }, "image/png");
       return;
     }
@@ -616,8 +630,9 @@ export function ComposerSketchModal({
     const raw = atob(dataUrl.split(",")[1] || "");
     const bytes = new Uint8Array(raw.length);
     for (let i = 0; i < raw.length; i += 1) bytes[i] = raw.charCodeAt(i);
+    if (!available()) return;
     onAttach(new File([bytes], "草图.png", { type: "image/png" }));
-    onClose();
+    close();
   };
 
   return (
@@ -625,7 +640,7 @@ export function ComposerSketchModal({
       <div style={{ ...modalCardStyle, width: "min(640px, calc(100vw - 32px))" }}>
         <div style={modalHeaderStyle}>
           <strong>{isEn ? "Draw Sketch" : "绘制草图"}</strong>
-          <button type="button" className="mc-icon-btn" onClick={onClose} aria-label={isEn ? "Close" : "关闭"}>
+          <button type="button" className="mc-icon-btn" onClick={close} aria-label={isEn ? "Close" : "关闭"}>
             <X size={14} />
           </button>
         </div>
@@ -693,7 +708,7 @@ export function ComposerSketchModal({
           />
         </div>
         <div style={modalFooterStyle}>
-          <button type="button" style={miniActionBtnStyle} onClick={onClose}>
+          <button type="button" style={miniActionBtnStyle} onClick={close}>
             {isEn ? "Cancel" : "取消"}
           </button>
           <button

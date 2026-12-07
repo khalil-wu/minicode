@@ -1,0 +1,1 @@
+function e9(e){let t,a=(0,n.c)(3),{codeTheme:r}=e;return a[0]!==r.id||a[1]!==r.label?(t=r.id===h.Rgs.CODEX?(0,s.jsx)(m.A,{id:"settings.general.appearance.codeTheme.chatgpt",defaultMessage:"ChatGPT"}):(0,s.jsx)(s.Fragment,{children:r.label}),a[0]=r.id,a[1]=r.label,a[2]=t):t=a[2],t}

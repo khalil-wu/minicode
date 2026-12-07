@@ -2719,11 +2719,10 @@ class ConversationRepository:
             if selection_mode is not None:
                 selection["selection_mode"] = selection_mode
             if service_tier is not None:
-                normalized_tier = str(service_tier).strip().lower()
-                if not normalized_tier or normalized_tier == "default":
-                    selection.pop("service_tier", None)
-                else:
-                    selection["service_tier"] = normalized_tier
+                normalized_tier = str(service_tier).strip()
+                # Presence distinguishes an explicit Standard selection from
+                # inheriting the global service tier after restore.
+                selection["service_tier"] = "" if normalized_tier.lower() == "default" else normalized_tier
             if personality is not None:
                 normalized_personality = str(personality).strip().lower()
                 if not normalized_personality or normalized_personality == "default":

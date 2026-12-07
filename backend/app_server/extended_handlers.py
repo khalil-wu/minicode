@@ -1,6 +1,9 @@
 """Modular Codex app-server extended JSON-RPC handlers reusing native MiniCode services."""
 from __future__ import annotations
 
+from .remote_control import dispatch_remote_control
+from .user_verification import unavailable_response, validate_cancel_params
+
 from collections.abc import Mapping
 import asyncio
 import copy
@@ -4396,3 +4399,72 @@ class AppServerExtendedHandlersMixin:
             }
         finally:
             self._feedback_save_inflight = max(0, int(getattr(self, "_feedback_save_inflight", 1)) - 1)
+
+    async def _remote_control_request(self, operation: str, params: dict[str, Any] | None, session: JsonRpcSession) -> dict[str, Any]:
+        result = await dispatch_remote_control(
+            self._remote_control_handle, operation, params or {},
+            session.client_info.get("name") if isinstance(session.client_info.get("name"), str) else None,
+        )
+        if operation in {"enable", "disable"}:
+            await self.emit_remote_control_status_changed(
+                result["status"], server_name=result["serverName"], installation_id=result["installationId"],
+                environment_id=result["environmentId"], trigger_session=session,
+            )
+        return result
+
+    async def handle_remote_control_status_read(self, params: dict[str, Any] | None, session: JsonRpcSession) -> dict[str, Any]:
+        return await self._remote_control_request("status/read", params, session)
+
+    async def handle_remote_control_enable(self, params: dict[str, Any] | None, session: JsonRpcSession) -> dict[str, Any]:
+        return await self._remote_control_request("enable", params, session)
+
+    async def handle_remote_control_disable(self, params: dict[str, Any] | None, session: JsonRpcSession) -> dict[str, Any]:
+        return await self._remote_control_request("disable", params, session)
+
+    async def handle_remote_control_pairing_start(self, params: dict[str, Any] | None, session: JsonRpcSession) -> dict[str, Any]:
+        return await self._remote_control_request("pairing/start", params, session)
+
+    async def handle_remote_control_pairing_status(self, params: dict[str, Any] | None, session: JsonRpcSession) -> dict[str, Any]:
+        return await self._remote_control_request("pairing/status", params, session)
+
+    async def handle_remote_control_client_list(self, params: dict[str, Any] | None, session: JsonRpcSession) -> dict[str, Any]:
+        return await self._remote_control_request("client/list", params, session)
+
+    async def handle_remote_control_client_revoke(self, params: dict[str, Any] | None, session: JsonRpcSession) -> dict[str, Any]:
+        return await self._remote_control_request("client/revoke", params, session)
+
+    async def handle_user_verification_status(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
+        return unavailable_response("userVerification/status", params, session.connection_origin)
+
+    async def handle_user_verification_enroll(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
+        return unavailable_response("userVerification/enroll", params, session.connection_origin)
+
+    async def handle_user_verification_delete(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
+        return unavailable_response("userVerification/delete", params, session.connection_origin)
+
+    async def handle_user_verification_verify(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
+        return unavailable_response("userVerification/verify", params, session.connection_origin)
+
+    async def handle_user_verification_cancel(self, params: dict[str, Any], session: JsonRpcSession) -> dict[str, Any]:
+        session.cancel_user_verification_request(validate_cancel_params(params))
+        return {}
+
+    async def emit_remote_control_status_changed(
+        self,
+        status: Any,
+        *,
+        server_name: str,
+        installation_id: str,
+        environment_id: str | None = None,
+        trigger_session: JsonRpcSession | None = None,
+    ) -> None:
+        await self._broadcast_notification(
+            "remoteControl/status/changed",
+            {
+                "status": copy.deepcopy(status),
+                "serverName": str(server_name or ""),
+                "installationId": str(installation_id or ""),
+                "environmentId": str(environment_id) if environment_id is not None else None,
+            },
+            trigger_session=trigger_session,
+        )

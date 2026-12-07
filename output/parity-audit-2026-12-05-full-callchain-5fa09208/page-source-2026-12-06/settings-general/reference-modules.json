@@ -1,0 +1,28 @@
+[
+  {
+    "module": "hoSk",
+    "chunk": "output/parity-audit-2026-12-05-full-callchain-5fa09208/page-source-2026-12-06/settings-general/reference-chunks/637510.b81ddb858b.js",
+    "chunk_sha256": "e4dba81fb9e6320aa1719f3ce6b2bc708ecb9fd838e06b27c4b51c5f5d5f77be",
+    "original_char_range": [
+      55765,
+      57929
+    ],
+    "formatted_path": "output/parity-audit-2026-12-05-full-callchain-5fa09208/page-source-2026-12-06/settings-general/reference-chunks/module-hoSk.formatted.js",
+    "formatted_lines": 1,
+    "formatted_sha256": "879100a02c5a02b2f7ec6d1a115f8cf3be9124dd3d7346b63ba9ca4e536f4aad",
+    "claim": "Extracted for reading; formatting is derivative, original char offsets are authority."
+  },
+  {
+    "module": "LnMb",
+    "chunk": "output/parity-audit-2026-12-05-full-callchain-5fa09208/page-source-2026-12-06/settings-general/reference-chunks/637510.b81ddb858b.js",
+    "chunk_sha256": "e4dba81fb9e6320aa1719f3ce6b2bc708ecb9fd838e06b27c4b51c5f5d5f77be",
+    "original_char_range": [
+      57930,
+      172853
+    ],
+    "formatted_path": "output/parity-audit-2026-12-05-full-callchain-5fa09208/page-source-2026-12-06/settings-general/reference-chunks/module-LnMb.formatted.js",
+    "formatted_lines": 150,
+    "formatted_sha256": "0b35ecdda4d75fd765b68d1cc1d3784ad2a4ea164871b2a9237734d6d9729c0d",
+    "claim": "Extracted for reading; formatting is derivative, original char offsets are authority."
+  }
+]

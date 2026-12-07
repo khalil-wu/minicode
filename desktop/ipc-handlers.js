@@ -3,6 +3,8 @@
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const { Buffer } = require("node:buffer");
+const { decodeText, guessEncoding } = require("./text-codec");
 const { pathToFileURL } = require("node:url");
 const { execFile } = require("node:child_process");
 const { Worker } = require("node:worker_threads");
@@ -738,6 +740,10 @@ function registerIpcHandlers() {
     ctx.getRemoteDesktop().settingsHosts()));
   ipcMain.handle("minicode:settings:request", withMainSender("minicode:settings:request", (_event, hostId, action, payload) =>
     ctx.getRemoteDesktop().settingsRequest(hostId, action, payload, ctx.getBackendRuntimeConfig())));
+  for (const method of ["getInstalledBrowserFamilies", "getExtensionStatus", "openExtensionSettings", "openUrl"]) {
+    const channel = `minicode:chromiumBrowser:${method}`;
+    ipcMain.handle(channel, withMainSender(channel, (_event, request) => ctx.chromiumBrowserService[method](request)));
+  }
 
   for (const action of ["claim", "update", "release", "ready", "reply"]) {
     const channel = `minicode:realtimeVoice:${action}`;
@@ -2642,7 +2648,7 @@ function registerIpcHandlers() {
     return ctx.embeddedBrowserManager?.readDraggedImageForOwner?.(event.sender.id, rawUrl.trim()) ?? null;
   }));
 
-  ipcMain.handle("minicode:fs:readFile", withMainSender("minicode:fs:readFile", async (_event, targetPath) => {
+  ipcMain.handle("minicode:fs:readFile", withMainSender("minicode:fs:readFile", async (_event, targetPath, options) => {
     const fullPath = assertReadablePath(targetPath, "File");
     const stat = await fs.promises.stat(fullPath);
     const MAX_READ_SIZE = 2 * 1024 * 1024; // Keep desktop editor reads aligned with the backend workspace API.
@@ -2650,10 +2656,11 @@ function registerIpcHandlers() {
       throw new Error(`File too large (${(stat.size / 1024 / 1024).toFixed(1)}MB). Max ${MAX_READ_SIZE / 1024 / 1024}MB.`);
     }
     const raw = await fs.promises.readFile(fullPath);
-    if (!isProbablyTextBuffer(raw, fullPath)) {
+    const decoded = decodeText(raw, options?.encoding);
+    if (!isProbablyTextBuffer(Buffer.from(decoded.content, "utf8"), fullPath)) {
       throw new Error("Only UTF-8 text files are supported.");
     }
-    const content = raw.toString("utf8");
+    const content = decoded.content;
     return {
       workspace_root: path.dirname(fullPath),
       path: fullPath,
@@ -2661,7 +2668,9 @@ function registerIpcHandlers() {
       content,
       content_hash: hashFileContent(content),
       size_bytes: stat.size,
-      encoding: "utf-8",
+      encoding: decoded.encoding,
+      byte_hash: decoded.byte_hash,
+      ...(options?.autoGuessEncoding ? { guessed_encoding: guessEncoding(raw) } : {}),
       modified_at: stat.mtime.toISOString(),
       language_hint: path.extname(fullPath).slice(1) || "text",
       read_only: !isWithinTrustedWorkspace(fullPath),
@@ -2761,7 +2770,7 @@ function registerIpcHandlers() {
   ipcMain.handle("minicode:update:check", withMainSender("minicode:update:check", () => ctx.updater?.check?.() ?? false));
   ipcMain.handle("minicode:update:download", withMainSender("minicode:update:download", () => ctx.updater?.download?.() ?? false));
   ipcMain.handle("minicode:update:activity", withMainSender("minicode:update:activity", (_event, payload) => ctx.updater?.updateActivity?.(getWindowInstanceId(_event), payload) ?? { accepted: false, revision: 0 }));
-  ipcMain.handle("minicode:update:preflight", withMainSender("minicode:update:preflight", () => ctx.updater?.preflight?.() ?? { allowed: false, checks: [], fingerprint: "", version: "" }));
+  ipcMain.handle("minicode:update:preflight", withMainSender("minicode:update:preflight", (_event, payload) => ctx.updater?.preflight?.(payload) ?? { allowed: false, checks: [], fingerprint: "", version: "" }));
   ipcMain.handle("minicode:update:install", withMainSender("minicode:update:install", (_event, payload) => ctx.updater?.install?.(payload) ?? { installed: false, reason: "unavailable" }));
   ipcMain.handle("minicode:update:status:get", withMainSender("minicode:update:status:get", () => ctx.updater?.getStatus?.() ?? { status: "idle" }));
 

@@ -2,7 +2,6 @@ import asyncio
 import hashlib
 import json
 import shutil
-import struct
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -12,7 +11,6 @@ import pytest
 from backend.terminal.session import TerminalSession, TerminalSessionManager, _windows_powershell_init_command
 from backend.terminal.shell_commands import windows_powershell_native_tool_alias_prelude
 from backend.permissions.context import PermissionContext, ToolExecutionContext
-from backend.services import terminal_service
 from backend.tools.terminal_tools import ReadTerminalTool
 
 
@@ -363,32 +361,35 @@ def test_terminal_manager_and_read_tool_reject_cross_conversation_access() -> No
     assert "not found" in result.content.lower()
 
 
-def test_unix_terminal_resize_applies_winsize_and_notifies_process(monkeypatch) -> None:
-    ioctl_calls: list[tuple[int, int, bytes]] = []
-    signal_calls: list[tuple[int, int]] = []
-    fake_termios = SimpleNamespace(TIOCSWINSZ=0x5414)
-    fake_fcntl = SimpleNamespace(
-        ioctl=lambda fd, operation, payload: ioctl_calls.append((fd, operation, payload))
-    )
-    fake_signal = SimpleNamespace(SIGWINCH=28)
-    monkeypatch.setitem(sys.modules, "fcntl", fake_fcntl)
-    monkeypatch.setitem(sys.modules, "termios", fake_termios)
-    monkeypatch.setitem(sys.modules, "signal", fake_signal)
-    monkeypatch.setattr(
-        terminal_service.os,
-        "kill",
-        lambda pid, signal_number: signal_calls.append((pid, signal_number)),
-    )
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX interactive terminal")
+def test_unix_interactive_terminal_reports_real_tty_and_grid(tmp_path) -> None:
+    async def scenario() -> None:
+        events: list[tuple[str, str | int]] = []
 
-    transport = SimpleNamespace(
-        get_extra_info=lambda name: 17 if name == "pty_fd" else None
-    )
-    process = SimpleNamespace(returncode=None, pid=4321, _transport=transport)
-    terminal = SimpleNamespace(_process=process, _is_windows=False)
+        async def on_output(_session_id: str, text: str, _start: int, _end: int) -> None:
+            events.append(("output", text))
 
-    assert terminal_service.apply_terminal_resize(terminal, cols=120, rows=40) is True
-    assert ioctl_calls == [(17, fake_termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))]
-    assert signal_calls == [(4321, fake_signal.SIGWINCH)]
+        async def on_exit(_session_id: str, code: int) -> None:
+            events.append(("exit", code))
+
+        session = TerminalSession("term_pty", cwd=str(tmp_path), shell="/bin/bash",
+                                  on_output=on_output, on_exit=on_exit, use_pty=True)
+        await session.start()
+        try:
+            assert session.info.terminal_mode == "pty"
+            assert await session.resize(cols=120, rows=40)
+            assert not await session.resize(cols=65536, rows=40)
+            await session.send_input(
+                "test -t 0 && test -t 1 && printf 'MC_%s:' TTY && stty size; exit 7\r"
+            )
+            await asyncio.wait_for(asyncio.shield(session._waiter_task), timeout=10)
+            assert "MC_TTY:40 120" in session.snapshot()["output"]
+            assert events[-1] == ("exit", 7)
+            assert not await session.resize(cols=120, rows=40)
+        finally:
+            await session.kill()
+
+    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize(

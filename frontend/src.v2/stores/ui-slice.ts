@@ -1,4 +1,5 @@
 import type { StateCreator } from "zustand";
+import { matchesTerminalSessionOwner } from "./terminal-session-owner";
 import { activeComposerDraftKey, composerDraftOf, composerWorkspaceKey, emptyComposerDraft } from "./composer-drafts";
 import type {
   AppStore,
@@ -648,9 +649,9 @@ export const createUISlice: StateCreator<AppStore, [], [], UISlice> = (set, get)
       };
     }),
   setRightStackTabLocked: (locked) => set({ rightStackTabLocked: locked }),
-  setFocusedSubagentId: (id, displayName) => set((state) => ({
+  setFocusedSubagentId: (id, displayName, owner) => set((state) => ({
     focusedSubagentId: id,
-    focusedSubagentRequest: id ? { id, displayName, conversationId: state.conversationId, workspaceRoot: state.workingDirectory } : null,
+    focusedSubagentRequest: id ? { id, displayName, ...(owner ?? { conversationId: state.conversationId, workspaceRoot: state.workingDirectory }) } : null,
   })),
   openBackgroundCommand: (conversationId, commandId) => {
     set({ focusedBackgroundCommand: { conversationId, commandId } });
@@ -816,6 +817,10 @@ export const createUISlice: StateCreator<AppStore, [], [], UISlice> = (set, get)
       return {
         ...(workspaceChanged ? editorStateForWorkspace(d) : {}),
         workingDirectory: d,
+        ...(workspaceChanged && !s.conversationId ? {
+          terminalSessions: s.terminalSessions.filter((session) => matchesTerminalSessionOwner(session, { ...s, workingDirectory: d })),
+          activeTerminalSessionId: null,
+        } : {}),
         ...(workspaceChanged ? {
           availableSkills: [], selectedSkills: [], selectedMentions: [], mentionResults: [],
           slashCommands: [], runtimeCapabilities: null,

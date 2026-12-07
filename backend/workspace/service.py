@@ -16,6 +16,7 @@ from backend.atomic_io import atomic_write_bytes, file_mutation_locks
 from backend.security.sensitive_files import is_protected_write_path
 from backend.media_types import media_type_for_path
 from .file_preview import workspace_file_preview_payload
+from .text_codec import DecodedText, TextCodecError, byte_hash, decode_text, encode_text
 
 from .models import (
     WorkspaceDeleteResponse,
@@ -116,7 +117,7 @@ class WorkspaceService:
             entries=entries,
         )
 
-    def read_file(self, path: str) -> WorkspaceFileResponse:
+    def read_file(self, path: str, *, encoding: str | None = None) -> WorkspaceFileResponse:
         target = self.resolve_workspace_path(path)
         self.ensure_editor_file_allowed(
             self.workspace_root_path() / self.normalize_workspace_relative(path),
@@ -127,7 +128,7 @@ class WorkspaceService:
         if not target.is_file():
             raise HTTPException(status_code=400, detail="Path must point to a file.")
 
-        return self._read_file_snapshot(target, self.workspace_root_path(), path)
+        return self._read_file_snapshot(target, self.workspace_root_path(), path, encoding=encoding)
 
     def read_indexed_file(
         self,
@@ -165,10 +166,39 @@ class WorkspaceService:
         self.ensure_not_sensitive_file(target, application_roots=application_roots, resolved_path=target)
         return target
 
-    def _read_file_snapshot(self, target: Path, root: Path, requested_path: str) -> WorkspaceFileResponse:
-        return self._read_file_snapshot_with_stat(target, root, requested_path)[0]
+    def _read_file_snapshot(self, target: Path, root: Path, requested_path: str, *, encoding: str | None = None) -> WorkspaceFileResponse:
+        return self._read_file_snapshot_with_stat(target, root, requested_path, encoding=encoding)[0]
+
+    @staticmethod
+    def _decode_editor_bytes(raw: bytes, encoding: str | None = None) -> DecodedText:
+        try:
+            return decode_text(raw, encoding)
+        except TextCodecError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+
+    @staticmethod
+    def _editor_content_hash(content: str) -> str:
+        try:
+            return WorkspaceService.content_hash(content)
+        except UnicodeEncodeError as error:
+            raise HTTPException(status_code=400, detail="Content is not valid Unicode text.") from error
 
     def _read_bounded_text(self, target: Path, requested_path: str) -> tuple[str, int, os.stat_result]:
+        # Batch scanners retain their existing strict UTF-8 boundary.
+        raw, raw_size, metadata = self._read_bounded_text_bytes(target, requested_path)
+        try:
+            content = raw.decode("utf-8")
+        except UnicodeDecodeError as error:
+            raise HTTPException(status_code=400, detail="Only UTF-8 text files are supported.") from error
+        return content, raw_size, metadata
+
+    def _read_bounded_decoded_text(
+        self, target: Path, requested_path: str, *, encoding: str | None = None,
+    ) -> tuple[DecodedText, int, os.stat_result]:
+        raw, raw_size, metadata = self._read_bounded_text_bytes(target, requested_path)
+        return self._decode_editor_bytes(raw, encoding), raw_size, metadata
+
+    def _read_bounded_text_bytes(self, target: Path, requested_path: str) -> tuple[bytes, int, os.stat_result]:
         try:
             with target.open("rb") as handle:
                 stat = os.fstat(handle.fileno())
@@ -181,23 +211,22 @@ class WorkspaceService:
                         f"Max supported size is {self._max_file_bytes} bytes."
                     ),
                 )
-            content = raw.decode("utf-8")
-        except UnicodeDecodeError as exc:
-            raise HTTPException(status_code=400, detail="Only UTF-8 text files are supported.") from exc
         except PermissionError as exc:
             raise HTTPException(status_code=403, detail=f"Permission denied: {requested_path}") from exc
-        return content, len(raw), stat
+        return raw, len(raw), stat
 
     def _read_file_snapshot_with_stat(
-        self, target: Path, root: Path, requested_path: str,
+        self, target: Path, root: Path, requested_path: str, *, encoding: str | None = None,
     ) -> tuple[WorkspaceFileResponse, os.stat_result]:
-        content, raw_size, stat = self._read_bounded_text(target, requested_path)
+        decoded, raw_size, stat = self._read_bounded_decoded_text(target, requested_path, encoding=encoding)
         snapshot = WorkspaceFileResponse(
             workspace_root=str(root),
             path=self.to_workspace_relative(target),
             name=target.name,
-            content=content,
-            content_hash=self.content_hash(content),
+            content=decoded.content,
+            content_hash=self._editor_content_hash(decoded.content),
+            encoding=decoded.encoding,
+            byte_hash=decoded.byte_hash,
             size_bytes=raw_size,
             modified_at=self.iso_timestamp(stat.st_mtime),
             language_hint=self.infer_language_hint(target),
@@ -303,7 +332,10 @@ class WorkspaceService:
             language_hint=self.infer_language_hint(target),
         )
 
-    def compare_and_write_file(self, path: str, expected_hash: str, content: str) -> WorkspaceFileResponse:
+    def compare_and_write_file(
+        self, path: str, expected_hash: str, content: str, *, encoding: str | None = None,
+        source_encoding: str | None = None, expected_byte_hash: str | None = None,
+    ) -> WorkspaceFileResponse:
         target = self.resolve_workspace_path(path)
         self.ensure_editor_file_allowed(
             self.workspace_root_path() / self.normalize_workspace_relative(path),
@@ -318,14 +350,16 @@ class WorkspaceService:
                 file_existed_before_write = target.exists()
                 if target.exists():
                     raw = target.read_bytes()
-                    try:
-                        current_content = raw.decode("utf-8")
-                    except UnicodeDecodeError as exc:
-                        raise HTTPException(status_code=400, detail="Only UTF-8 text files are supported.") from exc
-                    current_hash = self.content_hash(current_content)
                 else:
-                    current_content = None
-                    current_hash = ""
+                    raw = None
+                actual_byte_hash = byte_hash(raw) if raw is not None else ""
+                if expected_byte_hash is not None and actual_byte_hash != expected_byte_hash.strip().lower():
+                    raise HTTPException(status_code=409, detail={
+                        "message": "File has changed on disk.", "path": self.to_workspace_relative(target),
+                        "expected_byte_hash": expected_byte_hash, "actual_byte_hash": actual_byte_hash,
+                    })
+                current_content = self._decode_editor_bytes(raw, source_encoding).content if raw is not None else None
+                current_hash = self._editor_content_hash(current_content) if current_content is not None else ""
 
                 if current_hash != normalized_expected:
                     raise HTTPException(
@@ -338,7 +372,13 @@ class WorkspaceService:
                         },
                     )
 
-                atomic_write_bytes(target, content.encode("utf-8"))
+                try:
+                    encoded = encode_text(content, encoding)
+                except TextCodecError as error:
+                    raise HTTPException(status_code=400, detail=str(error)) from error
+                disk_content = encoded.content if encoding is not None else content
+                disk_content_hash = self._editor_content_hash(disk_content)
+                atomic_write_bytes(target, encoded.raw)
                 stat = target.stat()
         except HTTPException:
             raise
@@ -357,9 +397,9 @@ class WorkspaceService:
 
             ws_root = self.workspace_root_path()
             rel_path = self.to_workspace_relative(target)
-            if file_existed_before_write and current_content is not None and current_content != content:
+            if file_existed_before_write and current_content is not None and current_content != disk_content:
                 record_file_snapshot(ws_root, rel_path, current_content, source="before_save")
-            record_file_snapshot(ws_root, rel_path, content, source="save")
+            record_file_snapshot(ws_root, rel_path, disk_content, source="save")
         except Exception:
             pass
 
@@ -367,8 +407,10 @@ class WorkspaceService:
             workspace_root=str(self.workspace_root_path()),
             path=self.to_workspace_relative(target),
             name=target.name,
-            content=content,
-            content_hash=self.content_hash(content),
+            content=disk_content,
+            content_hash=disk_content_hash,
+            encoding=encoded.encoding,
+            byte_hash=encoded.byte_hash,
             size_bytes=stat.st_size,
             modified_at=self.iso_timestamp(stat.st_mtime),
             language_hint=self.infer_language_hint(target),

@@ -617,8 +617,8 @@ const runtimeConfig = {
         ipcRenderer.on("minicode:update:activity:request", handler);
         return () => ipcRenderer.removeListener("minicode:update:activity:request", handler);
       },
-      preflight: () => ipcRenderer.invoke("minicode:update:preflight"),
-      install: (payload) => ipcRenderer.invoke("minicode:update:install", payload),
+      preflight: (payload = { reason: "user" }) => ipcRenderer.invoke("minicode:update:preflight", payload),
+      install: (payload) => ipcRenderer.invoke("minicode:update:install", { ...payload, reason: payload?.reason ?? "user" }),
       getStatus: () => ipcRenderer.invoke("minicode:update:status:get"),
       onStatus: (callback) => {
         const handler = (_event, payload) => callback(payload);
@@ -642,6 +642,12 @@ const runtimeConfig = {
       listHosts: () => ipcRenderer.invoke("minicode:settings:listHosts"),
       request: (hostId, action, payload) => ipcRenderer.invoke("minicode:settings:request", hostId, action, payload),
       openTarget: request => ipcRenderer.invoke("minicode:settings:openTarget", request),
+    },
+    chromiumBrowser: {
+      getInstalledBrowserFamilies: () => ipcRenderer.invoke("minicode:chromiumBrowser:getInstalledBrowserFamilies"),
+      getExtensionStatus: request => ipcRenderer.invoke("minicode:chromiumBrowser:getExtensionStatus", request),
+      openExtensionSettings: request => ipcRenderer.invoke("minicode:chromiumBrowser:openExtensionSettings", request),
+      openUrl: request => ipcRenderer.invoke("minicode:chromiumBrowser:openUrl", request),
     },
     skills: {
       reveal: request => ipcRenderer.invoke("minicode:skills:reveal", request),
@@ -670,7 +676,8 @@ const runtimeConfig = {
       listTree: (path) => ipcRenderer.invoke("minicode:fs:listTree", path),
       searchFiles: (rootPath, query, limit) => ipcRenderer.invoke("minicode:fs:searchFiles", rootPath, query, limit),
       searchFilesByKind: (rootPath, query, limit, kind) => ipcRenderer.invoke("minicode:fs:searchFiles", rootPath, query, limit, kind),
-      readFile: (path) => ipcRenderer.invoke("minicode:fs:readFile", path),
+      readFile: (path, options) => options ? ipcRenderer.invoke("minicode:fs:readFile", path, options)
+        : ipcRenderer.invoke("minicode:fs:readFile", path),
       deletePath: (path, recursive, confirm) => ipcRenderer.invoke("minicode:fs:deletePath", path, recursive, confirm),
       prepareDrag: (filePath) => ipcRenderer.invoke("minicode:fs:prepareDrag", { path: filePath }),
       startDrag: (filePath) => Boolean(ipcRenderer.sendSync("minicode:fs:startDrag", { path: filePath })),

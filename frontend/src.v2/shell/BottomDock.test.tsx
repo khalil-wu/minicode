@@ -1,12 +1,14 @@
 /* @vitest-environment jsdom */
 
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { forwardRef, useEffect, useImperativeHandle, useState } from "react";
 import { createPortal } from "react-dom";
 import type { TerminalPanelHandle, TerminalPanelProps } from "../panels/TerminalPanel";
 import { useAppStore } from "../stores";
 import { BottomDock } from "./BottomDock";
+import { selectVisiblePanelComposites } from "./bottomDockCompositeOverflow";
+import { LanguageProvider } from "../i18n";
 
 vi.hoisted(() => {
   Object.defineProperty(globalThis, "matchMedia", {
@@ -27,6 +29,14 @@ vi.hoisted(() => {
 
 vi.mock("../panels/GitPanel", () => ({
   GitPanel: () => <div>Git panel</div>,
+}));
+
+let problemFixtureCount: number | null = null;
+vi.mock("../panels/ProblemsWorkspace", () => ({
+  ProblemsWorkspace: ({ visible, onErrorCount }: { visible: boolean; onErrorCount?: (count: number | null) => void }) => {
+    useEffect(() => { if (visible) onErrorCount?.(problemFixtureCount); }, [visible, onErrorCount]);
+    return <div>Measured Problems panel</div>;
+  },
 }));
 
 let terminalFixtureCount = 0;
@@ -233,7 +243,7 @@ describe("BottomDock", () => {
     expect(terminalCreateMock).toHaveBeenCalledOnce();
     expect(screen.getByRole("tab", { name: "问题", exact: true })).toBeTruthy();
     expect(screen.getByRole("tab", { name: "输出", exact: true })).toBeTruthy();
-    expect(screen.getByRole("tab", { name: "调试", exact: true })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "调试控制台", exact: true })).toBeTruthy();
     expect(screen.queryByRole("tab", { name: "Git", exact: true })).toBeNull();
     expect(screen.queryByRole("tab", { name: "用量", exact: true })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "终止终端" }));
@@ -325,5 +335,145 @@ describe("BottomDock", () => {
     } finally {
       window.__MINICODE_RUNTIME__ = prevRuntime;
     }
+  });
+});
+
+
+describe("BottomDock measured composite overflow", () => {
+  let availableWidth: number;
+  let widths: Record<string, number>;
+  const resizeCallbacks = new Set<() => void>();
+  beforeEach(() => {
+    availableWidth = 240;
+    widths = { problems: 56, output: 56, debug: 92, terminal: 56 };
+    resizeCallbacks.clear();
+    terminalFixtureCount = 0;
+    problemFixtureCount = null;
+    terminalCreateMock.mockClear();
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(callback: () => void) { resizeCallbacks.add(callback); }
+      observe() {}
+      disconnect() {}
+    });
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function () {
+      const width = this.classList.contains("mc-bottom-drawer-tabs") ? availableWidth
+        : this.dataset.measureTab ? widths[this.dataset.measureTab] + (this.dataset.measureTab === "problems" && /[0-9]/.test(this.textContent ?? "") ? 20 : 0)
+          : 0;
+      return { x: 0, y: 0, left: 0, top: 0, right: width, bottom: 32, width, height: 32, toJSON: () => ({}) };
+    });
+    useAppStore.setState({ appMode: "code", dockCollapsed: false, activeBottomTab: "terminal", activeTerminalSessionId: null,
+      dockHeight: 220, settingsOpen: false, skillsMarketplaceOpen: false, rightPanelExpanded: false, showBottomPanel: true,
+      workingDirectory: "/overflow-workspace", previewServers: [], previewLaunchProcesses: [], livePreviewUrl: null, draft: "Keep overflow draft" });
+  });
+  afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+  const resize = (width: number) => act(() => { availableWidth = width; for (const callback of resizeCallbacks) callback(); });
+
+  it("keeps the active terminal visible, opens hidden panels from the real menu, and leaves terminal actions usable", async () => {
+    render(<BottomDock />);
+    await screen.findByText("终端面板");
+    const terminal = screen.getByRole("tab", { name: "终端", exact: true });
+    expect(terminal.getAttribute("aria-selected")).toBe("true");
+    expect(terminal.querySelector("svg")).toBeNull();
+    expect(screen.queryByRole("tab", { name: "调试控制台" })).toBeNull();
+    const create = screen.getByRole("button", { name: "新建终端", exact: true }) as HTMLButtonElement;
+    expect(create.disabled).toBe(false);
+    fireEvent.click(create);
+    expect(terminalCreateMock).toHaveBeenCalledOnce();
+    const more = screen.getByRole("button", { name: "更多面板" });
+    fireEvent.click(more);
+    const menu = screen.getByRole("menu", { name: "更多面板" });
+    expect(within(menu).getByRole("menuitemradio", { name: "调试控制台" })).toBeTruthy();
+    fireEvent.click(within(menu).getByRole("menuitemradio", { name: "调试控制台" }));
+    const debug = screen.getByRole("tab", { name: "调试控制台" });
+    expect(debug.getAttribute("aria-selected")).toBe("true");
+    await waitFor(() => expect(document.activeElement).toBe(debug));
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(screen.getByRole("button", { name: "最大化底部面板" })).toBeTruthy();
+    expect(useAppStore.getState().draft).toBe("Keep overflow draft");
+  });
+
+  it("remeasures after resizing and keyboard navigation selects hidden logical tabs", async () => {
+    render(<BottomDock />);
+    await screen.findByText("终端面板");
+    resize(500);
+    expect(screen.getAllByRole("tab").filter(tab => tab.id.startsWith("bottom-dock-tab-"))).toHaveLength(4);
+    expect(screen.queryByRole("button", { name: "更多面板" })).toBeNull();
+    resize(200);
+    const terminal = screen.getByRole("tab", { name: "终端", exact: true });
+    expect(screen.queryByRole("tab", { name: "调试控制台" })).toBeNull();
+    fireEvent.keyDown(terminal, { key: "ArrowLeft" });
+    const debug = screen.getByRole("tab", { name: "调试控制台" });
+    expect(debug.getAttribute("aria-selected")).toBe("true");
+    await waitFor(() => expect(document.activeElement).toBe(debug));
+    act(() => { debug.focus(); window.dispatchEvent(new Event("next-tab")); });
+    const restored = screen.getByRole("tab", { name: "终端", exact: true });
+    await waitFor(() => expect(document.activeElement).toBe(restored));
+    expect(restored.getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("uses the native numeric badge menu label after its measured width changes", async () => {
+    availableWidth = 160;
+    problemFixtureCount = 99;
+    useAppStore.setState({ activeBottomTab: "problems" });
+    render(<BottomDock />);
+    await screen.findByRole("tab", { name: "问题 99 个错误" });
+    act(() => useAppStore.getState().openBottomTab("terminal"));
+    await screen.findByText("终端面板");
+    expect(screen.queryByRole("tab", { name: "问题 99 个错误" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "更多面板" }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "问题 (99)" }));
+    const problems = await screen.findByRole("tab", { name: "问题 99 个错误" });
+    expect(problems.getAttribute("aria-selected")).toBe("true");
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it("updates locale measurements and closes only the overflow menu on Escape", async () => {
+    const view = render(<LanguageProvider locale="zh-CN"><BottomDock /></LanguageProvider>);
+    await screen.findByText("终端面板");
+    widths = { problems: 84, output: 72, debug: 112, terminal: 82 };
+    view.rerender(<LanguageProvider locale="en-US"><BottomDock /></LanguageProvider>);
+    const more = screen.getByRole("button", { name: "More panels" });
+    fireEvent.keyDown(more, { key: "ArrowDown" });
+    expect(screen.getByRole("menu", { name: "More panels" })).toBeTruthy();
+    expect(screen.getByRole("menuitemradio", { name: "Debug Console" })).toBeTruthy();
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(document.activeElement).toBe(more);
+    expect(useAppStore.getState().dockCollapsed).toBe(false);
+    fireEvent.click(more);
+    resize(600);
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(screen.queryByRole("button", { name: "More panels" })).toBeNull();
+  });
+
+  it("retains the cowork terminal presentation without an overflow menu", async () => {
+    availableWidth = 10;
+    terminalFixtureCount = 2;
+    useAppStore.setState({ appMode: "cowork", activeTerminalSessionId: "fixture-terminal-1" });
+    render(<BottomDock />);
+    await screen.findByText("终端面板");
+    const terminal = screen.getByRole("tab", { name: "终端", exact: true });
+    expect(terminal.querySelector("svg")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "更多面板" })).toBeNull();
+    expect(screen.queryByRole("tab", { name: "输出" })).toBeNull();
+    const first = await screen.findByRole("tab", { name: "终端 1", exact: true });
+    const second = screen.getByRole("tab", { name: "终端 2", exact: true });
+    first.focus(); fireEvent(window, new Event("next-tab"));
+    expect(document.activeElement).toBe(second);
+    expect(useAppStore.getState().activeTerminalSessionId).toBe("fixture-terminal-2");
+    fireEvent(window, new Event("next-tab"));
+    expect(document.activeElement).toBe(first);
+    expect(useAppStore.getState().activeTerminalSessionId).toBe("fixture-terminal-1");
+    fireEvent(window, new Event("previous-tab"));
+    expect(document.activeElement).toBe(second);
+    expect(useAppStore.getState().activeTerminalSessionId).toBe("fixture-terminal-2");
+  });
+
+  it("reserves 44px only when necessary and replaces a prefix item with an active item outside it", () => {
+    const items = Object.entries(widths).map(([id, width]) => ({ id, width }));
+    expect(selectVisiblePanelComposites(items, "terminal", 260)).toEqual(["problems", "output", "debug", "terminal"]);
+    expect(selectVisiblePanelComposites(items, "terminal", 240)).toEqual(["problems", "output", "terminal"]);
+    expect(selectVisiblePanelComposites(items, "debug", 240)).toEqual(["problems", "debug"]);
+    expect(selectVisiblePanelComposites(items, "terminal", 100)).toEqual(["terminal"]);
   });
 });

@@ -1,0 +1,40 @@
+{
+  "failure": "locator.fill: Timeout 10000ms exceeded.\nCall log:\n\u001b[2m  - waiting for locator('textarea[data-composer-input]').first()\u001b[22m\n\n    at /Volumes/D/MiniCode/output/parity-audit-2026-12-05-full-callchain-5fa09208/page-ui-2026-12-06/settings-general/interaction-validation/validate-interactions.mjs:108:80",
+  "classification": "Audit locator used textarea although live Composer renders RichComposerEditor contenteditable; harness selector failure, not product defect.",
+  "startedAt": "2026-12-06T08:20:14.001Z",
+  "finishedAt": "2026-12-06T08:20:38.645Z",
+  "casesBeforeFailure": [
+    {
+      "name": "full-access-dialog-open",
+      "preferenceStillFalse": true,
+      "dialogText": "要启用完整访问权限吗？\n\n选中后，MiniCode 可以访问互联网，并在无需请求批准的情况下读取和编辑文件，包括执行可能具有破坏性的命令\n\n开启后会将“完整访问权限”添加到权限菜单中，但不会开启“完整访问权限”。 了解更多\n\n取消\n确认"
+    },
+    {
+      "name": "full-access-cancel",
+      "preferences": {
+        "showFullAccess": false,
+        "defaultWorkspaceFullView": false,
+        "showContextWindowUsage": true,
+        "sendShortcut": "enter"
+      }
+    },
+    {
+      "name": "full-access-confirm-availability-only",
+      "preferences": {
+        "showFullAccess": true,
+        "defaultWorkspaceFullView": false,
+        "showContextWindowUsage": true,
+        "sendShortcut": "enter"
+      },
+      "runtime": {
+        "permissionMode": "confirm",
+        "sendShortcut": "enter",
+        "conversationId": null,
+        "draft": ""
+      }
+    }
+  ],
+  "sourceChanged": [],
+  "fixtureRemoved": true,
+  "remainingFixtureProcesses": []
+}

@@ -1,0 +1,194 @@
+{
+  "createdAt": "2026-12-06T08:19:26.153Z",
+  "cases": [
+    {
+      "name": "general idle selection targets current chat",
+      "requests": [
+        {
+          "type": "llm.config.set",
+          "conversation_id": "chat-a",
+          "service_tier": "fast"
+        }
+      ],
+      "chatA": "fast",
+      "chatB": "",
+      "draft": ""
+    },
+    {
+      "name": "general running selection targets active turn",
+      "request": {
+        "type": "turn.settings.update",
+        "conversation_id": "chat-a",
+        "turn_id": "turn-a",
+        "service_tier": "flex"
+      }
+    },
+    {
+      "name": "existing failure rollback positive control",
+      "result": {
+        "ok": false,
+        "serviceTier": "flex",
+        "message": "fixture rejected"
+      }
+    },
+    {
+      "name": "blank screen uses unscoped request",
+      "request": {
+        "type": "llm.config.set",
+        "service_tier": "fast"
+      }
+    },
+    {
+      "name": "actual local language picker",
+      "values": [
+        "auto",
+        "en-US",
+        "zh-CN"
+      ]
+    },
+    {
+      "name": "reference gate and dynamic options",
+      "unavailableReturnsNull": true,
+      "offeredValues": [
+        null,
+        "ultrafast"
+      ]
+    },
+    {
+      "name": "reference default setter reaches config owner",
+      "writes": [
+        {
+          "host": "local",
+          "value": "fast",
+          "profile": "profile-a"
+        }
+      ]
+    },
+    {
+      "name": "local unsupported locale fallback",
+      "jaJP": "en-US",
+      "zhCN": "zh-CN"
+    },
+    {
+      "name": "actual reference locale registry",
+      "values": [
+        "en-US",
+        "am",
+        "ar",
+        "bg-BG",
+        "bn-BD",
+        "bs-BA",
+        "ca-ES",
+        "cs-CZ",
+        "da-DK",
+        "de-DE",
+        "el-GR",
+        "es-419",
+        "es-ES",
+        "et-EE",
+        "fa",
+        "fi-FI",
+        "fr-CA",
+        "fr-FR",
+        "gu-IN",
+        "hi-IN",
+        "hi-Latn",
+        "hr-HR",
+        "hu-HU",
+        "hy-AM",
+        "id-ID",
+        "is-IS",
+        "it-IT",
+        "ja-JP",
+        "ka-GE",
+        "kk",
+        "kn-IN",
+        "ko-KR",
+        "lt",
+        "lv-LV",
+        "mk-MK",
+        "ml",
+        "mn",
+        "mr-IN",
+        "ms-MY",
+        "my-MM",
+        "nb-NO",
+        "nl-NL",
+        "pa",
+        "pl-PL",
+        "pt-BR",
+        "pt-PT",
+        "ro-RO",
+        "ru-RU",
+        "sk-SK",
+        "sl-SI",
+        "so-SO",
+        "sq-AL",
+        "sr-RS",
+        "sv-SE",
+        "sw-TZ",
+        "ta-IN",
+        "te-IN",
+        "th-TH",
+        "tl",
+        "tr-TR",
+        "uk-UA",
+        "ur",
+        "vi-VN",
+        "zh-CN",
+        "zh-HK",
+        "zh-TW"
+      ],
+      "japaneseNativeLabel": "日本語",
+      "selectedJapanese": "ja-JP"
+    }
+  ],
+  "sourceEvidence": [
+    {
+      "path": "frontend/src.v2/composer/serviceTierState.ts",
+      "sha256": "1664362bb9a6cf830936aaf3b7ed0244b18791baa300f8967ddacab92a167c33"
+    },
+    {
+      "path": "frontend/src.v2/overlays/GeneralTab.tsx",
+      "sha256": "aba71994b32000dfa620670f80c318d48e2b8d4f0d7a411d52bb62a33bddace1"
+    },
+    {
+      "archive": "/Applications/ChatGPT.app/Contents/Resources/webview.asar",
+      "resource": "webview/assets/async/887074.b10126b9e6.js",
+      "module": "DX7P",
+      "sha256": "a2a16765ba2d620e4a6f7d3b565d031f15de9f13c20dd1e29ad882ae6cb01801",
+      "utf16Range": [
+        22252,
+        23378
+      ],
+      "rangeConvention": "zero-based end-exclusive"
+    },
+    {
+      "path": "frontend/src.v2/i18n/locale.ts",
+      "sha256": "4a3de19a629b885c06e6757a0d7fce671126f087807ee07188cc018d0771f5a5"
+    },
+    {
+      "archive": "/Applications/ChatGPT.app/Contents/Resources/webview.asar",
+      "resource": "webview/assets/async/475694.7a62fe1312.js",
+      "module": "qHgF",
+      "sha256": "5ecc585d0893cac114cc1791098c2c43c20db5ae88ac5f5e7a0c86fbed33f76b",
+      "utf16Range": [
+        73,
+        4951
+      ],
+      "rangeConvention": "zero-based end-exclusive"
+    },
+    {
+      "archive": "/Applications/ChatGPT.app/Contents/Resources/webview.asar",
+      "resource": "webview/assets/async/475694.7a62fe1312.js",
+      "module": "W0tK",
+      "sha256": "5ecc585d0893cac114cc1791098c2c43c20db5ae88ac5f5e7a0c86fbed33f76b",
+      "utf16Range": [
+        122792,
+        124597
+      ],
+      "rangeConvention": "zero-based end-exclusive"
+    }
+  ],
+  "boundary": "Production functions/components executed with in-memory React/JSX/store/transport and host-service fixtures. No DOM, actual WS, model, or real configuration writes. Reference t7 and DX7P executed; gAqY owner orchestration read separately, not executed as an end-to-end hook."
+}

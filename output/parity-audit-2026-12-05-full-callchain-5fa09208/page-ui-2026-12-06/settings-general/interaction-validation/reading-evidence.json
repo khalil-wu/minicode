@@ -1,0 +1,202 @@
+[
+  {
+    "path": "frontend/src.v2/overlays/GeneralTab.tsx",
+    "sha256": "aba71994b32000dfa620670f80c318d48e2b8d4f0d7a411d52bb62a33bddace1",
+    "lineCount": 1250,
+    "ranges": [
+      [
+        1,
+        249
+      ],
+      [
+        315,
+        425
+      ],
+      [
+        1170,
+        1250
+      ]
+    ],
+    "status": "partial",
+    "referenceCompared": false,
+    "note": "Actual read ranges in this continuation; source consumer trace and live local behavior, no standalone reference parity claim."
+  },
+  {
+    "path": "frontend/src.v2/hooks/useDesktopPreferences.ts",
+    "sha256": "b71e45ab48493d3421e437a93e01fbfdb69b9c843ed4bc52e8767cac35c13324",
+    "lineCount": 196,
+    "ranges": [
+      [
+        1,
+        196
+      ]
+    ],
+    "status": "read-not-compared",
+    "referenceCompared": false,
+    "note": "Actual read ranges in this continuation; source consumer trace and live local behavior, no standalone reference parity claim."
+  },
+  {
+    "path": "frontend/src.v2/hooks/useDesktopBehaviorPreferences.ts",
+    "sha256": "53b664458a14c1723e0d7599e2a7024b309938cf0fcd6ae94bfa47f6fbc75b44",
+    "lineCount": 50,
+    "ranges": [
+      [
+        1,
+        50
+      ]
+    ],
+    "status": "read-not-compared",
+    "referenceCompared": false,
+    "note": "Actual read ranges in this continuation; source consumer trace and live local behavior, no standalone reference parity claim."
+  },
+  {
+    "path": "frontend/src.v2/composer/FooterRow.tsx",
+    "sha256": "70c0bc5faa19c3454c387ec5ee8880a979f85cc508bda0c0cc0b4e846c760660",
+    "lineCount": 1533,
+    "ranges": [
+      [
+        130,
+        163
+      ],
+      [
+        1010,
+        1068
+      ],
+      [
+        1110,
+        1155
+      ],
+      [
+        1376,
+        1435
+      ]
+    ],
+    "status": "partial",
+    "referenceCompared": false,
+    "note": "Actual read ranges in this continuation; source consumer trace and live local behavior, no standalone reference parity claim."
+  },
+  {
+    "path": "frontend/src.v2/composer/ComposerTextarea.tsx",
+    "sha256": "5794760fd962558c2ce6219d50cf8eec978623959261b9e208140284f5f413f3",
+    "lineCount": 468,
+    "ranges": [
+      [
+        298,
+        340
+      ],
+      [
+        360,
+        435
+      ]
+    ],
+    "status": "partial",
+    "referenceCompared": false,
+    "note": "Actual read ranges in this continuation; source consumer trace and live local behavior, no standalone reference parity claim."
+  },
+  {
+    "path": "frontend/src.v2/composer/RichComposerEditor.tsx",
+    "sha256": "abff542be4a27c1966703395e182c88abbaf244eef6bae0f1c5cfd8ff6598f9e",
+    "lineCount": 1235,
+    "ranges": [
+      [
+        585,
+        638
+      ]
+    ],
+    "status": "partial",
+    "referenceCompared": false,
+    "note": "Actual read ranges in this continuation; source consumer trace and live local behavior, no standalone reference parity claim."
+  },
+  {
+    "path": "frontend/src.v2/stores/conversation-drafts.ts",
+    "sha256": "169e6333183034e501f8e6dfe764cab7eb44768793e22276bf7d4bc6fe00eec3",
+    "lineCount": 760,
+    "ranges": [
+      [
+        650,
+        690
+      ]
+    ],
+    "status": "partial",
+    "referenceCompared": false,
+    "note": "Actual read ranges in this continuation; source consumer trace and live local behavior, no standalone reference parity claim."
+  },
+  {
+    "path": "frontend/src.v2/stores/chat-slice.ts",
+    "sha256": "cfa9502fda68f8b94b89c5e683ce7260f55680b6713a593057eba65972d03aa1",
+    "lineCount": 2058,
+    "ranges": [
+      [
+        990,
+        1020
+      ]
+    ],
+    "status": "partial",
+    "referenceCompared": false,
+    "note": "Actual read ranges in this continuation; source consumer trace and live local behavior, no standalone reference parity claim."
+  },
+  {
+    "path": "frontend/src.v2/shell/UsageRing.tsx",
+    "sha256": "aedca3f879faa8bb72a0655a4a49bc3400eb09da62df1f7ced21ab3de4993cdd",
+    "lineCount": 133,
+    "ranges": [
+      [
+        35,
+        85
+      ],
+      [
+        120,
+        133
+      ]
+    ],
+    "status": "partial",
+    "referenceCompared": false,
+    "note": "Actual read ranges in this continuation; source consumer trace and live local behavior, no standalone reference parity claim."
+  },
+  {
+    "path": "desktop/preferences.js",
+    "sha256": "f9b3af61c6a787f2b4aef05ccc1ed9a5be921cecb6db15da6288cee4bfb911ec",
+    "lineCount": 675,
+    "ranges": [
+      [
+        20,
+        70
+      ],
+      [
+        373,
+        425
+      ]
+    ],
+    "status": "partial",
+    "referenceCompared": false,
+    "note": "Actual read ranges in this continuation; source consumer trace and live local behavior, no standalone reference parity claim."
+  },
+  {
+    "path": "desktop/ipc-handlers.js",
+    "sha256": "21b88383b0d20d924404d327b958cd7441c1670b32a5beea78ec4fd88e146f2c",
+    "lineCount": 3023,
+    "ranges": [
+      [
+        1571,
+        1660
+      ]
+    ],
+    "status": "partial",
+    "referenceCompared": false,
+    "note": "Actual read ranges in this continuation; source consumer trace and live local behavior, no standalone reference parity claim."
+  },
+  {
+    "path": "frontend/src.v2/overlays/SettingsCenter.css",
+    "sha256": "cf4de8572b05da6d429a68a44b29d1001cf46a714b0bb556922fee7789a238d4",
+    "lineCount": 2575,
+    "ranges": [
+      [
+        1,
+        170
+      ]
+    ],
+    "status": "partial",
+    "referenceCompared": false,
+    "note": "Actual read ranges in this continuation; source consumer trace and live local behavior, no standalone reference parity claim."
+  }
+]

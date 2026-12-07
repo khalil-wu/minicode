@@ -39,7 +39,7 @@ def report_from_message(message):
 
 
 class ScriptModel(LLMAdapter):
-    def __init__(self, code, *, streamed=True, yield_time_ms=10000, max_output_tokens=10000, after_first=None, terminate=False, parent_id="script-parent", first_call=None):
+    def __init__(self, code, *, streamed=True, yield_time_ms=10000, max_output_tokens=10000, after_first=None, terminate=False, parent_id="script-parent", first_call=None, exec_name="tool_exec", wait_name="tool_wait"):
         self.code = code
         self.streamed = streamed
         self.yield_time_ms = yield_time_ms
@@ -53,6 +53,8 @@ class ScriptModel(LLMAdapter):
         self.terminate = terminate
         self.parent_id = parent_id
         self.first_call = first_call
+        self.exec_name = exec_name
+        self.wait_name = wait_name
         self.receipt_state = None
 
     async def simple_chat(self, messages, *, max_tokens=None):
@@ -64,7 +66,7 @@ class ScriptModel(LLMAdapter):
         self.visible_tool_names.append({item["function"]["name"] for item in tools or []})
         self.visible_tool_descriptions.append({item["function"]["name"]: item["function"]["description"] for item in tools or []})
         if self.calls == 1:
-            call = self.first_call or ToolCallEvent(id=self.parent_id, name="tool_exec", arguments={"code": self.code, "yield_time_ms": self.yield_time_ms, "max_output_tokens": self.max_output_tokens})
+            call = self.first_call or ToolCallEvent(id=self.parent_id, name=self.exec_name, arguments={"code": self.code, "yield_time_ms": self.yield_time_ms, "max_output_tokens": self.max_output_tokens})
         else:
             latest = next(message for message in reversed(messages) if message.role == "tool")
             if latest.code_mode_output is not None:
@@ -82,9 +84,9 @@ class ScriptModel(LLMAdapter):
             if self.after_first and self.calls == 2:
                 call = await self.after_first(report)
             elif self.after_first and "status" not in report:
-                call = ToolCallEvent(id="join-after-read", name="tool_wait", arguments={"cell_id": self.reports[0]["cell_id"], "yield_time_ms": 10000})
+                call = ToolCallEvent(id="join-after-read", name=self.wait_name, arguments={"cell_id": self.reports[0]["cell_id"], "yield_time_ms": 10000})
             elif report.get("status") == "running":
-                call = ToolCallEvent(id=f"wait-{self.calls}", name="tool_wait", arguments={"cell_id": report["cell_id"], "yield_time_ms": 10000, "terminate": self.terminate})
+                call = ToolCallEvent(id=f"wait-{self.calls}", name=self.wait_name, arguments={"cell_id": report["cell_id"], "yield_time_ms": 10000, "terminate": self.terminate})
             else:
                 yield StreamEvent(type=StreamEventType.TEXT_CHUNK, content="The fixture work and all requested observations are complete.", phase="final_answer")
                 yield StreamEvent(type=StreamEventType.DONE, finish_reason="stop")
@@ -127,7 +129,7 @@ class FixtureTool(BaseTool):
             self.finished.set()
 
 
-async def run_model(tmp_path, model, tools=(), *, mode="bypass", approval=None, limit=0, observe=None, cancel=None, context=None, session=None, code_mode_only=False, model_info=None, emit_event=None, goal_accounting=None, turn_input_queue=None):
+async def run_model(tmp_path, model, tools=(), *, mode="bypass", approval=None, limit=0, observe=None, cancel=None, context=None, session=None, code_mode_only=False, model_info=None, emit_event=None, goal_accounting=None, turn_input_queue=None, canonical_registry=False):
     conversation_id = goal_accounting.conversation_id if goal_accounting is not None else "code-conv"
     registry = ToolRegistry()
     for tool in [ToolExecTool(), ToolWaitTool(), *tools]: registry.register(tool)
@@ -138,7 +140,16 @@ async def run_model(tmp_path, model, tools=(), *, mode="bypass", approval=None, 
     if code_mode_only is not None:
         settings_args["code_mode_only"] = code_mode_only
     settings = AgentSettings(**settings_args)
-    session = session or AgentSession(llm=model, tool_registry=registry, artifact_store=ArtifactStore(storage_dir=tmp_path / "artifacts"), owns_artifact_store=True,
+    artifacts = session.artifact_store if session is not None else ArtifactStore(storage_dir=tmp_path / "artifacts")
+    if canonical_registry:
+        from backend.services.tool_registry_factory import build_tool_registry
+
+        registry = build_tool_registry(artifacts,
+            workspace_root=tmp_path, config=AppConfig(llm=getattr(model, "_settings", LLMSettings(api_key="fixture")), agent=settings, token_budget=budget),
+            mcp_manager=None)
+        for tool in tools:
+            registry.register(tool)
+    session = session or AgentSession(llm=model, tool_registry=registry, artifact_store=artifacts, owns_artifact_store=True,
         permission_checker=PermissionChecker(PermissionSettings(require_confirm=[] if mode == "bypass" else [tool.name for tool in tools if not tool.read_only], require_diff_review=[]), tmp_path),
         agent_settings=settings, token_budget=budget, context_builder=builder, approval_handler=approval)
     runtime = AgentRuntime(metrics_file=tmp_path / "runtime/metrics.jsonl", swarm_store_dir=tmp_path / "runtime/swarm", enable_lease_heartbeat=False)
@@ -229,18 +240,28 @@ def test_composition_filters_full_results_and_keeps_only_parent_calls_in_model_h
     asyncio.run(scenario())
 
 
-def test_code_mode_only_hides_direct_tools_but_executes_them_inside_tool_exec(tmp_path):
+@pytest.mark.parametrize("canonical_registry", [False, True])
+def test_code_mode_only_hides_direct_tools_but_executes_them_inside_tool_exec(tmp_path, canonical_registry):
     async def scenario():
         tool = FixtureTool(count=2)
-        model = ScriptModel('const result = await tools.rows({}); text(result.structuredContent.rows.length);')
-        state, _, _, _, _ = await run_model(tmp_path, model, [tool], code_mode_only=None)
+        exec_name, wait_name = ("exec", "wait") if canonical_registry else ("tool_exec", "tool_wait")
+        model = ScriptModel('const result = await tools.rows({}); text(result.structuredContent.rows.length);',
+            exec_name=exec_name, wait_name=wait_name)
+        state, _, journal, events, owner = await run_model(tmp_path, model, [tool],
+            code_mode_only=None, canonical_registry=canonical_registry)
 
         assert state.terminal_status == "completed"
         assert tool.executions == 1
         assert "rows" not in model.visible_tool_names[0]
-        assert {"tool_exec", "tool_wait"} <= model.visible_tool_names[0]
-        assert "rows(" in model.visible_tool_descriptions[0]["tool_exec"]
+        assert {exec_name, wait_name} <= model.visible_tool_names[0]
+        assert "rows(" in model.visible_tool_descriptions[0][exec_name]
         assert model.reports[-1]["output"] == ["2"]
+        assert owner.code_execution is not None
+        assert not journal.unresolved_tool_uses()
+        assert any(event.type == "tool_result" and event.data.get("call_source", {}).get("kind") == "code_mode"
+            for event in events)
+        if canonical_registry:
+            assert {"tool_exec", "tool_wait", "task", "run_command", "monitor"}.isdisjoint(model.visible_tool_names[0])
 
     asyncio.run(scenario())
 
@@ -384,14 +405,37 @@ def test_missing_approval_and_nested_call_budget_do_not_execute_extra_effects(tm
     asyncio.run(scenario())
 
 
-def test_yield_wait_and_timer_output_are_incremental_without_restarting_code(tmp_path):
+@pytest.mark.parametrize("canonical_registry", [False, True])
+def test_yield_wait_and_timer_output_are_incremental_without_restarting_code(tmp_path, canonical_registry):
     async def scenario():
-        model = ScriptModel('text("first"); await yield_control(); await new Promise(resolve => setTimeout(resolve, 80)); text("second");', yield_time_ms=10000)
-        state, _, _, _, _ = await run_model(tmp_path, model)
+        exec_name, wait_name = ("exec", "wait") if canonical_registry else ("tool_exec", "tool_wait")
+        model = ScriptModel('text("first"); await yield_control(); await new Promise(resolve => setTimeout(resolve, 80)); text("second");',
+            yield_time_ms=10000, exec_name=exec_name, wait_name=wait_name)
+        state, _, journal, _, owner = await run_model(tmp_path, model, canonical_registry=canonical_registry)
         assert state.terminal_status == "completed", model.reports
         assert model.reports[0]["status"] == "running"
         assert [value for result in model.reports for value in result.get("output", [])] == ["first", "second"]
         assert len({result["cell_id"] for result in model.reports}) == 1
+        assert {exec_name, wait_name} <= {record.tool_name for record in state.tool_calls}
+        assert not journal.unresolved_tool_uses()
+        assert owner.code_execution._closed
+        assert not owner.code_execution.pending_tasks()
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("canonical_registry", [False, True])
+def test_code_notifications_keep_the_issuing_tool_name_in_real_model_history(tmp_path, canonical_registry):
+    async def scenario():
+        exec_name, wait_name = ("exec", "wait") if canonical_registry else ("tool_exec", "tool_wait")
+        model = ScriptModel('notify("owned notification"); text("finished");', exec_name=exec_name, wait_name=wait_name)
+        state, builder, journal, _, _ = await run_model(tmp_path, model, canonical_registry=canonical_registry)
+        assert state.terminal_status == "completed", model.reports
+        notifications = [message for message in builder._history if message.content_kind == "code_mode.notify"]
+        assert len(notifications) == 1
+        assert notifications[0].name == exec_name
+        assert notifications[0].tool_call_id == "script-parent"
+        assert notifications[0].content == "owned notification"
+        assert not journal.unresolved_tool_uses()
     asyncio.run(scenario())
 
 
@@ -510,10 +554,12 @@ def test_isolate_has_no_host_access_and_fresh_globals():
     asyncio.run(scenario())
 
 
-def test_nested_claim_is_durable_before_work_and_cancelled_observer_prevents_execution(tmp_path):
+@pytest.mark.parametrize("canonical_registry", [False, True])
+def test_nested_claim_is_durable_before_work_and_cancelled_observer_prevents_execution(tmp_path, canonical_registry):
     async def scenario():
         writer = FixtureTool("write_marker", effect=True)
-        model = ScriptModel('await tools.write_marker({}); text("written");')
+        exec_name, wait_name = ("exec", "wait") if canonical_registry else ("tool_exec", "tool_wait")
+        model = ScriptModel('await tools.write_marker({}); text("written");', exec_name=exec_name, wait_name=wait_name)
         async def stop(event):
             if event.type == "tool_call" and event.data.get("call_source", {}).get("kind") == "code_mode":
                 journal = ExecutionJournal("code", base_dir=tmp_path / "journals")
@@ -522,7 +568,7 @@ def test_nested_claim_is_durable_before_work_and_cancelled_observer_prevents_exe
                 assert writer.executions == 0
                 raise asyncio.CancelledError
         with pytest.raises(asyncio.CancelledError):
-            await run_model(tmp_path, model, [writer], observe=stop)
+            await run_model(tmp_path, model, [writer], observe=stop, canonical_registry=canonical_registry)
         assert writer.executions == 0
     asyncio.run(scenario())
 

@@ -1,0 +1,16 @@
+{
+  "source_head": "aff74ba2e368f13e2de5823f6d23dd53c7849e0a",
+  "branch": "codex/wave44-dec1-parity-fixes-20261204",
+  "scoped_product_paths_clean": true,
+  "index_paths": [],
+  "coverage_files": 10,
+  "full_read_lines": 2489,
+  "status_counts": {
+    "read-not-compared": 10
+  },
+  "probe_cases": 4,
+  "probe_assertions_passed": true,
+  "ui_tested": false,
+  "real_network_tested": false,
+  "reference_binary_executed": false
+}

@@ -1,0 +1,66 @@
+{
+  "browserExtensions": [
+    {
+      "browserFamily": "chrome",
+      "extensionIds": [
+        "hehggadaopoacecdllhhajmbjkdcmajg",
+        "odlomjlbamekndcpllcnffbgeohgkmjh"
+      ],
+      "browserIconAssetPath": "assets/google-chrome.png",
+      "storeExtensionId": "hehggadaopoacecdllhhajmbjkdcmajg",
+      "storeUrl": "https://chromewebstore.google.com/detail/chatgpt/hehggadaopoacecdllhhajmbjkdcmajg"
+    },
+    {
+      "browserFamily": "edge",
+      "extensionIds": [
+        "hehggadaopoacecdllhhajmbjkdcmajg",
+        "odlomjlbamekndcpllcnffbgeohgkmjh"
+      ],
+      "browserIconAssetPath": "assets/microsoft-edge.svg",
+      "storeExtensionId": "odlomjlbamekndcpllcnffbgeohgkmjh",
+      "storeUrl": "https://microsoftedge.microsoft.com/addons/detail/odlomjlbamekndcpllcnffbgeohgkmjh"
+    },
+    {
+      "browserFamily": "brave",
+      "extensionIds": [
+        "hehggadaopoacecdllhhajmbjkdcmajg",
+        "odlomjlbamekndcpllcnffbgeohgkmjh"
+      ],
+      "browserIconAssetPath": "assets/brave.svg",
+      "storeExtensionId": "hehggadaopoacecdllhhajmbjkdcmajg",
+      "storeUrl": "https://chromewebstore.google.com/detail/chatgpt/hehggadaopoacecdllhhajmbjkdcmajg"
+    },
+    {
+      "browserFamily": "opera",
+      "extensionIds": [
+        "hehggadaopoacecdllhhajmbjkdcmajg",
+        "odlomjlbamekndcpllcnffbgeohgkmjh"
+      ],
+      "browserIconAssetPath": "assets/opera.svg",
+      "storeExtensionId": "hehggadaopoacecdllhhajmbjkdcmajg",
+      "storeUrl": "https://chromewebstore.google.com/detail/chatgpt/hehggadaopoacecdllhhajmbjkdcmajg"
+    },
+    {
+      "browserFamily": "vivaldi",
+      "extensionIds": [
+        "hehggadaopoacecdllhhajmbjkdcmajg",
+        "odlomjlbamekndcpllcnffbgeohgkmjh"
+      ],
+      "browserIconAssetPath": "assets/vivaldi.svg",
+      "storeExtensionId": "hehggadaopoacecdllhhajmbjkdcmajg",
+      "storeUrl": "https://chromewebstore.google.com/detail/chatgpt/hehggadaopoacecdllhhajmbjkdcmajg"
+    }
+  ],
+  "extensionIds": [
+    "hehggadaopoacecdllhhajmbjkdcmajg",
+    "odlomjlbamekndcpllcnffbgeohgkmjh"
+  ],
+  "extensionHostName": "com.minicode.browser_extension",
+  "legacyExtensionHostNames": [
+    "com.openai.codexextension"
+  ],
+  "windowsNativeMessaging": {
+    "manifestDirectory": "AppData/Local/MiniCode/extension",
+    "registryRoot": "HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts"
+  }
+}

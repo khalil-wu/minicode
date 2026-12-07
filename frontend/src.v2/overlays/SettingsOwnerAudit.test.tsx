@@ -21,7 +21,6 @@ vi.mock("../protocol/ws-outbox", async (importOriginal) => ({
 }));
 vi.mock("./ToastContainer", () => ({ pushToast: vi.fn() }));
 vi.mock("../chat/cells/AssistantMarkdownCell", () => ({ AssistantMarkdownCell: () => null }));
-vi.mock("../chat/tool-calls/ToolCallCard", () => ({ ToolCallCard: () => null }));
 
 const profile = { provider: "openai", display_name: "Audit provider", base_url: "https://example.invalid/v1", model: "model-A", available_models: ["model-A"], wire_api: "responses" as const };
 const payload = { provider: "openai", active_model: "model-A", openai: profile, provider_history: [profile] } as LLMSettingsPayload;

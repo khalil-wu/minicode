@@ -14,7 +14,7 @@ class WorkspaceExecutionIdentity(BaseModel):
     @model_serializer(mode="wrap")
     def serialize_identity(self, handler):
         payload = handler(self)
-        for name in ("environment_id", "path_uri", "conversation_id", "session_id", "read_only"):
+        for name in ("environment_id", "path_uri", "conversation_id", "session_id", "read_only", "encoding", "byte_hash"):
             if payload.get(name) is None:
                 payload.pop(name, None)
         return payload
@@ -56,6 +56,8 @@ class WorkspaceFileResponse(WorkspaceExecutionIdentity):
     name: str
     content: str
     content_hash: str
+    encoding: str | None = None
+    byte_hash: str | None = None
     size_bytes: int
     modified_at: str
     language_hint: str
@@ -95,6 +97,9 @@ class WorkspaceFileCompareWriteRequest(BaseModel):
     path: str = Field(min_length=1)
     expected_hash: str = ""
     content: str
+    encoding: str | None = None
+    source_encoding: str | None = None
+    expected_byte_hash: str | None = None
 
 
 class WorkspaceDirectoryCreateRequest(BaseModel):

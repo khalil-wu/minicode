@@ -169,12 +169,12 @@ describe("api base URLs", () => {
 
       const skillUrl = new URL(api.skillAssetResourceUrlWithToken("C:\\skills\\demo:v1", "small"));
       expect(skillUrl.searchParams.get("asset_token")).toBe(
-        sign(["skill_asset:v2", "C:\\skills\\demo:v1", "small", expires]),
+        sign(["skill_asset:v3", "", "C:\\skills\\demo:v1", "small", expires]),
       );
 
       const pluginUrl = new URL(api.pluginAssetResourceUrlWithToken("C:\\plugins\\ext:v1", "logo-dark"));
       expect(pluginUrl.searchParams.get("asset_token")).toBe(
-        sign(["plugin_asset:v2", "C:\\plugins\\ext:v1", "logo-dark", expires]),
+        sign(["plugin_asset:v3", "", "C:\\plugins\\ext:v1", "logo-dark", expires]),
       );
 
       const attachmentUrl = new URL(api.attachmentRawResourceUrlWithToken("art:1", "sess:1", "conv:2"));
@@ -189,8 +189,8 @@ describe("api base URLs", () => {
 
       expect(api.SIGNED_TOKEN_CANONICAL_KINDS).toEqual({
         workspaceRaw: "workspace_raw:v4",
-        skillAsset: "skill_asset:v2",
-        pluginAsset: "plugin_asset:v2",
+        skillAsset: "skill_asset:v3",
+        pluginAsset: "plugin_asset:v3",
         attachmentRaw: "attachment_raw:v3",
         artifactRaw: "artifact_raw:v2",
       });
@@ -202,6 +202,50 @@ describe("api base URLs", () => {
         "attachment_raw:v2:",
         "artifact_raw:v1:",
       ]);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it.each([undefined, "", "/项目:one", "C:\\workspace\\项目:one"])(
+    "binds both asset signatures to the exact workspace root %s",
+    async (workspaceRoot) => {
+      const api = await loadApi({ DEV: false });
+      const secret = "workspace-asset-fixture-only";
+      vi.stubGlobal("__MINICODE_RUNTIME__", { runtimeToken: secret });
+      const nowSpy = vi.spyOn(Date, "now").mockReturnValue(1_700_000_000_000);
+      try {
+        const path = "C:\\bundles\\图标:one";
+        const urls = [
+          ["skill_asset:v3", "large", api.skillAssetResourceUrlWithToken(path, "large", undefined, workspaceRoot)],
+          ["plugin_asset:v3", "logo-dark", api.pluginAssetResourceUrlWithToken(path, "logo-dark", undefined, workspaceRoot)],
+        ] as const;
+        for (const [kind, variant, resource] of urls) {
+          const url = new URL(resource);
+          const expected = createHmac("sha256", secret)
+            .update(JSON.stringify([kind, workspaceRoot ?? "", path, variant, 1_700_000_300]))
+            .digest("base64url");
+          expect(url.searchParams.get("asset_token")).toBe(`1700000300.${expected}`);
+          expect(url.searchParams.get("workspace_root")).toBe(workspaceRoot ?? null);
+          expect(url.searchParams.get("minicode_token")).toBeNull();
+        }
+      } finally {
+        nowSpy.mockRestore();
+      }
+    },
+  );
+
+  it("changes both asset signatures when the owner workspace changes", async () => {
+    const api = await loadApi({ DEV: false });
+    vi.stubGlobal("__MINICODE_RUNTIME__", { runtimeToken: "workspace-asset-fixture-only" });
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(1_700_000_000_000);
+    try {
+      const skill = (root: string) => new URL(api.skillAssetResourceUrlWithToken("/skills/icon", "small", undefined, root));
+      const plugin = (root: string) => new URL(api.pluginAssetResourceUrlWithToken("/plugins/icon", "logo", undefined, root));
+      for (const resource of [skill, plugin]) {
+        expect(resource("/owner:a").searchParams.get("asset_token"))
+          .not.toBe(resource("/owner:b").searchParams.get("asset_token"));
+      }
     } finally {
       nowSpy.mockRestore();
     }

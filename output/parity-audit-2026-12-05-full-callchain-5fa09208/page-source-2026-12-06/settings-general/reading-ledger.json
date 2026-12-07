@@ -1,0 +1,244 @@
+{
+  "schema_version": 1,
+  "source_head_at_start": "4421928fb217e25618f4fb1745fcebbb411fa8a8",
+  "branch": "codex/wave44-dec1-parity-fixes-20261204",
+  "index_clean_at_start": true,
+  "product_mutated_by_this_task": false,
+  "ui_run_by_this_task": false,
+  "records": [
+    {
+      "path": "frontend/src.v2/overlays/GeneralTab.tsx",
+      "sha256": "aba71994b32000dfa620670f80c318d48e2b8d4f0d7a411d52bb62a33bddace1",
+      "line_count": 1250,
+      "read_ranges": [
+        [
+          1,
+          1250
+        ]
+      ],
+      "status": "read-not-compared",
+      "note": "全文已读；逐项对照状态将在controls.json分开记录，非全行为验收"
+    },
+    {
+      "path": "frontend/src.v2/overlays/GeneralTab.css",
+      "sha256": "479742f1d0253ad620da840f2ad1b095e450b40f8f2632ad8ec73de7ac89d3e2",
+      "line_count": 130,
+      "read_ranges": [
+        [
+          1,
+          130
+        ]
+      ],
+      "status": "read-not-compared",
+      "note": "全文已读；逐项对照状态将在controls.json分开记录，非全行为验收"
+    },
+    {
+      "path": "frontend/src.v2/hooks/useDesktopPreferences.ts",
+      "sha256": "b71e45ab48493d3421e437a93e01fbfdb69b9c843ed4bc52e8767cac35c13324",
+      "line_count": 196,
+      "read_ranges": [
+        [
+          1,
+          196
+        ]
+      ],
+      "status": "read-not-compared",
+      "note": "全文已读；逐项对照状态将在controls.json分开记录，非全行为验收"
+    },
+    {
+      "path": "frontend/src.v2/hooks/useDesktopPreferenceTargets.ts",
+      "sha256": "a20c30d4e5f7f0afccf07c8ff145a0c6c1f0cc39961c402dfc6593a845c441c3",
+      "line_count": 24,
+      "read_ranges": [
+        [
+          1,
+          24
+        ]
+      ],
+      "status": "read-not-compared",
+      "note": "全文已读；逐项对照状态将在controls.json分开记录，非全行为验收"
+    },
+    {
+      "path": "frontend/src.v2/hooks/usePluginsFeature.ts",
+      "sha256": "a58078549f368dab891f013ce6d6f119c04a76a04148d979e2228e8e45f739be",
+      "line_count": 83,
+      "read_ranges": [
+        [
+          1,
+          83
+        ]
+      ],
+      "status": "read-not-compared",
+      "note": "全文已读；逐项对照状态将在controls.json分开记录，非全行为验收"
+    },
+    {
+      "path": "frontend/src.v2/components/FileOpenTargetIcon.tsx",
+      "sha256": "700d3627bbe9a2bf0af31a3bb7efcc3363eddda884fc29b89f3de9e36d784867",
+      "line_count": 8,
+      "read_ranges": [
+        [
+          1,
+          8
+        ]
+      ],
+      "status": "read-not-compared",
+      "note": "全文已读；逐项对照状态将在controls.json分开记录，非全行为验收"
+    },
+    {
+      "path": "frontend/src.v2/overlays/SettingsHotkeySourceIcon.tsx",
+      "sha256": "261befa49391917d0e14e4e1e1e454c8d8da02dcd8e4c2d5d7821e112a0d7150",
+      "line_count": 29,
+      "read_ranges": [
+        [
+          1,
+          29
+        ]
+      ],
+      "status": "read-not-compared",
+      "note": "全文已读；逐项对照状态将在controls.json分开记录，非全行为验收"
+    },
+    {
+      "path": "frontend/src.v2/components/SelectMenu.tsx",
+      "sha256": "666fd779fd4c1d7801f923f6c099bb141d0fcff8026c7b57057baa2fb955170f",
+      "line_count": 498,
+      "read_ranges": [
+        [
+          1,
+          498
+        ]
+      ],
+      "status": "read-not-compared",
+      "note": "全文已读；逐项对照状态将在controls.json分开记录，非全行为验收"
+    },
+    {
+      "path": "frontend/src.v2/composer/serviceTierState.ts",
+      "sha256": "1664362bb9a6cf830936aaf3b7ed0244b18791baa300f8967ddacab92a167c33",
+      "line_count": 128,
+      "read_ranges": [
+        [
+          1,
+          128
+        ]
+      ],
+      "status": "read-not-compared",
+      "note": "全文已读；逐项对照状态将在controls.json分开记录，非全行为验收"
+    },
+    {
+      "path": "frontend/src.v2/overlays/OpenSourceLicenses.tsx",
+      "sha256": "d748a55d34c52ce4f89a31e2814995f80796410afcf7a9f597c9ab5de9f7e9f2",
+      "line_count": 161,
+      "read_ranges": [
+        [
+          1,
+          161
+        ]
+      ],
+      "status": "read-not-compared",
+      "note": "全文已读；逐项对照状态将在controls.json分开记录，非全行为验收"
+    },
+    {
+      "path": "desktop/preferences.js",
+      "sha256": "f9b3af61c6a787f2b4aef05ccc1ed9a5be921cecb6db15da6288cee4bfb911ec",
+      "line_count": 675,
+      "read_ranges": [
+        [
+          1,
+          675
+        ]
+      ],
+      "status": "read-not-compared",
+      "note": "全文已读；逐项对照状态将在controls.json分开记录，非全行为验收"
+    },
+    {
+      "path": "desktop/ipc-handlers.js",
+      "sha256": "21b88383b0d20d924404d327b958cd7441c1670b32a5beea78ec4fd88e146f2c",
+      "line_count": 3023,
+      "read_ranges": [
+        [
+          1430,
+          1675
+        ]
+      ],
+      "status": "partial",
+      "note": "WIP源快照；只算列出范围，不算搜索命中/文件全文"
+    },
+    {
+      "path": "desktop/preload.js",
+      "sha256": "901eb3596d7b6d8595a52676af745e70152baa8992170f4a20a7a256b59d2b79",
+      "line_count": 1022,
+      "read_ranges": [
+        [
+          476,
+          500
+        ]
+      ],
+      "status": "partial",
+      "note": "WIP源快照；只算列出范围，不算搜索命中/文件全文"
+    }
+  ],
+  "reference_reading": {
+    "general_module": "LnMb",
+    "chunk": "webview/assets/async/637510.b81ddb858b.js",
+    "chunk_sha256": "e4dba81fb9e6320aa1719f3ce6b2bc708ecb9fd838e06b27c4b51c5f5d5f77be",
+    "fully_read_functions": [
+      "D",
+      "P",
+      "Y",
+      "ti",
+      "tc",
+      "tg",
+      "tp",
+      "th",
+      "tx",
+      "t_",
+      "tL",
+      "tO",
+      "tF",
+      "tz",
+      "tW",
+      "tY",
+      "tX",
+      "t2",
+      "t7",
+      "ae",
+      "ao",
+      "ac",
+      "ad",
+      "au",
+      "ag",
+      "ap",
+      "ah",
+      "am",
+      "ay",
+      "aC",
+      "a_",
+      "aA",
+      "aD",
+      "aE",
+      "aG",
+      "aO",
+      "aP",
+      "az",
+      "aW"
+    ],
+    "note": "列表中每个函数完整可见读过；未声称整个LnMb（含Appearance）已读。早期大小写文件名碰撞已修正为hex文件名，误读内容不计预期函数。",
+    "fully_read_shared_modules": [
+      "XADK",
+      "RxZZ",
+      "pO0d",
+      "BSnr",
+      "ZEx5",
+      "F0xz",
+      "QyE3",
+      "gUPW",
+      "law0",
+      "gAqY",
+      "W0tK",
+      "Txlw",
+      "sG8D",
+      "Y72c"
+    ],
+    "partial_shared_modules": []
+  },
+  "work_in_progress": true
+}

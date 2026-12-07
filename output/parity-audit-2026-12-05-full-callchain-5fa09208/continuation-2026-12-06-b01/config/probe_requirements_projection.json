@@ -1,0 +1,68 @@
+{
+  "empty_control": {
+    "requirements": null
+  },
+  "ordinary_policy_control": {
+    "requirements": {
+      "allowedApprovalPolicies": [
+        "on-request"
+      ],
+      "allowedSandboxModes": null,
+      "allowedWebSearchModes": null,
+      "featureRequirements": null,
+      "enforceResidency": null,
+      "network": null
+    }
+  },
+  "restricted_reviewers": {
+    "parsed_raw": {
+      "allowed_approvals_reviewers": [
+        "auto_review"
+      ],
+      "auto_review": {
+        "required_on_models": [
+          "audit-model"
+        ]
+      }
+    },
+    "runtime_can_select_user": false,
+    "runtime_model_requires_auto_review": true,
+    "handler_response": {
+      "requirements": {
+        "allowedApprovalPolicies": null,
+        "allowedSandboxModes": null,
+        "allowedWebSearchModes": null,
+        "featureRequirements": null,
+        "enforceResidency": null,
+        "network": null
+      }
+    }
+  },
+  "web_search_response": {
+    "requirements": {
+      "allowedApprovalPolicies": null,
+      "allowedSandboxModes": null,
+      "allowedWebSearchModes": [
+        "live"
+      ],
+      "featureRequirements": null,
+      "enforceResidency": null,
+      "network": null
+    }
+  },
+  "boundaries": [
+    "Production config loader and handler; direct invocation, not JSON-RPC transport.",
+    "Temporary requirements.toml; platform MDM lookup and workspace selection replaced at environmental boundaries.",
+    "No user config, native UI, model or tool command executed.",
+    "Only projection loss is asserted; runtime policy enforcement is not claimed bypassed."
+  ],
+  "source_sha256": {
+    "backend/config_requirements.py": "ba6960cf15b36a2dc73dede810fb20d412916ebf5472438a4eed3ad125930c90",
+    "backend/managed_settings.py": "ad0848401b22cc015f9bb825fc3b89bfdc96c97a01283dc455b7749fb10d06ca",
+    "backend/config_helpers.py": "9c45b3bac88fc73c2ecfae35f8e3768f817a488d9a6b514c4bdec6d4bcf61871",
+    "backend/config_layers.py": "6f22a769eeca7bf182217f0fc5eabdb0b436ba0d3a7e50e60bfd372e35a40d76",
+    "backend/config.py": "6dfd02a80aafc05a4a24edbcf1fa63042cad33eaf25862566a7390eff694bb4c",
+    "backend/app_server/service.py": "b5b5b2a34214c3bd6157f35e4d2c1e6fa5c04e72951990dd7f374a73f0ad8674"
+  },
+  "head": "aff74ba2e368f13e2de5823f6d23dd53c7849e0a"
+}

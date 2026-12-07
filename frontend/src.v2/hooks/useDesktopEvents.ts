@@ -922,7 +922,7 @@ export const useDesktopEvents = () => {
         const rawSection = String(target.section || "general").trim().toLowerCase();
         if (rawSection === "feedback") {
           window.dispatchEvent(new CustomEvent("send-feedback", { detail: { params: target.params } }));
-        } else if (rawSection === "debug" || rawSection === "extension" || rawSection === "chronicle") {
+        } else if (rawSection === "gateways" || rawSection === "debug" || rawSection === "extension" || rawSection === "chronicle") {
           publishSettingsDeepLink({
             section: rawSection === "extension" ? "browser" : "general",
             subpath: rawSection,

@@ -61,6 +61,7 @@ export const useWorkspaceGit = () => {
     fetchWorkspaceGitWorktree(workingDirectory).then((result) => {
       if (!isCurrentWorkspace()) return;
       setWorkspaceGit({
+        isGitRepo: result.is_git_repo,
         branch: result.current_branch ?? "",
         isWorktree: Boolean(result.is_worktree),
         currentPath: result.current_path,

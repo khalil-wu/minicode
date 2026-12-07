@@ -324,10 +324,12 @@ class ConfigRequirements:
             return None
 
         allowed_approvals = self.raw.get("allowed_approval_policies")
+        allowed_reviewers = self.raw.get("allowed_approvals_reviewers")
         allowed_sandboxes = self.raw.get("allowed_sandbox_modes")
         allowed_web_search = self.raw.get("allowed_web_search_modes")
         feature_reqs = dict(self.feature_requirements)
         enforce_residency = self.raw.get("enforce_residency")
+        auto_review = self.raw.get("auto_review")
 
         network_payload: dict[str, Any] | None = None
         raw_network = self.network_constraints
@@ -358,6 +360,13 @@ class ConfigRequirements:
             "allowedApprovalPolicies": (
                 copy.deepcopy(allowed_approvals) if isinstance(allowed_approvals, list) else None
             ),
+            "allowedApprovalsReviewers": (
+                copy.deepcopy(allowed_reviewers) if isinstance(allowed_reviewers, list) else None
+            ),
+            "autoReview": ({
+                "requiredOnModels": copy.deepcopy(auto_review.get("required_on_models")),
+                "ignoreRules": copy.deepcopy(auto_review.get("ignore_rules")),
+            } if isinstance(auto_review, Mapping) else None),
             "allowedSandboxModes": (
                 copy.deepcopy(allowed_sandboxes) if isinstance(allowed_sandboxes, list) else None
             ),

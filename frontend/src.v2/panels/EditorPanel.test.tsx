@@ -6,7 +6,7 @@ import { resolve } from "node:path";
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fsListTree, fsReadFileInfo, fsSearchFiles, isDesktop, registeredSettingsEditorOwner, revealPath } from "../desktop/runtime";
-import { compareWriteWorkspaceFile, listWorkspaceTree, readWorkspaceFile, searchWorkspaceFiles } from "../protocol/workspace";
+import { compareWriteWorkspaceFile, fetchWorkspaceGitStatus, listWorkspaceTree, readWorkspaceFile, searchWorkspaceFiles } from "../protocol/workspace";
 import { pushToast } from "../overlays/ToastContainer";
 import { useAppStore } from "../stores";
 import { flushEditorDrafts } from "../stores/editor-drafts";
@@ -282,6 +282,7 @@ vi.mock("../desktop/runtime", () => ({
 
 vi.mock("../protocol/workspace", () => ({
   compareWriteWorkspaceFile: vi.fn(),
+  fetchWorkspaceGitStatus: vi.fn(),
   readWorkspaceFile: vi.fn(),
   searchWorkspaceFiles: vi.fn(),
   listWorkspaceTree: vi.fn(),
@@ -311,6 +312,7 @@ describe("EditorPanel", () => {
     vi.mocked(fsListTree).mockResolvedValue([]);
     vi.mocked(searchWorkspaceFiles).mockResolvedValue([]);
     vi.mocked(listWorkspaceTree).mockResolvedValue({ name: "demo", path: ".", is_dir: true, children: [] });
+    vi.mocked(fetchWorkspaceGitStatus).mockResolvedValue({ is_git_repo: false, branch: "", modified: [], staged: [], untracked: [] });
     Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: vi.fn() });
     useAppStore.setState({
       appMode: "chat",
@@ -2071,6 +2073,27 @@ describe("EditorPanel", () => {
     await waitFor(() => expect(useAppStore.getState().editorTabs[0].externalChanged).toBe(false));
     expect(useAppStore.getState().editorTabs[0]).toMatchObject({ content: "draft", original: "disk", contentHash: "old hash" });
     expect(screen.queryByRole("button", { name: "重新加载" })).toBeNull();
+  });
+
+  it("keeps edits made during the initial read and uses the disk result as the guarded save baseline", async () => {
+    let resolveRead!: (value: Awaited<ReturnType<typeof readWorkspaceFile>>) => void;
+    const pendingRead = new Promise<Awaited<ReturnType<typeof readWorkspaceFile>>>((resolve) => { resolveRead = resolve; });
+    vi.mocked(readWorkspaceFile).mockReturnValue(pendingRead);
+    useAppStore.setState({
+      editorTabs: [{ id: "pending-initial-read", path: "file.txt", content: "", original: "", loading: true }],
+      activeTabPath: "file.txt",
+    });
+    render(<EditorPanel />);
+    await waitFor(() => expect(readWorkspaceFile).toHaveBeenCalledTimes(1));
+    act(() => useAppStore.getState().updateTabContent("file.txt", "authored while reading"));
+    await act(async () => resolveRead({
+      path: "file.txt", content: "disk text", content_hash: "disk-hash", encoding: "utf16le", byte_hash: "disk-bytes",
+    }));
+    expect(useAppStore.getState().editorTabs[0]).toMatchObject({
+      loading: false, content: "authored while reading", original: "disk text", contentHash: "disk-hash",
+      encoding: "utf16le", byteHash: "disk-bytes", externalChanged: false,
+    });
+    expect(readWorkspaceFile).toHaveBeenCalledTimes(1);
   });
 
   it("keeps newly typed edits and reports a real disk change while a watcher read is pending", async () => {
@@ -4063,12 +4086,15 @@ describe("EditorPanel", () => {
       const tab = container.querySelector<HTMLElement>(".editor-tab")!;
       const toolbar = container.querySelector<HTMLElement>(".mc-editor-toolbar")!;
       const capsule = container.querySelector<HTMLElement>(".mc-editor-breadcrumb-capsule")!;
-      expect([getComputedStyle(tab).height, getComputedStyle(tab).borderRadius]).toEqual(["35px", "0px"]);
+      expect(getComputedStyle(tab.closest(".mc-editor-panel")!).getPropertyValue("--mc-code-tab-h")).toBe("31px");
+      expect(getComputedStyle(tab).borderRadius).toBe("4px");
+      expect(tab.querySelector(".mc-editor-connected-tab-fill")).toBeTruthy();
       expect([getComputedStyle(toolbar).height, getComputedStyle(toolbar).padding]).toEqual(["22px", "0px"]);
       expect([getComputedStyle(capsule).height, getComputedStyle(capsule).borderRadius, getComputedStyle(capsule).boxShadow, getComputedStyle(capsule).backdropFilter]).toEqual(["22px", "0px", "none", "none"]);
       expect(container.querySelector(".mc-editor-title-actions .mc-editor-actions")).toBeTruthy();
       act(() => useAppStore.setState({ appMode: "chat" }));
       expect([getComputedStyle(tab).height, getComputedStyle(tab).borderRadius]).toEqual(["32px", "10px"]);
+      expect(tab.querySelector(".mc-editor-connected-tab-fill")).toBeNull();
       expect([getComputedStyle(capsule).height, getComputedStyle(capsule).borderRadius]).toEqual(["32px", "9999px"]);
       expect(container.querySelector(".mc-editor-title-actions")).toBeNull();
     } finally { style.remove(); }

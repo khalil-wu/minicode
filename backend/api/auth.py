@@ -51,7 +51,10 @@ def _strict_query_param(
     required: bool = True,
 ) -> str | None:
     """Return an exact query parameter without strip-drift vs downstream handlers."""
-    raw = request.query_params.get(name)
+    values = request.query_params.getlist(name)
+    if len(values) > 1:
+        return None
+    raw = values[0] if values else None
     if raw is None:
         return None if required else ""
     if raw != raw.strip():
@@ -339,8 +342,23 @@ def _skill_asset_token_signature(skill_path: str, variant: str, expires_at: int,
     return base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
 
 
-def _skill_asset_canonical_signature(skill_path: str, variant: str, expires_at: int, secret: str) -> str:
+def _skill_asset_v2_signature(skill_path: str, variant: str, expires_at: int, secret: str) -> str:
     return _canonical_asset_hmac("skill_asset:v2", [skill_path, variant, expires_at], secret)
+
+
+def _skill_asset_canonical_signature(
+    skill_path: str,
+    variant: str,
+    expires_at: int,
+    secret: str,
+    *,
+    workspace_root: str = "",
+) -> str:
+    return _canonical_asset_hmac(
+        "skill_asset:v3",
+        [workspace_root, skill_path, variant, expires_at],
+        secret,
+    )
 
 
 def _is_skill_asset_request(request: Request) -> bool:
@@ -359,10 +377,12 @@ def _is_skill_asset_token_authorized(request: Request) -> bool:
     asset_token = _strict_query_param(request, "asset_token")
     skill_path = _strict_query_param(request, "skill_path")
     variant = _strict_query_param(request, "variant")
+    workspace_root = _strict_query_param(request, "workspace_root", required=False)
     if (
         asset_token is None
         or skill_path is None
         or variant is None
+        or workspace_root is None
         or variant not in {"small", "large"}
     ):
         return False
@@ -370,9 +390,24 @@ def _is_skill_asset_token_authorized(request: Request) -> bool:
     if parts is None:
         return False
     expires_at, supplied_signature = parts
-    canonical = _skill_asset_canonical_signature(skill_path, variant, expires_at, secret)
+    canonical = _skill_asset_canonical_signature(
+        skill_path,
+        variant,
+        expires_at,
+        secret,
+        workspace_root=workspace_root,
+    )
     if _constant_time_equal(supplied_signature, canonical):
         return True
+    # Workspace-scoped requests must carry a workspace_root-bound v3 signature;
+    # legacy unbound v2/v1 tokens cannot be replayed against another workspace.
+    if workspace_root:
+        return False
+    v2_signature = _skill_asset_v2_signature(skill_path, variant, expires_at, secret)
+    if _constant_time_equal(supplied_signature, v2_signature):
+        return True
+    if not (_legacy_root_colon_safe(skill_path) and _legacy_fields_colon_free(variant)):
+        return False
     expected_signature = _skill_asset_token_signature(skill_path, variant, expires_at, secret)
     return _constant_time_equal(supplied_signature, expected_signature)
 
@@ -383,8 +418,23 @@ def _plugin_asset_token_signature(plugin_path: str, variant: str, expires_at: in
     return base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
 
 
-def _plugin_asset_canonical_signature(plugin_path: str, variant: str, expires_at: int, secret: str) -> str:
+def _plugin_asset_v2_signature(plugin_path: str, variant: str, expires_at: int, secret: str) -> str:
     return _canonical_asset_hmac("plugin_asset:v2", [plugin_path, variant, expires_at], secret)
+
+
+def _plugin_asset_canonical_signature(
+    plugin_path: str,
+    variant: str,
+    expires_at: int,
+    secret: str,
+    *,
+    workspace_root: str = "",
+) -> str:
+    return _canonical_asset_hmac(
+        "plugin_asset:v3",
+        [workspace_root, plugin_path, variant, expires_at],
+        secret,
+    )
 
 
 def _is_plugin_asset_token_authorized(request: Request) -> bool:
@@ -399,10 +449,12 @@ def _is_plugin_asset_token_authorized(request: Request) -> bool:
     asset_token = _strict_query_param(request, "asset_token")
     plugin_path = _strict_query_param(request, "plugin_path")
     variant = _strict_query_param(request, "variant")
+    workspace_root = _strict_query_param(request, "workspace_root", required=False)
     if (
         asset_token is None
         or plugin_path is None
         or variant is None
+        or workspace_root is None
         or variant not in {"composer", "logo", "logo-dark"}
     ):
         return False
@@ -410,9 +462,24 @@ def _is_plugin_asset_token_authorized(request: Request) -> bool:
     if parts is None:
         return False
     expires_at, supplied_signature = parts
-    canonical = _plugin_asset_canonical_signature(plugin_path, variant, expires_at, secret)
+    canonical = _plugin_asset_canonical_signature(
+        plugin_path,
+        variant,
+        expires_at,
+        secret,
+        workspace_root=workspace_root,
+    )
     if _constant_time_equal(supplied_signature, canonical):
         return True
+    # Workspace-scoped requests must carry a workspace_root-bound v3 signature;
+    # legacy unbound v2/v1 tokens cannot be replayed against another workspace.
+    if workspace_root:
+        return False
+    v2_signature = _plugin_asset_v2_signature(plugin_path, variant, expires_at, secret)
+    if _constant_time_equal(supplied_signature, v2_signature):
+        return True
+    if not (_legacy_root_colon_safe(plugin_path) and _legacy_fields_colon_free(variant)):
+        return False
     expected_signature = _plugin_asset_token_signature(plugin_path, variant, expires_at, secret)
     return _constant_time_equal(supplied_signature, expected_signature)
 

@@ -37,6 +37,7 @@ export interface DraftExtendedCreateOptions {
   environmentName?: string;
   includeUncommitted?: boolean;
   remoteHostId?: string;
+  serviceTier?: string;
 }
 
 export type ExtendedConversationDraftOptions = ConversationDraftOptions & DraftExtendedCreateOptions;
@@ -95,9 +96,9 @@ export function consumePendingCreateMetadata(conversationId: string): DraftExten
 }
 
 export function startExtendedConversationDraft(options: ExtendedConversationDraftOptions = {}): string {
-  const { ephemeral, memoryMode, useMemories, environmentName, includeUncommitted, remoteHostId, ...baseOptions } = options;
+  const { ephemeral, memoryMode, useMemories, environmentName, includeUncommitted, remoteHostId, serviceTier, ...baseOptions } = options;
   const hasExtended = ephemeral !== undefined || memoryMode !== undefined || useMemories !== undefined
-    || Boolean(environmentName) || includeUncommitted !== undefined || Boolean(remoteHostId);
+    || Boolean(environmentName) || includeUncommitted !== undefined || Boolean(remoteHostId) || serviceTier !== undefined;
   const draftId = startConversationDraft({
     ...baseOptions,
     ...(hasExtended && (ephemeral || remoteHostId) ? { forceNew: true } : {}),
@@ -110,6 +111,7 @@ export function startExtendedConversationDraft(options: ExtendedConversationDraf
       ...(environmentName ? { environmentName } : {}),
       ...(includeUncommitted !== undefined ? { includeUncommitted } : {}),
       ...(remoteHostId ? { remoteHostId } : {}),
+      ...(serviceTier !== undefined ? { serviceTier } : {}),
     });
   }
   return draftId;
@@ -692,6 +694,14 @@ export const materializeConversationDraft = (id: string): Promise<string | null>
         selection_mode: selection.mode, ...(selection.mode === "model" ? { model,
           ...(typeof effort === "string" && effort ? { reasoning_effort: effort } : {}) } : {}) }, "model.set");
       if (!commandResultSucceeded(selected)) throw new Error(selected.message);
+      const serviceTier = getDraftExtendedOptions(id)?.serviceTier;
+      if (serviceTier !== undefined) {
+        const configured = await sendClientCommandAwaitResult({ type: "llm.config.set", conversation_id: owner,
+          service_tier: serviceTier || null }, "llm.config.set");
+        if (!commandResultSucceeded(configured)) throw new Error(configured.message);
+        const { setProjectedServiceTier } = await import("../composer/serviceTierState");
+        setProjectedServiceTier(owner, configured.data?.service_tier ?? serviceTier);
+      }
     }
     if (retiredDrafts.has(id)) return null;
     // Creation already committed this draft's permission mode. Only a retry

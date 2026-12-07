@@ -10,6 +10,7 @@ import { isImeComposingEvent } from "../hooks/useFocusTrap";
 export interface ContextMenuItem {
   id?: string;
   label: string;
+  description?: string;
   content?: React.ReactNode;
   icon?: React.ReactNode;
   iconWidth?: number;
@@ -33,6 +34,7 @@ interface ContextMenuProps {
   items: ContextMenuItem[];
   position: { x: number; y: number };
   onClose: () => void;
+  onEscape?: () => void;
   id?: string;
   ariaLabel?: string;
   className?: string;
@@ -47,7 +49,7 @@ interface ContextMenuProps {
   loopTab?: boolean;
 }
 
-export const ContextMenu = ({ items, position, onClose, id, ariaLabel, className, style, itemFontSize, returnFocusTo, anchor, side = "bottom", align = "end", alignOffset = 0, focusFirst = false, loopTab = false }: ContextMenuProps) => {
+export const ContextMenu = ({ items, position, onClose, onEscape, id, ariaLabel, className, style, itemFontSize, returnFocusTo, anchor, side = "bottom", align = "end", alignOffset = 0, focusFirst = false, loopTab = false }: ContextMenuProps) => {
   const visible = usePanelVisible();
   const surfaces = useRef(new Set<HTMLElement>());
   const surfaceRef = useRef<HTMLDivElement>(null);
@@ -93,7 +95,7 @@ export const ContextMenu = ({ items, position, onClose, id, ariaLabel, className
       event.preventDefault();
       event.stopPropagation();
       event.stopImmediatePropagation?.();
-      dismiss();
+      if (dismiss()) onEscape?.();
     };
     focusListenerRef.current = handleFocus;
     // Watch anchor connection and visibility ancestors so hiding/unmounting the owning panel dismisses without stealing focus.
@@ -124,7 +126,7 @@ export const ContextMenu = ({ items, position, onClose, id, ariaLabel, className
       window.removeEventListener("mousedown", handleMouseDown);
       window.removeEventListener("focusin", handleFocus);
     };
-  }, [onClose, anchor, visible]);
+  }, [onClose, onEscape, anchor, visible]);
   useEffect(() => { if (!visible) closeMenu(); }, [visible]);
 
   const select = (item: ContextMenuItem) => { if (dismiss()) item.onClick?.(); };
@@ -618,7 +620,11 @@ function MenuSurface({ items, position, anchor, trigger, side, align = "end", al
               {reserveIcon && <span aria-hidden="true" className="mc-menu-leading-icon shrink-0" style={{ display: "inline-flex", width: item.iconWidth ?? 16, alignItems: "center", justifyContent: "center" }}>
                 {item.icon}
               </span>}
-              <span className="flex-fill truncate">{item.label}</span>
+              {item.description === undefined ? <span className="flex-fill truncate">{item.label}</span>
+                : <span className="flex-fill" style={{ minWidth: 0, display: "flex", flexDirection: "column", alignItems: "flex-start" }}>
+                  <span>{item.label}</span>
+                  <span className="mc-menu-description" style={{ color: "var(--text-muted)", fontSize: 12, lineHeight: "16px", whiteSpace: "normal" }}>{item.description}</span>
+                </span>}
             </span>
             {item.shortcut && (
               <span

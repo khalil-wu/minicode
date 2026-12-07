@@ -279,3 +279,31 @@ def test_composer_permission_range_is_the_real_managed_sandbox_range(monkeypatch
         config=SimpleNamespace(permissions=PermissionSettings(), config_layer_stack=SimpleNamespace(requirements=requirements)),
         session_lifecycle=SimpleNamespace(sandbox_capability_payload={"probe_status": "ready"}))
     assert WebSocketSession._runtime_permission_payload(session)["available_modes"] == expected
+
+
+@pytest.mark.asyncio
+async def test_registered_config_read_projects_reviewer_and_auto_review_requirements(tmp_path, monkeypatch):
+    from backend.app_server.service import AppServerService
+    from backend.managed_settings import ManagedSettingsResult
+
+    requirements_file = tmp_path / "requirements.toml"
+    monkeypatch.setenv("MINICODE_REQUIREMENTS_FILE", str(requirements_file))
+    monkeypatch.setenv("MINICODE_SYSTEM_CONFIG_FILE", str(tmp_path / "absent-system.toml"))
+    monkeypatch.setenv("MINICODE_MANAGED_SETTINGS_DIR", str(tmp_path / "managed"))
+    monkeypatch.setattr("backend.managed_settings._load_admin_platform_settings", lambda: ManagedSettingsResult({}))
+    monkeypatch.setattr("backend.workspace.state.get_explicit_active_workspace_root", lambda: None)
+    assert await AppServerService.handle_config_requirements_read(None, {}, None) == {"requirements": None}
+    requirements_file.write_text(
+        'allowed_approvals_reviewers = ["auto_review"]\n'
+        '[auto_review]\nrequired_on_models = ["protected-model"]\nignore_rules = []\n',
+        encoding="utf-8",
+    )
+    result = await AppServerService.handle_config_requirements_read(None, {}, None)
+    payload = result["requirements"]
+    assert payload["allowedApprovalsReviewers"] == ["auto_review"]
+    assert payload["autoReview"] == {"requiredOnModels": ["protected-model"], "ignoreRules": []}
+    payload["allowedApprovalsReviewers"].append("user")
+    payload["autoReview"]["requiredOnModels"].clear()
+    fresh = await AppServerService.handle_config_requirements_read(None, {}, None)
+    assert fresh["requirements"]["allowedApprovalsReviewers"] == ["auto_review"]
+    assert fresh["requirements"]["autoReview"]["requiredOnModels"] == ["protected-model"]

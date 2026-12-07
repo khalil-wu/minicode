@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 import base64
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 from uuid import uuid4
 
@@ -41,6 +41,7 @@ class ExecutorProcess:
     def __init__(self, client, process_id: str, sandbox: dict | None):
         self.client = client
         self.process_id = process_id
+        self.session_id: str | None = getattr(client, "session_id", None)
         self.sandbox = sandbox
         self.sandbox_type: str | None = None
         self.accepted = False
@@ -53,6 +54,8 @@ class ExecutorProcess:
         self.exit_code: int | None = None
         self.closed = False
         self.failure: Exception | None = None
+        self.recovery_read: ProcessRead | None = None
+        self.read_cursors: dict[object, int] = {}
         self.released = False
         self.close_task: asyncio.Task | None = None
         self.close_failure: Exception | None = None
@@ -138,9 +141,26 @@ class ExecutorProcess:
 
     async def recover(self, rpc) -> None:
         try:
-            data = await rpc.request("process/read", {"processId": self.process_id, "afterSeq": self.last_seq,
+            after_seq = min(self.last_seq, *self.read_cursors.values()) if self.read_cursors else self.last_seq
+            data = await rpc.request("process/read", {"processId": self.process_id, "afterSeq": after_seq,
                                                        "maxBytes": None, "waitMs": 0})
-            self._recover_response(ProcessRead.from_wire(data))
+            response = ProcessRead.from_wire(data)
+            if response.failure:
+                self.recovery_read = response
+            terminal_read = response
+            if response.closed and not response.failure and after_seq > 0:
+                # Readers may arrive after replay started, or request an older
+                # cursor after release. Keep the original peer's terminal output.
+                data = await rpc.request("process/read", {"processId": self.process_id, "afterSeq": 0,
+                                                           "maxBytes": None, "waitMs": 0})
+                terminal_read = ProcessRead.from_wire(data)
+                terminal_fields = ("next_seq", "exited", "exit_code", "closed", "failure", "sandbox_denied")
+                if (any(getattr(terminal_read, field) != getattr(response, field) for field in terminal_fields)
+                        or any(chunk.seq >= response.next_seq - 1 for chunk in terminal_read.chunks)):
+                    raise ExecutorProtocolError("terminal process receipt changed while recovering")
+            self._recover_response(response)
+            if response.closed:
+                self.recovery_read = terminal_read
             if self.closed and self.client.processes.get(self.process_id) is self:
                 self.released = True
                 self.client.processes.pop(self.process_id, None)
@@ -160,13 +180,70 @@ class ExecutorProcess:
             self.fail(error)
             self.client.notify_idle()
 
+    def _check_io_owner(self) -> None:
+        if self.client.closed or self.client.session_id != self.session_id:
+            raise ExecutorClosed("process operation belongs to a closed or replaced executor session")
+        if self.failure is not None:
+            raise self.failure
+        if self.released or self.close_task is not None or self.client.processes.get(self.process_id) is not self:
+            raise ExecutorClosed("original process handle was closed or released")
+
+    async def _request_io(self, method: str, params: dict) -> dict:
+        while True:
+            recovery = self.client.recovery_task
+            if recovery is not None:
+                await asyncio.shield(recovery)
+            # get_connection may initialize a new session after recovery fails.
+            # Check this original handle before calling that generic entry point.
+            self._check_io_owner()
+            try:
+                result = await self.client.request(method, params)
+                self._check_io_owner()
+                return result
+            except ExecutorDisconnected:
+                if self.client.recovery_task is None:
+                    raise
+
+    def _terminal_read(self, after_seq: int | None, max_bytes: int | None) -> ProcessRead:
+        response = self.recovery_read
+        chunks = []
+        total_bytes = 0
+        next_seq = response.next_seq
+        for chunk in response.chunks:
+            if chunk.seq <= (after_seq or 0):
+                continue
+            if max_bytes is not None and chunks and total_bytes + len(chunk.chunk) > max_bytes:
+                break
+            chunks.append(chunk)
+            total_bytes += len(chunk.chunk)
+            if max_bytes is not None:
+                next_seq = chunk.seq + 1
+                if total_bytes >= max_bytes:
+                    break
+        return replace(response, chunks=tuple(chunks), next_seq=next_seq)
+
     async def read(self, *, after_seq: int | None = None, max_bytes: int | None = None,
                    wait_ms: int | None = None) -> ProcessRead:
+        if self.recovery_read is not None and (self.closed or self.released) and not self.client.closed:
+            return self._terminal_read(after_seq, max_bytes)
         if self.failure is not None:
             return ProcessRead((), self.last_seq + 1, self.exited, self.exit_code, True, str(self.failure))
-        data = await self.client.request("process/read", {"processId": self.process_id, "afterSeq": after_seq,
-                                                          "maxBytes": max_bytes, "waitMs": wait_ms})
-        return ProcessRead.from_wire(data)
+        cursor = object()
+        self.read_cursors[cursor] = after_seq or 0
+        try:
+            data = await self._request_io("process/read", {"processId": self.process_id, "afterSeq": after_seq,
+                                                            "maxBytes": max_bytes, "waitMs": wait_ms})
+            return ProcessRead.from_wire(data)
+        except Exception:
+            if self.client.closed or self.client.session_id != self.session_id:
+                raise
+            if self.recovery_read is not None and (self.closed or self.released):
+                return self._terminal_read(after_seq, max_bytes)
+            if self.failure is not None:
+                return ProcessRead((), self.last_seq + 1, self.exited, self.exit_code, True, str(self.failure))
+            raise
+        finally:
+            self.read_cursors.pop(cursor, None)
 
     async def next_event(self) -> dict:
         if self.default_receiver is None:
@@ -177,7 +254,7 @@ class ExecutorProcess:
         return self.events.subscribe()
 
     async def write(self, chunk: bytes, *, write_id: str | None = None) -> str:
-        data = await self.client.request("process/write", {"processId": self.process_id,
+        data = await self._request_io("process/write", {"processId": self.process_id,
             "chunk": base64.b64encode(chunk).decode("ascii"), "writeId": write_id or uuid4().hex})
         return data["status"]
 
@@ -301,6 +378,7 @@ class ProcessBackend:
             while True:
                 rpc = await client.get_connection()
                 if client.begin_process_start(rpc):
+                    process.session_id = client.session_id
                     break
             try:
                 response = await rpc.request("process/start", params)

@@ -205,7 +205,7 @@ const AppContent = () => {
         } else if (extraSettings.kind === "computer-use-browser") {
           publishSettingsDeepLink({
             section: "computerUse",
-            subpath: `browser/${encodeURIComponent(extraSettings.browserFamily)}`,
+            subpath: extraSettings.browserFamily,
           });
           openSettings("computerUse");
         }

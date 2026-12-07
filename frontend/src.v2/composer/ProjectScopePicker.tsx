@@ -8,7 +8,7 @@ import { openCodeReview } from "../lib/code-review-navigation";
 import { Tip } from "../components/Tooltip";
 import { useAppStore } from "../stores";
 import * as workspaceFolder from "../workspace/openWorkspaceFolder";
-import { projectExecutionRoot, projectOwnsWorkspace, projectWorkspaceRoots } from "../lib/project-registry";
+import { projectExecutionRoot, projectOwnsWorkspace, selectedWorkspaceProject, projectWorkspaceRoots } from "../lib/project-registry";
 import { canonicalWorkspacePath, workspaceDisplayName } from "../lib/workspace-display";
 import { workspaceRootsEqual } from "../lib/workspace-path";
 import { isDesktop } from "../desktop/runtime";
@@ -198,8 +198,7 @@ export function ProjectScopePicker({ variant = "composer" }: ProjectScopePickerP
     window.addEventListener("blur", blur);
     return () => { document.removeEventListener("mousedown", outside); window.removeEventListener("blur", blur); };
   }, [open, visible]);
-  const selectedProject = projects.find(project => project.path === conversation?.projectId)
-    ?? (workspaceRoot ? projects.find(project => projectOwnsWorkspace(project, workspaceRoot)) : undefined);
+  const selectedProject = selectedWorkspaceProject(projects, conversation?.projectId, workspaceRoot);
   const selectedLabel = selectedProject?.name?.trim()
     || (selectedProject ? projectName(selectedProject.path) : workspaceRoot ? projectName(workspaceRoot) : "");
   const filtered = projects.filter(project => `${project.name} ${project.path} ${projectWorkspaceRoots(project).join(" ")}`.toLowerCase().includes(query.toLowerCase()));

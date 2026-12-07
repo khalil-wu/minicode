@@ -151,7 +151,7 @@ def test_search_rejects_invalid_source_limits_without_catalog_side_effects(limit
 
 
 def test_search_capable_registry_defers_optional_tools_behind_bridge(tmp_path, enabled_utility_config) -> None:
-    registry = build_tool_registry(ArtifactStore(storage_dir=tmp_path / "artifacts"), config=enabled_utility_config)
+    registry = build_tool_registry(ArtifactStore(storage_dir=tmp_path / "artifacts"), config=enabled_utility_config, include_legacy_tools=True)
 
     direct_names = {schema["function"]["name"] for schema in registry.get_schemas(toolset_policy=SEARCH_POLICY)}
     deferred_names = {entry.name for entry in DeferredToolCatalog(registry, toolset_policy=SEARCH_POLICY).entries()}
@@ -205,19 +205,12 @@ def test_default_schema_budget_never_hides_core_execution_entrypoints(tmp_path) 
         for schema in registry.get_schemas()
     }
 
-    assert {
-        "task",
-        "list_files",
-        "request_user_input",
-        "task_status",
-        "task_stop",
-        "send_message",
-        "web_fetch",
-    } <= names
+    assert {"exec", "wait", "exec_command", "write_stdin", "apply_patch", "request_user_input"} <= names
+    assert {"task", "run_command", "monitor", "tool_exec", "tool_wait"}.isdisjoint(names)
 
 
 def test_code_mode_catalog_lists_nested_tools_without_disabled_capabilities(tmp_path) -> None:
-    registry = build_tool_registry(ArtifactStore(storage_dir=tmp_path / "artifacts"))
+    registry = build_tool_registry(ArtifactStore(storage_dir=tmp_path / "artifacts"), include_legacy_tools=True)
     policy = ToolsetPolicy(code_mode_only=True, disabled_tools=frozenset({"run_command"}))
     schemas = registry.get_schemas(toolset_policy=policy)
     names = {schema["function"]["name"] for schema in schemas}
@@ -240,9 +233,11 @@ def test_model_tool_modes_choose_distinct_direct_surfaces(tmp_path) -> None:
         )
         observed[mode] = {schema["function"]["name"] for schema in registry.get_schemas(toolset_policy=policy)}
 
-    assert "read_file" in observed["direct"] and "tool_exec" not in observed["direct"]
-    assert {"read_file", "tool_exec"} <= observed["code_mode"]
-    assert "read_file" not in observed["code_mode_only"] and "tool_exec" in observed["code_mode_only"]
+    assert "exec_command" in observed["direct"] and {"exec", "wait"}.isdisjoint(observed["direct"])
+    assert {"exec_command", "exec", "wait"} <= observed["code_mode"]
+    assert "exec_command" not in observed["code_mode_only"] and {"exec", "wait"} <= observed["code_mode_only"]
+    assert all({"task", "run_command", "monitor", "tool_exec", "tool_wait"}.isdisjoint(names)
+        for names in observed.values())
 
 
 def test_empty_model_tool_mode_uses_explicit_adapter_setting() -> None:
@@ -321,7 +316,7 @@ def test_schema_postprocess_preserves_common_task_words(tmp_path, enabled_utilit
     deferred_names = {entry.name for entry in DeferredToolCatalog(registry, toolset_policy=SEARCH_POLICY).entries()}
     assert {"update_plan", "todo_write"}.isdisjoint(deferred_names)
 def test_tool_search_returns_namespaces_and_activates_optional_tools(tmp_path) -> None:
-    registry = build_tool_registry(ArtifactStore(storage_dir=tmp_path / "artifacts"))
+    registry = build_tool_registry(ArtifactStore(storage_dir=tmp_path / "artifacts"), include_legacy_tools=True)
     state = AgentState(user_message="activate tools")
     context = ToolExecutionContext(
         permission=PermissionContext(),
@@ -366,7 +361,7 @@ def test_tool_search_returns_namespaces_and_activates_optional_tools(tmp_path) -
 
 
 def test_deferred_keyword_search_returns_source_namespace_definitions(tmp_path) -> None:
-    registry = build_tool_registry(ArtifactStore(storage_dir=tmp_path / "artifacts"))
+    registry = build_tool_registry(ArtifactStore(storage_dir=tmp_path / "artifacts"), include_legacy_tools=True)
 
     schema_result = asyncio.run(
         ToolSearchTool(registry).execute({"query": "preview dev server", "limit": 1})
@@ -538,7 +533,7 @@ def test_source_guidance_has_no_synthetic_available_tools_directory(tmp_path) ->
 
 
 def test_coordination_tools_are_direct_not_deferred(tmp_path) -> None:
-    registry = build_tool_registry(ArtifactStore(storage_dir=tmp_path / "artifacts"))
+    registry = build_tool_registry(ArtifactStore(storage_dir=tmp_path / "artifacts"), include_legacy_tools=True)
 
     direct_names = {schema["function"]["name"] for schema in registry.get_schemas()}
     default_names = {entry.name for entry in DeferredToolCatalog(registry).entries()}
@@ -684,7 +679,7 @@ def test_enabled_toolsets_is_a_whitelist_that_can_exclude_by_omission(tmp_path, 
     leaving it out. The default selection is the ``*`` sentinel so plugins that
     register their own group stay visible without enumerating groups here.
     """
-    registry = build_tool_registry(ArtifactStore(storage_dir=tmp_path / "artifacts"), config=enabled_utility_config)
+    registry = build_tool_registry(ArtifactStore(storage_dir=tmp_path / "artifacts"), config=enabled_utility_config, include_legacy_tools=True)
     specs = [registry.get_tool_spec(name) for name in registry._tools]
 
     default_visible = {s.name for s in specs if ToolsetPolicy.default().is_directly_visible(s)}

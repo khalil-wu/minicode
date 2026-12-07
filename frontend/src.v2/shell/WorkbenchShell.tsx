@@ -25,6 +25,7 @@ import { getConnectionPresentation } from "./connectionPresentation";
 import { toggleAutomationsSidebar, useAutomationsPageState } from "../lib/automations-navigation";
 import { PanelVisibilityContext } from "./panelVisibility";
 import { setCodeMainChatVisible, type CodeMainChatVisibility } from "./code-main-chat";
+import { isCodeWorkbenchPage } from "./workbench-page";
 
 const SkillsMarketplace = lazy(() => import("../overlays/SkillsMarketplace").then((m) => ({ default: m.SkillsMarketplace })));
 const ProjectsPage = lazy(() => import("./ProjectsPage").then((m) => ({ default: m.ProjectsPage })));
@@ -300,7 +301,8 @@ export const WorkbenchShell = memo(function WorkbenchShell() {
     setCodeChatVisibility(current => current.visible === next.visible && current.auxiliarySlotId === next.auxiliarySlotId ? current : next);
   }, []);
   const codePrimaryChatOpen = appMode === "code" && !rightPanelOpen && codeChatVisibility.visible;
-  const codeIdeShell = appMode === "code" && !compact && !settingsOpen && !automationsOpen && !projectsOpen && !skillsMarketplaceOpen;
+  const codeWorkbenchPage = isCodeWorkbenchPage({ appMode, settingsOpen, projectsOpen, skillsMarketplaceOpen }, automationsOpen);
+  const codeIdeShell = codeWorkbenchPage && !compact;
   const { preferences: desktopPreferences } = useDesktopPreferences();
   const showBottomPanel = useAppStore((s) => s.showBottomPanel);
   useEffect(() => {
@@ -409,7 +411,7 @@ export const WorkbenchShell = memo(function WorkbenchShell() {
     <div
       className="mc-desktop-shell"
       data-app-mode={appMode}
-      data-workbench={appMode === "code" ? "code" : undefined}
+      data-workbench={codeWorkbenchPage ? "code" : undefined}
       data-native-titlebar={nativeTitlebar || undefined}
       data-app-shell-page-surface={nativeTitlebar || undefined}
       data-app-shell-application-menu-header={isDesktop() ? "true" : undefined}
@@ -492,7 +494,7 @@ export const WorkbenchShell = memo(function WorkbenchShell() {
         </div>
       </div>
 
-      {appMode === "code" && !settingsOpen && (
+      {codeWorkbenchPage && (
         <Suspense fallback={null}>
           <LazyWorkbenchStatusBar />
         </Suspense>

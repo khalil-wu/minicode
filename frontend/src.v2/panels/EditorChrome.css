@@ -318,7 +318,7 @@
 .mc-editor-status-size { font-variant-numeric: tabular-nums; }
 .mc-editor-status-encoding { flex: 0 0 auto; font-variant-numeric: tabular-nums; }
 .mc-editor-status-eol { flex: 0 0 auto; font-variant-numeric: tabular-nums; }
-button.mc-editor-status-eol {
+button:is(.mc-editor-status-eol, .mc-editor-status-encoding) {
   display: inline-flex;
   align-items: center;
   height: 22px;
@@ -330,8 +330,8 @@ button.mc-editor-status-eol {
   font: inherit;
   cursor: pointer;
 }
-button.mc-editor-status-eol:hover { background: var(--surface-hover); color: var(--text-primary); }
-button.mc-editor-status-eol:focus-visible { outline: 1px solid var(--accent-primary); outline-offset: -1px; }
+button:is(.mc-editor-status-eol, .mc-editor-status-encoding):hover { background: var(--surface-hover); color: var(--text-primary); }
+button:is(.mc-editor-status-eol, .mc-editor-status-encoding):focus-visible { outline: 1px solid var(--accent-primary); outline-offset: -1px; }
 /* Compound specificity (0,3,0) guards ALL editor status bars against select-menu.css width:100% / min-height:36px / wrap leaks. */
 .mc-editor-status .mc-select-menu:is(.mc-editor-indent-select, .mc-editor-language-select),
 .mc-editor-indent-select { width: auto; flex: 0 0 auto; }
@@ -524,9 +524,14 @@ button.mc-editor-status-cursor:focus-visible { outline: 1px solid var(--accent-p
 .mc-editor-selection-trigger { padding: 5px 9px; white-space: nowrap; color: var(--text-secondary); background: var(--surface-raised); border: 1px solid var(--border-subtle); border-radius: 6px; box-shadow: var(--shadow-sm); cursor: pointer; font: var(--text-xs) var(--font-ui); }
 .mc-editor-selection-trigger:hover { background: var(--surface-hover); color: var(--text-primary); }
 
-/* Cursor's published editor uses connected tabs and a flat path row. The
- * dimensions below follow the pinned VS Code normal tabs/breadcrumb source. */
+/* Connected tab geometry follows Microsoft VS Code (MIT), fd90a6d,
+ * src/vs/workbench/contrib/modernUI/browser/media/connectedEditorTabs.css. */
 .mc-editor-panel[data-workbench="code"] {
+  --mc-code-tab-h: 31px;
+  --mc-code-tab-edge: 5px;
+  --mc-code-connected-tab-strip: var(--mc-code-border);
+  --mc-code-tab-foreground: light-dark(#3b3b3b, #ffffff);
+  --mc-code-tab-inactive-foreground: light-dark(#616161, #9d9d9d);
   background: var(--mc-code-editor-bg);
 }
 .mc-editor-panel[data-workbench="code"] .mc-editor-explorer {
@@ -539,49 +544,87 @@ button.mc-editor-status-cursor:focus-visible { outline: 1px solid var(--accent-p
 }
 .mc-editor-panel[data-workbench="code"] .mc-editor-tabbar,
 .mc-editor-panel[data-workbench="code"] .mc-editor-tabs {
-  min-height: 35px;
-  height: 35px;
-  background: var(--mc-code-tabs-bg);
+  min-height: calc(var(--mc-code-tab-h) + 1px);
+  height: calc(var(--mc-code-tab-h) + 1px);
 }
 .mc-editor-panel[data-workbench="code"] .mc-editor-tabbar {
+  background: var(--mc-code-connected-tab-strip);
   box-shadow: inset 0 -1px 0 var(--mc-code-border);
+}
+.mc-editor-panel[data-workbench="code"] .mc-editor-tabs {
+  align-items: flex-start;
+  background: transparent;
+  scrollbar-width: none;
 }
 .mc-editor-panel[data-workbench="code"] .mc-editor-explorer-toggle {
   flex: 0 0 30px;
   border-right: 1px solid var(--mc-code-border);
 }
 .mc-editor-panel[data-workbench="code"] .editor-tab {
-  height: 35px;
-  border-right: 1px solid var(--mc-code-border);
-  border-radius: 0;
-  background: var(--mc-code-tabs-bg);
+  height: var(--mc-code-tab-h);
+  border-radius: 4px;
+  font-family: -apple-system, system-ui, sans-serif;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.4;
+  color: var(--mc-code-tab-inactive-foreground);
 }
 .mc-editor-panel[data-workbench="code"] .editor-tab[data-pinned] {
   max-width: 110px;
 }
-.mc-editor-panel[data-workbench="code"] .editor-tab[data-pinned] > [role="tab"] {
-  padding-inline: 8px 24px;
-}
-.mc-editor-panel[data-workbench="code"] .editor-tab[data-pinned]:has(+ .editor-tab:not([data-pinned])) {
-  border-right: 2px solid var(--mc-code-border-strong);
-}
-.mc-editor-panel[data-workbench="code"] .editor-tab::before { border-radius: 0; }
 .mc-editor-panel[data-workbench="code"] .editor-tab > [role="tab"] {
-  border-radius: 0;
-  padding-inline: 10px 14px;
-}
-.mc-editor-panel[data-workbench="code"] .editor-tab:is([data-active], [data-pinned], :hover, :focus-within, :has(.editor-tab-close[data-dirty])) > [role="tab"] {
-  padding-inline-end: 28px;
-}
-.mc-editor-panel[data-workbench="code"] .editor-tab[data-active],
-.mc-editor-panel[data-workbench="code"] .editor-tab[data-active]::before {
-  background: var(--mc-code-editor-bg);
+  border-radius: 4px;
+  padding: 0 28px 0 6px;
 }
 .mc-editor-panel[data-workbench="code"] .editor-tab[data-active] {
-  box-shadow: inset 0 1.5px 0 var(--accent-primary), inset 0 -1px 0 var(--mc-code-editor-bg);
+  color: var(--mc-code-tab-foreground);
   z-index: 2;
 }
-.mc-editor-panel[data-workbench="code"] .editor-tab:not([data-active]):hover::before { background: var(--mc-code-list-hover); }
+.mc-editor-panel[data-workbench="code"] .editor-tab::before {
+  background: transparent;
+}
+.mc-editor-panel[data-workbench="code"] .editor-tab:not([data-active]):is(:hover, :focus-within)::before {
+  inset: 0 2px -1px;
+  border-radius: 4px 4px 0 0;
+  background: color-mix(in srgb, light-dark(#3b3b3b, #cccccc) 6%, var(--mc-code-connected-tab-strip));
+}
+.mc-editor-connected-tab-fill {
+  position: absolute;
+  inset: 0 0 -1px;
+  background: var(--mc-code-editor-bg);
+  border: 1px solid var(--mc-code-border);
+  border-bottom: 0;
+  border-radius: var(--mc-code-tab-edge) var(--mc-code-tab-edge) 0 0;
+  pointer-events: none;
+}
+.mc-editor-connected-tab-fill::before,
+.mc-editor-connected-tab-fill::after {
+  content: "";
+  position: absolute;
+  bottom: 0;
+  width: var(--mc-code-tab-edge);
+  height: var(--mc-code-tab-edge);
+  box-sizing: border-box;
+  border-bottom: 1px solid var(--mc-code-border);
+  clip-path: inset(0);
+}
+.mc-editor-connected-tab-fill::before {
+  right: calc(100% + 1px);
+  border-right: 1px solid var(--mc-code-border);
+  border-bottom-right-radius: var(--mc-code-tab-edge);
+  box-shadow: 2.5px 2.5px 0 2.5px var(--mc-code-editor-bg);
+}
+.mc-editor-connected-tab-fill::after {
+  left: calc(100% + 1px);
+  border-left: 1px solid var(--mc-code-border);
+  border-bottom-left-radius: var(--mc-code-tab-edge);
+  box-shadow: -2.5px 2.5px 0 2.5px var(--mc-code-editor-bg);
+}
+.editor-tab:first-child .mc-editor-connected-tab-fill {
+  border-left: 0;
+  border-top-left-radius: 0;
+}
+.editor-tab:first-child .mc-editor-connected-tab-fill::before { content: none; }
 .mc-editor-panel[data-workbench="code"] .editor-tab > [role="tab"]:focus-visible { outline: 1px solid var(--accent-primary); outline-offset: -1px; }
 .mc-editor-title-actions { display: flex; flex: 0 0 auto; align-items: center; gap: 4px; padding-inline: 6px; }
 .mc-editor-panel[data-workbench="code"] .mc-editor-toolbar {
@@ -589,7 +632,7 @@ button.mc-editor-status-cursor:focus-visible { outline: 1px solid var(--accent-p
   min-height: 22px;
   padding: 0;
   background: var(--mc-code-editor-bg);
-  border-bottom: 1px solid var(--mc-code-border);
+  border-bottom: 0;
 }
 .mc-editor-panel[data-workbench="code"] .mc-editor-breadcrumbs { overflow: hidden; }
 .mc-editor-panel[data-workbench="code"] .mc-editor-breadcrumb-capsule {
@@ -877,6 +920,10 @@ button.mc-editor-status-cursor:focus-visible { outline: 1px solid var(--accent-p
   border-bottom: 1px solid var(--mc-code-border, var(--border-subtle));
   background: var(--mc-code-tabs-bg, var(--surface-sidebar));
   font-size: var(--text-xs);
+}
+.mc-editor-panel[data-workbench="code"] .mc-editor-split-container .mc-editor-split-secondary .mc-editor-split-header {
+  height: var(--mc-code-tab-h);
+  min-height: var(--mc-code-tab-h);
 }
 .mc-editor-split-secondary[data-active-group="true"] .mc-editor-split-header {
   box-shadow: inset 0 1.5px 0 var(--accent-primary);

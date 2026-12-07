@@ -1,13 +1,15 @@
 /* @vitest-environment jsdom */
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { StrictMode } from "react";
 import { HistoryCellRenderer } from "../components/ChatTurn";
 import type { ErrorCellState } from "./cellTypes";
 import { useAppStore } from "../../stores";
 import { hydrateMessages } from "../transcriptHydration";
 import { projectMessagesToTurns } from "../chatSurfaceState";
+import { clearTurnErrorsForTests } from "../turnErrorRegistry";
 
-const targets = vi.hoisted(() => ({ preferences: vi.fn(), external: vi.fn(), inApp: vi.fn(), toast: vi.fn() }));
+const targets = vi.hoisted(() => ({ preferences: vi.fn(), external: vi.fn(), inApp: vi.fn(), toast: vi.fn(), command: vi.fn(), message: vi.fn() }));
 vi.mock("../../desktop/runtime", async load => ({
   ...await load<typeof import("../../desktop/runtime")>(), isDesktop: () => true,
   getDesktopPreferences: targets.preferences, openExternal: targets.external,
@@ -16,6 +18,10 @@ vi.mock("../openWebInBrowser", () => ({ openWebInBrowser: targets.inApp }));
 vi.mock("../../overlays/ToastContainer", async load => ({
   ...await load<typeof import("../../overlays/ToastContainer")>(), pushToast: targets.toast,
 }));
+vi.mock("../../protocol/ws-outbox", async load => ({
+  ...await load<typeof import("../../protocol/ws-outbox")>(), sendClientCommandAwaitResult: targets.command,
+}));
+vi.mock("../sendChatMessage", () => ({ sendChatMessage: targets.message }));
 
 const cell: ErrorCellState = {
   kind: "error", id: "terminal-error", title: "Request ended", source: "agent",
@@ -24,6 +30,7 @@ const cell: ErrorCellState = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  clearTurnErrorsForTests();
   targets.preferences.mockResolvedValue({
     externalBrowserLinkShortcut: "alt", urlOpenTarget: "in-app-browser", localUrlOpenTarget: "in-app-browser",
   });
@@ -31,6 +38,58 @@ beforeEach(() => {
   useAppStore.setState({ conversationId: "owner", pendingConversationSwitchId: null, draft: "Keep authored draft" });
 });
 afterEach(cleanup);
+
+it.each([false, true])("keeps a generic terminal failure free of invented diagnostics in readonly=%s", (readonly) => {
+  render(<HistoryCellRenderer cell={{ ...cell, message: "The public request ended." }} conversationId="owner" isTranscriptMode={readonly} />);
+  expect(screen.getByRole("alert").textContent).toContain("The public request ended.");
+  expect(screen.queryByRole("button")).toBeNull();
+});
+
+it("opens the registered composer model picker without changing a model or resubmitting the saved request", () => {
+  const open = vi.fn();
+  document.addEventListener("open-model-menu", open);
+  useAppStore.setState({ availableModels: ["model-A", "model-B"], currentModel: "model-A" });
+  try {
+    render(<StrictMode><HistoryCellRenderer cell={{ ...cell, message: "Model not found" }} conversationId="owner" /></StrictMode>);
+    fireEvent.click(screen.getByRole("button", { name: "选择其他模型" }));
+    expect(open).toHaveBeenCalledTimes(1);
+    expect((open.mock.calls[0][0] as CustomEvent).detail).toEqual({ view: "advanced" });
+    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(targets.command).not.toHaveBeenCalled();
+    expect(targets.message).not.toHaveBeenCalled();
+    expect(useAppStore.getState().currentModel).toBe("model-A");
+  } finally {
+    document.removeEventListener("open-model-menu", open);
+  }
+});
+
+it("does not offer model mutation or retry inside a readonly archived failure", () => {
+  useAppStore.setState({ conversationId: "active-parent", currentModel: "parent-model", availableModels: ["parent-model", "other-model"] });
+  render(<HistoryCellRenderer cell={{ ...cell, message: "Model not found" }} conversationId="archived-owner" isTranscriptMode />);
+  expect(screen.queryByRole("button")).toBeNull();
+  expect(screen.queryByRole("combobox")).toBeNull();
+  expect(targets.command).not.toHaveBeenCalled();
+  expect(targets.message).not.toHaveBeenCalled();
+  expect(useAppStore.getState().currentModel).toBe("parent-model");
+});
+
+it("retires an old error action when navigating away and back to its original owner", () => {
+  const open = vi.fn();
+  document.addEventListener("open-model-menu", open);
+  useAppStore.setState({ availableModels: ["model-A", "model-B"], currentModel: "model-A" });
+  try {
+    render(<HistoryCellRenderer cell={{ ...cell, message: "Model not found" }} conversationId="owner" />);
+    const choose = screen.getByRole("button", { name: "选择其他模型" });
+    useAppStore.setState({ pendingConversationSwitchId: "other-owner" });
+    useAppStore.setState({ pendingConversationSwitchId: null, conversationId: "owner" });
+    fireEvent.click(choose);
+    expect(open).not.toHaveBeenCalled();
+    expect(targets.command).not.toHaveBeenCalled();
+    expect(targets.message).not.toHaveBeenCalled();
+  } finally {
+    document.removeEventListener("open-model-menu", open);
+  }
+});
 
 it("passes the owning transcript through the error consumer to the saved web destination", async () => {
   render(<HistoryCellRenderer cell={cell} conversationId="owner" />);

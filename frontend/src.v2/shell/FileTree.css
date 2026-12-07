@@ -678,3 +678,27 @@
   font-size: 10px;
   font-variant-numeric: tabular-nums;
 }
+
+/* Keep the native Activity Bar mounted beside the collapsible Code sidebar. */
+.mc-editor-panel[data-workbench="code"] > .mc-editor-workspace > .file-tree-activity-bar {
+  flex: 0 0 44px;
+  flex-direction: column;
+  align-self: stretch;
+  width: 44px;
+  height: auto;
+  min-height: 0;
+  gap: 8px;
+  padding: 4px;
+  border-bottom: 0;
+}
+.mc-editor-panel[data-workbench="code"] > .mc-editor-workspace > .file-tree-activity-bar .file-tree-activity-btn {
+  flex: 0 0 36px;
+  width: 36px;
+  min-width: 36px;
+  height: 36px;
+  min-height: 36px;
+}
+.mc-editor-panel[data-workbench="code"] > .mc-editor-workspace > .file-tree-activity-bar .file-tree-activity-settings {
+  margin-left: 0;
+  margin-top: auto;
+}

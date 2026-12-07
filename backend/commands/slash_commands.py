@@ -1340,26 +1340,78 @@ async def _handle_subagents(ws: "WebSocketSession", arg: str, attachments: Any) 
     )
 
 
+def _current_fast_service_tier(
+    ws: "WebSocketSession", conversation_id: str,
+) -> tuple["WebSocketSession", dict[str, Any] | None]:
+    from backend.llm.model_request_policy import source_model_request_capabilities
+    from backend.ws.handlers.misc import _model_execution_owner
+
+    owner = _model_execution_owner(ws, conversation_id)
+    conversation = owner.conversation_repo.get_conversation_summary(conversation_id) if conversation_id else None
+    selection = conversation.model_selection if conversation is not None else {}
+    model_id = selection.get("model") or owner.selected_model
+    provider = selection.get("provider") or owner.provider
+    runtime = owner._model_runtime_for_conversation(conversation_id)
+    definition = runtime.get_model(provider, model_id) if runtime is not None else None
+    tiers = source_model_request_capabilities(model_id, definition)["service_tiers"] if definition is not None else []
+    for tier in tiers or []:
+        if not isinstance(tier, dict):
+            continue
+        tier_id = tier.get("id")
+        if not isinstance(tier_id, str) or not tier_id:
+            continue
+        if tier_id not in {"priority", "fast"} and str(tier.get("name") or "").strip().lower() != "fast":
+            continue
+        enabled = tier_id == "flex" or owner.config.feature_flags.enabled(
+            "ultrafast_mode" if tier_id == "ultrafast" else "fast_mode")
+        if enabled:
+            return owner, tier
+    return owner, None
+
+
+def runtime_slash_command_handler(
+    ws: "WebSocketSession", command_name: str, conversation_id: str,
+) -> SlashHandler | None:
+    """Resolve backend service-tier dispatch without publishing desktop commands."""
+    if command_name.strip().lstrip("/").lower() == "fast":
+        _, tier = _current_fast_service_tier(ws, conversation_id)
+        if tier is not None:
+            return _handle_fast
+    return None
+
+
 async def _handle_fast(
     ws: "WebSocketSession", arg: str, attachments: Any
 ) -> tuple[bool, str]:
     _ = attachments
     conversation_id = slash_conversation_id() or ws.active_conversation_id or ""
+    owner, tier = _current_fast_service_tier(ws, conversation_id)
+    if tier is None:
+        await _emit_command_unavailable(ws, "fast")
+        return True, ""
+    fast_id = tier["id"]
     tokens = _split_args(arg)
     if not tokens:
-        conversation = ws.conversation_repo.get_conversation_summary(conversation_id) if conversation_id else None
+        conversation = owner.conversation_repo.get_conversation_summary(conversation_id) if conversation_id else None
         current = (
-            str(conversation.model_selection.get("service_tier") or "").strip().lower()
+            str(conversation.model_selection.get("service_tier") or "").strip()
             if conversation is not None and "service_tier" in conversation.model_selection
-            else str(getattr(ws, "_service_tier_override", "") or "").strip().lower()
+            else getattr(owner, "_service_tier_override", None)
         )
-        requested = "default" if current == "fast" else "fast"
+        if current is None:
+            effective = owner.config.config_layer_stack.effective_config() if owner.config.config_layer_stack is not None else {}
+            current = str(effective.get("service_tier") or "").strip()
+        requested = "default" if current == fast_id else fast_id
     else:
-        requested = tokens[0].strip().lower()
+        requested = tokens[0].strip()
+        if requested.lower() in {"on", "fast"}:
+            requested = fast_id
     try:
-        applied = await ws.set_service_tier(requested, conversation_id=conversation_id or None)
+        if len(tokens) > 1:
+            raise ValueError("Expected one service-tier selection")
+        applied = await owner.set_service_tier(requested, conversation_id=conversation_id or None)
     except ValueError:
-        await _emit_usage_warning(ws, "fast", "Usage: /fast [on|off|fast|flex|priority|default]")
+        await _emit_usage_warning(ws, "fast", "Usage: /fast [on|off|<catalog ID>|default]")
         return True, ""
     await ws.send_llm_state(force=True)
     await ws.session_lifecycle.send_runtime_capabilities(source="slash:/fast", include_catalogs=False)
@@ -1808,6 +1860,9 @@ def register_all_slash_commands(
         handler = build_slash_command_handler(entry)
         if handler is not None:
             registry.register_slash(f"/{entry['command']}", handler)
+    # Fast remains a backend runtime command. The desktop composer catalog
+    # determines its own visible commands independently of this registration.
+    registry.register_slash("/fast", _handle_fast)
 
 
 

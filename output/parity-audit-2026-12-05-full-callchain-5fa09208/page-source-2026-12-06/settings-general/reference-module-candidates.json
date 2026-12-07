@@ -1,0 +1,895 @@
+{
+  "archive": "/Applications/ChatGPT.app/Contents/Resources/webview.asar",
+  "selected": {
+    "XADK": {
+      "path": "webview/assets/async/323384.b0918f563a.js",
+      "size": 94772,
+      "offset": "70241617"
+    },
+    "RxZZ": {
+      "path": "webview/assets/async/766965.5c9c8179e0.js",
+      "size": 2290651,
+      "offset": "176738515",
+      "sha256": "ce4c7c437d6a4e05a8b05d65f70cd1d4f220f1f0350e2a866dd2910e82382857"
+    },
+    "J6j4": {
+      "path": "webview/assets/async/181185.0acdcdcefc.js",
+      "size": 276749,
+      "offset": "38520287",
+      "extracted_path": "output/parity-audit-2026-12-05-full-callchain-5fa09208/page-source-2026-12-06/settings-general/reference-chunks/181185.0acdcdcefc.js",
+      "sha256": "643a3b87748d8d1d74ad64b155665397fd36fea111d32bf2560247ee18ae6b38"
+    },
+    "pO0d": {
+      "path": "webview/assets/async/69037.1f53b67c6f.js",
+      "size": 8633,
+      "offset": "151676615",
+      "extracted_path": "output/parity-audit-2026-12-05-full-callchain-5fa09208/page-source-2026-12-06/settings-general/reference-chunks/69037.1f53b67c6f.js",
+      "sha256": "7660d953733204014e86d28f018a6f275c9fac721e1a0887a91504760e36ae6a"
+    },
+    "BSnr": {
+      "path": "webview/assets/async/813718.edf7396f1e.js",
+      "size": 3912,
+      "offset": "194457951",
+      "extracted_path": "output/parity-audit-2026-12-05-full-callchain-5fa09208/page-source-2026-12-06/settings-general/reference-chunks/813718.edf7396f1e.js",
+      "sha256": "bf6eeb6961c91f44514d74cc14be7a988ecccce283561220b0dee846d80f046f"
+    },
+    "ZEx5": {
+      "path": "webview/assets/async/629492.fbb1cf1425.js",
+      "size": 23711,
+      "offset": "138492107",
+      "extracted_path": "output/parity-audit-2026-12-05-full-callchain-5fa09208/page-source-2026-12-06/settings-general/reference-chunks/629492.fbb1cf1425.js",
+      "sha256": "030b4ebf00ccfa60fe6209eeadfe6efb72fda8465a9da05cc5f45097bf2aee87"
+    },
+    "F0xz": {
+      "path": "webview/assets/async/766965.5c9c8179e0.js",
+      "size": 2290651,
+      "offset": "176738515",
+      "sha256": "ce4c7c437d6a4e05a8b05d65f70cd1d4f220f1f0350e2a866dd2910e82382857"
+    },
+    "QyE3": {
+      "path": "webview/assets/async/867637.cb3117e82a.js",
+      "size": 17571,
+      "offset": "210481421",
+      "extracted_path": "output/parity-audit-2026-12-05-full-callchain-5fa09208/page-source-2026-12-06/settings-general/reference-chunks/867637.cb3117e82a.js",
+      "sha256": "155275ff06a422b939bd3925a745d030a82e5370ade88e94b82e2a4cf45012a8"
+    },
+    "gUPW": {
+      "path": "webview/assets/async/165522.6ea5936e37.js",
+      "size": 118667,
+      "offset": "34136283",
+      "extracted_path": "output/parity-audit-2026-12-05-full-callchain-5fa09208/page-source-2026-12-06/settings-general/reference-chunks/165522.6ea5936e37.js",
+      "sha256": "db0f9f22a1d78c0847ae077b27ca322d478dd3adceb26bc3cb41a612f611ac50"
+    },
+    "law0": {
+      "path": "webview/assets/async/323384.b0918f563a.js",
+      "size": 94772,
+      "offset": "70241617",
+      "extracted_path": "output/parity-audit-2026-12-05-full-callchain-5fa09208/page-source-2026-12-06/settings-general/reference-chunks/323384.b0918f563a.js",
+      "sha256": "fff10e8c7dd18fe0af8692710dfa264b9ce2323b9eec7f08bf74100d0b14a1ee"
+    },
+    "gAqY": {
+      "path": "webview/assets/async/887074.b10126b9e6.js",
+      "size": 33279,
+      "offset": "215291572"
+    },
+    "W0tK": {
+      "path": "webview/assets/async/475694.7a62fe1312.js",
+      "size": 907102,
+      "offset": "104654979",
+      "sha256": "5ecc585d0893cac114cc1791098c2c43c20db5ae88ac5f5e7a0c86fbed33f76b"
+    },
+    "Txlw": {
+      "path": "webview/assets/async/637510.b81ddb858b.js",
+      "size": 198686,
+      "offset": "140747714",
+      "extracted_path": "output/parity-audit-2026-12-05-full-callchain-5fa09208/page-source-2026-12-06/settings-general/reference-chunks/637510.b81ddb858b.js",
+      "sha256": "e4dba81fb9e6320aa1719f3ce6b2bc708ecb9fd838e06b27c4b51c5f5d5f77be"
+    },
+    "sG8D": {
+      "path": "webview/assets/async/710843.f4148803f3.js",
+      "size": 8647205,
+      "offset": "156227623",
+      "sha256": "fc241d9aa9a1150f67c3e90ed5e6c481e712259e909853f936292a023a5f39ed"
+    },
+    "g2p6": {
+      "path": "webview/assets/async/710843.f4148803f3.js",
+      "size": 8647205,
+      "offset": "156227623",
+      "sha256": "fc241d9aa9a1150f67c3e90ed5e6c481e712259e909853f936292a023a5f39ed"
+    },
+    "Y72c": {
+      "path": "webview/assets/async/887074.b10126b9e6.js",
+      "size": 33279,
+      "offset": "215291572",
+      "extracted_path": "output/parity-audit-2026-12-05-full-callchain-5fa09208/page-source-2026-12-06/settings-general/reference-chunks/887074.b10126b9e6.js",
+      "sha256": "a2a16765ba2d620e4a6f7d3b565d031f15de9f13c20dd1e29ad882ae6cb01801"
+    },
+    "eFn4": {
+      "path": "webview/assets/async/710843.f4148803f3.js",
+      "size": 8647205,
+      "offset": "156227623",
+      "sha256": "fc241d9aa9a1150f67c3e90ed5e6c481e712259e909853f936292a023a5f39ed"
+    }
+  },
+  "candidates": {
+    "XADK": [
+      {
+        "path": "webview/assets/async/323384.b0918f563a.js",
+        "size": 94772,
+        "offset": "70241617"
+      },
+      {
+        "path": "webview/assets/async/637510.b81ddb858b.js",
+        "size": 198686,
+        "offset": "140747714"
+      },
+      {
+        "path": "webview/assets/async/905476.f38d2cc51e.js",
+        "size": 314065,
+        "offset": "222263604"
+      }
+    ],
+    "RxZZ": [
+      {
+        "path": "webview/assets/async/766965.5c9c8179e0.js",
+        "size": 2290651,
+        "offset": "176738515",
+        "sha256": "ce4c7c437d6a4e05a8b05d65f70cd1d4f220f1f0350e2a866dd2910e82382857"
+      }
+    ],
+    "J6j4": [
+      {
+        "path": "webview/assets/async/181185.0acdcdcefc.js",
+        "size": 276749,
+        "offset": "38520287",
+        "extracted_path": "output/parity-audit-2026-12-05-full-callchain-5fa09208/page-source-2026-12-06/settings-general/reference-chunks/181185.0acdcdcefc.js",
+        "sha256": "643a3b87748d8d1d74ad64b155665397fd36fea111d32bf2560247ee18ae6b38"
+      }
+    ],
+    "pO0d": [
+      {
+        "path": "webview/assets/async/114243.d56d6463db.js",
+        "size": 30011,
+        "offset": "23418299"
+      },
+      {
+        "path": "webview/assets/async/116937.80b47842eb.js",
+        "size": 249393,
+        "offset": "24265602"
+      },
+      {
+        "path": "webview/assets/async/165522.6ea5936e37.js",
+        "size": 118667,
+        "offset": "34136283"
+      },
+      {
+        "path": "webview/assets/async/204183.42b20632b5.js",
+        "size": 12048,
+        "offset": "43968445"
+      },
+      {
+        "path": "webview/assets/async/243112.ba65c53170.js",
+        "size": 173702,
+        "offset": "50991879"
+      },
+      {
+        "path": "webview/assets/async/253011.9b06dc33ba.js",
+        "size": 229859,
+        "offset": "53201210"
+      },
+      {
+        "path": "webview/assets/async/276256.e395bcb8f3.js",
+        "size": 79674,
+        "offset": "57886228"
+      },
+      {
+        "path": "webview/assets/async/285049.a88a4f803c.js",
+        "size": 98959,
+        "offset": "59730712"
+      },
+      {
+        "path": "webview/assets/async/320972.d6d649f3f1.js",
+        "size": 45915,
+        "offset": "69796491"
+      },
+      {
+        "path": "webview/assets/async/323384.b0918f563a.js",
+        "size": 94772,
+        "offset": "70241617"
+      },
+      {
+        "path": "webview/assets/async/34909.3da00fc813.js",
+        "size": 135868,
+        "offset": "74596971"
+      },
+      {
+        "path": "webview/assets/async/35625.55725367b2.js",
+        "size": 219257,
+        "offset": "76980395"
+      },
+      {
+        "path": "webview/assets/async/356806.9880c7aa81.js",
+        "size": 97736,
+        "offset": "77254069"
+      },
+      {
+        "path": "webview/assets/async/362705.2ac96f8b22.js",
+        "size": 70262,
+        "offset": "78148603"
+      },
+      {
+        "path": "webview/assets/async/407992.d8f9254cb4.js",
+        "size": 119702,
+        "offset": "88995593"
+      },
+      {
+        "path": "webview/assets/async/476405.7b6288d549.js",
+        "size": 46842,
+        "offset": "105576435"
+      },
+      {
+        "path": "webview/assets/async/494563.fe1c0e2813.js",
+        "size": 32289,
+        "offset": "109736352"
+      },
+      {
+        "path": "webview/assets/async/518427.288dd0e07f.js",
+        "size": 49906,
+        "offset": "114154350"
+      },
+      {
+        "path": "webview/assets/async/546968.24742b60ea.js",
+        "size": 88652,
+        "offset": "120237844"
+      },
+      {
+        "path": "webview/assets/async/550137.9fd293d853.js",
+        "size": 31797,
+        "offset": "121504647"
+      },
+      {
+        "path": "webview/assets/async/567689.a5426cdd39.js",
+        "size": 116537,
+        "offset": "124090664"
+      },
+      {
+        "path": "webview/assets/async/62095.b84b5a69ee.js",
+        "size": 33090,
+        "offset": "137398993"
+      },
+      {
+        "path": "webview/assets/async/637510.b81ddb858b.js",
+        "size": 198686,
+        "offset": "140747714"
+      },
+      {
+        "path": "webview/assets/async/644095.06c792e80e.js",
+        "size": 60984,
+        "offset": "142395523"
+      },
+      {
+        "path": "webview/assets/async/649404.afa09045fe.js",
+        "size": 72087,
+        "offset": "142865501"
+      },
+      {
+        "path": "webview/assets/async/652488.6e2bd8ea1f.js",
+        "size": 81133,
+        "offset": "143275626"
+      },
+      {
+        "path": "webview/assets/async/667481.b541b18d02.js",
+        "size": 36637,
+        "offset": "146316697"
+      },
+      {
+        "path": "webview/assets/async/671812.841b6dc0ca.js",
+        "size": 54628,
+        "offset": "146719360"
+      },
+      {
+        "path": "webview/assets/async/69037.1f53b67c6f.js",
+        "size": 8633,
+        "offset": "151676615",
+        "extracted_path": "output/parity-audit-2026-12-05-full-callchain-5fa09208/page-source-2026-12-06/settings-general/reference-chunks/69037.1f53b67c6f.js",
+        "sha256": "7660d953733204014e86d28f018a6f275c9fac721e1a0887a91504760e36ae6a"
+      },
+      {
+        "path": "webview/assets/async/704512.60ca254ec5.js",
+        "size": 94212,
+        "offset": "154700985"
+      },
+      {
+        "path": "webview/assets/async/708534.e99a50b083.js",
+        "size": 18767,
+        "offset": "155732484"
+      },
+      {
+        "path": "webview/assets/async/724382.0ad3bc4486.js",
+        "size": 64022,
+        "offset": "167477529"
+      },
+      {
+        "path": "webview/assets/async/73237.9bc13f0bae.js",
+        "size": 18129,
+        "offset": "169250438"
+      },
+      {
+        "path": "webview/assets/async/735276.8b1beaee18.js",
+        "size": 56637,
+        "offset": "169877353"
+      },
+      {
+        "path": "webview/assets/async/736060.1db8493fc1.js",
+        "size": 32638,
+        "offset": "170025975"
+      },
+      {
+        "path": "webview/assets/async/802800.de6fb6da6a.js",
+        "size": 52656,
+        "offset": "189222129"
+      },
+      {
+        "path": "webview/assets/async/803739.5239ddc15e.js",
+        "size": 29996,
+        "offset": "189491445"
+      },
+      {
+        "path": "webview/assets/async/811635.a55e45358d.js",
+        "size": 23244,
+        "offset": "194143579"
+      },
+      {
+        "path": "webview/assets/async/82074.ae47524b4b.js",
+        "size": 11287,
+        "offset": "196401097"
+      },
+      {
+        "path": "webview/assets/async/825498.2053b79d3c.js",
+        "size": 11772,
+        "offset": "197279820"
+      },
+      {
+        "path": "webview/assets/async/831085.1c0ad2f32e.js",
+        "size": 18830,
+        "offset": "198078854"
+      },
+      {
+        "path": "webview/assets/async/841053.d4749f6c03.js",
+        "size": 38691,
+        "offset": "200649652"
+      },
+      {
+        "path": "webview/assets/async/860002.6570244864.js",
+        "size": 115948,
+        "offset": "209205329"
+      },
+      {
+        "path": "webview/assets/async/874823.d5d9cba077.js",
+        "size": 35492,
+        "offset": "211772806"
+      },
+      {
+        "path": "webview/assets/async/951850.7d49c89322.js",
+        "size": 27116,
+        "offset": "234346926"
+      },
+      {
+        "path": "webview/assets/async/957629.791ed2d826.js",
+        "size": 64227,
+        "offset": "234973031"
+      },
+      {
+        "path": "webview/assets/async/976647.a05cdb2f8b.js",
+        "size": 83588,
+        "offset": "239057003"
+      }
+    ],
+    "BSnr": [
+      {
+        "path": "webview/assets/async/180252.8630d7c083.js",
+        "size": 26758,
+        "offset": "38036535"
+      },
+      {
+        "path": "webview/assets/async/320972.d6d649f3f1.js",
+        "size": 45915,
+        "offset": "69796491"
+      },
+      {
+        "path": "webview/assets/async/392319.e1fb75274a.js",
+        "size": 198540,
+        "offset": "84263978"
+      },
+      {
+        "path": "webview/assets/async/499188.29aedc9628.js",
+        "size": 52227,
+        "offset": "110553694"
+      },
+      {
+        "path": "webview/assets/async/546968.24742b60ea.js",
+        "size": 88652,
+        "offset": "120237844"
+      },
+      {
+        "path": "webview/assets/async/62095.b84b5a69ee.js",
+        "size": 33090,
+        "offset": "137398993"
+      },
+      {
+        "path": "webview/assets/async/631751.d797fdfbb9.js",
+        "size": 343191,
+        "offset": "138692829"
+      },
+      {
+        "path": "webview/assets/async/641608.00b9dc9faa.js",
+        "size": 203453,
+        "offset": "141598780"
+      },
+      {
+        "path": "webview/assets/async/64494.8c8d29e416.js",
+        "size": 33889,
+        "offset": "142476283"
+      },
+      {
+        "path": "webview/assets/async/647571.5929a22fd1.js",
+        "size": 107010,
+        "offset": "142618664"
+      },
+      {
+        "path": "webview/assets/async/671812.841b6dc0ca.js",
+        "size": 54628,
+        "offset": "146719360"
+      },
+      {
+        "path": "webview/assets/async/711646.26ced4f00e.js",
+        "size": 9640,
+        "offset": "165262767"
+      },
+      {
+        "path": "webview/assets/async/758492.45296b79d5.js",
+        "size": 22476,
+        "offset": "175223223"
+      },
+      {
+        "path": "webview/assets/async/77610.585b391f6c.js",
+        "size": 38569,
+        "offset": "180416493"
+      },
+      {
+        "path": "webview/assets/async/784225.c91020fdc6.js",
+        "size": 34874,
+        "offset": "182135687"
+      },
+      {
+        "path": "webview/assets/async/80774.ace55916c9.js",
+        "size": 19590,
+        "offset": "190464238"
+      },
+      {
+        "path": "webview/assets/async/813718.edf7396f1e.js",
+        "size": 3912,
+        "offset": "194457951",
+        "extracted_path": "output/parity-audit-2026-12-05-full-callchain-5fa09208/page-source-2026-12-06/settings-general/reference-chunks/813718.edf7396f1e.js",
+        "sha256": "bf6eeb6961c91f44514d74cc14be7a988ecccce283561220b0dee846d80f046f"
+      },
+      {
+        "path": "webview/assets/async/867637.cb3117e82a.js",
+        "size": 17571,
+        "offset": "210481421"
+      },
+      {
+        "path": "webview/assets/async/919894.fd92f3b152.js",
+        "size": 37211,
+        "offset": "224958721"
+      },
+      {
+        "path": "webview/assets/async/934003.a4f50e41bd.js",
+        "size": 84914,
+        "offset": "227436815"
+      },
+      {
+        "path": "webview/assets/async/938100.b013c29643.js",
+        "size": 87088,
+        "offset": "228057638"
+      },
+      {
+        "path": "webview/assets/async/975996.fc2a13188e.js",
+        "size": 128518,
+        "offset": "238888392"
+      },
+      {
+        "path": "webview/assets/async/976647.a05cdb2f8b.js",
+        "size": 83588,
+        "offset": "239057003"
+      }
+    ],
+    "ZEx5": [
+      {
+        "path": "webview/assets/async/126544.87eb3cd2d2.js",
+        "size": 85609,
+        "offset": "26368460"
+      },
+      {
+        "path": "webview/assets/async/134756.e4ce6c86fa.js",
+        "size": 43979,
+        "offset": "27786512"
+      },
+      {
+        "path": "webview/assets/async/179206.ce950fc5c3.js",
+        "size": 90106,
+        "offset": "35798629"
+      },
+      {
+        "path": "webview/assets/async/180252.8630d7c083.js",
+        "size": 26758,
+        "offset": "38036535"
+      },
+      {
+        "path": "webview/assets/async/19319.1594c49d78.js",
+        "size": 28391,
+        "offset": "40784385"
+      },
+      {
+        "path": "webview/assets/async/234277.0d76e6ed5e.js",
+        "size": 27074,
+        "offset": "48660743"
+      },
+      {
+        "path": "webview/assets/async/279943.b46d04f72f.js",
+        "size": 158798,
+        "offset": "58448745"
+      },
+      {
+        "path": "webview/assets/async/293646.2c6a2832f5.js",
+        "size": 149726,
+        "offset": "62921902"
+      },
+      {
+        "path": "webview/assets/async/317354.d6553a6a9c.js",
+        "size": 100663,
+        "offset": "69067101"
+      },
+      {
+        "path": "webview/assets/async/320972.d6d649f3f1.js",
+        "size": 45915,
+        "offset": "69796491"
+      },
+      {
+        "path": "webview/assets/async/432143.f0228b4320.js",
+        "size": 87137,
+        "offset": "94735376"
+      },
+      {
+        "path": "webview/assets/async/444531.29bbfb3cfd.js",
+        "size": 44196,
+        "offset": "97586889"
+      },
+      {
+        "path": "webview/assets/async/477934.47ae58bfce.js",
+        "size": 32429,
+        "offset": "105761134"
+      },
+      {
+        "path": "webview/assets/async/479025.bd217018f4.js",
+        "size": 55401,
+        "offset": "106654340"
+      },
+      {
+        "path": "webview/assets/async/546968.24742b60ea.js",
+        "size": 88652,
+        "offset": "120237844"
+      },
+      {
+        "path": "webview/assets/async/629492.fbb1cf1425.js",
+        "size": 23711,
+        "offset": "138492107",
+        "extracted_path": "output/parity-audit-2026-12-05-full-callchain-5fa09208/page-source-2026-12-06/settings-general/reference-chunks/629492.fbb1cf1425.js",
+        "sha256": "030b4ebf00ccfa60fe6209eeadfe6efb72fda8465a9da05cc5f45097bf2aee87"
+      },
+      {
+        "path": "webview/assets/async/631751.d797fdfbb9.js",
+        "size": 343191,
+        "offset": "138692829"
+      },
+      {
+        "path": "webview/assets/async/64494.8c8d29e416.js",
+        "size": 33889,
+        "offset": "142476283"
+      },
+      {
+        "path": "webview/assets/async/647571.5929a22fd1.js",
+        "size": 107010,
+        "offset": "142618664"
+      },
+      {
+        "path": "webview/assets/async/671812.841b6dc0ca.js",
+        "size": 54628,
+        "offset": "146719360"
+      },
+      {
+        "path": "webview/assets/async/684372.7edd2abab5.js",
+        "size": 29302,
+        "offset": "149573907"
+      },
+      {
+        "path": "webview/assets/async/77610.585b391f6c.js",
+        "size": 38569,
+        "offset": "180416493"
+      },
+      {
+        "path": "webview/assets/async/777822.4d9f564fb4.js",
+        "size": 50413,
+        "offset": "180761742"
+      },
+      {
+        "path": "webview/assets/async/784225.c91020fdc6.js",
+        "size": 34874,
+        "offset": "182135687"
+      },
+      {
+        "path": "webview/assets/async/792150.d4cd3ec2d8.js",
+        "size": 315586,
+        "offset": "185170678"
+      },
+      {
+        "path": "webview/assets/async/796656.5d3cc6b3e3.js",
+        "size": 61063,
+        "offset": "186251412"
+      },
+      {
+        "path": "webview/assets/async/930974.f524bcec29.js",
+        "size": 118062,
+        "offset": "226908322"
+      },
+      {
+        "path": "webview/assets/async/938100.b013c29643.js",
+        "size": 87088,
+        "offset": "228057638"
+      },
+      {
+        "path": "webview/assets/async/95992.9c07018c71.js",
+        "size": 35422,
+        "offset": "235202530"
+      }
+    ],
+    "F0xz": [
+      {
+        "path": "webview/assets/async/766965.5c9c8179e0.js",
+        "size": 2290651,
+        "offset": "176738515",
+        "sha256": "ce4c7c437d6a4e05a8b05d65f70cd1d4f220f1f0350e2a866dd2910e82382857"
+      }
+    ],
+    "QyE3": [
+      {
+        "path": "webview/assets/async/126544.87eb3cd2d2.js",
+        "size": 85609,
+        "offset": "26368460"
+      },
+      {
+        "path": "webview/assets/async/285049.a88a4f803c.js",
+        "size": 98959,
+        "offset": "59730712"
+      },
+      {
+        "path": "webview/assets/async/310809.c1dd029abb.js",
+        "size": 47721,
+        "offset": "68392958"
+      },
+      {
+        "path": "webview/assets/async/384636.0a19f56b33.js",
+        "size": 29584,
+        "offset": "82958844"
+      },
+      {
+        "path": "webview/assets/async/39532.3d30402a72.js",
+        "size": 50977,
+        "offset": "84801376"
+      },
+      {
+        "path": "webview/assets/async/463094.698f159161.js",
+        "size": 80681,
+        "offset": "101852478"
+      },
+      {
+        "path": "webview/assets/async/465194.d36bfb8aa2.js",
+        "size": 213774,
+        "offset": "102422453"
+      },
+      {
+        "path": "webview/assets/async/509795.93f3d27a2d.js",
+        "size": 121593,
+        "offset": "112028408"
+      },
+      {
+        "path": "webview/assets/async/62095.b84b5a69ee.js",
+        "size": 33090,
+        "offset": "137398993"
+      },
+      {
+        "path": "webview/assets/async/671812.841b6dc0ca.js",
+        "size": 54628,
+        "offset": "146719360"
+      },
+      {
+        "path": "webview/assets/async/706423.23cc06f7f9.js",
+        "size": 31679,
+        "offset": "155256656"
+      },
+      {
+        "path": "webview/assets/async/77610.585b391f6c.js",
+        "size": 38569,
+        "offset": "180416493"
+      },
+      {
+        "path": "webview/assets/async/80774.ace55916c9.js",
+        "size": 19590,
+        "offset": "190464238"
+      },
+      {
+        "path": "webview/assets/async/867637.cb3117e82a.js",
+        "size": 17571,
+        "offset": "210481421",
+        "extracted_path": "output/parity-audit-2026-12-05-full-callchain-5fa09208/page-source-2026-12-06/settings-general/reference-chunks/867637.cb3117e82a.js",
+        "sha256": "155275ff06a422b939bd3925a745d030a82e5370ade88e94b82e2a4cf45012a8"
+      },
+      {
+        "path": "webview/assets/async/976647.a05cdb2f8b.js",
+        "size": 83588,
+        "offset": "239057003"
+      }
+    ],
+    "gUPW": [
+      {
+        "path": "webview/assets/async/165522.6ea5936e37.js",
+        "size": 118667,
+        "offset": "34136283",
+        "extracted_path": "output/parity-audit-2026-12-05-full-callchain-5fa09208/page-source-2026-12-06/settings-general/reference-chunks/165522.6ea5936e37.js",
+        "sha256": "db0f9f22a1d78c0847ae077b27ca322d478dd3adceb26bc3cb41a612f611ac50"
+      },
+      {
+        "path": "webview/assets/async/637510.b81ddb858b.js",
+        "size": 198686,
+        "offset": "140747714"
+      }
+    ],
+    "law0": [
+      {
+        "path": "webview/assets/async/323384.b0918f563a.js",
+        "size": 94772,
+        "offset": "70241617",
+        "extracted_path": "output/parity-audit-2026-12-05-full-callchain-5fa09208/page-source-2026-12-06/settings-general/reference-chunks/323384.b0918f563a.js",
+        "sha256": "fff10e8c7dd18fe0af8692710dfa264b9ce2323b9eec7f08bf74100d0b14a1ee"
+      },
+      {
+        "path": "webview/assets/async/637510.b81ddb858b.js",
+        "size": 198686,
+        "offset": "140747714"
+      }
+    ],
+    "gAqY": [
+      {
+        "path": "webview/assets/async/29761.08e8f15b62.js",
+        "size": 165023,
+        "offset": "63825147"
+      },
+      {
+        "path": "webview/assets/async/34512.a7aefc076d.js",
+        "size": 104107,
+        "offset": "73495284"
+      },
+      {
+        "path": "webview/assets/async/479879.45f1bdf9c0.js",
+        "size": 355755,
+        "offset": "107062467"
+      },
+      {
+        "path": "webview/assets/async/637510.b81ddb858b.js",
+        "size": 198686,
+        "offset": "140747714"
+      },
+      {
+        "path": "webview/assets/async/784418.b4d5e8bd9a.js",
+        "size": 72808,
+        "offset": "182182642"
+      },
+      {
+        "path": "webview/assets/async/887074.b10126b9e6.js",
+        "size": 33279,
+        "offset": "215291572"
+      },
+      {
+        "path": "webview/assets/async/906577.b13e08ab51.js",
+        "size": 311286,
+        "offset": "222601706"
+      }
+    ],
+    "W0tK": [
+      {
+        "path": "webview/assets/async/475694.7a62fe1312.js",
+        "size": 907102,
+        "offset": "104654979",
+        "sha256": "5ecc585d0893cac114cc1791098c2c43c20db5ae88ac5f5e7a0c86fbed33f76b"
+      }
+    ],
+    "Txlw": [
+      {
+        "path": "webview/assets/async/637510.b81ddb858b.js",
+        "size": 198686,
+        "offset": "140747714",
+        "extracted_path": "output/parity-audit-2026-12-05-full-callchain-5fa09208/page-source-2026-12-06/settings-general/reference-chunks/637510.b81ddb858b.js",
+        "sha256": "e4dba81fb9e6320aa1719f3ce6b2bc708ecb9fd838e06b27c4b51c5f5d5f77be"
+      },
+      {
+        "path": "webview/assets/async/905476.f38d2cc51e.js",
+        "size": 314065,
+        "offset": "222263604"
+      }
+    ],
+    "sG8D": [
+      {
+        "path": "webview/assets/async/710843.f4148803f3.js",
+        "size": 8647205,
+        "offset": "156227623",
+        "sha256": "fc241d9aa9a1150f67c3e90ed5e6c481e712259e909853f936292a023a5f39ed"
+      }
+    ],
+    "g2p6": [
+      {
+        "path": "webview/assets/async/710843.f4148803f3.js",
+        "size": 8647205,
+        "offset": "156227623",
+        "sha256": "fc241d9aa9a1150f67c3e90ed5e6c481e712259e909853f936292a023a5f39ed"
+      }
+    ],
+    "Y72c": [
+      {
+        "path": "webview/assets/async/29761.08e8f15b62.js",
+        "size": 165023,
+        "offset": "63825147"
+      },
+      {
+        "path": "webview/assets/async/415411.6fd03822b1.js",
+        "size": 44911,
+        "offset": "91447780"
+      },
+      {
+        "path": "webview/assets/async/479879.45f1bdf9c0.js",
+        "size": 355755,
+        "offset": "107062467"
+      },
+      {
+        "path": "webview/assets/async/637510.b81ddb858b.js",
+        "size": 198686,
+        "offset": "140747714"
+      },
+      {
+        "path": "webview/assets/async/784418.b4d5e8bd9a.js",
+        "size": 72808,
+        "offset": "182182642"
+      },
+      {
+        "path": "webview/assets/async/887074.b10126b9e6.js",
+        "size": 33279,
+        "offset": "215291572",
+        "extracted_path": "output/parity-audit-2026-12-05-full-callchain-5fa09208/page-source-2026-12-06/settings-general/reference-chunks/887074.b10126b9e6.js",
+        "sha256": "a2a16765ba2d620e4a6f7d3b565d031f15de9f13c20dd1e29ad882ae6cb01801"
+      },
+      {
+        "path": "webview/assets/async/906577.b13e08ab51.js",
+        "size": 311286,
+        "offset": "222601706"
+      }
+    ],
+    "eFn4": [
+      {
+        "path": "webview/assets/async/710843.f4148803f3.js",
+        "size": 8647205,
+        "offset": "156227623",
+        "sha256": "fc241d9aa9a1150f67c3e90ed5e6c481e712259e909853f936292a023a5f39ed"
+      }
+    ]
+  },
+  "claim": "Module search and extraction, not complete reading."
+}

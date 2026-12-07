@@ -1,0 +1,123 @@
+{
+  "independentReview": {
+    "routePropOmissionIsCompensatedByProductionConsumer": true,
+    "routeCases": [
+      {
+        "type": "spreadsheet",
+        "format": "xlsx",
+        "received": {
+          "format": "xlsx",
+          "bytes": "ZmFrZS1ieXRlcw==",
+          "delimiter": "\t"
+        }
+      },
+      {
+        "type": "spreadsheet",
+        "format": "tsv",
+        "received": {
+          "format": "tsv",
+          "bytes": "ZmFrZS1ieXRlcw==",
+          "delimiter": "\t"
+        }
+      },
+      {
+        "type": "presentation",
+        "format": "pptx",
+        "received": {
+          "format": "pptx",
+          "bytes": "ZmFrZS1ieXRlcw=="
+        }
+      }
+    ],
+    "consumerRanges": {
+      "WorkbookEditor": [
+        [
+          181,
+          187
+        ],
+        [
+          189,
+          189
+        ],
+        [
+          190,
+          190
+        ],
+        [
+          191,
+          196
+        ]
+      ],
+      "PresentationEditor": [
+        [
+          100,
+          106
+        ],
+        [
+          108,
+          108
+        ],
+        [
+          109,
+          109
+        ]
+      ]
+    },
+    "actualSaveCallback": {
+      "accepted": true,
+      "dirty": false,
+      "syncState": "synced",
+      "backendWrites": 0,
+      "toasts": [
+        [
+          "Workbook saved to file",
+          "success",
+          1600
+        ]
+      ]
+    },
+    "referenceCaveat": "115009 K5PF.f reads artifactSessions.readHandoff. Its null guard is NOT evidence of Save semantics."
+  },
+  "issueId": "AUDIT261205-FE-034",
+  "hashes": {
+    "frontend/src.v2/lib/artifact-session-client.ts": "e141a0b42b59844c862f83982f5d04086f8b9c75e7d6228f73a1e4b5677c06f1",
+    "frontend/src.v2/editors/WorkbookEditor.tsx": "0fd93f1167a89241cc08bb5d49777a67d0cd45b490ba25c68d3ca6d8052a5aa9",
+    "frontend/src.v2/editors/PresentationEditor.tsx": "6c746374a9cfd2661d8075a2f0a51f244fe3b5121e6b530e63654f80a992a059",
+    "frontend/src.v2/panels/FileViewerPanel.tsx": "c8ed32e66d8e0cb0d8f1cbabbe694d22b5ba3d4224cc1f385de25e47a3ae525a",
+    "frontend/src.v2/App.tsx": "98c598b8e2ae274f0ed59016222018b0596074c910bd727b6584ad0fd4d01394",
+    "webview/assets/async/115009.af0b666579.js": "7dcab67716f67265a5cc0d9b7160a0a486f31b7b442b2650ad1514b570191880",
+    "frontend/src.v2/panels/file-viewer-extras.ts": "36398913dd58c51acb7e31d1bd4ba2801e6cea7bc6cf0abb14fdce2a23f9b3e7",
+    "frontend/src.v2/lib/artifact-editor-navigation.ts": "d4d3e8a241a2ef8f37de943421db3df641c13104dc221d2739fa858f3c945fe7"
+  },
+  "reference": {
+    "asarMember": "webview/assets/async/115009.af0b666579.js",
+    "artifactSessionsOffset": 180774,
+    "returnsNullWhenServiceUnavailable": ");async function f(e,t){let i=c.appServices?.artifactSessions;if(null==i)return null;let a=(0,m.watchSpaceAccount)(e,t.accoun"
+  },
+  "findings": {
+    "hasDesktopHostInWebMode": false,
+    "markSavedReturnedSyncedWithoutDiskWrite": true,
+    "backendWriteRequestsCount": 0,
+    "valueBeforeCloseAfterSave": 99,
+    "valueAfterCloseAndReopenFromFileViewer": 10,
+    "workbookCallsWriteWorkspaceFile": false,
+    "presentationCallsWriteWorkspaceFile": false,
+    "appJsxProps": {
+      "WorkbookEditor": [
+        "sessionId",
+        "filePath",
+        "title",
+        "initialCsvContent",
+        "onClose"
+      ],
+      "PresentationEditor": [
+        "sessionId",
+        "filePath",
+        "title",
+        "onClose"
+      ]
+    },
+    "viewerPassesStalePreviewContent": true
+  },
+  "limitations": "Production client and exact AST Save/route consumers run with memory boundaries; only App JSX is parsed as JSX prop evidence. No browser DOM, real disk writes, or Electron. Reference K5PF is handoff-read only, not Save."
+}

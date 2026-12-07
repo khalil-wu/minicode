@@ -12,6 +12,9 @@ import threading
 import time
 from typing import Any, Awaitable, BinaryIO, Callable, Protocol
 
+from .outgoing import OutgoingClosed, OutgoingMessageQueue
+from .request_serialization import REMOTE_SERIALIZATION_SCOPES, RequestSerializationClosed, RequestSerializationQueues as GlobalRequestSerializationQueues
+
 logger = logging.getLogger(__name__)
 _AFTER_RESPONSE_HOOKS: ContextVar[list[Callable[[], Awaitable[None] | None]] | None] = ContextVar(
     "_after_response_hooks",
@@ -21,6 +24,17 @@ _CURRENT_REQUEST_ID: ContextVar[str | int | None] = ContextVar(
     "_current_request_id",
     default=None,
 )
+
+_CURRENT_USER_VERIFICATION: ContextVar[tuple[Any, asyncio.Event] | None] = ContextVar(
+    "_current_user_verification", default=None,
+)
+USER_VERIFICATION_CANCELLABLE_METHODS = frozenset({
+    "userVerification/status", "userVerification/enroll", "userVerification/delete", "userVerification/verify",
+})
+_REQUIRED_CONTROL_PARAMS = USER_VERIFICATION_CANCELLABLE_METHODS | frozenset({
+    "userVerification/cancel", "remoteControl/pairing/start", "remoteControl/pairing/status",
+    "remoteControl/client/list", "remoteControl/client/revoke",
+})
 
 
 def current_request_id() -> str | int | None:
@@ -57,6 +71,18 @@ EXPERIMENTAL_RPC_METHODS: frozenset[str] = frozenset({
     "thread/prediction/request",
     "mcpServer/event/stream/start",
     "mcpServer/event/stream/stop",
+    "remoteControl/enable",
+    "remoteControl/disable",
+    "remoteControl/status/read",
+    "remoteControl/pairing/start",
+    "remoteControl/pairing/status",
+    "remoteControl/client/list",
+    "remoteControl/client/revoke",
+    "userVerification/status",
+    "userVerification/enroll",
+    "userVerification/verify",
+    "userVerification/delete",
+    "userVerification/cancel",
 })
 
 NON_1P_CODEX_ERROR_INFO_VARIANTS: tuple[str, ...] = (
@@ -712,6 +738,7 @@ class JsonRpcSession:
         *,
         on_disconnect: Callable[[], Awaitable[None] | None] | None = None,
         max_concurrent_requests: int = 256,
+        connection_origin: str | None = None,
     ) -> None:
         self._transport = transport
         self._on_disconnect = on_disconnect
@@ -719,8 +746,19 @@ class JsonRpcSession:
         self._request_handlers: dict[str, RequestHandler] = {}
         self._notification_handlers: dict[str, NotificationHandler] = {}
         self._experimental_methods: set[str] = set(EXPERIMENTAL_RPC_METHODS)
+        self._outgoing: OutgoingMessageQueue | None = None
+        self._owns_outgoing = False
+        self._request_serialization_queues: GlobalRequestSerializationQueues | None = None
+        self._remote_params_validator: Callable[[str, dict[str, Any]], Any] | None = None
+        self._serialized_active_tasks: set[asyncio.Task[Any]] = set()
         self._pending_outbound: dict[str, asyncio.Future[Any]] = {}
         self._inbound_tasks: set[asyncio.Task[None]] = set()
+        self._user_verification_requests: dict[tuple[type, str | int], set[asyncio.Event]] = {}
+        if connection_origin is None:
+            connection_origin = "stdio" if isinstance(transport, StdioJsonRpcTransport) else "websocket" if isinstance(transport, (FastAPIWebSocketTransport, WebSocketServerTransport)) else "inProcess"
+        if connection_origin not in {"stdio", "websocket", "remoteControl", "inProcess"}:
+            raise ValueError("Invalid app-server connection origin")
+        self._connection_origin = connection_origin
         self._gate = _ConnectionGate()
         self._counter = 0
         self._closed = False
@@ -736,6 +774,33 @@ class JsonRpcSession:
 
     def register_request(self, method: str, handler: RequestHandler) -> None:
         self._request_handlers[method] = handler
+
+    def configure_shared_dispatch(
+        self,
+        queues: GlobalRequestSerializationQueues,
+        outgoing: OutgoingMessageQueue,
+        remote_params_validator: Callable[[str, dict[str, Any]], Any],
+    ) -> None:
+        if self._outgoing is not None and self._outgoing is not outgoing:
+            raise RuntimeError("Session is already bound to another outgoing owner")
+        self._request_serialization_queues = queues
+        self._remote_params_validator = remote_params_validator
+        self._outgoing = outgoing
+        outgoing.bind(self, self._transport, disconnectable=isinstance(self._transport, (FastAPIWebSocketTransport, WebSocketServerTransport)), on_disconnect=self.close)
+
+    @property
+    def connection_origin(self) -> str:
+        return self._connection_origin
+
+    def user_verification_cancellation(self) -> asyncio.Event | None:
+        context = _CURRENT_USER_VERIFICATION.get()
+        return context[1] if context is not None and context[0] is self else None
+
+    def cancel_user_verification_request(self, request_id: str | int) -> None:
+        if type(request_id) not in {str, int}:
+            return
+        for cancellation in tuple(self._user_verification_requests.get((type(request_id), request_id), ())):
+            cancellation.set()
 
     def register_notification(self, method: str, handler: NotificationHandler) -> None:
         self._notification_handlers[method] = handler
@@ -804,7 +869,10 @@ class JsonRpcSession:
             "params": params or {},
             "emittedAtMs": int(time.time() * 1000),
         }
-        await self._transport.write_message(json.dumps(payload, ensure_ascii=False))
+        try:
+            await self._write_payload(payload)
+        except OutgoingClosed:
+            return
 
     def next_request_id(self) -> str:
         """Allocate the next outbound JSON-RPC server request id."""
@@ -827,12 +895,31 @@ class JsonRpcSession:
         self._pending_outbound[req_id] = future
         payload = {"jsonrpc": "2.0", "id": req_id, "method": method, "params": params or {}}
         try:
-            await self._transport.write_message(json.dumps(payload, ensure_ascii=False))
+            await self._write_payload(payload)
             return await asyncio.wait_for(future, timeout=timeout)
         finally:
             self._pending_outbound.pop(req_id, None)
             if not future.done():
                 future.cancel()
+
+    async def _write_payload(self, payload: dict[str, Any], *, wait_for_write: bool = False) -> asyncio.Future[None] | None:
+        if self._outgoing is None:
+            await self._transport.write_message(json.dumps(payload, ensure_ascii=False))
+            return None
+        permit = await self._outgoing.reserve()
+        try:
+            return permit.send(self, json.dumps(payload, ensure_ascii=False), wait_for_write=wait_for_write)
+        finally:
+            permit.release()
+
+    @staticmethod
+    def _response_payload(request_id: Any, result: Any, error: JsonRpcError | None) -> dict[str, Any]:
+        payload: dict[str, Any] = {"jsonrpc": "2.0", "id": request_id}
+        if error is not None:
+            payload["error"] = error.to_dict()
+        else:
+            payload["result"] = {} if result is None else result
+        return payload
 
     async def _send_response(
         self,
@@ -840,13 +927,53 @@ class JsonRpcSession:
         *,
         result: Any = None,
         error: JsonRpcError | None = None,
-    ) -> None:
-        payload: dict[str, Any] = {"jsonrpc": "2.0", "id": request_id}
-        if error is not None:
-            payload["error"] = error.to_dict()
-        else:
-            payload["result"] = {} if result is None else result
-        await self._transport.write_message(json.dumps(payload, ensure_ascii=False))
+        wait_for_write: bool = False,
+    ) -> asyncio.Future[None] | None:
+        if self._closed:
+            return None
+        try:
+            return await self._write_payload(self._response_payload(request_id, result, error), wait_for_write=wait_for_write)
+        except OutgoingClosed:
+            return None
+
+    async def _send_response_checked(
+        self,
+        request_id: Any,
+        result: Any,
+        check: Callable[[], None],
+        take_context: Callable[[], None],
+        *,
+        wait_for_write: bool = False,
+    ) -> tuple[asyncio.Future[None] | None, bool]:
+        if self._outgoing is None:
+            self._outgoing = OutgoingMessageQueue()
+            self._owns_outgoing = True
+            self._outgoing.bind(self, self._transport, disconnectable=isinstance(self._transport, (FastAPIWebSocketTransport, WebSocketServerTransport)), on_disconnect=self.close)
+        permit = None
+        try:
+            try:
+                permit = await self._outgoing.reserve()
+            finally:
+                take_context()
+            if self._closed:
+                return None, False
+            try:
+                checked = check()
+                if inspect.isawaitable(checked):
+                    if inspect.iscoroutine(checked):
+                        checked.close()
+                    raise TypeError("Verification guard must be synchronous and nonblocking")
+                error = None
+            except JsonRpcError as exc:
+                error = exc
+            payload = self._response_payload(request_id, result, error)
+            complete = permit.send(self, json.dumps(payload, ensure_ascii=False), wait_for_write=wait_for_write)
+            return complete, error is None
+        except OutgoingClosed:
+            return None, False
+        finally:
+            if permit is not None:
+                permit.release()
 
     def _resolve_outbound_response(self, message: dict[str, Any]) -> None:
         key = str(message.get("id"))
@@ -869,12 +996,17 @@ class JsonRpcSession:
         req_id = message["id"]
         method = str(message.get("method") or "")
         params = message.get("params")
+        if (method in _REQUIRED_CONTROL_PARAMS and not isinstance(params, dict)) or (
+            method == "remoteControl/status/read" and params is not None
+        ):
+            await self._send_response(req_id, error=JsonRpcError(INVALID_REQUEST, f"Invalid request: {method} params do not match the protocol"))
+            return
         if params is None:
             params = {}
         if not isinstance(params, dict):
             await self._send_response(
                 req_id,
-                error=JsonRpcError(INVALID_PARAMS, "Request params must be a JSON object"),
+                error=JsonRpcError(INVALID_REQUEST if method.startswith("remoteControl/") else INVALID_PARAMS, "Invalid request: Request params must be a JSON object" if method.startswith("remoteControl/") else "Request params must be a JSON object"),
             )
             return
 
@@ -920,16 +1052,78 @@ class JsonRpcSession:
             )
             return
 
+        serialization_lease = None
+        if self._request_serialization_queues is not None and method in REMOTE_SERIALIZATION_SCOPES:
+            try:
+                if self._remote_params_validator is not None:
+                    self._remote_params_validator(method.removeprefix("remoteControl/"), params)
+                key, shared_read = REMOTE_SERIALIZATION_SCOPES[method]
+                serialization_lease = await self._request_serialization_queues.acquire(self, key, shared_read)
+            except RequestSerializationClosed:
+                return
+            except JsonRpcError as exc:
+                await self._send_response(req_id, error=exc)
+                return
+            if self._closed:
+                serialization_lease.release()
+                return
+            self._serialized_active_tasks.add(asyncio.current_task())
+
+        def release_serialization() -> None:
+            if serialization_lease is not None:
+                serialization_lease.release()
+                self._serialized_active_tasks.discard(asyncio.current_task())
+
+        cancellation: asyncio.Event | None = None
+        verification_key: tuple[type, str | int] | None = None
+        if method in USER_VERIFICATION_CANCELLABLE_METHODS:
+            if type(req_id) not in {str, int} or type(req_id) is int and not -(1 << 63) <= req_id < (1 << 63):
+                await self._send_response(req_id, error=JsonRpcError(INVALID_REQUEST, "Invalid request: verification request id must be a string or integer"))
+                return
+            verification_key = (type(req_id), req_id)
+            cancellation = asyncio.Event()
+            self._user_verification_requests.setdefault(verification_key, set()).add(cancellation)
+
+        def release_verification() -> None:
+            if verification_key is not None:
+                requests = self._user_verification_requests.get(verification_key)
+                if requests is not None:
+                    requests.discard(cancellation)
+                    if not requests:
+                        self._user_verification_requests.pop(verification_key, None)
+
         hooks: list[Callable[[], Awaitable[None] | None]] = []
         token = _AFTER_RESPONSE_HOOKS.set(hooks)
         req_id_token = _CURRENT_REQUEST_ID.set(req_id)
+        verification_token = _CURRENT_USER_VERIFICATION.set((self, cancellation) if cancellation is not None else None)
         try:
             outcome = handler(params, self)
             if inspect.isawaitable(outcome):
                 outcome = await outcome
             if method == "initialize":
                 self.mark_initialize_completed()
-            await self._send_response(req_id, result=outcome)
+            if cancellation is not None:
+                from .user_verification import GuardedResponse, cancelled_error
+
+                if isinstance(outcome, GuardedResponse):
+                    result, check = outcome.payload, outcome.check
+                else:
+                    result = outcome
+
+                    def check() -> None:
+                        if self._closed or cancellation.is_set():
+                            raise cancelled_error()
+
+                write_complete, response_succeeded = await self._send_response_checked(req_id, result, check, release_verification, wait_for_write=bool(hooks))
+            else:
+                write_complete = await self._send_response(req_id, result=outcome, wait_for_write=bool(hooks))
+                response_succeeded = not hooks or self._outgoing is None or write_complete is not None
+            release_verification()
+            release_serialization()
+            if not response_succeeded:
+                return
+            if write_complete is not None:
+                await asyncio.shield(write_complete)
             for callback in hooks:
                 try:
                     await self._run_after_callback(callback)
@@ -943,6 +1137,9 @@ class JsonRpcSession:
             logger.exception("Unhandled error executing app-server method %s", method)
             await self._send_response(req_id, error=JsonRpcError(INTERNAL_ERROR, str(exc)))
         finally:
+            release_serialization()
+            release_verification()
+            _CURRENT_USER_VERIFICATION.reset(verification_token)
             _CURRENT_REQUEST_ID.reset(req_id_token)
             _AFTER_RESPONSE_HOOKS.reset(token)
 
@@ -1016,12 +1213,20 @@ class JsonRpcSession:
         if self._closed:
             return
         self._closed = True
+        if self._request_serialization_queues is not None:
+            self._request_serialization_queues.discard_connection(self)
+        if self._outgoing is not None:
+            await self._outgoing.detach_and_drain(self)
+        for requests in self._user_verification_requests.values():
+            for cancellation in requests:
+                cancellation.set()
+        self._user_verification_requests.clear()
         for fut in list(self._pending_outbound.values()):
             if not fut.done():
                 fut.set_exception(JsonRpcError(INTERNAL_ERROR, "Session closed"))
         self._pending_outbound.clear()
         for task in list(self._inbound_tasks):
-            if not task.done():
+            if not task.done() and task not in self._serialized_active_tasks:
                 task.cancel()
         if self._inbound_tasks:
             await asyncio.gather(*self._inbound_tasks, return_exceptions=True)
@@ -1030,3 +1235,5 @@ class JsonRpcSession:
             if inspect.isawaitable(res):
                 await res
         await self._transport.close()
+        if self._owns_outgoing and self._outgoing is not None:
+            await self._outgoing.aclose()

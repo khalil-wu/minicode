@@ -340,12 +340,15 @@ async def _handle_git_review_action(session, data, *, command, action, all_files
                 hunk_header=hunk_header,
             )
     except Exception as error:
+        if scope is not None:
+            identity["conversation_id"] = scope.conversation_id
         applied_targets = getattr(error, "applied_targets", [])
         status = "partial-success" if applied_targets else "stale-snapshot" if isinstance(error, StaleGitSnapshot) else "error"
         await _emit_git_error(session, command, error, scope=scope, identity=identity,
             extra={"status": status, "ok": False, "source": source, "snapshot_generation": generation,
                 "applied_targets": applied_targets})
         return True
+    identity["conversation_id"] = scope.conversation_id
     details = {**result, "source": source, "snapshot_generation": generation}
     if hunk_index is not None:
         details["hunk_index"] = hunk_index

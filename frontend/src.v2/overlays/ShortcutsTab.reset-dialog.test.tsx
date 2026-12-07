@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ShortcutsTab } from "./ShortcutsTab";
 import { useAppStore } from "../stores";
 import { DEFAULT_SHORTCUT_BINDINGS } from "../lib/keyboard-shortcuts";
+import * as shortcutCatalog from "../lib/keyboard-shortcuts";
 import { LS } from "../stores/shared-helpers";
 
 vi.mock("../desktop/runtime", async (load) => ({
@@ -39,6 +40,29 @@ const createToolbarHost = () => {
   document.body.append(host);
   return host;
 };
+
+it("hides unavailable shortcut sections while retaining available sections for an empty search result", () => {
+  // HEAD still has configure commands: simulate their environment availability
+  // without importing the working tree's newer shortcut taxonomy.
+  const desktopOnly = shortcutCatalog.isDesktopOnlyShortcut;
+  vi.spyOn(shortcutCatalog, "isDesktopOnlyShortcut").mockImplementation(action =>
+    shortcutCatalog.SETTINGS_SHORTCUT_DEFINITIONS.some(shortcut => shortcut.id === action && "group" in shortcut && shortcut.group === "configure") || desktopOnly(action));
+  const { container } = render(<ShortcutsTab active />);
+  const categories = screen.getByRole("group", { name: "快捷键分类" });
+  expect(within(categories).queryByTestId("shortcuts-group-tab-configure")).toBeNull();
+  const navigation = within(categories).getByTestId("shortcuts-group-tab-navigation");
+  expect(within(categories).getByTestId("shortcuts-group-tab-app")).toBeTruthy();
+
+  fireEvent.click(navigation);
+  const search = screen.getByRole("textbox", { name: "搜索快捷键" });
+  fireEvent.change(search, { target: { value: "no-such-shortcut-9fc824" } });
+  expect(navigation.getAttribute("aria-pressed")).toBe("true");
+  expect(within(categories).getByTestId("shortcuts-group-tab-app")).toBeTruthy();
+  expect(screen.getByText("没有匹配的快捷键。")).toBeTruthy();
+
+  fireEvent.change(search, { target: { value: "" } });
+  expect(container.querySelector('[data-shortcut-id="toggleChatFocus"]')).toBeTruthy();
+});
 
 it("keeps the reset confirmation dialog open with inline error on storage failure, supports Escape/cancel, and closes on direct retry success", async () => {
   const seededStorage = localStorage.getItem(LS.shortcutBindings);
@@ -171,7 +195,7 @@ it("W10CHK-09: hides desktop-shell-only shortcuts in Web mode while exposing the
   }
 });
 
-it("W10APP-12: exposes category filter tabs, recentChats preset, sendShortcutPreset, voiceDictationMode, and toggleChatFocus", async () => {
+it("W10APP-12: exposes category filter sections, recentChats preset, sendShortcutPreset, voiceDictationMode, and toggleChatFocus", async () => {
   const prevRuntime = window.__MINICODE_RUNTIME__;
   window.__MINICODE_RUNTIME__ = {
     desktop: {
@@ -186,13 +210,21 @@ it("W10APP-12: exposes category filter tabs, recentChats preset, sendShortcutPre
 
   try {
     const { container } = render(<ShortcutsTab active />);
+    const categories = screen.getByRole("group", { name: "快捷键分类" });
+    const panelsFilter = within(categories).getByTestId("shortcuts-group-tab-panels");
+    const allFilter = within(categories).getByTestId("shortcuts-group-tab-all");
+    expect(within(categories).getByRole("button", { pressed: true })).toBe(allFilter);
 
-    // toggleChatFocus is listed in Navigation and filtered out when selecting Panels tab
+    // toggleChatFocus is listed in Navigation and filtered out when selecting Panels.
     expect(container.querySelector('[data-shortcut-id="toggleChatFocus"]')).toBeTruthy();
-    fireEvent.click(screen.getByTestId("shortcuts-group-tab-panels"));
+    fireEvent.click(panelsFilter);
+    expect(within(categories).getByRole("button", { pressed: true })).toBe(panelsFilter);
+    expect(allFilter.getAttribute("aria-pressed")).toBe("false");
     expect(container.querySelector('[data-shortcut-id="toggleChatFocus"]')).toBeNull();
     expect(container.querySelector('[data-shortcut-id="openReviewTab"]')).toBeTruthy();
-    fireEvent.click(screen.getByTestId("shortcuts-group-tab-all"));
+    fireEvent.click(allFilter);
+    expect(within(categories).getByRole("button", { pressed: true })).toBe(allFilter);
+    expect(panelsFilter.getAttribute("aria-pressed")).toBe("false");
 
     // 3rd number preset recentChats persists
     const numBtn = await screen.findByRole("button", { name: /^数字快捷键，当前：/ });

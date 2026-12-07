@@ -425,7 +425,9 @@ async def _execute_agent(
     parse_verdict: Callable[[str], tuple[bool, str] | None],
 ) -> tuple[str, str, int]:
     get_tool = getattr(runtime.tool_registry, "get_tool", None)
-    task_tool = get_tool("task") if callable(get_tool) else None
+    from backend.tools.registry import get_task_tool_delegate
+
+    task_tool = get_task_tool_delegate(runtime.tool_registry)
     if task_tool is None or runtime.tool_context is None:
         return "", "Agent hook runtime is not bound to the task agent", 1
 
@@ -496,10 +498,25 @@ async def _execute_agent(
         run_context=replace(
             parent_run_context,
             hook_manager=empty_manager,
+            context_builder=hook_context_builder,
         ),
         approval_handler=None,
     )
     hook_tool_context.metadata["_tool_execution_context"] = hook_tool_context
+    hook_registry = runtime.tool_registry
+    if not callable(get_tool) or get_tool("task") is None:
+        from backend.tools.toolsets import ACTIVE_TOOLSET_POLICY_METADATA_KEY
+        from backend.tools.toolset_runtime import resolve_context_toolset_policy
+
+        hook_registry = runtime.tool_registry.fork()
+        hook_registry.register(task_tool, owner="agent_hook")
+        hook_tool_context.tool_registry = hook_registry
+        # A configured host hook uses the internal runner. The model's active
+        # directory may hide legacy task names; retain the session ceiling and
+        # live permission checks while admitting only this verifier operation.
+        hook_tool_context.metadata[ACTIVE_TOOLSET_POLICY_METADATA_KEY] = resolve_context_toolset_policy(
+            permission_context, metadata, prefer_active=False,
+        ).with_availability_filter(tools={"task"})
     tool_result: dict[str, Any] | None = None
 
     async def _consume_canonical_result() -> None:
@@ -508,7 +525,7 @@ async def _execute_agent(
             [ToolCallEvent(id=hook_tool_call_id, name="task", arguments=args)],
             ctx=hook_context_builder,
             state=hook_state,
-            tool_registry=runtime.tool_registry,
+            tool_registry=hook_registry,
             permission_checker=permission_checker,
             approval_handler=None,
             skill_manager=None,

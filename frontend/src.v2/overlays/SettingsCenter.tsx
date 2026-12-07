@@ -466,7 +466,11 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
     }
   }, [activeTab, pluginCount, settingsOpen, setActiveTab, skillCount, marketplaceCount, pluginsEnabled]);
   const navigationTab = settingsPanelTab(activeTab);
-  const activeTabMeta = tabs.find((tab) => tab.id === navigationTab)!;
+  const selectedTabMeta = tabs.find((tab) => tab.id === navigationTab);
+  const activeTabMeta = selectedTabMeta ?? tabs[0];
+  useEffect(() => {
+    if (settingsOpen && !selectedTabMeta) setActiveTab("general");
+  }, [settingsOpen, selectedTabMeta, setActiveTab]);
   const { hosts: settingsHosts = [], selectedHost, hostId: settingsHostId, selectHost: selectSettingsHost, loadHosts: loadSettingsHosts } = useSettingsHost(settingsOpen);
   const windowSettingsHost = currentSettingsHost();
   const isRemoteSettingsHost = Boolean(selectedHost && selectedHost.kind !== "local");

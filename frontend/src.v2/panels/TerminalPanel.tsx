@@ -11,6 +11,7 @@ import { useAppStore } from "../stores";
 import { useShallow } from "zustand/react/shallow";
 import { desktop, isDesktop, openExternal, ptyAckExit, ptyClear, ptyKill, ptyList, ptyResize, ptyRestart, ptySnapshot, ptySpawn, ptyWrite, type PtySession } from "../desktop/runtime";
 import type { TerminalSessionInfo } from "../stores/types";
+import { matchesTerminalSessionOwner } from "../stores/terminal-session-owner";
 import { commandResultSucceeded, sendClientCommand, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
 import { consumeTerminalLoginCommand, runTerminalLoginCommandEvent } from "../protocol/official-agents";
 import { consumeTerminalTask, RUN_TERMINAL_TASK_EVENT, type PendingWorkspaceTaskRequest } from "../lib/workspace-tasks";
@@ -363,6 +364,32 @@ export const terminalExitCodeLabel = (exitCode: unknown): string =>
     ? String(exitCode)
     : "unknown";
 
+export const resolveTerminalOwnerId = (state: {
+  conversationId: string | null;
+  workingDirectory: string;
+}): string | null => {
+  const activeConversationId = String(state.conversationId ?? "").trim();
+  if (activeConversationId) return activeConversationId;
+  const normalized = normalizeWorkspacePath(state.workingDirectory || "").trim();
+  // Workspace-scoped terminal without an active conversation uses empty string ""
+  // as conversation_id (never a fabricated "workspace:/path" ID) so backend
+  // command_scope & terminal handlers authorize via cwd / workspace_root.
+  return normalized ? "" : null;
+};
+
+const usesDesktopPtyForOwner = (owner: string | null | undefined): boolean =>
+  isDesktop() && typeof owner === "string" && owner.trim().length > 0;
+
+const terminalFeedbackBucketKey = (owner: string | null | undefined, workingDirectory: string): string => {
+  const trimmed = typeof owner === "string" ? owner.trim() : "";
+  if (trimmed) return trimmed;
+  if (owner === "") {
+    const normalized = normalizeWorkspaceRoot(workingDirectory);
+    return normalized ? `ws-feedback:${normalized}` : "ws-feedback";
+  }
+  return "";
+};
+
 const terminalFontFamily = (): string => {
   const state = useAppStore.getState();
   return themeTerminalFontFamily(state.appearanceThemes[state.resolvedTheme]?.fonts);
@@ -616,14 +643,22 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
   const webLineRef = useRef("");
   const mountedRef = useRef(true);
   const refreshSessionsRef = useRef<(options?: { preserveStatus?: boolean }) => Promise<void>>(async () => {});
-  const terminalSessions = useAppStore(useShallow((s) => s.terminalSessions
-    .filter((session) => session.conversationId === s.conversationId)));
+  const terminalSessions = useAppStore(useShallow((s) => {
+    const ownerId = resolveTerminalOwnerId(s);
+    if (ownerId === null) return [];
+    return s.terminalSessions.filter((session) => matchesTerminalSessionOwner(session, s));
+  }));
   const activeTerminalSessionId = useAppStore((s) => s.activeTerminalSessionId);
-  const conversationId = useAppStore((s) => s.conversationId);
+  const conversationId = useAppStore((s) => resolveTerminalOwnerId(s));
   const workingDirectory = useAppStore((s) => s.workingDirectory);
+  const backendConnected = useAppStore((s) => s.isConnected);
+  const terminalTransportReady = Boolean(isDesktop() && conversationId) || backendConnected;
   const resolvedTheme = useAppStore((s) => s.resolvedTheme);
-  const terminalSnapshots = useAppStore(useShallow((s) => Object.values(s.terminalSnapshots)
-    .filter((snapshot) => snapshot.conversationId === s.conversationId)));
+  const terminalSnapshots = useAppStore(useShallow((s) => {
+    const ownerId = resolveTerminalOwnerId(s);
+    if (ownerId === null) return [];
+    return Object.values(s.terminalSnapshots).filter((snapshot) => matchesTerminalSessionOwner(snapshot, s));
+  }));
   // The terminal only needs conversation identity for retiring orphaned
   // xterm views. Subscribing to the full conversation objects makes every
   // streamed message re-render this panel, even while it is hidden.
@@ -673,7 +708,11 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
   const statusMessage = statusNotice
     ? (statusNotice.kind === "raw" ? statusNotice.text : tr(statusNotice.key, statusNotice.values))
     : "";
-  const removalFeedback = useAppStore((s) => (s.conversationId ? s.terminalRemovalFeedbackByConversation[s.conversationId] ?? null : null));
+  const removalFeedback = useAppStore((s) => {
+    const ownerId = resolveTerminalOwnerId(s);
+    const bucket = terminalFeedbackBucketKey(ownerId, s.workingDirectory);
+    return bucket ? s.terminalRemovalFeedbackByConversation[bucket] ?? null : null;
+  });
   const removalMessage = removalFeedback
     ? (removalFeedback.messageKey ? tr(removalFeedback.messageKey, removalFeedback.messageValues) : removalFeedback.message)
     : "";
@@ -685,20 +724,26 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
   const awaitingTaskSessionRef = useRef<{ request: PendingWorkspaceTaskRequest; knownIds: Set<string> } | null>(null);
   const pendingTaskTimerRef = useRef<number | null>(null);
 
-  const activeSession = terminalSessions.find((session) => (
-    session.id === activeTerminalSessionId && session.conversationId === conversationId
-  )) ?? null;
+  const activeSession = conversationId === null ? null : (
+    terminalSessions.find((session) => (
+      session.id === activeTerminalSessionId && (session.conversationId ?? "") === conversationId
+    )) ?? null
+  );
   const visibleSplit = resolveVisibleSplitPanes(
     activeTerminalSessionId,
     splitSessionId,
     terminalSessions.map((session) => session.id),
   );
   const hasSplit = Boolean(visibleSplit.secondaryId);
-  const isCurrentConversation = (owner: string) => mountedRef.current
-    && useAppStore.getState().conversationId === owner;
+  const isCurrentConversation = (owner: string, workspaceRoot = workingDirectory) => {
+    const state = useAppStore.getState();
+    return mountedRef.current
+      && resolveTerminalOwnerId(state) === owner
+      && workspaceRootsEqual(state.workingDirectory, workspaceRoot);
+  };
 
   const removeMirroredTerminal = (sessionId: string, conversationOwner: string) => {
-    if (!isDesktop() || !conversationOwner) return;
+    if (!usesDesktopPtyForOwner(conversationOwner)) return;
     // The Electron process owns and kills the real PTY. The backend only owns
     // its reconnectable mirror, so delete that mirror through the existing
     // terminal.kill lifecycle after the local PTY has been removed. Without
@@ -804,41 +849,161 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
       const e = msg as {
         type?: string;
         session_id?: string;
+        pid?: number;
+        shell?: string;
+        cwd?: string;
+        is_alive?: boolean;
+        started_at?: number;
+        terminal_mode?: string;
         data?: string;
         start_cursor?: number;
         end_cursor?: number;
         output?: string;
+        output_chars?: number;
+        total_output_chars?: number;
+        output_start_cursor?: number;
+        output_end_cursor?: number;
+        truncated?: boolean;
+        error?: string;
         command?: string;
-        exit_code?: number;
+        exit_code?: number | null;
+        exit_signal?: number | string | null;
+        exited_at?: number;
+        cleanup_pending?: boolean;
+        cleanup_reason?: string;
         name?: string;
         args?: { command?: string };
         result_kind?: string;
         status?: string;
         summary?: string;
         conversation_id?: string;
+        workspace_root?: string;
+        sessions?: Array<{
+          session_id?: string;
+          pid?: number;
+          shell?: string;
+          cwd?: string;
+          is_alive?: boolean;
+          started_at?: number;
+          exit_code?: number | null;
+          exit_signal?: number | string | null;
+          exited_at?: number;
+          cleanup_pending?: boolean;
+          cleanup_reason?: string;
+          terminal_mode?: string;
+          conversation_id?: string;
+        }>;
       };
+      const storeState = useAppStore.getState();
       const eventOwner = e.conversation_id?.trim() || "";
-      const activeOwner = useAppStore.getState().conversationId || "";
-      if (
-        e.type?.startsWith("terminal.")
-        && (!eventOwner || !activeOwner || eventOwner !== activeOwner)
-      ) return;
+      const activeOwner = resolveTerminalOwnerId(storeState);
+      if (e.type?.startsWith("terminal.")) {
+        if (activeOwner === null || eventOwner !== activeOwner) return;
+        if (eventOwner === "" && (
+          typeof e.workspace_root !== "string"
+          || !e.workspace_root.trim()
+          || !workspaceRootsEqual(e.workspace_root, storeState.workingDirectory)
+        )) return;
+      }
       if (e.type === "terminal.output" && e.session_id && e.data) {
-        if (useAppStore.getState().terminatingTerminalSessions[e.session_id]) return;
+        if (storeState.terminatingTerminalSessions[e.session_id]) return;
         appendOutput(e.session_id, e.data, e.start_cursor, e.end_cursor, eventOwner);
       } else if (e.type === "terminal.output" && e.output != null) {
         fallbackIntroOnlyRef.current = false;
-        appendOutput("web-fallback", `${e.output}\r\n[exit ${terminalExitCodeLabel(e.exit_code)}]\r\n$ `);
+        appendOutput("web-fallback", `${e.output}\r\n[exit ${terminalExitCodeLabel(e.exit_code)}]\r\n$ `, undefined, undefined, eventOwner);
+      } else if (e.type === "terminal.created" && e.session_id && eventOwner === "") {
+        storeState.upsertTerminalSession({
+          id: e.session_id,
+          conversationId: "",
+          workspaceRoot: e.workspace_root,
+          pid: e.pid,
+          shell: e.shell ?? "",
+          cwd: e.cwd ?? storeState.workingDirectory ?? "",
+          status: "running",
+          createdAt: Date.now(),
+          terminalMode: e.terminal_mode === "pty" ? "pty" : "pipe",
+        });
+        storeState.setActiveTerminalSession(e.session_id);
       } else if (e.type === "terminal.exit" && e.session_id) {
-        if (useAppStore.getState().terminatingTerminalSessions[e.session_id]) return;
-        appendOutput(e.session_id, `\r\n[Process exited with code ${terminalExitCodeLabel(e.exit_code)}]\r\n`);
+        if (storeState.terminatingTerminalSessions[e.session_id]) return;
+        if (eventOwner === "") {
+          const current = storeState.terminalSessions.find((session) => session.id === e.session_id);
+          if (current && current.status !== "exited") {
+            storeState.upsertTerminalSession({
+              ...current,
+              status: "exited",
+              exitCode: e.exit_code,
+              exitSignal: e.exit_signal,
+              exitedAt: e.exited_at ?? Date.now(),
+            });
+          }
+        }
+        appendOutput(e.session_id, `\r\n[Process exited with code ${terminalExitCodeLabel(e.exit_code)}]\r\n`, undefined, undefined, eventOwner);
       } else if (e.type === "terminal.killed" && e.session_id) {
+        if (eventOwner === "") storeState.removeTerminalSession(e.session_id);
         deleteOutputBuffer(e.session_id);
         delete outputCursorRef.current[e.session_id];
         delete sessionShellProfileRef.current[e.session_id];
         disposeTerminalView(e.session_id);
       } else if (e.type === "terminal.list") {
+        if (eventOwner === "" && Array.isArray(e.sessions)) {
+          const sessions: TerminalSessionInfo[] = e.sessions
+            .filter((session) => (
+              typeof session.session_id === "string"
+              && session.session_id.length > 0
+              && (session.conversation_id ?? "").trim() === ""
+            ))
+            .map((session) => ({
+              id: session.session_id!,
+              conversationId: "",
+              workspaceRoot: e.workspace_root,
+              pid: session.pid,
+              shell: session.shell ?? "",
+              cwd: session.cwd ?? "",
+              status: session.is_alive === false ? "exited" : "running",
+              createdAt: session.started_at ? session.started_at * 1000 : undefined,
+              exitCode: session.exit_code,
+              exitSignal: session.exit_signal,
+              exitedAt: session.exited_at,
+              cleanupPending: session.cleanup_pending,
+              cleanupReason: session.cleanup_reason,
+              terminalMode: session.terminal_mode === "pty" ? "pty" : "pipe",
+            }));
+          storeState.setTerminalSessions(sessions);
+          for (const terminal of sessions) {
+            sendClientCommand({
+              type: "terminal.snapshot.request",
+              session_id: terminal.id,
+              conversation_id: "",
+              workspace_root: storeState.workingDirectory || undefined,
+            });
+          }
+        }
         if (mountedRef.current) setBooting(false);
+      } else if (e.type === "terminal.snapshot" && e.session_id && eventOwner === "") {
+        storeState.upsertTerminalSnapshot({
+          id: e.session_id,
+          conversationId: "",
+          workspaceRoot: e.workspace_root,
+          pid: e.pid,
+          shell: e.shell ?? "",
+          cwd: e.cwd ?? "",
+          status: e.is_alive === false ? "exited" : "running",
+          exitCode: e.exit_code,
+          exitSignal: e.exit_signal,
+          exitedAt: e.exited_at,
+          cleanupPending: e.cleanup_pending,
+          cleanupReason: e.cleanup_reason,
+          terminalMode: e.terminal_mode === "pty" ? "pty" : "pipe",
+          output: e.output ?? "",
+          outputChars: e.output_chars,
+          totalOutputChars: e.total_output_chars,
+          outputStartCursor: e.output_start_cursor,
+          outputEndCursor: e.output_end_cursor,
+          truncated: e.truncated,
+          capturedAt: Date.now(),
+          error: e.error,
+        });
       }
     });
 
@@ -873,8 +1038,17 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
     // restoreWorkbenchState has already projected the target conversation's
     // cached sessions and preferred terminal. Keep them visible until the
     // authoritative list for this owner arrives and reconciles the cache.
-    void refreshSessionsRef.current();
   }, [conversationId, workingDirectory]);
+
+  useEffect(() => {
+    if (!terminalTransportReady) {
+      refreshEpochRef.current += 1;
+      setBooting(true);
+      setLoadedConversationId(null);
+      return;
+    }
+    void refreshSessionsRef.current();
+  }, [conversationId, workingDirectory, terminalTransportReady]);
 
   useEffect(() => {
     onSplitChanged?.(hasSplit);
@@ -883,12 +1057,12 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
   useEffect(() => {
     const pending = pendingSplitCreationRef.current;
     if (!pending) return;
-    if (conversationId !== pending.ownerConversationId) {
+    if (conversationId === null || conversationId !== pending.ownerConversationId) {
       clearPendingSplitCreation();
       return;
     }
     const arrived = terminalSessions.find(
-      (session) => session.conversationId === pending.ownerConversationId
+      (session) => (session.conversationId ?? "") === pending.ownerConversationId
         && !pending.knownIds.has(session.id)
         && session.id !== pending.sourceSessionId,
     );
@@ -934,8 +1108,8 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
     prevLocaleRef.current = locale;
     if (!terminalReady || activeRef.current) return;
     const state = useAppStore.getState();
-    const owner = state.conversationId || "";
-    const view = terminalViewsRef.current.get(`fallback:${owner}`);
+    const owner = resolveTerminalOwnerId(state);
+    const view = terminalViewsRef.current.get(`fallback:${owner ?? ""}`);
     if (!view) return;
     if (fallbackIntroOnlyRef.current && hasOutputBuffer("web-fallback") && !webLineRef.current) {
       const nextIntro = `${tr("terminal.runner.intro")}\r\n$ `;
@@ -946,7 +1120,7 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
       writeViewOutputImmediate(view, nextIntro);
       return;
     }
-    if (!hasOutputBuffer("web-fallback") && state.conversationId && state.workingDirectory) {
+    if (!hasOutputBuffer("web-fallback") && owner !== null && state.workingDirectory) {
       cancelPendingViewWrites(view);
       view.term.reset();
       view.term.writeln(
@@ -1013,12 +1187,15 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
 
   useEffect(() => {
     const state = useAppStore.getState();
+    const resolveTaskOwner = (req: PendingWorkspaceTaskRequest) =>
+      req.conversationId || resolveTerminalOwnerId({ conversationId: null, workingDirectory: req.workspaceRoot }) || "";
     const isTaskOwnerCurrent = (req: PendingWorkspaceTaskRequest) => (
-      isCurrentConversation(req.conversationId)
+      isCurrentConversation(resolveTaskOwner(req))
       && Boolean(state.workingDirectory)
       && workspaceRootsEqual(state.workingDirectory, req.workspaceRoot)
     );
     const dispatchTaskToSession = (sessionId: string, req: PendingWorkspaceTaskRequest) => {
+      const taskOwner = resolveTaskOwner(req);
       const liveState = useAppStore.getState();
       if (liveState.activeTerminalSessionId !== sessionId) {
         liveState.setActiveTerminalSession(sessionId);
@@ -1030,7 +1207,7 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
         pendingTaskTimerRef.current = null;
         const latest = useAppStore.getState();
         if (
-          !isCurrentConversation(req.conversationId)
+          !isCurrentConversation(taskOwner)
           || !latest.workingDirectory
           || !workspaceRootsEqual(latest.workingDirectory, req.workspaceRoot)
         ) {
@@ -1038,7 +1215,7 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
           return;
         }
         const target = latest.terminalSessions.find(
-          (s) => s.id === sessionId && s.status === "running" && s.conversationId === req.conversationId,
+          (s) => s.id === sessionId && s.status === "running" && (s.conversationId ?? "") === taskOwner,
         );
         if (!target) return;
         writeToSession(sessionId, `${req.executionCommand}\r`);
@@ -1048,8 +1225,10 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
 
     const awaiting = awaitingTaskSessionRef.current;
     if (awaiting) {
+      const awaitingOwner = resolveTaskOwner(awaiting.request);
+      const currentOwner = resolveTerminalOwnerId(state);
       if (
-        (state.conversationId && state.conversationId !== awaiting.request.conversationId)
+        (currentOwner !== null && currentOwner !== awaitingOwner)
         || (state.workingDirectory && !workspaceRootsEqual(state.workingDirectory, awaiting.request.workspaceRoot))
       ) {
         appendOutputLog("Runtime", "info", `Cancelled stale task "${awaiting.request.label}" after workspace/conversation switch.`);
@@ -1057,7 +1236,7 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
       } else {
         const created = state.terminalSessions.find(
           (s) => s.status === "running"
-            && s.conversationId === awaiting.request.conversationId
+            && (s.conversationId ?? "") === awaitingOwner
             && !awaiting.knownIds.has(s.id),
         );
         if (created) {
@@ -1075,8 +1254,10 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
 
     const req = pendingTaskRequestRef.current;
     if (!req) return;
+    const reqOwner = resolveTaskOwner(req);
+    const activeOwner = resolveTerminalOwnerId(state);
     if (
-      (state.conversationId && state.conversationId !== req.conversationId)
+      (activeOwner !== null && activeOwner !== reqOwner)
       || (state.workingDirectory && !workspaceRootsEqual(state.workingDirectory, req.workspaceRoot))
     ) {
       appendOutputLog("Runtime", "info", `Cancelled stale task "${req.label}" after workspace/conversation switch.`);
@@ -1092,7 +1273,7 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
     // task-owned terminal session at the task's declared cwd/workspace root.
     pendingTaskRequestRef.current = null;
     const knownIds = new Set(state.terminalSessions.map((s) => s.id));
-    if (!isDesktop()) {
+    if (!usesDesktopPtyForOwner(reqOwner)) {
       awaitingTaskSessionRef.current = { request: req, knownIds };
     }
     autoCreateAttemptedRef.current = true;
@@ -1104,7 +1285,7 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
       if (!createdId) return;
       const latest = useAppStore.getState();
       if (
-        !isCurrentConversation(req.conversationId)
+        !isCurrentConversation(reqOwner)
         || !latest.workingDirectory
         || !workspaceRootsEqual(latest.workingDirectory, req.workspaceRoot)
       ) {
@@ -1119,13 +1300,13 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
     const cmd = pendingLoginCommandRef.current;
     if (!cmd) return;
     const state = useAppStore.getState();
-    const owner = state.conversationId || "";
-    if (!isDesktop() || !owner || !state.workingDirectory) return;
+    const owner = resolveTerminalOwnerId(state);
+    if (!isDesktop() || owner === null || !state.workingDirectory) return;
     if (!visible || !terminalReady || booting || loadedConversationId !== conversationId) return;
     const runningSession = (state.activeTerminalSessionId
-      ? state.terminalSessions.find(s => s.id === state.activeTerminalSessionId && s.status === "running" && s.conversationId === owner)
+      ? state.terminalSessions.find(s => s.id === state.activeTerminalSessionId && s.status === "running" && (s.conversationId ?? "") === owner)
       : undefined)
-      ?? state.terminalSessions.find(s => s.status === "running" && s.conversationId === owner);
+      ?? state.terminalSessions.find(s => s.status === "running" && (s.conversationId ?? "") === owner);
     if (!runningSession) {
       if (!creatingRef.current && termRef.current) {
         autoCreateAttemptedRef.current = true;
@@ -1166,18 +1347,20 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
 
   const refreshSessions = async (options?: { preserveStatus?: boolean }) => {
     const refreshEpoch = ++refreshEpochRef.current;
-    const ownerConversationId = useAppStore.getState().conversationId || "";
-    const isCurrent = () => isCurrentConversation(ownerConversationId) && refreshEpoch === refreshEpochRef.current;
+    const initialState = useAppStore.getState();
+    const ownerConversationId = resolveTerminalOwnerId(initialState);
+    const ownerWorkspaceRoot = initialState.workingDirectory;
+    const isCurrent = () => ownerConversationId !== null && isCurrentConversation(ownerConversationId, ownerWorkspaceRoot) && refreshEpoch === refreshEpochRef.current;
     setBooting(true);
     setLoadedConversationId(null);
     if (!options?.preserveStatus) setStatusNotice(null);
     try {
-      if (!ownerConversationId) {
+      if (ownerConversationId === null) {
         useAppStore.getState().setTerminalSessions([]);
         setStatusNotice(keyNotice("terminal.status.selectConversationToOpen"));
         return;
       }
-      if (isDesktop()) {
+      if (usesDesktopPtyForOwner(ownerConversationId)) {
         const listedSessions = await ptyList(ownerConversationId);
         const sessions = (await Promise.all(listedSessions.map((session) => (
           ptySnapshot(session.sessionId, ownerConversationId, TERMINAL_OUTPUT_BUFFER_CHARS)
@@ -1215,11 +1398,12 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
           terminalMode: "pty",
         }));
         useAppStore.getState().setTerminalSessions(normalized);
-        const existingFeedback = useAppStore.getState().terminalRemovalFeedbackByConversation[ownerConversationId];
+        const feedbackKey = terminalFeedbackBucketKey(ownerConversationId, useAppStore.getState().workingDirectory);
+        const existingFeedback = feedbackKey ? useAppStore.getState().terminalRemovalFeedbackByConversation[feedbackKey] : undefined;
         if (existingFeedback
           && !terminating[existingFeedback.sessionId]
           && !visibleSessions.some((session) => session.sessionId === existingFeedback.sessionId)) {
-          useAppStore.getState().setTerminalRemovalFeedback(ownerConversationId, null);
+          useAppStore.getState().setTerminalRemovalFeedback(feedbackKey, null);
         }
         redrawActiveSession();
       } else {
@@ -1227,7 +1411,7 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
           {
             type: "terminal.list",
             conversation_id: ownerConversationId,
-            workspace_root: useAppStore.getState().workingDirectory || undefined,
+            workspace_root: ownerWorkspaceRoot || undefined,
           },
           "terminal.list",
         );
@@ -1251,24 +1435,25 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
     options?: { cwd?: string; sessionKind?: "user" | "task"; taskLabel?: string },
   ): Promise<string | null> => {
     if (creatingRef.current) return null;
-    const ownerConversationId = useAppStore.getState().conversationId || "";
-    if (!ownerConversationId) {
+    const initialState = useAppStore.getState();
+    const ownerConversationId = resolveTerminalOwnerId(initialState);
+    if (ownerConversationId === null) {
       setStatusNotice(keyNotice("terminal.status.selectConversationToOpen"));
       return null;
     }
-    const workspaceRoot = useAppStore.getState().workingDirectory;
+    const workspaceRoot = initialState.workingDirectory;
     if (!workspaceRoot) {
       setStatusNotice(keyNotice("terminal.status.openWorkspaceFirst"));
       return null;
     }
     const cwd = options?.cwd || workspaceRoot;
-    const isCurrent = () => isCurrentConversation(ownerConversationId)
+    const isCurrent = () => isCurrentConversation(ownerConversationId, workspaceRoot)
       && workspaceRootsEqual(useAppStore.getState().workingDirectory, workspaceRoot);
     creatingRef.current = true;
     setAutoCreating(true);
     setStatusNotice(null);
     try {
-      if (isDesktop()) {
+      if (usesDesktopPtyForOwner(ownerConversationId)) {
         const requestedProfile = shellProfile?.trim() || "";
         const session: PtySession | null = requestedProfile
           ? await ptySpawn(cwd, ownerConversationId, { shellProfile: requestedProfile })
@@ -1354,17 +1539,19 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
   const killSession = async (sessionId: string): Promise<boolean> => {
     const storeState = useAppStore.getState();
     if (storeState.terminatingTerminalSessions[sessionId]) return false;
-    const owner = storeState.conversationId || "";
+    const owner = resolveTerminalOwnerId(storeState);
+    const feedbackKey = terminalFeedbackBucketKey(owner, storeState.workingDirectory);
     const translateLive = () => (mountedRef.current ? trRef.current : translateApp);
-    storeState.setTerminalRemovalFeedback(owner, null);
-    if (isDesktop()) {
-      const session = storeState.terminalSessions.find((item) => item.id === sessionId);
-      if (!session?.conversationId) return false;
+    if (feedbackKey) storeState.setTerminalRemovalFeedback(feedbackKey, null);
+    const session = storeState.terminalSessions.find((item) => item.id === sessionId);
+    if (!session || !matchesTerminalSessionOwner(session, storeState)) return false;
+    const workspaceRoot = session.workspaceRoot || storeState.workingDirectory;
+    if (session && usesDesktopPtyForOwner(session.conversationId)) {
       storeState.markTerminalSessionTerminating(sessionId, session.conversationId);
       setStatusNotice(null);
       // Remove the tab immediately on the UI thread; keep xterm disposal and
       // backend mirror cleanup pending until the background process-group kill settles.
-      if (useAppStore.getState().conversationId === owner) {
+      if (resolveTerminalOwnerId(useAppStore.getState()) === owner) {
         useAppStore.getState().removeTerminalSession(sessionId);
       }
       void (async () => {
@@ -1381,7 +1568,7 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
               messageKey: "未能确认终端已删除，请重试。",
               hostLocation,
             });
-            if (mountedRef.current && useAppStore.getState().conversationId === session.conversationId) {
+            if (mountedRef.current && resolveTerminalOwnerId(useAppStore.getState()) === session.conversationId) {
               await refreshSessionsRef.current();
             }
             return;
@@ -1406,8 +1593,9 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
       })();
       return true;
     }
-    const targetOwner = owner || storeState.terminalSessions.find((item) => item.id === sessionId)?.conversationId || "";
-    if (targetOwner) storeState.markTerminalSessionTerminating(sessionId, targetOwner);
+    const targetOwner = session?.conversationId ?? owner ?? "";
+    const terminatingBucket = terminalFeedbackBucketKey(targetOwner, storeState.workingDirectory);
+    if (terminatingBucket) storeState.markTerminalSessionTerminating(sessionId, terminatingBucket);
     try {
       const state = useAppStore.getState();
       try {
@@ -1415,36 +1603,40 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
           {
             type: "terminal.kill",
             session_id: sessionId,
-            conversation_id: state.conversationId || undefined,
-            workspace_root: state.workingDirectory || undefined,
+            conversation_id: targetOwner,
+            workspace_root: workspaceRoot || undefined,
           },
           "terminal.kill",
         );
         if (!commandResultSucceeded(result)) {
-          useAppStore.getState().setTerminalRemovalFeedback(owner, result.message
-            ? {
-              sessionId,
-              message: result.message,
-              hostLocation,
-            }
-            : {
-              sessionId,
-              message: translateLive()("terminal.status.stopFailed"),
-              messageKey: "terminal.status.stopFailed",
-              hostLocation,
-            });
+          if (feedbackKey) {
+            useAppStore.getState().setTerminalRemovalFeedback(feedbackKey, result.message
+              ? {
+                sessionId,
+                message: result.message,
+                hostLocation,
+              }
+              : {
+                sessionId,
+                message: translateLive()("terminal.status.stopFailed"),
+                messageKey: "terminal.status.stopFailed",
+                hostLocation,
+              });
+          }
           return false;
         }
         return true;
       } catch (error) {
         const values = { error: String(error) };
-        useAppStore.getState().setTerminalRemovalFeedback(owner, {
-          sessionId,
-          message: translateLive()("terminal.status.stopFailedWithError", values),
-          messageKey: "terminal.status.stopFailedWithError",
-          messageValues: values,
-          hostLocation,
-        });
+        if (feedbackKey) {
+          useAppStore.getState().setTerminalRemovalFeedback(feedbackKey, {
+            sessionId,
+            message: translateLive()("terminal.status.stopFailedWithError", values),
+            messageKey: "terminal.status.stopFailedWithError",
+            messageValues: values,
+            hostLocation,
+          });
+        }
         return false;
       }
     } finally {
@@ -1455,22 +1647,23 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
   const restartSession = async (sessionId: string) => {
     const state = useAppStore.getState();
     const session = state.terminalSessions.find((item) => item.id === sessionId);
-    if (!session?.conversationId) return;
+    if (!session || !matchesTerminalSessionOwner(session, state)) return;
+    const workspaceRoot = session.workspaceRoot || state.workingDirectory;
     const owner = session.conversationId;
     setStatusNotice(null);
     try {
-      if (!isDesktop()) {
+      if (!usesDesktopPtyForOwner(owner)) {
         const result = await sendClientCommandAwaitResult(
           {
             type: "terminal.restart",
             session_id: sessionId,
             conversation_id: owner,
-            workspace_root: state.workingDirectory || undefined,
+            workspace_root: workspaceRoot || undefined,
           },
           "terminal.restart",
         );
         if (!commandResultSucceeded(result)) {
-          if (isCurrentConversation(owner)) setStatusNotice(rawOrKeyNotice(result.message, "terminal.status.restartFailed"));
+          if (isCurrentConversation(owner, workspaceRoot)) setStatusNotice(rawOrKeyNotice(result.message, "terminal.status.restartFailed"));
           return;
         }
         deleteOutputBuffer(sessionId);
@@ -1488,7 +1681,7 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
           ) => Promise<PtySession | null>)(sessionId, owner, { shellProfile: rememberedProfile })
         : await ptyRestart(sessionId, owner);
       if (!replacement) {
-        if (isCurrentConversation(owner)) setStatusNotice(keyNotice("terminal.status.restartFailedCreateNew"));
+        if (isCurrentConversation(owner, workspaceRoot)) setStatusNotice(keyNotice("terminal.status.restartFailedCreateNew"));
         return;
       }
       deleteOutputBuffer(sessionId);
@@ -1507,13 +1700,13 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
         createdAt: Date.now(),
         terminalMode: "pty",
       };
-      if (!isCurrentConversation(owner)) return;
+      if (!isCurrentConversation(owner, workspaceRoot)) return;
       const store = useAppStore.getState();
       store.removeTerminalSession(sessionId);
       store.upsertTerminalSession(terminalSession);
       store.setActiveTerminalSession(terminalSession.id);
     } catch (error) {
-      if (isCurrentConversation(owner)) setStatusNotice(keyNotice("terminal.status.restartFailedWithError", { error: String(error) }));
+      if (isCurrentConversation(owner, workspaceRoot)) setStatusNotice(keyNotice("terminal.status.restartFailedWithError", { error: String(error) }));
     }
   };
 
@@ -1689,7 +1882,7 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
 
   const appendOutput = (
     sessionId: string, data: string, startCursor?: number, endCursor?: number,
-    owner = useAppStore.getState().conversationId || "",
+    owner = resolveTerminalOwnerId(useAppStore.getState()) || "",
   ) => {
     let appendedData = data;
     let missingOutput = false;
@@ -1729,7 +1922,8 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
 
   const runWebFallbackCommand = (command: string) => {
     const state = useAppStore.getState();
-    if (!state.conversationId) {
+    const fallbackOwner = resolveTerminalOwnerId(state);
+    if (fallbackOwner === null) {
       setStatusNotice(keyNotice("terminal.status.selectConversationToRun"));
       return;
     }
@@ -1740,15 +1934,15 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
     fallbackIntroOnlyRef.current = false;
     const trimmed = command.trim();
     if (!trimmed) {
-      appendOutput("web-fallback", "\r\n$ ");
+      appendOutput("web-fallback", "\r\n$ ", undefined, undefined, fallbackOwner);
       return;
     }
-    appendOutput("web-fallback", "\r\n");
+    appendOutput("web-fallback", "\r\n", undefined, undefined, fallbackOwner);
     sendClientCommand({
       type: "terminal.exec",
       command: trimmed,
       cwd: state.workingDirectory || undefined,
-      conversation_id: state.conversationId,
+      conversation_id: fallbackOwner,
       workspace_root: state.workingDirectory || undefined,
     });
   };
@@ -2058,7 +2252,7 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
         } else {
           applySnapshotToView(key, runnerOutput);
         }
-      } else if (!state.conversationId || !state.workingDirectory) {
+      } else if (resolveTerminalOwnerId(state) === null || !state.workingDirectory) {
         cancelPendingViewWrites(view);
         view.term.reset();
       } else {
@@ -2092,10 +2286,10 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
     if (!containerRef.current) return;
     const state = useAppStore.getState();
     if (fonts !== state.appearanceThemes[state.resolvedTheme]?.fonts) return;
-    const owner = state.conversationId || "";
+    const owner = resolveTerminalOwnerId(state) || "";
     const sessionId = activeRef.current;
     const key = sessionId || `fallback:${owner}`;
-    const ownerSessionIds = state.terminalSessions.filter((item) => item.conversationId === owner).map((item) => item.id);
+    const ownerSessionIds = state.terminalSessions.filter((item) => matchesTerminalSessionOwner(item, state)).map((item) => item.id);
     const { secondaryId } = resolveVisibleSplitPanes(sessionId, splitSessionRef.current, ownerSessionIds);
 
     ensureSessionView(owner, sessionId, modules, state, true);
@@ -2125,7 +2319,7 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
     for (const snapshot of terminalSnapshots) {
       // Electron snapshots own PTY hydration; the backend mirror has a
       // separate lifetime and must not replace its authoritative scrollback.
-      if (isDesktop() && snapshot.terminalMode === "pty") continue;
+      if (usesDesktopPtyForOwner(snapshot.conversationId) && snapshot.terminalMode === "pty") continue;
       if (snapshot.error) continue;
       const current = readOutputBuffer(snapshot.id);
       const merged = mergeTerminalOutputByCursor(
@@ -2152,6 +2346,7 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
 
   useEffect(() => {
     const owners = new Set(conversationIdsKey ? conversationIdsKey.split("\0") : []);
+    owners.add("");
     for (const [key, view] of terminalViewsRef.current) {
       if (view.owner !== conversationId && !owners.has(view.owner)) {
         disposeTerminalView(key);
@@ -2163,12 +2358,13 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
   }, [conversationIdsKey, conversationId]);
 
   const writeToSession = (sessionId: string, data: string) => {
-    const session = useAppStore.getState().terminalSessions.find((item) => item.id === sessionId);
+    const state = useAppStore.getState();
+    const session = state.terminalSessions.find((item) => item.id === sessionId && matchesTerminalSessionOwner(item, state));
     if (!session || session.status === "exited") {
       setStatusNotice(keyNotice("terminal.status.sessionStopped"));
       return;
     }
-    if (isDesktop()) {
+    if (usesDesktopPtyForOwner(session.conversationId)) {
       void Promise.resolve(ptyWrite(sessionId, data, session.conversationId)).then((written) => {
         if (written === false && isCurrentConversation(session.conversationId)) {
           setStatusNotice(keyNotice("terminal.status.inputNotWritten"));
@@ -2184,7 +2380,7 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
       session_id: sessionId,
       data,
       conversation_id: session.conversationId,
-      workspace_root: useAppStore.getState().workingDirectory || undefined,
+      workspace_root: session.workspaceRoot || state.workingDirectory || undefined,
     });
   };
 
@@ -2194,7 +2390,7 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
     const state = useAppStore.getState();
     const sessionId = activeRef.current;
     if (sessionId !== state.activeTerminalSessionId) return;
-    const owner = state.conversationId || "";
+    const owner = resolveTerminalOwnerId(state) || "";
     const fallbackKey = `fallback:${owner}`;
     for (const [viewKey, view] of terminalViewsRef.current) {
       if (view.owner !== owner || view.host.hidden) continue;
@@ -2203,7 +2399,7 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
         fitTerminalPreservingSelection(view.term, view.fit);
         continue;
       }
-      const session = state.terminalSessions.find(item => item.id === viewKey && item.conversationId === owner);
+      const session = state.terminalSessions.find(item => item.id === viewKey && matchesTerminalSessionOwner(item, state));
       if (!session || state.terminatingTerminalSessions[viewKey]) continue;
       fitTerminalPreservingSelection(view.term, view.fit);
       if (session.status === "running") resizeSession(session, view);
@@ -2211,6 +2407,9 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
   };
 
   const resizeSession = (session: TerminalSessionInfo, view: TerminalView) => {
+    const initialState = useAppStore.getState();
+    if (!matchesTerminalSessionOwner(session, initialState)) return;
+    const workspaceRoot = session.workspaceRoot || initialState.workingDirectory;
     const { cols, rows } = view.term;
     if (!Number.isSafeInteger(cols) || !Number.isSafeInteger(rows) || cols <= 0 || rows <= 0) return;
     const previous = view.requestedSize;
@@ -2224,14 +2423,14 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
       view.requestedSize = undefined;
       const state = useAppStore.getState();
       const current = state.terminalSessions.find(item => item.id === session.id && item.conversationId === session.conversationId);
-      if (isCurrentConversation(session.conversationId) && visibleRef.current && state.activeTerminalSessionId === session.id
+      if (isCurrentConversation(session.conversationId, workspaceRoot) && visibleRef.current && state.activeTerminalSessionId === session.id
         && activeRef.current === session.id && termRef.current === view.term && current?.pid === session.pid
         && current?.status === "running" && !state.terminatingTerminalSessions[session.id]) {
         setStatusNotice(keyNotice("terminal.status.resizeFailedWithError", { error: String(error) }));
       }
     };
     try {
-      if (isDesktop()) {
+      if (usesDesktopPtyForOwner(session.conversationId)) {
         void Promise.resolve(ptyResize(session.id, cols, rows, session.conversationId)).catch(failed);
       } else if (!sendClientCommand({
         type: "terminal.resize",
@@ -2239,7 +2438,7 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
         cols,
         rows,
         conversation_id: session.conversationId,
-        workspace_root: useAppStore.getState().workingDirectory || undefined,
+        workspace_root: workspaceRoot || undefined,
       })) view.requestedSize = undefined;
     } catch (error) {
       failed(error);
@@ -2249,7 +2448,7 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
   const copyTerminalSelection = async (term = termRef.current, overrideText?: string) => {
     const text = overrideText ?? term?.getSelection?.() ?? "";
     if (!text) return;
-    const owner = useAppStore.getState().conversationId || "";
+    const owner = resolveTerminalOwnerId(useAppStore.getState()) || "";
     try {
       await navigator.clipboard.writeText(text);
     } catch (error) {
@@ -2263,6 +2462,7 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
     const state = useAppStore.getState();
     const sessionId = targetSessionId ?? state.activeTerminalSessionId;
     const session = state.terminalSessions.find((item) => item.id === sessionId);
+    if (session && !matchesTerminalSessionOwner(session, state)) return;
     if (!sessionId || !session) {
       webLineRef.current = "";
       fallbackIntroOnlyRef.current = false;
@@ -2270,7 +2470,7 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
       if (hasOutputBuffer("web-fallback")) {
         setOutputBufferText("web-fallback", "$ ");
         termRef.current?.write("$ ");
-        const fallback = terminalViewsRef.current.get(`fallback:${state.conversationId || ""}`);
+        const fallback = terminalViewsRef.current.get(`fallback:${resolveTerminalOwnerId(state) || ""}`);
         if (fallback) {
           cancelPendingViewWrites(fallback);
           fallback.outputBuffer.replace("$ ");
@@ -2280,13 +2480,14 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
       return;
     }
 
+    const workspaceRoot = session.workspaceRoot || state.workingDirectory;
     setStatusNotice(null);
     try {
       let clearCursor: number;
-      if (isDesktop()) {
+      if (usesDesktopPtyForOwner(session.conversationId)) {
         const result = await ptyClear(session.id, session.conversationId);
         if (!result.cleared) {
-          if (isCurrentConversation(session.conversationId)) {
+          if (isCurrentConversation(session.conversationId, workspaceRoot)) {
             setStatusNotice(keyNotice("terminal.status.clearNotOwned"));
             await refreshSessionsRef.current({ preserveStatus: true });
           }
@@ -2300,7 +2501,7 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
             type: "terminal.clear",
             session_id: session.id,
             conversation_id: session.conversationId,
-            workspace_root: state.workingDirectory || undefined,
+            workspace_root: workspaceRoot || undefined,
           },
           { silent: true },
         );
@@ -2310,12 +2511,12 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
             type: "terminal.clear",
             session_id: session.id,
             conversation_id: session.conversationId,
-            workspace_root: state.workingDirectory || undefined,
+            workspace_root: workspaceRoot || undefined,
           },
           "terminal.clear",
         );
         if (!commandResultSucceeded(result)) {
-          if (isCurrentConversation(session.conversationId)) {
+          if (isCurrentConversation(session.conversationId, workspaceRoot)) {
             setStatusNotice(rawOrKeyNotice(result.message, "terminal.status.clearFailed"));
           }
           return;
@@ -2329,7 +2530,7 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
       );
       setOutputBufferText(session.id, merged.output);
       outputCursorRef.current[session.id] = merged.endCursor ?? clearCursor;
-      if (!isCurrentConversation(session.conversationId)) return;
+      if (!isCurrentConversation(session.conversationId, workspaceRoot)) return;
       const view = terminalViewsRef.current.get(session.id);
       if (view) {
         cancelPendingViewWrites(view);
@@ -2342,6 +2543,7 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
       state.upsertTerminalSnapshot({
         id: session.id,
         conversationId: session.conversationId,
+        workspaceRoot: session.workspaceRoot,
         pid: session.pid,
         shell: session.shell,
         cwd: session.cwd,
@@ -2367,7 +2569,7 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
         view.term.focus?.();
       }
     } catch (error) {
-      if (isCurrentConversation(session.conversationId)) {
+      if (isCurrentConversation(session.conversationId, workspaceRoot)) {
         setStatusNotice(keyNotice("terminal.status.clearFailedWithError", { error: String(error) }));
       }
     }
@@ -2420,13 +2622,13 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
 
   const closeSession = async (id: string): Promise<boolean> => {
     const state = useAppStore.getState();
-    const owner = state.conversationId || "";
+    const owner = resolveTerminalOwnerId(state);
     const wasActive = state.activeTerminalSessionId === id;
     autoCreateAttemptedRef.current = true;
     const removed = await killSession(id);
-    if (!removed || !isCurrentConversation(owner)) return removed;
+    if (!removed || owner === null || !isCurrentConversation(owner)) return removed;
     onTabClosed?.(id, wasActive);
-    if (!useAppStore.getState().terminalSessions.some(session => session.conversationId === owner && session.id !== id)) onLastTabClosed?.();
+    if (!useAppStore.getState().terminalSessions.some(session => (session.conversationId ?? "") === owner && session.id !== id)) onLastTabClosed?.();
     return true;
   };
 
@@ -2438,16 +2640,16 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
 
   const splitActiveTerminal = async () => {
     const state = useAppStore.getState();
-    const owner = state.conversationId || "";
+    const owner = resolveTerminalOwnerId(state);
     const curActive = state.activeTerminalSessionId;
     if (curActive) {
       splitSessionRef.current = curActive;
       setSplitSessionId(curActive);
-      if (!isDesktop() && owner) {
+      if (!usesDesktopPtyForOwner(owner) && owner !== null) {
         clearPendingSplitCreation();
         const knownIds = new Set(
           state.terminalSessions
-            .filter((item) => item.conversationId === owner)
+            .filter((item) => (item.conversationId ?? "") === owner)
             .map((item) => item.id),
         );
         const timerId = window.setTimeout(() => {
@@ -2481,7 +2683,7 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
       useAppStore.getState().activeTerminalSessionId,
       splitSessionRef.current,
       useAppStore.getState().terminalSessions
-        .filter((item) => item.conversationId === useAppStore.getState().conversationId)
+        .filter((item) => item.conversationId === resolveTerminalOwnerId(useAppStore.getState()))
         .map((item) => item.id),
     ).secondaryId),
   }));
@@ -2606,7 +2808,7 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
     const state = useAppStore.getState();
     const resolvedId = targetSessionId ?? state.activeTerminalSessionId;
     const session = resolvedId
-      ? state.terminalSessions.find((item) => item.id === resolvedId && item.conversationId === state.conversationId)
+      ? state.terminalSessions.find((item) => item.id === resolvedId && item.conversationId === resolveTerminalOwnerId(state))
       : null;
     if (!session || session.status !== "running") return;
     const cmd = formatShellChangeDirectoryCommand(session.shell, targetRoot, desktopPlatform);
@@ -2643,7 +2845,7 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
     session: TerminalSessionInfo | null;
   } => {
     const state = useAppStore.getState();
-    const owner = state.conversationId || "";
+    const owner = resolveTerminalOwnerId(state) || "";
     const hostEl = target instanceof Element
       ? target.closest<HTMLElement>("[data-terminal-session]")
       : null;
@@ -2651,7 +2853,7 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
     const view = terminalViewsRef.current.get(key);
     const resolvedSessionId = key.startsWith("fallback:") ? null : key;
     const session = resolvedSessionId
-      ? state.terminalSessions.find((item) => item.id === resolvedSessionId && item.conversationId === owner) ?? null
+      ? state.terminalSessions.find((item) => item.id === resolvedSessionId && matchesTerminalSessionOwner(item, state)) ?? null
       : null;
     return { viewKey: key, sessionId: resolvedSessionId, view, session };
   };
@@ -2700,7 +2902,7 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
 
   const contextMenuItems = useMemo<ContextMenuItem[]>(() => {
     if (!contextMenu) return [];
-    const owner = useAppStore.getState().conversationId || "";
+    const owner = resolveTerminalOwnerId(useAppStore.getState()) || "";
     const targetView = terminalViewsRef.current.get(contextMenu.viewKey);
     const targetTerm = targetView?.term ?? termRef.current;
     const targetSession = contextMenu.sessionId
@@ -2905,7 +3107,8 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
       )}
       {(removalMessage || statusMessage && !booting && loadedConversationId !== conversationId) &&
         <button type="button" aria-label={tr("刷新终端列表")} onClick={() => {
-          if (conversationId) useAppStore.getState().setTerminalRemovalFeedback(conversationId, null);
+          const feedbackKey = terminalFeedbackBucketKey(conversationId, workingDirectory);
+          if (feedbackKey) useAppStore.getState().setTerminalRemovalFeedback(feedbackKey, null);
           void refreshSessions();
         }}>{tr("重新加载")}</button>}
       {activeSession?.status === "exited" && <button type="button" aria-label={tr("重新启动终端")} onClick={() => void restartSession(activeSession.id)}><RotateCcw size={14} />{tr("重新启动终端")}</button>}

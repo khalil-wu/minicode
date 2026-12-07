@@ -891,7 +891,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
     fireEvent.change(search, { target: { value: "terminal" } });
 
     expect(screen.getByText("打开终端")).toBeTruthy();
-    expect(screen.queryByText("发送消息")).toBeNull();
+    expect(within(document.querySelector<HTMLElement>('[data-settings-tab="shortcuts"]')!).queryByText("发送消息")).toBeNull();
     expect(within(screen.getByText("打开终端").closest(".settings-shortcut-row") as HTMLElement).getByText("Ctrl+`")).toBeTruthy();
     fireEvent.change(search, { target: { value: "Ctrl+`" } });
     expect(screen.getByRole("button", { name: "编辑 打开终端" })).toBeTruthy();
@@ -919,7 +919,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
   it("changes the composer send shortcut and running-turn follow-up behavior", () => {
     render(<SettingsCenter />);
 
-    fireEvent.click(screen.getByRole("button", { name: /^发送快捷键，当前：/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^发送消息，当前：/ }));
     fireEvent.click(screen.getByRole("option", { name: "总是使用 Ctrl + Enter" }));
     fireEvent.click(screen.getByRole("radio", { name: "引导" }));
 
@@ -2998,19 +2998,19 @@ describe("SettingsCenter reasoning effort visibility", () => {
     expect(openExternalMock).not.toHaveBeenCalled();
   });
 
-  it("aligns settings shell nav search, switch thumb, and scoped dropdown surface with Codex F0xz/bqtn", async () => {
+  it("aligns toolbar-compact search typography, switch thumb, and scoped dropdown surface", async () => {
     const { readFileSync } = await import("node:fs");
     const { resolve } = await import("node:path");
     const css = readFileSync(resolve(process.cwd(), "src.v2/overlays/SettingsCenter.css"), "utf8");
     const sharedCss = readFileSync(resolve(process.cwd(), "src.v2/styles/shared-controls.css"), "utf8");
 
-    expect(css).toMatch(/\.settings-search input\s*\{[^}]*box-shadow:\s*none;[^}]*font-size:\s*var\(--text-base\);[^}]*font-weight:\s*var\(--font-ui-weight\);/s);
+    expect(css).toMatch(/\.settings-search input\s*\{[^}]*box-shadow:\s*none;[^}]*font-size:\s*var\(--text-sm\);[^}]*font-weight:\s*var\(--font-ui-weight\);[^}]*line-height:\s*20px;/s);
     expect(css).toMatch(/\.settings-search-result\[data-highlighted\]\s*\{\s*background:\s*var\(--codex-background-secondary-soft-alpha\)\s*!important;/);
     expect(sharedCss).toMatch(/\.settings-toggle > span\s*\{[^}]*width:\s*16px;[^}]*height:\s*16px;[^}]*background:\s*white;/s);
     expect(css).toMatch(/:root:has\(\.settings-workspace \.settings-select\[data-open="true"\]\)\s*\.mc-select-popover\[data-settings-select="true"\]\s*\{[^}]*color-mix\(in oklab,\s*var\(--menu-surface\) 90%,\s*transparent\)[^}]*backdrop-filter:\s*blur\(8px\);/s);
 
     render(<SettingsCenter />);
-    const trigger = await screen.findByRole("button", { name: /^发送快捷键，当前：/ });
+    const trigger = await screen.findByRole("button", { name: /^发送消息，当前：/ });
     const selectRoot = trigger.closest(".settings-select")!;
     expect(selectRoot.getAttribute("data-open")).toBe("false");
     fireEvent.click(trigger);
@@ -3252,6 +3252,7 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
       ["语言", "应用语言, 常规", "general"],
       ["界面字号", "界面字号, 外观", "appearance"],
       ["启用代码导航", "启用代码导航, 代码审查", "codeReview"],
+      ["发送快捷键", "发送消息, 常规", "general"],
     ] as const;
 
     for (const [query, resultName, expectedTab] of queries) {
@@ -3260,6 +3261,7 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
       fireEvent.click(resultButton);
       expect(useAppStore.getState().settingsTab).toBe(expectedTab);
     }
+    expect(screen.getByRole("button", { name: /^发送消息，当前：/ })).toBeTruthy();
 
     // Platform gate (linux mock) hides darwin/win32 only entries; bottomPanel gate hides defaultTerminalLocation when off
     fireEvent.change(search, { target: { value: "在菜单栏中显示" } });
@@ -3272,15 +3274,12 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
     fireEvent.change(search, { target: { value: "智能体编辑器" } });
     expect(within(nav).queryByRole("button", { name: /智能体编辑器/ })).toBeNull();
 
-    // ConfigTab & search entry for AgentEditor when enabled
+    // Config has no native local role editor destination, including when the capability is enabled.
     act(() => { useAppStore.setState({ runtimeCapabilities: { feature_flags: { agent_editor: { enabled: true, source: "default" } } } }); });
     view.rerender(<SettingsCenter />);
     fireEvent.change(search, { target: { value: "智能体编辑器" } });
-    fireEvent.click(within(nav).getByRole("button", { name: "智能体编辑器, 配置", exact: true }));
-    expect(useAppStore.getState().settingsTab).toBe("config");
-    const openBtn = await screen.findByRole("button", { name: "打开智能体编辑器" });
-    fireEvent.click(openBtn);
-    expect(useAppStore.getState().agentEditorOpen).toBe(true);
+    expect(within(nav).queryByRole("button", { name: /智能体编辑器/ })).toBeNull();
+    expect(useAppStore.getState().agentEditorOpen).toBe(false);
   });
 
   it.each(["native-tab", "native-event", "http-tab", "http-event"])("surfaces cached code navigation refresh failures and retries the same owner (%s)", async (mode) => {
@@ -4574,20 +4573,20 @@ describe("FE-SETTINGS-CLOSE-LOSES-PLUGIN-RETURN-PAGE: closing settings restores 
     }
   });
 
-  it("AUDIT261204-W8VIS-05 & W8VIS-10: aligns 32px surface search pill, 42rem/24px settings rhythm, and text-scale-safe hex pill width", async () => {
+  it("AUDIT261204-W8VIS-05 & W8VIS-10: aligns the transparent 32px search pill, default slate settings rhythm, and reduced motion", async () => {
     const { readFileSync } = await import("node:fs");
     const { resolve } = await import("node:path");
     const settingsCss = readFileSync(resolve(process.cwd(), "src.v2/overlays/SettingsCenter.css"), "utf8");
     const appearanceColorsCss = readFileSync(resolve(process.cwd(), "src.v2/overlays/AppearanceColors.css"), "utf8");
 
-    expect(settingsCss).toMatch(/\.settings-workspace\s+\.settings-search\s*\{[^}]*height:\s*32px;[^}]*border:\s*1px solid var\(--codex-border-default,\s*var\(--border-subtle\)\);[^}]*background:\s*var\(--codex-surface-elevated-secondary,\s*var\(--surface-base\)\);/s);
-    expect(settingsCss).toMatch(/\.settings-workspace\s+\.settings-search:focus-within\s*\{[^}]*border-color:\s*var\(--(?:border-focus|focus-ring)\);[^}]*box-shadow:/s);
-    expect(settingsCss).toMatch(/\.settings-center-content\s*\{[^}]*width:\s*min\(42rem,\s*100%\);/s);
-    expect(settingsCss).toMatch(/\.settings-page-heading\s+:is\(h1,\s*h2\)\s*\{[^}]*font-size:\s*calc\(24px \* var\(--app-text-scale\)\);/s);
+    expect(settingsCss).toMatch(/\.settings-workspace\s+\.settings-search\s*\{[^}]*height:\s*32px;[^}]*gap:\s*8px;[^}]*padding:\s*0 12px;[^}]*border:\s*1px solid var\(--app-color-border-heavy,[^;]+;[^}]*background:\s*transparent;/s);
+    expect(settingsCss).not.toMatch(/\.settings-workspace\s+\.settings-search:focus-within|\.settings-workspace\s+\.settings-search:has\(input/);
+    expect(settingsCss).toMatch(/\.settings-workspace:not\(\.models-accounts-workspace\)\s*>\s*\.settings-center-main\s*>\s*\.settings-center-content\s*\{[^}]*width:\s*min\(48rem,\s*100%\);[^}]*padding:\s*var\(--padding-panel\);/s);
+    expect(settingsCss).toMatch(/\.settings-workspace:not\(\.models-accounts-workspace\)\s*>\s*\.settings-center-main\s*>\s*\.settings-page-header\s*\{[^}]*padding-top:\s*16px;[^}]*margin-bottom:\s*8px;/s);
+    expect(settingsCss).toMatch(/\.settings-workspace:not\(\.models-accounts-workspace\)\s*>\s*\.settings-center-main\s*>\s*\.settings-page-header\s*>\s*\.settings-page-heading\s*\{[^}]*width:\s*min\(48rem,\s*100%\);[^}]*padding-inline:\s*var\(--padding-panel\);/s);
+    expect(settingsCss).toMatch(/\.settings-workspace:not\(\.models-accounts-workspace\)\s*>\s*\.settings-center-main\s*>\s*\.settings-page-header\s*>\s*\.settings-page-heading\s+h1\s*\{[^}]*font-size:\s*var\(--text-xl\);[^}]*font-weight:\s*var\(--fw-medium\);[^}]*line-height:\s*1\.2;[^}]*letter-spacing:\s*inherit;/s);
     expect(settingsCss).toContain('html[data-reduced-motion="true"] .settings-workspace .settings-search');
 
-    expect(appearanceColorsCss).toMatch(/\.appearance-color-control\s*\{[^}]*min-width:\s*calc\(112px \* var\(--app-text-scale,\s*1\)\);[^}]*width:\s*auto;/s);
-    expect(appearanceColorsCss).toMatch(/\.appearance-color-control\s*>\s*input\s*\{[^}]*min-width:\s*calc\(64px \* var\(--app-text-scale,\s*1\)\);[^}]*width:\s*7\.5ch;[^}]*font-size:\s*calc\(12px \* var\(--app-text-scale,\s*1\)\);/s);
     expect(appearanceColorsCss).toContain('html[data-reduced-motion="true"] .appearance-colors-advanced > summary > svg');
   });
 

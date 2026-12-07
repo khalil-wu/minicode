@@ -4,7 +4,7 @@ import shutil
 from pathlib import Path
 from uuid import uuid4
 from typing import Any, Literal
-from fastapi import APIRouter, HTTPException, Response
+from fastapi import APIRouter, HTTPException, Query, Response
 from pydantic import BaseModel, Field, model_validator
 from backend.async_cleanup import to_thread_cancel_safe
 from backend.workspace.recent_projects import RecentProjectStore
@@ -16,6 +16,7 @@ from backend.workspace.trust import (
 from backend.workspace.delivery import run_delivery_command
 from backend.atomic_io import canonical_file_path_key
 from backend.services.thread_metadata_service import publish_project_metadata as _publish
+from backend.services.project_git_inventory_service import is_local_project_git_path, project_git_inventory
 from . import _state
 
 router = APIRouter()
@@ -112,6 +113,35 @@ def list_projects(response: Response) -> dict[str, Any]:
     return {"projects": [project.to_dict() for project in RecentProjectStore().list()]}
 
 
+def _inventory_project(project_path: str) -> tuple[str, tuple[str, ...]]:
+    if not is_local_project_git_path(project_path):
+        raise HTTPException(422, "Project Git inventory requires a local registered project.")
+    identity = canonical_file_path_key(project_path)
+    project = next((project for project in RecentProjectStore().list()
+                    if is_local_project_git_path(project.path) and canonical_file_path_key(project.path) == identity), None)
+    if project is None:
+        raise HTTPException(404, "Project not found.")
+    roots = project.workspace_roots
+    if not all(is_local_project_git_path(root) for root in roots):
+        raise HTTPException(422, "Project Git inventory requires local source folders.")
+    for root in roots:
+        if not is_workspace_trusted(Path(root)):
+            raise HTTPException(403, f"Source folder is not trusted: {root}")
+    return project.path, roots
+
+
+@router.get("/api/projects/git-origins")
+async def project_git_origins(response: Response, project_path: str = Query(min_length=1, max_length=_MAX_PATH_LENGTH),
+                              force_refresh: bool = False) -> dict[str, Any]:
+    response.headers["Cache-Control"] = "no-store"
+    registered_path, roots = await to_thread_cancel_safe(_inventory_project, project_path)
+    inventory = await to_thread_cancel_safe(project_git_inventory.inventory, registered_path, roots, force_refresh=force_refresh)
+    current = await to_thread_cancel_safe(_inventory_project, project_path)
+    if current != (registered_path, roots):
+        raise HTTPException(409, "Project source folders changed during Git discovery.")
+    return inventory
+
+
 @router.post("/api/projects")
 async def create_project(request: ProjectCreate) -> dict[str, Any]:
     name = request.name.strip()
@@ -135,6 +165,7 @@ async def create_project(request: ProjectCreate) -> dict[str, Any]:
         if managed_root is not None:
             await to_thread_cancel_safe(_cleanup_managed_workspace, managed_root)
         raise
+    project_git_inventory.invalidate()
     return {"project": project.to_dict(), **await _publish()}
 
 
@@ -165,4 +196,6 @@ async def update_project(request: ProjectUpdate) -> dict[str, Any]:
         if created_managed_root is not None:
             await to_thread_cancel_safe(_cleanup_managed_workspace, created_managed_root)
         raise
+    if "source_folders" in updates:
+        project_git_inventory.invalidate()
     return {"project": project.to_dict(), **await _publish()}

@@ -73,7 +73,8 @@ export const GeneralTab = ({
   active?: boolean;
   onOpenLicenses?: () => void;
 }) => {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const isEn = locale === "en-US";
   const localSendShortcut = useAppStore((s) => s.sendShortcut);
   const setSendShortcut = useAppStore((s) => s.setSendShortcut);
   const localFollowUpBehavior = useAppStore((s) => s.followUpBehavior);
@@ -91,8 +92,8 @@ export const GeneralTab = ({
       <SettingsGroup title={t("编辑器")}>
         <PlainTextComposerPreference />
         {isDesktop() && <ComposerContextUsagePreference />}
-        <SettingsRow title={t("发送快捷键")} description={t("选择按 Enter 时是发送提示词还是换行")}>
-          <SelectMenu ariaLabel={t("发送快捷键")} className="settings-select settings-select-regular" align="end" value={sendShortcut}
+        <SettingsRow title={isEn ? "Send message" : "发送消息"} description={t("选择按 Enter 时是发送提示词还是换行")}>
+          <SelectMenu ariaLabel={isEn ? "Send message" : "发送消息"} className="settings-select settings-select-regular" align="end" value={sendShortcut}
             disabled={composerPreferencesDisabled} onValueChange={(value) => {
               if (desktopPreferences) void update({ sendShortcut: value as SendShortcut });
               else setSendShortcut(value as SendShortcut);

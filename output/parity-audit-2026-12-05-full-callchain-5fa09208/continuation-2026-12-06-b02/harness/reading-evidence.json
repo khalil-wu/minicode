@@ -1,0 +1,415 @@
+{
+  "head": "4421928fb217e25618f4fb1745fcebbb411fa8a8",
+  "reference_head": "37103d7f01e82162472c6fba7b4088d5a1303321",
+  "evidence_boundary": "Actual complete text of six small production modules; bounded excerpts elsewhere; Rust source comparison, seven local production-chain fixture scenarios. No full chain completion.",
+  "files": [
+    {
+      "path": "backend/agent/tool_execution_gate.py",
+      "sha256": "f90c1158817ec853536bc1daddb87475e2a4b47cdf311d51dec4bf2e678b62d4",
+      "line_count": 106,
+      "read_ranges": [
+        [
+          1,
+          106
+        ]
+      ],
+      "status": "read-not-compared",
+      "reference_comparison": "bounded cancellation/close contract only; no whole-file parity claim",
+      "issue_ids": [
+        "AUDIT261206-HARNESS-B02-001"
+      ]
+    },
+    {
+      "path": "backend/agent/streaming_tool_execution.py",
+      "sha256": "419c42305d91c21975f6bf04cc8297e34088269c8dbe8b53791cd15eaa18ecbc",
+      "line_count": 337,
+      "read_ranges": [
+        [
+          1,
+          337
+        ]
+      ],
+      "status": "read-not-compared",
+      "reference_comparison": "bounded cancellation/close contract only; no whole-file parity claim",
+      "issue_ids": [
+        "AUDIT261206-HARNESS-B02-001"
+      ]
+    },
+    {
+      "path": "backend/agent/tool_batch_runner.py",
+      "sha256": "cd00739ad4738a3ec618c959b6582cd53476d026efdcedc7ea13b0bbb5085bf3",
+      "line_count": 91,
+      "read_ranges": [
+        [
+          1,
+          91
+        ]
+      ],
+      "status": "read-not-compared",
+      "reference_comparison": "bounded cancellation/close contract only; no whole-file parity claim",
+      "issue_ids": [
+        "AUDIT261206-HARNESS-B02-001"
+      ]
+    },
+    {
+      "path": "backend/agent/tool_transition.py",
+      "sha256": "b39725bd1a1f9ff471109e8be2969295106bac4709a07149bfda6e22d63fb85f",
+      "line_count": 179,
+      "read_ranges": [
+        [
+          1,
+          179
+        ]
+      ],
+      "status": "read-not-compared",
+      "reference_comparison": "bounded cancellation/close contract only; no whole-file parity claim",
+      "issue_ids": [
+        "AUDIT261206-HARNESS-B02-001"
+      ]
+    },
+    {
+      "path": "backend/agent/tool_turn_runtime.py",
+      "sha256": "6a30386ea18dfedfbe88cda392edae3173d7ab001d1feecbfb5bbfe27666670d",
+      "line_count": 134,
+      "read_ranges": [
+        [
+          1,
+          134
+        ]
+      ],
+      "status": "read-not-compared",
+      "reference_comparison": "bounded cancellation/close contract only; no whole-file parity claim",
+      "issue_ids": [
+        "AUDIT261206-HARNESS-B02-001"
+      ]
+    },
+    {
+      "path": "backend/agent/tool_environments.py",
+      "sha256": "fa1f62e4ac3bad86dad6be0914c4b9512a0899540b0e512bee28042759156cd3",
+      "line_count": 169,
+      "read_ranges": [
+        [
+          1,
+          169
+        ]
+      ],
+      "status": "read-not-compared",
+      "reference_comparison": "bounded cancellation/close contract only; no whole-file parity claim",
+      "issue_ids": [
+        "AUDIT261206-HARNESS-B02-001"
+      ]
+    },
+    {
+      "path": "backend/agent/tool_batch_execution.py",
+      "sha256": "9014955b2fb45ebd138ed003aa023fe45ee15bdd3ffdb35d5e440a5e52f5356c",
+      "line_count": 3267,
+      "read_ranges": [
+        [
+          212,
+          248
+        ],
+        [
+          635,
+          1079
+        ],
+        [
+          1474,
+          1854
+        ]
+      ],
+      "status": "partial",
+      "reference_comparison": "bounded cancellation/close contract only; no whole-file parity claim",
+      "issue_ids": [
+        "AUDIT261206-HARNESS-B02-001"
+      ]
+    },
+    {
+      "path": "backend/agent/tool_execution.py",
+      "sha256": "4e419ba6be7ce172f08acab2253f1b6257c16c24edd85ceea551f42b65ec7601",
+      "line_count": 2988,
+      "read_ranges": [
+        [
+          1054,
+          1098
+        ],
+        [
+          1240,
+          1425
+        ],
+        [
+          1900,
+          2135
+        ],
+        [
+          2580,
+          2645
+        ]
+      ],
+      "status": "partial",
+      "reference_comparison": "bounded cancellation/close contract only; no whole-file parity claim",
+      "issue_ids": [
+        "AUDIT261206-HARNESS-B02-001"
+      ]
+    },
+    {
+      "path": "backend/agent/extension_actions.py",
+      "sha256": "d76bd0d48f0b9e1cb2978d68f03ae71a94cde744b5080907c3edb284c0b326d4",
+      "line_count": 412,
+      "read_ranges": [
+        [
+          353,
+          400
+        ]
+      ],
+      "status": "partial",
+      "reference_comparison": "bounded cancellation/close contract only; no whole-file parity claim",
+      "issue_ids": [
+        "AUDIT261206-HARNESS-B02-001"
+      ]
+    },
+    {
+      "path": "backend/agent/code_execution.py",
+      "sha256": "e1dbe92fbc759ff95b7fcf504fded5e1de396665e864770839b421a6457d794d",
+      "line_count": 476,
+      "read_ranges": [
+        [
+          254,
+          310
+        ]
+      ],
+      "status": "partial",
+      "reference_comparison": "bounded cancellation/close contract only; no whole-file parity claim",
+      "issue_ids": [
+        "AUDIT261206-HARNESS-B02-001"
+      ]
+    },
+    {
+      "path": "backend/agent/turn_iteration_execution.py",
+      "sha256": "02c5f7e77e47dec342110b6bba025667f6413f7fc6b2a58293788c861bbbd798",
+      "line_count": 594,
+      "read_ranges": [
+        [
+          335,
+          430
+        ]
+      ],
+      "status": "partial",
+      "reference_comparison": "bounded cancellation/close contract only; no whole-file parity claim",
+      "issue_ids": [
+        "AUDIT261206-HARNESS-B02-001"
+      ]
+    },
+    {
+      "path": "backend/agent/query_engine.py",
+      "sha256": "a0dc3a1ac2859fa05fb17df4c085668ea317e2a840f546d731803a05a1a0434e",
+      "line_count": 1197,
+      "read_ranges": [
+        [
+          339,
+          445
+        ],
+        [
+          475,
+          690
+        ]
+      ],
+      "status": "partial",
+      "reference_comparison": "bounded cancellation/close contract only; no whole-file parity claim",
+      "issue_ids": [
+        "AUDIT261206-HARNESS-B02-001"
+      ]
+    },
+    {
+      "path": "backend/agent/run_context.py",
+      "sha256": "dba62a0558335bbbf23d1c48ee9d28af9da3cf74a362ff591291709ddb489adf",
+      "line_count": 375,
+      "read_ranges": [
+        [
+          230,
+          260
+        ],
+        [
+          275,
+          303
+        ]
+      ],
+      "status": "partial",
+      "reference_comparison": "bounded cancellation/close contract only; no whole-file parity claim",
+      "issue_ids": [
+        "AUDIT261206-HARNESS-B02-001"
+      ]
+    },
+    {
+      "path": "backend/permissions/context.py",
+      "sha256": "83b35d5695dd965266ad806167378950eab08c10ea52b316ac42f09f894b8ba4",
+      "line_count": 228,
+      "read_ranges": [
+        [
+          1,
+          150
+        ],
+        [
+          160,
+          200
+        ]
+      ],
+      "status": "partial",
+      "reference_comparison": "bounded cancellation/close contract only; no whole-file parity claim",
+      "issue_ids": [
+        "AUDIT261206-HARNESS-B02-001"
+      ]
+    },
+    {
+      "path": "backend/tools/registry.py",
+      "sha256": "307cd3fd78079e8fcb70a3727f130268e885ee56f0077932438123b97570d4e9",
+      "line_count": 1095,
+      "read_ranges": [
+        [
+          822,
+          980
+        ]
+      ],
+      "status": "partial",
+      "reference_comparison": "bounded cancellation/close contract only; no whole-file parity claim",
+      "issue_ids": [
+        "AUDIT261206-HARNESS-B02-001"
+      ]
+    },
+    {
+      "path": "backend/async_cleanup.py",
+      "sha256": "0ecf96d705df8bfc232c11d935efe15d5c00f3bcf110f8ef4ea7013a73b16bb0",
+      "line_count": 328,
+      "read_ranges": [
+        [
+          1,
+          145
+        ]
+      ],
+      "status": "partial",
+      "reference_comparison": "bounded cancellation/close contract only; no whole-file parity claim",
+      "issue_ids": [
+        "AUDIT261206-HARNESS-B02-001"
+      ]
+    },
+    {
+      "path": ".tmp/codex-src/codex-rs/core/src/tools/parallel.rs",
+      "sha256": "b2334af7b12a772f1922039141610c04fb863c82d85757b5fd9916a7dc26e5b4",
+      "line_count": 1084,
+      "read_ranges": [
+        [
+          161,
+          445
+        ],
+        [
+          450,
+          535
+        ]
+      ],
+      "status": "partial",
+      "reference_comparison": "bounded cancellation/close contract only; no whole-file parity claim",
+      "issue_ids": [
+        "AUDIT261206-HARNESS-B02-001"
+      ]
+    },
+    {
+      "path": ".tmp/codex-src/codex-rs/core/src/tools/context.rs",
+      "sha256": "54ebdec4c0f551c30134311ff0e08ea1ef803dea1b05dc362153e62d1366c843",
+      "line_count": 628,
+      "read_ranges": [
+        [
+          1,
+          150
+        ]
+      ],
+      "status": "partial",
+      "reference_comparison": "bounded cancellation/close contract only; no whole-file parity claim",
+      "issue_ids": [
+        "AUDIT261206-HARNESS-B02-001"
+      ]
+    },
+    {
+      "path": "backend/tests/test_extension_execution_actions.py",
+      "sha256": "4e7ec2b178e37c9bf14d71336824cb71d178cd14af31b52e0e18c8c8ecb6db39",
+      "line_count": 397,
+      "read_ranges": [
+        [
+          1,
+          140
+        ],
+        [
+          220,
+          325
+        ]
+      ],
+      "status": "partial",
+      "reference_comparison": "bounded cancellation/close contract only; no whole-file parity claim",
+      "issue_ids": [
+        "AUDIT261206-HARNESS-B02-001"
+      ]
+    },
+    {
+      "path": "backend/tests/test_tool_registry_cancellation.py",
+      "sha256": "be29fbbd9dfa8c097521cdc36c17ff453cf9d950c8e869358b0b34f76bc22324",
+      "line_count": 109,
+      "read_ranges": [
+        [
+          1,
+          109
+        ]
+      ],
+      "status": "partial",
+      "reference_comparison": "bounded cancellation/close contract only; no whole-file parity claim",
+      "issue_ids": [
+        "AUDIT261206-HARNESS-B02-001"
+      ]
+    },
+    {
+      "path": "backend/tests/test_committed_tool_scheduling.py",
+      "sha256": "86fe39a175020db10aae5ffa5ff726f90b56ea487cf246030d661014eb7dde7d",
+      "line_count": 790,
+      "read_ranges": [
+        [
+          1,
+          160
+        ]
+      ],
+      "status": "partial",
+      "reference_comparison": "bounded cancellation/close contract only; no whole-file parity claim",
+      "issue_ids": [
+        "AUDIT261206-HARNESS-B02-001"
+      ]
+    },
+    {
+      "path": "backend/tests/test_wave44_cancel_recovery_parity.py",
+      "sha256": "1a95639234551081f0db4476b53cfac997a387f6a41929c5eee1bd1c965490df",
+      "line_count": 217,
+      "read_ranges": [
+        [
+          1,
+          130
+        ]
+      ],
+      "status": "partial",
+      "reference_comparison": "bounded cancellation/close contract only; no whole-file parity claim",
+      "issue_ids": [
+        "AUDIT261206-HARNESS-B02-001"
+      ]
+    },
+    {
+      "path": "backend/tests/test_native_tool_tail_chain_audit.py",
+      "sha256": "e88ac73ada36f62729c75981847bbc2e30af870ebc56a593b1043fed13723bb2",
+      "line_count": 84,
+      "read_ranges": [
+        [
+          1,
+          84
+        ]
+      ],
+      "status": "partial",
+      "reference_comparison": "bounded cancellation/close contract only; no whole-file parity claim",
+      "issue_ids": [
+        "AUDIT261206-HARNESS-B02-001"
+      ]
+    }
+  ]
+}

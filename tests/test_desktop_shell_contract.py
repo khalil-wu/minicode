@@ -114,15 +114,6 @@ def test_desktop_main_tracks_real_pty_session_metadata() -> None:
     assert 'cwd: "cwd"' not in ipc_source
 
 
-def test_desktop_workspace_read_file_rejects_binary_content() -> None:
-    utils_source = Path("desktop/utils.js").read_text(encoding="utf-8")
-    ipc_source = Path("desktop/ipc-handlers.js").read_text(encoding="utf-8")
-
-    assert "isProbablyTextBuffer" in utils_source
-    assert "Only UTF-8 text files are supported." in ipc_source
-    assert 'fs.promises.readFile(fullPath, "utf8")' not in ipc_source
-
-
 def test_desktop_shell_restricts_renderer_paths_and_external_urls() -> None:
     main_source = Path("desktop/main.js").read_text(encoding="utf-8")
     security_source = Path("desktop/security.js").read_text(encoding="utf-8")
@@ -206,15 +197,12 @@ def test_desktop_shell_can_export_diagnostics() -> None:
     preload_source = Path("desktop/preload.js").read_text(encoding="utf-8")
     crash_reporter_source = Path("desktop/crash-reporter.js").read_text(encoding="utf-8")
     runtime_source = Path("frontend/src.v2/desktop/runtime.ts").read_text(encoding="utf-8")
-    settings_source = Path("frontend/src.v2/overlays/AdvancedTab.tsx").read_text(encoding="utf-8")
 
     assert "buildDiagnosticsPayload" in (main_source + ipc_source)
     assert "function exportDesktopDiagnostics(" in main_source
     assert "  exportDesktopDiagnostics," in main_source
     assert 'ipcMain.handle("minicode:diagnostics:export"' in ipc_source
     assert "exportDesktopDiagnostics(options, getWin(event))" in ipc_source
-    assert "导出诊断信息" in settings_source
-    assert "await exportDiagnostics()" in settings_source
     assert "export const exportDiagnostics = () => desktop()?.diagnostics.export()" in runtime_source
     assert "crashReporting.createDiagnosticArchive(" in main_source
     assert '"report.json"' in crash_reporter_source

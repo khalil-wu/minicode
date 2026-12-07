@@ -79,6 +79,7 @@ from backend.ws.stream_state import apply_stream_event, create_stream_state
 from backend.ws.turn_wait_state import TurnWaitState
 from backend.ws.ui_agent_state_store import UiAgentStateStore
 from backend.ws.payload_contracts import validate_session_projection_payload
+from backend.ws.terminal_owner_projection import is_workspace_terminal_payload
 from backend.ws.utils import (
     build_effective_user_message,
     build_summary_from_transcript,
@@ -219,6 +220,8 @@ def _requires_conversation_owner(event_type: str, payload: dict[str, Any]) -> bo
     if event_type not in CONVERSATION_SCOPED_EVENT_TYPES:
         return False
     if event_type == "task.update" and isinstance(payload.get("session"), dict):
+        return False
+    if is_workspace_terminal_payload(payload):
         return False
     return True
 
@@ -880,6 +883,9 @@ class WebSocketSession(
         model_controls = {key: selection[key] for key in (
             "default_model_selection", "model_selection_mode", "available_model_options", "effective_reasoning_effort",
         )}
+        model_controls.update({key: selection[key] for key in (
+            "service_tiers", "default_service_tier", "service_tier",
+        ) if key in selection})
         if selection["models_source"] == "unavailable":
             return {**ProviderCapabilities(
                 provider=selection["provider"], provider_id=selection["provider_id"], model=selection["model"],

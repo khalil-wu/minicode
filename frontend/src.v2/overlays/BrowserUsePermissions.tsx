@@ -3,10 +3,11 @@ import { createPortal } from "react-dom";
 import { SelectMenu } from "../components/SelectMenu";
 import { embeddedBrowserValidateUseOrigin, type BrowserUsePermissionValue, type BrowserUseResource, type BrowserUseSettings, type BrowserUseSettingsMutation, type BrowserUseSitePermissionValue } from "../desktop/runtime";
 import { isImeComposingEvent, useFocusTrap } from "../hooks/useFocusTrap";
-import { useAppStore } from "../stores";
-import { programmaticScrollBehavior } from "../stores/shared-helpers";
 import { useI18n, type Translate } from "../i18n";
 import { ChevronLeft, ChevronRight, CircleAlert, LockKeyhole, Plus, Trash2, X } from "../lib/icons";
+import { useAppStore } from "../stores";
+import { reducedMotionFor } from "../stores/shared-helpers";
+import "./BrowserIntegrationTab.css";
 
 function visibleBrowserUseResources(settings: BrowserUseSettings): BrowserUseResource[] {
   return settings.fullCdpAccessEnabled
@@ -42,8 +43,8 @@ function PermissionSelect({ resource, value, defaultValue, site, form, disabled,
   </SelectMenu>;
 }
 
-export function BrowserUsePermissions({ settings, active, saving, onChange, onManageSites }: {
-  settings: BrowserUseSettings; active: boolean; saving: boolean; onChange: SavePermissions; onManageSites: () => void;
+export function BrowserUsePermissions({ settings, active, saving, onChange, onManageSites, backend = "iab" }: {
+  settings: BrowserUseSettings; active: boolean; saving: boolean; onChange: SavePermissions; onManageSites?: () => void; backend?: "iab" | "chrome";
 }) {
   const { t, locale } = useI18n();
   const isEn = locale === "en-US";
@@ -79,8 +80,8 @@ export function BrowserUsePermissions({ settings, active, saving, onChange, onMa
   );
   return <>
     <section className="settings-group settings-browser-group"><h3 className="settings-group-title">{t("浏览器权限")}</h3><div className="settings-card">
-      <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("网站设置")}</div><div className="settings-row-description">{t("管理内置浏览器中的摄像头和麦克风权限")}</div></div><button type="button" className="settings-action-button" aria-label={t("管理网站设置")} onClick={onManageSites}>{t("管理")}</button></div>
-      <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("历史记录")}</div><div className="settings-row-description">{t("选择 MiniCode 是否可访问你的内置浏览器历史记录")}</div></div><SelectMenu ariaLabel={t("浏览器历史记录权限")} className="settings-select settings-select-regular" align="end" value={settings.iabHistoryApprovalMode} disabled={saving} onValueChange={value => void save({ operation: "preferences", iabHistoryApprovalMode: value as BrowserUseSettings["iabHistoryApprovalMode"] })}><option value="alwaysAsk">{t("始终询问")}</option><option value="neverAsk">{t("始终允许")}</option><option value="disabled">{t("禁用")}</option></SelectMenu></div>
+      {backend === "iab" && <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("网站设置")}</div><div className="settings-row-description">{t("管理内置浏览器中的摄像头和麦克风权限")}</div></div><button type="button" className="settings-action-button" aria-label={t("管理网站设置")} onClick={onManageSites}>{t("管理")}</button></div>}
+      <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("历史记录")}</div><div className="settings-row-description">{backend === "chrome" ? (isEn ? "Choose whether MiniCode can access your Chrome browser history" : "选择 MiniCode 是否可访问你的 Chrome 浏览器历史记录") : t("选择 MiniCode 是否可访问你的内置浏览器历史记录")}</div></div><SelectMenu ariaLabel={t("浏览器历史记录权限")} className="settings-select settings-select-regular" align="end" value={backend === "chrome" ? settings.chromeHistoryApprovalMode ?? "alwaysAsk" : settings.iabHistoryApprovalMode} disabled={saving} onValueChange={value => void save({ operation: "preferences", [backend === "chrome" ? "chromeHistoryApprovalMode" : "iabHistoryApprovalMode"]: value as BrowserUseSettings["iabHistoryApprovalMode"] })}><option value="alwaysAsk">{t("始终询问")}</option><option value="neverAsk">{t("始终允许")}</option><option value="disabled">{t("禁用")}</option></SelectMenu></div>
       <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{isEn ? "Chrome history" : "Chrome 历史记录"}</div><div className="settings-row-description">{isEn ? "Choose whether MiniCode can access your external Chrome browsing history" : "选择 MiniCode 是否可访问你的外部 Chrome 浏览历史记录"}</div></div><SelectMenu ariaLabel={isEn ? "Chrome history permission" : "Chrome 历史记录权限"} className="settings-select settings-select-regular" align="end" value={chromeHistoryMode} disabled={saving} onValueChange={value => void save({ operation: "preferences", chromeHistoryApprovalMode: value as NonNullable<BrowserUseSettings["chromeHistoryApprovalMode"]> })}><option value="alwaysAsk">{t("始终询问")}</option><option value="neverAsk">{t("始终允许")}</option><option value="disabled">{t("禁用")}</option></SelectMenu></div>
       <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("默认使用网站工具")}</div><div className="settings-row-description">{t("允许 MiniCode 发现并调用网站提供的工具（包括 WebMCP），除非你为某个站点设置了其他权限")}</div></div><button type="button" className="settings-toggle" role="switch" aria-label={t("默认使用网站工具")} aria-checked={settings.webMcpEnabled} data-active={settings.webMcpEnabled} disabled={saving} onClick={() => void save({ operation: "preferences", webMcpEnabled: !settings.webMcpEnabled })}><span /></button></div>
     </div></section>
@@ -113,6 +114,7 @@ function PermissionsMatrix({ settings, saving, onChange, onRemove }: { settings:
   const { t, locale } = useI18n();
   const isEn = locale === "en-US";
   const table = useRef<HTMLTableElement>(null);
+  const reducedMotionPreference = useAppStore(state => state.reducedMotionPreference);
   const [pageSize, setPageSize] = useState(3);
   const [offset, setOffset] = useState(0);
   const resources = visibleBrowserUseResources(settings);
@@ -123,18 +125,34 @@ function PermissionsMatrix({ settings, saving, onChange, onRemove }: { settings:
       (!rule.origin || rule.origin === origin) && (!rule.resource || rule.resource === resource),
     );
   useEffect(() => {
-    const observer = new ResizeObserver(([entry]) => setPageSize(Math.max(1, Math.min(3, Math.floor((entry.contentRect.width - 248) / 168)))));
-    observer.observe(table.current!);
+    const target = table.current;
+    if (!target) return;
+    const observer = new ResizeObserver(([entry]) => {
+      if (!entry || entry.contentRect.width <= 0) return;
+      setPageSize(entry.contentRect.width < 584 ? 1 : entry.contentRect.width < 752 ? 2 : 3);
+    });
+    observer.observe(target);
     return () => observer.disconnect();
   }, []);
-  const page = (direction: -1 | 1) => {
-    const target = table.current!;
-    const next = Math.max(0, Math.min(maxOffset, (direction === 1 ? Math.floor(currentOffset / pageSize) + 1 : Math.ceil(currentOffset / pageSize) - 1) * pageSize));
-    target.scrollTo({ left: (target.scrollWidth - target.clientWidth) / maxOffset * next * (getComputedStyle(target).direction === "rtl" ? -1 : 1), behavior: programmaticScrollBehavior(useAppStore.getState()) });
+  const scroll = () => {
+    const target = table.current;
+    if (!target) return;
+    const range = target.scrollWidth - target.clientWidth;
+    setOffset(range === 0 ? 0 : Math.round(Math.abs(target.scrollLeft) / range * maxOffset));
   };
-  const style = { "--browser-site-column": pageSize === 1 ? "96px" : "192px", "--browser-resource-count": Math.min(pageSize, resources.length) } as CSSProperties;
-  return <div className="settings-browser-permissions-viewport"><table ref={table} className="settings-browser-permissions-table" aria-label={t("网站权限")} data-page-size={pageSize} style={style} onScroll={event => { const target = event.currentTarget; const distance = target.scrollWidth - target.clientWidth; setOffset(distance === 0 ? 0 : Math.round(Math.abs(target.scrollLeft) / distance * maxOffset)); }}>
-    <thead><tr><th scope="col">{t("网站或模式")}</th>{resources.map(resource => <th key={resource} scope="col">{t(RESOURCE_LABELS[resource])}</th>)}<th scope="col" className="settings-browser-permissions-actions"><span className="sr-only">{t("操作")}</span>{maxOffset > 0 && <div className="settings-browser-permissions-pager"><button type="button" aria-label={t("上一组权限")} disabled={currentOffset === 0} onClick={() => page(-1)}><ChevronLeft size={16} /></button><button type="button" aria-label={t("下一组权限")} disabled={currentOffset === maxOffset} onClick={() => page(1)}><ChevronRight size={16} /></button></div>}</th></tr>
+  const page = (direction: -1 | 1) => {
+    const target = table.current;
+    if (!target || maxOffset === 0) return;
+    const next = Math.max(0, Math.min(maxOffset, (direction === 1 ? Math.floor(currentOffset / pageSize) + 1 : Math.ceil(currentOffset / pageSize) - 1) * pageSize));
+    const reducedMotion = reducedMotionFor(reducedMotionPreference);
+    target.scrollTo({ left: (target.scrollWidth - target.clientWidth) / maxOffset * next
+      * (getComputedStyle(target).direction === "rtl" ? -1 : 1), behavior: reducedMotion ? "instant" : "smooth" });
+  };
+  const style = { "--browser-site-column": pageSize === 1 ? "96px" : "192px", "--browser-resource-count": resources.length,
+    gridTemplateColumns: `var(--browser-site-column) repeat(${resources.length}, calc((100% - var(--browser-site-column) - 56px) / ${Math.min(pageSize, resources.length)})) 56px`,
+    overflowX: "auto", scrollPaddingInlineStart: "var(--browser-site-column)", scrollPaddingInlineEnd: "56px" } as CSSProperties;
+  return <div className="settings-browser-permissions-viewport"><table ref={table} className="settings-browser-permissions-table" aria-label={t("网站权限")} data-cdp-enabled={settings.fullCdpAccessEnabled ? "true" : "false"} data-page-size={pageSize} style={style} onScroll={scroll}>
+    <thead><tr><th scope="col">{t("网站或模式")}</th>{resources.map(resource => <th key={resource} scope="col">{t(RESOURCE_LABELS[resource])}</th>)}<th scope="col" className="settings-browser-permissions-actions"><span className="sr-only">{t("操作")}</span>{maxOffset > 0 && <div className="settings-browser-permissions-pager"><button type="button" aria-label={t("上一组权限")} disabled={currentOffset === 0} onClick={() => page(-1)}><ChevronLeft size={16} /></button><button type="button" aria-label={t("下一组权限")} disabled={currentOffset >= maxOffset} onClick={() => page(1)}><ChevronRight size={16} /></button></div>}</th></tr>
       <tr className="settings-browser-permissions-default"><th scope="row">{t("默认")}</th>{resources.map(resource => {
         const rule = ruleFor(undefined, resource);
         const locked = Boolean(settings.managedByPolicy || rule?.managed || (resource === "fullCdp" && settings.fullCdpBlockedByPolicy));

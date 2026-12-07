@@ -29,6 +29,7 @@ import { cachedEditorDrafts } from "./editor-drafts";
 import { applyWorkbenchPreferences, migrateWorkbenchPreferences, persistedWorkbenchPreferences, type WorkbenchPreferences } from "../lib/workbench-preferences";
 import { translateApp } from "../i18n";
 import { dismissToast, pushToast } from "../overlays/ToastContainer";
+import { editorEncodingId, editorTabHasChanges } from "../lib/editor-encoding";
 
 const MAX_CLOSED_EDITOR_TABS = 20;
 
@@ -128,6 +129,18 @@ export const createEditorSlice: StateCreator<AppStore, [], [], EditorSlice> = (s
     setEditorTabLanguage: (path, language) => set((state) => ({
       editorTabs: state.editorTabs.map((tab) => editorPathsEqual(tab.path, path, state.workingDirectory) ? { ...tab, language } : tab),
     })),
+    setEditorTabEncoding: (path, requestedEncoding) => {
+      const encoding = editorEncodingId(requestedEncoding);
+      if (!encoding) return;
+      set((state) => {
+        const editorTabs = state.editorTabs.map((tab) => editorPathsEqual(tab.path, path, state.workingDirectory)
+          && !tab.readOnly && !tab.loading && !tab.error && !tab.largeFile
+          ? { ...tab, encoding, encodingDirty: true, encodingVersion: (tab.encodingVersion ?? 0) + 1, preview: false }
+          : tab);
+        persistEditorTabs(editorTabs, state.workingDirectory);
+        return { editorTabs };
+      });
+    },
     ...initialEditorState,
     editorExplorerOpen: true,
     setEditorExplorerOpen: (open) => set({ editorExplorerOpen: open }),
@@ -184,7 +197,7 @@ export const createEditorSlice: StateCreator<AppStore, [], [], EditorSlice> = (s
           activeEditorOpenRequestId: null,
         } : {};
         if (existing) {
-          const hasUnsavedEdits = existing.content !== existing.original
+          const hasUnsavedEdits = editorTabHasChanges(existing)
             || Boolean(existing.draftRestored)
             || Boolean(existing.draftRestorePending);
           if (retryOnError && !existing.loading && Boolean(existing.error) && !hasUnsavedEdits) {
@@ -248,7 +261,7 @@ export const createEditorSlice: StateCreator<AppStore, [], [], EditorSlice> = (s
           preview: preview && s.workbenchPreferences.previewTabs,
           lastActivated: activate ? Date.now() : 0,
         };
-        const next = [...s.editorTabs.filter((entry) => !tab.preview || !entry.preview || entry.pinned || entry.content !== entry.original), tab];
+        const next = [...s.editorTabs.filter((entry) => !tab.preview || !entry.preview || entry.pinned || editorTabHasChanges(entry)), tab];
         persistEditorTabs(next, s.workingDirectory);
         return { editorTabs: next, closedEditorTabs, ...selection };
       }),
@@ -457,33 +470,43 @@ export const createEditorSlice: StateCreator<AppStore, [], [], EditorSlice> = (s
       let syncedUpdate: { workspaceRoot: string; path: string; original: string; contentHash?: string; sizeBytes?: number } | null = null;
       set((s) => {
         const normalizedPath = normalizeEditorPath(path, s.workingDirectory);
-        const loadedTabs = s.editorTabs.map((t) =>
-          editorPathsEqual(t.path, normalizedPath, s.workingDirectory)
-            ? {
+        const loadedTabs = s.editorTabs.map((t) => {
+          if (!editorPathsEqual(t.path, normalizedPath, s.workingDirectory)) return t;
+          const diskChanged = t.byteHash && meta?.byteHash
+            ? t.byteHash !== meta.byteHash
+            : content !== (t.diskContent ?? t.original);
+          const preserveBuffer = t.draftRestorePending || (meta?.preserveEdits && editorTabHasChanges(t));
+          const hasBaseline = t.draftRestorePending || t.contentHash !== undefined || t.byteHash !== undefined || t.diskContent !== undefined;
+          const preserveBaseline = Boolean(preserveBuffer && (error || meta?.largeFile || meta?.readOnly || (hasBaseline && diskChanged)));
+          return {
                 ...t,
                 recoveryPending: false,
-                content: t.draftRestorePending ? t.content : content,
-                original: t.draftRestorePending ? t.original : content,
-                contentHash: t.draftRestorePending && content !== t.original ? t.contentHash : contentHash,
-                externalChanged: Boolean(t.draftRestorePending && (error || content !== t.original)),
+                content: preserveBuffer ? t.content : content,
+                original: preserveBuffer && (hasBaseline || preserveBaseline) ? t.original : content,
+                contentHash: preserveBaseline ? t.contentHash : contentHash,
+                encoding: preserveBuffer ? t.encoding ?? meta?.encoding : meta?.encoding ?? t.encoding,
+                diskEncoding: preserveBaseline ? t.diskEncoding : meta?.encoding ?? t.diskEncoding,
+                byteHash: preserveBaseline ? t.byteHash : meta?.byteHash,
+                diskContent: preserveBaseline ? t.diskContent : content,
+                encodingDirty: preserveBuffer ? t.encodingDirty : false,
+                externalChanged: preserveBaseline,
                 loading: false,
-                error: t.draftRestorePending ? null : error ?? null,
-                largeFile: t.draftRestorePending ? false : Boolean(meta?.largeFile),
-                loadWarning: t.draftRestorePending && error ? error : meta?.loadWarning ?? null,
-                sizeBytes: meta?.sizeBytes,
-                readOnly: Boolean(meta?.readOnly),
+                error: preserveBuffer ? null : error ?? null,
+                largeFile: preserveBuffer ? false : Boolean(meta?.largeFile),
+                loadWarning: preserveBuffer && error ? error : meta?.loadWarning ?? null,
+                sizeBytes: preserveBaseline ? t.sizeBytes : meta?.sizeBytes,
+                readOnly: preserveBuffer ? t.readOnly : Boolean(meta?.readOnly),
                 workspaceOwner: meta?.workspaceOwner ?? t.workspaceOwner,
                 draftRestorePending: false,
-                draftRestored: Boolean(t.draftRestorePending),
-              }
-            : t,
-        );
+                draftRestored: Boolean(t.draftRestorePending || (preserveBuffer && t.draftRestored)),
+              };
+        });
         const updatedTab = loadedTabs.find((t) => editorPathsEqual(t.path, normalizedPath, s.workingDirectory));
-        if (updatedTab && !error && !updatedTab.largeFile && !updatedTab.readOnly) {
+        if (updatedTab && !error && !meta?.largeFile && !meta?.readOnly && !updatedTab.readOnly) {
           syncedUpdate = {
             workspaceRoot: s.workingDirectory,
             path: normalizedPath,
-            original: updatedTab.original,
+            original: updatedTab.diskContent ?? updatedTab.original,
             contentHash: updatedTab.contentHash,
             sizeBytes: updatedTab.sizeBytes,
           };
@@ -493,7 +516,7 @@ export const createEditorSlice: StateCreator<AppStore, [], [], EditorSlice> = (s
       });
       if (syncedUpdate) notifyTrackedEditModelBaseline(syncedUpdate);
     },
-    markTabSaved: (path, savedContent, contentHash, sizeBytes, workspaceRoot = get().workingDirectory, workspaceOwner) => {
+    markTabSaved: (path, savedContent, contentHash, sizeBytes, workspaceRoot = get().workingDirectory, workspaceOwner, encodingMeta) => {
       const normalizedPath = normalizeEditorPath(path, workspaceRoot);
       const encodedTail = normalizedPath.split("/").map((segment) => encodeURIComponent(segment)).join("/");
       updateWorkspace(workspaceRoot, (s) => ({
@@ -513,6 +536,13 @@ export const createEditorSlice: StateCreator<AppStore, [], [], EditorSlice> = (s
             original: savedContent,
             contentHash,
             sizeBytes,
+            ...(encodingMeta ? {
+              encoding: (tab.encodingVersion ?? 0) === (encodingMeta.encodingVersion ?? 0) ? encodingMeta.encoding : tab.encoding,
+              diskEncoding: encodingMeta.encoding,
+              byteHash: encodingMeta.byteHash,
+              diskContent: encodingMeta.diskContent ?? savedContent,
+              encodingDirty: (tab.encodingVersion ?? 0) === (encodingMeta.encodingVersion ?? 0) ? false : tab.encodingDirty,
+            } : {}),
             externalChanged: false,
             error: null,
             draftRestored: false,
@@ -523,7 +553,7 @@ export const createEditorSlice: StateCreator<AppStore, [], [], EditorSlice> = (s
       notifyTrackedEditModelBaseline({
         workspaceRoot,
         path: normalizedPath,
-        original: savedContent,
+        original: encodingMeta?.diskContent ?? savedContent,
         contentHash,
         sizeBytes,
       });

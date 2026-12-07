@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { cleanup, fireEvent, render, within } from "@testing-library/react";
 import { ActivityCell } from "./ActivityCell";
 import { ExecCell } from "./ExecCell";
-import { ToolCallCard } from "../tool-calls/ToolCallCard";
 import { InspectorTab } from "../../shell/tabs/InspectorTab";
 import { HistoryCellRenderer } from "../components/ChatTurn";
 import { projectMessagesToTurns } from "../chatSurfaceState";
@@ -270,18 +269,6 @@ describe("task evidence and runtime diagnostics have separate projections", () =
     expect(ui.container.textContent).toContain("Navigation requested.");
     expect(ui.container.textContent).toContain("Example app");
     expect(ui.container.textContent).not.toMatch(/target_private|loader_private|9222/);
-  });
-
-  it.each(["normal", "summary", "verbose"] as ViewMode[])("applies the same result boundary to side-chat cards in %s", (mode) => {
-    const tool = record({ name: "tool_wait", activityKind: "genericTool", resultKind: "generic", args: { cell_id: source.cell_id }, inputSummary: source.cell_id,
-      summary: JSON.stringify({ cell_id: source.cell_id, status: "completed", output: ["result oracle 42"] }), outputPreview: undefined });
-    const ui = render(<ToolCallCard record={tool} viewMode={mode} conversationId="conv_owner" />);
-    expectTaskEvidenceOnly(ui.container);
-    if (mode !== "summary") {
-      if (mode === "normal") fireEvent.click(ui.getAllByRole("button", { name: /展开.*详情/ })[0]);
-      expectTaskEvidenceOnly(ui.container);
-      expect(ui.container.textContent).toContain("result oracle 42");
-    }
   });
 
   it("restores raw canonical diagnostics in Inspector after history hydration", () => {

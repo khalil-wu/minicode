@@ -127,6 +127,8 @@ interface MonacoDiffViewProps {
   modifiedContent?: string;
   /** Optional label overriding the default header status text. */
   headerLabel?: string;
+  /** An embedded editor omits the preview card frame and header. */
+  presentation?: "card" | "editor";
   /** Whether the modified pane is read-only (defaults to true). */
   readOnly?: boolean;
   /** Called whenever the modified pane content changes while editable. */
@@ -141,6 +143,7 @@ export function MonacoDiffView({
   originalContent,
   modifiedContent,
   headerLabel,
+  presentation = "card",
   readOnly = true,
   onChangeModified,
 }: MonacoDiffViewProps) {
@@ -233,13 +236,13 @@ export function MonacoDiffView({
         minHeight: 0,
         display: "flex",
         flexDirection: "column",
-        border: "1px solid var(--border-subtle)",
-        borderRadius: "6px",
+        border: presentation === "card" ? "1px solid var(--border-subtle)" : undefined,
+        borderRadius: presentation === "card" ? "6px" : undefined,
         overflow: "hidden",
       }}
     >
       {/* Header */}
-      {(filePath || patch || onlyEolChanged || headerLabel) && (
+      {presentation === "card" && (filePath || patch || onlyEolChanged || headerLabel) && (
         <div
           style={{
             display: "flex",

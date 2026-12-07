@@ -1,4 +1,5 @@
 import type { StateCreator } from "zustand";
+import { matchesTerminalSessionOwner } from "./terminal-session-owner";
 import type { AppStore, ConversationWorkbenchState, PanelKind, PanelSlot, UISlice, WorkspaceSlice } from "./types";
 import { clamp } from "../lib/clamp";
 import { rightPanelMaximumWidth, rightPanelWidthRatio } from "../shell/right-panel-width";
@@ -838,8 +839,7 @@ export const createWorkspaceSlice: StateCreator<AppStore, [], [], WorkspaceSlice
     setTerminalSessions: (sessions) =>
       set((s) => {
         const currentConversationId = s.conversationId || "";
-        const ownedSessions = currentConversationId
-          ? sessions.filter((session) => session.conversationId === currentConversationId).map((session) => {
+        const ownedSessions = sessions.filter((session) => matchesTerminalSessionOwner(session, s)).map((session) => {
             const existing = s.terminalSessions.find((item) =>
               item.id === session.id && item.conversationId === session.conversationId);
             return {
@@ -848,8 +848,7 @@ export const createWorkspaceSlice: StateCreator<AppStore, [], [], WorkspaceSlice
               sessionKind: session.sessionKind ?? existing?.sessionKind,
               taskLabel: session.taskLabel ?? existing?.taskLabel,
             };
-          })
-          : [];
+          });
         const savedActiveTerminalSessionId = currentConversationId
           ? s.conversationWorkbenchStates?.[currentConversationId]?.activeTerminalSessionId ?? null
           : null;
@@ -864,7 +863,7 @@ export const createWorkspaceSlice: StateCreator<AppStore, [], [], WorkspaceSlice
       }),
     upsertTerminalSession: (session) =>
       set((s) => {
-        if (!s.conversationId || session.conversationId !== s.conversationId) return s;
+        if (!matchesTerminalSessionOwner(session, s)) return s;
         const exists = s.terminalSessions.some((item) => item.id === session.id);
         const terminalSessions = exists
           ? s.terminalSessions.map((item) => (item.id === session.id ? { ...item, ...session } : item))
@@ -876,11 +875,11 @@ export const createWorkspaceSlice: StateCreator<AppStore, [], [], WorkspaceSlice
       }),
     setTerminalShellTitle: (conversationId, sessionId, rawShellTitle) =>
       set((s) => {
-        const live = conversationId === s.conversationId;
+        const live = conversationId === (s.conversationId ?? "");
         const workbench = s.conversationWorkbenchStates[conversationId];
         const sessions = live ? s.terminalSessions : workbench?.terminalSessions;
         const session = sessions?.find((item) => item.id === sessionId && item.conversationId === conversationId);
-        if (!session || session.rawShellTitle === rawShellTitle) return s;
+        if (!session || (live && !matchesTerminalSessionOwner(session, s)) || session.rawShellTitle === rawShellTitle) return s;
         const terminalSessions = sessions!.map((item) => item === session ? { ...item, rawShellTitle } : item);
         return live ? { terminalSessions } : {
           conversationWorkbenchStates: {

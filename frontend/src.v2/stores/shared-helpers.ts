@@ -319,7 +319,7 @@ export const loadInitialLayout = () => {
   const legacyLeft = savedLeft === null ? undefined : Number(savedLeft);
   const savedExpanded = readLS(LS.layout.leftExpandedWidth);
   const legacyExpanded = savedExpanded === null ? undefined : Number(savedExpanded);
-  const initialSidebar = desktop()?.preferences.initializeSidebarWidth(
+  const initialSidebar = desktop()?.preferences.initializeSidebarWidth?.(
     legacyLeft && legacyLeft > 0 ? legacyLeft : legacyExpanded,
   );
   if (initialSidebar?.error) console.error("Sidebar width migration failed", initialSidebar.error);
@@ -520,7 +520,7 @@ export const dirtyEditorFiles = (
   return [...workspaces.values()].flatMap((workspace) => {
     const root = workspace.workspace;
     if (selectedKey !== undefined && root !== selectedKey) return [];
-    return workspace.tabs.filter((tab) => !tab.readOnly && tab.content !== tab.original).map((tab) => {
+    return workspace.tabs.filter((tab) => !tab.readOnly && (tab.content !== tab.original || tab.encodingDirty)).map((tab) => {
       const path = normalizeWorkspacePath(tab.path);
       return root === DEFAULT_WORKSPACE_KEY || path.startsWith("/") || /^[A-Za-z]:\//.test(path)
         ? path

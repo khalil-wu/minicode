@@ -391,10 +391,16 @@ class MemoryGenerationCoordinator:
             except MemoryGenerationError as exc:
                 logger.warning("Memory Phase 1 skipped conversation %s: %s", conversation.id, exc)
         candidates.sort(key=lambda item: item[0], reverse=True)
-        await asyncio.gather(
-            *(self._run_phase1(conversation, startup_source=startup_source)
-              for _, conversation in candidates[:max_rollouts])
-        )
+        remaining = max_rollouts
+        cursor = 0
+        while remaining > 0 and cursor < len(candidates):
+            batch = candidates[cursor:cursor + min(remaining, MAX_STAGE1_RUNNING)]
+            cursor += len(batch)
+            claimed = await asyncio.gather(
+                *(self._run_phase1(conversation, startup_source=startup_source)
+                  for _, conversation in batch)
+            )
+            remaining -= sum(claimed)
         await self._run_phase2()
 
     async def forget_and_consolidate(
@@ -503,7 +509,8 @@ class MemoryGenerationCoordinator:
             parsed = parsed.replace(tzinfo=UTC)
         return int(parsed.timestamp())
 
-    async def _run_phase1(self, conversation: Any, *, startup_source: MemoryStartupSource | None) -> None:
+    async def _run_phase1(self, conversation: Any, *, startup_source: MemoryStartupSource | None) -> bool:
+        """Return whether this attempt acquired a job, including failed extraction."""
         await self._wait_for_foreground()
         source_revision = self._source_revision(conversation)
         source_updated_at = self._source_updated_at(conversation)
@@ -526,13 +533,13 @@ class MemoryGenerationCoordinator:
                 )
             raise asyncio.CancelledError
         if claim is None:
-            return
+            return False
         try:
             conversation = await _to_thread_cancel_safe(self.repository.get_conversation, str(conversation.id))
             if (conversation is None or self._source_revision(conversation) != source_revision
                     or self._generation_mode(conversation) != "enabled" or bool(getattr(conversation, "archived", False))):
                 await _to_thread_cancel_safe(self.store.abandon_stage1, claim)
-                return
+                return True
             if self.settings.disable_on_external_context:
                 partial_messages = [
                     msg
@@ -548,7 +555,7 @@ class MemoryGenerationCoordinator:
                         await _to_thread_cancel_safe(mark_polluted, str(conversation.id), crash_pollution)
                     await _to_thread_cancel_safe(self.store.remove_thread_output, str(conversation.id))
                     await _to_thread_cancel_safe(self.store.abandon_stage1, claim)
-                    return
+                    return True
             rollout = await _to_thread_cancel_safe(self._serialize_rollout, conversation)
             result = await self._extract_phase1(conversation, rollout, startup_source=startup_source)
             current = await _to_thread_cancel_safe(
@@ -559,7 +566,7 @@ class MemoryGenerationCoordinator:
                 result = Phase1Result("", "", None)
             elif self._source_revision(current) != source_revision:
                 await _to_thread_cancel_safe(self.store.abandon_stage1, claim)
-                return
+                return True
             committed = await _to_thread_cancel_safe(
                 self.store.complete_stage1,
                 claim,
@@ -587,6 +594,7 @@ class MemoryGenerationCoordinator:
                 type(exc).__name__,
                 retry_delay_seconds=STAGE1_RETRY_DELAY_SECONDS,
             )
+        return True
 
     def _serialize_rollout(self, conversation: Any) -> str:
         if self.version is MemoryVersion.V2:

@@ -10,12 +10,13 @@ import {
   removeWorkspaceGitWorktree,
   type WorkspaceGitWorktreeResponse,
 } from "../protocol/workspace";
-import { commandResultSucceeded, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
+import { commandResultSucceeded, getWebSocketSender, sendClientCommandAwaitResult } from "../protocol/ws-outbox";
 import { runWithGitBasedReviewBypass } from "../protocol/git-preferences";
 import { pushToast } from "../overlays/ToastContainer";
 import { branchDisplayName, workspaceDisplayName } from "../lib/workspace-display";
 import { normalizeWorkspaceRoot, workspaceFilePathsEqual, workspaceRootsEqual } from "../lib/workspace-path";
 import { activateWorkspaceFolder } from "../workspace/openWorkspaceFolder";
+import { captureWorkspaceGitRefreshOwner, isWorkspaceGitRefreshCurrent } from "../lib/refreshWorkspaceGitSnapshot";
 import { EmptyState } from "../components/EmptyState";
 import "./GitPanel.css";
 import { GitDelivery } from "./GitDelivery";
@@ -119,11 +120,35 @@ const WorkspaceGitPanel = ({ workingDirectory, onEditorOpened, active }: { worki
   const openReview = (file: GitFileRow) => {
     setSelected(file);
     setInlineDiff((prev) => (prev && prev.section === file.section && workspaceFilePathsEqual(prev.path, file.path, workingDirectory) ? prev : null));
-    useAppStore.getState().openGitReview({
+    const store = useAppStore.getState();
+    if (store.appMode === "code") {
+      const { fileName } = splitDisplayPath(file.path);
+      const pendingDetail = {
+        path: file.path,
+        section: file.section,
+        workspaceRoot: workingDirectory,
+        timestamp: Date.now(),
+      };
+      // Persist pending diff request before opening/mounting EditorPanel so lazy-mounted
+      // EditorPanel consumes it reliably on mount even if the CustomEvent fires first.
+      (window as unknown as {
+        __minicodePendingGitDiff?: typeof pendingDetail;
+      }).__minicodePendingGitDiff = pendingDetail;
+      if (store.rightPanelOpen && store.rightStackTab === "diff") {
+        store.setRightPanelOpen(false);
+      }
+      store.openEditorFile(file.path, fileName, { exact: true, preview: true });
+      window.dispatchEvent(new CustomEvent("editor:open-git-diff", {
+        detail: pendingDetail,
+      }));
+      onEditorOpened?.();
+      return;
+    }
+    store.openGitReview({
       path: file.path,
       section: file.section,
       workspaceRoot: workingDirectory,
-      conversationId: useAppStore.getState().conversationId,
+      conversationId: store.conversationId,
     });
   };
 
@@ -159,8 +184,10 @@ const WorkspaceGitPanel = ({ workingDirectory, onEditorOpened, active }: { worki
   const resolveRemoteGitSnapshot = async (
     source: "staged" | "unstaged",
     conversationId: string,
+    isCurrent: () => boolean,
   ) => {
     const pick = () => {
+      if (!isCurrent()) return undefined;
       const current = useAppStore.getState();
       if (String(current.conversationId || "").trim() !== conversationId) return undefined;
       if (!workspaceRootsEqual(current.workingDirectory, workingDirectory)) return undefined;
@@ -188,6 +215,7 @@ const WorkspaceGitPanel = ({ workingDirectory, onEditorOpened, active }: { worki
         resolve(snapshot);
       };
       const unsubscribe = useAppStore.subscribe(() => {
+        if (!isCurrent()) { finish(undefined); return; }
         const snapshot = pick();
         if (snapshot) finish(snapshot);
       });
@@ -202,35 +230,50 @@ const WorkspaceGitPanel = ({ workingDirectory, onEditorOpened, active }: { worki
     file: GitFileRow,
   ) => {
     if (rowActionPath) return;
-    if (type === "diff.git_revert_file") {
-      const { showConfirm } = await import("../overlays/DialogService");
-      const ok = await showConfirm({
-        title: tr("放弃更改"),
-        message: tr("确定放弃 {v0} 的本地更改吗？此操作无法撤销。", { v0: file.path }),
-        confirmLabel: tr("放弃"),
-        cancelLabel: tr("取消"),
-        danger: true,
-      });
-      if (!ok) return;
-      if (!workspaceRootsEqual(workingDirectory, useAppStore.getState().workingDirectory)) return;
-    }
+    const captured = captureWorkspaceGitRefreshOwner(workingDirectory);
+    const sender = getWebSocketSender();
     const source: "staged" | "unstaged" = file.section === "staged" ? "staged" : "unstaged";
     const isRemoteExecutorUri = workingDirectory.startsWith("file:");
+    let environment: { environmentId?: string; cwdUri?: string } | undefined;
+    const isCurrent = () => {
+      if (!isWorkspaceGitRefreshCurrent(captured) || getWebSocketSender() !== sender) return false;
+      if (!environment) return true;
+      const current = useAppStore.getState().gitChanges;
+      const snapshot = source === "staged" ? current.stagedSnapshot : current.workingTreeSnapshot;
+      return snapshot?.environmentId === environment.environmentId && snapshot?.cwdUri === environment.cwdUri;
+    };
+    if (!isCurrent()) return;
     setRowActionPath(`${file.section}:${file.path}`);
+    let retired = false;
+    const unsubscribe = useAppStore.subscribe(() => {
+      if (!retired && !isCurrent()) { retired = true; setRowActionPath(""); unsubscribe(); }
+    });
     try {
-      const activeConversationId = String(useAppStore.getState().conversationId || "").trim();
+      if (type === "diff.git_revert_file") {
+        const { showConfirm } = await import("../overlays/DialogService");
+        if (!isCurrent()) return;
+        const ok = await showConfirm({
+          title: tr("放弃更改"),
+          message: tr("确定放弃 {v0} 的本地更改吗？此操作无法撤销。", { v0: file.path }),
+          confirmLabel: tr("放弃"), cancelLabel: tr("取消"), danger: true,
+        });
+        if (!ok || !isCurrent()) return;
+      }
+      const activeConversationId = String(captured.conversationId || "").trim();
       let payload: Record<string, unknown>;
       if (isRemoteExecutorUri) {
         if (!activeConversationId) {
           throw new Error(isEn ? "Select a conversation bound to this remote workspace first." : "请先选择绑定此远端工作区的会话。");
         }
-        const liveSnapshot = await resolveRemoteGitSnapshot(source, activeConversationId);
-        if (!workspaceRootsEqual(workingDirectory, useAppStore.getState().workingDirectory)) return;
+        const liveSnapshot = await resolveRemoteGitSnapshot(source, activeConversationId, isCurrent);
+        if (!isCurrent()) return;
+        if (!liveSnapshot) throw new Error(isEn ? "Failed to read the current Git changes." : "无法读取当前 Git 变更。");
+        environment = { environmentId: liveSnapshot.environmentId, cwdUri: liveSnapshot.cwdUri };
         payload = {
           type,
           path: file.path,
           source,
-          snapshot_generation: liveSnapshot?.generation || "standalone",
+          snapshot_generation: liveSnapshot.generation,
           conversation_id: activeConversationId,
           ...(liveSnapshot?.environmentId ? { environment_id: liveSnapshot.environmentId } : {}),
           ...(liveSnapshot?.cwdUri ? { cwd_uri: liveSnapshot.cwdUri } : {}),
@@ -249,16 +292,25 @@ const WorkspaceGitPanel = ({ workingDirectory, onEditorOpened, active }: { worki
           workspace_root: workingDirectory,
         };
       }
-      const result = await sendClientCommandAwaitResult(payload as never, type, { silent: true });
+      if (!isCurrent()) return;
+      const result = await sendClientCommandAwaitResult(payload as never, type, { silent: true, ...(sender ? { sender } : {}) });
+      if (!isCurrent()) return;
+      const envelope = result as typeof result & { conversation_id?: string; workspace_root?: string };
+      const resultOwner = result.data?.conversation_id ?? envelope.conversation_id;
+      const resultRoot = result.data?.workspace_root ?? envelope.workspace_root;
+      if (resultOwner !== (isRemoteExecutorUri ? activeConversationId : "")
+        || typeof resultRoot !== "string" || !workspaceRootsEqual(resultRoot, workingDirectory)
+        || environment && (result.data?.environment_id !== environment.environmentId || result.data?.cwd_uri !== environment.cwdUri)) return;
       if (!commandResultSucceeded(result)) {
         throw new Error(result.message || tr("Git 操作失败"));
       }
       useAppStore.getState().invalidateGitOverview(workingDirectory);
       refresh();
     } catch (error) {
-      pushToast(error instanceof Error ? error.message : tr("Git 操作失败"), "error", 5000);
+      if (isCurrent()) pushToast(error instanceof Error ? error.message : tr("Git 操作失败"), "error", 5000);
     } finally {
-      setRowActionPath("");
+      unsubscribe();
+      if (!retired) setRowActionPath("");
     }
   };
 

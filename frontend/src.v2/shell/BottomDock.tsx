@@ -1,6 +1,6 @@
 import { useI18n } from "../i18n";
-import { Bug, ChevronDown, ChevronUp, CircleAlert, Columns2, FileText, Plus, TerminalSquare, Trash2, X } from "../lib/icons";
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { Bug, ChevronDown, ChevronUp, CircleAlert, Columns2, FileText, MoreHorizontal, Plus, TerminalSquare, Trash2, X } from "../lib/icons";
+import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useAppStore } from "../stores";
 import { desktop, isDesktop } from "../desktop/runtime";
 import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
@@ -14,14 +14,18 @@ import {
 import { ChunkErrorBoundary, SafeBoundary } from "./ChunkErrorBoundary";
 import { PanelErrorFallback } from "../components/PanelErrorFallback";
 import { PanelSkeleton } from "./PanelSkeleton";
+import { ContextMenu } from "../components/ContextMenu";
+import { selectVisiblePanelComposites, type PanelCompositeSize } from "./bottomDockCompositeOverflow";
 import "./BottomDock.css";
 
 const TABS = [
   { id: "problems", label: "问题", icon: CircleAlert },
   { id: "output", label: "输出", icon: FileText },
-  { id: "debug", label: "调试", icon: Bug },
+  { id: "debug", label: "调试控制台", icon: Bug },
   { id: "terminal", label: "终端", icon: TerminalSquare },
 ] as const;
+
+type PanelTabId = (typeof TABS)[number]["id"];
 
 const LazyTerminalPanel = lazy(() =>
   import("../panels/TerminalPanel").then((module) => ({ default: module.TerminalPanel })),
@@ -40,7 +44,7 @@ const LazyDapDebugPanel = lazy(() =>
 export const BottomDock = ({ visible = true }: { visible?: boolean } = {}) => {
   const { t: tr } = useI18n();
   const appMode = useAppStore(state => state.appMode);
-  const tabs = appMode === "code" ? TABS : TABS.filter(tab => tab.id === "terminal");
+  const tabs = useMemo(() => appMode === "code" ? TABS : TABS.filter(tab => tab.id === "terminal"), [appMode]);
   const dockCollapsed = useAppStore((s) => s.dockCollapsed);
   const dockHeight = useAppStore((s) => s.dockHeight);
   const activeBottomTab = useAppStore((s) => s.activeBottomTab);
@@ -72,6 +76,11 @@ export const BottomDock = ({ visible = true }: { visible?: boolean } = {}) => {
   useEffect(() => { if (terminalVisible) setTerminalVisited(true); }, [terminalVisible]);
   const dockRef = useRef<HTMLElement>(null);
   const tabListRef = useRef<HTMLDivElement>(null);
+  const tabMeasureRef = useRef<HTMLDivElement>(null);
+  const pendingHeaderFocusRef = useRef<PanelTabId | null>(null);
+  const [tabMeasurement, setTabMeasurement] = useState<{ width: number; items: PanelCompositeSize[] } | null>(null);
+  const [overflowAnchor, setOverflowAnchor] = useState<HTMLButtonElement | null>(null);
+  const overflowMenuId = useId();
   const terminalSidebarRef = useRef<HTMLElement>(null);
   const terminalPanelRef = useRef<TerminalPanelHandle | null>(null);
   const [terminalReady, setTerminalReady] = useState(false);
@@ -105,6 +114,62 @@ export const BottomDock = ({ visible = true }: { visible?: boolean } = {}) => {
     const remaining = terminalTabs.filter(tab => tab.id !== id);
     if (remaining.length) useAppStore.getState().setActiveTerminalSession(remaining[Math.min(index, remaining.length - 1)].id);
   };
+  const panelTabs = tabs.map(tab => {
+    const label = tab.id === "debug" ? (locale === "en-US" ? "Debug Console" : "调试控制台") : tr(tab.label);
+    const badge = tab.id === "problems" && problemsCount.workspaceRoot === workingDirectory && problemsCount.count !== null
+      ? String(problemsCount.count) : null;
+    return { ...tab, label, badge };
+  });
+  const visibleTabIds = appMode === "code" && tabMeasurement
+    ? selectVisiblePanelComposites(tabMeasurement.items, visibleTab, tabMeasurement.width)
+    : tabs.map(tab => tab.id);
+  const overflowingTabs = panelTabs.filter(tab => !visibleTabIds.includes(tab.id));
+  const morePanelsLabel = locale === "en-US" ? "More panels" : "更多面板";
+  const selectDockTab = useCallback((id: PanelTabId) => {
+    setOverflowAnchor(null);
+    openBottomTab(id);
+  }, [openBottomTab]);
+  const focusHeaderTab = useCallback((id: PanelTabId) => {
+    pendingHeaderFocusRef.current = id;
+    selectDockTab(id);
+    const button = document.getElementById(`bottom-dock-tab-${id}`);
+    if (button) { button.focus(); pendingHeaderFocusRef.current = null; }
+  }, [selectDockTab]);
+  useLayoutEffect(() => {
+    const id = pendingHeaderFocusRef.current;
+    if (!id) return;
+    const button = document.getElementById(`bottom-dock-tab-${id}`);
+    if (button) { button.focus(); pendingHeaderFocusRef.current = null; }
+  });
+  useLayoutEffect(() => {
+    if (appMode !== "code" || !isOpen) { setTabMeasurement(null); return; }
+    const measure = () => {
+      const width = tabListRef.current?.getBoundingClientRect().width ?? 0;
+      const items = Array.from(tabMeasureRef.current?.querySelectorAll<HTMLElement>("[data-measure-tab]") ?? [])
+        .map(element => ({ id: element.dataset.measureTab!, width: element.getBoundingClientRect().width }));
+      // Hidden/unmounted hosts have no usable layout; retain all tabs until they can be measured.
+      if (width <= 0 || items.length !== tabs.length || items.some(item => item.width <= 0)) return;
+      setTabMeasurement(previous => previous?.width === width && items.every((item, index) =>
+        previous.items[index]?.id === item.id && previous.items[index]?.width === item.width) ? previous : { width, items });
+    };
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+    if (tabListRef.current) observer?.observe(tabListRef.current);
+    if (tabMeasureRef.current) observer?.observe(tabMeasureRef.current);
+    window.addEventListener("resize", measure);
+    measure();
+    return () => { observer?.disconnect(); window.removeEventListener("resize", measure); };
+  }, [appMode, isOpen, tabs, locale, visibleTab, problemsCount.count]);
+  useEffect(() => {
+    if (!isOpen || !overflowingTabs.length) setOverflowAnchor(null);
+  }, [isOpen, overflowingTabs.length]);
+  const renderTabContent = (tab: (typeof panelTabs)[number]) => {
+    const Icon = tab.icon;
+    return <>
+      {appMode !== "code" && <Icon size={14} />}
+      <span className="mc-bottom-drawer-tab-label">{tab.label}</span>
+      {tab.badge && <span className="mc-bottom-drawer-badge" data-danger={tab.id === "problems" && (problemsCount.count ?? 0) > 0 ? "true" : "false"}>{tab.badge}</span>}
+    </>;
+  };
   const navigateTabContainer = (
     container: HTMLElement | null,
     event: React.KeyboardEvent<HTMLElement>,
@@ -124,7 +189,16 @@ export const BottomDock = ({ visible = true }: { visible?: boolean } = {}) => {
     buttons[next].click();
     window.setTimeout(() => buttons[next].focus(), 0);
   };
-  const navigateTabs = (event: React.KeyboardEvent<HTMLElement>) => navigateTabContainer(tabListRef.current, event, false);
+  const navigateTabs = (event: React.KeyboardEvent<HTMLElement>) => {
+    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+    const id = (event.target as HTMLElement).closest<HTMLButtonElement>('button[role="tab"]')?.id;
+    const current = tabs.findIndex(tab => id === `bottom-dock-tab-${tab.id}`);
+    if (current < 0) return;
+    event.preventDefault(); event.stopPropagation();
+    const next = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1
+      : (current + (event.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length;
+    focusHeaderTab(tabs[next].id);
+  };
   const navigateTerminalTabs = (event: React.KeyboardEvent<HTMLElement>) => navigateTabContainer(terminalSidebarRef.current, event, true);
   useEffect(() => {
     const route = (event: Event) => {
@@ -136,7 +210,7 @@ export const BottomDock = ({ visible = true }: { visible?: boolean } = {}) => {
         else closeBottomDock();
         return;
       }
-      const headerButtons = Array.from(tabListRef.current?.querySelectorAll<HTMLButtonElement>('button[role="tab"]') ?? []);
+      const headerTabs = tabs;
       const terminalButtons = terminalVisible
         ? Array.from(terminalSidebarRef.current?.querySelectorAll<HTMLButtonElement>('button[role="tab"]') ?? [])
         : [];
@@ -155,32 +229,30 @@ export const BottomDock = ({ visible = true }: { visible?: boolean } = {}) => {
             terminalButtons[nextTermIndex].focus();
             return;
           }
-          if (headerButtons.length <= 1) {
+          if (headerTabs.length <= 1) {
             const wrapped = (nextTermIndex + terminalButtons.length) % terminalButtons.length;
             terminalButtons[wrapped].click();
             terminalButtons[wrapped].focus();
             return;
           }
-          const terminalHeaderIndex = headerButtons.findIndex((button) => button.id === "bottom-dock-tab-terminal");
+          const terminalHeaderIndex = headerTabs.findIndex(tab => tab.id === "terminal");
           if (terminalHeaderIndex >= 0) {
-            const nextHeaderIndex = (terminalHeaderIndex + delta + headerButtons.length) % headerButtons.length;
-            headerButtons[nextHeaderIndex].click();
-            headerButtons[nextHeaderIndex].focus();
+            const nextHeaderIndex = (terminalHeaderIndex + delta + headerTabs.length) % headerTabs.length;
+            focusHeaderTab(headerTabs[nextHeaderIndex].id);
             return;
           }
         }
       }
 
-      if (!headerButtons.length) return;
-      const currentHeaderIndex = headerButtons.findIndex((button) => button.getAttribute("aria-selected") === "true");
+      if (!headerTabs.length) return;
+      const currentHeaderIndex = headerTabs.findIndex(tab => tab.id === visibleTab);
       const baseIndex = currentHeaderIndex >= 0 ? currentHeaderIndex : 0;
-      const nextHeaderIndex = (baseIndex + delta + headerButtons.length) % headerButtons.length;
-      headerButtons[nextHeaderIndex].click();
-      headerButtons[nextHeaderIndex].focus();
+      const nextHeaderIndex = (baseIndex + delta + headerTabs.length) % headerTabs.length;
+      focusHeaderTab(headerTabs[nextHeaderIndex].id);
     };
     for (const name of ["close-tab", "previous-tab", "next-tab"]) window.addEventListener(name, route, true);
     return () => { for (const name of ["close-tab", "previous-tab", "next-tab"]) window.removeEventListener(name, route, true); };
-  }, [isOpen, terminalVisible, closeBottomDock]);
+  }, [isOpen, terminalVisible, closeBottomDock, tabs, visibleTab, focusHeaderTab]);
   const resizeCleanupRef = useRef<(() => void) | null>(null);
   useEffect(() => () => resizeCleanupRef.current?.(), []);
 
@@ -249,37 +321,34 @@ export const BottomDock = ({ visible = true }: { visible?: boolean } = {}) => {
     >
       {isOpen && <div className="mc-bottom-drawer-resize" role="separator" aria-orientation="horizontal" aria-label={tr("调整底部工具高度")} aria-valuemin={180} aria-valuemax={520} aria-valuenow={Math.round(dockHeight)} tabIndex={0} onPointerDown={startResize} onKeyDown={handleResizeKeyDown} />}
       {isOpen && <div className="mc-bottom-drawer-header">
-        <div ref={tabListRef} role="tablist" aria-label={tr("底部工具面板")} style={{ display: "contents" }}>
-        {tabs.map((t) => {
-          const Icon = t.icon;
-          let badge: string | null = null;
-          if (t.id === "problems" && problemsCount.workspaceRoot === workingDirectory && problemsCount.count !== null) badge = String(problemsCount.count);
-
-          return (
-            <button
-              key={t.id}
-              type="button"
-              role="tab"
-              id={`bottom-dock-tab-${t.id}`}
-              aria-selected={visibleTab === t.id}
-              aria-controls={`bottom-dock-panel-${t.id}`}
-              aria-label={t.id === "problems" ? badge !== null ? tr("问题 {v0} 个错误", { v0: badge }) : tr("问题") : undefined}
-              tabIndex={visibleTab === t.id ? 0 : -1}
-              onClick={() => openBottomTab(t.id)}
-              onKeyDown={navigateTabs}
-              className="mc-bottom-drawer-tab"
-              data-active={visibleTab === t.id ? "true" : "false"}
-            >
-              <Icon size={14} />
-              {tr(t.label)}
-              {badge && (
-                <span className="mc-bottom-drawer-badge" data-danger={(problemsCount.count ?? 0) > 0 ? "true" : "false"}>{badge}</span>
-              )}
+        <div ref={tabListRef} role="tablist" aria-label={tr("底部工具面板")} className="mc-bottom-drawer-tabs">
+          {panelTabs.filter(tab => visibleTabIds.includes(tab.id)).map(tab => (
+            <button key={tab.id} type="button" role="tab" id={`bottom-dock-tab-${tab.id}`}
+              aria-selected={visibleTab === tab.id} aria-controls={`bottom-dock-panel-${tab.id}`}
+              aria-label={tab.id === "problems" ? tab.badge !== null ? tr("问题 {v0} 个错误", { v0: tab.badge }) : tr("问题") : tab.label}
+              tabIndex={visibleTab === tab.id ? 0 : -1} onClick={() => selectDockTab(tab.id)} onKeyDown={navigateTabs}
+              className="mc-bottom-drawer-tab" data-active={visibleTab === tab.id ? "true" : "false"}>
+              {renderTabContent(tab)}
             </button>
-          );
-        })}
+          ))}
+          {overflowingTabs.length > 0 && <button type="button" className="mc-bottom-drawer-overflow"
+            aria-label={morePanelsLabel} title={morePanelsLabel} aria-haspopup="menu" aria-expanded={Boolean(overflowAnchor)}
+            aria-controls={overflowAnchor ? overflowMenuId : undefined}
+            onClick={event => { const anchor = event.currentTarget; setOverflowAnchor(current => current ? null : anchor); }}
+            onKeyDown={event => { if (event.key === "ArrowDown" || event.key === "ArrowUp") { event.preventDefault(); setOverflowAnchor(event.currentTarget); } }}>
+            <MoreHorizontal size={16} />
+          </button>}
         </div>
-        <div className="mc-bottom-drawer-spacer" />
+        {appMode === "code" && <div ref={tabMeasureRef} className="mc-bottom-drawer-measure" aria-hidden="true">
+          {panelTabs.map(tab => <button key={tab.id} type="button" className="mc-bottom-drawer-tab" data-measure-tab={tab.id}
+            data-active={visibleTab === tab.id ? "true" : "false"} tabIndex={-1} disabled>{renderTabContent(tab)}</button>)}
+        </div>}
+        {overflowAnchor && overflowingTabs.length > 0 && <ContextMenu className="mc-editor-menu-surface" id={overflowMenuId} ariaLabel={morePanelsLabel}
+          anchor={overflowAnchor} returnFocusTo={overflowAnchor} position={{ x: 0, y: 0 }} side="bottom" align="start" focusFirst
+          onClose={() => setOverflowAnchor(null)} items={overflowingTabs.map(tab => ({ id: tab.id,
+            label: tab.badge && Number(tab.badge) > 0 ? `${tab.label} (${tab.badge})` : tab.label,
+            checked: visibleTab === tab.id, checkType: "radio" as const, onClick: () => focusHeaderTab(tab.id),
+          }))} />}
         <div className="mc-bottom-drawer-actions">
           {visibleTab === "terminal" && (
             <>

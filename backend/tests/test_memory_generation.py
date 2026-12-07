@@ -27,6 +27,51 @@ def _iso(timestamp: int) -> str:
     return datetime.fromtimestamp(timestamp, UTC).isoformat()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("version", ["v1", "v2"])
+@pytest.mark.parametrize("empty_result", [False, True])
+async def test_startup_budget_counts_claimed_jobs_and_advances_past_completed_revisions(tmp_path, version, empty_result):
+    from types import SimpleNamespace
+
+    from backend.memory.generation import Phase1Result
+    from backend.memory.settings import MemorySettings, MemoryVersion
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    now = 1_800_000_000
+    conversations = [SimpleNamespace(
+        id=f"synthetic-{index}", workspace_root=str(workspace), conversation_type="main",
+        archived=False, memory_mode="enabled", memory_polluted=False, ephemeral=False,
+        content_revision=1, content_updated_at=_iso(now - (7 + index) * 3600),
+        updated_at=_iso(now - (7 + index) * 3600), message_count=1,
+        transcript=[{"role": "user", "content": f"Synthetic memory evidence {index}"}],
+    ) for index in range(4)]
+    by_id = {conversation.id: conversation for conversation in conversations}
+    repository = SimpleNamespace(list_conversations=lambda **_options: conversations,
+        get_conversation=lambda thread_id: by_id.get(thread_id),
+        get_conversation_summary=lambda thread_id: by_id.get(thread_id))
+    extracted = []
+
+    async def extract(conversation, rollout, *, startup_source):
+        extracted.append(conversation.id)
+        return Phase1Result("", "", None) if empty_result else Phase1Result("Durable fact", "Summary", "synthetic")
+
+    async def phase2():
+        pass
+
+    coordinator = MemoryGenerationCoordinator(repository=repository, llm=object(),
+        workspace_root=workspace, now=lambda: now,
+        settings=MemorySettings(version=MemoryVersion(version), max_rollouts_per_startup=2))
+    coordinator._extract_phase1 = extract
+    coordinator._run_phase2 = phase2
+    await coordinator.run_startup(current_conversation_id="current-synthetic")
+    assert sorted(extracted) == ["synthetic-0", "synthetic-1"]
+    await coordinator.run_startup(current_conversation_id="current-synthetic")
+    assert sorted(extracted) == list(by_id)
+    await coordinator.run_startup(current_conversation_id="current-synthetic")
+    assert sorted(extracted) == list(by_id)
+
+
 def test_unreadable_memory_summary_is_left_out_of_the_turn(tmp_path: Path) -> None:
     memory = FileMemory(tmp_path / "memories")
     (memory.memory_dir / "memory_summary.md").write_bytes(b"v1\n\xff")

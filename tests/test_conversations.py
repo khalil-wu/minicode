@@ -64,11 +64,11 @@ def test_parent_workspace_diff_is_durable_on_its_assistant_message_and_survives_
             self.calls += 1
             if self.calls == 1:
                 yield StreamEvent(type=StreamEventType.TOOL_CALL, tool_calls=[
-                    ToolCallEvent(id="owned-parser-change", name="write_file", arguments={
-                        "file_path": "parser.py", "content": "def parse(row): return row.split(',')\n",
+                    ToolCallEvent(id="owned-parser-change", name="apply_patch", arguments={
+                        "patch": "*** Begin Patch\n*** Add File: parser.py\n+def parse(row): return row.split(',')\n*** End Patch",
                     }),
-                    ToolCallEvent(id="owned-cli-change", name="write_file", arguments={
-                        "file_path": "cli.py", "content": "print('ready')\n",
+                    ToolCallEvent(id="owned-cli-change", name="apply_patch", arguments={
+                        "patch": "*** Begin Patch\n*** Add File: cli.py\n+print('ready')\n*** End Patch",
                     }),
                 ])
                 yield StreamEvent(type=StreamEventType.DONE, finish_reason="tool_calls")
@@ -158,6 +158,11 @@ def _receive_next_non_task_update(ws, *, max_attempts: int = 20) -> dict[str, ob
         # Query admission publishes its captured model owner before transcript
         # events. Model-control tests validate that notification separately.
         "llm.model.updated",
+        # The MCP catalog and per-server connection state can refresh asynchronously
+        # after the initial handshake.
+        "mcp_status",
+        "mcp.lifecycle",
+        "mcp.progress",
         # A refreshed model/permission catalog is control-plane state; it is
         # not the next transcript or rule mutation asserted by these tests.
         "runtime.capabilities",
@@ -168,6 +173,11 @@ def _receive_next_non_task_update(ws, *, max_attempts: int = 20) -> dict[str, ob
     }
     for _ in range(max_attempts):
         payload = _receive_json(ws)
+        if payload.get("type") == "mcp_status":
+            assert isinstance(payload.get("servers"), list), payload
+        if payload.get("type") in {"mcp.lifecycle", "mcp.progress"}:
+            assert isinstance(payload.get("server_name"), str), payload
+            assert isinstance(payload.get("status"), str), payload
         if payload.get("type") == "runtime.capabilities":
             assert "conversation_id" in payload
             assert isinstance(payload["capabilities"], dict)

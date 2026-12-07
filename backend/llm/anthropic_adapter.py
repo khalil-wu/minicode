@@ -485,14 +485,27 @@ class AnthropicAdapter(LLMAdapter):
             )
 
         # Extended thinking（Claude 4+）
+        model_id = str(model or "").lower()
+        is_adaptive_model = _is_adaptive_thinking_model(model_id)
+        forced_tool_choice = bool(side_options is not None and side_options.hosted_web_search)
         disable_reasoning = self.current_reasoning_effort() == "off" or (
             side_options is not None and side_options.disable_reasoning
+        )
+        explicit_effort = (
+            self._reasoning_effort
+            if (self._reasoning_effort and model == self._model and not disable_reasoning and not forced_tool_choice)
+            else ""
         )
         if disable_reasoning:
             # Omission preserves the provider default; explicit off must disable it.
             kwargs["thinking"] = {"type": "disabled"}
-        elif max_output_tokens > 1 and self._should_enable_thinking(
-            messages, anthropic_tools
+        elif (
+            not forced_tool_choice
+            and max_output_tokens > 1
+            and (
+                self._should_enable_thinking(messages, anthropic_tools, model=model)
+                or (is_adaptive_model and bool(explicit_effort))
+            )
         ):
             # Anthropic rejects budget_tokens >= max_tokens. Keep the requested
             # budget inside the wire contract instead of retrying a modified
@@ -501,10 +514,9 @@ class AnthropicAdapter(LLMAdapter):
             # Capability decisions must follow the model actually placed on
             # the wire. Side queries may select small_fast_model, which can be
             # a different Claude generation from the primary model.
-            model_id = str(model or "").lower()
-            if _is_adaptive_thinking_model(model_id):
+            if is_adaptive_model:
                 kwargs["thinking"] = {"type": "adaptive"}
-                effort = _adaptive_thinking_effort(self._thinking_budget)
+                effort = explicit_effort or _adaptive_thinking_effort(self._thinking_budget)
                 if effort:
                     kwargs["output_config"] = {"effort": effort}
             else:
@@ -524,11 +536,10 @@ class AnthropicAdapter(LLMAdapter):
                 extra_headers["anthropic-beta"] = ",".join(dict.fromkeys(beta_values))
                 kwargs["extra_headers"] = extra_headers
 
-        if (
-            self._reasoning_effort and model == self._model
-            and not disable_reasoning
-        ):
-            kwargs.setdefault("output_config", {})["effort"] = self._reasoning_effort
+        # Validated effort is independent of thinking mode; declared custom
+        # providers can support it with a budget or without a thinking block.
+        if explicit_effort:
+            kwargs.setdefault("output_config", {})["effort"] = explicit_effort
 
         if tools and cached_tools:
             kwargs["tools"] = cached_tools
@@ -595,6 +606,15 @@ class AnthropicAdapter(LLMAdapter):
             request_tools.append(hosted_tool)
             kwargs["tools"] = request_tools
             kwargs["tool_choice"] = {"type": "tool", "name": "web_search"}
+            # Anthropic rejects forced tool_choice combined with enabled/adaptive thinking.
+            thinking_cfg = kwargs.get("thinking")
+            if isinstance(thinking_cfg, Mapping) and thinking_cfg.get("type") in {"enabled", "adaptive"}:
+                kwargs.pop("thinking", None)
+            output_cfg = kwargs.get("output_config")
+            if isinstance(output_cfg, dict) and "effort" in output_cfg:
+                output_cfg.pop("effort", None)
+                if not output_cfg:
+                    kwargs.pop("output_config", None)
 
         stream = self._stream_messages(kwargs, metadata=metadata)
         try:
@@ -2374,9 +2394,19 @@ class AnthropicAdapter(LLMAdapter):
         self,
         messages: list[LLMMessage],
         anthropic_tools: list[dict[str, Any]],
+        *,
+        model: str | None = None,
     ) -> bool:
         del messages, anthropic_tools
-        return bool(self._thinking_budget and self._thinking_budget > 0)
+        if self._thinking_budget and self._thinking_budget > 0:
+            return True
+        effective_model = str(model or self._model or "").lower()
+        return bool(
+            _is_adaptive_thinking_model(effective_model)
+            and self._reasoning_effort
+            and self.current_reasoning_effort() != "off"
+            and (model is None or model == self._model)
+        )
 
     @staticmethod
     def _convert_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:

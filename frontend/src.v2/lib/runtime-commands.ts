@@ -1,6 +1,8 @@
 import type { ClientCommand } from "../protocol/events";
 import type { ChatMessage, FileContextRef, SkillContextRef, SkillInfo, SlashCommand } from "../stores/types";
 import { workspaceFilePathsEqual } from "./workspace-path";
+import type { AgentProviderCapabilities, ModelServiceTier } from "../protocol/capabilities";
+import { applyServiceTierSetting, getComposerServiceTier, resolveModelServiceTiers, selectedServiceTier, serviceTierIconKind } from "../composer/serviceTierState";
 
 type SendClientCommand = (command: ClientCommand) => boolean | void;
 
@@ -14,6 +16,10 @@ type SendUserMessage = (content: string) => Promise<boolean>;
 
 export type RuntimeCommandState = {
   conversationId?: string | null;
+  activeConversationDraftId?: string | null;
+  currentModel?: string;
+  availableModelOptions?: { model: string; serviceTiers?: ModelServiceTier[] }[];
+  runtimeCapabilities?: { provider_capabilities?: AgentProviderCapabilities } | null;
   appMode?: "cowork" | "code" | "chat";
   agentMode?: "build" | "plan" | "review" | "explore";
   permissionMode?: "confirm" | "plan" | "auto" | "bypass";
@@ -484,24 +490,34 @@ export const executeRuntimeSlashCommand = async (
   }
   if (command === "/fast") {
     const state = deps.getState();
-    const arg = (parsed?.rest ?? "").trim().toLowerCase();
-    const { applyServiceTierSetting, getServiceTier, normalizeServiceTier } = await import("../composer/serviceTierState");
-    const nextTier = !arg
-      ? (getServiceTier(state.conversationId) === "fast" ? "" : "fast")
-      : normalizeServiceTier(arg);
+    const arg = (parsed?.rest ?? "").trim();
+    const alias = arg.toLowerCase();
+    const catalog = resolveModelServiceTiers(state.currentModel ?? "", state.availableModelOptions ?? [], state.runtimeCapabilities?.provider_capabilities);
+    const fastTier = catalog.find(tier => serviceTierIconKind(tier) === "fast");
+    const current = selectedServiceTier(catalog, getComposerServiceTier(state.conversationId, state.activeConversationDraftId));
+    const standard = ["off", "default", "standard"].includes(alias);
+    const nextTier = standard ? null : !arg ? current && serviceTierIconKind(current) === "fast" ? null : fastTier?.id
+      : catalog.find(tier => tier.id === arg)?.id ?? (["on", "fast", "priority"].includes(alias) ? fastTier?.id : undefined);
+    if (nextTier === undefined) return result(true, "input");
     const applied = await applyServiceTierSetting(nextTier, state.conversationId);
+    const after = deps.getState();
+    if ((after.conversationId ?? null) !== (state.conversationId ?? null)
+      || (after.activeConversationDraftId ?? null) !== (state.activeConversationDraftId ?? null)
+      || after.currentModel !== state.currentModel || after.workingDirectory !== state.workingDirectory) return result(true, "input");
     if (typeof window !== "undefined") {
       const [{ pushToast }, { translateApp }] = await Promise.all([
         import("../overlays/ToastContainer"),
         import("../i18n"),
       ]);
+      const owner = deps.getState();
+      if ((owner.conversationId ?? null) !== (state.conversationId ?? null)
+        || (owner.activeConversationDraftId ?? null) !== (state.activeConversationDraftId ?? null)
+        || owner.currentModel !== state.currentModel || owner.workingDirectory !== state.workingDirectory) return result(true, "input");
       if (!applied.ok) {
         pushToast(applied.message || translateApp("切换速度档位失败。"), "error");
-      } else if (applied.serviceTier === "fast") {
+      } else if (selectedServiceTier(catalog, applied.serviceTier) && serviceTierIconKind(selectedServiceTier(catalog, applied.serviceTier)!) === "fast") {
         pushToast(translateApp("已开启快速模式 (Fast)"), "success", 2500);
-      } else if (applied.serviceTier === "flex") {
-        pushToast(translateApp("已切换至 Flex 速度档位"), "info", 2500);
-      } else {
+      } else if (!applied.serviceTier) {
         pushToast(translateApp("已恢复默认速度档位"), "info", 2500);
       }
     }

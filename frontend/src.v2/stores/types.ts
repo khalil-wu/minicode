@@ -230,6 +230,7 @@ export interface PreviewVerificationInfo {
 }
 
 export interface WorkspaceGitState {
+  isGitRepo?: boolean | null;
   branch: string;
   isWorktree: boolean;
   currentPath: string;
@@ -498,7 +499,7 @@ export interface UISlice {
   rightStackTabLocked: boolean;
   focusedSubagentId: string | null;
   /** A requested journal keeps its parent owner without inventing runtime state. */
-  focusedSubagentRequest: { id: string; displayName?: string; conversationId: string | null; workspaceRoot: string } | null;
+  focusedSubagentRequest: { id: string; displayName?: string; conversationId: string | null; workspaceRoot: string; readOnly?: boolean } | null;
   contextUsage: ContextUsage | null;
   remoteImagePolicy: RemoteImagePolicy;
   allowedRemoteImageDomains: string[];
@@ -520,7 +521,8 @@ export interface UISlice {
   currentModel: string;
   modelSelectionMode: "default" | "model" | null;
   defaultModelSelection: { provider: string; model: string; reasoningEffort: EffortLevel; conversationId: string; workingDirectory: string } | null;
-  availableModelOptions: { model: string; reasoningEffortLevels: EffortLevel[]; defaultReasoningEffort: EffortLevel }[];
+  availableModelOptions: { model: string; reasoningEffortLevels: EffortLevel[]; defaultReasoningEffort: EffortLevel;
+    serviceTiers?: import("../protocol/capabilities").ModelServiceTier[]; defaultServiceTier?: string | null }[];
   currentProvider: string;
   currentProviderId: string;
   currentProviderBaseUrl: string;
@@ -588,7 +590,7 @@ export interface UISlice {
   ensureCodeLayout: () => void;
   setRightStackTab: (t: RightStackTab, options?: { automatic?: boolean }) => void;
   setRightStackTabLocked: (locked: boolean) => void;
-  setFocusedSubagentId: (id: string | null, displayName?: string) => void;
+  setFocusedSubagentId: (id: string | null, displayName?: string, owner?: { conversationId: string | null; workspaceRoot: string; readOnly?: boolean }) => void;
   focusedBackgroundCommand: { conversationId: string; commandId: string } | null;
   openBackgroundCommand: (conversationId: string, commandId: string) => void;
   clearFocusedBackgroundCommand: () => void;
@@ -691,6 +693,7 @@ export interface PanelSlot {
 export interface TerminalSessionInfo {
   id: string;
   conversationId: string;
+  workspaceRoot?: string;
   pid?: number;
   shell: string;
   cwd: string;
@@ -718,6 +721,7 @@ export interface TerminalRemovalFeedback {
 export interface TerminalSnapshotInfo {
   id: string;
   conversationId: string;
+  workspaceRoot?: string;
   pid?: number | null;
   shell: string;
   cwd: string;
@@ -2476,6 +2480,12 @@ export interface EditorTab {
   content: string;
   original: string;
   contentHash?: string;
+  encoding?: string;
+  diskEncoding?: string;
+  byteHash?: string;
+  diskContent?: string;
+  encodingDirty?: boolean;
+  encodingVersion?: number;
   loading: boolean;
   error?: string | null;
   externalChanged?: boolean;
@@ -2523,6 +2533,7 @@ export interface EditorSlice {
   ) => void;
   setActiveTab: (path: string) => void;
   setEditorTabLanguage: (path: string, language?: string) => void;
+  setEditorTabEncoding: (path: string, encoding: string) => void;
   updateTabContent: (path: string, content: string) => void;
   adoptEditorModelChanges: (changes: Array<{ path: string; content: string; original: string; contentHash: string; sizeBytes?: number }>, workspaceRoot: string) => void;
   markTabLoaded: (
@@ -2530,9 +2541,9 @@ export interface EditorSlice {
     content: string,
     error?: string | null,
     contentHash?: string,
-    meta?: Pick<EditorTab, "largeFile" | "loadWarning" | "sizeBytes" | "readOnly" | "workspaceOwner">,
+    meta?: Pick<EditorTab, "largeFile" | "loadWarning" | "sizeBytes" | "readOnly" | "workspaceOwner" | "encoding" | "byteHash"> & { preserveEdits?: boolean },
   ) => void;
-  markTabSaved: (path: string, savedContent: string, contentHash?: string, sizeBytes?: number, workspaceRoot?: string, workspaceOwner?: import("../protocol/workspace-owner").WorkspaceRequestOwner) => void;
+  markTabSaved: (path: string, savedContent: string, contentHash?: string, sizeBytes?: number, workspaceRoot?: string, workspaceOwner?: import("../protocol/workspace-owner").WorkspaceRequestOwner, encodingMeta?: Pick<EditorTab, "encoding" | "byteHash" | "encodingVersion" | "diskContent">) => void;
   markTabExternalChanged: (path: string, options?: { workspaceRoot?: string; changed?: boolean }) => void;
   rebindEditorTabOwners: (workspaceRoot: string, owner: Pick<import("../protocol/workspace-owner").WorkspaceRequestOwner, "session_id" | "conversation_id">) => void;
 }

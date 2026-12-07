@@ -1,7 +1,6 @@
 import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { HexColorPicker } from "react-colorful";
-import { ChevronDown } from "../lib/icons";
 import { useI18n } from "../i18n";
 import { useAppStore } from "../stores";
 import { colorInputDraft, completeColorInput, defaultAppearanceColors, effectiveAppearanceColors, type AppearanceColorRole, type AppearanceVariant } from "../lib/appearance-colors";
@@ -89,12 +88,13 @@ function ColorControl({ label, value, onChange, active }: { label: string; value
     close(); trigger.current!.focus({ preventScroll: true });
   };
 
-  return <div ref={root} className="appearance-color-control" onKeyDown={onKeyDown} onBlur={event => {
+  return <div ref={root} className="appearance-color-control" data-editing={draft !== null ? "true" : undefined} onKeyDown={onKeyDown} onBlur={event => {
     if (open && active && !root.current!.contains(event.relatedTarget) && !popover.current!.contains(event.relatedTarget)) close(!isSettingsNavigationTarget(event.relatedTarget));
   }}>
     <button ref={trigger} type="button" className="appearance-color-swatch" style={{ backgroundColor: value }}
       aria-label={t("选择{color}", { color: label })} aria-expanded={open} aria-controls={open ? id : undefined}
       aria-haspopup="dialog" onClick={() => { setDraft(null); setOpen(!open); }} />
+    <span className="appearance-color-semantic-label" aria-hidden="true">{(draft ?? value).toUpperCase()}</span>
     <input aria-label={label} type="text" value={(draft ?? value).toUpperCase()} spellCheck={false}
       onPointerDown={event => event.stopPropagation()} onClick={event => event.stopPropagation()} onBlur={event => {
         if (activeRef.current && !isSettingsNavigationTarget(event.relatedTarget)) setDraft(null);

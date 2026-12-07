@@ -238,6 +238,34 @@ test("IPC capability manifest covers every registered invoke handler", () => {
   );
 });
 
+test("Chromium browser IPC is declared, routed to its actual service and rejects foreign frames", async () => {
+  const handlers = new Map(), calls = [];
+  const methods = ["getInstalledBrowserFamilies", "getExtensionStatus", "openExtensionSettings", "openUrl"];
+  const moduleBox = { exports: {} };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "ipc-handlers.js"), "utf8"), {
+    module: moduleBox, process, console, __dirname, Buffer, URL, setTimeout, clearTimeout,
+    require(name) {
+      if (name === "electron") return { ipcMain: { on() {}, handle(channel, handler) { handlers.set(channel, handler); } } };
+      return require(name);
+    },
+  });
+  const mainFrame = { url: "" }, webContents = { mainFrame, getURL: () => "" };
+  const win = { webContents, isDestroyed: () => false };
+  const service = Object.fromEntries(methods.map(method => [method, async request => { calls.push({ method, request }); return method; }]));
+  moduleBox.exports.init({ getWindowForSender: sender => sender === webContents ? win : null,
+    getWindowRecord: () => ({ remoteHostId: null }), chromiumBrowserService: service });
+  moduleBox.exports.registerIpcHandlers();
+  const trusted = { sender: webContents, senderFrame: mainFrame };
+  for (const method of methods) {
+    const channel = `minicode:chromiumBrowser:${method}`;
+    assert.equal(security.assertIpcCapability(channel), channel);
+    assert.equal(await handlers.get(channel)(trusted, { browserFamily: "chrome" }), method);
+    assert.throws(() => handlers.get(channel)({ sender: webContents, senderFrame: { url: "" } }, { browserFamily: "chrome" }), /Untrusted IPC sender/);
+  }
+  assert.deepEqual(calls.map(call => call.method), methods);
+  assert.equal(calls.length, 4);
+});
+
 test("restored workspace trust only accepts a root from the main-process ledger", () => {
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-security-"));
   const trusted = path.join(tempRoot, "trusted");

@@ -1,13 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, ChevronUp, CircleAlert, Copy, GitBranch, Lightbulb, RotateCw, ShieldAlert } from "../../lib/icons";
+import { CircleAlert, GitBranch, Lightbulb, RotateCw, ShieldAlert } from "../../lib/icons";
 import { Lexer } from "marked";
 import type { ErrorCellState } from "./cellTypes";
 import { purifyToolErrorText } from "../errorMessages";
 import { openPreferredWebLink } from "../../lib/open-preferred-target";
 import { useI18n } from "../../i18n";
-import { copyText } from "../../lib/clipboard";
 import { getTurnError, type StructuredTurnError } from "../turnErrorRegistry";
-import { buildSanitizedDiagnosticReport, classifyTurnError, sanitizeDiagnosticText, stringifyErrorField } from "../errorDiagnostics";
+import { classifyTurnError } from "../errorDiagnostics";
 import "./cells.css";
 
 function ErrorInlineLinks({ text, conversationId }: { text: string; conversationId?: string }) {
@@ -36,29 +35,22 @@ export interface ErrorCellProps {
   turnId?: string;
   messageId?: string;
   turnError?: StructuredTurnError | null;
-  showSelfHealing?: boolean;
   /** Only active, freshly-failed latest turns may auto-countdown and retry without user click. */
   allowAutoRetry?: boolean;
   onRetry?: () => void;
   onFork?: () => void;
-  availableModels?: string[];
-  currentModel?: string;
-  onSwitchModel?: (model: string) => void;
+  onChooseModel?: () => void;
 }
 
 export function ErrorCell({
   cell,
   conversationId,
-  turnId,
   messageId,
   turnError: explicitTurnError,
-  showSelfHealing = false,
   allowAutoRetry = false,
   onRetry,
   onFork,
-  availableModels,
-  currentModel,
-  onSwitchModel,
+  onChooseModel,
 }: ErrorCellProps) {
   const { locale } = useI18n();
   const isEn = locale === "en-US";
@@ -67,7 +59,7 @@ export function ErrorCell({
   const displayMessage = purifyToolErrorText(cell.message);
   const ErrorIcon = isPermissionNotice ? ShieldAlert : CircleAlert;
   const resolvedTurnError = explicitTurnError ?? getTurnError(messageId) ?? getTurnError(cell.id);
-  const hasSelfHealing = Boolean(showSelfHealing || resolvedTurnError || onRetry || onFork || onSwitchModel);
+  const hasSelfHealing = Boolean(onRetry || onFork || onChooseModel);
   const attribution = useMemo(
     () => hasSelfHealing
       ? classifyTurnError({
@@ -79,29 +71,16 @@ export function ErrorCell({
       : null,
     [hasSelfHealing, displayMessage, cell.title, cell.rawError, cell.source, resolvedTurnError],
   );
-  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
-  const [copiedReport, setCopiedReport] = useState(false);
   const initialCountdown = attribution?.isServerOverloaded && allowAutoRetry ? (attribution.retryAfterSeconds ?? 5) : 0;
   const [countdown, setCountdown] = useState(initialCountdown);
   const [countdownPaused, setCountdownPaused] = useState(false);
   const onRetryRef = useRef(onRetry);
   onRetryRef.current = onRetry;
-  const fallbackModels = useMemo(
-    () => (availableModels ?? []).filter((model) => model && model !== currentModel),
-    [availableModels, currentModel],
-  );
-  const [selectedModel, setSelectedModel] = useState(() => fallbackModels[0] ?? availableModels?.[0] ?? "");
 
   useEffect(() => {
     setCountdown(initialCountdown);
     setCountdownPaused(false);
   }, [initialCountdown, cell.id]);
-
-  useEffect(() => {
-    if (!selectedModel && fallbackModels[0]) {
-      setSelectedModel(fallbackModels[0]);
-    }
-  }, [fallbackModels, selectedModel]);
 
   useEffect(() => {
     if (!allowAutoRetry || !hasSelfHealing || !attribution?.isServerOverloaded || !onRetryRef.current || countdownPaused || countdown <= 0) return;
@@ -116,25 +95,16 @@ export function ErrorCell({
     return () => window.clearTimeout(timer);
   }, [allowAutoRetry, hasSelfHealing, attribution?.isServerOverloaded, countdownPaused, countdown]);
 
-  const handleCopyDiagnostics = async () => {
-    if (!attribution) return;
-    const report = buildSanitizedDiagnosticReport({
-      attribution,
-      message: displayMessage || cell.title,
-      rawError: cell.rawError,
-      turnError: resolvedTurnError,
-      conversationId,
-      turnId,
-      timestampMs: cell.createdAt > 1_000_000_000 ? cell.createdAt : Date.now(),
-    });
-    const ok = await copyText(report, isEn ? "Diagnostic report" : "诊断报告");
-    if (ok) {
-      setCopiedReport(true);
-      window.setTimeout(() => setCopiedReport(false), 1800);
-    }
-  };
-
-  const selfHealingSection = hasSelfHealing && attribution ? (
+  const canRetryGeneric = Boolean(onRetry && attribution && !attribution.isWriterConflict
+    && !attribution.isServerOverloaded && !attribution.isModelUnavailable
+    && (cell.recoverable || attribution.category === "network" || attribution.category === "quota_rate_limit"));
+  const hasRecoveryAction = Boolean(attribution && (
+    attribution.isWriterConflict && (onRetry || onFork)
+    || attribution.isServerOverloaded && onRetry
+    || attribution.isModelUnavailable && onChooseModel
+    || canRetryGeneric
+  ));
+  const selfHealingSection = hasRecoveryAction && attribution ? (
     <div
       className="error-self-heal-panel"
       data-error-category={attribution.category}
@@ -250,7 +220,7 @@ export function ErrorCell({
         </div>
       )}
 
-      {attribution.isModelUnavailable && onSwitchModel && fallbackModels.length > 0 && (
+      {attribution.isModelUnavailable && onChooseModel && (
         <div
           data-error-recovery="model-unavailable"
           style={{
@@ -265,46 +235,19 @@ export function ErrorCell({
             flexWrap: "wrap",
           }}
         >
-          <span style={{ fontWeight: 500 }}>
-            {isEn ? "Model unavailable · Switch to continue:" : "模型不可用 · 选择可用模型继续："}
-          </span>
-          <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-            <select
-              aria-label={isEn ? "Choose fallback model" : "选择替代模型"}
-              value={selectedModel}
-              onChange={(event) => setSelectedModel(event.target.value)}
-              style={{
-                padding: "4px 8px",
-                borderRadius: "6px",
-                border: "1px solid var(--border-subtle)",
-                background: "var(--surface-base)",
-                color: "var(--text-primary)",
-                fontSize: "12px",
-              }}
-            >
-              {fallbackModels.map((model) => (
-                <option key={model} value={model}>{model}</option>
-              ))}
-            </select>
             <button
               type="button"
               className="mc-dialog-btn"
               data-variant="primary"
-              disabled={!selectedModel}
               style={{ padding: "4px 10px", fontSize: "12px" }}
-              onClick={() => selectedModel && onSwitchModel(selectedModel)}
+              onClick={onChooseModel}
             >
-              {isEn ? "Switch model & retry" : "切换模型并重试"}
+              {isEn ? "Choose another model" : "选择其他模型"}
             </button>
-          </div>
         </div>
       )}
 
-      {onRetry
-        && !attribution.isWriterConflict
-        && !attribution.isServerOverloaded
-        && !attribution.isModelUnavailable
-        && (cell.recoverable || attribution.category === "network" || attribution.category === "quota_rate_limit") && (
+      {canRetryGeneric && (
           <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
             <button
               type="button"
@@ -320,81 +263,6 @@ export function ErrorCell({
           </div>
       )}
 
-      <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-        <button
-          type="button"
-          className="mc-dialog-btn"
-          data-variant="ghost"
-          aria-expanded={diagnosticsOpen}
-          data-error-diagnostics-toggle="true"
-          style={{ padding: "3px 8px", fontSize: "12px", display: "inline-flex", alignItems: "center", gap: "4px" }}
-          onClick={() => setDiagnosticsOpen((value) => !value)}
-        >
-          {diagnosticsOpen ? <ChevronUp size={13} aria-hidden="true" /> : <ChevronDown size={13} aria-hidden="true" />}
-          <span>{isEn ? "View diagnostics" : "查看诊断信息"}</span>
-          <span style={{ color: "var(--text-muted)" }}>· {isEn ? attribution.labelEn : attribution.labelZh}</span>
-        </button>
-        <button
-          type="button"
-          className="mc-dialog-btn"
-          data-variant="ghost"
-          data-error-copy-diagnostics="true"
-          style={{ padding: "3px 8px", fontSize: "12px", display: "inline-flex", alignItems: "center", gap: "4px" }}
-          onClick={() => void handleCopyDiagnostics()}
-        >
-          <Copy size={12} aria-hidden="true" />
-          <span>{copiedReport ? (isEn ? "Copied" : "已复制脱敏报告") : (isEn ? "Copy diagnostics" : "复制诊断详情")}</span>
-        </button>
-      </div>
-
-      {diagnosticsOpen && (
-        <div
-          data-error-diagnostics-panel="true"
-          style={{
-            padding: "8px 10px",
-            borderRadius: "8px",
-            border: "1px solid var(--border-subtle)",
-            background: "var(--surface-base)",
-            display: "flex",
-            flexDirection: "column",
-            gap: "6px",
-            color: "var(--text-secondary)",
-          }}
-        >
-          <div style={{ display: "flex", gap: "12px", flexWrap: "wrap", fontFamily: "var(--font-mono)", fontSize: "11px", color: "var(--text-muted)" }}>
-            <span>category: {attribution.category}</span>
-            {conversationId && <span>threadId: {conversationId}</span>}
-            {turnId && <span>turnId: {turnId}</span>}
-            <span>utc: {new Date(cell.createdAt > 1_000_000_000 ? cell.createdAt : Date.now()).toISOString()}</span>
-          </div>
-          {Boolean(stringifyErrorField(resolvedTurnError?.codexErrorInfo)) && (
-            <div style={{ fontFamily: "var(--font-mono)", fontSize: "11px" }}>
-              codexErrorInfo: {sanitizeDiagnosticText(stringifyErrorField(resolvedTurnError?.codexErrorInfo))}
-            </div>
-          )}
-          {Boolean(stringifyErrorField(resolvedTurnError?.additionalDetails)) && (
-            <div style={{ fontFamily: "var(--font-mono)", fontSize: "11px", whiteSpace: "pre-wrap" }}>
-              {sanitizeDiagnosticText(stringifyErrorField(resolvedTurnError?.additionalDetails))}
-            </div>
-          )}
-          <div>
-            <div style={{ fontWeight: 600, color: "var(--text-primary)", marginBottom: "2px" }}>
-              {isEn ? "Matched signals" : "归因证据信号"}
-            </div>
-            <ul style={{ margin: 0, paddingLeft: "16px" }}>
-              {attribution.evidenceSignals.map((signal, idx) => <li key={idx}>{signal}</li>)}
-            </ul>
-          </div>
-          <div>
-            <div style={{ fontWeight: 600, color: "var(--text-primary)", marginBottom: "2px" }}>
-              {isEn ? "Recommended next steps" : "建议排查步骤"}
-            </div>
-            <ul style={{ margin: 0, paddingLeft: "16px" }}>
-              {(isEn ? attribution.nextStepsEn : attribution.nextStepsZh).map((step, idx) => <li key={idx}>{step}</li>)}
-            </ul>
-          </div>
-        </div>
-      )}
     </div>
   ) : null;
 

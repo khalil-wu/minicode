@@ -7,6 +7,8 @@ import { fileGlyphColor, fileIcon } from "../lib/file-icons";
 import { defaultUrlTransform } from "react-markdown";
 import { useAppStore } from "../stores";
 import type { CodeSelectionRange, EditorOpenRequest, EditorTab } from "../stores/types";
+import { editorEncodingLabel, editorTabHasChanges, type EditorEncodingAction, type EditorEncodingId } from "../lib/editor-encoding";
+import { EditorEncodingPicker } from "./EditorEncodingPicker";
 import { editorPathComparisonKey, editorPathsEqual, editorStateForWorkspace, loadEditorViewState, persistEditorViewState, programmaticScrollBehavior, restoreWorkspaceEditorDrafts, mergeRestoredEditorTabs, registerTrackedEditModelRenameListener, normalizeEditorPath } from "../stores/shared-helpers";
 import { workspaceRawResourceUrlWithToken } from "../protocol/api";
 import { workspaceFileOwner, workspaceHasConversation, workspaceRequestOwner, workspaceViewRoot, type WorkspaceRequestOwner } from "../protocol/workspace-owner";
@@ -45,6 +47,7 @@ import {
 } from "../lib/markdown";
 import { editorTurnDiff, useAgentEditReview } from "./useAgentEditReview";
 import { fetchWorkspaceGitHeadFile, toWorkspaceRelativePath, useGitGutterDecorations } from "./useGitGutterDecorations";
+import { editorScmOwnerKey, readEditorScmComparison } from "./editorScmComparison";
 import { useGitBlameDecoration } from "./useGitBlameDecoration";
 import { useTestGutterDecorations } from "./useTestGutterDecorations";
 import { useDebugGutterDecorations } from "./useDebugGutterDecorations";
@@ -79,7 +82,7 @@ import type { EditorTextSurface } from "./editor-text-surface";
 import type { MarkdownEditorSession } from "./LiveMarkdownEditor";
 import { EditorActions, type EditorAction } from "./EditorActions";
 import { EditorBreadcrumbs, type BreadcrumbSymbol } from "./EditorBreadcrumbs";
-import { FileTree } from "../shell/FileTree";
+import { CodeActivityBar, FileTree } from "../shell/FileTree";
 import { openWorkspaceGitView } from "../shell/codeSidebarStore";
 import { publishWorkbenchEditorStatus, useWorkbenchStatusStore, type WorkbenchOutlineSymbol } from "../shell/workbenchStatusStore";
 import { defineMiniCodeMonacoTheme, miniCodeMonacoThemeName } from "./monacoTheme";
@@ -363,6 +366,8 @@ interface FileSnapshot {
   workspaceOwner?: WorkspaceRequestOwner;
   content: string;
   contentHash?: string;
+  encoding?: string;
+  byteHash?: string;
   sizeBytes?: number;
   readOnly?: boolean;
 }
@@ -487,26 +492,43 @@ const resolveEditorWorkspaceOwner = (
   };
 };
 
-const readFileSnapshot = async (path: string, workingDirectory: string, owner?: WorkspaceRequestOwner): Promise<FileSnapshot | null> => {
+const editorScmContextKey = (): string => {
+  const state = useAppStore.getState();
+  const root = state.workingDirectory;
+  const tab = state.editorTabs.find(value => editorPathsEqual(value.path, state.activeTabPath, root));
+  return JSON.stringify([normalizeWorkspaceRoot(root), editorPathComparisonKey(state.activeTabPath ?? "", root),
+    state.conversationId, tab?.id, editorScmOwnerKey(tab?.workspaceOwner),
+    editorScmOwnerKey(tab ? resolveEditorWorkspaceOwner(tab.workspaceOwner, tab.path, root) : undefined),
+    tab?.diskEncoding, tab?.encoding, tab?.encodingVersion, tab?.readOnly, tab?.error]);
+};
+
+const readFileSnapshot = async (path: string, workingDirectory: string, owner?: WorkspaceRequestOwner, encoding?: string): Promise<FileSnapshot | null> => {
   if (!isEditablePath(path)) return null;
   const registeredOwner = registeredSettingsEditorOwner(path, workingDirectory);
   const readOwner = registeredOwner ?? owner;
   if (isDesktop() && !readOwner && !workspaceHasConversation()) {
-    const desktopFile = await fsReadFileInfo(resolveDesktopFsPath(path, workingDirectory));
+    const desktopFile = encoding
+      ? await fsReadFileInfo(resolveDesktopFsPath(path, workingDirectory), { encoding })
+      : await fsReadFileInfo(resolveDesktopFsPath(path, workingDirectory));
     if (desktopFile != null) {
       return {
         content: desktopFile.content,
         contentHash: desktopFile.contentHash ?? desktopFile.content_hash,
+        encoding: desktopFile.encoding,
+        byteHash: desktopFile.byte_hash,
         sizeBytes: desktopFile.sizeBytes ?? desktopFile.size_bytes,
         readOnly: desktopFile.readOnly ?? desktopFile.read_only ?? false,
       };
     }
   }
-  const response = await readWorkspaceFile(path, workingDirectory, undefined, readOwner);
+  const response = encoding ? await readWorkspaceFile(path, workingDirectory, undefined, readOwner, encoding)
+    : await readWorkspaceFile(path, workingDirectory, undefined, readOwner);
   if (!response) return null;
   return {
     content: response.content,
     contentHash: response.content_hash,
+    encoding: response.encoding,
+    byteHash: response.byte_hash,
     sizeBytes: response.size_bytes ?? response.size,
     readOnly: response.read_only,
     workspaceOwner: registeredOwner ?? workspaceFileOwner(response),
@@ -515,8 +537,9 @@ const readFileSnapshot = async (path: string, workingDirectory: string, owner?: 
 
 const samePendingFileRead = (left: EditorTab, right: EditorTab) => left.id === right.id
   && left.path === right.path && left.workspaceOwner === right.workspaceOwner
-  && left.content === right.content && left.original === right.original && left.contentHash === right.contentHash
-  && left.recoveryPending === right.recoveryPending;
+  && left.original === right.original && left.contentHash === right.contentHash
+  && left.encoding === right.encoding && left.byteHash === right.byteHash && left.encodingVersion === right.encodingVersion
+  && Boolean(left.recoveryPending) === Boolean(right.recoveryPending);
 
 function findSymbolTrailAtPosition(
   symbols: readonly import("monaco-editor").languages.DocumentSymbol[],
@@ -714,8 +737,25 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     original: string;
     modified: string;
     editable?: boolean;
+    scmContext?: { scopeKey: string; epoch: number; requestSeq: number };
   } | null>(null);
   const compareRequestSeqRef = useRef(0);
+  const gitComparisonEpochRef = useRef(0);
+  const gitComparisonAbortRef = useRef<AbortController | null>(null);
+  const pendingGitDiffRef = useRef<{ path: string; section?: "staged" | "working" | "untracked"; workspaceRoot: string } | null>(null);
+  const [gitDiffEventEpoch, setGitDiffEventEpoch] = useState(0);
+  useEffect(() => {
+    let scopeKey = editorScmContextKey();
+    const unsubscribe = useAppStore.subscribe(() => {
+      const next = editorScmContextKey();
+      if (next === scopeKey) return;
+      scopeKey = next;
+      gitComparisonEpochRef.current += 1;
+      gitComparisonAbortRef.current?.abort();
+      setCompareView(value => value?.scmContext ? null : value);
+    });
+    return () => { unsubscribe(); gitComparisonAbortRef.current?.abort(); };
+  }, []);
   const [compilingLatex, setCompilingLatex] = useState(false);
   const latexCompileSeqRef = useRef(0);
   const [latexCompileArtifacts, setLatexCompileArtifacts] = useState<
@@ -747,6 +787,9 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
   const [predictionReady, setPredictionReady] = useState(false);
   const [conflictIndex, setConflictIndex] = useState(0);
   const [timelineOpen, setTimelineOpen] = useState(false);
+  const [encodingPicker, setEncodingPicker] = useState<{
+    tabId: string; path: string; workspaceRoot: string; conversationId: string | null; owner?: WorkspaceRequestOwner;
+  } | null>(null);
   const mergeConflictDecorationsRef = useRef<{ clear: () => void } | null>(null);
   const resolveConflictBlockRef = useRef<(block: MergeConflictBlock, choice: MergeConflictChoice) => void>(() => {});
   useEffect(() => { compareRequestSeqRef.current += 1; setSymbolMode(null); setSymbolInitialQuery(""); setDocumentSymbolsState([]); setCompareView(null); setInlineEditSession(null); setConflictIndex(0); setTimelineOpen(false); }, [workingDirectory, activeTabPath]);
@@ -760,6 +803,52 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     window.addEventListener("editor:open-symbols", onOpenSymbols);
     return () => window.removeEventListener("editor:open-symbols", onOpenSymbols);
   }, []);
+  useEffect(() => {
+    const consumePendingDetail = (detail?: {
+      path?: string;
+      section?: "staged" | "working" | "untracked";
+      workspaceRoot?: string;
+      timestamp?: number;
+    } | null) => {
+      if (!detail?.path) return false;
+      if (typeof detail.timestamp === "number" && Date.now() - detail.timestamp > 30_000) return false;
+      const targetRoot = detail.workspaceRoot || useAppStore.getState().workingDirectory;
+      if (!targetRoot || !workspaceRootsEqual(targetRoot, workingDirectory)) return false;
+      compareRequestSeqRef.current += 1;
+      gitComparisonAbortRef.current?.abort();
+      pendingGitDiffRef.current = {
+        path: detail.path,
+        section: detail.section,
+        workspaceRoot: targetRoot,
+      };
+      setGitDiffEventEpoch((epoch) => epoch + 1);
+      return true;
+    };
+    const pendingWindow = window as unknown as {
+      __minicodePendingGitDiff?: {
+        path?: string;
+        section?: "staged" | "working" | "untracked";
+        workspaceRoot?: string;
+        timestamp?: number;
+      };
+    };
+    if (pendingWindow.__minicodePendingGitDiff && consumePendingDetail(pendingWindow.__minicodePendingGitDiff)) {
+      delete pendingWindow.__minicodePendingGitDiff;
+    }
+    const onOpenGitDiff = (event: Event) => {
+      const detail = (event as CustomEvent<{
+        path?: string;
+        section?: "staged" | "working" | "untracked";
+        workspaceRoot?: string;
+        timestamp?: number;
+      }>).detail;
+      if (consumePendingDetail(detail) && pendingWindow.__minicodePendingGitDiff?.path === detail?.path) {
+        delete pendingWindow.__minicodePendingGitDiff;
+      }
+    };
+    window.addEventListener("editor:open-git-diff", onOpenGitDiff);
+    return () => window.removeEventListener("editor:open-git-diff", onOpenGitDiff);
+  }, [workingDirectory]);
   const navigateHistory = (direction: number) => {
     const location = navigation.go(direction);
     if (!location) return;
@@ -771,6 +860,8 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
   const [selectionAskWidget, setSelectionAskWidget] = useState({ modelPath: "", visible: false });
   const refreshSelectionStatusRef = useRef<(() => void) | null>(null);
   const savingPathsRef = useRef(new Map<string, Promise<SaveResult>>());
+  const queuedSaveMetaRef = useRef(new Map<string, { workspace: string; announce: boolean }>());
+  const queuedSavePromiseRef = useRef(new Map<string, Promise<SaveResult>>());
   const [saveStatus, setSaveStatus] = useState<"idle" | "saved" | "error">("idle");
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; path: string; workspaceRoot: string } | null>(null);
   const [overflowMenuAnchor, setOverflowMenuAnchor] = useState<HTMLButtonElement | null>(null);
@@ -1015,6 +1106,52 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
   };
 
   const activeTab = tabs.find((tab) => editorPathsEqual(tab.path, activeTabPath, workingDirectory)) ?? null;
+  useEffect(() => {
+    const pending = pendingGitDiffRef.current;
+    if (!pending || !activeTab || activeTab.loading) return;
+    if (!workspaceRootsEqual(pending.workspaceRoot, workingDirectory)) return;
+    if (!editorPathsEqual(pending.path, activeTab.path, workingDirectory)) return;
+    pendingGitDiffRef.current = null;
+    const relativePath = toWorkspaceRelativePath(activeTab.path, workingDirectory);
+    const targetTabId = activeTab.id;
+    const targetPath = activeTab.path;
+    const targetRoot = workingDirectory;
+    const owner = resolveEditorWorkspaceOwner(activeTab.workspaceOwner, targetPath, targetRoot);
+    const scopeKey = editorScmContextKey();
+    const epoch = gitComparisonEpochRef.current;
+    const requestSeq = ++compareRequestSeqRef.current;
+    const controller = new AbortController();
+    gitComparisonAbortRef.current?.abort();
+    gitComparisonAbortRef.current = controller;
+    const isCurrent = () => !controller.signal.aborted && compareRequestSeqRef.current === requestSeq
+      && gitComparisonEpochRef.current === epoch && editorScmContextKey() === scopeKey;
+    const openDiff = (result: Awaited<ReturnType<typeof readEditorScmComparison>>) => {
+      if (!isCurrent()) return;
+      const current = useAppStore.getState();
+      if (!workspaceRootsEqual(current.workingDirectory, targetRoot)) return;
+      const latestTab = current.editorTabs.find((tab) => tab.id === targetTabId && editorPathsEqual(tab.path, targetPath, targetRoot));
+      if (!latestTab) return;
+      setCompareView({
+        path: latestTab.path,
+        tabId: latestTab.id,
+        workspaceRoot: targetRoot,
+        kind: "git-head",
+        title: `${basename(latestTab.path)} · ${pending.section === "staged" ? tr("已暂存") : tr("未暂存")}`,
+        original: result.original,
+        modified: result.modified ?? latestTab.content,
+        editable: result.editable && !latestTab.readOnly && !latestTab.error,
+        scmContext: { scopeKey, epoch, requestSeq },
+      });
+    };
+    if (!relativePath) {
+      pushToast(tr("无法定位文件：{v0}", { v0: targetPath }), "error", 3000);
+      return;
+    }
+    void readEditorScmComparison(relativePath, targetRoot, pending.section ?? "working", owner,
+      activeTab.diskEncoding ?? activeTab.encoding, controller.signal)
+      .then(openDiff)
+      .catch(error => { if (isCurrent()) pushToast(errorMessage(tr, error), "error", 3000); });
+  }, [activeTab, workingDirectory, conversationId, gitDiffEventEpoch, tr]);
   const markdownScopeId = useMemo(
     () => `editor-markdown-${Math.abs(editorPathComparisonKey(activeTab?.path ?? "markdown", workingDirectory).split("").reduce((hash, char) => ((hash * 31) + char.charCodeAt(0)) | 0, 0))}`,
     [activeTab?.path, workingDirectory],
@@ -1027,7 +1164,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
   const editorSlot = panelSlots.find((slot) => slot.kind === "editor");
   const editorSlotId = editorSlot?.id ?? "editor";
   const chatSlot = panelSlots.find((slot) => slot.kind === "chat");
-  const dirty = activeTab ? !activeTab.readOnly && activeTab.content !== activeTab.original : false;
+  const dirty = activeTab ? !activeTab.readOnly && editorTabHasChanges(activeTab) : false;
   const language = activeTab?.language ?? guessLanguage(activeTabPath ?? "");
   const monacoTheme = miniCodeMonacoThemeName(resolvedTheme);
   const canRenderMarkdown = Boolean(activeTab && isMarkdownPath(activeTab.path) && !activeTab.loading && !activeTab.error && !activeTab.largeFile);
@@ -1756,8 +1893,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     for (const tab of tabs) {
       if (!tab.loading || tab.recoveryPending) continue;
       const read = pending.get(tab.id);
-      // Activating, pinning or keeping a preview clones the tab but keeps the
-      // same file request. A rename, restored buffer or new owner starts a new read.
+      // The pending read can establish a disk baseline without replacing edits.
       if (read && samePendingFileRead(read.tab, tab)) continue;
       pending.set(tab.id, { tab, workspace: workingDirectory });
       void loadFileContent(tab);
@@ -1765,7 +1901,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tabs, workingDirectory]);
 
-  const applyFileSnapshot = (path: string, snapshot: FileSnapshot) => {
+  const applyFileSnapshot = (path: string, snapshot: FileSnapshot, preserveEdits = false) => {
     const warning = editorFileLimitReason(snapshot.content, snapshot.sizeBytes);
     markTabLoaded(path, warning ? "" : snapshot.content, null, snapshot.contentHash, {
       largeFile: Boolean(warning),
@@ -1773,6 +1909,9 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
       sizeBytes: snapshot.sizeBytes,
       readOnly: snapshot.readOnly,
       workspaceOwner: snapshot.workspaceOwner,
+      encoding: snapshot.encoding,
+      byteHash: snapshot.byteHash,
+      preserveEdits,
     });
     return warning;
   };
@@ -1798,11 +1937,11 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     }
     try {
       const requestOwner = resolveEditorWorkspaceOwner(tab.workspaceOwner, path, directory);
-      const snapshot = await readFileSnapshot(path, directory, requestOwner);
+      const snapshot = await readFileSnapshot(path, directory, requestOwner, tab.diskEncoding ?? tab.encoding);
       if (snapshot != null) {
-        commit(() => applyFileSnapshot(path, snapshot));
+        commit(() => applyFileSnapshot(path, snapshot, true));
       } else {
-        commit(() => markTabLoaded(path, "", `Could not read ${path}`));
+        commit(() => markTabLoaded(path, "", `Could not read ${path}`, undefined, { preserveEdits: true }));
       }
     } catch (error) {
       const message = errorMessage(tr, error);
@@ -1810,10 +1949,10 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
         commit(() => markTabLoaded(path, "", null, undefined, {
           largeFile: true,
           loadWarning: message,
-          sizeBytes: undefined,
+          preserveEdits: true,
         }));
       } else {
-        commit(() => markTabLoaded(path, "", message || `Could not read ${path}`));
+        commit(() => markTabLoaded(path, "", message || `Could not read ${path}`, undefined, { preserveEdits: true }));
       }
     }
   };
@@ -1909,12 +2048,43 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
 
   const saveTab = (tab: EditorTab, saveWorkspace: string, announce = false): Promise<SaveResult> => {
     const existing = savingPathsRef.current.get(tab.id);
-    if (existing) return existing;
+    if (existing) {
+      // Queue a follow-up save if edits happen while a save is already in flight
+      // so rapid Cmd+S / auto-save never silently drops newer buffer changes.
+      const prevQueued = queuedSaveMetaRef.current.get(tab.id);
+      queuedSaveMetaRef.current.set(tab.id, {
+        workspace: saveWorkspace,
+        announce: Boolean(announce || prevQueued?.announce),
+      });
+      const existingFollowUp = queuedSavePromiseRef.current.get(tab.id);
+      if (existingFollowUp) return existingFollowUp;
+      const followUp = existing.then(async (firstResult): Promise<SaveResult> => {
+        const queuedMeta = queuedSaveMetaRef.current.get(tab.id);
+        queuedSaveMetaRef.current.delete(tab.id);
+        queuedSavePromiseRef.current.delete(tab.id);
+        if (!queuedMeta || firstResult.status === "conflict" || firstResult.status === "ignored") return firstResult;
+        const latestState = useAppStore.getState();
+        const latestWorkspace = workspaceRootsEqual(latestState.workingDirectory, queuedMeta.workspace)
+          ? latestState : editorStateForWorkspace(queuedMeta.workspace);
+        const latestTab = latestWorkspace.editorTabs.find((candidate) => candidate.id === tab.id);
+        if (!latestTab || latestTab.readOnly || latestTab.loading || latestTab.error || latestTab.largeFile
+          || !editorTabHasChanges(latestTab)) {
+          return firstResult;
+        }
+        return saveTabRef.current(latestTab, queuedMeta.workspace, queuedMeta.announce);
+      });
+      queuedSavePromiseRef.current.set(tab.id, followUp);
+      return followUp;
+    }
     const request = (async (): Promise<SaveResult> => {
       const savePath = tab.path;
       let saveContent = tab.content;
       const saveOriginal = tab.original;
       const expectedHash = tab.contentHash ?? "";
+      const expectedByteHash = tab.byteHash;
+      const saveEncoding = tab.encoding ?? tab.diskEncoding;
+      const sourceEncoding = tab.diskEncoding;
+      const saveEncodingVersion = tab.encodingVersion ?? 0;
       const saveEpochKey = tab.id;
       if (workspaceRootsEqual(useAppStore.getState().workingDirectory, saveWorkspace)
         && editorPathsEqual(useAppStore.getState().activeTabPath, savePath, saveWorkspace)) setSaveStatus("idle");
@@ -1926,6 +2096,13 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
           const model = monaco.editor.getModel(monaco.Uri.parse(editorModelUri(savePath, saveWorkspace)));
           if (model) {
             await formatEditorModel(monaco, model);
+            if (model.isDisposed?.() || loadEpochRef.current.get(saveEpochKey) !== saveEpoch) return { path: savePath, status: "ignored" };
+            const stateAfterFormat = useAppStore.getState();
+            const wsAfterFormat = workspaceRootsEqual(stateAfterFormat.workingDirectory, saveWorkspace)
+              ? stateAfterFormat : editorStateForWorkspace(saveWorkspace);
+            const tabAfterFormat = wsAfterFormat.editorTabs.find(candidate => candidate.id === saveEpochKey);
+            if (!tabAfterFormat || tabAfterFormat.original !== saveOriginal || (tabAfterFormat.contentHash ?? "") !== expectedHash
+              || tabAfterFormat.byteHash !== expectedByteHash) return { path: tabAfterFormat?.path ?? savePath, status: "ignored" };
             saveContent = model.getValue();
             useAppStore.getState().adoptEditorModelChanges([{ path: savePath, content: saveContent, original: saveOriginal, contentHash: expectedHash }], saveWorkspace);
           }
@@ -1956,12 +2133,17 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
         // Both single-file and project saves share the backend's guarded mutation
         // queue and acknowledge the exact submitted buffer, preserving newer edits.
         const saveOwner = resolveEditorWorkspaceOwner(tab.workspaceOwner, savePath, saveWorkspace);
-        const result = await compareWriteWorkspaceFile(savePath, expectedHash, saveContent, saveWorkspace, saveOwner);
+        const result = saveEncoding || sourceEncoding || expectedByteHash
+          ? await compareWriteWorkspaceFile(savePath, expectedHash, saveContent, saveWorkspace, saveOwner, {
+            encoding: saveEncoding, sourceEncoding, expectedByteHash,
+          })
+          : await compareWriteWorkspaceFile(savePath, expectedHash, saveContent, saveWorkspace, saveOwner);
         const state = useAppStore.getState();
         const workspace = workspaceRootsEqual(state.workingDirectory, saveWorkspace)
           ? state : editorStateForWorkspace(saveWorkspace);
         const currentTab = workspace.editorTabs.find((candidate) => candidate.id === saveEpochKey);
         if (!currentTab || currentTab.original !== saveOriginal || (currentTab.contentHash ?? "") !== expectedHash
+          || currentTab.byteHash !== expectedByteHash
           || loadEpochRef.current.get(saveEpochKey) !== saveEpoch) return { path: currentTab?.path ?? savePath, status: "ignored" };
         const currentOwner = resolveEditorWorkspaceOwner(currentTab.workspaceOwner, currentTab.path, saveWorkspace);
         if (saveOwner?.session_id !== currentOwner?.session_id
@@ -1991,6 +2173,12 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
             result.file.size_bytes ?? result.file.size,
             saveWorkspace,
             nextSavedOwner,
+            result.file.encoding || saveEncoding ? {
+              encoding: result.file.encoding ?? saveEncoding,
+              byteHash: result.file.byte_hash,
+              encodingVersion: saveEncodingVersion,
+              diskContent: result.file.content,
+            } : undefined,
           );
           setCompareView((prev) => (
             prev
@@ -1998,7 +2186,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
             && prev.tabId === tab.id
             && workspaceRootsEqual(prev.workspaceRoot, saveWorkspace)
             && editorPathsEqual(prev.path, currentPath, saveWorkspace)
-              ? { ...prev, original: saveContent }
+              ? { ...prev, original: result.file.content }
               : prev
           ));
           if (currentTab.externalChanged && workspaceRootsEqual(state.workingDirectory, saveWorkspace)) {
@@ -2052,7 +2240,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     if (!lookupPath) return;
     const target = state.editorTabs.find((entry) => editorPathsEqual(entry.path, lookupPath, state.workingDirectory));
     if (!target || target.readOnly || target.loading || target.error || target.largeFile
-      || target.externalChanged || target.content === target.original) return;
+      || target.externalChanged || !editorTabHasChanges(target)) return;
     void saveTabRef.current(target, state.workingDirectory, false);
   };
   useEffect(() => {
@@ -2060,7 +2248,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     const delay = Math.max(200, Number(preferences.autoSaveDelay) || 1000);
     const dirtyTabs = tabs.filter((tab) => (
       !tab.readOnly && !tab.loading && !tab.error && !tab.largeFile
-      && !tab.externalChanged && tab.content !== tab.original
+      && !tab.externalChanged && editorTabHasChanges(tab)
     ));
     if (!dirtyTabs.length) return;
     const timers = dirtyTabs.map((tab) => window.setTimeout(() => {
@@ -2068,7 +2256,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
       if (!workspaceRootsEqual(current.workingDirectory, workingDirectory)) return;
       const latest = current.editorTabs.find((entry) => entry.id === tab.id);
       if (!latest || latest.readOnly || latest.loading || latest.error || latest.largeFile
-        || latest.externalChanged || latest.content === latest.original) return;
+        || latest.externalChanged || !editorTabHasChanges(latest)) return;
       void saveTabRef.current(latest, workingDirectory, false);
     }, delay));
     return () => { timers.forEach((id) => window.clearTimeout(id)); };
@@ -2087,7 +2275,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
       pushToast(tr("{v0} 未加载到编辑器中。", { v0: basename(targetTab.path) }), "warning", 2400);
       return;
     }
-    const targetDirty = !targetTab.readOnly && targetTab.content !== targetTab.original;
+    const targetDirty = !targetTab.readOnly && editorTabHasChanges(targetTab);
     if (!targetDirty) {
       if (activeTab && editorPathsEqual(activeTab.path, targetTab.path, workingDirectory)) {
         setSaveStatus("saved");
@@ -2105,7 +2293,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
   const saveAll = async () => {
     const snapshot = useAppStore.getState();
     const saveWorkspace = snapshot.workingDirectory;
-    const dirtyTabs = snapshot.editorTabs.filter((tab) => !tab.readOnly && !tab.loading && !tab.error && !tab.largeFile && tab.content !== tab.original);
+    const dirtyTabs = snapshot.editorTabs.filter((tab) => !tab.readOnly && !tab.loading && !tab.error && !tab.largeFile && editorTabHasChanges(tab));
     if (!dirtyTabs.length) {
       pushToast(tr("所有文件均已保存。"), "info", 1400);
       return;
@@ -2124,7 +2312,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
       // A preceding request may have awaited a rename or workspace switch. Save
       // the same buffer at its current path within the original workspace.
       const tab = workspace.editorTabs.find((candidate) => candidate.id === requestedTab.id);
-      if (tab && tab.content !== tab.original) results.push(await saveTab(tab, saveWorkspace));
+      if (tab && editorTabHasChanges(tab)) results.push(await saveTab(tab, saveWorkspace));
       else if (settled) results.push(settled);
     }
     const saved = results.filter((result) => result.status === "saved").length;
@@ -2203,7 +2391,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
 
   const reloadFileFromDisk = async (
     path: string,
-    { silent = false, preserveEdits = false }: { silent?: boolean; preserveEdits?: boolean } = {},
+    { silent = false, preserveEdits = false, encoding }: { silent?: boolean; preserveEdits?: boolean; encoding?: string } = {},
   ) => {
     const stateAtRequest = useAppStore.getState();
     const tabAtRequest = stateAtRequest.editorTabs.find((tab) => editorPathsEqual(tab.path, path, stateAtRequest.workingDirectory));
@@ -2222,17 +2410,27 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
         && currentTab.id === tabAtRequest.id
         && (preserveEdits || currentTab === tabAtRequest)
         && currentTab.original === tabAtRequest.original
-        && currentTab.contentHash === tabAtRequest.contentHash,
+        && currentTab.contentHash === tabAtRequest.contentHash
+        && currentTab.byteHash === tabAtRequest.byteHash
+        && currentTab.encodingVersion === tabAtRequest.encodingVersion
+        && currentTab.workspaceOwner === tabAtRequest.workspaceOwner,
       );
     };
     try {
       const requestOwner = resolveEditorWorkspaceOwner(tabAtRequest.workspaceOwner, path, directory);
-      const snapshot = await readFileSnapshot(path, directory, requestOwner);
+      const snapshot = await readFileSnapshot(path, directory, requestOwner, encoding ?? tabAtRequest.diskEncoding ?? tabAtRequest.encoding);
       if (snapshot == null) throw new Error(tr("无法读取 {v0}", { v0: path }));
       if (!canCommit()) return;
       const currentTab = useAppStore.getState().editorTabs.find((tab) => editorPathsEqual(tab.path, path, directory))!;
-      if (preserveEdits && currentTab.content !== currentTab.original) {
-        markTabExternalChanged(path, { changed: snapshot.content !== currentTab.original });
+      const diskChanged = currentTab.byteHash && snapshot.byteHash
+        ? currentTab.byteHash !== snapshot.byteHash
+        : snapshot.content !== (currentTab.diskContent ?? currentTab.original);
+      if (preserveEdits && !diskChanged) {
+        if (currentTab.externalChanged) markTabExternalChanged(path, { changed: false });
+        return;
+      }
+      if (preserveEdits && editorTabHasChanges(currentTab)) {
+        markTabExternalChanged(path, { changed: diskChanged });
         setCompareView((prev) => (
           prev
           && prev.kind === "saved"
@@ -2247,6 +2445,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
       const warning = applyFileSnapshot(path, snapshot);
       setCompareView((prev) => (
         prev
+        && !prev.scmContext
         && prev.tabId === currentTab.id
         && workspaceRootsEqual(prev.workspaceRoot, directory)
         && editorPathsEqual(prev.path, path, directory)
@@ -2262,7 +2461,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
       if (!canCommit()) return;
       const message = errorMessage(tr, error);
       const currentTab = useAppStore.getState().editorTabs.find((tab) => editorPathsEqual(tab.path, path, directory))!;
-      if (isLargeFileError(message) && (!preserveEdits || currentTab.content === currentTab.original)) {
+      if (isLargeFileError(message) && (!preserveEdits || !editorTabHasChanges(currentTab))) {
         markTabLoaded(path, "", null, undefined, { largeFile: true, loadWarning: message });
       } else if (!isOwnerOrPermissionWorkspaceError(message)) {
         markTabExternalChanged(path);
@@ -2270,6 +2469,55 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
       if (!silent) pushToast(message || tr("无法重新加载 {v0}。", { v0: basename(path) }), "error", 3500);
     }
   };
+
+  const openEncodingPicker = () => {
+    const state = useAppStore.getState();
+    const tab = state.editorTabs.find(entry => editorPathsEqual(entry.path, state.activeTabPath, state.workingDirectory));
+    if (!tab || tab.loading || tab.error || tab.largeFile || !isEditablePath(tab.path)) return;
+    setEncodingPicker({ tabId: tab.id, path: tab.path, workspaceRoot: state.workingDirectory,
+      conversationId: state.conversationId, owner: tab.workspaceOwner });
+  };
+  const changeEncoding = async (action: EditorEncodingAction, encoding: EditorEncodingId) => {
+    const context = encodingPicker;
+    setEncodingPicker(null);
+    if (!context) return;
+    const target = () => {
+      const state = useAppStore.getState();
+      if (!workspaceRootsEqual(state.workingDirectory, context.workspaceRoot) || state.conversationId !== context.conversationId) return undefined;
+      return state.editorTabs.find(tab => tab.id === context.tabId && tab.workspaceOwner === context.owner
+        && editorPathsEqual(tab.path, context.path, context.workspaceRoot));
+    };
+    const tab = target();
+    if (!tab || tab.loading || tab.error || tab.largeFile) return;
+    if (action === "save") {
+      if (tab.readOnly) return;
+      useAppStore.getState().setEditorTabEncoding(tab.path, encoding);
+      const pending = target();
+      if (pending) await saveTabRef.current(pending, context.workspaceRoot, false);
+    } else {
+      if (editorTabHasChanges(tab)) {
+        const { showConfirm } = await import("../overlays/DialogService");
+        const confirmed = await showConfirm({
+          title: locale === "en-US" ? "Reopen with Encoding" : "通过编码重新打开",
+          message: <>{locale === "en-US"
+            ? "Do you want to revert the active text editor and reopen with a different encoding?"
+            : "是否还原活动文本编辑器并使用其他编码重新打开？"}<br />{locale === "en-US"
+            ? "This will discard any unsaved changes." : "这将放弃所有未保存的更改。"}</>,
+          confirmLabel: locale === "en-US" ? "Discard Changes and Reopen" : "放弃更改并重新打开",
+          cancelLabel: locale === "en-US" ? "Cancel" : "取消", initialFocus: "cancel",
+        });
+        if (!confirmed || target() !== tab) return;
+      }
+      if (target() !== tab) return;
+      await reloadFileFromDisk(tab.path, { encoding, silent: true });
+    }
+    editorRef.current?.focus();
+  };
+  useEffect(() => {
+    if (encodingPicker && (activeTab?.id !== encodingPicker.tabId
+      || !workspaceRootsEqual(workingDirectory, encodingPicker.workspaceRoot)
+      || conversationId !== encodingPicker.conversationId)) setEncodingPicker(null);
+  }, [activeTab?.id, workingDirectory, conversationId, encodingPicker]);
 
   // External changes follow the same contract as established editors: clean
   // buffers track disk automatically; dirty buffers keep user edits and expose
@@ -2348,7 +2596,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     const initialTab = state.editorTabs.find((tab) => editorPathsEqual(tab.path, path, workingDirectory));
     if (!initialTab) return Promise.resolve(true);
     if ((expectedId && initialTab.id !== expectedId) || (initialTab.pinned && !allowPinned)) return Promise.resolve(false);
-    if (!initialTab.recoveryPending && initialTab.content === initialTab.original) {
+    if (!initialTab.recoveryPending && !editorTabHasChanges(initialTab)) {
       closeEditorTab(initialTab.path);
       return Promise.resolve(true);
     }
@@ -2376,7 +2624,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
       }
       const tab = useAppStore.getState().editorTabs.find((candidate) => candidate.id === initialTab.id);
       if (!tab || !closeScopeIsCurrent() || (tab.pinned && !allowPinned)) return false;
-      if (tab.content !== tab.original) {
+      if (editorTabHasChanges(tab)) {
         const canSave = !tab.readOnly && !tab.loading && !tab.error && !tab.largeFile && !isPreviewableMediaPath(tab.path);
         const { showChoice, showConfirm } = await import("../overlays/DialogService");
         const choice = canSave ? await showChoice({
@@ -2396,7 +2644,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
           const savedTab = afterSave.editorTabs.find(candidate => candidate.id === tab.id);
           if (!closeScopeIsCurrent() || result.status !== "saved" || !savedTab
             || !editorPathsEqual(savedTab.path, result.path, workingDirectory)
-            || savedTab.content !== savedTab.original || (savedTab.pinned && !allowPinned)) {
+            || editorTabHasChanges(savedTab) || (savedTab.pinned && !allowPinned)) {
             if (closeScopeIsCurrent() && !editorPathsEqual(afterSave.activeTabPath, tab.path, workingDirectory)) {
               if (result.status === "conflict") pushToast(tr("{v0} 已在磁盘上更改。为避免覆盖，已跳过保存。", { v0: basename(tab.path) }), "warning", 4200);
               else if (result.status === "failed") pushToast(tr("保存失败：{v0}", { v0: basename(tab.path) }), "error", 3500);
@@ -2724,7 +2972,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     const targetRoot = workingDirectory;
     const requestOwner = resolveEditorWorkspaceOwner(targetTab.workspaceOwner, targetPath, targetRoot);
     const requestSeq = ++compareRequestSeqRef.current;
-    void readFileSnapshot(targetPath, targetRoot, requestOwner)
+    void readFileSnapshot(targetPath, targetRoot, requestOwner, targetTab.diskEncoding ?? targetTab.encoding)
       .then((snapshot) => {
         if (compareRequestSeqRef.current !== requestSeq) return;
         const current = useAppStore.getState();
@@ -2802,7 +3050,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     <EditorActions
       onAction={runEditorAction}
       onSaveAll={() => void saveAll()}
-      dirtyCount={tabs.filter((tab) => !tab.readOnly && !tab.loading && !tab.error && !tab.largeFile && tab.content !== tab.original).length}
+      dirtyCount={tabs.filter((tab) => !tab.readOnly && !tab.loading && !tab.error && !tab.largeFile && editorTabHasChanges(tab)).length}
       supportedActions={supportedEditorActions}
       actionShortcuts={editorActionShortcuts}
       wordWrap={effectiveWordWrap}
@@ -2841,7 +3089,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
         }));
         void (async () => {
           try {
-            if (!targetTab.readOnly && targetTab.content !== targetTab.original) {
+            if (!targetTab.readOnly && editorTabHasChanges(targetTab)) {
               await saveTab(targetTab, targetRoot);
             }
             const compiledContent = targetTab.content;
@@ -2907,7 +3155,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
       onToggleMarkdownSplit={() => setMarkdownSplitPreview((v) => !v)}
       splitOpen={Boolean(secondaryTab)}
       onToggleSplitEditor={activeTab ? toggleSplitEditor : undefined}
-      canCompareSaved={Boolean(activeTab && !activeTab.readOnly && (activeTab.content !== activeTab.original || activeTab.externalChanged))}
+      canCompareSaved={Boolean(activeTab && !activeTab.readOnly && (editorTabHasChanges(activeTab) || activeTab.externalChanged))}
       onCompareSaved={() => {
         if (activeTab) openCompareSavedForTab(activeTab);
       }}
@@ -3042,12 +3290,14 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     onTriggerPrediction: () => void;
     onOpenDiff: () => void;
     onOpenTimeline: () => void;
+    onChangeEncoding: () => void;
   }>({
     onGoToLine: () => {},
     onToggleEol: () => {},
     onTriggerPrediction: () => {},
     onOpenDiff: () => {},
     onOpenTimeline: () => {},
+    onChangeEncoding: () => {},
   });
   statusCallbacksRef.current = {
     onGoToLine: () => runEditorAction("gotoLine"),
@@ -3073,6 +3323,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     },
     onOpenDiff: () => openActiveFileDiff(),
     onOpenTimeline: () => setTimelineOpen(true),
+    onChangeEncoding: openEncodingPicker,
   };
 
   useEffect(() => {
@@ -3095,7 +3346,9 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
       indentLabel: isCodeTextFile
         ? (bufferFormat.insertSpaces ? tr("Spaces: {v0}", { v0: bufferFormat.tabSize }) : tr("Tabs: {v0}", { v0: bufferFormat.tabSize }))
         : "",
-      encoding: isCodeTextFile ? "UTF-8" : "",
+      encoding: isCodeTextFile ? editorEncodingLabel(activeTab?.encoding) : "",
+      onChangeEncoding: isCodeTextFile && !activeTab?.loading && !activeTab?.error && !activeTab?.largeFile
+        ? () => statusCallbacksRef.current.onChangeEncoding() : undefined,
       eol: isCodeTextFile ? bufferFormat.eol : "",
       onToggleEol: isCodeTextFile && !activeTab?.readOnly ? () => statusCallbacksRef.current.onToggleEol() : undefined,
       languageLabel: activeTab ? editorLanguageName(language, tr) : "",
@@ -3148,6 +3401,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
   return (
     <div className="mc-editor-panel flex-1 min-h-0 flex flex-col" data-workbench={isCodeWorkbench ? "code" : undefined}>
       <div className="mc-editor-workspace">
+        {isCodeWorkbench && <CodeActivityBar />}
         <aside id={explorerId} className="mc-editor-explorer" aria-label={tr("项目文件")} style={{ display: editorExplorerOpen ? "flex" : "none" }}>
           <FileTree />
         </aside>
@@ -3230,7 +3484,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
             finishTabDrag();
           }}>
           {tabs.map((tab, tabIndex) => {
-            const tabDirty = tab.content !== tab.original;
+            const tabDirty = editorTabHasChanges(tab);
             const active = editorPathsEqual(tab.path, activeTabPath, workingDirectory);
             const dirHint = tabDirHints.get(tab.id);
             return (
@@ -3265,6 +3519,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
                 }}
                 title={tab.path}
               >
+                {isCodeWorkbench && active && <span className="mc-editor-connected-tab-fill" aria-hidden="true" />}
                 <button
                   type="button"
                   role="tab"
@@ -3363,6 +3618,8 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
         </div>
       )}
 
+      {encodingPicker && activeTab && <EditorEncodingPicker currentEncoding={activeTab.encoding} readOnly={Boolean(activeTab.readOnly)}
+        onPick={(action, encoding) => { void changeEncoding(action, encoding); }} onClose={() => setEncodingPicker(null)} />}
       {symbolMode && monacoRef.current && <Suspense fallback={null}><LazyEditorSymbols monaco={monacoRef.current} workspaceRoot={workingDirectory} path={activeMonacoUri} project={symbolMode === "project"} sourceFiles={projectIndex.sourceFiles} initialQuery={symbolInitialQuery} onClose={() => { setSymbolMode(null); setSymbolInitialQuery(""); }} /></Suspense>}
       {timelineOpen && activeTab && workingDirectory && (
         <Suspense fallback={null}>
@@ -3587,7 +3844,9 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
             }}
           />
         )}
-        {compareView && activeTab && compareView.tabId === activeTab.id && workspaceRootsEqual(compareView.workspaceRoot, workingDirectory) && editorPathsEqual(compareView.path, activeTab.path, workingDirectory) && (
+        {compareView && activeTab && compareView.tabId === activeTab.id && workspaceRootsEqual(compareView.workspaceRoot, workingDirectory) && editorPathsEqual(compareView.path, activeTab.path, workingDirectory)
+          && (!compareView.scmContext || (compareView.scmContext.scopeKey === editorScmContextKey()
+            && compareView.scmContext.epoch === gitComparisonEpochRef.current && compareView.scmContext.requestSeq === compareRequestSeqRef.current)) && (
           <div
             role="region"
             aria-label={compareView.title}
@@ -3595,6 +3854,8 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
               if (event.key === "Escape") {
                 event.preventDefault();
                 event.stopPropagation();
+                compareRequestSeqRef.current += 1;
+                gitComparisonAbortRef.current?.abort();
                 setCompareView(null);
                 editorRef.current?.focus();
               }
@@ -3615,6 +3876,8 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
                 className="inline-flex items-center gap-1 px-2 py-0.5 border rounded-[4px] cursor-pointer"
                 style={{ borderColor: "var(--border-subtle)", background: "var(--surface-raised)", color: "var(--text-primary)" }}
                 onClick={() => {
+                  compareRequestSeqRef.current += 1;
+                  gitComparisonAbortRef.current?.abort();
                   setCompareView(null);
                   editorRef.current?.focus();
                 }}
@@ -3632,17 +3895,21 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
                   filePath={activeTab.path}
                   language={language}
                   headerLabel={compareView.title}
+                  presentation={isCodeWorkbench ? "editor" : "card"}
                   height="100%"
                   readOnly={!compareView.editable}
                   onChangeModified={compareView.editable ? (() => {
                     const targetTabId = activeTab.id;
                     const targetPath = activeTab.path;
                     const targetWorkspace = workingDirectory;
+                    const scmContext = compareView.scmContext;
                     return (nextValue: string) => {
+                      if (scmContext && (scmContext.scopeKey !== editorScmContextKey()
+                        || scmContext.epoch !== gitComparisonEpochRef.current || scmContext.requestSeq !== compareRequestSeqRef.current)) return;
                       const state = useAppStore.getState();
                       if (!workspaceRootsEqual(state.workingDirectory, targetWorkspace)) return;
                       const currentTab = state.editorTabs.find((tab) => tab.id === targetTabId);
-                      if (!currentTab || !editorPathsEqual(currentTab.path, targetPath, targetWorkspace)) return;
+                      if (!currentTab || currentTab.readOnly || !editorPathsEqual(currentTab.path, targetPath, targetWorkspace)) return;
                       if (currentTab.content === nextValue) return;
                       updateTabContent(currentTab.path, nextValue);
                     };
@@ -3682,7 +3949,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
               for (const t of currentTabs) {
                 const rel = toWorkspaceRelativePath(t.path, artifact.workspaceRoot)?.replace(/\\/g, "/").toLowerCase();
                 if (!rel || !trackedFiles.has(rel)) continue;
-                if (!t.readOnly && t.content !== t.original) return true;
+                if (!t.readOnly && editorTabHasChanges(t)) return true;
                 if (rel === artifact.mainTexRelativePath.replace(/\\/g, "/").toLowerCase() && t.content !== artifact.compiledContent) {
                   return true;
                 }
@@ -4198,7 +4465,8 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
                   {[2, 4, 8].map((size) => <option key={`spaces:${size}`} value={`spaces:${size}`}>{tr("Spaces: {v0}", { v0: size })}</option>)}
                   {[2, 4, 8].map((size) => <option key={`tabs:${size}`} value={`tabs:${size}`}>{tr("Tabs: {v0}", { v0: size })}</option>)}
                 </SelectMenu>
-                <span className="mc-editor-status-encoding" title={tr("文件编码")}>UTF-8</span>
+                <button type="button" className="mc-editor-status-encoding" title={tr("文件编码")}
+                  aria-haspopup="dialog" onClick={openEncodingPicker}>{editorEncodingLabel(activeTab.encoding)}</button>
                 {activeTab.readOnly ? (
                   <span className="mc-editor-status-eol">{bufferFormat.eol}</span>
                 ) : (
@@ -4390,7 +4658,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
           onClose={() => setOverflowMenuAnchor(null)}
           items={[
             ...tabs.map((tab) => {
-              const tabDirty = !tab.readOnly && tab.content !== tab.original;
+              const tabDirty = !tab.readOnly && editorTabHasChanges(tab);
               const isActive = editorPathsEqual(tab.path, activeTabPath, workingDirectory);
               const dirHint = tabDirHints.get(tab.id);
               return {
@@ -4408,7 +4676,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
             { separator: true, label: "" },
             {
               label: tr("关闭已保存标签"),
-              onClick: () => { void handleCloseTabs(useAppStore.getState().editorTabs.filter((tab) => !tab.pinned && tab.content === tab.original)); },
+              onClick: () => { void handleCloseTabs(useAppStore.getState().editorTabs.filter((tab) => !tab.pinned && !editorTabHasChanges(tab))); },
             },
             {
               label: tr("关闭所有标签页"),
@@ -4424,7 +4692,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
         const canKeepTab = Boolean(ctxTab?.preview);
         const canCloseOtherTabs = tabs.some((tab) => !tab.pinned && !editorPathsEqual(tab.path, ctxMenu.path, workingDirectory));
         const canCloseTabsToRight = ctxIndex >= 0 && tabs.slice(ctxIndex + 1).some((tab) => !tab.pinned);
-        const canCompareCtxSaved = Boolean(ctxTab && !ctxTab.readOnly && (ctxTab.content !== ctxTab.original || ctxTab.externalChanged));
+        const canCompareCtxSaved = Boolean(ctxTab && !ctxTab.readOnly && (editorTabHasChanges(ctxTab) || ctxTab.externalChanged));
         const closeTabShortcut = formatShortcutForDisplay((shortcutBindings.closeTab ?? ["Mod+W"]).filter(Boolean));
         const copyPathShortcut = formatShortcutForDisplay("Alt+Mod+C");
         const copyRelPathShortcut = formatShortcutForDisplay("Shift+Alt+Mod+C");
@@ -4461,7 +4729,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
                 if (idx >= 0) void handleCloseTabs(state.editorTabs.slice(idx + 1).filter((tab) => !tab.pinned));
               },
             },
-            { label: tr("关闭已保存标签"), onClick: () => { void handleCloseTabs(useAppStore.getState().editorTabs.filter((tab) => !tab.pinned && tab.content === tab.original)); } },
+            { label: tr("关闭已保存标签"), onClick: () => { void handleCloseTabs(useAppStore.getState().editorTabs.filter((tab) => !tab.pinned && !editorTabHasChanges(tab))); } },
             { label: tr("关闭所有标签页"), onClick: () => { void handleCloseTabs(useAppStore.getState().editorTabs.filter((tab) => !tab.pinned)); } },
             { separator: true, label: "" },
             {

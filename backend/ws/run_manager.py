@@ -1248,7 +1248,9 @@ class SessionRunManager:
         # mutate asyncio/session state from that producer; hand the durable
         # signal back to the WebSocket session's event loop.
         if not notification.starts_turn:
-            return
+            if (notification.kind not in {"mailbox_wake", "subagent_completed"}
+                    or not self._automatic_agent_message_wake_allowed(notification.conversation_id)):
+                return
         conversation_id = str(notification.conversation_id or "").strip()
         if self._notification_owned_by_other_live_session(
             str(notification.session_id or "").strip()
@@ -1330,14 +1332,48 @@ class SessionRunManager:
         self,
         notifications: list[Any],
     ) -> bool:
+        automatic_wakes: dict[str, bool] = {}
+
+        def may_start(item: ParentNotification) -> bool:
+            if item.starts_turn:
+                return True
+            if item.kind not in {"mailbox_wake", "subagent_completed"}:
+                return False
+            owner = str(item.conversation_id or "")
+            if owner not in automatic_wakes:
+                automatic_wakes[owner] = self._automatic_agent_message_wake_allowed(owner)
+            return automatic_wakes[owner]
+
         return any(
             str(item.status or "pending") in {"pending", "delivered", "failed"}
-            and item.starts_turn
             and not self._notification_owned_by_other_live_session(
                 str(item.session_id or "")
             )
+            and may_start(item)
             for item in notifications
         )
+
+    def _automatic_agent_message_wake_allowed(self, conversation_id: str) -> bool:
+        # Queue-only mail follows the current thread's control state. Explicit
+        # follow-ups retain starts_turn and may run in Plan mode or after stop.
+        if conversation_id in self._session.turn_wait_state.interrupted_conversation_ids:
+            return False
+        if not getattr(self._session, "_interrupted_conversation_ids", None) and getattr(self._session, "_interrupted", False):
+            return False
+        repo = getattr(self._session, "conversation_repo", None)
+        lookup = getattr(repo, "get_conversation_summary", None) or getattr(repo, "get_conversation", None)
+        conversation = lookup(conversation_id) if callable(lookup) else None
+        if (conversation is None or getattr(conversation, "archived", False)
+                or getattr(conversation, "conversation_type", "main") != "main"
+                or getattr(conversation, "agent_mode", "build") == "plan"):
+            return False
+        from backend.config import load_config
+
+        config = load_config(
+            cwd=self._session.session_lifecycle.workspace_root_for_conversation(conversation),
+            resolve_credentials=False,
+        )
+        return config.feature_flags.enabled("wake_on_agent_messages", False)
 
     def _has_replayable_parent_notification(self, conversation_id: str) -> bool:
         try:
@@ -1401,6 +1437,7 @@ class SessionRunManager:
                 or bool(self.queued_user_messages(conversation_id))
                 or conversation_id in self._inflight_user_messages
                 or conversation_query_guards().has_transition(conversation_id)
+                or self.has_pending_lifecycle_cleanup(conversation_id)
             ):
                 return
 
@@ -1441,6 +1478,12 @@ class SessionRunManager:
                         and not await self._session.command_dispatcher._validate_executor_input_workspace(
                             UserCommand("user_message", {"conversation_id": conversation_id}), already_locked=True,
                         )):
+                    release_parent_notification_wake(conversation_id, self._notification_wake_owner_token)
+                    return
+                # Workspace admission may await a remote check. Revalidate
+                # controls and durable mail before starting, without consuming it.
+                if not await self._has_replayable_parent_notification_async(conversation_id):
+                    self._notification_attempt_generation[conversation_id] = requested
                     release_parent_notification_wake(conversation_id, self._notification_wake_owner_token)
                     return
                 task_id = await self._session.start_agent_run(

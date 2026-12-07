@@ -894,7 +894,9 @@ class SendInputTool(CollaborationTool):
             registry = getattr(context, "tool_registry", None) if context is not None else None
             if registry is None and context is not None and isinstance(context.metadata, dict):
                 registry = context.metadata.get("_tool_registry")
-            task_tool = registry.get_tool("task") if registry is not None and hasattr(registry, "get_tool") else None
+            from backend.tools.registry import get_task_tool_delegate
+
+            task_tool = get_task_tool_delegate(registry)
             bind = getattr(task_tool, "bind_mailbox_resumer", None)
             if callable(bind):
                 bind(recipient_id, context, new_session=True)

@@ -1,4 +1,5 @@
 "use strict";
+
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -11,6 +12,33 @@ const { once, EventEmitter } = require("node:events");
 const { RemoteDesktop } = require("./remote-desktop");
 const { RemoteHost } = require("./remote-host");
 const { RealtimeVoiceManager } = require("./realtime-voice-manager");
+
+test("plugin registry file reads keep the selected host's real token and workspace without creating a local fallback", async t => {
+  const http = require("node:http"), requests = [];
+  const server = http.createServer((request, response) => {
+    requests.push({ url: new URL(request.url, "http://fixture"), method: request.method, token: request.headers["x-minicode-token"] });
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({ content: "actual registry" }));
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-plugin-registry-host-"));
+  t.after(() => fs.rmSync(profile, { recursive: true, force: true }));
+  const remote = new RemoteDesktop({ userData: profile, windowManager: { getMainWindows: () => [] } });
+  const apiBaseUrl = `http://127.0.0.1:${server.address().port}`;
+  remote.hosts.hosts.set("registry-owner", { closed: false, status: "connected", runtime: () => ({ apiBaseUrl, runtimeToken: "remote-registry-token" }) });
+  const payload = { plugin_id: "browser@minicode-bundled", path: "scripts/extension-ids.json", workspace_root: "/actual remote/工程" };
+  assert.deepEqual(await remote.settingsRequest("registry-owner", "read-plugin-file", payload, { apiBaseUrl, runtimeToken: "local-token" }), { content: "actual registry" });
+  await remote.settingsRequest("registry-owner", "read-plugins", { workspace_root: payload.workspace_root }, { apiBaseUrl, runtimeToken: "local-token" });
+  assert.equal(requests[0].url.pathname, "/api/plugins/browser%40minicode-bundled/files/content");
+  assert.deepEqual(Object.fromEntries(requests[0].url.searchParams), { path: "scripts/extension-ids.json", workspace_root: "/actual remote/工程" });
+  assert.equal(requests[1].url.pathname, "/api/plugins");
+  assert.equal(requests[1].url.searchParams.get("workspace_root"), payload.workspace_root);
+  assert.deepEqual(requests.map(request => [request.method, request.token]), [["GET", "remote-registry-token"], ["GET", "remote-registry-token"]]);
+  for (const plugin_id of ["", "browser/fake", "browser\\fake"]) await assert.rejects(remote.settingsRequest("registry-owner", "read-plugin-file", { ...payload, plugin_id }, { apiBaseUrl, runtimeToken: "local-token" }), /Invalid plugin_id/);
+  await assert.rejects(remote.settingsRequest("disconnected-owner", "read-plugin-file", payload, { apiBaseUrl, runtimeToken: "local-token" }), /disconnected/);
+  assert.equal(requests.length, 2);
+});
 
 test("closing an offline window persists cleanup and the same daemon can receive it under a new connection", async (t) => {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "minicode-remote-release-"));

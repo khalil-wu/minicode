@@ -321,8 +321,8 @@ def ensure_code_execution_runtime(
     skill_manager: Any,
     turn_kernel: Any,
 ) -> None:
-    """Attach code execution runtime and gate when ``tool_exec`` is exposed."""
-    if tool_registry.get_tool("tool_exec") is None:
+    """Attach the session code runtime when canonical or legacy exec is exposed."""
+    if tool_registry.get_tool("exec") is None and tool_registry.get_tool("tool_exec") is None:
         return
     existing_code_exec = run_context.code_execution
     if (

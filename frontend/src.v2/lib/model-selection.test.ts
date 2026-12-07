@@ -32,4 +32,23 @@ describe("resolved model selection projection", () => {
     });
     expect(patch).not.toHaveProperty("effortLevel");
   });
+
+  it("retains the real catalog ids, descriptions and defaults in the owning model projection", () => {
+    const catalog = [{ id: "priority", name: "Fast", description: "Catalog fast" },
+      { id: "tenant-speed", name: "Accelerated", description: "Tenant catalog" }, { id: "ultrafast" }];
+    const provider = { model: "catalog-model", available_model_options: [{ model: "catalog-model",
+      reasoning_effort_levels: ["low", "high"], default_reasoning_effort: "low",
+      service_tiers: catalog, default_service_tier: "tenant-speed" }] };
+    const direct = modelSelectionPatch(provider);
+    expect(direct.availableModelOptions).toEqual([{ model: "catalog-model",
+      reasoningEffortLevels: ["low", "high"], defaultReasoningEffort: "low",
+      serviceTiers: catalog, defaultServiceTier: "tenant-speed" }]);
+    const runtime = runtimeModelSelectionPatch({ active_conversation_id: "owner", workspace_root: "/workspace",
+      provider_capabilities: provider }, { conversationId: "owner", workingDirectory: "/workspace", runtimeCapabilities: {} });
+    expect(runtime.availableModelOptions).toEqual(direct.availableModelOptions);
+    expect(runtimeModelSelectionPatch({ active_conversation_id: "other", workspace_root: "/workspace",
+      provider_capabilities: provider }, { conversationId: "owner", workingDirectory: "/workspace", runtimeCapabilities: {} })).toEqual({});
+    expect(modelSelectionPatch({ available_model_options: [{ model: "no-catalog",
+      reasoning_effort_levels: [], default_reasoning_effort: "off" }] }).availableModelOptions?.[0]).not.toHaveProperty("serviceTiers");
+  });
 });

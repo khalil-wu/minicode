@@ -40,6 +40,15 @@ const addDialog = () => {
 };
 
 describe("Browser Use permission preferences and exceptions", () => {
+  it("reads and writes Chrome history through its actual preference while hiding IAB device settings", async () => {
+    const onChange = vi.fn(async (_mutation: BrowserUseSettingsMutation) => {});
+    render(<BrowserUsePermissions backend="chrome" settings={browserUseSettings({ iabHistoryApprovalMode: "disabled", chromeHistoryApprovalMode: "neverAsk" })} active saving={false} onChange={onChange} />);
+    expect(trigger("浏览器历史记录权限").textContent).toBe("始终允许");
+    expect(screen.queryByRole("button", { name: "管理网站设置" })).toBeNull();
+    choose("浏览器历史记录权限", "禁用");
+    await waitFor(() => expect(onChange).toHaveBeenCalledWith({ operation: "preferences", chromeHistoryApprovalMode: "disabled" }));
+  });
+
   it("saves history, website tools and full CDP as independent preferences", async () => {
     const { onChange, onManageSites } = show();
     choose("浏览器历史记录权限", "禁用");

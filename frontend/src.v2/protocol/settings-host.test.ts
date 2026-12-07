@@ -53,6 +53,22 @@ it("keeps a projectless config read projectless and forwards the actual cwd and 
   expect(new URL(mocks.fetch.mock.calls[1][0]).searchParams.get("workspace_root")).toBe("/actual workspace/工程");
 });
 
+it("reads the selected owner's plugin inventory and actual registry file through authenticated read-only routes", async () => {
+  const controller = new AbortController();
+  await settingsRequest("remote-window", "read-plugins", { workspace_root: "/actual workspace/工程" }, controller.signal);
+  await settingsRequest("remote-window", "read-plugin-file", { plugin_id: "browser@minicode-bundled", path: "scripts/extension-ids.json", workspace_root: "/actual workspace/工程" }, controller.signal);
+  const [inventory, file] = mocks.fetch.mock.calls.map(([url, init]) => ({ url: new URL(url), init }));
+  expect(inventory.url.pathname).toBe("/api/plugins");
+  expect(inventory.url.searchParams.get("workspace_root")).toBe("/actual workspace/工程");
+  expect(file.url.pathname).toBe("/api/plugins/browser%40minicode-bundled/files/content");
+  expect(Object.fromEntries(file.url.searchParams)).toEqual({ path: "scripts/extension-ids.json", workspace_root: "/actual workspace/工程" });
+  expect(file.init).toMatchObject({ method: "GET", signal: controller.signal, cache: "no-store", headers: { "X-MiniCode-Token": "window-token" } });
+  expect(file.init).not.toHaveProperty("body");
+  await expect(settingsRequest("local", "read-plugin-file", { plugin_id: "browser@minicode-bundled", path: "scripts/extension-ids.json" })).rejects.toThrow("not connected");
+  for (const plugin_id of ["", "browser/fake", "browser\\fake"]) await expect(settingsRequest("remote-window", "read-plugin-file", { plugin_id, path: "scripts/extension-ids.json" })).rejects.toThrow("Invalid plugin_id");
+  expect(mocks.fetch).toHaveBeenCalledTimes(2);
+});
+
 it("writes only the captured host's config patch with its explicit null cwd and layer version", async () => {
   const patch = { workspace_root: null, scope_id: "user", expected_version: "user-v2", model_verbosity: null };
   await settingsRequest("remote-window", "update-config", patch);

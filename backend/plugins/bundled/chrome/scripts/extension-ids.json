@@ -1,4 +1,56 @@
 {
+  "browserExtensions": [
+    {
+      "browserFamily": "chrome",
+      "extensionIds": [
+        "hehggadaopoacecdllhhajmbjkdcmajg",
+        "odlomjlbamekndcpllcnffbgeohgkmjh"
+      ],
+      "browserIconAssetPath": "assets/google-chrome.png",
+      "storeExtensionId": "hehggadaopoacecdllhhajmbjkdcmajg",
+      "storeUrl": "https://chromewebstore.google.com/detail/chatgpt/hehggadaopoacecdllhhajmbjkdcmajg"
+    },
+    {
+      "browserFamily": "edge",
+      "extensionIds": [
+        "hehggadaopoacecdllhhajmbjkdcmajg",
+        "odlomjlbamekndcpllcnffbgeohgkmjh"
+      ],
+      "browserIconAssetPath": "assets/microsoft-edge.svg",
+      "storeExtensionId": "odlomjlbamekndcpllcnffbgeohgkmjh",
+      "storeUrl": "https://microsoftedge.microsoft.com/addons/detail/odlomjlbamekndcpllcnffbgeohgkmjh"
+    },
+    {
+      "browserFamily": "brave",
+      "extensionIds": [
+        "hehggadaopoacecdllhhajmbjkdcmajg",
+        "odlomjlbamekndcpllcnffbgeohgkmjh"
+      ],
+      "browserIconAssetPath": "assets/brave.svg",
+      "storeExtensionId": "hehggadaopoacecdllhhajmbjkdcmajg",
+      "storeUrl": "https://chromewebstore.google.com/detail/chatgpt/hehggadaopoacecdllhhajmbjkdcmajg"
+    },
+    {
+      "browserFamily": "opera",
+      "extensionIds": [
+        "hehggadaopoacecdllhhajmbjkdcmajg",
+        "odlomjlbamekndcpllcnffbgeohgkmjh"
+      ],
+      "browserIconAssetPath": "assets/opera.svg",
+      "storeExtensionId": "hehggadaopoacecdllhhajmbjkdcmajg",
+      "storeUrl": "https://chromewebstore.google.com/detail/chatgpt/hehggadaopoacecdllhhajmbjkdcmajg"
+    },
+    {
+      "browserFamily": "vivaldi",
+      "extensionIds": [
+        "hehggadaopoacecdllhhajmbjkdcmajg",
+        "odlomjlbamekndcpllcnffbgeohgkmjh"
+      ],
+      "browserIconAssetPath": "assets/vivaldi.svg",
+      "storeExtensionId": "hehggadaopoacecdllhhajmbjkdcmajg",
+      "storeUrl": "https://chromewebstore.google.com/detail/chatgpt/hehggadaopoacecdllhhajmbjkdcmajg"
+    }
+  ],
   "extensionIds": [
     "hehggadaopoacecdllhhajmbjkdcmajg",
     "odlomjlbamekndcpllcnffbgeohgkmjh"
@@ -22,6 +74,7 @@
         "odlomjlbamekndcpllcnffbgeohgkmjh"
       ],
       "extensionManagementUrl": "chrome://extensions",
+      "storeUrl": "https://chromewebstore.google.com/detail/chatgpt/hehggadaopoacecdllhhajmbjkdcmajg",
       "linux": {
         "commands": [
           "google-chrome",
@@ -72,6 +125,7 @@
         "odlomjlbamekndcpllcnffbgeohgkmjh"
       ],
       "extensionManagementUrl": "edge://extensions",
+      "storeUrl": "https://microsoftedge.microsoft.com/addons/detail/odlomjlbamekndcpllcnffbgeohgkmjh",
       "linux": {
         "commands": ["microsoft-edge", "microsoft-edge-stable"],
         "configHomeEnvironmentVariables": ["XDG_CONFIG_HOME"],
@@ -107,6 +161,7 @@
         "odlomjlbamekndcpllcnffbgeohgkmjh"
       ],
       "extensionManagementUrl": "brave://extensions",
+      "storeUrl": "https://chromewebstore.google.com/detail/chatgpt/hehggadaopoacecdllhhajmbjkdcmajg",
       "linux": {
         "commands": ["brave-browser", "brave-browser-stable", "brave"],
         "configHomeEnvironmentVariables": ["XDG_CONFIG_HOME"],
@@ -142,6 +197,7 @@
         "odlomjlbamekndcpllcnffbgeohgkmjh"
       ],
       "extensionManagementUrl": "opera://extensions",
+      "storeUrl": "https://chromewebstore.google.com/detail/chatgpt/hehggadaopoacecdllhhajmbjkdcmajg",
       "linux": {
         "commands": ["opera", "opera-stable"],
         "configHomeEnvironmentVariables": ["XDG_CONFIG_HOME"],
@@ -177,6 +233,7 @@
         "odlomjlbamekndcpllcnffbgeohgkmjh"
       ],
       "extensionManagementUrl": "vivaldi://extensions",
+      "storeUrl": "https://chromewebstore.google.com/detail/chatgpt/hehggadaopoacecdllhhajmbjkdcmajg",
       "linux": {
         "commands": ["vivaldi", "vivaldi-stable"],
         "configHomeEnvironmentVariables": ["XDG_CONFIG_HOME"],

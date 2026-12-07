@@ -9,6 +9,8 @@ import {
   measureResponseSpacerHeight,
 } from "./ScrollToBottomButton";
 import { HomeTaskMark } from "./HomeTaskMark";
+import { selectedWorkspaceProject } from "../lib/project-registry";
+import { useProjectGitInventory } from "../hooks/useProjectGitInventory";
 import {
   createRecentTurnProjectionCache,
   projectMessagesToTurns,
@@ -32,6 +34,7 @@ import { selectPendingDraftUserMessage } from "../stores/conversation-drafts";
 import { useShallow } from "zustand/react/shallow";
 import { visibleRetainedComposerInputs } from "../composer/retainedComposerInputs";
 import { conversationWorkspacePath } from "../stores/shared-helpers";
+import { workspacePathWithin } from "../lib/workspace-path";
 import type { ChatMessage } from "../stores/types";
 import { findNavigationMessage, threadNavigationItems, type ThreadNavigationItem } from "./thread-navigation";
 import { toggleThreadBookmark, useThreadBookmarkStore } from "./threadBookmarkStore";
@@ -1664,9 +1667,20 @@ const EmptyState = () => {
     const conversation = state.conversations.find((item) => item.id === state.conversationId);
     return conversation?.executionCwd && !conversation.workspaceRoot && !conversation.worktreePath ? "" : state.workingDirectory;
   });
-  const heroTemplate = locale === "en-US"
-    ? "What should we build in {project}?"
-    : "你想让我们在 {project} 中构建什么？";
+  const workspaceGit = useAppStore((state) => state.workspaceGit);
+  const conversation = useAppStore((state) => state.conversations.find((item) => item.id === state.conversationId));
+  const projects = useAppStore((state) => state.recentWorkspaces);
+  const selectedProject = selectedWorkspaceProject(projects, conversation?.projectId, workingDirectory);
+  const inventory = useProjectGitInventory(workingDirectory ? selectedProject : undefined);
+  const activeGitContext = Boolean(workingDirectory && workspaceGit && !workspaceGit.error
+    && workspacePathWithin(workingDirectory, workspaceGit.currentPath)
+    && (workspaceGit.isGitRepo ?? Boolean(workspaceGit.branch || workspaceGit.isWorktree
+      || workspaceGit.mainRepoPath || (workspaceGit.worktreeCount ?? 0) > 0)));
+  const hasGitContext = Boolean(workingDirectory && (inventory.gitRepos.length > 0
+    || (!selectedProject || inventory.isLocalProject) && activeGitContext));
+  const heroTemplate = hasGitContext
+    ? locale === "en-US" ? "What should we build in {project}?" : "你想让我们在 {project} 中构建什么？"
+    : locale === "en-US" ? "What should we work on in {project}?" : "我们应该在{project}中做些什么？";
   const [heroBefore, heroAfter = ""] = heroTemplate.split("{project}");
   return (
   <div className="workbench-empty-state">

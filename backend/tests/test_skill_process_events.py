@@ -3,6 +3,7 @@ from unittest.mock import AsyncMock
 from backend.permissions.context import PermissionContext, ToolExecutionContext
 import asyncio
 import os
+import pytest
 from pathlib import Path
 
 from backend.agent.control_tools import ControlToolRouter
@@ -267,21 +268,24 @@ def test_reading_skill_file_tracks_implicit_use_and_dependency(tmp_path) -> None
     assert "MCP dependency unavailable" in events[-1].data["summary"]
 
 
-def test_shell_read_and_skill_script_are_implicit_skill_use(tmp_path) -> None:
+@pytest.mark.parametrize("tool_name", ["run_command", "exec_command"])
+def test_shell_read_and_skill_script_are_implicit_skill_use(tmp_path, tool_name) -> None:
     manager, skill_path = _manager(tmp_path)
     script = skill_path.parent / "scripts" / "inspect.py"
     script.parent.mkdir(parents=True)
     script.write_text("print('ok')", encoding="utf-8")
 
     read_command = (
-        f'Get-Content -LiteralPath "{skill_path}"'
-        if os.name == "nt" else f'cat "{skill_path}"'
+        'Get-Content -LiteralPath "SKILL.md"'
+        if os.name == "nt" else 'cat "SKILL.md"'
     )
+    command_key = "cmd" if tool_name == "exec_command" else "command"
+    cwd_key = "workdir" if tool_name == "exec_command" else "cwd"
     read = implicit_skill_for_tool(
-        manager, "run_command", {"command": read_command}, tmp_path,
+        manager, tool_name, {command_key: read_command, cwd_key: str(skill_path.parent)}, tmp_path,
     )
     run = implicit_skill_for_tool(
-        manager, "run_command", {"command": f'python "{script}"'}, tmp_path,
+        manager, tool_name, {command_key: 'python "scripts/inspect.py"', cwd_key: str(skill_path.parent)}, tmp_path,
     )
 
     assert read is not None and read.name == "frontend-dev"

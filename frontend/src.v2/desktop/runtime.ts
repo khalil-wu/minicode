@@ -38,6 +38,8 @@ export interface FsFileResponse {
   readOnly?: boolean;
   read_only?: boolean;
   encoding?: "utf-8" | "utf-8-bom" | "utf-16le" | "utf-16be" | "gb18030" | string;
+  byte_hash?: string;
+  guessed_encoding?: string;
 }
 
 export type FsDeletePathResult =
@@ -735,6 +737,8 @@ export interface UpdatePreflightCheck {
   details?: Record<string, unknown>;
 }
 
+export type UpdateInstallReason = "user" | "idle";
+
 export interface UpdatePreflightResult {
   allowed: boolean;
   checks: UpdatePreflightCheck[];
@@ -963,6 +967,12 @@ export type AppshotCaptureEvent = { id: string } & (
 );
 export type DesktopVoiceClaim = { claimId: string; hostId: string; captureScreenContext: boolean; transferVoiceCall: boolean };
 export interface SettingsHost { id: string; displayName: string; kind: "local" | "ssh" | "wsl"; color?: RemoteConnectionColor | null }
+export type ChromiumBrowserFamily = "chrome" | "edge" | "brave" | "opera" | "vivaldi";
+export interface ChromiumBrowserExtensionStatus {
+  installUrl: string | null;
+  installedExtensionId: string | null;
+  detectionError?: "permission-denied" | "unknown";
+}
 export type SettingsAction = "read-memory" | "update-memory" | "read-instructions" | "update-instructions" | "reset-memory"
   | "read-config" | "update-config"
   | "read-code-navigation" | "update-code-navigation" | "stop-code-navigation-server" | "remove-code-navigation-server"
@@ -970,7 +980,7 @@ export type SettingsAction = "read-memory" | "update-memory" | "read-instruction
   | "read-hooks" | "update-hooks"
   | "read-worktrees" | "read-worktrees-managed" | "read-worktrees-repositories"
   | "update-worktrees" | "update-worktrees-repositories" | "remove-worktree"
-  | "read-storage";
+  | "read-storage" | "read-plugins" | "read-plugin-file";
 export type DesktopVoiceRequest = { type: "cancel"; requestId: string } | {
   type: "capture" | "prepare" | "stop" | "start"; requestId: string; claimId: string; callId: string;
   threadId?: string; transferId?: string; context?: string; capability?: import("../protocol/realtime-types").RealtimeCapability;
@@ -1654,8 +1664,8 @@ export interface MiniCodeDesktop {
     download(): Promise<boolean>;
     reportActivity(snapshot: UpdateActivitySnapshot, requestIds?: string[]): Promise<{ accepted: boolean; revision: number }>;
     onActivityRequest(callback: (payload: { requestId?: string }) => void): (() => void) | void;
-    preflight(): Promise<UpdatePreflightResult>;
-    install(payload: { fingerprint: string }): Promise<UpdateInstallResult>;
+    preflight(payload?: { reason?: UpdateInstallReason }): Promise<UpdatePreflightResult>;
+    install(payload: { fingerprint: string; reason?: UpdateInstallReason }): Promise<UpdateInstallResult>;
     getStatus(): Promise<UpdateStatus>;
     onStatus(callback: (payload: UpdateStatus) => void): (() => void) | void;
   };
@@ -1670,6 +1680,12 @@ export interface MiniCodeDesktop {
     listHosts(): Promise<SettingsHost[]>;
     request(hostId: string, action: SettingsAction, payload?: unknown): Promise<unknown>;
     openTarget(request: ManagedSettingsTarget): Promise<ManagedSettingsOpenResult>;
+  };
+  chromiumBrowser: {
+    getInstalledBrowserFamilies(): Promise<ChromiumBrowserFamily[]>;
+    getExtensionStatus(request: { browserFamily: ChromiumBrowserFamily }): Promise<ChromiumBrowserExtensionStatus>;
+    openExtensionSettings(request: { browserFamily: ChromiumBrowserFamily; extensionId: string }): Promise<void>;
+    openUrl(request: { browserFamily: ChromiumBrowserFamily; url: string }): Promise<void>;
   };
   skills: {
     reveal(request: { path: string; workspaceRoot: string }): Promise<boolean>;
@@ -1698,7 +1714,7 @@ export interface MiniCodeDesktop {
     }>;
     searchFiles(rootPath: string, query: string, limit?: number): Promise<FsSearchResult[]>;
     searchFilesByKind?(rootPath: string, query: string, limit?: number, kind?: "file" | "folder" | "all"): Promise<FsSearchResult[]>;
-    readFile(path: string): Promise<FsFileResponse>;
+    readFile(path: string, options?: { encoding?: string; autoGuessEncoding?: boolean }): Promise<FsFileResponse>;
     deletePath(path: string, recursive?: boolean, confirm?: boolean): Promise<FsDeletePathResult>;
     prepareDrag?(filePath: string): Promise<boolean>;
     startDrag?(filePath: string): boolean;
@@ -2141,16 +2157,17 @@ export const trustWorkspace = async (path: string): Promise<string | null> =>
 
 // --- Filesystem ---
 
-export const fsReadFileInfo = async (path: string): Promise<FsFileResponse | null> => {
+export const fsReadFileInfo = async (path: string, options?: { encoding?: string; autoGuessEncoding?: boolean }): Promise<FsFileResponse | null> => {
   const root = workspaceViewRoot();
   const owner = registeredSettingsEditorOwner(path, root) ?? workspaceRequestOwner();
   if (owner || workspaceHasConversation()) {
     const { readWorkspaceFile } = await import("../protocol/workspace");
-    return await readWorkspaceFile(workspaceRequestPath(path, root), root, undefined, owner);
+    return options?.encoding ? await readWorkspaceFile(workspaceRequestPath(path, root), root, undefined, owner, options.encoding)
+      : await readWorkspaceFile(workspaceRequestPath(path, root), root, undefined, owner);
   }
   const fs = desktop()?.fs;
   if (!fs) return null;
-  return await fs.readFile(path);
+  return options ? await fs.readFile(path, options) : await fs.readFile(path);
 };
 
 const normalizeFsEntry = (entry: unknown): FsEntry | null => {

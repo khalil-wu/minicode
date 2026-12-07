@@ -303,5 +303,7 @@
   "代码导航已全局关闭。请在代码导航设置中重新启用。": "Code navigation is disabled globally. Enable it in Code navigation settings.",
   "当前项目的代码导航已关闭。请在代码导航设置中重新启用。": "Code navigation is disabled for this project. Enable it in Code navigation settings.",
   "该语言服务已关闭。请在代码导航设置中重新启用。": "This language service is disabled. Enable it in Code navigation settings.",
-  "sidebar.customize": "Customize"
+  "sidebar.customize": "Customize",
+  "执行": "Run",
+  "取消置顶": "Unpin"
 }

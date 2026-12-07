@@ -23,6 +23,7 @@ export interface WorkbenchEditorStatusSnapshot {
   canGoForward?: boolean;
   indentLabel: string;
   encoding: string;
+  onChangeEncoding?: () => void;
   eol: "LF" | "CRLF" | "";
   onToggleEol?: () => void;
   languageLabel: string;

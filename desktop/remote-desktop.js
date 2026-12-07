@@ -580,6 +580,7 @@ class RemoteDesktop {
   }
 
   async settingsRequest(hostId, action, payload, localRuntime) {
+    if (action === "read-plugin-file" && (typeof payload?.plugin_id !== "string" || !payload.plugin_id.trim() || /[\/\\\x00-\x1f]/.test(payload.plugin_id))) throw new Error("Invalid plugin_id");
     const operations = {
       "read-memory": ["GET", "/api/settings/memory"], "update-memory": ["PUT", "/api/settings/memory"],
       "read-instructions": ["GET", "/api/settings/personalization"], "update-instructions": ["PUT", "/api/settings/personalization"],
@@ -600,6 +601,8 @@ class RemoteDesktop {
       "update-worktrees-repositories": ["PUT", "/api/settings/worktrees/repositories"],
       "remove-worktree": ["POST", "/api/settings/worktrees/remove"],
       "read-storage": ["GET", "/api/settings/storage"],
+      "read-plugins": ["GET", "/api/plugins"],
+      "read-plugin-file": ["GET", `/api/plugins/${encodeURIComponent(String(payload?.plugin_id || ""))}/files/content`],
     };
     if (!Object.hasOwn(operations, action)) throw new Error("Unknown settings operation");
     const runtime = this.settingsRuntime(hostId, localRuntime);
@@ -607,6 +610,10 @@ class RemoteDesktop {
     const url = new URL(path, runtime.apiBaseUrl);
     if (action === "read-config" && payload?.workspace_root !== null && payload?.workspace_root !== undefined) {
       url.searchParams.set("workspace_root", payload.workspace_root);
+    }
+    if (action === "read-plugin-file") url.searchParams.set("path", String(payload?.path || ""));
+    if (["read-plugins", "read-plugin-file"].includes(action) && payload?.workspace_root != null) {
+      url.searchParams.set("workspace_root", String(payload.workspace_root));
     }
     if (action === "read-storage" && payload?.workspace_root !== null && payload?.workspace_root !== undefined) {
       url.searchParams.set("workspace_root", String(payload.workspace_root));

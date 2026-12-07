@@ -1,6 +1,7 @@
 import type { EditorTab } from "./types";
 import { pushToast } from "../overlays/ToastContainer";
 import { canClaimLegacyEditorDrafts, draftWindowOwnerId, windowDraftWorkspaceKey } from "./draft-window-owner";
+import { editorTabHasChanges } from "../lib/editor-encoding";
 
 type DraftRecord = { workspace: string; path: string; tab: EditorTab };
 export type EditorWorkspaceIndex = {
@@ -8,7 +9,7 @@ export type EditorWorkspaceIndex = {
   windowOwnerId?: string;
   legacyClaimOwnerId?: string;
   paths: string[];
-  metadata: Record<string, Pick<EditorTab, "pinned" | "preview" | "lastActivated" | "language" | "recoveryPath">>;
+  metadata: Record<string, Pick<EditorTab, "pinned" | "preview" | "lastActivated" | "language" | "recoveryPath" | "encoding">>;
   activeTabPath: string | null;
   activeEditorPath: string | null;
 };
@@ -131,7 +132,7 @@ export function loadEditorDrafts(workspace: string, legacy: EditorTab[], legacyK
       // Version 1 stored bodies separately from its localStorage index. Keep
       // bodies recoverable even when the old path index was lost to LS quota.
       const bodyMetadata = Object.fromEntries([...saved.values()].map(tab => [tab.path, {
-        pinned: tab.pinned, preview: tab.preview, lastActivated: tab.lastActivated, language: tab.language,
+        pinned: tab.pinned, preview: tab.preview, lastActivated: tab.lastActivated, language: tab.language, encoding: tab.encoding,
       }]));
       const inheritedIndex = claimLegacy ? oldIndex ?? admittedIndex : admittedIndex;
       index = { workspace, windowOwnerId: ownerId,
@@ -162,6 +163,9 @@ export function loadEditorDrafts(workspace: string, legacy: EditorTab[], legacyK
 }
 
 export function persistEditorDrafts(workspace: string, tabs: EditorTab[], legacy: EditorTab[], legacyKey: string, index: EditorWorkspaceIndex, legacyIndex?: EditorWorkspaceIndex) {
+  index = { ...index, metadata: Object.fromEntries(index.paths.map(path => [path, {
+    ...index.metadata[path], encoding: tabs.find(tab => tab.path === path)?.encoding,
+  }])) };
   const ownerId = draftWindowOwnerId();
   const key = windowDraftWorkspaceKey(workspace, ownerId);
   const previous = pending.get(key);
@@ -225,9 +229,12 @@ function startWriting() {
           const paths = new Set([...index.paths, ...latest.tabs.flatMap(tab => tab.recoveryPending && tab.recoveryPath ? [tab.recoveryPath] : [])]);
           const changes = latest.tabs.filter(tab => !tab.recoveryPending).filter(tab => {
             const previous = saved.get(tab.path);
-            if (tab.readOnly || tab.largeFile || tab.content === tab.original) return Boolean(previous);
+            if (tab.readOnly || tab.largeFile || !editorTabHasChanges(tab)) return Boolean(previous);
             return tab.content !== previous?.content || tab.original !== previous?.original
               || tab.contentHash !== previous?.contentHash || tab.workspaceOwner !== previous?.workspaceOwner
+              || tab.encoding !== previous?.encoding || tab.diskEncoding !== previous?.diskEncoding
+              || tab.byteHash !== previous?.byteHash || tab.diskContent !== previous?.diskContent
+              || tab.encodingDirty !== previous?.encodingDirty || tab.encodingVersion !== previous?.encodingVersion
               || tab.pendingBufferTransactions !== previous?.pendingBufferTransactions;
           });
           const removed = [...saved.keys()].filter(path => !paths.has(path));
@@ -243,7 +250,7 @@ function startWriting() {
           transaction.objectStore("workspaces").put({ ...index, workspace: key, windowOwnerId: latest.ownerId });
           for (const path of removed) records.delete([key, path]);
           for (const tab of changes) {
-            if (!tab.readOnly && !tab.largeFile && tab.content !== tab.original) records.put({ workspace: key, path: tab.path, tab });
+            if (!tab.readOnly && !tab.largeFile && editorTabHasChanges(tab)) records.put({ workspace: key, path: tab.path, tab });
             else records.delete([key, tab.path]);
           }
           // Update memory only after commit; a failed commit retains the authored
@@ -253,7 +260,7 @@ function startWriting() {
           if (generation === dbGeneration) {
             for (const path of removed) saved.delete(path);
             for (const tab of changes) {
-              if (!tab.readOnly && !tab.largeFile && tab.content !== tab.original) saved.set(tab.path, tab);
+              if (!tab.readOnly && !tab.largeFile && editorTabHasChanges(tab)) saved.set(tab.path, tab);
               else saved.delete(tab.path);
             }
             indexes.set(key, index);
