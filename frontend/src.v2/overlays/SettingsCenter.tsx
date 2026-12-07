@@ -997,7 +997,7 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
               {tab === "connections" && <ConnectionsTab active={settingsOpen && tab === activeTab} deepLinkIntent={connectionsDeepLink} onDeepLinkHandled={() => setConnectionsDeepLink(null)} />}
               {tab === "browser" && <BrowserIntegrationTab active={settingsOpen && tab === activeTab} bookmarksDeepLinkSeq={browserBookmarksDeepLinkSeq} />}
               {tab === "scheduler" && <SchedulerTab active={settingsOpen && tab === activeTab} title={tr("定时任务")} description={tr("自动运行的任务和最近结果。")} />}
-              {tab === "workspaceGit" && <WorkspaceGitTab active={settingsOpen && tab === activeTab} searchTarget={searchTarget?.tab === "workspaceGit" ? searchTarget.sourceTitle ?? searchTarget.title : undefined} />}
+              {tab === "workspaceGit" && <WorkspaceGitTab active={settingsOpen && tab === activeTab} />}
               {tab === "features" && <FeatureFlagsTab active={settingsOpen && tab === activeTab} searchTarget={searchTarget?.tab === "features" ? searchTarget.title : undefined} />}
               {tab === "plugins" && <PluginsTab managedToolbar search={integrationSearch} marketplaceRequest={marketplaceRequest} importRequest={pluginImportRequest}
                 onPluginsChange={setPluginCount} onMarketplacesChange={setMarketplaceCount} managedView={activeTab === "marketplace" ? "marketplaces" : "plugins"}

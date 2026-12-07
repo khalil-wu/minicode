@@ -2,7 +2,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { GithubConnection } from "./GithubConnection";
-import { WorkspaceGitTab } from "./WorkspaceGitTab";
 import { openExternal } from "../desktop/runtime";
 import { copyText } from "../lib/clipboard";
 
@@ -118,6 +117,7 @@ it("shows a failed status refresh as unconfirmed while retaining the last accoun
   await screen.findByText("状态待确认");
   expect(screen.queryByText("已连接")).toBeNull();
   expect(screen.getByText("enterprise-user")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "连接 GitHub" })).toBeNull();
   expect((screen.getByRole("alert")).textContent).toBe("连接状态暂时无法读取。");
 });
 
@@ -200,30 +200,10 @@ it("ignores a late authorization-page failure after cancellation", async () => {
   expect(screen.getByText("已取消连接。")).toBeTruthy();
 });
 
-it("W6FE2-01: mounts GithubConnection inside WorkspaceGitTab, hides duplicate login button on transient refresh error, and safely handles connected event without connection object", async () => {
-  // 1. WorkspaceGitTab mounts GithubConnection so GitHub auth is reachable from Settings -> Git
-  vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({
-    ...disconnected,
-    authenticated: true,
-    login: "octocat",
-    host: "github.com",
-  })));
-  const tabView = render(<WorkspaceGitTab active />);
-  await screen.findByText("octocat");
-  expect(screen.getByText("已连接")).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "连接 GitHub" })).toBeNull();
-
-  // 2. Transient refresh failure keeps account unconfirmed without re-exposing duplicate login button
-  vi.mocked(fetch).mockRejectedValueOnce(new Error("网络瞬时中断"));
-  fireEvent.click(screen.getByRole("button", { name: "刷新 GitHub 连接状态" }));
-  await screen.findByText("状态待确认");
-  expect(screen.getByText("octocat")).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "连接 GitHub" })).toBeNull();
-  tabView.unmount();
-
-  // 3. Connected NDJSON event without valid connection payload refreshes status safely instead of crashing
-  vi.mocked(fetch).mockImplementation(async (_url, init) => {
+it("clears the pending state without claiming an account after a connected event without a payload", async () => {
+  vi.mocked(fetch).mockImplementation(async (url, init) => {
     if (init?.method === "POST") {
+      expect(String(url)).toContain("/api/github/login");
       return new Response(new ReadableStream({
         start(controller) {
           controller.enqueue(new TextEncoder().encode(JSON.stringify({ phase: "connected" }) + "\n"));
@@ -231,11 +211,13 @@ it("W6FE2-01: mounts GithubConnection inside WorkspaceGitTab, hides duplicate lo
         },
       }));
     }
-    return new Response(JSON.stringify(disconnected));
+    expect(String(url)).toContain("/api/github/status");
+    return Response.json(disconnected);
   });
   render(<GithubConnection />);
   await screen.findByText("尚未连接");
   fireEvent.click(screen.getByRole("button", { name: "连接 GitHub" }));
   await waitFor(() => expect(screen.queryByRole("button", { name: "取消连接" })).toBeNull());
+  expect(screen.queryByText("已连接")).toBeNull();
   expect(screen.queryByRole("alert")).toBeNull();
 });

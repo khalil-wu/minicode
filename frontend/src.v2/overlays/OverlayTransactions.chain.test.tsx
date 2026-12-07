@@ -17,7 +17,6 @@ vi.mock("../protocol/ws-outbox", () => ({ sendClientCommand: vi.fn(), sendClient
   commandResultSucceeded: (event: { level: string }) => event.level !== "error" && event.level !== "failed" }));
 vi.mock("./DialogService", () => ({ showConfirm: mocks.confirm, showAlert: vi.fn() }));
 vi.mock("./ToastContainer", () => ({ pushToast: mocks.toast }));
-vi.mock("./GithubConnection", () => ({ GithubConnection: () => null }));
 vi.mock("../desktop/runtime", () => {
   const api = { platformInfo: { isDesktop: true, platform: "linux", arch: "x64" },
     preferences: { ...sidebarWidthHost, getTargets: mocks.getTargets, get: async () => ({ defaultTaskDirectory: "", defaultPermissionMode: "auto" }) },
