@@ -670,8 +670,8 @@ class WriteStdinTool(MonitorTool):
             )
         except RuntimeError as error:
             return self._error_result(f"write_stdin failed: {error}")
-        command = manager.get_status(command_id, conversation_id=conversation_id)
-        if command is None:
+        current = manager.get_status(command_id, conversation_id=conversation_id)
+        if current is not command:
             return self._error_result(
                 f"write_stdin failed: Unknown process id {session_id}"
             )
@@ -682,6 +682,8 @@ class WriteStdinTool(MonitorTool):
             wall_time_seconds=round(max(0.0, time.monotonic() - started), 4),
             max_output_tokens=approval_args.get("max_output_tokens"),
         )
+        if result.is_error and result.content.startswith("Unknown process id "):
+            return self._error_result(f"write_stdin failed: {result.content}")
         result.runtime_metadata.update(stdin_bytes_written=written, stdin_closed=False)
         if chars:
             interaction = {
@@ -789,7 +791,7 @@ class WriteStdinTool(MonitorTool):
             )
 
         raw_sid = args.get("session_id")
-        resolve_fn = getattr(manager, "resolve_command_id", None)
+        resolve_fn = getattr(manager, "resolve_unified_exec_command_id", None)
         command_id = (
             resolve_fn(raw_sid, conversation_id=conversation_id)
             if callable(resolve_fn)

@@ -125,6 +125,14 @@ def command_wait_ms(value: Any, *, default: int = DEFAULT_COMMAND_YIELD_MS) -> i
     return int(value)
 
 
+def native_exec_wait_ms(value: Any = DEFAULT_COMMAND_YIELD_MS) -> int:
+    """ExecCommandArgs u64 and unified_exec::clamp_yield_time."""
+    if type(value) is not int or not 0 <= value <= 2**64 - 1:
+        raise ValueError("yield_time_ms must be a non-negative integer in the unsigned 64-bit range")
+    minimum = 10_000 if os.name == "nt" else 250
+    return min(max(minimum, value), 30_000)
+
+
 def command_sandbox_recovery_hint(output: str, exit_code: int, *, sandbox_active: bool, escalated: bool, allow_unsandboxed: bool) -> str:
     if sandbox_active and not escalated and allow_unsandboxed and _looks_like_sandbox_denial(output, exit_code):
         return (

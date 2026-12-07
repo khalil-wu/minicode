@@ -481,6 +481,37 @@ class BackgroundCommandManager:
             return None
         return candidate_id
 
+    def resolve_unified_exec_command_id(
+        self, session_id: int, *, conversation_id: str
+    ) -> str | None:
+        """Resolve the native i32 process handle without accepting legacy IDs."""
+        if type(session_id) is not int or not -(2**31) <= session_id <= 2**31 - 1:
+            return None
+        return self.resolve_command_id(session_id, conversation_id=conversation_id)
+
+    def refresh_unified_exec_session(
+        self, command: BackgroundCommand, *, conversation_id: str
+    ) -> str:
+        """Source UntilCollected retention, checked against the captured owner."""
+        if (
+            not conversation_id
+            or command.conversation_id != conversation_id
+            or self._commands.get(command.command_id) is not command
+            or self._session_id_to_command_id.get(command.unified_session_id) != command.command_id
+        ):
+            return "unknown"
+        output_closed = command.task_output is None or command.task_output._closed
+        pending_output = (
+            command._pending_output._total_bytes > 0
+            or command.output_bytes > command.consumed_output_bytes
+        )
+        if command.status == "running" or command.cleanup_pending or not output_closed or pending_output:
+            return "alive"
+        # The native ProcessStore releases its numeric handle after collection.
+        # The existing record still owns UI completion, Hook, and output cleanup.
+        self._session_id_to_command_id.pop(command.unified_session_id)
+        return "exited"
+
     def add_completion_listener(
         self,
         callback: Callable[[BackgroundCommand], Coroutine[Any, Any, None]],

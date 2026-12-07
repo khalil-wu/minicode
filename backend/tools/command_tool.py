@@ -44,6 +44,7 @@ from backend.tools.command_support import (
     _validated_env,
     _windows_command_portability_hint,
     _workspace_sandbox_policy,
+    DEFAULT_COMMAND_YIELD_MS,
     DEFAULT_MAX_OUTPUT_TOKENS,
     DEFAULT_TIMEOUT,
     MAX_TIMEOUT_SECONDS,
@@ -54,6 +55,7 @@ from backend.tools.command_support import (
     command_shell_argv,
     command_sandbox_recovery_hint,
     MAX_COMMAND_YIELD_MS,
+    native_exec_wait_ms,
     parse_max_output_tokens,
     truncate_output_to_token_budget,
 )
@@ -233,9 +235,15 @@ def _native_exec_background_result(
         "original_token_count": (total_bytes + 3) // 4,
         "output": raw_text,
     }
-    if command.status == "running":
+    session_state = manager.refresh_unified_exec_session(
+        command, conversation_id=command.conversation_id
+    )
+    if session_state == "unknown":
+        message = f"Unknown process id {command.unified_session_id}"
+        return ToolResult(content=message, is_error=True, status="failed", native_tool_output=message)
+    if session_state == "alive":
         payload["session_id"] = command.unified_session_id
-    if command.exit_code is not None:
+    if command.exit_code is not None and session_state == "exited":
         payload["exit_code"] = command.exit_code
     execution_error = (
         command._lifecycle().error.get("message", "")
@@ -949,7 +957,10 @@ class RunCommandTool(BaseTool):
         run_in_background = not one_shot and _as_bool(args.get("run_in_background", False))
         try:
             timeout = _command_timeout(args, context)
-            yield_ms = command_wait_ms(args.get("yield_time_ms")) if not one_shot else None
+            yield_ms = (
+                native_exec_wait_ms(args.get("yield_time_ms", DEFAULT_COMMAND_YIELD_MS))
+                if self.name == "exec_command" else command_wait_ms(args.get("yield_time_ms"))
+            ) if not one_shot else None
             configured_token_limit = _context_tool_output_token_limit(context)
             max_output_tokens = parse_max_output_tokens(
                 args.get("max_output_tokens"),
