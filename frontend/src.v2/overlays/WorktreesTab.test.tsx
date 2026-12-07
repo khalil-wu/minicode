@@ -24,7 +24,7 @@ it("saves each creation choice without resetting independent preferences", async
     if (init?.method === "PUT") { current = { ...current, ...JSON.parse(init.body) }; return response(current); }
     return url.pathname === "/api/settings/worktrees" ? response(current) : snapshot(url);
   });
-  render(<WorktreesTab />); await ready();
+  render(<WorktreesTab searchTarget="为编辑创建工作树" />); await ready();
   for (const [value, label] of [["always", "始终允许"], ["dirty", "工作区有未提交更改时允许"], ["never", "从不创建"], ["ask", "需要时询问"]]) {
     fireEvent.click(screen.getByRole("button", { name: /^为编辑创建工作树，/ }));
     fireEvent.click(screen.getByRole("option", { name: label }));
@@ -208,7 +208,7 @@ it("labels retain count cleanly, saves keep_count updates, and shows snapshot sc
   try {
     const view = render(<WorktreesTab />); await ready();
     expect(screen.getByText("先保存一份恢复快照")).toBeTruthy();
-    expect(screen.getByText("较旧的工作树会自动删除。已置顶或进行中的聊天所用的工作树会保留。")).toBeTruthy();
+    expect(screen.getByText("关联到现有聊天的工作树会计入此上限，但 MiniCode 会保留它们。超过上限时，MiniCode 会移除可以安全归档的最旧工作树。")).toBeTruthy();
 
     const keepInput = screen.getByRole("spinbutton", { name: "保留的工作树数量" }) as HTMLInputElement;
     fireEvent.change(keepInput, { target: { value: "18" } });
@@ -231,7 +231,7 @@ it("labels retain count cleanly, saves keep_count updates, and shows snapshot sc
     expect(screen.getByText("Saves a recovery snapshot first")).toBeTruthy();
     expect(screen.getByRole("button", { name: "About recovery snapshots" })).toBeTruthy();
     expect(screen.getByRole("spinbutton", { name: "Number of worktrees to keep" })).toBeTruthy();
-    expect(screen.getByText("Older worktrees are deleted automatically. Pinned or active chats keep theirs.")).toBeTruthy();
+    expect(screen.getByText("Worktrees linked to a live chat count toward this limit, but MiniCode keeps them. Above the limit, MiniCode removes the oldest worktrees it can safely archive.")).toBeTruthy();
   } finally {
     vi.unstubAllGlobals();
   }
@@ -846,7 +846,8 @@ it("W10APP-13: renders keepCount totalLimitHint and granular prune-protection re
   });
   render(<WorktreesTab active />);
   await ready();
-  expect(screen.getByTestId("worktree-keep-count-hint")).toBeTruthy();
+  expect(screen.getByText("关联到现有聊天的工作树会计入此上限，但 MiniCode 会保留它们。超过上限时，MiniCode 会移除可以安全归档的最旧工作树。")).toBeTruthy();
+  expect(screen.getByRole("spinbutton", { name: "保留的工作树数量" })).toHaveProperty("value", "15");
   expect(document.querySelector('[data-worktree-prune-reason="checkout-not-prunable"]')).toBeTruthy();
   expect(document.querySelector('[data-worktree-prune-reason="index-locked"]')).toBeTruthy();
   expect(document.querySelector('[data-worktree-prune-reason="uncommitted-changes"]')).toBeTruthy();
