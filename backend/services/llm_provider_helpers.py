@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Mapping
+from copy import deepcopy
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
@@ -13,7 +14,7 @@ from backend.application_network import application_http_client
 
 from backend.secret_redaction import redact_secrets
 from backend.llm.errors import llm_error_status_code as _http_error_status
-from backend.llm.provider_contracts import normalize_model_limit
+from backend.llm.provider_contracts import copy_model_info_metadata, normalize_model_limit
 
 logger = logging.getLogger(__name__)
 MAX_MODELS_RESPONSE_BYTES = 8 * 1024 * 1024
@@ -101,7 +102,7 @@ class ModelDiscovery(list[str]):
         model_metadata: dict[str, dict[str, Any]] | None = None,
     ) -> None:
         super().__init__(models)
-        self.model_metadata = model_metadata or {}
+        self.model_metadata = deepcopy(model_metadata or {})
         # Compatibility for older callers while the persisted source of truth
         # is the per-model metadata catalog.
         self.reasoning_efforts = {
@@ -139,16 +140,10 @@ def _reasoning_effort_from_item(item: Any) -> str:
 
 def _model_reasoning_efforts(item: dict[str, Any]) -> list[str]:
     capabilities = item.get("capabilities") if isinstance(item.get("capabilities"), dict) else {}
-    raw_levels = (
-        item.get("reasoning_effort_levels")
-        or item.get("supported_reasoning_efforts")
-        or item.get("supported_reasoning_levels")
-        or item.get("supportedReasoningEfforts")
-        or capabilities.get("reasoning_effort_levels")
-        or capabilities.get("supported_reasoning_efforts")
-        or capabilities.get("supported_reasoning_levels")
-        or capabilities.get("supportedReasoningEfforts")
-    )
+    raw_levels = next((source[key] for source in (item, capabilities) for key in (
+        "supported_reasoning_levels", "reasoning_effort_levels",
+        "supported_reasoning_efforts", "supportedReasoningEfforts",
+    ) if key in source), None)
     if not isinstance(raw_levels, list):
         return []
     levels = [
@@ -270,6 +265,14 @@ def _extract_model_discovery(payload: Any) -> ModelDiscovery:
                 if clean_modalities:
                     metadata["input_modalities"] = list(dict.fromkeys(clean_modalities))
                     break
+        # ModelInfo is the provider-owned descriptor. Compatibility aliases
+        # must not drop native false/null/empty values or nested instructions.
+        capabilities = item.get("capabilities") if isinstance(item.get("capabilities"), dict) else {}
+        native = copy_model_info_metadata(capabilities)
+        native.update(copy_model_info_metadata(item))
+        metadata.update(native)
+        if "default_reasoning_level" in native:
+            metadata["default_reasoning_effort"] = str(native["default_reasoning_level"] or "").strip().lower()
         if metadata:
             metadata["source"] = "provider"
             model_metadata[model_id] = metadata

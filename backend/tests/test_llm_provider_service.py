@@ -207,6 +207,12 @@ def test_model_discovery_extracts_reference_client_metadata_shapes() -> None:
             "source": "provider",
         },
         "codex-core-shape": {
+            "supported_reasoning_levels": [
+                {"effort": "low", "description": "Low"},
+                {"effort": "max", "description": "Maximum"},
+                {"effort": "ultra", "description": "Ultra"},
+                {"effort": "focused", "description": "Focused"},
+            ],
             "reasoning_effort_levels": ["low", "max", "ultra", "focused"],
             "source": "provider",
         },

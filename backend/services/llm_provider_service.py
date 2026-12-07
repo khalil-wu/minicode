@@ -8,6 +8,7 @@ import os
 import re
 import threading
 from collections.abc import Mapping
+from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from enum import Enum
@@ -250,7 +251,7 @@ class ModelsCacheEntry:
             out["identity"] = self.identity
         if self.model_metadata:
             out["model_metadata"] = {
-                str(model_id): dict(meta)
+                str(model_id): deepcopy(dict(meta))
                 for model_id, meta in self.model_metadata.items()
                 if isinstance(meta, Mapping)
             }
@@ -282,7 +283,7 @@ class ModelsCacheEntry:
         if isinstance(raw_meta, Mapping):
             for model_id, meta in raw_meta.items():
                 if isinstance(model_id, str) and isinstance(meta, Mapping):
-                    extracted_metadata[model_id] = dict(meta)
+                    extracted_metadata[model_id] = deepcopy(dict(meta))
         raw_etag = raw.get("etag")
         etag = raw_etag.strip() if isinstance(raw_etag, str) and raw_etag.strip() else None
         raw_version = raw.get("client_version")
@@ -481,7 +482,7 @@ class FileModelsCache:
                 client_version=candidate.client_version,
                 identity=candidate.identity,
                 models=list(candidate.models),
-                model_metadata={k: dict(v) for k, v in candidate.model_metadata.items()},
+                model_metadata=deepcopy(candidate.model_metadata),
             )
             entries[identity] = renewed
             self._write_entries(renewed, entries)
@@ -541,7 +542,7 @@ def _in_memory_get(cache_path: Path, identity: str, client_version: str) -> Mode
         return None
     if entry.identity != identity or entry.client_version != client_version:
         return None
-    return entry
+    return deepcopy(entry)
 
 
 def _in_memory_put(cache_path: Path, entry: ModelsCacheEntry) -> None:
@@ -549,7 +550,7 @@ def _in_memory_put(cache_path: Path, entry: ModelsCacheEntry) -> None:
         return
     key = (str(cache_path), entry.identity)
     with _IN_MEMORY_LOCK:
-        _IN_MEMORY_CATALOGS[key] = entry
+        _IN_MEMORY_CATALOGS[key] = deepcopy(entry)
 
 
 def _in_memory_invalidate(cache_path: Path, identity: str, client_version: str) -> None:
@@ -723,7 +724,7 @@ async def _fetch_models_with_cache(
     if strategy is RefreshStrategy.IN_MEMORY:
         mem = _in_memory_get(cache.cache_path, identity, client_version)
         if mem is not None:
-            return list(mem.models), {k: dict(v) for k, v in mem.model_metadata.items()}, "in_memory_hit", mem.etag
+            return list(mem.models), deepcopy(mem.model_metadata), "in_memory_hit", mem.etag
         return [], {}, "in_memory_miss", None
 
     if strategy is RefreshStrategy.OFFLINE:
@@ -731,7 +732,7 @@ async def _fetch_models_with_cache(
             return [], {}, "invalidated", None
         mem = _in_memory_get(cache.cache_path, identity, client_version)
         if mem is not None and mem.is_fresh(cache.cache_ttl_seconds):
-            return list(mem.models), {k: dict(v) for k, v in mem.model_metadata.items()}, "in_memory_hit", mem.etag
+            return list(mem.models), deepcopy(mem.model_metadata), "in_memory_hit", mem.etag
         try:
             disk = await to_thread_cancel_safe(
                 cache.load,
@@ -743,14 +744,14 @@ async def _fetch_models_with_cache(
             disk = None
         if disk is not None:
             _in_memory_put(cache.cache_path, disk)
-            return list(disk.models), {k: dict(v) for k, v in disk.model_metadata.items()}, "disk_hit", disk.etag
+            return list(disk.models), deepcopy(disk.model_metadata), "disk_hit", disk.etag
         return [], {}, "offline_miss", None
 
     if strategy is RefreshStrategy.ONLINE_IF_UNCACHED:
         if not _is_in_memory_invalidated(cache.cache_path, identity, client_version):
             mem = _in_memory_get(cache.cache_path, identity, client_version)
             if mem is not None and mem.is_fresh(cache.cache_ttl_seconds):
-                return list(mem.models), {k: dict(v) for k, v in mem.model_metadata.items()}, "in_memory_hit", mem.etag
+                return list(mem.models), deepcopy(mem.model_metadata), "in_memory_hit", mem.etag
             try:
                 disk = await to_thread_cancel_safe(
                     cache.load,
@@ -762,7 +763,7 @@ async def _fetch_models_with_cache(
                 disk = None
             if disk is not None:
                 _in_memory_put(cache.cache_path, disk)
-                return list(disk.models), {k: dict(v) for k, v in disk.model_metadata.items()}, "disk_hit", disk.etag
+                return list(disk.models), deepcopy(disk.model_metadata), "disk_hit", disk.etag
 
     # Online fetch path (for ONLINE or ONLINE_IF_UNCACHED miss/stale).
     prior_entry: ModelsCacheEntry | None = _in_memory_get(cache.cache_path, identity, client_version)
@@ -820,7 +821,7 @@ async def _fetch_models_with_cache(
             if isinstance(raw_result, ModelsFetchResult):
                 fetch_result = raw_result
             else:
-                meta = dict(getattr(raw_result, "model_metadata", {}) or {})
+                meta = deepcopy(dict(getattr(raw_result, "model_metadata", {}) or {}))
                 resp_etag = getattr(raw_result, "etag", None)
                 not_mod = bool(getattr(raw_result, "not_modified", False))
                 fetch_result = ModelsFetchResult(
@@ -857,19 +858,19 @@ async def _fetch_models_with_cache(
             client_version=client_version,
             identity=identity,
             models=list(prior_entry.models),
-            model_metadata={k: dict(v) for k, v in prior_entry.model_metadata.items()},
+            model_metadata=deepcopy(prior_entry.model_metadata),
         )
         _in_memory_put(cache.cache_path, renewed)
         return (
             list(renewed.models),
-            {k: dict(v) for k, v in renewed.model_metadata.items()},
+            deepcopy(renewed.model_metadata),
             "revalidated_304",
             renewed.etag,
         )
 
     discovery = fetch_result.discovery
     discovered_models = list(discovery) if discovery is not None else []
-    discovered_meta = dict(discovery.model_metadata) if discovery is not None else {}
+    discovered_meta = deepcopy(discovery.model_metadata) if discovery is not None else {}
     if discovered_models:
         entry = ModelsCacheEntry(
             fetched_at=_format_utc_timestamp(_utc_now()),
@@ -930,7 +931,7 @@ async def refresh_if_new_etag(
                 client_version=stored.client_version,
                 identity=stored.identity,
                 models=list(stored.models),
-                model_metadata={k: dict(v) for k, v in stored.model_metadata.items()},
+                model_metadata=deepcopy(stored.model_metadata),
             )
             _in_memory_put(cache.cache_path, renewed)
             return {
@@ -1248,12 +1249,12 @@ def _retain_model_behavior(
         configured = current.get("model_metadata", {})
     else:
         configured = {}
-    merged = {name: dict(value) for name, value in discovered.items()}
+    merged = deepcopy(discovered)
     for name in models:
         entry = configured.get(name, {})
         if not isinstance(entry, Mapping):
             continue
-        behavior = {key: value for key, value in entry.items() if key in _BEHAVIOR_METADATA_KEYS}
+        behavior = deepcopy({key: value for key, value in entry.items() if key in _BEHAVIOR_METADATA_KEYS})
         merged_entry = dict(merged.get(name, {}))
         if behavior:
             merged_entry.update(behavior)
