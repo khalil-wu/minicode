@@ -14,13 +14,13 @@ vi.mock("../desktop/runtime", () => ({ isDesktop: () => false, desktop: () => un
 vi.mock("../workspace/openWorkspaceFolder", () => ({ openWorkspaceFolder: vi.fn() }));
 vi.mock("../overlays/ToastContainer", () => ({ pushToast: vi.fn() }));
 
-const records = ["alpha", "hidden", "bravo", "charlie", "other", "pinned"].map((id, index) => ({
-  id, title: id, workspace_root: id === "other" ? "C:/Other" : "C:/Alpha", updated_at: `2026-10-15T00:00:0${index}Z`,
+const records = ["alpha", "hidden", "bravo", "charlie", "other", "pinned", "recent-one", "recent-two", "recent-three"].map((id, index) => ({
+  id, title: id, workspace_root: id.startsWith("recent-") ? null : id === "other" ? "C:/Other" : "C:/Alpha", updated_at: `2026-10-15T00:00:0${index}Z`,
   pinned: id === "pinned", archived: id === "hidden", has_unread_turn: id === "alpha",
 }));
 const initialOrder = (mode: "manual" | "updated_at" = "manual"): SidebarOrderPayload => ({ revision: 1, sort_mode: mode,
   project_order: ["c:/alpha", "c:/other"], project_thread_orders: { "c:/alpha": ["alpha", "hidden", "bravo", "charlie", "pinned"], "c:/other": ["other"] },
-  recent_thread_ids: ["charlie", "alpha", "bravo", "other", "hidden", "pinned"],
+  recent_thread_ids: ["recent-three", "recent-one", "recent-two"],
 });
 let revision = 0;
 const publish = (sidebarOrder = initialOrder()) => act(() => {
@@ -40,6 +40,7 @@ const openSort = (section: "项目" | "聊天") => {
 beforeEach(() => {
   revision = 0; mocks.send.mockReset().mockImplementation(async (command: { type: string }) => ({ type: "command.result", command: command.type, level: "success", message: "", data: {} }));
   mocks.switch.mockClear(); vi.mocked(pushToast).mockClear(); localStorage.removeItem("minicode.sidebar.conversations.state");
+  localStorage.removeItem("minicode.sidebar.organizeMode");
   useAppStore.setState({ conversationId: "alpha", pendingConversationSwitchId: null, pendingConversationCreateId: null, appMode: "cowork",
     requestConversationSwitch: mocks.switch, workingDirectory: "C:/Alpha", isConnected: false, isStreaming: false, conversationStreaming: {},
     conversations: [], conversationInventoryInstanceId: null, conversationInventoryRevision: 0, pinnedConversationIds: [], pinnedConversationSortMode: "manual", sidebarOrder: null,
@@ -59,7 +60,7 @@ it("Source manual project Alt move addresses only that occurrence and canonical 
     moved_conversation_id: "bravo", before_conversation_id: "alpha", visible_conversation_ids: ["alpha", "bravo", "charlie"] }, "sidebar.project.thread.reorder", expect.anything()));
   publish({ ...initialOrder(), revision: 2, project_thread_orders: { "c:/alpha": ["bravo", "hidden", "alpha", "charlie", "pinned"], "c:/other": ["other"] } });
   expect(rowTitles(project())).toEqual(["bravo", "alpha", "charlie"]);
-  expect(rowTitles(recent())).toEqual(["charlie", "alpha", "bravo", "other"]);
+  expect(rowTitles(recent())).toEqual(["recent-three", "recent-one", "recent-two"]);
   expect(useAppStore.getState().pinnedConversationIds).toEqual(["pinned"]);
   expect(useAppStore.getState().attachments).toBe(original.attachments);
   expect(useAppStore.getState().conversations.find(item => item.id === "alpha")?.hasUnreadTurn).toBe(true);
@@ -70,11 +71,11 @@ it("Source manual project Alt move addresses only that occurrence and canonical 
 
 it("Source Recents uses its own manual order and does not write project order", async () => {
   render(<ConversationsTab conversationId="alpha" onSetConfirmDialog={vi.fn()} />);
-  const button = primary(recent(), "charlie"); button.focus(); fireEvent.keyDown(button, { key: "ArrowDown", altKey: true });
-  await waitFor(() => expect(mocks.send).toHaveBeenCalledWith({ type: "sidebar.recent.reorder", moved_conversation_id: "charlie",
-    before_conversation_id: "bravo", visible_conversation_ids: ["charlie", "alpha", "bravo", "other"] }, "sidebar.recent.reorder", expect.anything()));
-  publish({ ...initialOrder(), revision: 2, recent_thread_ids: ["alpha", "charlie", "bravo", "other", "hidden", "pinned"] });
-  expect(rowTitles(recent())).toEqual(["alpha", "charlie", "bravo", "other"]);
+  const button = primary(recent(), "recent-three"); button.focus(); fireEvent.keyDown(button, { key: "ArrowDown", altKey: true });
+  await waitFor(() => expect(mocks.send).toHaveBeenCalledWith({ type: "sidebar.recent.reorder", moved_conversation_id: "recent-three",
+    before_conversation_id: "recent-two", visible_conversation_ids: ["recent-three", "recent-one", "recent-two"] }, "sidebar.recent.reorder", expect.anything()));
+  publish({ ...initialOrder(), revision: 2, recent_thread_ids: ["recent-one", "recent-three", "recent-two"] });
+  expect(rowTitles(recent())).toEqual(["recent-one", "recent-three", "recent-two"]);
   expect(rowTitles(project())).toEqual(["alpha", "bravo", "charlie"]);
 });
 
@@ -124,7 +125,7 @@ it("a rejected reorder restores canonical order without changing drafts, unread 
   fireEvent.keyDown(primary(project(), "bravo"), { key: "ArrowUp", altKey: true });
   await waitFor(() => expect(pushToast).toHaveBeenCalledWith("Project membership changed", "error", 6000));
   expect(rowTitles(project())).toEqual(["alpha", "bravo", "charlie"]);
-  expect(rowTitles(recent())).toEqual(["charlie", "alpha", "bravo", "other"]);
+  expect(rowTitles(recent())).toEqual(["recent-three", "recent-one", "recent-two"]);
   expect(useAppStore.getState().draft).toBe("Original unsent reader draft");
 });
 

@@ -6,7 +6,7 @@ export const WorkspaceGitTab = ({ active = true, searchTarget }: { active?: bool
   return (
     <>
       {showGithubConnection && <GithubConnection active={active} />}
-      <GitPreferencesSettings active={active} searchTarget={searchTarget} />
+      <GitPreferencesSettings active={active} />
     </>
   );
 };

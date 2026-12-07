@@ -989,22 +989,25 @@ export const ConversationsTab = memo(function ConversationsTab({
     () => new Map(conversations.map((conversation) => [conversation.id, conversation])),
     [conversations],
   );
+  const listMode = organizeMode === "list";
+  const showsRecents = showRecent || listMode;
   const visibleRows = useMemo(() => activityView
     ? activityGroups.flatMap(group => group.items.map(item => ({ id: item.id, rowId: `activity-${group.key}:${item.id}` })))
     : [
       ...sections.flatMap(section => collapsedGroups.has(`section:${section.id}`) ? [] : section.item_keys.flatMap(key => {
         if (key.startsWith("thread:")) return filtered.some(item => item.id === key.slice(7)) ? [{ id: key.slice(7), rowId: `section-${section.id}:${key.slice(7)}` }] : [];
+        if (listMode) return [];
         const project = allOrderedProjectGroups.find(group => group.projectKey === workspaceGroupIdentity(key.slice(8)));
         return project && !collapsedGroups.has(project.projectKey)
           ? (expandedProjects.has(project.projectKey) ? project.conversations : project.conversations.slice(0, 5))
             .map(item => ({ id: item.id, rowId: `project:${item.id}` })) : [];
       })),
       ...(!pinnedCollapsed ? pinnedConversations.map(item => ({ id: item.id, rowId: `pinned:${item.id}` })) : []),
-      ...orderedProjectGroups.filter(group => !projectsCollapsed && !collapsedGroups.has(group.projectKey)).flatMap(group =>
+      ...orderedProjectGroups.filter(group => !listMode && !projectsCollapsed && !collapsedGroups.has(group.projectKey)).flatMap(group =>
         (expandedProjects.has(group.projectKey) ? group.conversations : group.conversations.slice(0, 5)).map(item => ({ id: item.id, rowId: `project:${item.id}` }))),
-      ...(showRecent && !recentsCollapsed ? recentConversations.map(item => ({ id: item.id, rowId: `recent:${item.id}` })) : []),
+      ...(showsRecents && !recentsCollapsed ? recentConversations.map(item => ({ id: item.id, rowId: `recent:${item.id}` })) : []),
     ], [activityView, activityGroups, sections, collapsedGroups, filtered, allOrderedProjectGroups, expandedProjects,
-      pinnedConversations, orderedProjectGroups, showRecent, recentConversations, projectsCollapsed, recentsCollapsed, pinnedCollapsed]);
+      listMode, pinnedConversations, orderedProjectGroups, showsRecents, recentConversations, projectsCollapsed, recentsCollapsed, pinnedCollapsed]);
   const pullRequestStatuses = useThreadPullRequestStatuses(visibleRows.map(row => conversationsById.get(row.id)!), isConnected);
   const conversationsRef = useRef(conversations);
   // Read the active id through a ref so switching chats does not recreate the
@@ -1015,11 +1018,10 @@ export const ConversationsTab = memo(function ConversationsTab({
   const onNavigateRef = useRef(onNavigate);
   conversationsRef.current = conversations;
   conversationIdRef.current = pendingConversationSwitchId || conversationId;
-  // A thread can be listed under its project and Recents. Selection routes
-  // to the occurrence that opened it (sidebarThreadLocationId).
-  // A new/restored thread starts in its visible project row, or in Recents.
+  // Prefer the row that opened the chat while it remains visible. A new or
+  // restored chat starts in its project row or in Recents.
   const selectedConversationId = conversationIdRef.current;
-  const visibleProject = !activityView && allOrderedProjectGroups.some(({ projectKey, conversations: projectConversations }) =>
+  const visibleProject = !activityView && !listMode && allOrderedProjectGroups.some(({ projectKey, conversations: projectConversations }) =>
     (sectionProjectKeys.has(projectKey) || !projectsCollapsed)
     && !sections.some(section => collapsedGroups.has(`section:${section.id}`)
       && section.item_keys.some(key => key.startsWith("project:") && workspaceGroupIdentity(key.slice(8)) === projectKey))
@@ -1032,8 +1034,9 @@ export const ConversationsTab = memo(function ConversationsTab({
     : sectionByThread.has(selectedConversationId) ? `section-${sectionByThread.get(selectedConversationId)}:${selectedConversationId}`
       : !pinnedCollapsed && pinnedConversations.some(item => item.id === selectedConversationId) ? `pinned:${selectedConversationId}`
       : visibleProject ? `project:${selectedConversationId}`
-      : showRecent && !recentsCollapsed && recentConversations.some((item) => item.id === selectedConversationId) ? `recent:${selectedConversationId}` : null;
+      : showsRecents && !recentsCollapsed && recentConversations.some((item) => item.id === selectedConversationId) ? `recent:${selectedConversationId}` : null;
   selectedRowIdRef.current = selectedRow?.conversationId === selectedConversationId && !activityView
+    && visibleRows.some((row) => row.rowId === selectedRow.rowId)
     && (pinnedConversations.some(item => item.id === selectedConversationId) ? selectedRow.rowId.startsWith("pinned:")
       : selectedRow.rowId.startsWith("project:") || selectedRow.rowId.startsWith("recent:") || selectedRow.rowId.startsWith("section-"))
     ? selectedRow.rowId : defaultSelectedRowId;
@@ -2100,7 +2103,7 @@ export const ConversationsTab = memo(function ConversationsTab({
           })}
         </section>)}
         {activityView && (filtered.length > recentLimit || directory?.nextCursor) && <button type="button" className="mc-sidebar-more-recents" disabled={loadingDirectory === "recent"} onClick={showMoreRecent}>{tr("显示更多")}</button>}
-        {!activityView && (showRecent || organizeMode === "list") && <SidebarSectionFrame label={tr("最近")} className="mc-sidebar-recents"
+        {!activityView && showsRecents && <SidebarSectionFrame label={tr("最近")} className="mc-sidebar-recents"
           collapsed={recentsCollapsed} onToggle={() => toggleGroup("builtin:recents")}
           actions={<>
             <SidebarSortMenu section="chats" mode={sidebarSortMode} onSelect={mode => { void selectSortMode(mode); }} organizeMode={organizeMode} onSelectOrganize={selectOrganizeMode} onNewSection={() => { void editSection(); }} />

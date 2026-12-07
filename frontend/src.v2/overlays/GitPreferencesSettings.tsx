@@ -6,9 +6,8 @@ import { isImeComposingEvent } from "../hooks/useFocusTrap";
 import { GitInstructionField } from "./GitInstructionField";
 import "./GitPreferencesSettings.css";
 
-export function GitPreferencesSettings({ active = true, searchTarget }: { active?: boolean; searchTarget?: string }) {
+export function GitPreferencesSettings({ active = true }: { active?: boolean }) {
   const { t } = useI18n();
-  const showGitBasedReview = Boolean(searchTarget && /变更审查|git_based_review|git-based|review/i.test(searchTarget));
   const [preferences, setPreferences] = useState<GitPreferences | null>(null);
   const [prefix, setPrefix] = useState<string | null>(null);
   const [saving, setSaving] = useState<Set<keyof GitPreferences>>(new Set());
@@ -78,6 +77,12 @@ export function GitPreferencesSettings({ active = true, searchTarget }: { active
   const activeError = prefixError || error || (loadedPrefixInvalid ? t("分支前缀无法生成有效的 Git 分支名。不能包含空格、连续点（..）、连续斜杠（//）、.lock 段或 Git 保留字符。") : "");
   return <div className="settings-git-groups"><section className="settings-group settings-git-preferences" aria-label={t("Git 偏好")}>
     <div className="settings-card">
+      {typeof preferences?.git_based_review === "boolean" && (
+        <div className="settings-row settings-row-compact"><div className="settings-row-copy"><div className="settings-row-title">{t("基于 Git 的变更审查")}</div>
+          <div className="settings-row-description">{t("关闭后不在变更列表后台轮询 Git，仅展示当前或最近一轮修改")}</div></div>
+          <div className="settings-row-control"><button type="button" className="settings-toggle" role="switch" aria-label={t("基于 Git 的变更审查")} aria-checked={preferences.git_based_review} data-active={preferences.git_based_review} disabled={saving.has("git_based_review")}
+            onClick={() => void save({ git_based_review: !preferences.git_based_review })}><span /></button></div></div>
+      )}
       <div className="settings-row settings-row-compact"><div className="settings-row-copy"><div className="settings-row-title">{t("分支前缀")}</div>
         <div className="settings-row-description">{t("MiniCode 创建新分支时使用的前缀")}</div></div>
         <div className="settings-row-control"><input className="settings-git-prefix" aria-label={t("分支前缀")} aria-invalid={prefixInvalid} placeholder="codex/" value={prefix ?? preferences?.branch_prefix ?? ""} disabled={!preferences || saving.has("branch_prefix")}
@@ -107,12 +112,6 @@ export function GitPreferencesSettings({ active = true, searchTarget }: { active
             aria-pressed={preferences?.review_delivery === delivery} disabled={!preferences || saving.has("review_delivery")}
             onClick={() => { if (preferences?.review_delivery !== delivery) void save({ review_delivery: delivery }); }}>{label}</button>)}
         </div></div></div>
-      {showGitBasedReview && (
-        <div className="settings-row settings-row-compact"><div className="settings-row-copy"><div className="settings-row-title">{t("基于 Git 的变更审查")}</div>
-          <div className="settings-row-description">{t("关闭后不在变更列表后台轮询 Git，仅展示当前或最近一轮修改")}</div></div>
-          <div className="settings-row-control"><button type="button" className="settings-toggle" role="switch" aria-label={t("基于 Git 的变更审查")} aria-checked={preferences?.git_based_review ?? true} data-active={preferences?.git_based_review ?? true} disabled={!preferences || saving.has("git_based_review")}
-            onClick={() => void save({ git_based_review: !(preferences?.git_based_review ?? true) })}><span /></button></div></div>
-      )}
     </div>
     {activeError && <p className="settings-inline-error" role="alert">{activeError}</p>}
   </section>
