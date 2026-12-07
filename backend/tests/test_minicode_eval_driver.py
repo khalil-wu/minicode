@@ -2,6 +2,8 @@ from backend.artifact.store import ArtifactStore
 import asyncio
 import json
 import pytest
+import shlex
+import sys
 from pathlib import Path
 
 from backend.evals.minicode_driver import (
@@ -16,6 +18,12 @@ from backend.llm.base import LLMAdapter, StreamEvent, StreamEventType, ToolCallE
 import backend.evals.minicode_driver as driver
 
 
+def _python_shell_command(code):
+    if sys.platform == "win32":
+        return "& '" + sys.executable.replace("'", "''") + "' -c '" + code.replace("'", "''") + "'"
+    return shlex.quote(sys.executable) + " -c " + shlex.quote(code)
+
+
 def test_repository_eval_external_sandbox_exposes_mutation_and_command_tools(tmp_path):
     checker, permission = _repository_eval_permission(tmp_path, external_sandbox=True)
     registry = build_tool_registry(ArtifactStore(storage_dir=tmp_path / "artifacts"))
@@ -27,14 +35,15 @@ def test_repository_eval_external_sandbox_exposes_mutation_and_command_tools(tmp
             permission_context=permission,
         )
     }
-    assert {"run_command", "write_file", "edit_file", "apply_patch"} <= visible
+    assert {"exec_command", "write_stdin", "apply_patch"} <= visible
+    assert not {"run_command", "write_file", "edit_file", "monitor"} & visible
 
     command = evaluate_permission_decision(
         checker,
-        "run_command",
-        {"command": "python -m pytest"},
+        "exec_command",
+        {"cmd": "python -m pytest"},
         context=permission,
-        tool=registry.get_tool("run_command"),
+        tool=registry.get_tool("exec_command"),
     )
     assert command.decision == "allow"
     assert command.matched_rule_source == "session_override"
@@ -71,17 +80,22 @@ def test_subagent_metrics_use_child_events_before_task_tool_proxies():
     assert metrics["peak_parallel"] == 1
 
 
-def test_external_eval_runs_commands_without_nested_sandbox_and_counts_failed_searches(tmp_path, monkeypatch, capsys):
+def test_external_eval_runs_commands_without_nested_sandbox_and_preserves_exit_codes(tmp_path, monkeypatch, capsys):
     from backend.sandbox.policy import SandboxEnforcement
-    from backend.tools.command_tool import RunCommandTool
+    from backend.tools.command_tool import ExecCommandTool
 
     (tmp_path / "source.py").write_text("MARKER = 42\n", encoding="utf-8")
     policies = []
-    execute = RunCommandTool.execute
+    command_results = {}
+    existing_cmd = _python_shell_command("from pathlib import Path; print(Path('source.py').read_text(), end='')")
+    missing_cmd = _python_shell_command("from pathlib import Path; print(Path('missing.py').read_text(), end='')")
+    execute = ExecCommandTool.execute
 
     async def observe_command(self, args, context=None):
         policies.append(context.sandbox_policy.resolve(cwd=tmp_path).enforcement)
-        return await execute(self, args, context)
+        result = await execute(self, args, context)
+        command_results[args["cmd"]] = result.runtime_metadata["unified_exec_output"]
+        return result
 
     class FixtureLLM(LLMAdapter):
         calls = 0
@@ -90,13 +104,13 @@ def test_external_eval_runs_commands_without_nested_sandbox_and_counts_failed_se
             self.calls += 1
             if self.calls == 1:
                 yield StreamEvent(type=StreamEventType.TOOL_CALL, tool_calls=[
-                    ToolCallEvent(id="existing-file", name="grep_files", arguments={"path": "source.py", "pattern": "MARKER"}),
-                    ToolCallEvent(id="missing-file", name="grep_files", arguments={"path": "missing.py", "pattern": "MARKER"}),
-                    ToolCallEvent(id="first-command", name="run_command", arguments={"command": "echo external-boundary-ok"}),
+                    ToolCallEvent(id="existing-file", name="exec_command", arguments={"cmd": existing_cmd, "login": False}),
+                    ToolCallEvent(id="missing-file", name="exec_command", arguments={"cmd": missing_cmd, "login": False}),
+                    ToolCallEvent(id="first-command", name="exec_command", arguments={"cmd": "echo external-boundary-ok", "login": False}),
                 ])
             elif self.calls == 2:
                 yield StreamEvent(type=StreamEventType.TOOL_CALL, tool_calls=[
-                    ToolCallEvent(id="next-command", name="run_command", arguments={"command": "echo boundary-still-external"}),
+                    ToolCallEvent(id="next-command", name="exec_command", arguments={"cmd": "echo boundary-still-external", "login": False}),
                 ])
             else:
                 yield StreamEvent(type=StreamEventType.TEXT_CHUNK, content="Verified the command boundary and searched the requested paths.")
@@ -112,16 +126,22 @@ def test_external_eval_runs_commands_without_nested_sandbox_and_counts_failed_se
     monkeypatch.setenv("MINICODE_EVAL_EXTERNAL_SANDBOX", "true")
     monkeypatch.setattr(driver, "build_wire_adapter", lambda *_args, **_kwargs: FixtureLLM())
     monkeypatch.setattr(driver, "ArtifactStore", lambda: ArtifactStore(storage_dir=tmp_path / "artifacts"))
-    monkeypatch.setattr(RunCommandTool, "execute", observe_command)
+    monkeypatch.setattr(ExecCommandTool, "execute", observe_command)
     assert asyncio.run(driver._run("Search the two paths, run the commands and report their actual outcomes.")) == 0
     records = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line.startswith("{")]
     results = {record["data"]["id"]: record["data"] for record in records if record.get("type") == "tool_result"}
     assert results["existing-file"]["status"] == "success"
-    assert results["missing-file"]["status"] == "failed"
+    assert results["missing-file"]["status"] == "success"
+    assert command_results[existing_cmd]["exit_code"] == 0
+    assert command_results[missing_cmd]["exit_code"] == 1
+    assert "MARKER = 42" in command_results[existing_cmd]["output"]
+    assert "missing.py" in command_results[missing_cmd]["output"]
     assert results["first-command"]["status"] == results["next-command"]["status"] == "success"
-    assert policies == [SandboxEnforcement.EXTERNAL, SandboxEnforcement.EXTERNAL]
+    assert policies == [SandboxEnforcement.EXTERNAL] * 4
     summary = next(record["data"] for record in records if record.get("type") == "eval.driver.summary")
-    assert summary["invalid_search_count"] == 1
+    # A completed process with a nonzero exit is a native exec receipt, not a
+    # failed tool invocation. Its actual exit code remains observable above.
+    assert summary["tool_failure_count"] == 0
     assert summary["tool_call_count"] == 4
 
 
@@ -243,18 +263,20 @@ def test_external_oracle_keeps_test_changes_observable_without_failing_a_complet
 def test_eval_managed_commands_emit_intervals_and_close_processes(tmp_path, monkeypatch, capsys):
     import shlex
     import sys
-    from backend.tools.command_tool import RunCommandTool
+    from backend.tools.command_tool import ExecCommandTool
 
     code = "import time; print('CAPTURED_DIAGNOSTIC', flush=True); time.sleep(30)"
     command = ("& '" + sys.executable.replace("'", "''") + "' -u -c '" + code.replace("'", "''") + "'") if sys.platform == "win32" else shlex.quote(sys.executable) + " -u -c " + shlex.quote(code)
     owners = []
     command_ids = []
-    execute = RunCommandTool.execute
+    session_ids = []
+    execute = ExecCommandTool.execute
 
     async def observe(self, args, context=None):
         owners.append(context.background_manager)
         result = await execute(self, args, context)
         command_ids.append(result.runtime_metadata["command_id"])
+        session_ids.append(result.runtime_metadata["session_id"])
         return result
 
     class FixtureLLM(LLMAdapter):
@@ -263,11 +285,11 @@ def test_eval_managed_commands_emit_intervals_and_close_processes(tmp_path, monk
             self.calls += 1
             if self.calls == 1:
                 yield StreamEvent(type=StreamEventType.TOOL_CALL, tool_calls=[
-                    ToolCallEvent(id="launch", name="run_command", arguments={"command": command, "yield_time_ms": 0}),
+                    ToolCallEvent(id="launch", name="exec_command", arguments={"cmd": command, "yield_time_ms": 250, "login": False}),
                 ])
             elif self.calls == 2:
                 yield StreamEvent(type=StreamEventType.TOOL_CALL, tool_calls=[
-                    ToolCallEvent(id="read-output", name="monitor", arguments={"command_id": command_ids[0], "cursor": 0, "yield_time_ms": 10000}),
+                    ToolCallEvent(id="read-output", name="write_stdin", arguments={"session_id": session_ids[0], "chars": "", "yield_time_ms": 1000}),
                 ])
             else:
                 yield StreamEvent(type=StreamEventType.TEXT_CHUNK, content="Observed the live command output.")
@@ -284,7 +306,7 @@ def test_eval_managed_commands_emit_intervals_and_close_processes(tmp_path, monk
     monkeypatch.setenv("MINICODE_EVAL_COMMAND_OUTPUT_DIR", str(tmp_path / "captured"))
     monkeypatch.setattr(driver, "build_wire_adapter", lambda *_args, **_kwargs: FixtureLLM())
     monkeypatch.setattr(driver, "ArtifactStore", lambda: ArtifactStore(storage_dir=tmp_path / "artifacts"))
-    monkeypatch.setattr(RunCommandTool, "execute", observe)
+    monkeypatch.setattr(ExecCommandTool, "execute", observe)
     assert asyncio.run(driver._run("Start and observe the diagnostic command.")) == 0
     records = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line.startswith("{")]
     spans = [r["data"] for r in records if r["type"] == "runtime.span"]

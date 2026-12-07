@@ -104,53 +104,44 @@ def test_delegations_survive_rest_json_roundtrip_without_mutating_the_internal_r
     assert restored.delegations[0]["name"] == "实际待执行任务"
 
 
-def test_real_rest_consumer_preserves_public_evidence_and_omits_private_model_only_records(tmp_path, monkeypatch) -> None:
-    from backend.agent.message import AgentEvent
+def test_owned_history_consumer_preserves_public_evidence_and_omits_private_model_only_records(tmp_path, monkeypatch) -> None:
     from backend.api import routes_chat
-    from backend.config import AppConfig, LLMSettings
-    from backend.llm.base import LLMAdapter
-    from backend.permissions.checker import PermissionChecker
-    from backend.tools.registry import ToolRegistry
+    from backend.artifact.store import ArtifactStore
+    from backend.conversations.repository import ConversationRepository
 
-    public = InternalToolCallRecord(tool_name="read_file", tool_call_id="public-read", tool_input={"file_path": "public.txt"},
+    public = InternalToolCallRecord(tool_name="exec_command", tool_call_id="public-read", tool_input={"cmd": "cat public.txt"},
         tool_output="actual public evidence", status="success")
-    private = InternalToolCallRecord(tool_name="tool_exec", tool_call_id="private-wrapper", tool_input={"code": "private orchestration"},
+    private = InternalToolCallRecord(tool_name="exec", tool_call_id="private-wrapper", tool_input={"code": "private orchestration"},
         tool_output="PRIVATE_MODEL_ONLY_ENVELOPE", status="success", private_model_only=True)
+    public.result_payload = {"id": public.tool_call_id, "name": public.tool_name, "args": public.tool_input,
+        "summary": public.tool_output, "status": public.status}
+    private.result_payload = {"id": private.tool_call_id, "name": private.tool_name, "args": private.tool_input,
+        "summary": private.tool_output, "status": private.status, "private_model_only": private.private_model_only}
     original = [deepcopy(dataclasses.asdict(record)) for record in (public, private)]
-
-    class Provider(LLMAdapter):
-        async def stream_chat(self, messages, tools=None):
-            raise AssertionError("The controlled producer supplies typed tool receipts")
-            yield
-
-        async def simple_chat(self, messages):
-            raise AssertionError("This consumer regression does not sample a model")
-
-    class Producer:
-        async def submit(self, submission):
-            submission.state.tool_calls.extend((public, private))
-            submission.state.reply = "Done."
-            yield AgentEvent.done(status="completed")
-
-    config = AppConfig(llm=LLMSettings(api_key="", provider="custom", model="rest-projection-fixture"))
-    bootstrap = SimpleNamespace(mcp_manager=None,
-        create_tool_registry=lambda *_args, **_kwargs: ToolRegistry(),
-        create_permission_checker=lambda **_kwargs: PermissionChecker(config.permissions, tmp_path),
-        create_llm=lambda **_kwargs: Provider())
-    monkeypatch.setattr("backend.services.chat_api_service.load_config", lambda **_kwargs: config)
-    monkeypatch.setattr(routes_chat._state, "bootstrap", bootstrap)
-    monkeypatch.setattr(routes_chat, "QueryEngine", Producer)
+    repository = ConversationRepository(tmp_path / "conversations")
+    conversation = repository.create_conversation(transcript=[{
+        "id": "answer", "role": "assistant", "content": "Done.",
+        "tool_calls": [record.result_payload for record in (public, private)],
+    }])
+    # The HTTP reader uses a cold repository belonging to the named session.
+    session = SimpleNamespace(conversation_repo=ConversationRepository(tmp_path / "conversations"),
+        artifact_store=ArtifactStore(storage_dir=tmp_path / "artifacts"))
+    monkeypatch.setattr(routes_chat._state, "ws_manager", SimpleNamespace(
+        get_session=lambda session_id: session if session_id == "owned-session" else None))
     app = FastAPI()
     app.include_router(routes_chat.router)
 
     async def request():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://projection.test") as client:
-            response = await client.post("/api/chat", json={"message": "Project actual evidence"})
+            response = await client.get(f"/api/conversations/{conversation.id}/messages", params={"session_id": "owned-session"})
+            unowned = await client.get(f"/api/conversations/{conversation.id}/messages", params={"session_id": "missing-session"})
         assert response.status_code == 200, response.text
+        assert unowned.status_code == 404
         body = response.json()
-        assert body["status"] == "completed" and body["reply"] == "Done."
-        assert body["tool_calls"] == [ApiToolCallRecord.from_internal(public).model_dump()]
+        assert body["conversation_id"] == conversation.id
+        assert body["transcript"][0]["content"] == "Done."
         assert "actual public evidence" in response.text
+        assert "exec_command" in response.text and "public-read" in response.text
         assert "PRIVATE_MODEL_ONLY_ENVELOPE" not in response.text
         assert "private-wrapper" not in response.text and "private orchestration" not in response.text
         assert "private_model_only" not in response.text

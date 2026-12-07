@@ -168,7 +168,7 @@ def _repository_eval_permission(
         mode="auto",
         session_overrides={
             name: PermissionLevel.AUTO
-            for name in ("run_command", "write_file", "edit_file", "apply_patch")
+            for name in ("exec_command", "apply_patch")
         },
         workspace_scope="worktree",
         source="repository_eval",
