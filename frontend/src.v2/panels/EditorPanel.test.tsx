@@ -6,7 +6,7 @@ import { resolve } from "node:path";
 import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fsListTree, fsReadFileInfo, fsSearchFiles, isDesktop, registeredSettingsEditorOwner, revealPath } from "../desktop/runtime";
-import { compareWriteWorkspaceFile, listWorkspaceTree, readWorkspaceFile, searchWorkspaceFiles } from "../protocol/workspace";
+import { compareWriteWorkspaceFile, fetchWorkspaceGitStatus, listWorkspaceTree, readWorkspaceFile, searchWorkspaceFiles } from "../protocol/workspace";
 import { pushToast } from "../overlays/ToastContainer";
 import { useAppStore } from "../stores";
 import { flushEditorDrafts } from "../stores/editor-drafts";
@@ -282,6 +282,7 @@ vi.mock("../desktop/runtime", () => ({
 
 vi.mock("../protocol/workspace", () => ({
   compareWriteWorkspaceFile: vi.fn(),
+  fetchWorkspaceGitStatus: vi.fn(),
   readWorkspaceFile: vi.fn(),
   searchWorkspaceFiles: vi.fn(),
   listWorkspaceTree: vi.fn(),
@@ -311,6 +312,7 @@ describe("EditorPanel", () => {
     vi.mocked(fsListTree).mockResolvedValue([]);
     vi.mocked(searchWorkspaceFiles).mockResolvedValue([]);
     vi.mocked(listWorkspaceTree).mockResolvedValue({ name: "demo", path: ".", is_dir: true, children: [] });
+    vi.mocked(fetchWorkspaceGitStatus).mockResolvedValue({ is_git_repo: false, branch: "", modified: [], staged: [], untracked: [] });
     Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: vi.fn() });
     useAppStore.setState({
       appMode: "chat",
