@@ -104,7 +104,7 @@ def test_mcp_prompt_tools_expose_prompt_catalog_and_rendered_prompt() -> None:
     asyncio.run(run())
 
 
-def test_default_registry_registers_mcp_prompt_bridge(tmp_path) -> None:
+def test_default_registry_exposes_source_mcp_resources_without_legacy_prompt_tools(tmp_path) -> None:
     registry = _build_tool_registry(
         ArtifactStore(storage_dir=tmp_path),
         mcp_manager=_PromptManager(),
@@ -112,5 +112,6 @@ def test_default_registry_registers_mcp_prompt_bridge(tmp_path) -> None:
     tool_names = set(registry.list_tools())
     summary = registry.build_capability_summary()
 
-    assert {"list_mcp_prompts", "get_mcp_prompt"} <= tool_names
-    assert summary["mcp_prompt_bridge"] is True
+    assert not {"list_mcp_prompts", "get_mcp_prompt"} & tool_names
+    assert {"list_mcp_resources", "read_mcp_resource", "list_mcp_resource_templates"} <= tool_names
+    assert summary["mcp_prompt_bridge"] is False

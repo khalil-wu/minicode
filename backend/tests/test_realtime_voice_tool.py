@@ -205,7 +205,8 @@ async def test_actual_model_tool_roundtrip_closes_original_voice_and_preserves_t
             assert any("End this voice chat" in message.content for message in end_request[0])
             final_messages, final_tools = model.requests[-1]
             assert "end_realtime_voice_call" not in final_tools
-            assert any('call_id="actual-end"' in message.content and '"ended": true' in message.content for message in final_messages)
+            assert any(message.role == "tool" and message.tool_call_id == "actual-end"
+                and json.loads(message.content)["ended"] is True for message in final_messages)
             assert any(message.role == "developer" and "Realtime conversation ended." in message.content for message in final_messages)
             assert not owner.realtime_runtime.active and not owner.realtime_runtime.context_active
             assert owner.realtime_runtime.task.done()

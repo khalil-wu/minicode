@@ -219,7 +219,8 @@ def test_higher_canonical_layer_beats_a_lower_legacy_flag_with_real_origin(host_
     assert config.feature_flags.enabled("memories") is True
     assert config.feature_flags.enabled("global_search") is False
     assert config.feature_flags.enabled("plugins") is False
-    assert config.config_layer_stack.origins()["features.memories"].source.kind == higher_source
+    expected_source = "legacy_managed_config_file" if higher_source == "policy" else higher_source
+    assert config.config_layer_stack.origins()["features.memories"].source.kind == expected_source
     assert config.config_layer_stack.origins()["features.global_search"].source.kind == "user"
     assert "feature_flags" not in config.config_layer_stack.effective_config()
     assert json.loads(host_settings.user.read_text(encoding="utf-8")) == initial
@@ -234,7 +235,7 @@ def test_each_managed_file_normalizes_before_dropin_precedence(host_settings, tm
     (dropins / "10-memory.json").write_text(json.dumps({dropin_key: {"memories": expected}}), encoding="utf-8")
     config = load_config(cwd=None, resolve_credentials=False)
     assert config.feature_flags.enabled("memories") is expected
-    assert config.config_layer_stack.origins()["features.memories"].source.kind == "policy"
+    assert config.config_layer_stack.origins()["features.memories"].source.kind == "legacy_managed_config_file"
 
 
 @pytest.mark.parametrize(
@@ -295,7 +296,7 @@ def test_each_managed_file_normalizes_memory_alias_before_dropin_precedence(host
     config = load_config(cwd=None, resolve_credentials=False)
     assert config.memories.disable_on_external_context is expected
     assert "no_memories_if_mcp_or_web_search" not in config.config_layer_stack.effective_config()["memories"]
-    assert config.config_layer_stack.origins()["memories.disable_on_external_context"].source.kind == "policy"
+    assert config.config_layer_stack.origins()["memories.disable_on_external_context"].source.kind == "legacy_managed_config_file"
 
 
 def test_managed_legacy_alias_locks_api_and_blocks_external_context_pollution_on_turn(host_settings, tmp_path, monkeypatch):

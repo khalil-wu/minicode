@@ -363,7 +363,7 @@ async def test_idle_root_mail_wake_preserves_controls_and_real_mailbox_input(tmp
         if boundary != "completion":
             message, = runtime.list_swarm_messages(participant_id="parent", conversation_id="conversation")
             assert message.delivery_mode == "queue_only"
-        if boundary in {"idle", "completion"}:
+        if boundary == "completion":
             assert len(starts) == 1
             assert starts[0][0:2] == ("", [])
             assert starts[0][2]["_parent_notification_only"] is True

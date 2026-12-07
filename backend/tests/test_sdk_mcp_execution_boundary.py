@@ -190,7 +190,8 @@ def test_sdk_mcp_timeout_persists_cleanup_receipt(
     output = asyncio.run(scenario())
 
     assert "timed out" in output
-    assert "cleanup: pending/manual recovery required" in output
+    assert "Do not retry the identical call until cleanup is confirmed" in output
+    assert "cleanup:" not in output
     events = _journal("sdk-timeout", "sdk_resistant", journal_root).read_events()
     receipt = events[-1].payload["cleanup_receipt"]
     assert receipt["pending"] == 1

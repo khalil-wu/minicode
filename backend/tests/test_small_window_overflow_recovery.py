@@ -109,7 +109,9 @@ class _BigReadTool(BaseTool):
 
 
 def test_long_turn_recovers_from_every_overflow(tmp_path: Path) -> None:
-    llm = _SmallWindowLLM(tool_rounds=12)
+    # Source history caps each undeclared output at 10,000 bytes. Accumulate
+    # enough real outputs to cross this provider's smaller window repeatedly.
+    llm = _SmallWindowLLM(tool_rounds=36)
     registry = ToolRegistry()
     registry.register(_BigReadTool())
 
@@ -133,4 +135,4 @@ def test_long_turn_recovers_from_every_overflow(tmp_path: Path) -> None:
     assert llm.overflows >= 2
     assert llm.compactions >= 2
     assert done.data.get("status") == "completed", done.data
-    assert llm.rounds_done == 12
+    assert llm.rounds_done == 36
