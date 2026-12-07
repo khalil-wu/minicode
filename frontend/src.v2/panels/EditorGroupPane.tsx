@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode, type MouseEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode, type MouseEvent, type DragEvent } from "react";
 import type { EditorProps } from "@monaco-editor/react";
 import type * as Monaco from "monaco-editor";
 import type { EditorTab } from "../stores/types";
@@ -18,7 +18,7 @@ import { EditorActions, type EditorAction } from "./EditorActions";
 import type { WorkbenchPreferences } from "../lib/workbench-preferences";
 import { X, Circle, Pin } from "../lib/icons";
 
-export function EditorGroupPane({ group, tabs, workspace, active, theme, fontSize, wordWrap, preferences, Editor, beforeMount, saveStatus, errorCount, warningCount, onChangeEncoding, renderSpecial, onSaveAll, onContextMenu, onActivate, onSelect, onKeep, onUnstick, onClose, onCloseGroup, onSplit, onChange, onSave, onBlurSave, onEditor }: {
+export function EditorGroupPane({ group, tabs, workspace, active, theme, fontSize, wordWrap, preferences, Editor, beforeMount, saveStatus, errorCount, warningCount, onChangeEncoding, renderSpecial, onSaveAll, onContextMenu, onActivate, onSelect, onKeep, onUnstick, onClose, onCloseGroup, onSplit, onChange, onSave, onBlurSave, onEditor, draggedTabId, dropIndex, onDragStart, onDragEnd, onDragOver, onDragLeave, onDrop, onRestoreTransferredState }: {
   group: EditorGroup; tabs: readonly EditorTab[]; workspace: string; active: boolean; theme: string; fontSize: number; wordWrap: boolean; preferences: WorkbenchPreferences;
   Editor: ComponentType<EditorProps & { fileLoading: boolean }>;
   beforeMount: NonNullable<EditorProps["beforeMount"]>;
@@ -29,6 +29,10 @@ export function EditorGroupPane({ group, tabs, workspace, active, theme, fontSiz
   onSplit: (direction: "right" | "down") => void; onChange: (path: string, value: string) => void; onSave: (tab: EditorTab) => void;
   onBlurSave: (path: string) => void;
   onEditor: (editor: Monaco.editor.IStandaloneCodeEditor | null) => void;
+  draggedTabId: string | null; dropIndex: number | null;
+  onDragStart: (event: DragEvent<HTMLDivElement>, tab: EditorTab) => void; onDragEnd: () => void;
+  onDragOver: (event: DragEvent<HTMLDivElement>) => void; onDragLeave: (event: DragEvent<HTMLDivElement>) => void; onDrop: (event: DragEvent<HTMLDivElement>) => void;
+  onRestoreTransferredState: (editor: Monaco.editor.IStandaloneCodeEditor) => void;
 }) {
   const { t: tr, locale } = useI18n(); const isEn = locale === "en-US";
   const input = group.inputs.map(item => ({ item, tab: tabs.find(tab => tab.id === item.tabId) })).filter((entry): entry is { item: typeof entry.item; tab: EditorTab } => Boolean(entry.tab));
@@ -36,7 +40,13 @@ export function EditorGroupPane({ group, tabs, workspace, active, theme, fontSiz
   const special = current ? renderSpecial(current) : undefined;
   const editorRef = useRef<Monaco.editor.IStandaloneCodeEditor | null>(null);
   const states = useRef(new Map<string, Monaco.editor.ICodeEditorViewState | null>());
-  const callbacks = useRef({ onActivate, onEditor, onBlurSave, current, active }); callbacks.current = { onActivate, onEditor, onBlurSave, current, active };
+  const callbacks = useRef({ onActivate, onEditor, onBlurSave, onRestoreTransferredState, current, active }); callbacks.current = { onActivate, onEditor, onBlurSave, onRestoreTransferredState, current, active };
+  const tabList = useRef<HTMLDivElement>(null);
+  const selectTab = (tab: EditorTab) => {
+    if (current) states.current.set(current.id, editorRef.current?.saveViewState() ?? null);
+    onSelect(tab);
+  };
+  useLayoutEffect(() => { if (editorRef.current) onRestoreTransferredState(editorRef.current); });
   const [cursor, setCursor] = useState({ lineNumber: 1, column: 1 });
   const runAction = (action: EditorAction) => {
     const ids: Record<EditorAction, string> = { find: "actions.find", replace: "editor.action.startFindReplaceAction", gotoLine: "editor.action.gotoLine", foldAll: "editor.foldAll", unfoldAll: "editor.unfoldAll", format: "editor.action.formatDocument", definition: "editor.action.revealDefinition", references: "editor.action.referenceSearch.trigger", rename: "editor.action.rename" };
@@ -69,13 +79,28 @@ export function EditorGroupPane({ group, tabs, workspace, active, theme, fontSiz
       }
     }}>
     <div className="mc-editor-tabbar mc-editor-group-title">
-      <div className="mc-editor-tabs" role="tablist" aria-label={isEn ? "Group Files" : "组内文件"} style={{ flex: 1, minWidth: 0 }}>
-        {input.map(({ item, tab }) => <div className="editor-tab" key={tab.id} data-active={tab.id === current?.id || undefined} data-preview={!item.pinned || undefined} data-pinned={item.sticky || undefined}
+      <div ref={tabList} className="mc-editor-tabs" role="tablist" aria-label={isEn ? "Group Files" : "组内文件"} style={{ flex: 1, minWidth: 0 }}
+        onDragOver={onDragOver} onDragLeave={onDragLeave} onDrop={onDrop}>
+        {input.map(({ item, tab }, tabIndex) => <div className="editor-tab" key={tab.id} data-active={tab.id === current?.id || undefined} data-preview={!item.pinned || undefined} data-pinned={item.sticky || undefined}
+          data-dragging={draggedTabId === tab.id || undefined} data-drop-before={dropIndex === tabIndex || undefined}
+          data-drop-after={tabIndex === input.length - 1 && dropIndex === input.length || undefined}
+          draggable onDragStart={event => onDragStart(event, tab)} onDragEnd={onDragEnd}
           onDoubleClick={() => onKeep(tab.id)} onContextMenu={event => onContextMenu(event, tab)} onAuxClick={event => { if (event.button === 1) { event.preventDefault(); onClose(tab); } }} title={tab.path}>
           {tab.id === current?.id && <span className="mc-editor-connected-tab-fill" aria-hidden="true" />}
-          <button role="tab" aria-selected={tab.id === current?.id} tabIndex={tab.id === current?.id ? 0 : -1} onClick={() => {
-            if (current) states.current.set(current.id, editorRef.current?.saveViewState() ?? null); onSelect(tab);
-          }} style={{ display: "inline-flex", alignItems: "center", gap: 6, color: "inherit", background: "transparent", border: 0, minWidth: 0 }}>
+          <button role="tab" aria-selected={tab.id === current?.id} tabIndex={tab.id === current?.id ? 0 : -1} onClick={() => selectTab(tab)}
+            onKeyUp={event => {
+              if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.nativeEvent.isComposing) return;
+              if (event.key === "Enter" || event.key === " ") {
+                event.preventDefault(); event.stopPropagation(); selectTab(tab); editorRef.current?.focus(); return;
+              }
+              const nextIndex = event.key === "ArrowRight" || event.key === "ArrowDown" ? tabIndex + 1
+                : event.key === "ArrowLeft" || event.key === "ArrowUp" ? tabIndex - 1
+                : event.key === "Home" ? 0 : event.key === "End" ? input.length - 1 : -1;
+              if (nextIndex < 0 || nextIndex >= input.length) return;
+              event.preventDefault(); event.stopPropagation();
+              selectTab(input[nextIndex].tab);
+              tabList.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[nextIndex]?.focus();
+            }} style={{ display: "inline-flex", alignItems: "center", gap: 6, color: "inherit", background: "transparent", border: 0, minWidth: 0 }}>
             <span aria-hidden="true" style={{ color: fileGlyphColor(tab.path) }}>{fileIcon(tab.path, { size: 16 })}</span>{basename(tab.path)}
           </button>
           <button className="editor-tab-close" data-dirty={editorTabHasChanges(tab) || undefined} aria-label={item.sticky ? `${tr("取消固定标签")} ${basename(tab.path)}` : tr("关闭 {v0}", { v0: basename(tab.path) })} onClick={() => item.sticky ? onUnstick(tab.id) : onClose(tab)}>
@@ -111,8 +136,10 @@ export function EditorGroupPane({ group, tabs, workspace, active, theme, fontSiz
         const cursorChange = editor.onDidChangeCursorPosition?.(event => setCursor(event.position));
         const change = editor.onDidChangeModel(() => {
           const tab = callbacks.current.current; const state = tab && states.current.get(tab.id);
-          if (state) queueMicrotask(() => editor.restoreViewState(state));
+          if (state) queueMicrotask(() => { if (editorRef.current === editor) editor.restoreViewState(state); });
+          callbacks.current.onRestoreTransferredState(editor);
         });
+        callbacks.current.onRestoreTransferredState(editor);
         if (callbacks.current.active) editor.focus();
         editor.onDidDispose(() => { focus?.dispose(); blur?.dispose(); cursorChange?.dispose(); change?.dispose(); if (editorRef.current === editor) { editorRef.current = null; callbacks.current.onEditor(null); } });
       }} /> : <div>{tr("未打开文件")}</div>}

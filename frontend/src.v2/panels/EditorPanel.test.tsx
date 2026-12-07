@@ -4629,6 +4629,100 @@ describe("EditorPanel", () => {
     expect(screen.getAllByTestId("monaco-editor")).toHaveLength(3);
   });
 
+  it("navigates and reorders Code group tabs, then moves a dirty editor with its view state and final reference intact", async () => {
+    const { waitEditorDraftRecovery } = await import("../stores");
+    useAppStore.setState({ workingDirectory: "/group-transfer-audit" });
+    await waitEditorDraftRecovery();
+    useAppStore.setState({ appMode: "code", editorExplorerOpen: false,
+      editorTabs: [
+        { id: "transfer-a", path: "a.ts", content: "const a = 1;", original: "const a = 1;", loading: false },
+        { id: "transfer-b", path: "b.ts", content: "const b = 2;", original: "const b = 2;", loading: false },
+        { id: "transfer-c", path: "c.ts", content: "const c = 3;", original: "const c = 3;", loading: false, preview: true },
+      ], activeTabPath: "a.ts", activeEditorPath: "a.ts" });
+    const view = render(<EditorPanel />);
+    const primaryEditor = await screen.findByTestId("monaco-editor") as HTMLTextAreaElement;
+    fireEvent.keyDown(primaryEditor, { key: "\\", ctrlKey: true });
+    await waitFor(() => expect(screen.getAllByTestId("monaco-editor")).toHaveLength(2));
+    const primary = view.container.querySelector<HTMLElement>('[data-editor-group="primary"]')!;
+    const secondary = view.container.querySelector<HTMLElement>('[data-editor-group="group-2"]')!;
+    const secondaryEditor = within(secondary).getByTestId("monaco-editor") as HTMLTextAreaElement;
+    for (const path of ["b.ts", "c.ts"]) {
+      fireEvent.focus(secondaryEditor);
+      act(() => useAppStore.getState().openEditorFile(path, undefined, { exact: true, preview: false }));
+      await waitFor(() => expect(secondaryEditor.dataset.modelPath).toContain(path));
+    }
+    const names = (group: HTMLElement) => within(group).getAllByRole("tab").map(tab => tab.textContent);
+    const navigate = (group: HTMLElement, name: string, key: string, next: string) => {
+      const tab = within(group).getByRole("tab", { name }); tab.focus();
+      fireEvent.keyUp(tab, { key });
+      expect(within(group).getByRole("tab", { name: next }).getAttribute("aria-selected")).toBe("true");
+      expect(document.activeElement).toBe(within(group).getByRole("tab", { name: next }));
+    };
+    navigate(secondary, "c.ts", "Home", "a.ts");
+    navigate(secondary, "a.ts", "ArrowDown", "b.ts");
+    navigate(secondary, "b.ts", "ArrowUp", "a.ts");
+    navigate(secondary, "a.ts", "End", "c.ts");
+    const modified = new KeyboardEvent("keyup", { key: "Home", ctrlKey: true, bubbles: true, cancelable: true });
+    fireEvent(within(secondary).getByRole("tab", { name: "c.ts" }), modified);
+    expect(modified.defaultPrevented).toBe(false);
+    expect(secondaryEditor.dataset.modelPath).toContain("c.ts");
+    const drag = (source: HTMLElement, name: string, target: HTMLElement, clientX: number) => {
+      const list = within(target).getByRole("tablist");
+      for (const [index, row] of [...list.querySelectorAll<HTMLElement>(".editor-tab")].entries()) {
+        vi.spyOn(row, "getBoundingClientRect").mockReturnValue({ x: index * 100, y: 0, left: index * 100, right: (index + 1) * 100, top: 0, bottom: 35, width: 100, height: 35, toJSON: () => ({}) });
+      }
+      const transfer = { effectAllowed: "", dropEffect: "", setData: vi.fn() };
+      const event = (type: string) => {
+        const result = new Event(type, { bubbles: true, cancelable: true });
+        Object.defineProperties(result, { clientX: { value: clientX }, dataTransfer: { value: transfer } });
+        return result;
+      };
+      const row = within(source).getByRole("tab", { name }).closest(".editor-tab")!;
+      fireEvent(row, event("dragstart")); fireEvent(list, event("dragover")); fireEvent(list, event("drop")); fireEvent(row, event("dragend"));
+    };
+    drag(secondary, "c.ts", secondary, 1);
+    expect(names(secondary)).toEqual(["c.ts", "a.ts", "b.ts"]);
+    expect(names(primary)).toEqual(["a.ts", "b.ts", "c.ts"]);
+    expect(within(secondary).getByRole("tab", { name: "c.ts" }).closest(".editor-tab")?.getAttribute("data-preview")).toBeNull();
+    expect(within(primary).getByRole("tab", { name: "c.ts" }).closest(".editor-tab")?.getAttribute("data-preview")).toBe("true");
+    drag(secondary, "c.ts", secondary, 999);
+    expect(names(secondary)).toEqual(["a.ts", "b.ts", "c.ts"]);
+    fireEvent.contextMenu(within(secondary).getByRole("tab", { name: "a.ts" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "固定标签", exact: true }));
+    drag(secondary, "c.ts", secondary, 1);
+    expect(within(secondary).getByRole("tab", { name: "c.ts" }).closest(".editor-tab")?.getAttribute("data-pinned")).toBe("true");
+    drag(secondary, "a.ts", secondary, 999);
+    expect(within(secondary).getByRole("tab", { name: "a.ts" }).closest(".editor-tab")?.getAttribute("data-pinned")).toBeNull();
+    fireEvent.click(within(primary).getByRole("button", { name: "关闭 c.ts", exact: true }));
+    expect(names(primary)).toEqual(["a.ts", "b.ts"]);
+    fireEvent.click(within(secondary).getByRole("tab", { name: "c.ts" }));
+    fireEvent.change(secondaryEditor, { target: { value: "const moved = 'unsaved';\nconst selection = true;" } });
+    fireEvent.select(secondaryEditor, { target: { selectionStart: 2, selectionEnd: 9 } });
+    secondaryEditor.scrollTop = 80;
+    const canonical = useAppStore.getState().editorTabs.find(tab => tab.id === "transfer-c")!;
+    drag(secondary, "c.ts", primary, 999);
+    await waitFor(() => expect(primaryEditor.dataset.modelPath).toContain("c.ts"));
+    await act(async () => {});
+    expect(names(primary)).toEqual(["c.ts", "a.ts", "b.ts"]);
+    expect(names(secondary)).toEqual(["b.ts", "a.ts"]);
+    expect([primaryEditor.selectionStart, primaryEditor.selectionEnd, primaryEditor.scrollTop]).toEqual([2, 9, 80]);
+    expect(primaryEditor.value).toBe(canonical.content);
+    expect(useAppStore.getState().editorTabs.filter(tab => tab.id === "transfer-c")).toHaveLength(1);
+    expect(useAppStore.getState().editorTabs.find(tab => tab.id === "transfer-c")).toMatchObject({ id: canonical.id, path: canonical.path, content: canonical.content, original: canonical.original });
+    expect(editorMocks.showChoice).not.toHaveBeenCalled();
+    fireEvent.click(within(secondary).getByRole("button", { name: "关闭 a.ts", exact: true }));
+    drag(secondary, "b.ts", primary, 999);
+    await waitFor(() => expect(screen.getAllByTestId("monaco-editor")).toHaveLength(1));
+    expect(screen.getByTestId("monaco-editor")).toBe(primaryEditor);
+    expect(useAppStore.getState().editorTabs.find(tab => tab.id === "transfer-c")?.content).toBe(canonical.content);
+    editorMocks.showChoice.mockResolvedValue(null);
+    fireEvent.click(within(primary).getByRole("button", { name: "取消固定标签 c.ts", exact: true }));
+    fireEvent.click(within(primary).getByRole("button", { name: "关闭 c.ts", exact: true }));
+    await waitFor(() => expect(editorMocks.showChoice).toHaveBeenCalledOnce());
+    expect(useAppStore.getState().editorTabs.find(tab => tab.id === "transfer-c")?.content).toBe(canonical.content);
+    expect(compareWriteWorkspaceFile).not.toHaveBeenCalled();
+  });
+
   it("W10GATE-07: keeps the primary Monaco instance mounted across split open/close and always passes keepCurrentModel=true for shared non-TS/read-only models", async () => {
     await import("./EditorSplitPane");
     const { waitEditorDraftRecovery } = await import("../stores");

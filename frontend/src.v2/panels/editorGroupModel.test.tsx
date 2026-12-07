@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { useEffect } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { EditorTab } from "../stores/types";
-import { closeGroupInput, createEditorGroups, inputGroupCount, pinGroupInput, reconcileEditorGroups, removeEditorGroup, resizeEditorGroupLayout, selectGroupInput, splitEditorGroup } from "./editorGroupModel";
+import { closeGroupInput, createEditorGroups, inputGroupCount, moveGroupInput, pinGroupInput, reconcileEditorGroups, removeEditorGroup, resizeEditorGroupLayout, selectGroupInput, splitEditorGroup } from "./editorGroupModel";
 import { NativeEditorGroupGrid } from "./NativeEditorGroupGrid";
 
 vi.hoisted(() => Object.defineProperty(globalThis, "matchMedia", { configurable: true, value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) }));
@@ -53,6 +53,36 @@ it("keeps editor DOM and state mounted when native sashes add and remove grid gr
   view.rerender(<NativeEditorGroupGrid layout={state.layout} groups={state.groups.map(group => group.id)} renderGroup={id => <Editor id={id} />} />);
   expect(disposed).toEqual(["second"]);
   expect(screen.getByRole("textbox", { name: "primary" })).toBe(first);
+});
+
+it("moves tabs across the native sticky boundary while retaining selection and pinning a moved preview", () => {
+  const tabs = [file("a"), { ...file("b"), preview: true }, file("c")];
+  let state = pinGroupInput(createEditorGroups(tabs, "b"), "primary", "a", true);
+  expect(moveGroupInput(state, "primary", "primary", "b", 1)).toBe(state);
+  state = moveGroupInput(state, "primary", "primary", "b", 0);
+  expect(state.groups[0].inputs).toEqual([
+    { tabId: "b", pinned: true, sticky: true }, { tabId: "a", pinned: true, sticky: true }, { tabId: "c", pinned: true, sticky: false },
+  ]);
+  state = moveGroupInput(state, "primary", "primary", "a", 99);
+  expect(state.groups[0].inputs.map(input => [input.tabId, input.sticky])).toEqual([["b", true], ["c", false], ["a", false]]);
+  expect(state.groups[0].active).toBe("b");
+  expect(tabs[1].preview).toBe(true);
+});
+
+it("moves the same dirty input across groups, deduplicates the target, and promotes a surviving group", () => {
+  const tabs = [file("a", "dirty source"), file("b")];
+  let state = splitEditorGroup(createEditorGroups(tabs, "a"), "primary", "second");
+  state = pinGroupInput(state, "primary", "a", true);
+  state = moveGroupInput(state, "primary", "second", "a", 0);
+  expect(state.groups.map(group => group.inputs.map(input => input.tabId))).toEqual([["b"], ["a"]]);
+  expect(state.groups[1].inputs[0]).toEqual({ tabId: "a", pinned: true, sticky: true });
+  expect(state.activeGroup).toBe("second");
+  state = moveGroupInput(state, "primary", "second", "b", 1);
+  expect(state.groups).toHaveLength(1);
+  expect(state.groups[0]).toMatchObject({ id: "primary", active: "b", inputs: [{ tabId: "a", sticky: true }, { tabId: "b", sticky: false }] });
+  expect(state.layout).toEqual({ group: "primary" });
+  expect(state.activeGroup).toBe("primary");
+  expect(tabs[0].content).toBe("dirty source");
 });
 
 it("restores native proportions and commits Sash reset sizes without replacing the editor DOM", () => {

@@ -107,6 +107,14 @@ const key = (target: HTMLElement, letter: string, altKey = false) => fireEvent.k
   key: letter, code: `Key${letter.toUpperCase()}`, altKey,
   metaKey: fixture.platform.startsWith("Mac"), ctrlKey: !fixture.platform.startsWith("Mac"),
 });
+const tabKey = (target: HTMLElement, key: string, ctrlKey = false) => {
+  const before = useAppStore.getState().activeTabPath;
+  fireEvent.keyDown(target, { key, ctrlKey });
+  expect(useAppStore.getState().activeTabPath).toBe(before);
+  const released = new KeyboardEvent("keyup", { key, ctrlKey, bubbles: true, cancelable: true });
+  fireEvent(target, released);
+  return released;
+};
 async function open(path: string) {
   act(() => useAppStore.getState().openEditorFile(path, undefined, { exact: true }));
   await waitFor(() => expect(useAppStore.getState().editorTabs.find(tab => tab.path === path)?.loading).toBe(false));
@@ -148,9 +156,10 @@ afterEach(async () => {
 describe(`real EditorPanel controls on ${fixture.platform}`, () => {
   it.each([["c.txt", "ArrowRight"], ["a.txt", "ArrowLeft"]])("keeps %s at the %s boundary", async (name, direction) => {
     await ready(); for (const path of paths.slice(0, 3)) await open(path);
-    tab("c.txt").focus(); fireEvent.keyDown(tab("c.txt"), { key: name === "a.txt" ? "Home" : "End" }); await settle();
+    tab("c.txt").focus(); tabKey(tab("c.txt"), name === "a.txt" ? "Home" : "End"); await settle();
     const before = useAppStore.getState().editorTabs.map(tab => ({ id: tab.id, path: tab.path, preview: tab.preview }));
-    fireEvent.keyDown(tab(name), { key: direction }); await settle();
+    const boundary = tabKey(tab(name), direction); await settle();
+    expect(boundary.defaultPrevented).toBe(false);
     expect(useAppStore.getState().activeTabPath).toBe(name); expect(tab(name).getAttribute("aria-selected")).toBe("true");
     expect(document.activeElement).toBe(tab(name));
     expect(screen.getByTestId("focus-model-surface").dataset.modelPath).toMatch(new RegExp(`${name.replace(".", "\\.")}$`));
@@ -158,11 +167,11 @@ describe(`real EditorPanel controls on ${fixture.platform}`, () => {
   });
   it("retains middle arrows, Home/End, ignored modifiers and explicit mouse activation", async () => {
     await ready(); for (const path of paths.slice(0, 3)) await open(path); tab("c.txt").focus();
-    for (const [direction, name] of [["ArrowLeft", "b.txt"], ["ArrowLeft", "a.txt"], ["ArrowRight", "b.txt"], ["ArrowRight", "c.txt"], ["Home", "a.txt"], ["End", "c.txt"]]) {
-      fireEvent.keyDown(document.activeElement!, { key: direction }); await settle();
+    for (const [direction, name] of [["ArrowLeft", "b.txt"], ["ArrowUp", "a.txt"], ["ArrowRight", "b.txt"], ["ArrowDown", "c.txt"], ["Home", "a.txt"], ["End", "c.txt"]]) {
+      expect(tabKey(document.activeElement as HTMLElement, direction).defaultPrevented).toBe(true); await settle();
       expect(document.activeElement).toBe(tab(name)); expect(useAppStore.getState().activeTabPath).toBe(name);
     }
-    fireEvent.keyDown(tab("c.txt"), { key: "ArrowLeft", ctrlKey: true }); await settle();
+    expect(tabKey(tab("c.txt"), "ArrowLeft", true).defaultPrevented).toBe(false); await settle();
     expect(useAppStore.getState().activeTabPath).toBe("c.txt");
     tab("b.txt").focus(); fireEvent.click(tab("b.txt")); await settle(); expect(document.activeElement).toBe(screen.getByTestId("focus-model-surface")); preserved();
   });

@@ -1,5 +1,5 @@
 import { useI18n, type Translate } from "../i18n";
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import { lazy, Suspense } from "react";
 import type { EditorProps as MonacoEditorProps } from "@monaco-editor/react";
 import { ArrowLeft, ArrowRight, Braces, Check, ChevronDown, Circle, CircleAlert, CircleX, FileCode2, FileWarning, FolderTree, GitBranch, GitCompare, Image, LockKeyhole, MessageSquare, MoreHorizontal, Pin, RefreshCw, Sparkles, X } from "../lib/icons";
@@ -75,7 +75,7 @@ import { captureWorkspaceGitRefreshOwner, isWorkspaceGitRefreshCurrent } from ".
 import { closeCommitEditor, commitEditorSession, readCommitEditorFile, saveCommitEditorFile } from "../protocol/commit-editor";
 import { NativeEditorGroupGrid } from "./NativeEditorGroupGrid";
 import { EditorGroupPane } from "./EditorGroupPane";
-import { closeGroupInput, inputGroupCount, pinGroupInput, reconcileEditorGroups, resizeEditorGroupLayout, selectGroupInput, splitEditorGroup } from "./editorGroupModel";
+import { closeGroupInput, inputGroupCount, moveGroupInput, pinGroupInput, reconcileEditorGroups, resizeEditorGroupLayout, selectGroupInput, splitEditorGroup } from "./editorGroupModel";
 import { loadEditorGroups, persistEditorGroups } from "./editorGroupPersistence";
 import {
   applyConflictResolution,
@@ -1330,27 +1330,37 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     return hints;
   }, [tabs, workingDirectory]);
   const pendingCloseTabsRef = useRef(new Map<string, Promise<boolean>>());
-  const draggedTabRef = useRef<{ id: string; workspaceRoot: string } | null>(null);
+  const draggedTabRef = useRef<{ id: string; workspaceRoot: string; groupId?: string } | null>(null);
   const [draggedTabId, setDraggedTabId] = useState<string | null>(null);
   const [tabDropIndex, setTabDropIndex] = useState<number | null>(null);
+  const [codeTabDrop, setCodeTabDrop] = useState<{ groupId: string; index: number } | null>(null);
+  const transferredGroupViews = useRef(new Map<string, { tabId: string; viewState: unknown }>());
   const finishTabDrag = () => {
     draggedTabRef.current = null;
     setDraggedTabId(null);
     setTabDropIndex(null);
+    setCodeTabDrop(null);
   };
-  useEffect(() => { finishTabDrag(); }, [workingDirectory]);
-  const tabDropPosition = (clientX: number) => {
+  useEffect(() => { finishTabDrag(); transferredGroupViews.current.clear(); }, [workingDirectory]);
+  const tabDropPosition = (clientX: number, list = tabListRef.current, groupId = "primary") => {
     const dragged = draggedTabRef.current;
     const state = useAppStore.getState();
     if (!dragged || !workspaceRootsEqual(dragged.workspaceRoot, state.workingDirectory)) return null;
-    const fromIndex = state.editorTabs.findIndex((tab) => tab.id === dragged.id);
-    if (fromIndex < 0 || !tabListRef.current) return null;
-    const rows = [...tabListRef.current.querySelectorAll<HTMLElement>(".editor-tab")];
+    const fromIndex = isCodeWorkbench
+      ? codeGroupsRef.current.groups.find(group => group.id === dragged.groupId)?.inputs.findIndex(input => input.tabId === dragged.id) ?? -1
+      : state.editorTabs.findIndex((tab) => tab.id === dragged.id);
+    if (fromIndex < 0 || !list || (isCodeWorkbench && !codeGroupsRef.current.groups.some(group => group.id === groupId))) return null;
+    const rows = [...list.querySelectorAll<HTMLElement>(".editor-tab")];
     const beforeIndex = rows.findIndex((row) => {
       const rect = row.getBoundingClientRect();
       return clientX < rect.left + rect.width / 2;
     });
     const insertionIndex = beforeIndex < 0 ? rows.length : beforeIndex;
+    if (isCodeWorkbench) {
+      const sameGroup = dragged.groupId === groupId;
+      const targetIndex = insertionIndex - (sameGroup && fromIndex < insertionIndex ? 1 : 0);
+      return { dragged, targetIndex, indicatorIndex: insertionIndex };
+    }
     const pinnedCount = state.editorTabs.filter((tab) => tab.pinned).length;
     const pinned = state.editorTabs[fromIndex].pinned;
     const firstIndex = pinned ? 0 : pinnedCount;
@@ -1358,7 +1368,66 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     const targetIndex = Math.max(firstIndex, Math.min(lastIndex, insertionIndex - (fromIndex < insertionIndex ? 1 : 0)));
     return { dragged, targetIndex, indicatorIndex: targetIndex >= fromIndex ? targetIndex + 1 : targetIndex };
   };
+  const startTabDrag = (event: DragEvent<HTMLDivElement>, tab: EditorTab, groupId?: string) => {
+    if ((event.target as Element).closest(".editor-tab-close")) { event.preventDefault(); return; }
+    draggedTabRef.current = { id: tab.id, workspaceRoot: workingDirectory, groupId };
+    setDraggedTabId(tab.id);
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData("application/x-minicode-editor-tab", tab.id);
+    event.dataTransfer.setData("text/plain", toWorkspaceDisplayPath(tab.path, workingDirectory));
+  };
+  const dragOverGroup = (event: DragEvent<HTMLDivElement>, groupId = "primary") => {
+    const position = tabDropPosition(event.clientX, event.currentTarget, groupId);
+    if (!position) return;
+    event.preventDefault(); event.dataTransfer.dropEffect = "move";
+    if (isCodeWorkbench) setCodeTabDrop(previous => previous?.groupId === groupId && previous.index === position.indicatorIndex ? previous : { groupId, index: position.indicatorIndex });
+    else setTabDropIndex(position.indicatorIndex);
+    const list = event.currentTarget; const rect = list.getBoundingClientRect();
+    if (event.clientX < rect.left + 24) list.scrollLeft -= 12;
+    else if (event.clientX > rect.right - 24) list.scrollLeft += 12;
+  };
+  const leaveGroupDrag = (event: DragEvent<HTMLDivElement>) => {
+    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) { setTabDropIndex(null); setCodeTabDrop(null); }
+  };
   const editorRef = useRef<MonacoEditorInstance | null>(null);
+  const restoreTransferredGroupView = (groupId: string, editor: MonacoEditorInstance) => {
+    const pending = transferredGroupViews.current.get(groupId);
+    if (!pending) return;
+    const tab = useAppStore.getState().editorTabs.find(tab => tab.id === pending.tabId);
+    const model = editor.getModel(); const resource = model?.uri.path?.replace(/^\/(?=[A-Za-z]:\/)/, "");
+    if (!tab || !model || !(editorPathsEqual(resource, tab.path, workingDirectory) || isMarkdownPath(tab.path) && resource === `/${tab.id}`)) return;
+    transferredGroupViews.current.delete(groupId);
+    queueMicrotask(() => {
+      if (editor.getModel()?.uri.path !== model.uri.path) return;
+      if (pending.viewState) editor.restoreViewState?.(pending.viewState);
+      editor.focus();
+    });
+  };
+  const dropGroupTab = (event: DragEvent<HTMLDivElement>, groupId = "primary") => {
+    const position = tabDropPosition(event.clientX, event.currentTarget, groupId);
+    if (!position) return;
+    event.preventDefault();
+    if (isCodeWorkbench && position.dragged.groupId) {
+      const previous = codeGroupsRef.current;
+      const source = previous.groups.find(group => group.id === position.dragged.groupId)!;
+      const sourceEditor = source.id === "primary" ? editorRef.current : groupEditors.current.get(source.id);
+      const viewState = source.active === position.dragged.id ? sourceEditor?.saveViewState?.() : undefined;
+      const moved = moveGroupInput(previous, source.id, groupId, position.dragged.id, position.targetIndex);
+      const next = source.id === groupId && moved.activeGroup !== groupId ? { ...moved, activeGroup: groupId } : moved;
+      codeGroupsRef.current = next; setCodeGroups(next);
+      const targetId = source.id === groupId ? groupId : next.activeGroup;
+      const target = next.groups.find(group => group.id === targetId);
+      const currentTab = useAppStore.getState().editorTabs.find(tab => tab.id === target?.active);
+      if (source.id !== groupId) transferredGroupViews.current.set(targetId, { tabId: position.dragged.id, viewState });
+      const tab = useAppStore.getState().editorTabs.find(tab => tab.id === position.dragged.id);
+      if (tab && moved !== previous) useAppStore.getState().keepEditorTab(tab.path);
+      if (currentTab) { lastGroupInput.current = currentTab.path; setActiveTab(currentTab.path); }
+      const targetEditor = targetId === "primary" ? editorRef.current : groupEditors.current.get(targetId);
+      if (targetEditor) restoreTransferredGroupView(targetId, targetEditor as unknown as MonacoEditorInstance);
+    } else useAppStore.getState().moveEditorTab(position.dragged.id, position.targetIndex, position.dragged.workspaceRoot);
+    finishTabDrag();
+  };
+  useLayoutEffect(() => { if (isCodeWorkbench && editorRef.current) restoreTransferredGroupView("primary", editorRef.current); });
   const persistReadingPositionRef = useRef(() => {});
   useEffect(() => {
     const persist = () => persistReadingPositionRef.current();
@@ -3732,6 +3801,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
       }
       syncSelection();
       restoreReadingPosition();
+      restoreTransferredGroupView("primary", mountedEditor);
       // Monaco restores the incoming model's saved position after setModel.
       queueMicrotask(() => {
         if (editorRef.current === mountedEditor) syncSelection();
@@ -3739,6 +3809,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     });
     mountedEditor.onDidChangeModelContent(syncSelection);
     restoreReadingPosition();
+    restoreTransferredGroupView("primary", mountedEditor);
     syncSelection();
     mountedEditor.addAction?.({
       id: "workbench.action.chat.attachSelection",
@@ -4468,27 +4539,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
               syncTabOverflow();
             }
           }}
-          onDragOver={(event) => {
-            const position = tabDropPosition(event.clientX);
-            if (!position) return;
-            event.preventDefault();
-            event.dataTransfer.dropEffect = "move";
-            setTabDropIndex(position.indicatorIndex);
-            const list = event.currentTarget;
-            const rect = list.getBoundingClientRect();
-            if (event.clientX < rect.left + 24) list.scrollLeft -= 12;
-            else if (event.clientX > rect.right - 24) list.scrollLeft += 12;
-          }}
-          onDragLeave={(event) => {
-            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setTabDropIndex(null);
-          }}
-          onDrop={(event) => {
-            const position = tabDropPosition(event.clientX);
-            if (!position) return;
-            event.preventDefault();
-            useAppStore.getState().moveEditorTab(position.dragged.id, position.targetIndex, position.dragged.workspaceRoot);
-            finishTabDrag();
-          }}>
+          onDragOver={event => dragOverGroup(event)} onDragLeave={leaveGroupDrag} onDrop={event => dropGroupTab(event)}>
           {primaryGroupTabs.map((tab, tabIndex) => {
             const tabDirty = editorTabHasChanges(tab);
             const groupInput = isCodeWorkbench ? primaryGroup?.inputs.find(input => input.tabId === tab.id) : undefined;
@@ -4514,17 +4565,11 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
                 data-pinned={tabSticky || undefined}
                 data-diagnostic={tabDiagnosticSeverity}
                 data-git-status={tabGitBadge}
-                data-dragging={draggedTabId === tab.id || undefined}
-                data-drop-before={tabDropIndex === tabIndex || undefined}
-                data-drop-after={tabIndex === primaryGroupTabs.length - 1 && tabDropIndex === primaryGroupTabs.length || undefined}
+                data-dragging={draggedTabId === tab.id && (!isCodeWorkbench || draggedTabRef.current?.groupId === "primary") || undefined}
+                data-drop-before={(isCodeWorkbench ? codeTabDrop?.groupId === "primary" && codeTabDrop.index === tabIndex : tabDropIndex === tabIndex) || undefined}
+                data-drop-after={tabIndex === primaryGroupTabs.length - 1 && (isCodeWorkbench ? codeTabDrop?.groupId === "primary" && codeTabDrop.index === primaryGroupTabs.length : tabDropIndex === primaryGroupTabs.length) || undefined}
                 draggable
-                onDragStart={(event) => {
-                  if ((event.target as Element).closest(".editor-tab-close")) { event.preventDefault(); return; }
-                  draggedTabRef.current = { id: tab.id, workspaceRoot: workingDirectory };
-                  setDraggedTabId(tab.id);
-                  event.dataTransfer.effectAllowed = "move";
-                  event.dataTransfer.setData("application/x-minicode-editor-tab", tab.id);
-                }}
+                onDragStart={event => startTabDrag(event, tab, isCodeWorkbench ? "primary" : undefined)}
                 onDragEnd={finishTabDrag}
                 onDoubleClick={() => isCodeWorkbench ? keepCodeGroupInput("primary", tab.id) : useAppStore.getState().keepEditorTab(tab.path)}
                 onContextMenu={(e) => {
@@ -4548,6 +4593,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
                   tabIndex={active ? 0 : -1}
                   onClick={(event) => handleSetActive(tab.path, { id: tab.id, path: tab.path, tabId: tab.id, focusOwner: event.currentTarget }, "primary")}
                   onKeyDown={(event) => {
+                    if (isCodeWorkbench) return;
                     if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.nativeEvent.isComposing) return;
                     const nextIndex = event.key === "ArrowRight" ? tabIndex + 1
                       : event.key === "ArrowLeft" ? tabIndex - 1
@@ -4556,6 +4602,21 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
                     event.preventDefault();
                     handleSetActive(primaryGroupTabs[nextIndex].path, undefined, "primary");
                     tabListRef.current!.querySelectorAll<HTMLButtonElement>('[role="tab"]')[nextIndex].focus();
+                  }}
+                  onKeyUp={event => {
+                    if (!isCodeWorkbench || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.nativeEvent.isComposing) return;
+                    if (event.key === "Enter" || event.key === " ") {
+                      event.preventDefault(); event.stopPropagation();
+                      handleSetActive(tab.path, { id: tab.id, path: tab.path, tabId: tab.id }, "primary");
+                      return;
+                    }
+                    const nextIndex = event.key === "ArrowRight" || event.key === "ArrowDown" ? tabIndex + 1
+                      : event.key === "ArrowLeft" || event.key === "ArrowUp" ? tabIndex - 1
+                      : event.key === "Home" ? 0 : event.key === "End" ? primaryGroupTabs.length - 1 : -1;
+                    if (nextIndex < 0 || nextIndex >= primaryGroupTabs.length) return;
+                    event.preventDefault(); event.stopPropagation();
+                    handleSetActive(primaryGroupTabs[nextIndex].path, undefined, "primary");
+                    tabListRef.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[nextIndex]?.focus();
                   }}
                   className="min-w-0 flex-1 inline-flex items-center gap-1.5 border-0 bg-transparent p-0 cursor-pointer"
                   style={{ color: "inherit", fontFamily: "inherit" }}
@@ -5341,6 +5402,11 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
               return undefined;
             }}
             onActivate={() => activateCodeGroup(groupId)}
+            draggedTabId={draggedTabRef.current?.groupId === groupId ? draggedTabId : null}
+            dropIndex={codeTabDrop?.groupId === groupId ? codeTabDrop.index : null}
+            onDragStart={(event, tab) => startTabDrag(event, tab, groupId)} onDragEnd={finishTabDrag}
+            onDragOver={event => dragOverGroup(event, groupId)} onDragLeave={leaveGroupDrag} onDrop={event => dropGroupTab(event, groupId)}
+            onRestoreTransferredState={editor => restoreTransferredGroupView(groupId, editor as unknown as MonacoEditorInstance)}
             onSelect={tab => {
               const next = selectGroupInput(codeGroupsRef.current, groupId, tab, tabs, !tab.preview);
               codeGroupsRef.current = next; setCodeGroups(next); lastGroupInput.current = tab.path; setActiveTab(tab.path);

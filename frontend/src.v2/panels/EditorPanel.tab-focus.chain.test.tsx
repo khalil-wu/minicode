@@ -136,7 +136,12 @@ describe("file tab activation → existing guarded editor reveal", () => {
   it("Arrow/Home/End navigation keeps the actual tab focused", async () => {
     await loaded(); tab("b.txt").focus();
     for (const [key, name] of [["Home", "a.txt"], ["End", "b.txt"], ["ArrowLeft", "a.txt"], ["ArrowRight", "b.txt"]]) {
-      fireEvent.keyDown(document.activeElement!, { key }); await settle();
+      const focused = document.activeElement as HTMLElement;
+      const before = useAppStore.getState().activeTabPath;
+      fireEvent.keyDown(focused, { key }); await settle();
+      expect(document.activeElement).toBe(focused);
+      expect(useAppStore.getState().activeTabPath).toBe(before);
+      fireEvent.keyUp(focused, { key }); await settle();
       expect(document.activeElement).toBe(tab(name));
       expect(useAppStore.getState().activeTabPath).toBe(name);
     }
