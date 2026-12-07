@@ -1226,7 +1226,10 @@ const StartupAppsPreference = ({ active }: { active: boolean }) => {
   </SettingsRow>;
 };
 
-const PERMISSIONS_LEARN_MORE_URL = "https://developers.openai.com/codex/concepts/sandboxing#how-you-control-it";
+const PERMISSIONS_LEARN_MORE_FALLBACK_URL = "https://developers.openai.com/codex/config-basic";
+export const resolvePermissionsLearnMoreUrl = (config: Readonly<{ url?: unknown }> = {}): string =>
+  typeof config.url === "string" && config.url.startsWith("https://") ? config.url : PERMISSIONS_LEARN_MORE_FALLBACK_URL;
+const PERMISSIONS_LEARN_MORE_URL = resolvePermissionsLearnMoreUrl();
 const FullAccessAvailabilityDialog = ({ onClose, onConfirm }: { onClose: () => void; onConfirm: () => void }) => {
   const { formatMessage, formatRichMessage } = useI18n();
   const dialogRef = useFocusTrap(true);

@@ -44,7 +44,7 @@ function normalizeLicensePage(
 }
 
 export const OpenSourceLicenses = ({ onBack }: { onBack: () => void }) => {
-  const { t, locale } = useI18n();
+  const { t, locale, formatMessage } = useI18n();
   const isEn = locale === "en-US";
   const [chunks, setChunks] = useState<string[] | null>(null);
   const [missing, setMissing] = useState(false);
@@ -109,8 +109,8 @@ export const OpenSourceLicenses = ({ onBack }: { onBack: () => void }) => {
   return <section className="settings-open-source-licenses">
     <button type="button" className="settings-open-source-back" onClick={onBack}><ArrowLeft size={15} aria-hidden="true" />{t("返回")}</button>
     <header className="settings-page-heading">
-      <h2 id="settings-page-title">{t("开源许可证")}</h2>
-      <p>{t("已打包依赖的第三方声明。")}</p>
+      <h2 id="settings-page-title">{formatMessage({ id: "settings.openSourceLicenses.title" })}</h2>
+      <p>{formatMessage({ id: "settings.openSourceLicenses.subtitle" })}</p>
     </header>
     {error && <p role="alert">{error}</p>}
     {fullText === null && !error ? (

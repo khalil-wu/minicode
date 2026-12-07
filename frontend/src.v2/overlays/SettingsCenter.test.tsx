@@ -1,5 +1,8 @@
 /* @vitest-environment jsdom */
 
+import fs from "node:fs";
+import path from "node:path";
+import { gunzipSync } from "node:zlib";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { sendClientCommand } from "../protocol/ws-outbox";
@@ -22,6 +25,7 @@ import { openSettings } from "../lib/settings-navigation";
 import { navigatePageHistory, usePageHistory, visitNavigationRoot } from "../lib/page-navigation";
 import { useSettingsHostStore } from "../hooks/useSettingsHost";
 import { LanguageProvider } from "../i18n";
+import { canonicalLocale, findLocaleCatalog } from "../i18n/locale";
 import type { ComputerUseSettingsSnapshot } from "../protocol/computer-use-settings";
 import { handleCommandCatalogEvent } from "../chat/commandCatalogEvents";
 import type { AppshotState, AppshotsComposerApi } from "../desktop/runtime";
@@ -164,13 +168,17 @@ describe("SettingsCenter reasoning effort visibility", () => {
     // those reads local so a prior case cannot leave a real network retry in
     // the shared inventory request cache used by a later marketplace case.
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
-      const path = new URL(String(input)).pathname;
-      if (path === "/api/plugins") return new Response(JSON.stringify({ plugins: [] }), { status: 200 });
-      if (path === "/api/plugins/marketplaces") return new Response(JSON.stringify({ marketplaces: [] }), { status: 200 });
-      if (path === "/api/settings/computer-use") return new Response(JSON.stringify(computerUseFixture.data), { status: 200 });
-      if (path === "/api/settings/agent-config") return Response.json(defaultAgentConfigSnapshot);
-      if (path === "/api/settings/import/detect") return Response.json({ detection_id: "empty-general", items: [], issues: [] });
-      if (path === "/api/settings/import") return Response.json({ providers: [], history: [], sync: { enabled: false, item_types: [] }, connected_provider_ids: [], item_types: [], running_import: null });
+      const requestPath = new URL(String(input), "http://settings.test").pathname;
+      if (requestPath.startsWith("/locales/")) {
+        const bytes = fs.readFileSync(path.resolve(__dirname, "../../public", requestPath.slice(1)));
+        return new Response(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer);
+      }
+      if (requestPath === "/api/plugins") return new Response(JSON.stringify({ plugins: [] }), { status: 200 });
+      if (requestPath === "/api/plugins/marketplaces") return new Response(JSON.stringify({ marketplaces: [] }), { status: 200 });
+      if (requestPath === "/api/settings/computer-use") return new Response(JSON.stringify(computerUseFixture.data), { status: 200 });
+      if (requestPath === "/api/settings/agent-config") return Response.json(defaultAgentConfigSnapshot);
+      if (requestPath === "/api/settings/import/detect") return Response.json({ detection_id: "empty-general", items: [], issues: [] });
+      if (requestPath === "/api/settings/import") return Response.json({ providers: [], history: [], sync: { enabled: false, item_types: [] }, connected_provider_ids: [], item_types: [], running_import: null });
       throw new Error(`Unexpected settings fixture request: ${input}`);
     }));
     skillsSettingsRequest.mockReset();
@@ -324,6 +332,32 @@ describe("SettingsCenter reasoning effort visibility", () => {
     vi.unstubAllGlobals();
   });
 
+  it("keeps the native General overview in the selected language across live locale changes and preserves the page and draft", async () => {
+    const directory = path.resolve(__dirname, "../../public/locales");
+    useAppStore.setState({ settingsTab: "general", draft: "Keep the original unsent language draft", workingDirectory: "/original-language-workspace" });
+    const view = render(<LanguageProvider locale="en-US"><SettingsCenter /></LanguageProvider>);
+    const overview = view.container.querySelector(".settings-page-heading-copy > p")!;
+    const page = view.container.querySelector('section[data-settings-panel="general"]')!;
+    for (const locale of ["en-US", "zh-CN", "fr-FR", "ar", "ja-JP", "tl", "en-US"]) {
+      let expected = "Set your app language and other preferences";
+      const entry = findLocaleCatalog(locale);
+      if (locale !== "en-US") {
+        const keys: string[] = JSON.parse(gunzipSync(fs.readFileSync(path.join(directory, entry!.keys))).toString());
+        const values: string[] = JSON.parse(gunzipSync(fs.readFileSync(path.join(directory, entry!.values))).toString());
+        expected = values[keys.indexOf("settings.overview.general-settings")];
+      }
+      const resolvedLocale = canonicalLocale(locale)!;
+      view.rerender(<LanguageProvider locale={resolvedLocale} catalogEntry={entry ?? undefined}><SettingsCenter /></LanguageProvider>);
+      await waitFor(() => expect(overview.textContent).toBe(expected));
+      expect(view.container.querySelector(".settings-page-heading-copy > p")).toBe(overview);
+      expect(view.container.querySelector('section[data-settings-panel="general"]')).toBe(page);
+      expect(document.documentElement.lang).toBe(resolvedLocale);
+      expect(useAppStore.getState()).toMatchObject({ settingsOpen: true, settingsTab: "general", draft: "Keep the original unsent language draft", workingDirectory: "/original-language-workspace" });
+    }
+    expect(desktopPreferences.update).not.toHaveBeenCalled();
+    expect(openExternalMock).not.toHaveBeenCalled();
+  });
+
   it("projects the native Mini gate into settings search while retaining other destinations and unsent drafts", async () => {
     const state: AppshotState = { supported: true, quickChatEnabled: false, configuredHotkey: "DoubleCommand",
       isActive: true, hasAcceptedIntro: true, error: "" };
@@ -378,13 +412,13 @@ describe("SettingsCenter reasoning effort visibility", () => {
       approved_apps: [{ app_id: "actual-app", display_name: "Actual App", icon_data_url: null }], controls: [] };
     useAppStore.setState({ isConnected: true, conversationId: "A", workingDirectory: "C:/project", draft: "Keep this draft" });
     render(<SettingsCenter />);
-    fireEvent.click(await screen.findByRole("button", { name: "电脑操控" }));
+    fireEvent.click(await screen.findByRole("button", { name: "计算机操作" }));
     expect(await screen.findByRole("heading", { name: "始终允许的应用" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "移除 Actual App" })).toBeTruthy();
     expect(screen.getByRole("heading", { name: "控制" })).toBeTruthy();
     expect(useAppStore.getState().draft).toBe("Keep this draft");
     fireEvent.change(screen.getByRole("searchbox", { name: "搜索设置" }), { target: { value: "始终允许" } });
-    expect(screen.getByRole("button", { name: /^始终允许.*电脑操控$/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^始终允许.*计算机操作$/ })).toBeTruthy();
   });
 
   it("hides unsupported provider management from navigation and search and redirects a hidden direct route", async () => {
@@ -395,9 +429,9 @@ describe("SettingsCenter reasoning effort visibility", () => {
     useAppStore.setState({ isConnected: true, conversationId: null, workingDirectory: "", settingsTab: "computerUse" });
     render(<SettingsCenter />);
     await waitFor(() => expect(useAppStore.getState().settingsTab).toBe("general"));
-    expect(screen.queryByRole("button", { name: "电脑操控" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "计算机操作" })).toBeNull();
     fireEvent.change(screen.getByRole("searchbox", { name: "搜索设置" }), { target: { value: "始终允许" } });
-    expect(screen.queryByRole("button", { name: /^始终允许.*电脑操控$/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^始终允许.*计算机操作$/ })).toBeNull();
     expect(screen.queryByRole("heading", { name: "始终允许的应用" })).toBeNull();
   });
 
@@ -541,7 +575,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
     const visual = document.querySelector<HTMLElement>(".settings-appearance-theme")!;
     const copy = ["先选择一个预设，再调整其颜色和字体", "设置高亮显示和选中控件的颜色", "设置应用内容的背景颜色", "选择主要文本颜色", "设置菜单和控件的字体"];
     fireEvent.click(within(visual).getByRole("radio", { name: "深色" }));
-    expect(within(visual).getByRole("textbox", { name: "深色背景颜色" })).toBeTruthy();
+    expect(within(visual).getByRole("textbox", { name: "深色 背景颜色" })).toBeTruthy();
     for (const description of copy) expect(within(visual).getAllByText(description)).toHaveLength(1);
     fireEvent.click(document.querySelector<HTMLElement>('[data-settings-tab="appearance"] .settings-appearance-advanced-trigger')!);
     const separate = screen.getByRole("switch", { name: "分别设置浅色和深色模式" });
@@ -551,14 +585,14 @@ describe("SettingsCenter reasoning effort visibility", () => {
     const dark = within(visual).getByRole("region", { name: "深色主题" });
     const headings = [light, dark].map(section => within(section).getByRole("heading", { level: 2 }));
     expect(new Set(headings.map(heading => heading.id)).size).toBe(2);
-    for (const [section, input] of [[light, "浅色背景颜色"], [dark, "深色背景颜色"]] as const) {
+    for (const [section, input] of [[light, "浅色 背景颜色"], [dark, "深色 背景颜色"]] as const) {
       expect(within(section).getByRole("textbox", { name: input })).toBeTruthy();
       for (const description of copy) expect(within(section).getByText(description)).toBeTruthy();
     }
     fireEvent.click(separate);
     expect(separate.getAttribute("aria-checked")).toBe("false");
     expect(within(visual).getAllByRole("heading", { level: 2 })).toHaveLength(1);
-    expect(within(visual).getByRole("textbox", { name: "深色背景颜色" })).toBeTruthy();
+    expect(within(visual).getByRole("textbox", { name: "深色 背景颜色" })).toBeTruthy();
     for (const description of copy) expect(within(visual).getAllByText(description)).toHaveLength(1);
   });
 
@@ -567,16 +601,16 @@ describe("SettingsCenter reasoning effort visibility", () => {
     render(<SettingsCenter />);
     fireEvent.click(screen.getByRole("button", { name: "外观", exact: true }));
     fireEvent.click(await screen.findByRole("button", { name: "导入浅色主题" }));
-    fireEvent.change(screen.getByRole("textbox", { name: "浅色主题分享字符串" }), { target: { value: "retained import draft" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "浅色 主题分享字符串" }), { target: { value: "retained import draft" } });
     act(() => useAppStore.setState({ settingsOpen: false }));
     expect(screen.queryByRole("dialog", { name: "导入主题" })).toBeNull();
     act(() => useAppStore.setState({ settingsOpen: true }));
     expect(screen.queryByRole("dialog", { name: "导入主题" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "导入浅色主题" }));
-    expect(screen.getByRole("textbox", { name: "浅色主题分享字符串" })).toHaveProperty("value", "retained import draft");
+    expect(screen.getByRole("textbox", { name: "浅色 主题分享字符串" })).toHaveProperty("value", "retained import draft");
     fireEvent.click(screen.getByRole("button", { name: "取消", exact: true }));
-    const color = screen.getByRole("textbox", { name: "浅色背景颜色" });
-    fireEvent.click(screen.getByRole("button", { name: "选择浅色背景颜色" }));
+    const color = screen.getByRole("textbox", { name: "浅色 背景颜色" });
+    fireEvent.click(screen.getByRole("button", { name: "选择浅色 背景颜色" }));
     fireEvent.change(color, { target: { value: "#AB" } });
     const general = screen.getByRole("button", { name: "常规", exact: true });
     fireEvent.pointerDown(general);
@@ -584,7 +618,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
     fireEvent.click(general);
     expect(screen.queryByRole("dialog")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "外观", exact: true }));
-    expect(screen.getByRole("textbox", { name: "浅色背景颜色" })).toBe(color);
+    expect(screen.getByRole("textbox", { name: "浅色 背景颜色" })).toBe(color);
     expect(color).toHaveProperty("value", "#AB");
   });
 
@@ -732,7 +766,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
     useAppStore.setState({ settingsTab: "shortcuts", draft: "Retained chat draft" });
     useAppStore.getState().setShortcutBinding("commandPalette", "");
     render(<SettingsCenter />);
-    fireEvent.click(screen.getByRole("button", { name: "全部恢复默认" }));
+    fireEvent.click(screen.getByRole("button", { name: "全部重置为默认值" }));
     const dialog = await screen.findByRole("dialog", { name: "重置所有键盘快捷键？" });
     const cancel = within(dialog).getByRole("button", { name: "取消" });
     cancel.focus(); fireEvent.keyDown(cancel, { key: "Escape" });
@@ -930,7 +964,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
   it("records shortcut edits, cancels a reassignment, deletes bindings, and restores the actual defaults", async () => {
     render(<SettingsCenter />);
     fireEvent.click(screen.getByRole("button", { name: "键盘快捷键" }));
-    expect(screen.queryByRole("button", { name: "全部恢复默认" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "全部重置为默认值" })).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "编辑 命令面板" }));
     const commandCapture = screen.getByRole("textbox", { name: "编辑 命令面板" });
@@ -958,12 +992,12 @@ describe("SettingsCenter reasoning effort visibility", () => {
     expect(useAppStore.getState().shortcutBindings.commandPalette).toEqual([]);
     expect(screen.queryByRole("button", { name: "删除 命令面板 快捷键" })).toBeNull();
     expect(within(screen.getByText("命令面板").closest(".settings-shortcut-row") as HTMLElement).getByText("未分配")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "全部恢复默认" }));
+    fireEvent.click(screen.getByRole("button", { name: "全部重置为默认值" }));
     const confirmation = await screen.findByRole("dialog", { name: "重置所有键盘快捷键？" });
     expect(useAppStore.getState().shortcutBindings.commandPalette).toEqual([]);
     fireEvent.click(within(confirmation).getByRole("button", { name: "重置全部" }));
     await waitFor(() => expect(useAppStore.getState().shortcutBindings.commandPalette).toEqual(["Mod+K"]));
-    expect(screen.queryByRole("button", { name: "全部恢复默认" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "全部重置为默认值" })).toBeNull();
   });
 
   it("closes settings with Escape after a disabled control releases focus to the document", () => {
@@ -1275,7 +1309,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
     fireEvent.click(within(row as HTMLElement).getByRole("button", { name: "查看" }));
     expect(await screen.findByText("MIT license fixture")).toBeTruthy();
     expect(within(page).getAllByRole("heading", { level: 2 })).toHaveLength(1);
-    expect(screen.getByRole("heading", { name: "开源许可证", level: 2 })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "打开源许可证", level: 2 })).toBeTruthy();
     expect(page.scrollTop).toBe(0);
     fireEvent.click(within(page).getByRole("button", { name: "返回", exact: true }));
     expect(screen.getByRole("heading", { name: "常规", level: 1 })).toBeTruthy();
@@ -3221,7 +3255,7 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
     // Navigate to dedicated Notifications page
     fireEvent.click(within(nav).getByRole("button", { name: "通知", exact: true }));
     expect(useAppStore.getState().settingsTab).toBe("notifications");
-    expect(await screen.findByRole("button", { name: "轮次完成通知，当前：仅在应用未聚焦时" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "轮次完成通知，当前：仅在未聚焦时" })).toBeTruthy();
     expect(screen.getByRole("switch", { name: "启用权限通知" })).toBeTruthy();
     expect(screen.getByRole("switch", { name: "启用问题通知" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "通知提示音，当前：默认" })).toBeTruthy();
@@ -3844,14 +3878,14 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
       const { container } = render(<SettingsCenter />);
       const licensesRow = screen.getByText("打开源许可证").closest(".settings-row")! as HTMLElement;
       fireEvent.click(within(licensesRow).getByRole("button", { name: "查看" }));
-      expect(await screen.findByRole("heading", { name: "开源许可证", level: 2 })).toBeTruthy();
+      expect(await screen.findByRole("heading", { name: "打开源许可证", level: 2 })).toBeTruthy();
 
       const searchInput = screen.getByRole("searchbox", { name: "搜索设置" });
       fireEvent.change(searchInput, { target: { value: "关闭窗口前确认" } });
       const resultBtn = await screen.findByRole("button", { name: /关闭窗口前确认/ });
       fireEvent.click(resultBtn);
 
-      await waitFor(() => expect(screen.queryByRole("heading", { name: "开源许可证", level: 2 })).toBeNull());
+      await waitFor(() => expect(screen.queryByRole("heading", { name: "打开源许可证", level: 2 })).toBeNull());
       const generalPane = container.querySelector<HTMLElement>('[data-settings-tab="general"]')!;
       const hiddenWrapper = generalPane.firstElementChild as HTMLElement | null;
       expect(hiddenWrapper?.hidden).toBe(false);
@@ -3868,10 +3902,10 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
 
       // Re-enter licenses, then choose a General switch search item and verify exact switch focus too.
       fireEvent.click(within(licensesRow).getByRole("button", { name: "查看" }));
-      expect(await screen.findByRole("heading", { name: "开源许可证", level: 2 })).toBeTruthy();
+      expect(await screen.findByRole("heading", { name: "打开源许可证", level: 2 })).toBeTruthy();
       fireEvent.change(searchInput, { target: { value: "运行时防止系统休眠" } });
       fireEvent.click(await screen.findByRole("button", { name: /运行时防止系统休眠/ }));
-      await waitFor(() => expect(screen.queryByRole("heading", { name: "开源许可证", level: 2 })).toBeNull());
+      await waitFor(() => expect(screen.queryByRole("heading", { name: "打开源许可证", level: 2 })).toBeNull());
       const sleepSwitch = within(generalPane).getByRole("switch", { name: "运行时防止系统休眠" }) as HTMLButtonElement;
       await waitFor(() => {
         expect(sleepSwitch.disabled).toBe(false);

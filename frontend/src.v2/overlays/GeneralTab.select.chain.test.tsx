@@ -2,7 +2,7 @@
 import { sidebarWidthHost } from "../../test/sidebar-width-host";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { GeneralTab } from "./GeneralTab";
+import { GeneralTab, resolvePermissionsLearnMoreUrl } from "./GeneralTab";
 import { NotificationsTab } from "./NotificationsTab";
 import { useAppStore } from "../stores";
 import type { DesktopPreferences, DesktopPreferenceTargets } from "../desktop/runtime";
@@ -306,7 +306,7 @@ it("confirms only Full access visibility and leaves cancellation, the active per
   fireEvent.click(toggle);
   dialog = screen.getByRole("dialog", { name: "要启用完整访问权限吗？" });
   fireEvent.click(within(dialog).getByRole("link", { name: "了解更多" }));
-  expect(native.openExternal).toHaveBeenCalledExactlyOnceWith("https://developers.openai.com/codex/concepts/sandboxing#how-you-control-it");
+  expect(native.openExternal).toHaveBeenCalledExactlyOnceWith("https://developers.openai.com/codex/config-basic");
   const confirm = screen.getByRole("button", { name: "确认" });
   expect(confirm.getAttribute("type")).toBe("submit");
   expect(confirm.querySelector("svg")).toBeTruthy();
@@ -324,6 +324,21 @@ it("hides Full access immediately without a confirmation or changing the mandato
   fireEvent.click(screen.getByRole("switch", { name: "在编写器中显示完整访问权限" }));
   expect(native.update).toHaveBeenCalledExactlyOnceWith({ showFullAccess: false });
   expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("uses the source HTTPS config validation and config-basic fallback for permission documentation", () => {
+  const fallback = "https://developers.openai.com/codex/config-basic";
+  expect(resolvePermissionsLearnMoreUrl()).toBe(fallback);
+  for (const url of [undefined, null, false, 42, {}, "", "http://example.test/config", "HTTPS://example.test/config", " https://example.test/config", "javascript:alert(1)"]) {
+    expect(resolvePermissionsLearnMoreUrl({ url })).toBe(fallback);
+  }
+  for (const url of ["https://example.test/config?native=1#permissions", "https://"]) {
+    expect(resolvePermissionsLearnMoreUrl({ url })).toBe(url);
+  }
+  render(<GeneralTab />);
+  expect(screen.getByRole("link", { name: "了解更多" }).getAttribute("href")).toBe(fallback);
+  expect(native.update).not.toHaveBeenCalled();
+  expect(useAppStore.getState()).toMatchObject({ permissionMode: "confirm", draft: "ORIGINAL UNSENT DRAFT" });
 });
 
 it("shows loading state and disables the notification sound menu when notificationSound is pending", () => {

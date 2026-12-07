@@ -1134,5 +1134,8 @@
   "settings.general.confirmBeforeClose.never": "Never",
   "settings.general.confirmBeforeClose.shortcutDescription": "Warn when a tab-close shortcut would close the window",
   "settings.general.macMenuBar.ariaLabel": "Show {appName} in the menu bar",
-  "settings.general.macMenuBar.saveError": "Could not save menu bar preference"
+  "settings.general.macMenuBar.saveError": "Could not save menu bar preference",
+  "settings.overview.general-settings": "Set your app language and other preferences",
+  "settings.openSourceLicenses.title": "Open source licenses",
+  "settings.openSourceLicenses.subtitle": "Third-party notices for dependencies included in this app"
 }

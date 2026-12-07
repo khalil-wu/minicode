@@ -1134,5 +1134,8 @@
   "settings.general.confirmBeforeClose.never": "从不",
   "settings.general.confirmBeforeClose.shortcutDescription": "当按下关闭标签页快捷键会关闭窗口时显示警告",
   "settings.general.macMenuBar.ariaLabel": "在菜单栏中显示 {appName}",
-  "settings.general.macMenuBar.saveError": "未能保存菜单栏偏好设置"
+  "settings.general.macMenuBar.saveError": "未能保存菜单栏偏好设置",
+  "settings.overview.general-settings": "设置应用语言和其他偏好",
+  "settings.openSourceLicenses.title": "打开源许可证",
+  "settings.openSourceLicenses.subtitle": "本应用所含依赖项的第三方声明"
 }

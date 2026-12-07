@@ -619,13 +619,40 @@ test("corrupt browser-history, browser-bookmarks, and preferences JSON files are
   assert.ok(logs.some(line => line.includes("recovered corrupt JSON file")));
 });
 
-test("showFullAccess defaults to false for safe fail-closed startup and persists explicit opt-in", (t) => {
+test("Full access visibility defaults to true and preserves explicit false without changing permission mode", (t) => {
   const { directory, file } = fixture();
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  assert.equal(preferences.getPreferences().showFullAccess, true);
+  assert.equal(preferences.getPreferences().defaultPermissionMode, "confirm");
+  preferences.setPreferences({ showFullAccess: false, defaultPermissionMode: "plan" });
+  preferences.init(file, { defaultTaskDirectory: path.join(directory, "tasks") });
   assert.equal(preferences.getPreferences().showFullAccess, false);
+  assert.equal(preferences.getPreferences().defaultPermissionMode, "plan");
   preferences.setPreferences({ showFullAccess: true });
   preferences.init(file, { defaultTaskDirectory: path.join(directory, "tasks") });
   assert.equal(preferences.getPreferences().showFullAccess, true);
+  assert.equal(preferences.getPreferences().defaultPermissionMode, "plan");
+  const before = fs.readFileSync(file, "utf8");
+  t.mock.method(fs, "renameSync", () => { throw new Error("Actual Full access visibility disk error"); });
+  assert.throws(() => preferences.setPreferences({ showFullAccess: false }), /Actual Full access visibility disk error/);
+  assert.equal(preferences.getPreferences().showFullAccess, true);
+  assert.equal(preferences.getPreferences().defaultPermissionMode, "plan");
+  assert.equal(fs.readFileSync(file, "utf8"), before);
+  preferences.init(file, { defaultTaskDirectory: path.join(directory, "tasks") });
+  assert.equal(preferences.getPreferences().showFullAccess, true);
+  assert.equal(preferences.getPreferences().defaultPermissionMode, "plan");
+});
+
+test("legacy preferences without Full access visibility receive the source default while preserving stored permissions", (t) => {
+  const { directory, file } = fixture();
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  fs.writeFileSync(file, JSON.stringify({ defaultPermissionMode: "auto", localeOverride: "fr-FR" }));
+  const before = fs.readFileSync(file, "utf8");
+  preferences.init(file, { defaultTaskDirectory: path.join(directory, "tasks") });
+  assert.equal(preferences.getPreferences().showFullAccess, true);
+  assert.equal(preferences.getPreferences().defaultPermissionMode, "auto");
+  assert.equal(preferences.getPreferences().localeOverride, "fr-FR");
+  assert.equal(fs.readFileSync(file, "utf8"), before);
 });
 
 test("SKL-06 & TERMINAL-08: reasoning-effort-options uses canonical none (not off) and resolveTerminalShell honors explicit shellProfile overrides across platforms", () => {

@@ -141,7 +141,7 @@ function resolveSettingsTab(rawTab: string | null | undefined): { tab: Tab; norm
 }
 
 export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = false }: { withGlobalRail?: boolean }) {
-  const { t: tr, locale } = useI18n();
+  const { t: tr, locale, formatMessage } = useI18n();
   const settingsOpen = useAppStore((s) => s.settingsOpen);
   const { sidebarRef, contentTotalWidth: sidebarTotalWidth, resizeHandleProps } = useLeftSidebarResize({ withGlobalRail, collapsible: false });
   const toggleSettings = useAppStore((s) => s.toggleSettings);
@@ -509,7 +509,7 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
   }, [activeTab, settingsOpen, reducedMotion]);
 
   const tabs = useMemo(() => [
-    { id: "general" as const, group: tr("settings.nav.group.app"), label: tr("常规"), description: locale === "en-US" ? "Set your app language and other preferences" : "设置应用语言和其他偏好", keywords: "permissions composer terminal updates", icon: <SettingsSourceIcon icon="general" /> },
+    { id: "general" as const, group: tr("settings.nav.group.app"), label: tr("常规"), description: formatMessage({ id: "settings.overview.general-settings" }), keywords: "permissions composer terminal updates", icon: <SettingsSourceIcon icon="general" /> },
     { id: "appearance" as const, group: tr("settings.nav.group.app"), label: tr("外观"), description: tr("选择应用中显示的颜色和字体"), keywords: tr("系统 浅色 深色 紧凑 字号"), icon: <SettingsSourceIcon icon="appearance" /> },
     { id: "notifications" as const, group: tr("settings.nav.group.app"), label: tr("通知"), description: locale === "en-US" ? "Choose which notifications you get and how you get them" : "选择要接收的通知及接收方式", keywords: "notifications alert sound turn completion permission question dot 通知 提示音", icon: <Bell size={16} /> },
     { id: "voice" as const, group: tr("settings.nav.group.app"), label: tr("语音"), description: locale === "en-US" ? "Set up voice chat and dictation" : "设置语音聊天和听写", keywords: tr("听写 录音 转录 麦克风 词汇"), icon: <SettingsSourceIcon icon="voice" /> },
@@ -537,7 +537,7 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
     { id: "features" as const, group: tr("编码"), label: tr("实验功能"), description: tr("启用或停用当前运行时支持的实验能力。"), keywords: tr("开关 运行时 SDK 预览"), icon: <SettingsSourceIcon icon="features" /> },
     { id: "advanced" as const, group: tr("编码"), label: tr("环境"), description: locale === "en-US" ? "Local environments guide MiniCode on how to set up worktrees for your projects." : "本地环境用于指导 MiniCode 如何为项目设置工作树。", keywords: "environment setup cleanup actions worktree", icon: <SettingsSourceIcon icon="advanced" /> },
     { id: "worktrees" as const, group: tr("编码"), label: "Worktrees", description: tr("管理项目的独立工作副本"), keywords: "worktree root upstream cleanup", icon: <SettingsSourceIcon icon="worktrees" /> },
-  ], [tr, locale, activeTab === "pets"]);
+  ], [tr, locale, formatMessage, activeTab === "pets"]);
   useLayoutEffect(() => {
     if (!settingsOpen || !integrationOpen) return;
     const tabs = integrationTabsRef.current;
