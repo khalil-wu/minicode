@@ -4,6 +4,18 @@
   gap: 40px;
 }
 
+.settings-storage-device-content {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.settings-storage-measurement {
+  display: flex;
+  flex-direction: column;
+  gap: 40px;
+}
+
 .settings-storage-overview > .settings-section-heading {
   margin-bottom: 12px;
 }

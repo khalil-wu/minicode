@@ -294,72 +294,80 @@ export function StorageTab({ active = true }: { active?: boolean }) {
       </div>
     )}
     {hostActionError && <p className="settings-storage-error" role="alert">{hostActionError}</p>}
-    <section className="settings-group settings-storage-overview"><div className="settings-section-heading"><h3 className="settings-group-title">{selectedHost.kind === "local" ? t("这台电脑") : selectedHost.displayName}</h3><p className="settings-section-description">{selectedHost.kind === "local" ? t("管理保存在这台电脑上的聊天和工作树。") : (locale === "en-US" ? `Manage chats and worktrees stored on ${selectedHost.displayName}.` : `管理保存在 ${selectedHost.displayName} 上的聊天和工作树。`)}</p></div>
-      <div className="settings-storage-breakdown">
-        <div className="settings-storage-summary">
-          <p id={totalLabelId} className="settings-storage-total">
-            {usage ? t("MiniCode 占用 {label}", { label: bytes(usage.total_bytes, locale) }) : t("MiniCode 存储空间")}
-            {scanIncomplete && (
-              <span
-                data-testid="storage-incomplete-badge"
-                title={usage?.incomplete_reasons?.join("; ") || (locale === "en-US" ? "Some folders could not be fully scanned." : "部分目录未能完整扫描，显示结果为已统计部分。")}
-                style={{
-                  marginLeft: 8,
-                  padding: "1px 6px",
-                  borderRadius: 99,
-                  fontSize: 11,
-                  fontWeight: 500,
-                  background: "color-mix(in oklch, var(--state-warning, #f59e0b) 16%, var(--surface-soft))",
-                  color: "var(--state-warning, #d97706)",
-                }}
-              >
-                {locale === "en-US" ? "Incomplete" : "扫描不完整"}
-              </span>
-            )}
-          </p>
-          <button type="button" className="settings-action-button" disabled={measuring} aria-busy={measuring} onClick={() => setRevision(value => value + 1)}>{measuring && <ToastLoadingIndicator size={14} />}{measuring ? t("正在计算存储空间…") : t("刷新")}</button>
-        </div>
-        {!usage && measuring && <div className="settings-storage-chart settings-storage-chart-loading" role="progressbar" aria-label={t("正在计算存储空间…")} />}
-        {error && <p className="settings-storage-error" role="alert">{error}</p>}
-        {usage && categories && chatCategories && <>
-          <div className="settings-storage-chart" role="img" aria-labelledby={totalLabelId}>{categories.map(category => <div key={category.name} className="settings-storage-segment" data-category={category.name} style={{ width: `${usage.total_bytes > 0 ? category.bytes / usage.total_bytes * 100 : 0}%` }} />)}</div>
-          <ul className="settings-storage-legend">{categories.map(category => <li key={category.name}><span className="settings-storage-category"><span className="settings-storage-dot" data-category={category.name} aria-hidden="true" />{category.name === "chats" ? t("聊天存储空间") : categoryLabels[category.name]}{(category.incomplete || ("partial" in category && category.partial)) ? <small style={{ marginLeft: 5, color: "var(--state-warning)" }}>({locale === "en-US" ? "Incomplete" : "不完整"})</small> : null}</span><span className="settings-storage-category-bytes">{bytes(category.bytes, locale)}</span></li>)}</ul>
-          <details className="settings-storage-details"><summary>{t("聊天存储占用明细")}</summary><dl>{chatCategories.filter(category => category.name !== "unclassified" || category.bytes > 0).map(category => <div key={category.name}><dt>{categoryLabels[category.name]}</dt><dd>{bytes(category.bytes, locale)}</dd></div>)}</dl></details>
-          <section className="settings-storage-folders"><h3 className="settings-storage-folder-heading">{t("各文件夹的存储用量")}</h3><div className="settings-card">
-            {usage.workspace_root && (
-              <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("工作空间文件夹")}</div><div className="settings-row-description settings-storage-path">{usage.workspace_root}</div></div>
-                <div className="settings-storage-folder-control"><span className="settings-storage-folder-size">{bytes(typeof usage.workspace_bytes === "number" ? usage.workspace_bytes : Math.max(0, usage.total_bytes - usage.root_bytes), locale)}</span><button type="button" className="settings-action-button" disabled={hostMismatch} title={hostMismatch ? hostWindowOnlyHint : undefined} aria-label={t("浏览存储文件夹 {path}", { path: usage.workspace_root })} onClick={() => { if (hostMismatch) return; void openManagedSettingsTarget({ kind: "workspace", workspaceRoot: usage.workspace_root! })?.catch(reason => pushToast(reason instanceof Error ? reason.message : String(reason), "error")); }}>{t("浏览存储文件夹")}</button></div></div>
-            )}
-            <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("应用数据文件夹")}</div><div className="settings-row-description settings-storage-path">{usage.path}</div></div>
-              <div className="settings-storage-folder-control"><span className="settings-storage-folder-size">{bytes(usage.root_bytes, locale)}</span><button type="button" className="settings-action-button" disabled={hostMismatch} title={hostMismatch ? hostWindowOnlyHint : undefined} aria-label={t("浏览存储文件夹 {path}", { path: usage.path })} onClick={() => { if (hostMismatch) return; void openManagedSettingsTarget({ kind: "data" })?.catch(reason => pushToast(reason instanceof Error ? reason.message : String(reason), "error")); }}>{t("浏览存储文件夹")}</button></div></div>
-          </div></section>
-        </>}
+    <section className="settings-group settings-storage-overview">
+      <div className="settings-section-heading">
+        <h3 className="settings-group-title">{selectedHost.kind === "local" ? (locale === "en-US" ? "This device" : "此设备") : selectedHost.displayName}</h3>
+        <p className="settings-section-description">{selectedHost.kind === "local" ? (locale === "en-US" ? "Manage chats and worktrees stored on this computer" : "管理存储在此电脑上的聊天和工作树") : (locale === "en-US" ? `Manage chats and worktrees stored on ${selectedHost.displayName}.` : `管理保存在 ${selectedHost.displayName} 上的聊天和工作树。`)}</p>
       </div>
-    </section>
-    <section className="settings-group"><div className="settings-card">
-      <div className="settings-row">
-        <div className="settings-row-copy">
-          <div className="settings-row-title">{t("清理旧聊天")}</div>
-          <div className="settings-row-description">
-            {remoteCleanupRequiresUpdate
-              ? <span data-testid="storage-remote-cleanup-version-gate" role="status">{remoteCleanupUpdateHint}</span>
-              : hostMismatch
-                ? hostWindowOnlyHint
-                : t("永久删除前，先查看聊天及其子智能体。")}
+      <div className="settings-storage-device-content">
+        <div className="settings-card">
+          <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("管理工作树")}</div><div className="settings-row-description">{t("查看工作副本，并选择保留多少个旧工作树。")}</div></div><button type="button" className="settings-action-button" onClick={() => useAppStore.getState().setSettingsTab("worktrees")}>{t("管理")}</button></div>
+          <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("已归档的聊天")}</div><div className="settings-row-description">{t("恢复或删除单个已归档聊天。")}</div></div><button type="button" className="settings-action-button" onClick={() => useAppStore.getState().setSettingsTab("archived")}>{t("管理")}</button></div>
+        </div>
+        <div className="settings-storage-measurement">
+          <div className="settings-storage-cleanup"><div className="settings-card">
+            <div className="settings-row">
+              <div className="settings-row-copy">
+                <div className="settings-row-title">{t("清理旧聊天")}</div>
+                <div className="settings-row-description">
+                  {remoteCleanupRequiresUpdate
+                    ? <span data-testid="storage-remote-cleanup-version-gate" role="status">{remoteCleanupUpdateHint}</span>
+                    : hostMismatch
+                      ? hostWindowOnlyHint
+                      : t("永久删除前，先查看聊天及其子智能体。")}
+                </div>
+              </div>
+              {hostMismatch && canOpenSelectedHostWindow && (
+                <button type="button" className="settings-action-button" disabled={openingHostWindow} onClick={() => void openSelectedHostWindow()}>
+                  {locale === "en-US" ? `Open ${selectedHost.displayName}` : `打开 ${selectedHost.displayName} 窗口`}
+                </button>
+              )}
+              <button ref={reviewButtonRef} type="button" className="settings-action-button" disabled={hostMismatch || remoteCleanupRequiresUpdate || !sessionId || !usage || measuring || Boolean(error) || reviewLoading || busy} title={remoteCleanupRequiresUpdate ? remoteCleanupUpdateHint : hostMismatch ? hostWindowOnlyHint : undefined} aria-busy={reviewLoading} onClick={() => { void openReview(); }}>{reviewLoading && <LoaderCircle size={14} className="animate-spin" aria-hidden="true" />}{t("查看")}</button>
+            </div>
+          </div>{reviewError && <p role="alert">{reviewError}</p>}</div>
+          <div className="settings-storage-breakdown">
+            <div className="settings-storage-summary">
+              <p id={totalLabelId} className="settings-storage-total">
+                {usage ? t("MiniCode 占用 {label}", { label: bytes(usage.total_bytes, locale) }) : t("MiniCode 存储空间")}
+                {scanIncomplete && (
+                  <span
+                    data-testid="storage-incomplete-badge"
+                    title={usage?.incomplete_reasons?.join("; ") || (locale === "en-US" ? "Some folders could not be fully scanned." : "部分目录未能完整扫描，显示结果为已统计部分。")}
+                    style={{
+                      marginLeft: 8,
+                      padding: "1px 6px",
+                      borderRadius: 99,
+                      fontSize: 11,
+                      fontWeight: 500,
+                      background: "color-mix(in oklch, var(--state-warning, #f59e0b) 16%, var(--surface-soft))",
+                      color: "var(--state-warning, #d97706)",
+                    }}
+                  >
+                    {locale === "en-US" ? "Incomplete" : "扫描不完整"}
+                  </span>
+                )}
+              </p>
+              <button type="button" className="settings-action-button" disabled={measuring} aria-busy={measuring} onClick={() => setRevision(value => value + 1)}>{measuring && <ToastLoadingIndicator size={14} />}{measuring ? t("正在计算存储空间…") : t("刷新")}</button>
+            </div>
+            {!usage && measuring && <div className="settings-storage-chart settings-storage-chart-loading" role="progressbar" aria-label={t("正在计算存储空间…")} />}
+            {error && <p className="settings-storage-error" role="alert">{error}</p>}
+            {usage && categories && chatCategories && <>
+              <div className="settings-storage-chart" role="img" aria-labelledby={totalLabelId}>{categories.map(category => <div key={category.name} className="settings-storage-segment" data-category={category.name} style={{ width: `${usage.total_bytes > 0 ? category.bytes / usage.total_bytes * 100 : 0}%` }} />)}</div>
+              <ul className="settings-storage-legend">{categories.map(category => <li key={category.name}><span className="settings-storage-category"><span className="settings-storage-dot" data-category={category.name} aria-hidden="true" />{category.name === "chats" ? t("聊天存储空间") : categoryLabels[category.name]}{(category.incomplete || ("partial" in category && category.partial)) ? <small style={{ marginLeft: 5, color: "var(--state-warning)" }}>({locale === "en-US" ? "Incomplete" : "不完整"})</small> : null}</span><span className="settings-storage-category-bytes">{bytes(category.bytes, locale)}</span></li>)}</ul>
+              <details className="settings-storage-details"><summary>{t("聊天存储占用明细")}</summary><dl>{chatCategories.filter(category => category.name !== "unclassified" || category.bytes > 0).map(category => <div key={category.name}><dt>{categoryLabels[category.name]}</dt><dd>{bytes(category.bytes, locale)}</dd></div>)}</dl></details>
+              <section className="settings-storage-folders"><h3 className="settings-storage-folder-heading">{t("各文件夹的存储用量")}</h3><div className="settings-card">
+                {usage.workspace_root && (
+                  <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("工作空间文件夹")}</div><div className="settings-row-description settings-storage-path">{usage.workspace_root}</div></div>
+                    <div className="settings-storage-folder-control"><span className="settings-storage-folder-size">{bytes(typeof usage.workspace_bytes === "number" ? usage.workspace_bytes : Math.max(0, usage.total_bytes - usage.root_bytes), locale)}</span><button type="button" className="settings-action-button" disabled={hostMismatch} title={hostMismatch ? hostWindowOnlyHint : undefined} aria-label={t("浏览存储文件夹 {path}", { path: usage.workspace_root })} onClick={() => { if (hostMismatch) return; void openManagedSettingsTarget({ kind: "workspace", workspaceRoot: usage.workspace_root! })?.catch(reason => pushToast(reason instanceof Error ? reason.message : String(reason), "error")); }}>{t("浏览存储文件夹")}</button></div></div>
+                )}
+                <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("应用数据文件夹")}</div><div className="settings-row-description settings-storage-path">{usage.path}</div></div>
+                  <div className="settings-storage-folder-control"><span className="settings-storage-folder-size">{bytes(usage.root_bytes, locale)}</span><button type="button" className="settings-action-button" disabled={hostMismatch} title={hostMismatch ? hostWindowOnlyHint : undefined} aria-label={t("浏览存储文件夹 {path}", { path: usage.path })} onClick={() => { if (hostMismatch) return; void openManagedSettingsTarget({ kind: "data" })?.catch(reason => pushToast(reason instanceof Error ? reason.message : String(reason), "error")); }}>{t("浏览存储文件夹")}</button></div></div>
+              </div></section>
+            </>}
           </div>
         </div>
-        {hostMismatch && canOpenSelectedHostWindow && (
-          <button type="button" className="settings-action-button" disabled={openingHostWindow} onClick={() => void openSelectedHostWindow()}>
-            {locale === "en-US" ? `Open ${selectedHost.displayName}` : `打开 ${selectedHost.displayName} 窗口`}
-          </button>
-        )}
-        <button ref={reviewButtonRef} type="button" className="settings-action-button" disabled={hostMismatch || remoteCleanupRequiresUpdate || !sessionId || !usage || measuring || Boolean(error) || reviewLoading || busy} title={remoteCleanupRequiresUpdate ? remoteCleanupUpdateHint : hostMismatch ? hostWindowOnlyHint : undefined} aria-busy={reviewLoading} onClick={() => { void openReview(); }}>{reviewLoading && <LoaderCircle size={14} className="animate-spin" aria-hidden="true" />}{t("查看")}</button>
       </div>
-    </div>{reviewError && <p role="alert">{reviewError}</p>}</section>
-    <section className="settings-group"><div className="settings-card">
-      <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("管理工作树")}</div><div className="settings-row-description">{t("查看工作副本，并选择保留多少个旧工作树。")}</div></div><button type="button" className="settings-action-button" onClick={() => useAppStore.getState().setSettingsTab("worktrees")}>{t("管理")}</button></div>
-      <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("已归档的聊天")}</div><div className="settings-row-description">{t("恢复或删除单个已归档聊天。")}</div></div><button type="button" className="settings-action-button" onClick={() => useAppStore.getState().setSettingsTab("archived")}>{t("管理")}</button></div>
-    </div></section>
+    </section>
     </div>
     {reviewOpen && active && createPortal(<div className="settings-storage-review-backdrop" onClick={dismissReview}><div ref={reviewRef} role="dialog" aria-modal="true" tabIndex={-1} className="settings-storage-review" aria-labelledby={reviewTitleId} aria-describedby={reviewWarningId} onClick={event => event.stopPropagation()} onKeyDown={event => { if (event.key === "Escape" && !event.defaultPrevented) { event.preventDefault(); event.stopPropagation(); dismissReview(); } }}>
       {confirming ? <form onSubmit={event => { event.preventDefault(); if (!busy && selected.size > 0) void removeSelected(); }}>
