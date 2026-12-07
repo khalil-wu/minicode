@@ -373,7 +373,9 @@ describe("EditorPanel", () => {
     expect(document.activeElement).toBe(trigger);
     expect(editorMocks.focus).not.toHaveBeenCalled();
     await act(async () => release());
-    const editor = await screen.findByTestId("monaco-editor") as HTMLTextAreaElement;
+    // The first native editor mounts after its language/module graph resolves;
+    // under a full-suite worker load this can exceed Testing Library's 1s default.
+    const editor = await screen.findByTestId("monaco-editor", {}, { timeout: 6000 }) as HTMLTextAreaElement;
     await waitFor(() => expect(document.activeElement).toBe(editor));
     expect([editor.value, editor.selectionStart, editor.selectionEnd]).toEqual([source, 0, 0]);
     expect(editorMocks.focus).toHaveBeenCalledTimes(1);
