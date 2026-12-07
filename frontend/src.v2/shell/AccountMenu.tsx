@@ -865,6 +865,15 @@ export function ProfileAccountMenu({
         )}
         <MenuSourceIcon kind="submenu" />
       </button>
+      <button type="button" tabIndex={-1} role="menuitem" data-root-item="models" className="mc-menu-item mc-account-nav-row"
+        onClick={openModelsPage}>
+        <span className="mc-menu-content">
+          <span aria-hidden="true" className="mc-menu-leading-icon shrink-0" style={{ display: "inline-flex", width: 16, alignItems: "center", justifyContent: "center" }}>
+            <SlidersHorizontal size={15} />
+          </span>
+          <span className="flex-fill truncate">{t("模型与账号")}</span>
+        </span>
+      </button>
       {renderSeparator("sep-root-1")}
       {pets && petState && (
         <button type="button" tabIndex={-1} role="menuitem" className="mc-menu-item mc-account-nav-row"
