@@ -47,6 +47,7 @@ import {
 } from "../lib/markdown";
 import { editorTurnDiff, useAgentEditReview } from "./useAgentEditReview";
 import { fetchWorkspaceGitHeadFile, toWorkspaceRelativePath, useGitGutterDecorations } from "./useGitGutterDecorations";
+import { editorScmOwnerKey, readEditorScmComparison } from "./editorScmComparison";
 import { useGitBlameDecoration } from "./useGitBlameDecoration";
 import { useTestGutterDecorations } from "./useTestGutterDecorations";
 import { useDebugGutterDecorations } from "./useDebugGutterDecorations";
@@ -491,6 +492,16 @@ const resolveEditorWorkspaceOwner = (
   };
 };
 
+const editorScmContextKey = (): string => {
+  const state = useAppStore.getState();
+  const root = state.workingDirectory;
+  const tab = state.editorTabs.find(value => editorPathsEqual(value.path, state.activeTabPath, root));
+  return JSON.stringify([normalizeWorkspaceRoot(root), editorPathComparisonKey(state.activeTabPath ?? "", root),
+    state.conversationId, tab?.id, editorScmOwnerKey(tab?.workspaceOwner),
+    editorScmOwnerKey(tab ? resolveEditorWorkspaceOwner(tab.workspaceOwner, tab.path, root) : undefined),
+    tab?.diskEncoding, tab?.encoding, tab?.encodingVersion, tab?.readOnly, tab?.error]);
+};
+
 const readFileSnapshot = async (path: string, workingDirectory: string, owner?: WorkspaceRequestOwner, encoding?: string): Promise<FileSnapshot | null> => {
   if (!isEditablePath(path)) return null;
   const registeredOwner = registeredSettingsEditorOwner(path, workingDirectory);
@@ -726,8 +737,25 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     original: string;
     modified: string;
     editable?: boolean;
+    scmContext?: { scopeKey: string; epoch: number; requestSeq: number };
   } | null>(null);
   const compareRequestSeqRef = useRef(0);
+  const gitComparisonEpochRef = useRef(0);
+  const gitComparisonAbortRef = useRef<AbortController | null>(null);
+  const pendingGitDiffRef = useRef<{ path: string; section?: "staged" | "working" | "untracked"; workspaceRoot: string } | null>(null);
+  const [gitDiffEventEpoch, setGitDiffEventEpoch] = useState(0);
+  useEffect(() => {
+    let scopeKey = editorScmContextKey();
+    const unsubscribe = useAppStore.subscribe(() => {
+      const next = editorScmContextKey();
+      if (next === scopeKey) return;
+      scopeKey = next;
+      gitComparisonEpochRef.current += 1;
+      gitComparisonAbortRef.current?.abort();
+      setCompareView(value => value?.scmContext ? null : value);
+    });
+    return () => { unsubscribe(); gitComparisonAbortRef.current?.abort(); };
+  }, []);
   const [compilingLatex, setCompilingLatex] = useState(false);
   const latexCompileSeqRef = useRef(0);
   const [latexCompileArtifacts, setLatexCompileArtifacts] = useState<
@@ -775,6 +803,52 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     window.addEventListener("editor:open-symbols", onOpenSymbols);
     return () => window.removeEventListener("editor:open-symbols", onOpenSymbols);
   }, []);
+  useEffect(() => {
+    const consumePendingDetail = (detail?: {
+      path?: string;
+      section?: "staged" | "working" | "untracked";
+      workspaceRoot?: string;
+      timestamp?: number;
+    } | null) => {
+      if (!detail?.path) return false;
+      if (typeof detail.timestamp === "number" && Date.now() - detail.timestamp > 30_000) return false;
+      const targetRoot = detail.workspaceRoot || useAppStore.getState().workingDirectory;
+      if (!targetRoot || !workspaceRootsEqual(targetRoot, workingDirectory)) return false;
+      compareRequestSeqRef.current += 1;
+      gitComparisonAbortRef.current?.abort();
+      pendingGitDiffRef.current = {
+        path: detail.path,
+        section: detail.section,
+        workspaceRoot: targetRoot,
+      };
+      setGitDiffEventEpoch((epoch) => epoch + 1);
+      return true;
+    };
+    const pendingWindow = window as unknown as {
+      __minicodePendingGitDiff?: {
+        path?: string;
+        section?: "staged" | "working" | "untracked";
+        workspaceRoot?: string;
+        timestamp?: number;
+      };
+    };
+    if (pendingWindow.__minicodePendingGitDiff && consumePendingDetail(pendingWindow.__minicodePendingGitDiff)) {
+      delete pendingWindow.__minicodePendingGitDiff;
+    }
+    const onOpenGitDiff = (event: Event) => {
+      const detail = (event as CustomEvent<{
+        path?: string;
+        section?: "staged" | "working" | "untracked";
+        workspaceRoot?: string;
+        timestamp?: number;
+      }>).detail;
+      if (consumePendingDetail(detail) && pendingWindow.__minicodePendingGitDiff?.path === detail?.path) {
+        delete pendingWindow.__minicodePendingGitDiff;
+      }
+    };
+    window.addEventListener("editor:open-git-diff", onOpenGitDiff);
+    return () => window.removeEventListener("editor:open-git-diff", onOpenGitDiff);
+  }, [workingDirectory]);
   const navigateHistory = (direction: number) => {
     const location = navigation.go(direction);
     if (!location) return;
@@ -1032,6 +1106,52 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
   };
 
   const activeTab = tabs.find((tab) => editorPathsEqual(tab.path, activeTabPath, workingDirectory)) ?? null;
+  useEffect(() => {
+    const pending = pendingGitDiffRef.current;
+    if (!pending || !activeTab || activeTab.loading) return;
+    if (!workspaceRootsEqual(pending.workspaceRoot, workingDirectory)) return;
+    if (!editorPathsEqual(pending.path, activeTab.path, workingDirectory)) return;
+    pendingGitDiffRef.current = null;
+    const relativePath = toWorkspaceRelativePath(activeTab.path, workingDirectory);
+    const targetTabId = activeTab.id;
+    const targetPath = activeTab.path;
+    const targetRoot = workingDirectory;
+    const owner = resolveEditorWorkspaceOwner(activeTab.workspaceOwner, targetPath, targetRoot);
+    const scopeKey = editorScmContextKey();
+    const epoch = gitComparisonEpochRef.current;
+    const requestSeq = ++compareRequestSeqRef.current;
+    const controller = new AbortController();
+    gitComparisonAbortRef.current?.abort();
+    gitComparisonAbortRef.current = controller;
+    const isCurrent = () => !controller.signal.aborted && compareRequestSeqRef.current === requestSeq
+      && gitComparisonEpochRef.current === epoch && editorScmContextKey() === scopeKey;
+    const openDiff = (result: Awaited<ReturnType<typeof readEditorScmComparison>>) => {
+      if (!isCurrent()) return;
+      const current = useAppStore.getState();
+      if (!workspaceRootsEqual(current.workingDirectory, targetRoot)) return;
+      const latestTab = current.editorTabs.find((tab) => tab.id === targetTabId && editorPathsEqual(tab.path, targetPath, targetRoot));
+      if (!latestTab) return;
+      setCompareView({
+        path: latestTab.path,
+        tabId: latestTab.id,
+        workspaceRoot: targetRoot,
+        kind: "git-head",
+        title: `${basename(latestTab.path)} · ${pending.section === "staged" ? tr("已暂存") : tr("未暂存")}`,
+        original: result.original,
+        modified: result.modified ?? latestTab.content,
+        editable: result.editable && !latestTab.readOnly && !latestTab.error,
+        scmContext: { scopeKey, epoch, requestSeq },
+      });
+    };
+    if (!relativePath) {
+      pushToast(tr("无法定位文件：{v0}", { v0: targetPath }), "error", 3000);
+      return;
+    }
+    void readEditorScmComparison(relativePath, targetRoot, pending.section ?? "working", owner,
+      activeTab.diskEncoding ?? activeTab.encoding, controller.signal)
+      .then(openDiff)
+      .catch(error => { if (isCurrent()) pushToast(errorMessage(tr, error), "error", 3000); });
+  }, [activeTab, workingDirectory, conversationId, gitDiffEventEpoch, tr]);
   const markdownScopeId = useMemo(
     () => `editor-markdown-${Math.abs(editorPathComparisonKey(activeTab?.path ?? "markdown", workingDirectory).split("").reduce((hash, char) => ((hash * 31) + char.charCodeAt(0)) | 0, 0))}`,
     [activeTab?.path, workingDirectory],
@@ -2325,6 +2445,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
       const warning = applyFileSnapshot(path, snapshot);
       setCompareView((prev) => (
         prev
+        && !prev.scmContext
         && prev.tabId === currentTab.id
         && workspaceRootsEqual(prev.workspaceRoot, directory)
         && editorPathsEqual(prev.path, path, directory)
@@ -3722,7 +3843,9 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
             }}
           />
         )}
-        {compareView && activeTab && compareView.tabId === activeTab.id && workspaceRootsEqual(compareView.workspaceRoot, workingDirectory) && editorPathsEqual(compareView.path, activeTab.path, workingDirectory) && (
+        {compareView && activeTab && compareView.tabId === activeTab.id && workspaceRootsEqual(compareView.workspaceRoot, workingDirectory) && editorPathsEqual(compareView.path, activeTab.path, workingDirectory)
+          && (!compareView.scmContext || (compareView.scmContext.scopeKey === editorScmContextKey()
+            && compareView.scmContext.epoch === gitComparisonEpochRef.current && compareView.scmContext.requestSeq === compareRequestSeqRef.current)) && (
           <div
             role="region"
             aria-label={compareView.title}
@@ -3730,6 +3853,8 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
               if (event.key === "Escape") {
                 event.preventDefault();
                 event.stopPropagation();
+                compareRequestSeqRef.current += 1;
+                gitComparisonAbortRef.current?.abort();
                 setCompareView(null);
                 editorRef.current?.focus();
               }
@@ -3750,6 +3875,8 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
                 className="inline-flex items-center gap-1 px-2 py-0.5 border rounded-[4px] cursor-pointer"
                 style={{ borderColor: "var(--border-subtle)", background: "var(--surface-raised)", color: "var(--text-primary)" }}
                 onClick={() => {
+                  compareRequestSeqRef.current += 1;
+                  gitComparisonAbortRef.current?.abort();
                   setCompareView(null);
                   editorRef.current?.focus();
                 }}
@@ -3767,17 +3894,21 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
                   filePath={activeTab.path}
                   language={language}
                   headerLabel={compareView.title}
+                  presentation={isCodeWorkbench ? "editor" : "card"}
                   height="100%"
                   readOnly={!compareView.editable}
                   onChangeModified={compareView.editable ? (() => {
                     const targetTabId = activeTab.id;
                     const targetPath = activeTab.path;
                     const targetWorkspace = workingDirectory;
+                    const scmContext = compareView.scmContext;
                     return (nextValue: string) => {
+                      if (scmContext && (scmContext.scopeKey !== editorScmContextKey()
+                        || scmContext.epoch !== gitComparisonEpochRef.current || scmContext.requestSeq !== compareRequestSeqRef.current)) return;
                       const state = useAppStore.getState();
                       if (!workspaceRootsEqual(state.workingDirectory, targetWorkspace)) return;
                       const currentTab = state.editorTabs.find((tab) => tab.id === targetTabId);
-                      if (!currentTab || !editorPathsEqual(currentTab.path, targetPath, targetWorkspace)) return;
+                      if (!currentTab || currentTab.readOnly || !editorPathsEqual(currentTab.path, targetPath, targetWorkspace)) return;
                       if (currentTab.content === nextValue) return;
                       updateTabContent(currentTab.path, nextValue);
                     };

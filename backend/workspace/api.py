@@ -1572,7 +1572,8 @@ def create_workspace_router() -> APIRouter:
         file: str = Query(..., min_length=1),
         source: Literal["uncommitted", "unstaged", "staged", "branch", "commit", "head"] = Query(...),
         side: Literal["old", "new"] = Query("new"),
-        format: Literal["preview", "raw"] = Query("preview"),
+        format: Literal["preview", "raw", "text"] = Query("preview"),
+        encoding: str | None = Query(None),
         path: str = Query(""),
         base_branch: str | None = Query(None),
         commit_sha: str | None = Query(None),
@@ -1601,6 +1602,14 @@ def create_workspace_router() -> APIRouter:
         if format == "raw":
             return Response(contents, media_type=media_type_for_path(name), headers={"Cache-Control": "no-cache",
                 "Content-Disposition": "inline; filename*=UTF-8''" + quote(Path(name).name)})
+        if format == "text":
+            from .text_codec import TextCodecError, decode_text
+            try:
+                decoded = await asyncio.to_thread(decode_text, contents, encoding)
+            except TextCodecError as error:
+                raise HTTPException(422, str(error)) from error
+            return {"path": file, "name": Path(name).name, "content": decoded.content,
+                "encoding": decoded.encoding, "byte_hash": decoded.byte_hash, "size_bytes": len(contents), **identity}
         return {**await asyncio.to_thread(workspace_file_preview_payload, Path(name).name, file, contents), **identity}
 
     @router.get("/git/blame")

@@ -120,11 +120,35 @@ const WorkspaceGitPanel = ({ workingDirectory, onEditorOpened, active }: { worki
   const openReview = (file: GitFileRow) => {
     setSelected(file);
     setInlineDiff((prev) => (prev && prev.section === file.section && workspaceFilePathsEqual(prev.path, file.path, workingDirectory) ? prev : null));
-    useAppStore.getState().openGitReview({
+    const store = useAppStore.getState();
+    if (store.appMode === "code") {
+      const { fileName } = splitDisplayPath(file.path);
+      const pendingDetail = {
+        path: file.path,
+        section: file.section,
+        workspaceRoot: workingDirectory,
+        timestamp: Date.now(),
+      };
+      // Persist pending diff request before opening/mounting EditorPanel so lazy-mounted
+      // EditorPanel consumes it reliably on mount even if the CustomEvent fires first.
+      (window as unknown as {
+        __minicodePendingGitDiff?: typeof pendingDetail;
+      }).__minicodePendingGitDiff = pendingDetail;
+      if (store.rightPanelOpen && store.rightStackTab === "diff") {
+        store.setRightPanelOpen(false);
+      }
+      store.openEditorFile(file.path, fileName, { exact: true, preview: true });
+      window.dispatchEvent(new CustomEvent("editor:open-git-diff", {
+        detail: pendingDetail,
+      }));
+      onEditorOpened?.();
+      return;
+    }
+    store.openGitReview({
       path: file.path,
       section: file.section,
       workspaceRoot: workingDirectory,
-      conversationId: useAppStore.getState().conversationId,
+      conversationId: store.conversationId,
     });
   };
 
