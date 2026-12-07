@@ -20,7 +20,7 @@ from backend.llm.model_catalog import (
     scoped_custom_model_catalog,
 )
 from backend.llm.proxy_policy import normalize_provider_proxy_mode
-from backend.llm.provider_contracts import normalize_model_limit, normalize_tool_mode
+from backend.llm.provider_contracts import copy_model_info_metadata, normalize_model_limit, normalize_tool_mode
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from functools import wraps
@@ -672,7 +672,7 @@ def _coerce_reasoning_effort_levels(value: Any) -> list[str]:
 
 
 def _coerce_model_metadata(value: Any) -> dict[str, dict[str, Any]]:
-    """Keep only provider model metadata MiniCode can enforce truthfully."""
+    """Retain ModelInfo and normalize the host's existing compatibility fields."""
 
     if not isinstance(value, Mapping):
         return {}
@@ -681,7 +681,7 @@ def _coerce_model_metadata(value: Any) -> dict[str, dict[str, Any]]:
         model_id = str(raw_model_id or "").strip()
         if not model_id or not isinstance(raw_metadata, Mapping):
             continue
-        metadata: dict[str, Any] = {}
+        metadata = copy_model_info_metadata(raw_metadata)
         context_window = normalize_model_limit(
             next(
                 (
@@ -812,7 +812,9 @@ def _coerce_model_metadata(value: Any) -> dict[str, dict[str, Any]]:
             metadata["model_instructions"] = raw_metadata["model_instructions"].strip()
         if isinstance(raw_metadata.get("parallel_tool_calls"), bool):
             metadata["parallel_tool_calls"] = raw_metadata["parallel_tool_calls"]
-        if "input" in raw_metadata:
+        if "input_modalities" in raw_metadata:
+            metadata["input"] = _coerce_model_list(raw_metadata["input_modalities"])
+        elif "input" in raw_metadata:
             metadata["input"] = _coerce_model_list(raw_metadata["input"])
         if tool_mode := normalize_tool_mode(raw_metadata.get("tool_mode")):
             metadata["tool_mode"] = tool_mode
@@ -836,6 +838,20 @@ def _coerce_model_labels(value: Any) -> dict[str, str]:
     return result
 
 
+def get_declared_provider_model_metadata(
+    section: Mapping[str, Any] | None,
+    model: str,
+) -> dict[str, Any]:
+    """Resolve a declaration without replacing its native values with defaults."""
+    data = section if isinstance(section, Mapping) else {}
+    model_id = str(model or data.get("model") or "").strip()
+    catalog = _coerce_model_metadata(data.get("model_metadata"))
+    declared = catalog.get(model_id)
+    if declared is None:
+        declared = catalog.get(model_id.rsplit("/", 1)[-1])
+    return dict(declared or {})
+
+
 def get_provider_model_metadata(
     section: Mapping[str, Any] | None,
     model: str,
@@ -846,19 +862,16 @@ def get_provider_model_metadata(
 
     data = section if isinstance(section, Mapping) else {}
     model_id = str(model or data.get("model") or "").strip()
-    catalog = _coerce_model_metadata(data.get("model_metadata"))
-    declared = dict(catalog.get(model_id, {}))
-    if not declared:
-        terminal_id = model_id.rsplit("/", 1)[-1]
-        declared = dict(catalog.get(terminal_id, {}))
+    declared = get_declared_provider_model_metadata(data, model_id)
     known = responses_model_catalog_entry(model_id, custom_catalog=custom_catalog)
     from backend.llm.source_context_metadata import source_context_metadata
 
     source_context = source_context_metadata(model_id.rsplit("/", 1)[-1])
     levels = _coerce_model_list(declared.get("reasoning_effort_levels"))
-    if not levels and model_id == str(data.get("model") or "").strip():
+    declared_levels = "supported_reasoning_levels" in declared
+    if not levels and not declared_levels and model_id == str(data.get("model") or "").strip():
         levels = _coerce_model_list(data.get("reasoning_effort_levels"))
-    if not levels and known is not None and responses_model_catalog_exact(model_id, custom_catalog=custom_catalog):
+    if not levels and not declared_levels and known is not None and responses_model_catalog_exact(model_id, custom_catalog=custom_catalog):
         levels = list(known.reasoning_effort_levels)
     declared_max_context = _coerce_int(declared.get("max_context_window"), 0)
     resolution = resolve_context_window_details(
@@ -884,7 +897,7 @@ def get_provider_model_metadata(
         declared.get("default_reasoning_effort")
         or (
             known.default_reasoning_effort
-            if known is not None and responses_model_catalog_exact(model_id, custom_catalog=custom_catalog)
+            if "default_reasoning_level" not in declared and known is not None and responses_model_catalog_exact(model_id, custom_catalog=custom_catalog)
             else ""
         )
     ).strip().lower()
@@ -893,6 +906,7 @@ def get_provider_model_metadata(
         or (known.default_reasoning_summary if known is not None else "")
     ).strip().lower()
     return {
+        **copy_model_info_metadata(declared),
         "reasoning_effort_levels": levels,
         "default_reasoning_effort": default_reasoning_effort,
         "default_reasoning_summary": default_reasoning_summary,
@@ -909,7 +923,7 @@ def get_provider_model_metadata(
         "model_instructions": declared.get("model_instructions", ""),
         "parallel_tool_calls": declared.get("parallel_tool_calls"),
         "input_modalities": tuple(declared.get("input", ())),
-        "tool_mode": declared.get("tool_mode", ""),
+        "tool_mode": normalize_tool_mode(declared.get("tool_mode")),
         "context_window": resolution.tokens,
         "context_window_source": resolution.source,
         "context_window_verified": resolution.verified,

@@ -17,6 +17,34 @@ TokenNumber = int | float
 MAX_SAFE_INTEGER = 9_007_199_254_740_991
 TOOL_MODES = frozenset({"direct", "code_mode", "code_mode_only"})
 
+# protocol/src/openai_models.rs::ModelInfo (reference 37103d7f). Keep the
+# provider-owned descriptor intact while adapting its fields for this host.
+MODEL_INFO_FIELDS = frozenset({
+    "guardian", "slug", "display_name", "description", "default_reasoning_level",
+    "supported_reasoning_levels", "shell_type", "visibility", "supported_in_api",
+    "priority", "additional_speed_tiers", "service_tiers", "default_service_tier",
+    "available_access_programs", "availability_nux", "upgrade", "model_messages",
+    "include_skills_usage_instructions", "include_plugin_usage_instructions",
+    "include_apps_usage_instructions", "supports_reasoning_summary_parameter",
+    "default_reasoning_summary", "support_verbosity", "default_verbosity",
+    "apply_patch_tool_type", "web_search_tool_type", "web_search_provider",
+    "truncation_policy", "supports_image_detail_original", "context_window",
+    "max_context_window", "auto_compact_token_limit", "comp_hash",
+    "effective_context_window_percent", "experimental_supported_tools",
+    "input_modalities", "supports_search_tool", "supports_experimental_context",
+    "use_responses_lite", "supports_reasoning_effort_updates",
+    "node_repl_auto_review_required", "node_repl_disabled",
+    "auto_review_model_override", "model_specialty", "tool_mode",
+    "multi_agent_version", "multi_agent_reasoning_effort",
+})
+
+
+def copy_model_info_metadata(value: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Copy declared ModelInfo fields, including explicit null and empty values."""
+    return deepcopy({
+        key: item for key, item in (value or {}).items() if key in MODEL_INFO_FIELDS
+    })
+
 
 def normalize_tool_mode(value: Any) -> str:
     mode = str(value or "").strip().lower()
@@ -206,7 +234,7 @@ class ModelDefinition:
         result = self.to_dict()
         result.pop("headers", None)
         for key in self.extra:
-            if str(key) not in _MODEL_KNOWN_KEYS:
+            if str(key) not in _MODEL_KNOWN_KEYS and str(key) not in MODEL_INFO_FIELDS:
                 result.pop(str(key), None)
         return result
 
@@ -254,6 +282,7 @@ class ModelDefinition:
         result["supports_search_tool"] = self.supports_search_tool
         if self.model_messages is not None:
             result["model_messages"] = deepcopy(dict(self.model_messages))
+        result.update(copy_model_info_metadata(self.extra))
         return result
 
 

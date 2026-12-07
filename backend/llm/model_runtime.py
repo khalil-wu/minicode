@@ -47,6 +47,7 @@ from backend.llm.provider_contracts import (
     ProviderDefinition,
     ProviderRegistrationError,
     UnsupportedProviderCapabilityError,
+    copy_model_info_metadata,
     normalize_tool_mode,
 )
 from backend.llm.model_runtime_definitions import (
@@ -68,6 +69,7 @@ from backend.llm.model_runtime_definitions import (
     _declared_boolean,
     _declared_optional_boolean,
     _declared_finite_number,
+    _declared_model_reasoning,
     _extension_model_extra,
     _merge_headers,
     _merge_model_cost,
@@ -2070,6 +2072,7 @@ class ModelRuntime:
         defaults: ModelDefinition | None,
     ) -> ModelDefinition:
         model_id = _clean_text(definition.get("id"))
+        reasoning_metadata = _declared_model_reasoning(definition, model_id, defaults)
         api_value = definition.get("api") or provider_config.get("api") or (
             defaults.api if defaults is not None else ""
         )
@@ -2109,7 +2112,7 @@ class ModelRuntime:
                 f"Provider {provider_id}, model {model_id}: "
                 "max_tokens must not exceed context_window"
             )
-        raw_input = definition.get("input")
+        raw_input = definition.get("input_modalities", definition.get("input"))
         input_types = (
             tuple(str(item) for item in raw_input)
             if isinstance(raw_input, Sequence)
@@ -2121,13 +2124,14 @@ class ModelRuntime:
         return ModelDefinition(
             provider=provider_id,
             id=model_id,
-            name=_clean_text(definition.get("name")) or model_id,
+            name=_clean_text(definition.get("name")) or _clean_text(definition.get("display_name")) or model_id,
             api=api,
             base_url=base_url,
             reasoning=_declared_boolean(
-                definition.get("reasoning") if "reasoning" in definition else None,
+                definition.get("reasoning") if "reasoning" in definition else bool(reasoning_metadata["reasoning_effort_levels"]),
                 field=f"Provider {provider_id}, model {model_id}: reasoning",
             ),
+            **reasoning_metadata,
             thinking_level_map=(
                 dict(raw_thinking_map)
                 if isinstance(raw_thinking_map, Mapping)
@@ -2287,6 +2291,7 @@ class ModelRuntime:
                 if raw_override is not None
                 else {}
             )
+            reasoning_metadata = _declared_model_reasoning(override, model.id, model)
             thinking_level_map = model.thinking_level_map
             raw_thinking_map = override.get("thinking_level_map")
             if isinstance(raw_thinking_map, Mapping):
@@ -2294,7 +2299,7 @@ class ModelRuntime:
                     **dict(thinking_level_map or {}),
                     **dict(raw_thinking_map),
                 }
-            raw_input = override.get("input")
+            raw_input = override.get("input_modalities", override.get("input"))
             input_types = (
                 tuple(str(item) for item in raw_input)
                 if isinstance(raw_input, Sequence)
@@ -2329,6 +2334,8 @@ class ModelRuntime:
                     name=(
                         _clean_text(override.get("name"))
                         if override.get("name") is not None
+                        else _clean_text(override.get("display_name"))
+                        if override.get("display_name") is not None
                         else model.name
                     ),
                     reasoning=(
@@ -2337,8 +2344,10 @@ class ModelRuntime:
                             field=f"Provider {provider_id}, model {model.id}: override reasoning",
                         )
                         if "reasoning" in override
-                        else model.reasoning
+                        else bool(reasoning_metadata["reasoning_effort_levels"])
+                        if "supported_reasoning_levels" in override else model.reasoning
                     ),
+                    **reasoning_metadata,
                     thinking_level_map=thinking_level_map,
                     supports_custom_tools=_declared_boolean(
                         override.get("supports_custom_tools"), field=f"Model {model.id}: supports_custom_tools",
@@ -2508,6 +2517,7 @@ class ModelRuntime:
             model = _as_mapping(raw_model, description="provider model")
             model_id = _clean_text(model.get("id"))
             defaults = base_by_id.get(model_id)
+            reasoning_metadata = _declared_model_reasoning(model, model_id, defaults)
             api = (
                 _normalize_api(model.get("api"))
                 if model.get("api")
@@ -2518,7 +2528,7 @@ class ModelRuntime:
                 or provider_base_url
                 or (defaults.base_url if defaults is not None else "")
             )
-            raw_input = model.get("input")
+            raw_input = model.get("input_modalities", model.get("input"))
             input_types = (
                 tuple(_clean_text(item) for item in raw_input if _clean_text(item))
                 if isinstance(raw_input, Sequence)
@@ -2614,11 +2624,11 @@ class ModelRuntime:
                 ModelDefinition(
                     provider=provider_id,
                     id=model_id,
-                    name=_clean_text(model.get("name")) or model_id,
+                    name=_clean_text(model.get("name")) or _clean_text(model.get("display_name")) or model_id,
                     api=api,
                     base_url=base_url,
                     reasoning=_declared_boolean(
-                        model.get("reasoning") if "reasoning" in model else None,
+                        model.get("reasoning") if "reasoning" in model else bool(reasoning_metadata["reasoning_effort_levels"]),
                         field=f"Provider {provider_id}, model {model_id}: reasoning",
                     ),
                     thinking_level_map=(
@@ -2638,21 +2648,7 @@ class ModelRuntime:
                     max_output_tokens=max_tokens,
                     max_output_tokens_source=max_output_tokens_source,
                     max_output_tokens_verified=max_output_tokens_verified,
-                    reasoning_effort_levels=(
-                        defaults.reasoning_effort_levels
-                        if defaults is not None
-                        else ()
-                    ),
-                    default_reasoning_effort=(
-                        defaults.default_reasoning_effort
-                        if defaults is not None
-                        else ""
-                    ),
-                    default_reasoning_summary=(
-                        defaults.default_reasoning_summary
-                        if defaults is not None
-                        else ""
-                    ),
+                    **reasoning_metadata,
                     supports_custom_tools=_declared_boolean(
                         model.get("supports_custom_tools"), field=f"Model {model_id}: supports_custom_tools",
                         default=defaults.supports_custom_tools if defaults is not None else False,
@@ -3841,6 +3837,7 @@ class ModelRuntime:
             wire_map = reasoning_effort_wire_map(model.id if model is not None else "")
         return {
             "provider_id": clean_id,
+            "model_metadata": {model.id: copy_model_info_metadata(model.extra)} if model is not None else {},
             "display_name": (_clean_text(extension.get("name")) or _clean_text(config.get("name"))
                              or _clean_text(base.get("name")) or clean_id),
             "base_url": (_clean_text(extension.get("base_url")) or _clean_text(config.get("base_url"))

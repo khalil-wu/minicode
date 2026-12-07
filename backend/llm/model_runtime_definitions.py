@@ -27,6 +27,7 @@ from backend.config import (
     STATE_ROOT,
     get_provider_model_metadata,
 )
+from backend.config_helpers import get_declared_provider_model_metadata
 from backend.llm.model_selection import REASONING_LEVEL_ORDER
 from backend.llm.reasoning_effort import reasoning_effort_wire_map
 from backend.llm.provider_models import ProviderModelsStorage
@@ -36,6 +37,7 @@ from backend.llm.provider_contracts import (
     ProviderRegistrationError,
     TokenNumber,
     UnsupportedProviderCapabilityError,
+    copy_model_info_metadata,
     normalize_tool_mode,
 )
 
@@ -212,11 +214,35 @@ _MODEL_KNOWN_KEYS = frozenset(
 def _extension_model_extra(model: Mapping[str, Any]) -> dict[str, Any]:
     if model.get("model_messages") is not None and not isinstance(model["model_messages"], Mapping):
         raise ProviderRegistrationError("model_messages must be an object")
-    return {
-        str(key): value
-        for key, value in model.items()
-        if str(key) not in _MODEL_KNOWN_KEYS and str(key) not in {"source_model_metadata", "used_fallback_model_metadata"}
+    extra = {
+        str(key): value for key, value in model.items()
+        if str(key) not in _MODEL_KNOWN_KEYS
+        and str(key) not in {"source_model_metadata", "used_fallback_model_metadata"}
     }
+    extra.update(copy_model_info_metadata(model))
+    return extra
+
+
+def _declared_model_reasoning(
+    model: Mapping[str, Any], model_id: str, defaults: ModelDefinition | None = None,
+) -> dict[str, Any]:
+    """Adapt declared native reasoning fields through the settings resolver."""
+    metadata = get_declared_provider_model_metadata({"model_metadata": {model_id: model}}, model_id)
+    fields = {
+        "reasoning_effort_levels": ("reasoning_effort_levels", "supported_reasoning_efforts",
+                                    "supported_reasoning_levels", "supportedReasoningEfforts"),
+        "default_reasoning_effort": ("default_reasoning_effort", "defaultReasoningEffort",
+                                     "default_reasoning_level", "defaultReasoningLevel"),
+        "default_reasoning_summary": ("default_reasoning_summary", "defaultReasoningSummary"),
+    }
+    result: dict[str, Any] = {}
+    for key, names in fields.items():
+        if any(name in model for name in names):
+            value = metadata.get(key)
+            result[key] = tuple(value or ()) if key == "reasoning_effort_levels" else value or ""
+        else:
+            result[key] = getattr(defaults, key, () if key == "reasoning_effort_levels" else "")
+    return result
 
 
 def _clean_text(value: Any) -> str:
@@ -1031,6 +1057,7 @@ def _base_model(
     from backend.llm.model_metadata import source_guardian_model_metadata, source_model_metadata_source
 
     metadata = get_provider_model_metadata(settings, model_id)
+    declared = get_declared_provider_model_metadata(settings, model_id)
     try:
         configured_thinking_budget = int(settings.get("thinking_budget") or 0)
     except (TypeError, ValueError):
@@ -1038,7 +1065,7 @@ def _base_model(
     return ModelDefinition(
         provider=provider_id,
         id=model_id,
-        name=model_id,
+        name=str(declared.get("display_name", model_id)),
         api=api,
         base_url=base_url,
         # Anthropic exposes extended thinking through a token budget, not
@@ -1083,7 +1110,11 @@ def _base_model(
         truncation_policy=metadata["truncation_policy"],
         supports_image_detail_original=metadata["supports_image_detail_original"],
         supports_search_tool=metadata["supports_search_tool"],
-        extra={**source_guardian_model_metadata(model_id), **({"model_messages": metadata["model_messages"]} if metadata["model_messages"] is not None else {})},
+        extra={
+            **source_guardian_model_metadata(model_id),
+            **({"model_messages": metadata["model_messages"]} if metadata["model_messages"] is not None else {}),
+            **copy_model_info_metadata(declared),
+        },
         source_model_metadata=source_model_metadata_source(model_id),
         supports_hosted_web_search=metadata["supports_hosted_web_search"],
         responses_websocket=metadata["responses_websocket"],
