@@ -17,7 +17,7 @@ const threadMenuShortcut = (binding: string[] | undefined, defaultBinding: strin
 
 export const ConversationMenuSurface = ({
   anchor, position, menuId, conversationId, conversationType, environment, archived, canCopy,
-  pinned = false, currentProject = "", projectOptions = [], onPin, onProjectChange,
+  pinned = false, hasUnreadTurn = false, currentProject = "", projectOptions = [], onPin, onReadState, onProjectChange,
   onRename, onCopy, onCopyLink, onCopyMarkdown, onFork, onDelete, onArchive, onClose,
 }: ConversationMenuProps) => {
   const { t: tr, locale } = useI18n();
@@ -41,11 +41,17 @@ export const ConversationMenuSurface = ({
       ...(!archived ? [
         { label: tr("重命名"), icon: threadMenuIcon("rename"), shortcut: threadMenuShortcut(shortcutBindings.renameThread, "Mod+Alt+R", "R"), onClick: onRename },
         {
-          label: pinned ? (isEn ? "Unpin chat" : "取消置顶聊天") : (isEn ? "Pin chat" : "置顶聊天"),
+          label: pinned ? (isEn ? "Unpin" : "取消置顶") : (isEn ? "Pin" : "置顶"),
           icon: threadMenuIcon(pinned ? "unpin" : "pin"),
           shortcut: threadMenuShortcut(shortcutBindings.toggleThreadPin, "Mod+Alt+P", "P"),
           onClick: onPin,
         },
+        ...(onReadState ? [{
+          label: tr(hasUnreadTurn ? "标记为已读" : "标记为未读"),
+          icon: threadMenuIcon("read"),
+          shortcut: threadMenuShortcut(shortcutBindings.markThreadUnread, "", "U"),
+          onClick: onReadState,
+        }] : []),
         ...(canOpenWindow ? [{
           label: tr("在新窗口中打开"),
           icon: threadMenuIcon("new-window"),

@@ -50,7 +50,7 @@ const menuFor = (region: HTMLElement) => {
 it("pins the captured background task only after authoritative inventory and unpins back to its project", async () => {
   show();
   menuFor(screen.getByRole("region", { name: "工作区 A" }));
-  fireEvent.click(screen.getByRole("menuitem", { name: "固定", exact: true }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "置顶", exact: true }));
   await waitFor(() => expect(send).toHaveBeenCalledWith({ type: "conversation.pin.set", conversation_id: "task", pinned: true }, "conversation.pin.set", expect.anything()));
   expect(screen.queryByRole("region", { name: "已固定" })).toBeNull();
   publish({ revision: 2, pinned: true, pinned_at: "2026-10-14T02:00:00Z" });
@@ -58,7 +58,9 @@ it("pins the captured background task only after authoritative inventory and unp
   expect(within(pinned).getByText("Actual task")).toBeTruthy();
   expect(within(screen.getByRole("region", { name: "最近" })).queryByText("Actual task")).toBeNull();
   expect(within(screen.getByRole("region", { name: "工作区 A" })).queryByText("Actual task")).toBeNull();
-  fireEvent.click(within(pinned).getByRole("button", { name: "取消固定", exact: true }));
+  menuFor(pinned);
+  fireEvent.click(screen.getByRole("menuitem", { name: "取消置顶", exact: true }));
+  await waitFor(() => expect(send).toHaveBeenCalledWith({ type: "conversation.pin.set", conversation_id: "task", pinned: false }, "conversation.pin.set", expect.anything()));
   publish({ revision: 3, pinned: false });
   expect(screen.queryByRole("region", { name: "已固定" })).toBeNull();
   expect(within(screen.getByRole("region", { name: "工作区 A" })).getByText("Actual task")).toBeTruthy();
@@ -66,21 +68,26 @@ it("pins the captured background task only after authoritative inventory and unp
   expect(useAppStore.getState().conversationId).toBe("reader");
 });
 
-it("projects real unread metadata and clears it when the user opens that row", async () => {
+it("sets read and unread state through the background row menu using the current receipt", async () => {
+  publish({ read_state: { firstUnread: null, revision: "read-1" } });
   show();
   menuFor(screen.getByRole("region", { name: "工作区 A" }));
   fireEvent.click(screen.getByRole("menuitem", { name: "标记为未读", exact: true }));
-  await waitFor(() => expect(send).toHaveBeenCalledWith({ type: "conversation.read_state.set", conversation_id: "task", has_unread_turn: true, expected_revision: "initial:task" }, "conversation.read_state.set"));
-  publish({ revision: 2, has_unread_turn: true });
+  await waitFor(() => expect(send).toHaveBeenCalledWith({ type: "conversation.read_state.set", conversation_id: "task", has_unread_turn: true, expected_revision: "read-1" }, "conversation.read_state.set"));
+  expect(screen.queryByLabelText("未读")).toBeNull();
+  publish({ revision: 2, has_unread_turn: true, read_state: { firstUnread: { type: "threadStart" }, revision: "unread-2" } });
   const project = screen.getByRole("region", { name: "工作区 A" });
   expect(within(project).getByLabelText("未读")).toBeTruthy();
   menuFor(project);
   expect(screen.getByRole("menuitem", { name: "标记为已读", exact: true })).toBeTruthy();
+  publish({ revision: 3, has_unread_turn: true, read_state: { firstUnread: { type: "threadStart" }, revision: "unread-3" } });
+  expect(useAppStore.getState().conversations.find(item => item.id === "task")?.readState?.revision).toBe("unread-3");
   fireEvent.click(screen.getByRole("menuitem", { name: "标记为已读", exact: true }));
-  await waitFor(() => expect(send).toHaveBeenCalledWith({ type: "conversation.read_state.set", conversation_id: "task", has_unread_turn: false, expected_revision: "initial:task" }, "conversation.read_state.set"));
-  publish({ revision: 3, has_unread_turn: true });
-  fireEvent.click(within(project).getByRole("button", { name: "Actual task", exact: true }));
-  expect(send).toHaveBeenLastCalledWith({ type: "conversation.read_state.set", conversation_id: "task", has_unread_turn: false, expected_revision: "initial:task" }, "conversation.read_state.set");
+  await waitFor(() => expect(send).toHaveBeenCalledWith({ type: "conversation.read_state.set", conversation_id: "task", has_unread_turn: false, expected_revision: "unread-3" }, "conversation.read_state.set"));
+  expect(useAppStore.getState()).toMatchObject({ conversationId: "reader", draft: "Original reader draft" });
+  expect(within(project).getByLabelText("未读")).toBeTruthy();
+  publish({ revision: 4, read_state: { firstUnread: null, revision: "read-4" } });
+  expect(within(project).queryByLabelText("未读")).toBeNull();
 });
 
 it.each([false, true])("keeps the unread background task pinnable with pinned=%s", async pinned => {
@@ -166,7 +173,7 @@ it("opens a background conversation's real context menu at the pointer without s
   const menu = screen.getByRole("menu", { name: "会话操作" });
   expect(menu.style.left).toBe("180px");
   expect(menu.style.top).toBe("90px");
-  fireEvent.click(screen.getByRole("menuitem", { name: "固定", exact: true }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "置顶", exact: true }));
   await waitFor(() => expect(send).toHaveBeenCalledWith({ type: "conversation.pin.set", conversation_id: "task", pinned: true },
     "conversation.pin.set", expect.anything()));
   expect(useAppStore.getState()).toMatchObject({ conversationId: "reader", workingDirectory: "C:/B", draft: "Original reader draft" });
