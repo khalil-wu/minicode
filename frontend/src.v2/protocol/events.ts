@@ -127,9 +127,6 @@ export type {
   PingCommand,
   ReadArtifactCommand,
   ConversationCreateCommand,
-  ConversationCloneCommand,
-  ConversationMergeCommand,
-  ConversationExportCommand,
   ConversationSwitchCommand,
   ConversationClearCommand,
   ConversationTruncateCommand,
@@ -932,9 +929,6 @@ import type {
   PingCommand,
   ReadArtifactCommand,
   ConversationCreateCommand,
-  ConversationCloneCommand,
-  ConversationMergeCommand,
-  ConversationExportCommand,
   ConversationSwitchCommand,
   ConversationClearCommand,
   ConversationTruncateCommand,
@@ -1108,9 +1102,6 @@ type ClientCommandPayload =
   | RunCheckpointListCommand
   | ReadArtifactCommand
   | ConversationCreateCommand
-  | ConversationCloneCommand
-  | ConversationMergeCommand
-  | ConversationExportCommand
   | ConversationSwitchCommand
   | ConversationClearCommand
   | ConversationTruncateCommand
@@ -1332,9 +1323,6 @@ export const CLIENT_COMMAND_TYPES: ReadonlySet<ClientCommandType> = new Set<Clie
   "approval.file_diff",
   // Conversation lifecycle
   "conversation.create",
-  "conversation.clone",
-  "conversation.merge",
-  "conversation.export",
   "conversation.switch",
   "conversation.list",
   "conversation.clear",

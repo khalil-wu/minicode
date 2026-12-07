@@ -57,9 +57,6 @@ export type ConversationClientCommandType =
   | "read_artifact"
   // Conversation lifecycle
   | "conversation.create"
-  | "conversation.clone"
-  | "conversation.merge"
-  | "conversation.export"
   | "conversation.switch"
   | "conversation.list"
   | "conversation.clear"
@@ -598,26 +595,6 @@ export interface ConversationTruncateCommand {
   conversation_id: string;
   truncate_before_message_id: string;
   retained_message_ids?: string[];
-}
-
-export interface ConversationCloneCommand {
-  type: "conversation.clone";
-  conversation_id: string;
-  title?: string;
-  activate?: boolean;
-  attach_to_source?: boolean;
-}
-
-export interface ConversationMergeCommand {
-  type: "conversation.merge";
-  conversation_id: string;
-  target_conversation_id?: string;
-}
-
-export interface ConversationExportCommand {
-  type: "conversation.export";
-  conversation_id: string;
-  include_descendants?: boolean;
 }
 
 /**

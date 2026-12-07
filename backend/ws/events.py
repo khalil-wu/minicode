@@ -273,9 +273,6 @@ ClientCommandType = Literal[
     "approval.file_diff",
     # Conversation lifecycle
     "conversation.create",
-    "conversation.clone",
-    "conversation.merge",
-    "conversation.export",
     "conversation.switch",
     "conversation.list",
     "conversation.clear",
