@@ -68,10 +68,10 @@ it("routes every global rail destination without borrowing the owner, expanding 
   act(() => useAppStore.setState({ skillsMarketplaceTab: "skills", skillsMarketplaceReturnTarget: "settings" }));
   fireEvent.click(within(rail).getByRole("button", { name: "插件" }));
   expect(useAppStore.getState()).toMatchObject({ skillsMarketplaceOpen: true, skillsMarketplaceTab: "plugins", skillsMarketplaceReturnTarget: "app" });
-  fireEvent.click(within(rail).getByRole("button", { name: "探索" }));
-  fireEvent.click(screen.getByRole("menuitem", { name: "模型与账号" }));
+  openProfile();
+  fireEvent.click(screen.getByRole("menuitem", { name: "模型与账号", exact: true }));
   expect(useAppStore.getState()).toMatchObject({ modelsOpen: true, settingsOpen: false, skillsMarketplaceOpen: false });
-  expect(within(rail).getByRole("button", { name: "探索" }).getAttribute("aria-current")).toBe("page");
+  expect(within(rail).getByRole("button", { name: "探索" }).getAttribute("aria-current")).toBeNull();
   fireEvent.click(within(rail).getByRole("button", { name: "探索" }));
   fireEvent.click(screen.getByRole("menuitem", { name: "项目", exact: true }));
   expect(useAppStore.getState()).toMatchObject({ projectsOpen: true, skillsMarketplaceOpen: false, leftSidebarWidth: 0 });
@@ -131,12 +131,14 @@ it("shows the configured Settings shortcut and updates it while the profile is o
 
 it("shows and hides the pet from actual native window state rather than the saved visible preference alone", async () => {
   render(<NavigationRail />); openProfile();
-  fireEvent.click(await screen.findByRole("menuitem", { name: "显示虚拟宠物" }));
+  const showItem = await screen.findByRole("menuitem", { name: "显示智能伙伴" });
+  expect(showItem.textContent).toContain(formatShortcutForDisplay(["Alt+Space"]));
+  fireEvent.click(showItem);
   expect(fixture.update).toHaveBeenCalledExactlyOnceWith({ petVisible: true });
   openProfile();
-  fireEvent.click(await screen.findByRole("menuitem", { name: "隐藏虚拟宠物" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "隐藏智能伙伴" }));
   expect(fixture.update).toHaveBeenNthCalledWith(2, { petVisible: false });
-  openProfile(); expect(await screen.findByRole("menuitem", { name: "显示虚拟宠物" })).toBeTruthy();
+  openProfile(); expect(await screen.findByRole("menuitem", { name: "显示智能伙伴" })).toBeTruthy();
   expect(useAppStore.getState()).toMatchObject({ conversationId: "original-owner", draft: "Original chat draft", leftSidebarWidth: 0 });
 });
 
@@ -147,20 +149,20 @@ it("lets actual pet state events win over a late initial read and keeps updates 
   const view = render(<NavigationRail />);
   act(() => publish({ ...state, miniOpen: true }));
   await act(async () => finish(old));
-  openProfile(); expect(screen.getByRole("menuitem", { name: "隐藏虚拟宠物" })).toBeTruthy();
-  fireEvent.keyDown(screen.getByRole("menuitem", { name: "隐藏虚拟宠物" }), { key: "Escape" });
+  openProfile(); expect(screen.getByRole("menuitem", { name: "隐藏智能伙伴" })).toBeTruthy();
+  fireEvent.keyDown(screen.getByRole("menuitem", { name: "隐藏智能伙伴" }), { key: "Escape" });
   act(() => publish({ ...state, miniOpen: false, petVisible: false }));
-  openProfile(); expect(screen.getByRole("menuitem", { name: "显示虚拟宠物" })).toBeTruthy();
+  openProfile(); expect(screen.getByRole("menuitem", { name: "显示智能伙伴" })).toBeTruthy();
   view.unmount(); expect(listeners.size).toBe(0);
 });
 
 it("reports a native pet update error without claiming the pet became visible", async () => {
   fixture.update.mockRejectedValueOnce(new Error("Native pet fixture could not show"));
   render(<NavigationRail />); openProfile();
-  fireEvent.click(await screen.findByRole("menuitem", { name: "显示虚拟宠物" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "显示智能伙伴" }));
   await waitFor(() => expect(fixture.toast).toHaveBeenCalledWith("Error: Native pet fixture could not show", "error"));
-  openProfile(); expect(screen.getByRole("menuitem", { name: "显示虚拟宠物" })).toBeTruthy();
-  expect(screen.queryByRole("menuitem", { name: "隐藏虚拟宠物" })).toBeNull();
+  openProfile(); expect(screen.getByRole("menuitem", { name: "显示智能伙伴" })).toBeTruthy();
+  expect(screen.queryByRole("menuitem", { name: "隐藏智能伙伴" })).toBeNull();
 });
 
 it("keeps activeRailDestinationId on settings or settings-entered plugins and only switches on direct rail click", () => {
@@ -177,7 +179,7 @@ it("keeps activeRailDestinationId on settings or settings-entered plugins and on
 
   act(() => useAppStore.setState({ settingsOpen: true }));
   expect(home.getAttribute("aria-current")).toBeNull();
-  expect(home.querySelector("svg")?.getAttribute("data-source-icon")).toBe("home-light-20");
+  expect(home.querySelector("svg")?.getAttribute("data-source-icon")).toBe("home-fill-light-20");
   expect(settings.getAttribute("aria-current")).toBe("page");
   expect(settings.getAttribute("data-active")).toBe("true");
   expect(plugins.getAttribute("aria-current")).toBeNull();

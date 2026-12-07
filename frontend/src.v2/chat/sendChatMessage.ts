@@ -75,6 +75,9 @@ export interface SendChatMessageOptions {
   onConversationCreated?: (conversationId: string) => void;
 }
 
+const PENDING_INPUT_TTL_MS = 120_000;
+const MAX_PENDING_INPUTS = 128;
+
 const pendingInputs = new Map<string, Parameters<typeof appendLocalUserTurn>[0] & {
   workspaceRoot: string;
   queueUpdate?: UserMessageQueueUpdatedEvent;
@@ -82,10 +85,57 @@ const pendingInputs = new Map<string, Parameters<typeof appendLocalUserTurn>[0] 
   onRejected?: (reason: string) => void;
   onModelAccepted?: () => void;
 }>();
+const pendingInputTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
-export const resetPendingUserMessagesForTests = () => pendingInputs.clear();
+const clearPendingInput = (commandId: string): void => {
+  const timer = pendingInputTimers.get(commandId);
+  if (timer !== undefined) {
+    clearTimeout(timer);
+    pendingInputTimers.delete(commandId);
+  }
+  pendingInputs.delete(commandId);
+};
+
+const schedulePendingInputExpiry = (commandId: string, ttlMs = PENDING_INPUT_TTL_MS): void => {
+  const existing = pendingInputTimers.get(commandId);
+  if (existing !== undefined) clearTimeout(existing);
+  const timer = setTimeout(() => {
+    pendingInputTimers.delete(commandId);
+    pendingInputs.delete(commandId);
+  }, ttlMs);
+  (timer as unknown as { unref?: () => void })?.unref?.();
+  pendingInputTimers.set(commandId, timer);
+};
+
+const registerPendingInput = (
+  commandId: string,
+  entry: Parameters<typeof appendLocalUserTurn>[0] & {
+    workspaceRoot: string;
+    queueUpdate?: UserMessageQueueUpdatedEvent;
+    onAdmission?: SendChatMessageOptions["onAdmission"];
+    onRejected?: (reason: string) => void;
+    onModelAccepted?: () => void;
+  },
+): void => {
+  clearPendingInput(commandId);
+  while (pendingInputs.size >= MAX_PENDING_INPUTS) {
+    const oldestKey = pendingInputs.keys().next().value;
+    if (!oldestKey) break;
+    clearPendingInput(oldestKey);
+  }
+  pendingInputs.set(commandId, entry);
+  schedulePendingInputExpiry(commandId);
+};
+
+export const resetPendingUserMessagesForTests = () => {
+  for (const timer of pendingInputTimers.values()) clearTimeout(timer);
+  pendingInputTimers.clear();
+  pendingInputs.clear();
+};
 export const discardPendingUserMessagesForConversation = (conversationId: string): void => {
-  for (const [id, input] of pendingInputs) if (input.conversationId === conversationId) pendingInputs.delete(id);
+  for (const [id, input] of pendingInputs) {
+    if (input.conversationId === conversationId) clearPendingInput(id);
+  }
 };
 export const isConversationMessageAwaitingReceipt = (conversationId: string): boolean =>
   [...pendingInputs].some(([id, input]) => input.conversationId === conversationId && clientCommandIsAwaitingReceipt(id));
@@ -314,9 +364,32 @@ const appendLocalUserTurn = ({
 
 const conversationSwitchBlockReason = (conversationId?: string): string | null => {
   const state = useAppStore.getState();
-  return state.pendingConversationSwitchId && !conversationId
-    ? translateApp("正在切换会话，请等待加载完成后发送。")
-    : null;
+  if (!state.pendingConversationSwitchId) return null;
+  if (!conversationId || conversationId === state.pendingConversationSwitchId) {
+    return translateApp("正在切换会话，请等待加载完成后发送。");
+  }
+  return null;
+};
+
+const getPreSendGuardReason = (
+  conversationId: string | undefined,
+  options?: { allowWhileStreaming?: boolean; isRetry?: boolean },
+): string | null => {
+  const switchReason = conversationSwitchBlockReason(conversationId);
+  if (switchReason) return switchReason;
+  const state = useAppStore.getState();
+  if (!state.composerDraftsReady) return translateApp("正在恢复输入草稿，请等待完成后发送。");
+  const targetConversationId = conversationId ?? state.conversationId
+    ?? (state.activeConversationDraftId ? undefined : state.runtimeSession?.active_conversation_id ?? undefined);
+  if (targetConversationId && isComposerConversationDeleted(targetConversationId)) {
+    return "";
+  }
+  const lostWorktreeReason = getLostWorktreeBlockReason(targetConversationId);
+  if (lostWorktreeReason) return lostWorktreeReason;
+  if (!options?.allowWhileStreaming && !options?.isRetry) {
+    return getChatSendBlockReason(conversationId);
+  }
+  return null;
 };
 
 export const getChatSendBlockReason = (conversationId?: string): string | null => {
@@ -366,9 +439,13 @@ export const sendChatMessage = (options: SendChatMessageOptions): boolean | Prom
   options.signal?.throwIfAborted();
   if (options.active?.() === false) return false;
   if (options.queuedEdit && !options.queuedEdit.completed) return submitQueuedMessageEdit(options);
-  const switchReason = conversationSwitchBlockReason(options.conversationId);
-  if (switchReason) {
-    pushToast(switchReason, "warning");
+  const isRetryEntry = Boolean(options.retryFromMessageId?.trim());
+  const preSendReason = getPreSendGuardReason(options.conversationId, {
+    allowWhileStreaming: options.allowWhileStreaming,
+    isRetry: isRetryEntry,
+  });
+  if (preSendReason !== null) {
+    if (preSendReason) pushToast(preSendReason, "warning");
     return false;
   }
   const before = useAppStore.getState();
@@ -558,11 +635,12 @@ const dispatchChatMessage = ({
   const contentForBackend = contextRefs.some(ref => ref.kind === "diff_comment") ? submittedContent : submittedContent.trim();
   const contentForDisplay = (displayContent ?? backendContent ?? "").trim();
 
-  if (!state.composerDraftsReady) {
-    pushToast(translateApp("正在恢复输入草稿，请等待完成后发送。"), "warning");
+  const isRetry = Boolean(retryFromMessageId?.trim());
+  const guardReason = getPreSendGuardReason(conversationId, { allowWhileStreaming, isRetry });
+  if (guardReason !== null) {
+    if (guardReason) pushToast(guardReason, "warning");
     return false;
   }
-  const isRetry = Boolean(retryFromMessageId?.trim());
   const targetStreaming = conversationId
     ? conversationId === state.conversationId
       ? state.isStreaming
@@ -577,13 +655,6 @@ const dispatchChatMessage = ({
         .filter((item): item is MessageAttachmentRef => item != null && isAttachmentRef(item)))
     .map(durableAttachmentRef);
   const transportAttachments = attachments.map(attachmentTransportRef);
-  if (!allowWhileStreaming && !isRetry) {
-    const reason = getChatSendBlockReason(conversationId);
-    if (reason) {
-      pushToast(reason, "warning");
-      return false;
-    }
-  }
 
   const ws = transport ?? getWebSocket();
   if (!ws) {
@@ -721,7 +792,7 @@ const dispatchChatMessage = ({
   }
 
   try {
-    if (awaitAdmission || (isRetry && !skipLocalAppend)) pendingInputs.set(command.client_command_id!, {
+    if (awaitAdmission || (isRetry && !skipLocalAppend)) registerPendingInput(command.client_command_id!, {
       content: contentForDisplay, backendContent: contentForBackend, quotedMessage, codeReview, asyncRequestId,
       conversationId: targetConversationId, contextRefs, attachmentRefs: displayAttachmentRefs,
       assistantMessageId, userMessageId, userMessageFormat, retryFromMessageId, queued: isRetry ? false : queued,
@@ -742,18 +813,28 @@ const dispatchChatMessage = ({
         handleUserMessageAdmission(event);
         if (commandResultSucceeded(event) && (event.data?.admitted === true || event.data?.queued === true
           || event.data?.native_completion === "completed")) {
+          clearPendingInput(command.client_command_id);
           acceptInput(event);
           return true;
         }
         const cancelled = event.data?.cancelled === true;
         if (event.data?.native_completion === "unknown"
           || (!cancelled && commandResultSucceeded(event) && event.data?.admitted !== false)) {
-          if (modelAccepted) return true;
+          if (modelAccepted) {
+            clearPendingInput(command.client_command_id);
+            return true;
+          }
+          if (!useAppStore.getState().isConnected) {
+            clearPendingInput(command.client_command_id);
+          } else {
+            schedulePendingInputExpiry(command.client_command_id);
+          }
           pushToast(received ? translateApp("消息已保存，准入结果尚未确认；等待会话恢复原记录。")
             : locallySubmitted && !skipLocalAppend ? translateApp("消息接收尚未确认，原消息已保留在会话中。请先核对会话再重试。")
               : translateApp("消息接收尚未确认，输入已保留。请先核对会话再重试。"), "warning", 6000);
           return false;
         }
+        clearPendingInput(command.client_command_id);
         const reason = event.message || (cancelled ? translateApp("用户已取消本次发送，输入已保留。") : translateApp("消息未被后端接收，输入已保留。"));
         rejectInput(reason);
         const current = useAppStore.getState();
@@ -761,7 +842,7 @@ const dispatchChatMessage = ({
           ? current.conversationId || undefined
           : typeof event.data?.conversation_id === "string" ? event.data.conversation_id : targetConversationId;
         updateUserDeliveryStatus(owner || targetConversationId || current.conversationId || undefined, userMessageId, "failed");
-        if (current.getVisibleMessages(owner || undefined).some(message => message.id === assistantMessageId)) {
+        if (assistantMessageId && current.getVisibleMessages(owner || undefined).some(message => message.id === assistantMessageId)) {
           current.finishStreaming(owner || undefined, undefined, cancelled ? "interrupted" : "failed", assistantMessageId,
             reason, true, undefined, cancelled ? String(event.data?.reason || "user_interrupted") : "admission_rejected");
         } else if (!cancelled && received && !skipLocalAppend && !isRetry) {
@@ -772,11 +853,21 @@ const dispatchChatMessage = ({
         }
         return false;
       }, error => {
-        if (modelAccepted) return true;
-        if (!received && (error instanceof CommandNotSentError || error instanceof CommandRejectedError)) {
+        if (modelAccepted) {
+          clearPendingInput(command.client_command_id);
+          return true;
+        }
+        if (error instanceof CommandNotSentError || error instanceof CommandRejectedError) {
+          clearPendingInput(command.client_command_id);
           rejectInput(error.message);
-          pendingInputs.delete(command.client_command_id);
           updateUserDeliveryStatus(targetConversationId || undefined, userMessageId, "failed");
+        } else if (!useAppStore.getState().isConnected) {
+          clearPendingInput(command.client_command_id);
+        } else {
+          // A local wait timeout is neither a transport rejection nor a model
+          // admission result. Keep the original owner until its late receipt
+          // arrives so that it can settle the retained draft exactly once.
+          schedulePendingInputExpiry(command.client_command_id);
         }
         const unconfirmed = locallySubmitted && !skipLocalAppend ? translateApp("消息接收尚未确认，原消息已保留在会话中。重连后请先核对会话再重试。")
           : translateApp("消息接收尚未确认，输入已保留。重连后请先核对会话再重试。");
@@ -791,13 +882,14 @@ const dispatchChatMessage = ({
     onSubmitted?.();
     return true;
   } catch (err) {
-    pendingInputs.delete(command.client_command_id!);
-    updateUserDeliveryStatus(targetConversationId || undefined, userMessageId, "failed");
-    if (!isRetry) useAppStore.getState().removeEmptyStreamingAssistant(conversationId, assistantMessageId);
-    if (!queued && !isRetry) {
-      useAppStore.getState().finishStreaming(conversationId, undefined, "failed");
-    }
+    clearPendingInput(command.client_command_id!);
     const message = normalizeAgentErrorMessage(err instanceof Error ? err.message : translateApp("消息发送失败。"));
+    const ownerForCleanup = targetConversationId || conversationId || undefined;
+    updateUserDeliveryStatus(ownerForCleanup, userMessageId, "failed");
+    if (!isRetry) useAppStore.getState().removeEmptyStreamingAssistant(ownerForCleanup, assistantMessageId);
+    if (!queued && !isRetry && assistantMessageId) {
+      useAppStore.getState().finishStreaming(ownerForCleanup, undefined, "failed", assistantMessageId, message);
+    }
     addSystemNotice(translateApp("错误：{message}", { message }), targetConversationId);
     pushToast(message, "error");
     return false;
@@ -841,9 +933,10 @@ export const capturePendingUserMessageStart = (conversationId: string, assistant
 
 export const captureCommittedUserMessage = (conversationId: string, userMessageId: string): void => {
   for (const [commandId, input] of pendingInputs) {
-    if (input.userMessageId !== userMessageId || input.conversationId !== conversationId) continue;
+    if (input.userMessageId !== userMessageId || (input.conversationId && input.conversationId !== conversationId)) continue;
+    if (!input.conversationId && conversationId) input.conversationId = conversationId;
     notifyClientCommandReceived(commandId);
-    updateUserDeliveryStatus(conversationId, userMessageId, "sent");
+    updateUserDeliveryStatus(conversationId || input.conversationId || undefined, userMessageId, "sent");
     input.onModelAccepted?.();
     return;
   }
@@ -856,7 +949,7 @@ export const capturePendingUserMessageReceipt = (commandId: string, accepted: bo
   if (!input) return;
   updateUserDeliveryStatus(input.conversationId, input.userMessageId, accepted ? "sent" : "failed");
   if (accepted) return;
-  pendingInputs.delete(commandId);
+  clearPendingInput(commandId);
   if (input.queued) useAppStore.setState(state => updateMessagesForConversation(state, input.conversationId, messages => messages.map(message =>
     (message.id === input.userMessageId || message.id === input.assistantMessageId) && message.queueState === "queued"
       ? { ...message, queueState: undefined, queueMessageId: undefined, queuePosition: undefined, queuePaused: undefined } : message)));
@@ -901,7 +994,7 @@ export const handleUserMessageAdmission = (event: CommandResultEvent & { client_
     if (event.data?.native_completion !== "unknown" && (event.data?.cancelled === true
       || event.data?.native_completion === "completed" || event.data?.native_completion === "refused"
       || event.data?.admitted === false || !commandResultSucceeded(event))) {
-      pendingInputs.delete(id);
+      clearPendingInput(id);
       updateUserDeliveryStatus(
         typeof event.data?.conversation_id === "string" ? event.data.conversation_id : input.conversationId || undefined,
         input.userMessageId,
@@ -925,7 +1018,7 @@ export const handleUserMessageAdmission = (event: CommandResultEvent & { client_
     }
     return;
   }
-  pendingInputs.delete(id);
+  clearPendingInput(id);
   const owner = typeof event.data?.conversation_id === "string" ? event.data.conversation_id : input.conversationId || "";
   updateUserDeliveryStatus(owner || input.conversationId || undefined, input.userMessageId, "sent");
   input.onAdmission?.(event);

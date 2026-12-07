@@ -1530,22 +1530,31 @@ describe("Composer goal bar", () => {
     }
   });
 
-  it("W11UI-11: shows persistent Full Access warning banner and persists 30-day snooze", () => {
-    localStorage.removeItem("minicode.composer.fullAccessWarningSnoozedUntil");
-    useAppStore.setState({ permissionMode: "bypass", isConnected: true, conversationId: "conv-safety" });
-    const view = render(<Composer />);
-    const banner = screen.getByTestId("full-access-warning-banner");
-    expect(banner.textContent).toContain("Full Access 已开启");
-
-    fireEvent.click(screen.getByRole("button", { name: /30 天内不再提示/ }));
+  it("W11UI-11: indicates Full Access on the footer permission control without rendering a persistent red banner above Composer", async () => {
+    const { FooterRow: RealFooterRow } = await vi.importActual<typeof import("./FooterRow")>("./FooterRow");
+    useAppStore.setState({
+      permissionMode: "bypass",
+      isConnected: true,
+      conversationId: "conv-safety",
+      runtimeCapabilities: { permission: { available_modes: ["confirm", "auto", "bypass"] } },
+    });
+    render(
+      <>
+        <Composer />
+        <RealFooterRow
+          sendState="idle"
+          submitting={false}
+          isStopping={false}
+          onSend={() => {}}
+          onStop={() => {}}
+        />
+      </>,
+    );
     expect(screen.queryByTestId("full-access-warning-banner")).toBeNull();
-    expect(Number(localStorage.getItem("minicode.composer.fullAccessWarningSnoozedUntil"))).toBeGreaterThan(Date.now());
-
-    // Re-mounting while snoozed stays hidden
-    view.unmount();
-    render(<Composer />);
-    expect(screen.queryByTestId("full-access-warning-banner")).toBeNull();
-    localStorage.removeItem("minicode.composer.fullAccessWarningSnoozedUntil");
+    expect(document.querySelector(".composer-full-access-warning-banner")).toBeNull();
+    const permBtn = screen.getByRole("button", { name: "更改权限" });
+    expect(permBtn.getAttribute("data-warning")).toBe("true");
+    expect(permBtn.textContent).toContain("完全访问");
   });
 
   it("W7FE1-03: mirrors conversation submissions to workspace history so new chats can recall prior workspace prompts", async () => {

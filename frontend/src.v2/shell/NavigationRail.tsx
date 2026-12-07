@@ -1,11 +1,10 @@
-import { Check, Cpu, GitPullRequest, Layers, Pin, Settings } from "../lib/icons";
+import { Check, Layers, Pin, Settings } from "../lib/icons";
 import { useI18n } from "../i18n";
 import { CalendarCheck, CalendarCheckFill, Folder, House, HouseOutline, MoreHorizontal, Plugin, PluginFill } from "../lib/codex-source-icons";
 import { MenuSourceIcon } from "../lib/menu-source-icons";
 import { useEffect, useRef, useState } from "react";
 import { useAppStore } from "../stores";
 import { visitNavigationRoot } from "../lib/page-navigation";
-import { openCodeReview } from "../lib/code-review-navigation";
 import { openSettings, publishSettingsDeepLink } from "../lib/settings-navigation";
 import { useStandaloneRouteStore } from "../lib/standalone-routes";
 import { markAllAutomationsRead, useAutomationsReadAt, useAutomationsUnreadCount } from "../lib/automations-navigation";
@@ -14,11 +13,11 @@ import { desktop, type DesktopPetState } from "../desktop/runtime";
 import { pushToast } from "../overlays/ToastContainer";
 import { ProfileAccountMenu } from "./AccountMenu";
 import "./ShellMenus.css";
+import "./NavigationRail.css";
 
 export function NavigationRail({ onExpandSidebar }: { onExpandSidebar?: () => void }) {
   const { t: tr, locale } = useI18n();
   const isEn = locale === "en-US";
-  const activeRoot = useAppStore(state => state.pageNavigation.activeRoot);
   const appMode = useAppStore(state => state.appMode);
   const settingsOpen = useAppStore(state => state.settingsOpen);
   const modelsOpen = useAppStore(state => state.modelsOpen);
@@ -32,16 +31,22 @@ export function NavigationRail({ onExpandSidebar }: { onExpandSidebar?: () => vo
   );
   const hasScheduledTaskUnread = latestScheduledTaskRunMs > automationsReadAt;
   const hasUnreadAutomations = explicitAutomationUnread > 0 || hasScheduledTaskUnread;
+  const activeRoot = useAppStore(state => state.pageNavigation.activeRoot);
   const railDestination = settingsOpen
     ? null
     : modelsOpen
-      ? "models"
+      ? null
       : activeRoot === "home" && appMode === "code"
         ? null
         : activeRoot;
-  const HomeIcon = railDestination === "home" ? House : HouseOutline;
-  const AutomationsIcon = railDestination === "automations" ? CalendarCheckFill : CalendarCheck;
-  const PluginsIcon = railDestination === "plugins" ? PluginFill : Plugin;
+  const glyphDestination = railDestination ?? (
+    settingsOpen
+      ? (activeRoot === "automations" || activeRoot === "plugins" || activeRoot === "projects" ? activeRoot : "home")
+      : null
+  );
+  const HomeIcon = glyphDestination === "home" ? House : HouseOutline;
+  const AutomationsIcon = glyphDestination === "automations" ? CalendarCheckFill : CalendarCheck;
+  const PluginsIcon = glyphDestination === "plugins" ? PluginFill : Plugin;
   const [moreMenu, setMoreMenu] = useState<{ x: number; y: number } | null>(null);
   const [automationsMenu, setAutomationsMenu] = useState<{ x: number; y: number } | null>(null);
   const [settingsMenu, setSettingsMenu] = useState<{ x: number; y: number } | null>(null);
@@ -49,6 +54,7 @@ export function NavigationRail({ onExpandSidebar }: { onExpandSidebar?: () => vo
   const pinnedMcpApps = useAppStore((state) => state.workbenchPreferences.pinnedMcpApps);
   const setWorkbenchPreferences = useAppStore((state) => state.setWorkbenchPreferences);
   const activeStandaloneRoute = useStandaloneRouteStore((state) => state.activeRoute);
+  const moreTrigger = useRef<HTMLButtonElement>(null);
   const profileTrigger = useRef<HTMLButtonElement>(null);
   const pets = desktop()?.pets;
   const [petState, setPetState] = useState<DesktopPetState>();
@@ -72,12 +78,13 @@ export function NavigationRail({ onExpandSidebar }: { onExpandSidebar?: () => vo
     onExpandSidebar?.();
   }}>
     <div className="mc-navigation-rail-main">
-      <button type="button" title={tr("首页")} aria-label={tr("首页")} aria-current={railDestination === "home" ? "page" : undefined} onClick={() => visitNavigationRoot("home")}><HomeIcon size={20} /></button>
+      <button type="button" title={tr("首页")} aria-label={tr("首页")} aria-current={railDestination === "home" ? "page" : undefined} data-active={glyphDestination === "home" ? "true" : undefined} onClick={() => visitNavigationRoot("home")}><HomeIcon size={20} /></button>
       <button
         type="button"
         title={tr("定时任务")}
         aria-label={tr("定时任务")}
         aria-current={railDestination === "automations" ? "page" : undefined}
+        data-active={glyphDestination === "automations" ? "true" : undefined}
         data-unread={hasUnreadAutomations ? "true" : undefined}
         onClick={() => visitNavigationRoot("automations")}
         onContextMenu={(event) => {
@@ -104,7 +111,7 @@ export function NavigationRail({ onExpandSidebar }: { onExpandSidebar?: () => vo
           ]}
         />
       )}
-      <button type="button" title={tr("插件")} aria-label={tr("插件")} aria-current={railDestination === "plugins" ? "page" : undefined} onClick={() => visitNavigationRoot("plugins")}><PluginsIcon size={20} /></button>
+      <button type="button" title={tr("插件")} aria-label={tr("插件")} aria-current={railDestination === "plugins" ? "page" : undefined} data-active={glyphDestination === "plugins" ? "true" : undefined} onClick={() => visitNavigationRoot("plugins")}><PluginsIcon size={20} /></button>
       {pinnedMcpApps.map((pinned) => {
         const isCurrent = activeStandaloneRoute?.kind === "mcp-app"
           && activeStandaloneRoute.server === pinned.server
@@ -162,12 +169,37 @@ export function NavigationRail({ onExpandSidebar }: { onExpandSidebar?: () => vo
         />
       )}
       <div className="mc-navigation-rail-more">
-        <button type="button" title={tr("探索")} aria-label={tr("探索")} aria-current={railDestination === "projects" || railDestination === "models" ? "page" : undefined} aria-haspopup="menu" aria-expanded={Boolean(moreMenu)} onClick={(event) => { const bounds = event.currentTarget.getBoundingClientRect(); setSettingsMenu(null); setMoreMenu(moreMenu ? null : { x: bounds.right + 4, y: bounds.top }); }}><MoreHorizontal size={20} /></button>
-        {moreMenu && <ContextMenu position={moreMenu} onClose={() => setMoreMenu(null)} items={[
-          { label: tr("项目"), icon: <Folder size={15} />, onClick: () => visitNavigationRoot("projects") },
-          { label: tr("代码审查"), icon: <GitPullRequest size={15} />, onClick: () => openCodeReview() },
-          { label: tr("模型与账号"), icon: <Cpu size={16} />, onClick: () => visitNavigationRoot("models") },
-        ]} />}
+        <button
+          ref={moreTrigger}
+          type="button"
+          title={tr("探索")}
+          aria-label={tr("探索")}
+          aria-current={railDestination === "projects" ? "page" : undefined}
+          data-active={glyphDestination === "projects" ? "true" : undefined}
+          aria-haspopup="menu"
+          aria-expanded={Boolean(moreMenu)}
+          onClick={(event) => {
+            event.stopPropagation();
+            const bounds = event.currentTarget.getBoundingClientRect();
+            setSettingsMenu(null);
+            setAutomationsMenu(null);
+            setPinnedAppMenu(null);
+            setMoreMenu(moreMenu ? null : { x: bounds.right + 4, y: bounds.top });
+          }}
+        ><MoreHorizontal size={20} /></button>
+        {moreMenu && <ContextMenu
+          className="mc-rail-explore-menu"
+          ariaLabel={tr("探索")}
+          position={moreMenu}
+          anchor={moreTrigger.current ?? undefined}
+          returnFocusTo={moreTrigger.current ?? undefined}
+          side="right"
+          align="start"
+          onClose={() => setMoreMenu(null)}
+          items={[
+            { label: tr("项目"), icon: <Folder size={15} />, onClick: () => visitNavigationRoot("projects") },
+          ]}
+        />}
       </div>
     </div>
     <button

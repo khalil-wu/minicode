@@ -1,12 +1,19 @@
-import { useI18n } from "../i18n";
+import { useI18n, translateApp } from "../i18n";
 import { useEffect, useRef } from "react";
-import { Pencil } from "../lib/icons";
+import { AppWindow, Folder, Globe, Pencil } from "../lib/icons";
 import { PromptSourceIcon } from "../lib/prompt-source-icons";
 import { useAppStore } from "../stores";
 import { MenuOverlay, type ComposerMenuLeadingItem } from "./MenuOverlay";
 import type { InlineComposerReference } from "./composer-references";
 import type { ComposerSuggestionSource } from "./RichComposerEditor";
 import type { PluginContextRef } from "../stores/types";
+
+const RecordSkillIcon = () => (
+  <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+    <circle cx="8" cy="8" r="6" stroke="currentColor" strokeWidth="1.4" />
+    <circle cx="8" cy="8" r="2.8" fill="currentColor" />
+  </svg>
+);
 
 // Codex context-action:record-audio uses wavelength-light-20 (hyKV.C).
 const RecordAudioIcon = () => (
@@ -19,8 +26,36 @@ const RecordAudioIcon = () => (
   </svg>
 );
 
+function startRecordSkillDraft(workspaceRoot: string, locale: string) {
+  const state = useAppStore.getState();
+  const prompt = locale === "en-US"
+    ? "$skill-creator Help me record and package a reusable skill workflow step by step."
+    : "$skill-creator 请帮我逐步录制并封装一个可复用的技能工作流。";
+  state.startConversationDraft({
+    forceNew: true,
+    workspaceRoot: workspaceRoot || undefined,
+    bindWorkspace: Boolean(workspaceRoot),
+    appMode: state.appMode,
+  });
+  state.setDraft(prompt);
+  useAppStore.setState({
+    settingsOpen: false,
+    skillsMarketplaceOpen: false,
+    skillsMarketplaceReturnTarget: "app",
+    skillsMarketplaceReturnSettingsTab: null,
+  });
+  const chat = state.panelSlots.find((slot) => slot.kind === "chat");
+  if (chat) {
+    const maximized = state.panelSlots.find((slot) => slot.maximized && slot.id !== chat.id);
+    if (maximized) state.togglePanelMaximized(maximized.id);
+    state.focusPanel(chat.id);
+  } else {
+    state.addPanel({ id: "main-chat", kind: "chat", label: translateApp("对话") });
+  }
+  window.requestAnimationFrame(() => window.dispatchEvent(new Event("composer:focus")));
+}
 
-export function ComposerAddMenu({ workspaceRoot, planMode, planAvailable, showGoal, goalAvailable, onFiles, onSketch, onRecordAudio, onRemoteFiles, onCaptureAppshot, onReferenceThread, onGoal, onPlan, onPlugin, onClose,
+export function ComposerAddMenu({ workspaceRoot, planMode, planAvailable, showGoal, goalAvailable, onFiles, onRecordAudio, onSketch, onRemoteFiles, onCaptureAppshot, onRecordSkill, onWorkInProject, onGoal, onPlan, onPlugin, onClose,
   query = "", source, composing = false, ownerKey, placement = "above", onSelectContext, onClearSuggestion, onSourceChange }: {
   workspaceRoot: string;
   planMode: boolean;
@@ -28,11 +63,12 @@ export function ComposerAddMenu({ workspaceRoot, planMode, planAvailable, showGo
   showGoal: boolean;
   goalAvailable: boolean;
   onFiles: () => void;
-  onSketch?: () => void;
   onRecordAudio?: () => void;
+  onSketch?: () => void;
   onRemoteFiles?: () => void;
   onCaptureAppshot?: () => void;
-  onReferenceThread?: () => void;
+  onRecordSkill?: () => void;
+  onWorkInProject?: () => void;
   onGoal: () => void;
   onPlan: () => void;
   onPlugin: (reference: PluginContextRef) => void;
@@ -71,28 +107,40 @@ export function ComposerAddMenu({ workspaceRoot, planMode, planAvailable, showGo
     onClearSuggestion?.();
     if (close(true)) action();
   };
+  const hasQuery = Boolean(query.trim());
   const leadingItems: ComposerMenuLeadingItem[] = source ? [] : [
     { type: "action", key: "context-action:pick-local-files", id: "files", label: tr("文件和文件夹"),
-      searchTerms: ["files", "folders"], icon: <PromptSourceIcon icon="paperclip" />, action: onFiles },
+      searchTerms: ["files", "folders", "文件", "文件夹"], icon: <PromptSourceIcon icon="paperclip" />, action: onFiles },
     ...onRecordAudio ? [{ type: "action" as const, key: "context-action:record-audio", id: "audio", label: isEn ? "Audio" : "音频",
       detail: isEn ? "Record and send audio" : "录制并发送音频",
       searchTerms: ["audio", "record", "dictate", "音频", "录制", "录音"], icon: <RecordAudioIcon />, action: onRecordAudio }] : [],
     ...onRemoteFiles ? [{ type: "action" as const, key: "context-action:pick-remote-files", id: "remote-files", label: tr("添加远程文件"),
-      searchTerms: ["remote files"], icon: <PromptSourceIcon icon="paperclip" />, action: onRemoteFiles }] : [],
-    ...onCaptureAppshot ? [{ type: "action" as const, key: "context-action:capture-appshot", id: "appshot",
-      label: isEn ? "Capture App Snapshot (Appshot)" : "截取应用窗口快照 (Appshot)",
-      detail: isEn ? "Attach frontmost window context and screenshot" : "截取前台应用窗口上下文与截图",
-      searchTerms: ["appshot", "screenshot", "window", "capture", "应用快照", "截屏"],
-      icon: <PromptSourceIcon icon="paperclip" />, action: onCaptureAppshot }] : [],
-    ...onReferenceThread ? [{ type: "action" as const, key: "composer.referenceThread", id: "reference-thread",
-      label: isEn ? "Reference another chat" : "引用其他对话",
-      detail: isEn ? "Attach another thread as cross-chat context" : "将其他对话作为跨对话上下文引用",
-      searchTerms: ["thread", "chat", "reference", "conversation", "引用", "对话"],
-      icon: <PromptSourceIcon icon="paperclip" />, action: onReferenceThread }] : [],
-    ...showGoal ? [{ type: "action" as const, key: "command:goal", id: "goal", label: tr("目标"), detail: tr("设置持续追求的目标"),
-      searchTerms: ["goal"], icon: <PromptSourceIcon icon="target" />, disabled: !goalAvailable, action: onGoal }] : [],
-    { type: "action", key: "command:plan", id: "plan", label: tr("计划模式"), detail: planMode ? tr("关闭计划模式") : tr("开启计划模式"),
-      searchTerms: ["plan"], icon: <PromptSourceIcon icon="lightbulb" />, disabled: !planAvailable, action: onPlan },
+      searchTerms: ["remote files", "远程文件"], icon: <Globe size={15} />, action: onRemoteFiles }] : [],
+    { type: "action", key: "context-action:capture-appshot", id: "appshot",
+      label: isEn ? "Attach app snapshot" : "附加应用快照",
+      detail: hasQuery ? (isEn ? "Attach frontmost window screenshot" : "截取前台应用窗口上下文与截图") : undefined,
+      searchTerms: ["appshot", "screenshot", "window", "capture", "应用快照", "附加应用快照", "截屏"],
+      icon: <AppWindow size={15} />,
+      disabled: !onCaptureAppshot,
+      action: () => { onCaptureAppshot?.(); } },
+    { type: "action", key: "composer.workInProject", id: "work-in-project",
+      label: isEn ? "Work in a project" : "在项目中使用 Work",
+      detail: isEn ? "Choose a project for a new chat" : "为新聊天选择项目",
+      searchTerms: ["project", "work", "workspace", "项目", "选择项目", "在项目中使用"],
+      icon: <Folder size={15} />,
+      action: onWorkInProject ?? (() => { window.dispatchEvent(new CustomEvent("composer:open-project-picker")); }) },
+    ...showGoal ? [{ type: "action" as const, key: "command:goal", id: "goal", label: tr("目标"),
+      detail: isEn ? "Set an ongoing goal" : "设置要持续追求的目标",
+      searchTerms: ["goal", "目标"], icon: <PromptSourceIcon icon="target" />, disabled: !goalAvailable, action: onGoal }] : [],
+    { type: "action", key: "command:plan", id: "plan", label: tr("计划模式"),
+      detail: planMode ? tr("关闭计划模式") : tr("开启计划模式"),
+      searchTerms: ["plan", "计划", "计划模式"], icon: <PromptSourceIcon icon="lightbulb" />, disabled: !planAvailable, action: onPlan },
+    { type: "action", key: "composer.recordSkill", id: "record-skill",
+      label: isEn ? "Record skill" : "录制技能",
+      detail: hasQuery ? (isEn ? "Record and package a reusable skill workflow" : "录制并封装可复用的技能工作流") : undefined,
+      searchTerms: ["record", "skill", "workflow", "录制", "技能", "录制技能"],
+      icon: <RecordSkillIcon />,
+      action: onRecordSkill ?? (() => startRecordSkillDraft(workspaceRoot, locale)) },
     ...onSketch ? [{ type: "action" as const, key: "command:sketch", id: "sketch",
       label: isEn ? "Sketch" : "绘图",
       detail: isEn ? "Draw a sketch" : "绘制草图",

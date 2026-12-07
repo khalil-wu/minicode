@@ -1,10 +1,8 @@
 import { useI18n } from "../i18n";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { Check, Folder, FolderPlus, GitBranch, Laptop, LoaderCircle, MoreHorizontal, Search, X } from "../lib/icons";
+import { Check, Folder, FolderPlus, GitBranch, Laptop, LoaderCircle, Search, X } from "../lib/icons";
 import { openWorkspaceGitView } from "../shell/codeSidebarStore";
-import { openSettings } from "../lib/settings-navigation";
-import { openCodeReview } from "../lib/code-review-navigation";
 import { Tip } from "../components/Tooltip";
 import { useAppStore } from "../stores";
 import * as workspaceFolder from "../workspace/openWorkspaceFolder";
@@ -18,6 +16,15 @@ import { commandResultSucceeded, LONG_COMMAND_RESULT_TIMEOUT_MS, sendClientComma
 import { toBackendPermissionMode } from "../protocol/permissions";
 import { fetchWorkspaceGitWorktree, switchWorkspaceGitWorktree, type WorkspaceGitWorktreeResponse } from "../protocol/workspace";
 import { pushToast } from "../overlays/ToastContainer";
+import { getDraftExtendedOptions, readSelectedLocalEnvironment, setDraftExtendedOptions } from "../stores/conversation-drafts";
+import {
+  clearConsumedIncludeUncommitted,
+  getDraftMemoryOverride,
+  PENDING_DRAFT_SLOT_ID,
+  readSelectedIncludeUncommitted,
+  recordMaterializedConversationMemoryState,
+  writeSelectedIncludeUncommitted,
+} from "./composerDraftOptionsState";
 
 const projectName = (root: string) => workspaceDisplayName(canonicalWorkspacePath(root));
 type ProjectMenuPosition = { left: number; top: number; minWidth: number; maxWidth: number; maxHeight: number; side: "top" | "bottom" };
@@ -49,15 +56,14 @@ export function ProjectScopePicker({ variant = "composer" }: ProjectScopePickerP
   const workspaceRoot = conversation?.executionCwd && !conversation.workspaceRoot && !conversation.worktreePath ? "" : workingDirectory;
   const [open, setOpen] = useState(false);
   const [targetOpen, setTargetOpen] = useState(false);
-  const [moreOpen, setMoreOpen] = useState(false);
-  const moreTriggerRef = useRef<HTMLButtonElement>(null);
-  const moreMenuRef = useRef<HTMLDivElement>(null);
-  const moreMenuId = useId();
   const [targetLoading, setTargetLoading] = useState(false);
   const [targetBusyStage, setTargetBusyStage] = useState<string | null>(null);
   const [targetError, setTargetError] = useState<string>("");
   const [worktreeInfo, setWorktreeInfo] = useState<WorkspaceGitWorktreeResponse | null>(null);
   const [selectedBaseBranch, setSelectedBaseBranch] = useState<string>("");
+  const [includeUncommitted, setIncludeUncommitted] = useState<boolean>(() =>
+    readSelectedIncludeUncommitted(workspaceRoot, draftId),
+  );
   const targetTriggerRef = useRef<HTMLButtonElement | null>(null);
   const targetMenuRef = useRef<HTMLDivElement | null>(null);
   const [targetPos, setTargetPos] = useState<{ left: number; top: number } | null>(null);
@@ -87,6 +93,7 @@ export function ProjectScopePicker({ variant = "composer" }: ProjectScopePickerP
   useEffect(() => { setOpen(false); setTargetOpen(false); setTargetError(""); }, [workspaceRoot, draftId, conversation?.id, visible]);
   useEffect(() => {
     if (!targetOpen || !visible || !workspaceRoot) return;
+    setIncludeUncommitted(readSelectedIncludeUncommitted(workspaceRoot, draftId));
     let cancelled = false;
     setTargetLoading(true);
     setTargetError("");
@@ -296,6 +303,21 @@ export function ProjectScopePicker({ variant = "composer" }: ProjectScopePickerP
     setTargetBusyStage(isEn ? "Preparing isolated worktree…" : "正在创建隔离 Worktree…");
     try {
       const state = useAppStore.getState();
+      const draftExt = getDraftExtendedOptions(state.activeConversationDraftId) ?? getDraftExtendedOptions(PENDING_DRAFT_SLOT_ID);
+      const draftOverride = getDraftMemoryOverride(state.activeConversationDraftId);
+      const effectiveIncludeUncommitted = includeUncommitted || readSelectedIncludeUncommitted(workspaceRoot, state.activeConversationDraftId);
+      const selectedEnv = draftExt?.environmentName || readSelectedLocalEnvironment(workspaceRoot);
+      const effectiveMemoryMode = draftExt?.ephemeral
+        ? "disabled"
+        : draftExt?.memoryMode
+          ?? (typeof draftOverride?.generateMemories === "boolean"
+            ? (draftOverride.generateMemories ? "enabled" : "disabled")
+            : undefined);
+      const effectiveUseMemories = draftExt?.ephemeral
+        ? false
+        : typeof draftExt?.useMemories === "boolean"
+          ? draftExt.useMemories
+          : draftOverride?.useMemories;
       const result = await sendClientCommandAwaitResult(
         {
           type: "conversation.create",
@@ -304,6 +326,10 @@ export function ProjectScopePicker({ variant = "composer" }: ProjectScopePickerP
           workspace_root: workspaceRoot,
           permission_mode: toBackendPermissionMode(state.permissionMode),
           ...(selectedBaseBranch ? { base_branch: selectedBaseBranch } : {}),
+          ...(effectiveIncludeUncommitted ? { include_uncommitted: true } : {}),
+          ...(selectedEnv ? { environment_name: selectedEnv } : {}),
+          ...(effectiveMemoryMode ? { memory_mode: effectiveMemoryMode } : {}),
+          ...(typeof effectiveUseMemories === "boolean" ? { use_memories: effectiveUseMemories } : {}),
         },
         "conversation.create",
         { timeoutMs: LONG_COMMAND_RESULT_TIMEOUT_MS, silent: true },
@@ -311,6 +337,14 @@ export function ProjectScopePicker({ variant = "composer" }: ProjectScopePickerP
       if (!commandResultSucceeded(result)) {
         throw new Error(result.message || (isEn ? "Worktree setup failed" : "创建隔离 Worktree 失败"));
       }
+      const createdConvId = typeof result.data?.conversation_id === "string" ? result.data.conversation_id : "";
+      if (createdConvId && (effectiveMemoryMode || typeof effectiveUseMemories === "boolean")) {
+        recordMaterializedConversationMemoryState(createdConvId, {
+          memoryMode: effectiveMemoryMode,
+          useMemories: effectiveUseMemories,
+        });
+      }
+      clearConsumedIncludeUncommitted(workspaceRoot);
       setTargetOpen(false);
       pushToast(isEn ? "Isolated worktree ready" : "已切换到新隔离 Worktree", "success");
     } catch (reason) {
@@ -451,6 +485,43 @@ export function ProjectScopePicker({ variant = "composer" }: ProjectScopePickerP
           </select>
         </label>
       )}
+      {!conversationId && (
+        <label
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: "6px",
+            fontSize: "12px",
+            color: "var(--text-primary)",
+            padding: "2px 4px",
+            cursor: targetBusyStage ? "default" : "pointer",
+          }}
+        >
+          <input
+            type="checkbox"
+            data-testid="project-scope-include-uncommitted"
+            aria-label={isEn ? "Include uncommitted changes" : "包含未提交更改"}
+            checked={includeUncommitted}
+            disabled={Boolean(targetBusyStage)}
+            onChange={(event) => {
+              const checked = event.target.checked;
+              setIncludeUncommitted(checked);
+              writeSelectedIncludeUncommitted(workspaceRoot, checked);
+              const state = useAppStore.getState();
+              const targetDraftId = state.activeConversationDraftId
+                ?? (typeof state.startConversationDraft === "function"
+                  ? state.startConversationDraft({
+                      bindWorkspace: true,
+                      workspaceRoot,
+                      appMode: state.appMode,
+                    })
+                  : PENDING_DRAFT_SLOT_ID);
+              setDraftExtendedOptions(targetDraftId, { includeUncommitted: checked });
+            }}
+          />
+          <span>{isEn ? "Include uncommitted changes" : "包含未提交更改"}</span>
+        </label>
+      )}
       {targetLoading && (
         <div role="status" style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "11px", color: "var(--text-muted)", padding: "2px 4px" }}>
           <LoaderCircle size={12} className="animate-spin" aria-hidden="true" />
@@ -511,24 +582,6 @@ export function ProjectScopePicker({ variant = "composer" }: ProjectScopePickerP
     document.body,
   ) : null;
 
-  useEffect(() => {
-    if (!moreOpen || !visible) return;
-    const onOutside = (event: MouseEvent) => {
-      if (event.target instanceof Node && !moreTriggerRef.current?.contains(event.target) && !moreMenuRef.current?.contains(event.target)) {
-        setMoreOpen(false);
-      }
-    };
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setMoreOpen(false);
-    };
-    document.addEventListener("mousedown", onOutside);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", onOutside);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [moreOpen, visible]);
-
   const canSwitchTarget = Boolean(workspaceRoot);
   const locationLabel = localCoworkHome ? tr("此计算机") : worktree ? tr("工作树") : tr("本地");
   const location = localDesktop && (localCoworkHome || workspaceRoot)
@@ -581,62 +634,6 @@ export function ProjectScopePicker({ variant = "composer" }: ProjectScopePickerP
       {targetDropdown}
     </div>
     {!localCoworkHome && location}
-    {branch && <button type="button" className="composer-scope-branch" aria-label={tr("查看分支 {branch}", { branch })} title={branch} onClick={() => openWorkspaceGitView()}><GitBranch size={16} /><span>{branch}</span></button>}
-    <button
-      ref={moreTriggerRef}
-      type="button"
-      className="composer-scope-more"
-      data-testid="composer-scope-more"
-      aria-label={isEn ? "More workspace actions" : "更多工作区操作"}
-      aria-haspopup="menu"
-      aria-expanded={moreOpen && visible}
-      aria-controls={moreOpen && visible ? moreMenuId : undefined}
-      title={isEn ? "Worktrees, environments, and code review" : "工作树、本地环境与代码审查"}
-      onClick={() => { setOpen(false); setTargetOpen(false); setMoreOpen((v) => !v); }}
-    >
-      <MoreHorizontal size={15} aria-hidden="true" />
-    </button>
-    {moreOpen && visible && moreTriggerRef.current && createPortal(
-      <div
-        ref={moreMenuRef}
-        id={moreMenuId}
-        role="menu"
-        className="mc-dropdown-menu composer-project-menu"
-        style={{
-          position: "fixed",
-          left: Math.max(8, Math.min(window.innerWidth - 220, moreTriggerRef.current.getBoundingClientRect().right - 208)),
-          top: Math.max(8, moreTriggerRef.current.getBoundingClientRect().bottom + 6),
-          minWidth: 208,
-        }}
-      >
-        {canSwitchTarget && (
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => { setMoreOpen(false); setTargetOpen(true); }}
-          >
-            <GitBranch size={15} aria-hidden="true" />
-            <span>{isEn ? "Worktree / target…" : "切换 Worktree / 目标…"}</span>
-          </button>
-        )}
-        <button
-          type="button"
-          role="menuitem"
-          onClick={() => { setMoreOpen(false); openSettings("workspaceGit"); }}
-        >
-          <Laptop size={15} aria-hidden="true" />
-          <span>{isEn ? "Local environments" : "本地环境设置"}</span>
-        </button>
-        <button
-          type="button"
-          role="menuitem"
-          onClick={() => { setMoreOpen(false); openCodeReview(); }}
-        >
-          <Folder size={15} aria-hidden="true" />
-          <span>{isEn ? "Open Code Review" : "打开代码审查工作区"}</span>
-        </button>
-      </div>,
-      document.body,
-    )}
+    {!localCoworkHome && branch && <button type="button" className="composer-scope-branch" aria-label={tr("查看分支 {branch}", { branch })} title={branch} onClick={() => openWorkspaceGitView()}><GitBranch size={16} /><span>{branch}</span></button>}
   </div>;
 }

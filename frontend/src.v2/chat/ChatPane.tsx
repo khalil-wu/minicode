@@ -1,11 +1,7 @@
 import { useI18n } from "../i18n";
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { AlertTriangle, Archive, FolderOpen, LoaderCircle, RefreshCw, Settings, Sparkles, Trash2, X } from "../lib/icons";
-import { openSettings } from "../lib/settings-navigation";
+import { AlertTriangle, Archive, FolderOpen, LoaderCircle, RefreshCw, Trash2 } from "../lib/icons";
 import { listWorkspaceTree } from "../protocol/workspace";
-import { useCachedOfficialAgentSelection } from "../hooks/useOfficialAgentSelection";
-import { useOfficialAccounts } from "../hooks/useOfficialAccounts";
-import { isOfficialAccountReady } from "../protocol/official-agents";
 import { MessageList, type MessageListHandle } from "./MessageList";
 import { OrdinaryVisualizationSurface } from "./visualizations/OrdinaryVisualizationSurface";
 import { Composer } from "../composer/Composer";
@@ -100,15 +96,8 @@ export const ChatPane = memo(function ChatPane({ active = true }: { active?: boo
   const conversationId = useAppStore((state) => state.conversationId);
   const workingDirectory = useAppStore((state) => state.workingDirectory);
   const isConnected = useAppStore((state) => state.isConnected);
-  const currentModel = useAppStore((state) => state.currentModel);
-  const availableModels = useAppStore((state) => state.availableModels);
-  const draftOfficialAccount = useAppStore((state) => state.activeConversationDraftId ? state.conversationDrafts[state.activeConversationDraftId]?.officialAccount : undefined);
-  const cachedOfficialSelection = useCachedOfficialAgentSelection(conversationId);
-  const officialAccounts = useOfficialAccounts(Boolean(isConnected && !currentModel.trim() && availableModels.length === 0));
-  const hasReadyOfficialAccount = (officialAccounts.connections ?? []).some(isOfficialAccountReady);
   const [missingDirError, setMissingDirError] = useState<string | null>(null);
   const [dirCheckTick, setDirCheckTick] = useState(0);
-  const [noModelBannerDismissed, setNoModelBannerDismissed] = useState(false);
   const pendingConversationSwitchId = useAppStore((state) => state.pendingConversationSwitchId);
   const floating = useAppStore((state) => state.rightPanelExpanded && state.rightPanelOpen);
   useEffect(() => { if (messageContainerRef.current) messageContainerRef.current.inert = floating; }, [floating]);
@@ -167,19 +156,6 @@ export const ChatPane = memo(function ChatPane({ active = true }: { active?: boo
     && state.conversationMessages[state.pendingConversationSwitchId]?.length));
   const switchPreviewId = !archivedPreview && !pendingDraftMessage && hasCachedTarget ? pendingConversationSwitchId ?? undefined : undefined;
   const previewConversationId = archivedPreview ? archivedPreview.id : switchPreviewId;
-  const shouldShowNoModelBanner = Boolean(
-    !previewConversationId
-    && !archivedPreview
-    && isConnected
-    && !isHydrating
-    && !noModelBannerDismissed
-    && !currentModel.trim()
-    && availableModels.length === 0
-    && !hasReadyOfficialAccount
-    && !draftOfficialAccount
-    && !cachedOfficialSelection?.binding
-    && !officialAccounts.loading,
-  );
   useLayoutEffect(() => {
     const host = composerRegionEl?.closest<HTMLElement>(".workbench-stage")
       ?? (typeof document !== "undefined" ? document.documentElement : null);
@@ -444,50 +420,6 @@ export const ChatPane = memo(function ChatPane({ active = true }: { active?: boo
                 >
                   <FolderOpen size={12} aria-hidden="true" />
                   <span>{isEn ? "Switch folder" : "切换目录"}</span>
-                </button>
-              </span>
-            </div>
-          )}
-          {shouldShowNoModelBanner && (
-            <div
-              role="status"
-              data-testid="no-model-onboarding-banner"
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                gap: 8,
-                padding: "8px 12px",
-                borderBottom: "1px solid var(--border-subtle)",
-                background: "var(--surface-elevated)",
-                fontSize: 12,
-                color: "var(--text-primary)",
-              }}
-            >
-              <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                <Sparkles size={14} style={{ color: "var(--accent-primary)", flexShrink: 0 }} aria-hidden="true" />
-                <span>
-                  {isEn
-                    ? "No API model or subscription account is configured yet. Configure a model to start chatting."
-                    : "尚未配置可用模型或官方订阅账号，配置完成后即可开始对话。"}
-                </span>
-              </span>
-              <span style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
-                <button
-                  type="button"
-                  className="chat-archived-banner-btn chat-archived-banner-btn-primary"
-                  onClick={() => openSettings("provider")}
-                >
-                  <Settings size={12} aria-hidden="true" />
-                  <span>{isEn ? "Configure models" : "配置模型与账号"}</span>
-                </button>
-                <button
-                  type="button"
-                  className="chat-archived-banner-btn"
-                  aria-label={isEn ? "Dismiss onboarding notice" : "关闭模型引导提示"}
-                  onClick={() => setNoModelBannerDismissed(true)}
-                >
-                  <X size={12} aria-hidden="true" />
                 </button>
               </span>
             </div>

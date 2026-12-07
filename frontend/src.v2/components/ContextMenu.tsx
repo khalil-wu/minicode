@@ -20,6 +20,7 @@ export interface ContextMenuItem {
   disabled?: boolean;
   danger?: boolean;
   separator?: boolean;
+  sectionHeader?: boolean;
   onClick?: () => void;
   submenu?: ContextMenuItem[];
   submenuClassName?: string;
@@ -211,6 +212,12 @@ function MenuSurface({ items, position, anchor, trigger, side, align = "end", al
         separators += 1;
         return { item, key: item.id ?? `sep:${separators}` };
       }
+      if (item.sectionHeader) {
+        const base = item.id ?? `hdr:${item.label}`;
+        const nextCount = (counts.get(base) ?? 0) + 1;
+        counts.set(base, nextCount);
+        return { item, key: item.id ?? `${base}:${nextCount}` };
+      }
       const base = item.id ?? `${item.content ? "custom" : "item"}:${item.label}`;
       const nextCount = (counts.get(base) ?? 0) + 1;
       counts.set(base, nextCount);
@@ -301,7 +308,7 @@ function MenuSurface({ items, position, anchor, trigger, side, align = "end", al
     const changedSlots = new Set<number>();
     const newlyShifted = new Set<string>();
     entries.forEach((entry, idx) => {
-      if (entry.item.separator || entry.item.content) return;
+      if (entry.item.separator || entry.item.sectionHeader || entry.item.content) return;
       const el = buttonRefs.current.get(entry.key);
       if (!el) return;
       const top = el.getBoundingClientRect().top;
@@ -320,7 +327,7 @@ function MenuSurface({ items, position, anchor, trigger, side, align = "end", al
     });
     if (changedSlots.size > 0) {
       entries.forEach((entry, idx) => {
-        if (!entry.item.separator && !entry.item.content && changedSlots.has(idx)) {
+        if (!entry.item.separator && !entry.item.sectionHeader && !entry.item.content && changedSlots.has(idx)) {
           newlyShifted.add(entry.key);
         }
       });
@@ -531,6 +538,24 @@ function MenuSurface({ items, position, anchor, trigger, side, align = "end", al
               margin: "4px 8px",
             }}
           />
+        ) : item.sectionHeader ? (
+          <div
+            key={itemKey}
+            role="presentation"
+            className="mc-menu-section-header"
+            style={{
+              padding: "5px 8px 3px",
+              fontSize: "var(--mc-font-caption, 11.5px)",
+              lineHeight: 1.35,
+              color: "var(--text-muted)",
+              userSelect: "none",
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+              whiteSpace: "nowrap",
+            }}
+          >
+            {item.label}
+          </div>
         ) : item.content ? <div key={itemKey} className="mc-menu-custom-row" role="group" aria-label={item.label}>{item.content}</div> : (
           <button
             ref={el => {

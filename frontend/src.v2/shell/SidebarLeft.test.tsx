@@ -45,7 +45,7 @@ const renderSidebarShell = (props: { embedded?: boolean; onNavigate?: () => void
 const chooseMode = (name: "代码" | "聊天") => {
   const trigger = screen.getByRole("button", { name: "切换工作模式" });
   fireEvent.click(trigger);
-  fireEvent.click(screen.getByRole("menuitem", { name: name === "代码" ? "代码" : "协作", exact: true }));
+  fireEvent.click(screen.getByRole("menuitem", { name: name === "代码" ? "Code" : "MiniCode", exact: true }));
   return trigger;
 };
 const initialWindowWidth = window.innerWidth;
@@ -84,6 +84,8 @@ describe("SidebarLeft session status", () => {
   beforeEach(() => {
     Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1280 });
     localStorage.removeItem("minicode.sidebar.conversations.state");
+    localStorage.removeItem("minicode.sidebar.activityView");
+    localStorage.removeItem("minicode.sidebar.organizeMode");
     localStorage.removeItem("minicode.layout.left-width");
     localStorage.removeItem("minicode.layout.left-expanded-width");
     vi.mocked(sendClientCommand).mockClear();
@@ -100,6 +102,7 @@ describe("SidebarLeft session status", () => {
       leftSidebarWidth: 280,
       leftSidebarExpandedWidth: 280,
       conversationId: "conv-restored",
+      conversationDirectory: null,
       conversations: [
         {
           id: "conv-restored",
@@ -461,7 +464,7 @@ describe("SidebarLeft session status", () => {
     expect(screen.getByRole("button", { name: "添加项目" }).closest(".mc-sidebar-project-heading")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "切换项目" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "切换工作模式" }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "代码" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Code" }));
     expect(useAppStore.getState()).toMatchObject({ appMode: "code", conversationId: "conv-restored", draft: "unfinished brand draft" });
     expect(screen.queryByRole("tablist", { name: "工作模式" })).toBeNull();
     expect(screen.queryByLabelText("MiniCode · 切换工作模式")).toBeNull();
@@ -472,8 +475,8 @@ describe("SidebarLeft session status", () => {
     render(<SidebarLeft />);
     fireEvent.click(screen.getByRole("button", { name: "切换工作模式" }));
     const menu = screen.getByRole("menu", { name: "工作模式" });
-    const chat = within(menu).getByRole("menuitem", { name: "协作", exact: true });
-    const code = within(menu).getByRole("menuitem", { name: "代码", exact: true });
+    const chat = within(menu).getByRole("menuitem", { name: "MiniCode", exact: true });
+    const code = within(menu).getByRole("menuitem", { name: "Code", exact: true });
     expect(document.activeElement).toBe(chat);
     fireEvent.keyDown(menu, { key: "ArrowUp" });
     expect(document.activeElement).toBe(code);
@@ -613,11 +616,11 @@ describe("SidebarLeft session status", () => {
     expect(screen.getByText("等待审阅")).toBeTruthy();
   });
 
-  it("does not expose session deletion from the sidebar menu", () => {
+  it("offers native deletion without mutating the conversation merely by opening its menu", () => {
     render(<SidebarLeft />);
 
     fireEvent.click(screen.getByRole("button", { name: "会话操作" }));
-    expect(screen.queryByRole("menuitem", { name: "删除" })).toBeNull();
+    expect(screen.getByRole("menuitem", { name: "删除" })).toBeTruthy();
     expect(sendConversationDeleteCommand).not.toHaveBeenCalled();
     expect(useAppStore.getState().conversations.map((c) => c.id)).toContain("conv-restored");
     expect(screen.getByText("Restored pending prompt")).toBeTruthy();
@@ -703,8 +706,8 @@ describe("SidebarLeft session status", () => {
     expect(screen.queryByRole("button", { name: "切换工作模式" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "打开左侧栏" }));
     fireEvent.click(screen.getByRole("button", { name: "切换工作模式" }));
-    expect(screen.getByRole("menuitem", { name: "代码", exact: true }).getAttribute("aria-current")).toBe("true");
-    fireEvent.click(screen.getByRole("menuitem", { name: "协作", exact: true }));
+    expect(screen.getByRole("menuitem", { name: "Code", exact: true }).getAttribute("aria-current")).toBe("true");
+    fireEvent.click(screen.getByRole("menuitem", { name: "MiniCode", exact: true }));
     expect(useAppStore.getState().appMode).toBe("cowork");
   });
 
@@ -717,7 +720,7 @@ describe("SidebarLeft session status", () => {
     render(<><SidebarLeft onNavigate={onNavigate} /><input aria-label="Mode destination" /></>);
     const trigger = screen.getByRole("button", { name: "切换工作模式" });
     fireEvent.click(trigger);
-    const option = screen.getByRole("menuitem", { name: label, exact: true });
+    const option = screen.getByRole("menuitem", { name: label === "代码" ? "Code" : "MiniCode", exact: true });
     fireEvent.pointerDown(option, { pointerType: "mouse", button: 0 });
     fireEvent.pointerUp(option, { pointerType: "mouse", button: 0 });
     fireEvent.click(option, { detail: 1 });
@@ -730,7 +733,7 @@ describe("SidebarLeft session status", () => {
     renderSidebarShell();
     const trigger = screen.getByRole("button", { name: "切换工作模式" });
     fireEvent.click(trigger);
-    const option = screen.getByRole("menuitem", { name: "代码", exact: true });
+    const option = screen.getByRole("menuitem", { name: "Code", exact: true });
     fireEvent.pointerDown(option, { pointerType: "mouse", button: 0 });
     fireEvent.pointerUp(option, { pointerType: "mouse", button: 0 });
     act(() => option.focus());
@@ -803,7 +806,7 @@ describe("SidebarLeft session status", () => {
 
   it("keeps task, scheduled, plugin and profile navigation in the real sidebar", () => {
     render(<SidebarLeft />);
-    expect(screen.getByRole("button", { name: "新聊天" })).toBeTruthy();
+    expect(within(screen.getByRole("navigation", { name: "工作区导航" })).getByRole("button", { name: "新聊天" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "搜索", exact: true })).toBeTruthy();
     expect(screen.getByText("Restored pending prompt")).toBeTruthy();
     expect(screen.getByRole("button", { name: "打开个人资料菜单" })).toBeTruthy();
@@ -821,7 +824,7 @@ describe("SidebarLeft session status", () => {
     render(<SidebarLeft />);
 
     expect(screen.queryByRole("button", { name: "返回会话列表" })).toBeNull();
-    expect(screen.getByRole("button", { name: "新聊天" })).toBeTruthy();
+    expect(within(screen.getByRole("navigation", { name: "工作区导航" })).getByRole("button", { name: "新聊天" })).toBeTruthy();
   });
 
   it("collapses its inline width and disables interaction without losing the sidebar content", () => {
@@ -908,7 +911,7 @@ describe("SidebarLeft session status", () => {
 
     render(<SidebarLeft />);
     vi.mocked(sendClientCommand).mockClear();
-    fireEvent.click(screen.getByRole("button", { name: "新聊天" }));
+    fireEvent.click(within(screen.getByRole("navigation", { name: "工作区导航" })).getByRole("button", { name: "新聊天" }));
 
     await waitFor(() => expect(useAppStore.getState().appMode).toBe("cowork"));
     const state = useAppStore.getState();
@@ -935,7 +938,7 @@ describe("SidebarLeft session status", () => {
       conversations: [{ id: "conv-restored", title: "Projectless chat", updatedAt: "2026-05-24T00:00:00.000Z", executionCwd }],
     });
     render(<SidebarLeft />);
-    fireEvent.click(screen.getByRole("button", { name: "新聊天", exact: true }));
+    fireEvent.click(within(screen.getByRole("navigation", { name: "工作区导航" })).getByRole("button", { name: "新聊天", exact: true }));
     const state = useAppStore.getState();
     expect(state.conversationDrafts[state.activeConversationDraftId!]).toMatchObject({ bindWorkspace: false, workspaceRoot: "" });
     expect(state.workingDirectory).toBe("");
@@ -952,7 +955,7 @@ describe("SidebarLeft session status", () => {
         projectId: "project:registered", workspaceRoot: "C:/project-source", worktreePath: "C:/worktrees/branch" }],
     });
     render(<SidebarLeft />);
-    fireEvent.click(screen.getByRole("button", { name: "新聊天", exact: true }));
+    fireEvent.click(within(screen.getByRole("navigation", { name: "工作区导航" })).getByRole("button", { name: "新聊天", exact: true }));
     const state = useAppStore.getState();
     expect(state.conversationDrafts[state.activeConversationDraftId!]).toMatchObject({ bindWorkspace: true, workspaceRoot: "C:/project-source" });
   });
@@ -965,7 +968,7 @@ describe("SidebarLeft session status", () => {
     useAppStore.setState({ draft: "Keep this exact unsent draft", attachments: [{ id: "draft-file", name: file.name, size: file.size,
       type: file.type, localFile: file, status: "ready" }] });
     render(<SidebarLeft />);
-    fireEvent.click(screen.getByRole("button", { name: "新聊天", exact: true }));
+    fireEvent.click(within(screen.getByRole("navigation", { name: "工作区导航" })).getByRole("button", { name: "新聊天", exact: true }));
     const state = useAppStore.getState();
     expect(state.activeConversationDraftId).toBe(id);
     expect(state.conversationDrafts[id]).toMatchObject({ bindWorkspace, workspaceRoot: bindWorkspace ? "C:/draft-project" : "" });
@@ -979,7 +982,7 @@ describe("SidebarLeft session status", () => {
     useAppStore.setState({ appMode: "cowork" });
 
     render(<SidebarLeft embedded onNavigate={onNavigate} />);
-    fireEvent.click(screen.getByRole("button", { name: "新聊天" }));
+    fireEvent.click(within(screen.getByRole("navigation", { name: "工作区导航" })).getByRole("button", { name: "新聊天" }));
 
     expect(onNavigate).toHaveBeenCalled();
   });
@@ -1036,7 +1039,7 @@ describe("SidebarLeft session status", () => {
     expect(within(workspaceSection).getByText("Workspace task")).toBeTruthy();
     expect(within(workspaceSection).queryByText("Ordinary task")).toBeNull();
     expect(within(taskSection).getByText("Ordinary task")).toBeTruthy();
-    expect(within(taskSection).getByText("Workspace task")).toBeTruthy();
+    expect(within(taskSection).queryByText("Workspace task")).toBeNull();
   });
 
   it("marks session action menus for hover-only presentation", () => {
@@ -1221,8 +1224,8 @@ describe("SidebarLeft session status", () => {
 
     expect(within(screen.getByRole("region", { name: "工作区 MiniCode" })).getByText("Current project task")).toBeTruthy();
     expect(within(screen.getByRole("region", { name: "工作区 Other" })).getByText("Other project task")).toBeTruthy();
-    expect(within(screen.getByRole("region", { name: "最近" })).getByText("Current project task")).toBeTruthy();
-    expect(within(screen.getByRole("region", { name: "最近" })).getByText("Other project task")).toBeTruthy();
+    expect(within(screen.getByRole("region", { name: "最近" })).queryByText("Current project task")).toBeNull();
+    expect(within(screen.getByRole("region", { name: "最近" })).queryByText("Other project task")).toBeNull();
     expect(screen.queryByRole("button", { name: "当前工作区" })).toBeNull();
   });
 

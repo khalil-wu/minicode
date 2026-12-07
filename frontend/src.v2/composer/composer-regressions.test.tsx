@@ -57,7 +57,7 @@ vi.mock("../overlays/DialogService", () => ({ showConfirm: vi.fn(async () => tru
 vi.mock("../overlays/ToastContainer", () => ({ pushToast: vi.fn() }));
 vi.mock("../chat/InlineAgentPrompt", () => ({ InlineAgentPrompt: () => null }));
 vi.mock("../chat/components/TurnPlanProgress", () => ({ TurnPlanProgress: () => null }));
-vi.mock("../shell/UsageRing", () => ({ UsageRing: () => null }));
+vi.mock("../shell/UsageRing", async load => ({ ...await load<typeof import("../shell/UsageRing")>(), UsageRing: () => null }));
 
 const initial = useAppStore.getState();
 const materialize = vi.fn(async () => {
@@ -215,7 +215,7 @@ describe("composer user-boundary regressions", () => {
     vi.mocked(showConfirm).mockReturnValueOnce(pending.promise);
     render(<FooterRow sendState="idle" onSend={vi.fn()} />);
     fireEvent.click(screen.getByTitle("更改权限"));
-    fireEvent.click(screen.getByRole("option", { name: "完全访问" }));
+    fireEvent.click(screen.getByRole("option", { name: "完全访问权限" }));
     await waitFor(() => expect(showConfirm).toHaveBeenCalledTimes(1));
     act(() => useAppStore.setState({ conversationId: "B", workingDirectory: "C:/B" }));
     await act(async () => pending.resolve(true));
@@ -227,7 +227,7 @@ describe("composer user-boundary regressions", () => {
   it("still applies a full-access decision to its unchanged owner", async () => {
     render(<FooterRow sendState="idle" onSend={vi.fn()} />);
     fireEvent.click(screen.getByTitle("更改权限"));
-    fireEvent.click(screen.getByRole("option", { name: "完全访问" }));
+    fireEvent.click(screen.getByRole("option", { name: "完全访问权限" }));
     await waitFor(() => expect(sendClientCommandAwaitResult).toHaveBeenCalledWith(expect.objectContaining({ type: "conversation.permission_mode.set", conversation_id: "A", mode: "bypass" }), "conversation.permission_mode.set"));
   });
 

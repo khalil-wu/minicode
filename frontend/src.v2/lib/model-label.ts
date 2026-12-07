@@ -11,8 +11,9 @@ export const formatModelLabel = (
   options: FormatModelLabelOptions = {},
 ): string => {
   const { stripGptPrefix = true } = options;
-  const value = String(model || "").trim();
-  if (!value) return fallback;
+  const raw = String(model || "").trim();
+  if (!raw) return fallback;
+  const value = /^gpt_/iu.test(raw) ? raw.replace(/_/g, "-") : raw;
   if (!value.trimStart().toLowerCase().startsWith("gpt")) return value;
 
   const joiner = /^gpt-\d/iu.test(value.trimStart()) ? " " : "-";
