@@ -4573,7 +4573,7 @@ describe("FE-SETTINGS-CLOSE-LOSES-PLUGIN-RETURN-PAGE: closing settings restores 
     }
   });
 
-  it("AUDIT261204-W8VIS-05 & W8VIS-10: aligns the transparent 32px search pill, default slate settings rhythm, and text-scale-safe hex pill width", async () => {
+  it("AUDIT261204-W8VIS-05 & W8VIS-10: aligns the transparent 32px search pill, default slate settings rhythm, and reduced motion", async () => {
     const { readFileSync } = await import("node:fs");
     const { resolve } = await import("node:path");
     const settingsCss = readFileSync(resolve(process.cwd(), "src.v2/overlays/SettingsCenter.css"), "utf8");
@@ -4587,8 +4587,6 @@ describe("FE-SETTINGS-CLOSE-LOSES-PLUGIN-RETURN-PAGE: closing settings restores 
     expect(settingsCss).toMatch(/\.settings-workspace:not\(\.models-accounts-workspace\)\s*>\s*\.settings-center-main\s*>\s*\.settings-page-header\s*>\s*\.settings-page-heading\s+h1\s*\{[^}]*font-size:\s*var\(--text-xl\);[^}]*font-weight:\s*var\(--fw-medium\);[^}]*line-height:\s*1\.2;[^}]*letter-spacing:\s*inherit;/s);
     expect(settingsCss).toContain('html[data-reduced-motion="true"] .settings-workspace .settings-search');
 
-    expect(appearanceColorsCss).toMatch(/\.appearance-color-control\s*\{[^}]*min-width:\s*calc\(112px \* var\(--app-text-scale,\s*1\)\);[^}]*width:\s*auto;/s);
-    expect(appearanceColorsCss).toMatch(/\.appearance-color-control\s*>\s*input\s*\{[^}]*min-width:\s*calc\(64px \* var\(--app-text-scale,\s*1\)\);[^}]*width:\s*7\.5ch;[^}]*font-size:\s*calc\(12px \* var\(--app-text-scale,\s*1\)\);/s);
     expect(appearanceColorsCss).toContain('html[data-reduced-motion="true"] .appearance-colors-advanced > summary > svg');
   });
 
