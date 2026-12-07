@@ -103,6 +103,49 @@ def unified_exec_response_text(payload: dict[str, Any]) -> str:
     return "\n".join(sections) + "\n" + payload["output"]
 
 
+def _native_exec_output_projections(
+    payload: dict[str, Any], context: Any, max_output_tokens: int | None,
+) -> tuple[dict[str, Any], dict[str, Any], str]:
+    """Project one captured stream as ExecCommandToolOutput does in source."""
+    import math
+
+    from backend.mcp.result_projection import _truncate_text
+
+    raw = payload["output"]
+    execution = getattr(context, "model_execution", None)
+    model = getattr(execution, "model_info", None)
+    settings = getattr(getattr(execution, "config", None), "llm", None)
+    policy = (getattr(model, "truncation_policy", None) if model is not None
+        else getattr(settings, "truncation_policy", None)) or {"mode": "bytes", "limit": 10000}
+    mode, limit = policy["mode"], policy["limit"]
+    requested = max_output_tokens if max_output_tokens is not None else DEFAULT_MAX_OUTPUT_TOKENS
+    if requested * 4 < (limit * 4 if mode == "tokens" else limit):
+        mode, limit = "tokens", requested
+
+    def render(output_mode: str, output_limit: int) -> str:
+        budget = output_limit * 4 if output_mode == "tokens" else output_limit
+        if len(raw.encode("utf-8")) <= budget:
+            return raw
+        lines = raw.count("\n") + int(bool(raw) and not raw.endswith("\n"))
+        return (f"Warning: truncated output (original token count: {approx_token_count(raw)})\n"
+            f"Total output lines: {lines}\n\n" + _truncate_text(raw, output_mode, output_limit))
+
+    hook_output = render(mode, limit)
+    model_payload = dict(payload)
+    header_bytes = len(unified_exec_response_text({**payload, "output": ""}).encode("utf-8"))
+    policy_bytes = math.ceil(policy["limit"] * 1.2) * (4 if policy["mode"] == "tokens" else 1)
+    output_budget = max(0, policy_bytes - header_bytes)
+    model_output = hook_output
+    while len(model_output.encode("utf-8")) > output_budget and limit > 0:
+        excess = len(model_output.encode("utf-8")) - output_budget
+        limit = max(0, limit - (math.ceil(excess / 4) if mode == "tokens" else excess))
+        model_output = render(mode, limit)
+    model_payload["output"] = model_output
+    code_payload = dict(payload)
+    code_payload["output"] = raw if max_output_tokens is None else render("tokens", max_output_tokens)
+    return model_payload, code_payload, hook_output
+
+
 def _command_timeout(args, context):
     if context_unified_exec_enabled(context):
         return _coerce_timeout(args.get("timeout"))
@@ -1562,6 +1605,35 @@ class RunCommandTool(BaseTool):
             else:
                 status += "\nProcess cleanup is still pending with the execution owner; this command cannot be resumed."
 
+        if self.name == "exec_command":
+            # Native ExecCommandToolOutput retains the collected stream before
+            # model truncation. It does not inherit Pi/Claude artifact storage
+            # or their independent line/byte preview limits.
+            cleanup_captured_output(*captured_paths)
+            raw_payload: dict[str, Any] = {
+                "chunk_id": uuid.uuid4().hex[:6],
+                "wall_time_seconds": round(float(wall_time_seconds), 4),
+                "original_token_count": approx_token_count(output),
+                "output": output,
+            }
+            if exit_code is not None:
+                raw_payload["exit_code"] = exit_code
+            return ToolResult(
+                content=output,
+                is_error=result.cancelled or result.timed_out or bool(result.execution_error),
+                status=result_status,
+                error_kind="execution_error" if result.execution_error else None,
+                runtime_metadata={"stdout_preview": stdout, "stderr_preview": stderr, "exit_code": exit_code,
+                    "hook_output": output, "execution_error": result.execution_error,
+                    "network_policy_decisions": list(result.network_audit),
+                    **({"sandbox_denied": sandbox_denied_meta} if sandbox_denied_meta is not None else {}),
+                    "unified_exec_output": raw_payload, "unified_exec_raw_output": raw_payload,
+                    "unified_exec_max_output_tokens": max_output_tokens,
+                    "command_completed": not (result.cancelled or result.timed_out or result.execution_error),
+                    "process_status": result_status if result.cancelled or result.timed_out else "failed" if is_failed_exit else "completed"},
+                cleanup_receipt=cleanup_receipt,
+            )
+
         original_tokens = approx_token_count(output)
         token_truncated = False
         token_preview = output
@@ -1857,7 +1929,12 @@ class ExecCommandTool(RunCommandTool):
                 }
             if isinstance(unified, dict):
                 unified = dict(unified)
-                if args.get("max_output_tokens") is None and isinstance(unified.get("output"), str):
+                raw = result.runtime_metadata.get("unified_exec_raw_output")
+                if isinstance(raw, dict):
+                    unified, code_result, hook_output = _native_exec_output_projections(
+                        raw, context, result.runtime_metadata.get("unified_exec_max_output_tokens"))
+                    result.runtime_metadata["hook_output"] = hook_output
+                elif args.get("max_output_tokens") is None and isinstance(unified.get("output"), str):
                     out_text, orig_tokens, truncated = truncate_output_to_token_budget(
                         unified["output"], DEFAULT_MAX_OUTPUT_TOKENS
                     )
@@ -1866,7 +1943,7 @@ class ExecCommandTool(RunCommandTool):
                         prior = int(unified.get("original_token_count") or 0)
                         unified["original_token_count"] = max(prior, orig_tokens)
                 result.runtime_metadata["unified_exec_output"] = unified
-                result.runtime_metadata["code_mode_result"] = unified
+                result.runtime_metadata["code_mode_result"] = code_result if isinstance(raw, dict) else unified
                 result.content = unified_exec_response_text(unified)
                 result.native_tool_output = result.content
         return result

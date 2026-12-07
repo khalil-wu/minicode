@@ -287,7 +287,8 @@ async def test_native_search_failure_keeps_actual_cleanup_through_result_and_jou
     terminal = [entry.payload for entry in journal.read_events() if entry.event_type == "terminal"][-1]
     assert terminal["cleanup_pending_count"] == 1 and terminal["manual_recovery_required"]
     assert terminal["cleanup_receipts"][call.id]["resource_cleanup"] == resource
-    assert "pending/manual recovery" in result.to_context_string()
+    assert result.to_context_string() == result.content
+    assert "pending/manual recovery" not in builder._history[-1].content
 
 
 @pytest.mark.asyncio

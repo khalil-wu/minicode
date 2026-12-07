@@ -128,7 +128,9 @@ def test_native_patch_executes_once_through_query_engine_and_replays_after_check
             assert len(endpoint.requests) == 2
             first, second = endpoint.requests
             assert first["tools"][0]["type"] == "custom"
-            assert "Do not wrap it in JSON" in first["tools"][0]["description"]
+            assert first["tools"][0]["description"] == (
+                "The `apply_patch` tool can be used to edit files. This is a FREEFORM tool, so do not wrap the patch in JSON."
+            )
             from backend.agent.codex_prompts import codex_model_instructions
             assert first["instructions"].startswith(codex_model_instructions(adapter.model_id()))
             assert "Fixture model guidance." not in first["instructions"]
