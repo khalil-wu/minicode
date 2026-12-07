@@ -413,42 +413,6 @@ async def _handle_archive(
     return True, ""
 
 
-async def _handle_unarchive(
-    ws: "WebSocketSession", arg: str, attachments: Any
-) -> tuple[bool, str]:
-    _ = arg
-    _ = attachments
-    conversation_id = slash_conversation_id() or ws.active_conversation_id
-    if not conversation_id:
-        await _emit_command_unavailable(ws, "unarchive")
-        return True, ""
-    handled = await _dispatch_command(
-        ws,
-        "conversation.unarchive",
-        {
-            "conversation_id": conversation_id,
-            "source": "slash:/unarchive",
-        },
-    )
-    if not handled:
-        await _emit_command_unavailable(ws, "unarchive")
-        return True, ""
-    return True, ""
-
-
-async def _handle_tasks(
-    ws: "WebSocketSession", arg: str, attachments: Any
-) -> tuple[bool, str]:
-    _ = arg
-    _ = attachments
-    await _dispatch_command(
-        ws,
-        "session.tasks.inspect",
-        {"source": "slash:/tasks"},
-    )
-    return True, ""
-
-
 async def _handle_status(
     ws: "WebSocketSession", arg: str, attachments: Any
 ) -> tuple[bool, str]:
@@ -499,58 +463,6 @@ async def _handle_cost(
         ws,
         "session.usage.inspect",
         {"source": "slash:/cost", "focus": "cost"},
-    )
-    return True, ""
-
-
-async def _handle_help(
-    ws: "WebSocketSession", arg: str, attachments: Any
-) -> tuple[bool, str]:
-    _ = arg
-    _ = attachments
-
-    conversation_id = slash_conversation_id() or ws.active_conversation_id or ""
-    conversation = ws.conversation_repo.get_conversation_summary(conversation_id) if conversation_id else None
-    workspace_root = ws.session_lifecycle.workspace_root_for_conversation(conversation) if conversation is not None else None
-    enabled_entries = [
-        entry
-        for entry in get_composer_command_catalog(workspace_root, resolve_active_workspace=False)
-        if bool(entry.get("enabled", True))
-    ]
-    local_commands = sorted(
-        {
-            str(entry.get("command", "")).strip().lower()
-            for entry in enabled_entries
-            if str(entry.get("type", "")).strip().lower() == "local"
-            and str(entry.get("command", "")).strip()
-        }
-    )
-    template_commands = sorted(
-        {
-            str(entry.get("command", "")).strip().lower()
-            for entry in enabled_entries
-            if str(entry.get("type", "")).strip().lower() == "template"
-            and str(entry.get("command", "")).strip()
-        }
-    )
-
-    message_lines = [
-        "Catalog-backed slash commands:",
-        "Local: " + (", ".join(f"/{name}" for name in local_commands) if local_commands else "(none)"),
-        "Templates: "
-        + (", ".join(f"/{name}" for name in template_commands) if template_commands else "(none)"),
-        "Examples:",
-        "  /review Inspect recent changes",
-        "  /permissions rules add deny run_in_terminal",
-        "  /permissions rules add override write_file confirm",
-    ]
-    await ws.emit_command_result(
-        "help",
-        "\n".join(message_lines),
-        data={
-            "local_commands": local_commands,
-            "template_commands": template_commands,
-        },
     )
     return True, ""
 
@@ -1613,13 +1525,10 @@ _LOCAL_COMMAND_HANDLERS: dict[str, SlashHandler] = {
     "permissions": _handle_permissions,
     "memory": _handle_memory,
     "archive": _handle_archive,
-    "unarchive": _handle_unarchive,
-    "tasks": _handle_tasks,
     "status": _handle_status,
     "usage": _handle_usage,
     "context": _handle_context,
     "cost": _handle_cost,
-    "help": _handle_help,
     "skill": _handle_skill,
     "skills": _handle_skills,
     "model": _handle_model,

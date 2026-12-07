@@ -96,6 +96,15 @@ def test_catalog_commands_are_registered_as_slash_commands() -> None:
         assert registry.dispatch_slash_sync(command_name)
 
 
+def test_desktop_catalog_does_not_register_invented_help_tasks_or_unarchive_slashes() -> None:
+    registry = CommandRegistry()
+    register_all_slash_commands(registry)
+    names = {entry["command"] for entry in get_composer_command_catalog()}
+    for retired in ("help", "tasks", "unarchive"):
+        assert retired not in names
+        assert not registry.dispatch_slash_sync(f"/{retired}")
+
+
 def test_template_slash_expands_prompt_with_extra_context(tmp_path, monkeypatch) -> None:
     session = _FakeSession()
     workspace = tmp_path / "repo"
