@@ -692,6 +692,7 @@ export function normalizeLspLocations(
       ? path.slice(rootNorm.length + 1)
       : path;
     const rawRefType = normalizeRawReferenceType(record.referenceType);
+    // Source snippets are previews; only the language server supplies semantic kinds.
     const serverKind = mapLspReferenceType(record.referenceType);
     const isCurrentFile = path.toLowerCase() === currentNorm.toLowerCase();
     const inlineLineText = typeof record.lineText === "string" ? record.lineText : undefined;
@@ -712,7 +713,7 @@ export function normalizeLspLocations(
           snippet: preview.text,
           preview,
           previewStatus: "ready",
-          kind: serverKind ?? classifyReferenceKindAtRange(sourceLine, range, symbolName),
+          ...(serverKind ? { kind: serverKind } : {}),
           ...(rawRefType ? { referenceType: rawRefType } : {}),
         });
       } else {
@@ -749,7 +750,7 @@ export function normalizeLspLocations(
         snippet: preview.text,
         preview,
         previewStatus: "ready",
-        kind: serverKind ?? classifyReferenceKindAtRange(inlineLineText, range, symbolName),
+        ...(serverKind ? { kind: serverKind } : {}),
         ...(rawRefType ? { referenceType: rawRefType } : {}),
       });
       continue;
@@ -843,7 +844,7 @@ export async function hydrateCrossFileLspPreviews(options: {
             snippet: preview.text,
             preview,
             previewStatus: "ready",
-            kind: serverKind ?? classifyReferenceKindAtRange(lineText, entry.range, options.symbolName),
+            ...(serverKind ? { kind: serverKind } : {}),
           };
         } else {
           current[idx] = {

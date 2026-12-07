@@ -184,15 +184,28 @@ describe("native C/C++ Monaco provider bridge", () => {
     await requestEditorLanguage(Monaco, reader, "hover");
     const first = bodies.find((body) => body.method === "hover")!;
     const discardedId = first.documents.find((document: any) => document.path === "a.py").document_id;
+    const hiddenSnapshot = first.documents.find((document: any) => document.path === "hidden.py");
+    expect(hiddenSnapshot.content).toBe('kept = "unsaved"');
     discarded.dispose();
     await vi.waitFor(() => expect(bodies.some((body) => body.action === "close" && body.document_ids.includes(discardedId))).toBe(true));
     await requestEditorLanguage(Monaco, reader, "hover");
     const last = bodies.filter((body) => body.method === "hover").at(-1)!;
     expect(last.client_id).toBe(first.client_id);
     expect(last.snapshot_revision).toBeGreaterThan(first.snapshot_revision);
-    expect(last.documents.map((document: any) => document.path)).toEqual(expect.arrayContaining(["b.py", "hidden.py"]));
+    // The backend keeps owned documents until explicit close; unchanged peers need not be resent.
+    expect(last.documents.map((document: any) => document.path)).toContain("b.py");
+    const retainedSnapshot = last.documents.find((document: any) => document.path === "hidden.py");
+    if (retainedSnapshot) expect(retainedSnapshot).toMatchObject({ document_id: hiddenSnapshot.document_id, content: hiddenSnapshot.content });
+    expect(bodies.filter((body) => body.action === "close").flatMap((body) => body.document_ids)).not.toContain(hiddenSnapshot.document_id);
     expect(last.documents.some((document: any) => document.document_id === discardedId)).toBe(false);
     expect(hidden.getValue()).toBe('kept = "unsaved"');
+    hidden.setValue('kept = "updated while hidden"');
+    await requestEditorLanguage(Monaco, reader, "hover");
+    const updated = bodies.filter((body) => body.method === "hover").at(-1)!;
+    expect(updated.documents).toEqual(expect.arrayContaining([expect.objectContaining({
+      path: "hidden.py", document_id: hiddenSnapshot.document_id, content: 'kept = "updated while hidden"',
+      model_version: hidden.getVersionId(),
+    })]));
   });
 
   it("cancels an in-flight query when one of its context models is discarded", async () => {

@@ -926,7 +926,7 @@ describe("DiffPanel", () => {
     supplyComparisons(comparisonFixture(files), comparisonFixture(files, { source: "staged" }));
     useAppStore.setState({ gitChanges: gitFixture(files) });
     render(<DiffPanel />);
-    act(() => useAppStore.getState().openGitReview({ path: "src/a.ts", section: "unstaged", workspaceRoot: "C:\\workspace", conversationId: "conv-diff" }));
+    act(() => useAppStore.getState().openGitReview({ path: "src/a.ts", section: "working", workspaceRoot: "C:\\workspace", conversationId: "conv-diff" }));
     expect(gitFileTrigger("src/a.ts").getAttribute("aria-expanded")).toBe("true");
     expect(gitFileTrigger("src/b.ts").getAttribute("aria-expanded")).toBe("false");
     fireEvent.click(gitFileTrigger("src/a.ts"));
@@ -1914,8 +1914,8 @@ describe("Source ordinary Diff annotations", () => {
         seenBindingTokens.push(new Headers(init?.headers).get("x-minicode-window-binding-token"));
         return new Response(JSON.stringify({
           result: [
-            { uri: "file:///workspace/src/service.py", range: { start: { line: 0, character: 4 }, end: { line: 0, character: 17 } } },
-            { uri: "file:///workspace/src/service.py", range: { start: { line: 1, character: 11 }, end: { line: 1, character: 24 } } },
+            { uri: "file:///workspace/src/service.py", range: { start: { line: 0, character: 4 }, end: { line: 0, character: 17 } }, referenceType: "definition" },
+            { uri: "file:///workspace/src/service.py", range: { start: { line: 1, character: 11 }, end: { line: 1, character: 24 } }, referenceType: "call" },
           ],
         }), { status: 200 });
       }
@@ -2582,6 +2582,11 @@ describe("Source ordinary Diff annotations", () => {
               status: "success",
               result: [
                 {
+                  uri: "file:///workspace/src/lib.ts",
+                  range: { start: { line: 0, character: 16 }, end: { line: 0, character: 26 } },
+                  referenceType: "definition",
+                },
+                {
                   uri: "file:///workspace/src/app.ts",
                   range: { start: { line: 2, character: 12 }, end: { line: 2, character: 15 } },
                   referenceType: "call",
@@ -2653,11 +2658,9 @@ describe("Source ordinary Diff annotations", () => {
       });
 
       const pyPanel = await screen.findByTestId("file-viewer-lsp-panel");
-      await waitFor(() => expect(within(pyPanel).getByRole("tab", { name: /定义 \(1\)/ })).toBeTruthy());
-      expect(within(pyPanel).getByRole("tab", { name: /写入 \(1\)/ })).toBeTruthy();
-      expect(within(pyPanel).getByRole("tab", { name: /调用 \(1\)/ })).toBeTruthy();
-      expect(within(pyPanel).getByRole("tab", { name: /读取 \(0\)/ })).toBeTruthy();
-      expect(pyPanel.textContent).toContain("def compute_total(items):");
+      await waitFor(() => expect(pyPanel.textContent).toContain("def compute_total(items):"));
+      // FE-035: Python LSP omits referenceType -> no regex-fabricated filter tabs!
+      expect(within(pyPanel).queryAllByRole("tab")).toHaveLength(0);
       expect(pyPanel.textContent).toContain("value = compute_total(items)");
       expect(pyPanel.textContent).toContain("预览不可用");
       expect(pyPanel.querySelectorAll("mark.mc-file-viewer-lsp-match")).toHaveLength(3);
@@ -2667,4 +2670,5 @@ describe("Source ordinary Diff annotations", () => {
       openSourceSpy.mockRestore();
     }
   });
+
 });

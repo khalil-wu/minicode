@@ -1060,7 +1060,7 @@ it("W10UX-02: resolves exact filePath + startLine..endLine from shadow DOM selec
   }
 });
 
-it("W11UI-23 / W10FW7-04..06: supports Show/Hide changes stepper, Ctrl+G Go to Line, CSV table, GitHub URL without .git/config 403, LSP binding header + caret column + Calls filter + status pill, and TS/JS non-422 routing", async () => {
+it("W11UI-23 / W10FW7-04..06: supports Show/Hide changes stepper, Ctrl+G Go to Line, CSV table, GitHub URL without .git/config 403, LSP binding header + caret column + server-provided Calls filter + status pill, and TS/JS non-422 routing", async () => {
   const {
     buildGitHubBlobUrl,
     classifyReferenceKind,
@@ -1105,7 +1105,7 @@ it("W11UI-23 / W10FW7-04..06: supports Show/Hide changes stepper, Ctrl+G Go to L
   expect(screen.queryByTestId("file-viewer-csv-preview")).toBeNull();
   csvView.unmount();
 
-  // 2. Python code file: change hunk stepper, Ctrl+G Go to line, LSP status pill, binding token header, non-keyword column, Calls filter, and Open on GitHub without reading .git/config
+  // 2. Python code file: existing toolbar controls, Ctrl+G, binding token, exact column, and backend reference metadata.
   mocks.guessLanguage.mockImplementation((path: string) =>
     path.endsWith(".py") ? "python" : path.endsWith(".ts") ? "typescript" : "plaintext",
   );
@@ -1193,9 +1193,8 @@ it("W11UI-23 / W10FW7-04..06: supports Show/Hide changes stepper, Ctrl+G Go to L
     fireEvent.contextMenu(lines[1]);
     fireEvent.click(await screen.findByRole("menuitem", { name: "查找所有引用" }));
     const lspPanel = await screen.findByTestId("file-viewer-lsp-panel");
-    expect(within(lspPanel).getAllByRole("tab")).toHaveLength(5);
-    expect(within(lspPanel).getByRole("tab", { name: /全部 \(3\)/ })).toBeTruthy();
-    expect(within(lspPanel).getByRole("tab", { name: /调用 \(1\)/ })).toBeTruthy();
+    expect(within(lspPanel).queryAllByRole("tab")).toHaveLength(0);
+    expect(lspPanel.querySelectorAll('[data-location-result="true"]')).toHaveLength(3);
     expect(seenLspRequests[0]?.bindingToken).toBeTruthy();
     expect(seenLspRequests[0]?.body.character).toBe(11);
 
@@ -1439,17 +1438,12 @@ it("AUDIT261205-FE-008: reflects real TS/JS language server status and surfaces 
     const tabId = useAppStore.getState().openWorkspaceFileTab(owner, "src/app.ts");
     const view = render(<FileViewerPanel tabId={tabId} />);
     await waitFor(() => expect(fileBody(view.container).querySelectorAll(".mc-file-viewer-line").length).toBe(3));
-    // Status pill MUST reflect real backend `unavailable` instead of hardcoded "TS/JS 就绪"
-    await waitFor(() =>
-      expect(screen.getByTestId("file-viewer-lsp-status").getAttribute("data-lsp-status")).toBe("unavailable"),
-    );
-    expect(screen.getByTestId("file-viewer-lsp-status").textContent).not.toContain("TS/JS 就绪");
-
     // Clicking Go to Type Definition while unavailable reports real failure and NEVER opens a guessed target
     const lines = fileBody(view.container).querySelectorAll(".mc-file-viewer-line");
     fireEvent.contextMenu(lines[1]);
     fireEvent.click(await screen.findByRole("menuitem", { name: "转到类型定义" }));
     const errPanel = await screen.findByTestId("file-viewer-lsp-panel");
+    expect(errPanel.getAttribute("data-lsp-query-status")).toBe("unavailable");
     expect(errPanel.textContent).toContain("TS language server not installed");
     expect(openSourceSpy).not.toHaveBeenCalled();
 
@@ -1555,7 +1549,8 @@ it("AUDIT261205-FE-009: invalidates late navigation responses on close, newer qu
           JSON.stringify({
             status: "success",
             result: [
-              { uri: "file:///proj/src/a.py", range: { start: { line: 2, character: 11 }, end: { line: 2, character: 15 } } },
+              { uri: "file:///proj/src/a.py", range: { start: { line: 0, character: 4 }, end: { line: 0, character: 8 } }, referenceType: "definition" },
+              { uri: "file:///proj/src/a.py", range: { start: { line: 2, character: 11 }, end: { line: 2, character: 15 } }, referenceType: "call" },
             ],
           }),
           { status: 200 },
@@ -1679,12 +1674,9 @@ it("AUDIT261205-FE-010: loads real cross-file code previews with highlights and 
     fireEvent.click(await screen.findByRole("menuitem", { name: "查找所有引用" }));
     const lspPanel = await screen.findByTestId("file-viewer-lsp-panel");
 
-    // Wait for cross-file previews to finish hydrating
-    await waitFor(() => expect(within(lspPanel).getByRole("tab", { name: /定义 \(1\)/ })).toBeTruthy());
-    expect(within(lspPanel).getByRole("tab", { name: /写入 \(1\)/ })).toBeTruthy();
-    expect(within(lspPanel).getByRole("tab", { name: /调用 \(1\)/ })).toBeTruthy();
-    // Unreadable broken.py MUST NOT be fabricated as Read!
-    expect(within(lspPanel).getByRole("tab", { name: /读取 \(0\)/ })).toBeTruthy();
+    // Wait for cross-file previews to finish hydrating; Python LSP omits referenceType so FE-035 renders 0 fabricated filter tabs
+    await waitFor(() => expect(lspPanel.textContent).toContain("def compute_total(items):"));
+    expect(within(lspPanel).queryAllByRole("tab")).toHaveLength(0);
 
     // Real code lines rendered instead of duplicated `other.py:4` path strings
     expect(lspPanel.textContent).toContain("def compute_total(items):");
