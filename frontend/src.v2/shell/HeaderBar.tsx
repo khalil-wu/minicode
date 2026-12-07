@@ -98,6 +98,7 @@ export const HeaderBar = ({
   const closeBottomDock = useAppStore((s) => s.closeBottomDock);
   const terminalVisible = !rightPanelExpanded && !mainPanelMaximized && !dockCollapsed && activeBottomTab === "terminal";
   const isCodeChrome = useCodeWorkbenchPage();
+  const nativeCodeChrome = isCodeChrome && nativeTitlebar;
   const quickOpenShortcut = formatShortcutForDisplay((shortcutBindings.globalSearch ?? ["Mod+P"]).filter(Boolean));
 
   const connection = getConnectionPresentation({
@@ -255,30 +256,49 @@ export const HeaderBar = ({
     return [{ label: tr("键盘快捷键"), onClick: () => { if (!state.shortcutsHelpOpen) state.toggleShortcutsHelp(); } }];
   };
 
+  const leftToggle = leftPanelAvailable && (
+    <IconButton
+      label={leftPanelOpen
+        ? tr("收起左侧栏")
+        : hasUnreadSidebarActivity
+          ? (isEn ? "Open sidebar (unread activity)" : "打开左侧栏（有未读活动）")
+          : tr("打开左侧栏")}
+      onClick={onToggleLeftPanel}
+      active={leftPanelOpen}
+      ariaControls={leftPanelControls}
+      expanded={leftPanelOpen}
+    >
+      {leftPanelOpen ? <PanelLeft size={16} />
+        : hasUnreadSidebarActivity ? <SidebarHiddenBadge size={16} /> : <SidebarHidden size={16} />}
+    </IconButton>
+  );
+  const navigation = (
+    <span className="mc-header-nav-group">
+      <button
+        type="button"
+        className="mc-titlebar-navigation"
+        aria-label={tr("后退")}
+        title={tr("后退")}
+        disabled={isCodeChrome ? !(editorCanGoBack || canGoBack) : !canGoBack}
+        onClick={() => window.dispatchEvent(new Event("navigate-back"))}
+      ><ChevronLeft size={16} /></button>
+      <button
+        type="button"
+        className="mc-titlebar-navigation"
+        aria-label={tr("前进")}
+        title={tr("前进")}
+        disabled={isCodeChrome ? !(editorCanGoForward || canGoForward) : !canGoForward}
+        onClick={() => window.dispatchEvent(new Event("navigate-forward"))}
+      ><ChevronRight size={16} /></button>
+    </span>
+  );
+
   return (
-    <header className="header-bar mc-header" data-settings-open={settingsOpen ? "true" : undefined} style={nativeTitlebar ? {
+    <header className="header-bar mc-header" data-code-titlebar={nativeCodeChrome || undefined} data-settings-open={settingsOpen ? "true" : undefined} style={nativeTitlebar ? {
       "--spacing-token-safe-header-left": `${getMacTitlebarInset(navigator.userAgent, windowState.isFullScreen) / windowState.zoomFactor + 6}px`,
     } as CSSProperties : undefined}>
       <div className="mc-header-start" style={nativeTitlebar ? { minWidth: leadingWidth } : undefined}>
-        {leftPanelAvailable && (
-          <IconButton
-            label={leftPanelOpen
-              ? tr("收起左侧栏")
-              : hasUnreadSidebarActivity
-                ? (isEn ? "Open sidebar (unread activity)" : "打开左侧栏（有未读活动）")
-                : tr("打开左侧栏")}
-            onClick={onToggleLeftPanel}
-            active={leftPanelOpen}
-            ariaControls={leftPanelControls}
-            expanded={leftPanelOpen}
-          >
-            {leftPanelOpen
-              ? <PanelLeft size={16} />
-              : hasUnreadSidebarActivity
-                ? <SidebarHiddenBadge size={16} />
-                : <SidebarHidden size={16} />}
-          </IconButton>
-        )}
+        {!nativeCodeChrome && leftToggle}
         {nativeTitlebar && leftPanelAvailable && !leftPanelOpen && !isCodeChrome && (
           <IconButton label={tr("新聊天")} onClick={() => window.dispatchEvent(new Event("new-conversation"))}>
             <SquarePen />
@@ -305,36 +325,7 @@ export const HeaderBar = ({
             </button>
           </div>
         )}
-        {!(nativeTitlebar && settingsOpen) && <span className="mc-header-nav-group">
-          <button
-            type="button"
-            className="mc-titlebar-navigation"
-            aria-label={tr("后退")}
-            title={tr("后退")}
-            disabled={isCodeChrome ? !(editorCanGoBack || canGoBack) : !canGoBack}
-            onClick={() => {
-              if (isCodeChrome && editorCanGoBack) {
-                window.dispatchEvent(new Event("editor:navigate-back"));
-                return;
-              }
-              navigatePageHistory(-1);
-            }}
-          ><ChevronLeft size={16} /></button>
-          <button
-            type="button"
-            className="mc-titlebar-navigation"
-            aria-label={tr("前进")}
-            title={tr("前进")}
-            disabled={isCodeChrome ? !(editorCanGoForward || canGoForward) : !canGoForward}
-            onClick={() => {
-              if (isCodeChrome && editorCanGoForward) {
-                window.dispatchEvent(new Event("editor:navigate-forward"));
-                return;
-              }
-              navigatePageHistory(1);
-            }}
-          ><ChevronRight size={16} /></button>
-        </span>}
+        {!nativeCodeChrome && !(nativeTitlebar && settingsOpen) && navigation}
       </div>
 
       <div className="mc-header-center">
@@ -353,6 +344,7 @@ export const HeaderBar = ({
         </nav>}
         {isCodeChrome ? (
           <div className="mc-code-command-center-wrap">
+            {nativeCodeChrome && navigation}
             <button
               type="button"
               ref={sideChatFallbackButtonRef}
@@ -391,6 +383,7 @@ export const HeaderBar = ({
 
       <div className="mc-header-end">
         {isCodeChrome && <>
+        {nativeCodeChrome && leftToggle}
         {rightPanelAvailable && preferences?.showBottomPanel !== false && (
           <IconButton
             label={terminalVisible ? tr("关闭终端") : tr("打开终端")}

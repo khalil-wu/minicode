@@ -109,7 +109,7 @@ export const SidebarLeft = ({
         display: "flex",
         flexDirection: "column",
         overflow: "visible",
-        padding: 0,
+        padding: isOpen ? undefined : 0,
         boxSizing: "border-box",
         width: sidebarWidth,
         minWidth: 0,
