@@ -1,3 +1,4 @@
+"""Source web exposure follows the active model, never retired search credentials."""
 from __future__ import annotations
 
 import asyncio
@@ -5,242 +6,169 @@ import json
 from dataclasses import replace
 from types import SimpleNamespace
 
+import httpx
 import pytest
-import keyring
 
-from backend.agent.state import AgentState
 from backend.agent.tool_execution import toolset_policy_guard_reason
 from backend.agent.tool_schema_derivation import effective_toolset_policy
+from backend.artifact.store import ArtifactStore
 from backend.config import AppConfig, AgentSettings, LLMSettings
+from backend.feature_flags import FeatureFlags
 from backend.llm.base import ToolCallEvent
+from backend.llm.openai_adapter import OpenAIAdapter
 from backend.permissions.context import PermissionContext, ToolExecutionContext
-from backend.tools.code_execution import ToolExecTool, ToolWaitTool
-from backend.tools.registry import ToolRegistry
+from backend.services.tool_registry_factory import build_tool_registry
+from backend.tests.test_code_execution import ScriptModel, run_model
+from backend.tests.test_source_web_search_chain import config_and_model
 from backend.tools.tool_search import ToolSearchTool
 from backend.tools.toolsets import ACTIVE_TOOLSET_POLICY_METADATA_KEY, ToolsetPolicy
-from backend.tools.web_tools import WebSearchTool
-from backend.vault.store import EnvVault, VaultReadError
-from tests.test_web_tools import _FakeStreamResponse, _HostedSearchLLM
 
 
-def policy(registry, *, hosted=False, mode="direct"):
+def policy(registry, config, definition=None, *, mode="direct"):
     return effective_toolset_policy(
         base_policy=ToolsetPolicy.default(), tool_registry=registry, disabled_tools=set(),
         requires_explicit_workspace=False, workspace_root=None, permission_mode="bypass",
-        tool_mode=mode, hosted_web_search=hosted, supports_search_tool=True,
+        tool_mode=mode, config_snapshot=config, model_name=config.llm.model, model_info=definition,
     )
 
 
 @pytest.fixture
-def search_case(tmp_path, monkeypatch):
-    import backend.vault.store as vault_module
-
-    monkeypatch.delenv("TAVILY_API_KEY", raising=False)
-    monkeypatch.setattr(vault_module, "VAULT_FILE", tmp_path / "vault.json")
-    search = WebSearchTool(lambda: pytest.fail("schema instantiated the parent model"))
-    registry = ToolRegistry()
-    registry.register(search)
-    registry.register(ToolExecTool())
-    registry.register(ToolWaitTool())
-    registry.register(ToolSearchTool(registry))
-    return search, registry
+def search_case(tmp_path):
+    config, definition = config_and_model(provider="custom", declared=False)
+    registry = build_tool_registry(ArtifactStore(storage_dir=tmp_path / "artifacts"),
+        config=config, workspace_root=tmp_path, mcp_manager=None)
+    return registry.get_tool("web__run"), registry, config, definition
 
 
 @pytest.mark.parametrize("mode", ["direct", "code_mode", "code_mode_only"])
 def test_unconfigured_search_is_absent_from_schema_nested_directory_discovery_and_guard(search_case, mode):
-    search, registry = search_case
-    active = policy(registry, mode=mode)
+    search, registry, config, definition = search_case
+    active = policy(registry, config, definition, mode=mode)
     schemas = registry.get_schemas(toolset_policy=active)
-    assert "web_search" not in {item["function"]["name"] for item in schemas}
-    assert "tools.web_search(" not in json.dumps(schemas)
-    view = registry.get_schema_view("web_search", toolset_policy=active)
+    assert "web__run" not in {item["function"]["name"] for item in schemas}
+    assert "tools.web__run(" not in json.dumps(schemas)
+    view = registry.get_schema_view("web__run", toolset_policy=active)
     assert view.exposure == "hidden" and not view.code_mode_available
-    context = ToolExecutionContext(
-        permission=PermissionContext(mode="bypass"), tool_registry=registry,
-        metadata={ACTIVE_TOOLSET_POLICY_METADATA_KEY: active, "_agent_state": AgentState(user_message="Research weather")},
-    )
-    found = asyncio.run(ToolSearchTool(registry).execute({"query": "web_search"}, context))
+    context = ToolExecutionContext(permission=PermissionContext(mode="bypass"), tool_registry=registry,
+        metadata={ACTIVE_TOOLSET_POLICY_METADATA_KEY: active})
+    found = asyncio.run(ToolSearchTool(registry).execute({"query": "web__run"}, context))
     assert found.tool_search_output == []
     reason = toolset_policy_guard_reason(
-        ToolCallEvent(id="fabricated-search", name="web_search", arguments={"query": "weather"}), registry, context,
-    )
-    assert "web_search" in reason and reason
-    assert registry.get_tool("web_search") is search
+        ToolCallEvent(id="fabricated-search", name="web__run", arguments={"search_query": [{"q": "weather"}]}),
+        registry, context)
+    assert reason and "web__run" in reason
+    assert registry.get_tool("web__run") is search
+    assert registry.get_tool("web_search") is None
 
-    available = policy(registry, hosted=True, mode=mode)
-    view = registry.get_schema_view("web_search", toolset_policy=available)
-    assert view.schema_available
-    restored = registry.get_schemas(toolset_policy=available)
-    if mode == "code_mode_only":
-        assert "tools.web_search(" in json.dumps(restored)
-    else:
-        assert "web_search" in {item["function"]["name"] for item in restored}
-    assert not active.is_available(registry.get_tool_spec("web_search"))
-
-
-def test_tavily_presence_refreshes_after_real_vault_publication_without_repeated_secret_reads(search_case, monkeypatch):
-    import backend.vault.store as vault_module
-
-    search, registry = search_case
-    stored = {}
-    reads = []
-    monkeypatch.setattr(keyring, "get_password", lambda service, name: (reads.append(name), stored.get((service, name)))[1])
-    monkeypatch.setattr(keyring, "set_password", lambda service, name, value: stored.__setitem__((service, name), value))
-    monkeypatch.setattr(keyring, "delete_password", lambda service, name: stored.pop((service, name)))
-    spec = registry.get_tool_spec("web_search")
-    assert not policy(registry).is_available(spec)
-    vault = EnvVault()
-    vault.set("TAVILY_API_KEY", "fixture-search-key")
-    reads.clear()
-    assert policy(registry).is_available(spec)
-    for _ in range(3):
-        active = policy(registry)
-        registry.get_schemas(toolset_policy=active)
-        registry.build_schema_views(toolset_policy=active)
-    assert reads == ["TAVILY_API_KEY"]
-    assert search._direct_search_configured is True
-    vault.delete("TAVILY_API_KEY")
-    assert not policy(registry).is_available(spec)
-    monkeypatch.setenv("TAVILY_API_KEY", "environment-search-key")
-    assert policy(registry).is_available(spec)
-    monkeypatch.delenv("TAVILY_API_KEY")
-    assert not policy(registry).is_available(spec)
+    available_config, available_definition = config_and_model(lite=True)
+    available = policy(registry, available_config, available_definition, mode=mode)
+    restored = registry.get_schema_view("web__run", toolset_policy=available)
+    assert restored.schema_available
+    assert restored.code_mode_available is (mode != "direct")
+    assert not active.is_available(registry.get_tool_spec("web__run"))
+    assert available.hosted_web_search_tool is None
 
 
-@pytest.mark.parametrize("mode", ["direct", "code_mode_only"])
-def test_vault_add_remove_refreshes_warm_search_schemas_and_returns_to_native(search_case, monkeypatch, mode):
-    import backend.vault.store as vault_module
+@pytest.mark.parametrize("mode", ["direct", "code_mode", "code_mode_only"])
+def test_retired_tavily_credential_cannot_add_a_tool_or_change_native_source_policy(search_case, monkeypatch, mode):
+    _, registry, config, definition = search_case
+    before = policy(registry, config, definition, mode=mode)
+    monkeypatch.setenv("TAVILY_API_KEY", "fixture-retired-search-key")
+    after = policy(registry, config, definition, mode=mode)
+    assert registry.get_tool("web_search") is None
+    assert not before.is_available(registry.get_tool_spec("web__run"))
+    assert not after.is_available(registry.get_tool_spec("web__run"))
+    assert after.hosted_web_search_tool is None
+    assert registry.get_schemas(toolset_policy=before) == registry.get_schemas(toolset_policy=after)
 
-    _search, registry = search_case
-    native = _HostedSearchLLM(blocked_domains=False)
-    search = WebSearchTool(native)
-    registry.register(search, replace=True)
-    stored, reads = {}, []
-    monkeypatch.setattr(keyring, "get_password", lambda service, name: (reads.append(name), stored.get((service, name)))[1])
-    monkeypatch.setattr(keyring, "set_password", lambda service, name, value: stored.__setitem__((service, name), value))
-    monkeypatch.setattr(keyring, "delete_password", lambda service, name: stored.pop((service, name)))
 
-    def blocked_domains_available(target):
-        schemas = target.get_schemas(toolset_policy=policy(target, hosted=True, mode=mode))
-        if mode == "code_mode_only":
-            wrapper = next(item["function"] for item in schemas if item["function"]["name"] == "tool_exec")
-            return "blocked_domains" in wrapper["description"]
-        schema = next(item["function"] for item in schemas if item["function"]["name"] == "web_search")
-        return "blocked_domains" in schema["parameters"]["properties"]
-
-    assert not blocked_domains_available(registry)
-    fork = registry.fork()
-    assert not blocked_domains_available(fork)
-    vault = EnvVault()
-    vault.set("TAVILY_API_KEY", "fixture-priority-key")
-    reads.clear()
-    for _ in range(3):
-        assert blocked_domains_available(registry)
-        assert blocked_domains_available(fork)
-    assert reads == ["TAVILY_API_KEY"]
-    vault.delete("TAVILY_API_KEY")
-    assert not blocked_domains_available(registry)
-    assert not blocked_domains_available(fork)
-    result = asyncio.run(search.execute({"query": "After explicit source removal"}))
-    assert not result.is_error and len(native.calls) == 1
-    assert result.provider == "_HostedSearchLLM"
+@pytest.mark.parametrize("mode", ["direct", "code_mode", "code_mode_only"])
+def test_warm_search_schema_and_fork_follow_source_snapshot_transitions(search_case, mode):
+    _, registry, _, _ = search_case
+    hosted_config, hosted_definition = config_and_model()
+    native_config, native_definition = config_and_model(lite=True)
+    disabled_config, disabled_definition = config_and_model(lite=True, mode="disabled")
+    for target in (registry, registry.fork()):
+        hosted = policy(target, hosted_config, hosted_definition, mode=mode)
+        native = policy(target, native_config, native_definition, mode=mode)
+        disabled = policy(target, disabled_config, disabled_definition, mode=mode)
+        assert not target.get_schema_view("web__run", toolset_policy=hosted).schema_available
+        assert hosted.hosted_web_search_tool["type"] == "web_search"
+        assert target.get_schema_view("web__run", toolset_policy=native).schema_available
+        assert native.hosted_web_search_tool is None
+        assert not target.get_schema_view("web__run", toolset_policy=disabled).schema_available
+        assert disabled.hosted_web_search_tool is None
+        assert not target.get_schema_view("web__run", toolset_policy=hosted).schema_available
+        assert "web_search" not in target.list_tools()
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["direct", "code_mode_only"])
-async def test_configured_tavily_runs_through_direct_and_code_mode_without_native_calls(search_case, tmp_path, monkeypatch, mode):
-    from backend.tests.test_model_execution_ownership import Model, execute, setup
-
-    search, _registry = search_case
-    monkeypatch.setattr(search, "_search_api_key", lambda: "fixture-priority-key")
-    monkeypatch.setattr(Model, "supports_hosted_web_search", lambda self: True)
-
-    async def forbidden_native(*args, **kwargs):
-        pytest.fail("configured Tavily dispatched a native search side call")
-
-    monkeypatch.setattr(Model, "side_query", forbidden_native)
-    monkeypatch.setattr("backend.tools.web_tools.assess_network_url", lambda _url: SimpleNamespace(allowed=True))
+async def test_native_source_executes_from_issuing_model_in_direct_and_code_modes(tmp_path, mode):
+    config, definition = config_and_model(lite=True)
+    definition = replace(definition, tool_mode=mode)
+    config = replace(config, llm=replace(config.llm, tool_mode=mode))
     requests = []
-
-    class Client:
-        def stream(self, method, url, **kwargs):
-            requests.append((method, url, kwargs))
-            return _FakeStreamResponse(b'{"results":[{"title":"Current result","url":"https://example.test/news","content":"Observed source"}]}',
-                headers={"content-type": "application/json"})
-
-    search._client = Client()
-    search._proxy_url = "http://fixture.proxy"
-    model_calls = 0
-
-    async def behavior(model, messages):
-        nonlocal model_calls
-        model_calls += 1
-        if model_calls == 1:
-            visible = model.tool_names[-1]
-            if mode == "direct":
-                assert "web_search" in visible and "tool_exec" not in visible
-                return ToolCallEvent(id="direct-search", name="web_search", arguments={"query": "Current news"})
-            assert "tool_exec" in visible and "web_search" not in visible
-            return ToolCallEvent(id="code-search", name="tool_exec", arguments={"code": 'text(await tools.web_search({query:"Current news"}));'})
-        return None
-
-    fixture = setup(tmp_path, monkeypatch, behavior, extra_tools=[search], tool_modes={"model-a": mode})
-    fixture.owner.model_execution = replace(fixture.owner.model_execution,
-        model_info=fixture.owner.model_execution.model_runtime.get_model("custom", "model-a"))
-    fixture.owner.permission_context_provider = lambda: fixture.session.permission_checker.build_context(mode="bypass")
-    await execute(fixture, tmp_path)
-    assert len(requests) == 1 and requests[0][1] == "https://api.tavily.com/search"
-    assert requests[0][2]["json"]["query"] == "Current news"
-    results = [event.payload for event in fixture.owner.execution_journal.read_events()
-        if event.event_type == "tool_result" and event.payload.get("tool_name") == "web_search"]
-    assert len(results) == 1 and results[0]["provider"] == "tavily" and results[0]["status"] == "success"
+    commands = {"search_query": [{"q": "Current news"}]}
+    client = httpx.AsyncClient(transport=httpx.MockTransport(lambda request: (
+        requests.append(request), httpx.Response(200, json={"output": "Observed source"}))[1]))
+    adapter = OpenAIAdapter(config.llm, http_client=client)
+    model = ScriptModel('text(await tools.web__run({search_query:[{q:"Current news"}]}));',
+        exec_name="exec", wait_name="wait",
+        first_call=ToolCallEvent("direct-search", "web__run", commands) if mode == "direct" else None)
+    model._settings = config.llm
+    model.standalone_web_search = adapter.standalone_web_search
+    try:
+        state, _, _, events, _ = await run_model(tmp_path, model, model_info=definition, canonical_registry=True)
+    finally:
+        await adapter.aclose()
+        await client.aclose()
+    assert state.terminal_status == "completed", model.reports
+    assert len(requests) == 1 and requests[0].url.path == "/v1/alpha/search"
+    assert requests[0].headers["authorization"] == "Bearer active-provider-key"
+    assert json.loads(requests[0].content)["commands"] == commands
+    names = model.visible_tool_names[0]
+    assert "web_search" not in names and "tool_exec" not in names
+    assert ("web__run" in names) is (mode == "direct")
+    assert ("exec" in names) is (mode == "code_mode_only")
+    results = [event.data for event in events if event.type == "tool_result" and "native_web_search" in event.data]
+    assert len(results) == 1 and results[0]["status"] == "success"
+    assert results[0]["provider"] == "openai"
 
 
-def test_unreadable_search_credential_is_an_explicit_configuration_error(search_case, monkeypatch):
-    search, registry = search_case
-
-    def unreadable():
-        raise VaultReadError("Search credential store is unreadable")
-
-    monkeypatch.setattr(search, "_search_api_key", unreadable)
-    with pytest.raises(VaultReadError, match="Search credential store is unreadable"):
-        policy(registry)
-    assert policy(registry, hosted=True).is_available(registry.get_tool_spec("web_search"))
-    monkeypatch.setattr(search, "_search_api_key", lambda: "repaired-key")
-    assert policy(registry).is_available(registry.get_tool_spec("web_search"))
-
-
-@pytest.mark.parametrize("wire,url,declared,expected", [
+@pytest.mark.parametrize("wire,url,declared,hosted", [
     ("responses", "https://api.openai.com/v1", None, True),
     ("responses", "https://gateway.invalid/v1", None, False),
     ("responses", "https://gateway.invalid/v1", True, True),
     ("chat", "https://api.openai.com/v1", True, False),
-    ("anthropic", "https://api.anthropic.com", None, True),
+    ("anthropic", "https://api.anthropic.com", None, False),
 ])
-def test_idle_catalog_uses_selected_wire_contract_without_instantiating_a_model(search_case, wire, url, declared, expected):
+def test_idle_catalog_uses_captured_wire_contract_without_instantiating_a_model(search_case, wire, url, declared, hosted):
     from backend.ws.handler import WebSocketSession
 
-    _, registry = search_case
+    _, registry, _, _ = search_case
+    settings = LLMSettings(api_key="fixture", provider="custom", model="selected", tool_mode="direct",
+        wire_api=wire, base_url=url, supports_hosted_web_search=declared)
     session = SimpleNamespace(
         run_manager=SimpleNamespace(context_for=lambda _: None), active_conversation_id="conversation",
         _extension_runtime_states={}, _model_runtime_for_conversation=lambda _: None,
         provider="custom", selected_model="selected",
-        config=AppConfig(llm=LLMSettings(api_key="fixture", tool_mode="direct"), agent=AgentSettings(code_mode_only=False)),
+        config=AppConfig(llm=settings, agent=AgentSettings(code_mode_only=False)),
         session_lifecycle=SimpleNamespace(current_workspace_root=lambda: None),
         permission_context=PermissionContext(mode="bypass"),
-        _llm_selection_payload=lambda: {"wire_api": wire, "base_url": url, "supports_hosted_web_search": declared},
+        _llm_selection_payload=lambda: pytest.fail("source policy attempted a retired search selection"),
     )
     active = WebSocketSession.runtime_toolset_policy(session, registry)
-    assert active.is_available(registry.get_tool_spec("web_search")) is expected
+    assert not active.is_available(registry.get_tool_spec("web__run"))
+    assert bool(active.hosted_web_search_tool) is hosted
+    assert registry.get_tool("web_search") is None
 
 
 @pytest.mark.asyncio
 async def test_each_provider_step_uses_its_actual_model_and_restores_search_when_switching(search_case, tmp_path, monkeypatch):
     from backend.tests.test_model_execution_ownership import Model, execute, setup
 
-    search, _ = search_case
-    monkeypatch.setattr(Model, "supports_hosted_web_search", lambda self: self._settings.model == "model-b")
-    monkeypatch.setattr(Model, "hosted_web_search_supports_cached", lambda self: self._settings.model == "model-b")
+    search, _, _, _ = search_case
     fixture = None
     parent_snapshot = None
     parent_policy = None
@@ -251,26 +179,33 @@ async def test_each_provider_step_uses_its_actual_model_and_restores_search_when
         selections.append(model._settings.model)
         active = fixture.owner.toolset_policy
         if len(selections) == 1:
-            assert "web_search" not in model.tool_names[-1]
+            assert "web__run" not in model.tool_names[-1]
             parent_policy = active
-            child = Model(replace(model._settings, model="model-b"), behavior)
-            fixture.owner.model_execution = replace(
-                parent_snapshot, model="model-b", llm=child,
-                config=replace(fixture.config, llm=child._settings),
-            )
+            child_settings = replace(model._settings, model="model-b", supports_standalone_web_search=True,
+                supports_hosted_web_search=True)
+            child = Model(child_settings, behavior)
+            fixture.owner.model_execution = replace(parent_snapshot, model="model-b", llm=child,
+                model_info=parent_snapshot.model_runtime.get_model("custom", "model-b"),
+                config=replace(parent_snapshot.config, llm=child_settings))
             return ToolCallEvent(id="model-switch", name="inspect_model", arguments={})
         if len(selections) == 2:
-            assert "web_search" in model.tool_names[-1]
-            assert active.is_available(fixture.session.tool_registry.get_tool_spec("web_search"))
-            assert not parent_policy.is_available(fixture.session.tool_registry.get_tool_spec("web_search"))
+            assert "web__run" in model.tool_names[-1]
+            assert active.is_available(fixture.session.tool_registry.get_tool_spec("web__run"))
+            assert not parent_policy.is_available(fixture.session.tool_registry.get_tool_spec("web__run"))
+            assert active.hosted_web_search_tool is None
             fixture.owner.model_execution = parent_snapshot
             return ToolCallEvent(id="model-return", name="inspect_model", arguments={})
-        assert "web_search" not in model.tool_names[-1]
+        assert "web__run" not in model.tool_names[-1]
         return None
 
     fixture = setup(tmp_path, monkeypatch, behavior, extra_tools=[search])
+    settings = replace(fixture.config.llm, wire_api="responses", supports_hosted_web_search=False)
+    config = replace(fixture.config, llm=settings,
+        feature_flags=FeatureFlags({"step_model_switching": True, "standalone_web_search": True}))
+    fixture.owner.model_execution.llm._settings = settings
+    fixture.owner.model_execution = replace(fixture.owner.model_execution, config=config)
     parent_snapshot = fixture.owner.model_execution
     await execute(fixture, tmp_path)
     assert selections == ["model-a", "model-b", "model-a"]
-    assert "web_search" not in fixture.owner.session_toolset_policy.disabled_tools
-    assert fixture.session.tool_registry.get_tool("web_search") is search
+    assert "web__run" not in fixture.owner.session_toolset_policy.disabled_tools
+    assert fixture.session.tool_registry.get_tool("web__run") is search

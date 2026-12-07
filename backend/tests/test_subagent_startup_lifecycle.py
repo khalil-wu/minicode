@@ -1464,51 +1464,54 @@ async def test_parallel_weather_without_optional_scopes_inherits_real_parent_per
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("child_hosted", [False, True])
-async def test_child_search_schema_uses_its_actual_model_without_inheriting_parent_source_absence(startup_case, monkeypatch, child_hosted):
-    import backend.vault.store as vault_module
+@pytest.mark.parametrize("child_standalone", [False, True])
+async def test_child_search_schema_uses_its_actual_model_without_inheriting_parent_source_absence(startup_case, child_standalone):
+    from backend.agent.model_execution import ModelExecutionSnapshot
     from backend.agent.tool_schema_derivation import effective_toolset_policy
-    from backend.config import AppConfig, LLMSettings
+    from backend.tests.test_source_web_search_chain import config_and_model
     from backend.tools.subagent_support import _SubagentLLMResolution
     from backend.tools.toolsets import ACTIVE_TOOLSET_POLICY_METADATA_KEY
-    from backend.tools.web_tools import WebSearchTool
+    from backend.tools.native_web_search import NativeWebSearchTool
 
-    monkeypatch.delenv("TAVILY_API_KEY", raising=False)
-    monkeypatch.setattr(vault_module, "VAULT_FILE", startup_case.workspace.parent / "vault.json")
     parent = startup_case.model
-    parent.supports_hosted_web_search = lambda: not child_hosted
-    search = WebSearchTool(parent)
+    parent_config, parent_definition = config_and_model(standalone=not child_standalone)
+    search = NativeWebSearchTool(parent)
     registry = startup_case.context.tool_registry
     registry.register(search)
+    parent_snapshot = ModelExecutionSnapshot(config=parent_config, llm=parent,
+        provider=parent_definition.provider, model=parent_definition.id, model_info=parent_definition)
+    startup_case.context.model_execution = parent_snapshot
+    startup_case.context.run_context.model_execution = parent_snapshot
     parent_policy = effective_toolset_policy(
         base_policy=ToolsetPolicy.default(), tool_registry=registry, disabled_tools=set(),
         requires_explicit_workspace=False, workspace_root=startup_case.workspace,
-        permission_mode="bypass", hosted_web_search=not child_hosted,
+        permission_mode="bypass", config_snapshot=parent_config,
+        model_name=parent_definition.id, model_info=parent_definition,
     )
     startup_case.context.metadata[ACTIVE_TOOLSET_POLICY_METADATA_KEY] = parent_policy
     startup_case.context.metadata[SESSION_TOOLSET_POLICY_METADATA_KEY] = ToolsetPolicy.default()
 
     class ChildModel(_RecordingLLM):
-        def supports_hosted_web_search(self):
-            return child_hosted
-
         async def stream_chat(self, messages, tools=None, metadata=None):
             names = {item["function"]["name"] for item in tools or []}
-            assert ("web_search" in names) is child_hosted
+            assert ("web__run" in names) is child_standalone
+            assert "web_search" not in names
             self.calls += 1
             yield StreamEvent(type=StreamEventType.TEXT_CHUNK, content="Verified the child's search capability.")
             yield StreamEvent(type=StreamEventType.DONE)
 
     child = ChildModel()
-    config = AppConfig(llm=LLMSettings(api_key="", model="child-search-model"), agent=AgentSettings(max_iterations=2))
-    resolution = _SubagentLLMResolution(llm=child, config=config, provider="custom", model="child-search-model", effort="off")
+    config, definition = config_and_model(standalone=child_standalone)
+    resolution = _SubagentLLMResolution(llm=child, config=config, provider=definition.provider,
+        model=definition.id, effort="off")
     result = await startup_case.tool._run_single_subtask(
         description="Child search capability", prompt="Inspect the search surface.", agent_type="general-purpose",
         context=startup_case.context, prepared_llm_resolution=resolution,
     )
     assert not result.is_error, result.content
     assert child.calls == 1 and parent.calls == 0
-    assert parent_policy.is_available(registry.get_tool_spec("web_search")) is not child_hosted
+    assert parent_policy.is_available(registry.get_tool_spec("web__run")) is not child_standalone
+    assert bool(parent_policy.hosted_web_search_tool) is child_standalone
     assert search._llm_provider is parent
 
 
