@@ -377,12 +377,12 @@ def test_context_builder_updates_previous_compaction_summary() -> None:
         )
     )
 
-    prompt = llm.simple_messages[0][-1].content
+    messages = llm.simple_messages[0]
     assert summary == llm.response
-    assert "Previous checkpoint summary:\n## Goal\nPreserve this goal" in prompt
-    assert prompt.count("Preserve this goal") == 1
-    assert "[User]: new progress" in prompt
-    assert COMPACTION_SUMMARY_PREFIX not in prompt
+    assert [(message.role, message.content) for message in messages[1:-1]] == [
+        ("user", previous), ("user", "new progress"), ("assistant", "implemented change")]
+    assert sum(message.content.count("Preserve this goal") for message in messages) == 1
+    assert messages[-1].content.startswith("You are performing a CONTEXT CHECKPOINT COMPACTION.")
 
 
 def test_context_builder_retries_transient_compaction_failure() -> None:

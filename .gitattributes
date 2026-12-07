@@ -14,6 +14,7 @@
 /backend/permissions/resources/execpolicy/aarch64-apple-darwin/* -text
 /backend/agent/code_mode_resources/** -text
 /backend/agent/code_mode_resources/**/LICENSE.openai-codex whitespace=cr-at-eol
+/backend/agent/codex_prompt_resources/compact-*.md -text whitespace=cr-at-eol
 
 # Preserve the upstream license wording and whitespace in generated notices.
 /backend/network/resources/**/THIRD_PARTY_NOTICES.txt whitespace=-blank-at-eol

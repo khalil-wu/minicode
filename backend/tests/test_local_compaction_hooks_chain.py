@@ -98,15 +98,10 @@ async def model_receiver(root: Path):
             request = json.loads(raw)
             requests.append(request)
             if headers.startswith(b"POST /v1/chat/completions "):
-                prompt = request["messages"][-1]["content"]
-                # Echoing an expected marker here would conceal a formatter omission.
-                text = (
-                    prompt.split("<conversation>\n", 1)[1].split(
-                        "\n</conversation>", 1
-                    )[0]
-                    if isinstance(prompt, str) and prompt.startswith("<conversation>\n")
-                    else "Received the current history."
-                )
+                # Echo only the actual history, excluding the synthesized
+                # compact input and base instructions. Do not invent markers.
+                text = json.dumps([message for message in request["messages"][:-1]
+                    if message["role"] != "system"], ensure_ascii=False, separators=(",", ":"))
                 chunks = [
                     {
                         "id": f"chat-{index}",
@@ -401,7 +396,7 @@ async def test_real_hook_developer_prefix_enters_summary_and_cold_chat_responses
                 json.dumps(builder.export_snapshot(), ensure_ascii=False)
             )
             assert len(requests) == 2 and not errors
-            prompt = requests[1]["messages"][-1]["content"]
+            prompt = json.dumps(requests[1]["messages"][:-1], ensure_ascii=False, separators=(",", ":"))
             cold = await verify_cold_requests(
                 tmp_path, builder, state, chat, responses, requests, expected
             )
@@ -409,23 +404,23 @@ async def test_real_hook_developer_prefix_enters_summary_and_cold_chat_responses
                 assert json.dumps(requests[0], ensure_ascii=False).count(marker) == 1
                 assert prompt.count(marker) == summary.count(marker) == 1
             if expected:
-                assert prompt.count("hooks.additional_context") == 2
-                assert prompt.count("[Developer context]") == 2
+                hook_input = [message for message in requests[1]["messages"][:-1]
+                    if any(marker in str(message.get("content")) for marker in expected)]
+                assert len(hook_input) == 2
+                assert all(message["role"] == "developer" for message in hook_input)
                 assert prompt.index(MARKERS[0]) < prompt.index(MARKERS[1])
-                for item in metadata:
-                    assert (
-                        json.dumps(item, ensure_ascii=False, separators=(",", ":"))
-                        in prompt
-                    )
+                # Provenance is host-owned metadata, not synthesized model text.
+                assert [message.content_metadata for message in hook_messages] == metadata
+                assert all(json.dumps(item, ensure_ascii=False, separators=(",", ":")) not in prompt
+                    for item in metadata)
             assert (
                 "USER_SCOPE" in prompt
                 and "ASSISTANT_BODY" in prompt
                 and "READ_BODY_原件" in prompt
             )
-            assert (
-                '"call_id":"read-evidence","name":"read_file","is_error":false'
-                in prompt
-            )
+            [receipt] = [message for message in requests[1]["messages"]
+                if message.get("role") == "tool" and message.get("tool_call_id") == "read-evidence"]
+            assert receipt["name"] == "read_file" and "READ_BODY_原件" in receipt["content"]
             assert ("RECENT_TAIL" in prompt) == manual
             assert not any(
                 message.content_kind == "hooks.additional_context"
@@ -515,7 +510,7 @@ async def test_recent_hook_tail_remains_once_and_is_not_summarized_or_recreated(
             (tmp_path / "after-compact.json").write_text(
                 json.dumps(builder.export_snapshot(), ensure_ascii=False)
             )
-            prompt = requests[1]["messages"][-1]["content"]
+            prompt = json.dumps(requests[1]["messages"][:-1], ensure_ascii=False, separators=(",", ":"))
             assert "OLDER_USER" in prompt and "OLDER_WORK" in prompt
             assert "RECENT_USER" not in prompt and "READ_BODY_原件" not in prompt
             assert not any(marker in prompt or marker in summary for marker in MARKERS)

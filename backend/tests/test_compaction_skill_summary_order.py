@@ -67,6 +67,6 @@ def test_second_compaction_updates_the_previous_summary_after_a_skill() -> None:
         elif _extract_compaction_summary(content) is not None:
             layout.append("summary")
     assert layout[:2] == ["summary", "skill"]
-    second_prompt = str(llm.calls[1][-1].content)
-    assert "<previous-summary>" in second_prompt
-    assert "SUMMARY-1" in second_prompt
+    prior = [message for message in llm.calls[1] if _extract_compaction_summary(message.content) is not None]
+    assert len(prior) == 1 and "SUMMARY-1" in prior[0].content
+    assert any(message.content.startswith("<skill>") for message in llm.calls[1])

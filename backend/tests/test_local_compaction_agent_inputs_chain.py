@@ -40,11 +40,10 @@ async def chat_receiver(root):
             request = json.loads(raw)
             requests.append(request)
             assert headers.startswith(b"POST /v1/chat/completions ")
-            prompt = request["messages"][-1]["content"]
-            # A fixture must not invent missing agent bodies from an oracle.
-            text = (prompt.split("<conversation>\n", 1)[1].split("\n</conversation>", 1)[0]
-                if isinstance(prompt, str) and prompt.startswith("<conversation>\n")
-                else "Received the current history.")
+            # A fixture echoes only actual provider input, preserving each
+            # agent message body rather than relying on a custom transcript tag.
+            text = json.dumps([message for message in request["messages"][:-1]
+                if message["role"] != "system"], ensure_ascii=False, separators=(",", ":"))
             chunks = [
                 {"id": f"chat-{index}", "object": "chat.completion.chunk", "model": "local-fixture",
                     "choices": [{"index": 0, "delta": {"role": "assistant", "content": text}, "finish_reason": None}]},
@@ -143,14 +142,14 @@ async def test_real_v2_inputs_enter_local_summary_and_cold_chat_request(tmp_path
             (tmp_path / "before.json").write_text(json.dumps(before, ensure_ascii=False))
             summary = await builder.compact(manual=manual)
             assert len(requests) == 2 and not errors
-            prompt = requests[1]["messages"][-1]["content"]
+            prompt = json.dumps(requests[1]["messages"][:-1], ensure_ascii=False, separators=(",", ":"))
             for text in (json.dumps(requests[0], ensure_ascii=False), prompt, summary):
                 for marker in markers:
                     assert marker in text
                 assert [text.index(marker) for marker in markers] == sorted(text.index(marker) for marker in markers)
                 for kind in kinds:
                     assert f"Message Type: {kind}" in text or f"Message Type: {kind}" in json.loads(text)["messages"][1]["content"]
-            assert f'"author":"{author}","recipient":"{recipient}"' in prompt
+            assert [message.provider_items for message in agent_messages] == original_items
             assert state.user_message in prompt and "TOOL_BODY" in prompt and "A17.py" in prompt
             assert ("RECENT_TAIL" in prompt) == manual
             assert [message.provider_items for message in agent_messages] == original_items

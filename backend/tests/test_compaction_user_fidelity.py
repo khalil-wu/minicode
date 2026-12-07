@@ -39,10 +39,12 @@ def test_local_compaction_preserves_admitted_tool_arguments_and_results_beyond_5
         admitted = builder._history[-1].content
         assert output in admitted
         await builder.compact(manual=manual)
-        prompt = model.calls[0][0][-1].content
-        assert admitted in prompt
-        assert "command=" + json.dumps(argument, ensure_ascii=False, separators=(",", ":")) in prompt
-        assert '"call_id":"diagnostic","name":"run_command","is_error":true' in prompt
+        messages = model.calls[0][0]
+        [call] = [call for message in messages for call in (message.tool_calls or []) if call.id == "diagnostic"]
+        assert call.arguments == {"command": argument}
+        [result] = [message for message in messages if message.tool_call_id == "diagnostic"]
+        assert result.content == admitted and result.name == "run_command"
+        assert result.is_error
         cold = ContextBuilder(llm=model)
         cold.load_snapshot(builder.export_snapshot())
         assert cold.export_snapshot()["compaction_count"] == 1
@@ -64,8 +66,8 @@ def test_source_manual_compaction_sends_the_actual_short_window_without_the_auto
         assert builder.export_snapshot() == before
         assert await builder.compact(manual=True) == "Continue the investigation."
         assert len(model.calls) == 1
-        assert original in model.calls[0][0][-1].content
-        assert "implementation has been inspected" in model.calls[0][0][-1].content
+        assert any(original in message.content for message in model.calls[0][0])
+        assert any("implementation has been inspected" in message.content for message in model.calls[0][0])
         assert [message.content for message in builder._history if message.is_user_input] == [original]
         snapshot = builder.export_snapshot()
         cold = ContextBuilder(llm=model)
@@ -148,9 +150,9 @@ def test_two_compactions_preserve_user_constraints_and_tool_pairs_through_cold_r
             assert builder._history[-1].tool_call_id == "verify"
             assert not any("custom verification hook" in m.content for m in builder._history if m.is_user_input)
         assert len(model.calls) == 2
-        assert original in model.calls[0][0][-1].content
-        assert current in model.calls[0][0][-1].content
-        assert "<previous-summary>" in model.calls[1][0][-1].content
+        assert any(original in message.content for message in model.calls[0][0])
+        assert any(current in message.content for message in model.calls[0][0])
+        assert any(message.content.startswith(COMPACTION_SUMMARY_PREFIX) for message in model.calls[1][0])
         assert before["history"][0]["content"].endswith(original)
         restored = ContextBuilder(llm=model)
         restored.load_snapshot(builder.export_snapshot())
@@ -200,10 +202,12 @@ def test_legacy_admission_restores_user_origin_without_guessing_from_role_or_mar
 def test_literal_summary_marker_in_admitted_user_text_is_not_a_generated_summary():
     text = f"{COMPACTION_SUMMARY_PREFIX}user example{COMPACTION_SUMMARY_SUFFIX}"
     message = LLMMessage(role="user", content=text, is_user_input=True)
-    summary, messages = ContextBuilder._split_previous_compaction_summary([message])
-    assert summary == ""
-    assert messages == [message]
-    assert retain_user_inputs(messages, 100)[0].content == text
+    model = SummaryModel()
+    builder = ContextBuilder(llm=model)
+    asyncio.run(builder._summarize_early([message]))
+    actual = model.calls[0][0][1]
+    assert actual.is_user_input and actual.content == text
+    assert retain_user_inputs([message], 1000)[0].content == text
 
 
 @pytest.mark.parametrize("budget", [0, 1, 8, 30, 128])

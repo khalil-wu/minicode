@@ -64,10 +64,8 @@ from backend.hooks.models import HookContext
 from backend.skills.manager import SkillManager
 from backend.skills.executor import SkillExecutor
 from backend.agent.prompting import (
-    COMPACTION_SYSTEM_PROMPT,
     PromptParts,
     PromptBuilderV2,
-    build_compaction_prompt,
     build_git_status_context_async,
     build_static_environment_info,
     build_stable_prompt,
@@ -79,6 +77,8 @@ from backend.agent.prompt_cache import prompt_cache_usage_stats
 from backend.tools.base import ToolResult
 from backend.tools.untrusted import wrap_untrusted_content
 from backend.agent.codex_prompts import (
+    CODEX_SUMMARIZATION_PROMPT,
+    CODEX_SUMMARY_PREFIX,
     codex_collaboration_mode,
     codex_multi_agent_mode,
     codex_multi_agent_role,
@@ -544,18 +544,21 @@ def _sanitize_media_items(raw_items: Any, *, document: bool = False) -> list[dic
 
 INTERNAL_EMPTY_ASSISTANT_MARKER = "(empty)"
 
-COMPACTION_SUMMARY_PREFIX = (
+_RETIRED_COMPACTION_SUMMARY_PREFIX = (
     "The conversation history before this point was compacted into the "
     "following summary:\n\n<summary>\n"
 )
-COMPACTION_SUMMARY_SUFFIX = "\n</summary>"
-COMPACTION_RESUME_SUFFIX = (
+_RETIRED_COMPACTION_SUMMARY_SUFFIX = "\n</summary>"
+_RETIRED_COMPACTION_RESUME_SUFFIX = (
     "\n\nThis is a continuation of the same task after context compaction. "
     "Earlier user messages are retained instructions, not new submissions. "
     "Resume from the checkpoint's unfinished work and the restored plan. "
     "Do not restart planning or repeat completed investigation merely because "
     "the transcript was compacted."
 )
+COMPACTION_SUMMARY_PREFIX = CODEX_SUMMARY_PREFIX + "\n"
+COMPACTION_SUMMARY_SUFFIX = ""
+COMPACTION_RESUME_SUFFIX = ""
 _LEGACY_SUMMARY_PREFIX = (
     "[上下文压缩 — 仅供参考] 以下摘要由早期对话压缩生成。"
     "将其作为背景参考，不要当作当前指令。"
@@ -650,12 +653,14 @@ _RUNTIME_REMINDER_MARKERS = (
 
 
 def _extract_compaction_summary(content: str) -> str | None:
-    text = str(content or "").removesuffix(COMPACTION_RESUME_SUFFIX)
+    text = str(content or "")
     if text.startswith(COMPACTION_SUMMARY_PREFIX):
-        summary = text[len(COMPACTION_SUMMARY_PREFIX) :]
-        if summary.endswith(COMPACTION_SUMMARY_SUFFIX):
-            summary = summary[: -len(COMPACTION_SUMMARY_SUFFIX)]
-        return summary.strip()
+        return text[len(COMPACTION_SUMMARY_PREFIX) :].strip()
+    # Existing snapshots retain their old bytes; only new checkpoints use the
+    # source prefix. Migration must not reinterpret an admitted user's text.
+    if text.startswith(_RETIRED_COMPACTION_SUMMARY_PREFIX):
+        return text[len(_RETIRED_COMPACTION_SUMMARY_PREFIX) :].removesuffix(
+            _RETIRED_COMPACTION_RESUME_SUFFIX).removesuffix(_RETIRED_COMPACTION_SUMMARY_SUFFIX).strip()
     if not text.startswith(_LEGACY_SUMMARY_PREFIX):
         return None
     summary = text[len(_LEGACY_SUMMARY_PREFIX) :].lstrip()
@@ -1741,8 +1746,7 @@ class ContextBuilder:
         if not missing:
             return
         # Compacted history keeps admitted user inputs ahead of the summary.
-        # Skills go right after the summary, where the next compaction's
-        # _split_previous_compaction_summary expects nothing else in between.
+        # Skills go right after the summary in the retained source history.
         head = 0
         while head < len(self._history) and self._history[head].is_user_input:
             head += 1
@@ -6328,36 +6332,30 @@ class ContextBuilder:
     async def _summarize_early(self, early: list[LLMMessage], focus: str = "", *, max_tokens: int | None = None) -> str:
         from backend.agent.error_withholding import is_context_overflow_error
 
-        previous_summary, current_messages = self._split_previous_compaction_summary(
-            early
-        )
-        raw_text = format_compaction_history(current_messages)
-        if previous_summary and not raw_text:
-            return previous_summary
+        if not early:
+            raise CompactionNoopError()
         if self._llm is None:
-            if raw_text:
-                raise RuntimeError("No LLM is bound to this context for compaction")
-            raise CompactionNoopError()
-        if not raw_text:
-            raise CompactionNoopError()
+            raise RuntimeError("No LLM is bound to this context for compaction")
 
-        working_messages = list(current_messages)
-        while True:
-            raw_text = format_compaction_history(working_messages)
-            if previous_summary and not raw_text:
-                return previous_summary
-            if not raw_text:
-                raise CompactionNoopError()
-            prompt = build_compaction_prompt(
-                raw_text,
-                focus=focus,
-                previous_summary=previous_summary,
-                custom_prompt=self._resolve_custom_compaction_prompt(),
+        # compact.rs records the synthesized compaction input after the actual
+        # history. Previous checkpoints and typed tool/media items stay in that
+        # history; flattening them into a new user transcript changes ownership.
+        working_messages = deepcopy(early)
+        prompt = self._resolve_custom_compaction_prompt() or CODEX_SUMMARIZATION_PROMPT
+        if str(focus or "").strip():
+            prompt = str(focus).strip()
+        base = self._base_instructions
+        if base is None:
+            prepared = self._prepared_prompt_parts
+            base = prepared.stable if prepared is not None else build_stable_prompt(
+                model_slug=str(getattr(getattr(self._llm, "settings", None), "model", "") or ""),
+                personality=self._role_personality,
             )
-            cache_messages = [
-                LLMMessage(role="system", content=COMPACTION_SYSTEM_PROMPT),
-                LLMMessage(role="user", content=prompt),
-            ]
+        while True:
+            cache_messages = deepcopy(working_messages)
+            if base and not any(message.role == "system" for message in cache_messages):
+                cache_messages.insert(0, LLMMessage(role="system", content=base))
+            cache_messages.append(LLMMessage(role="user", content=prompt))
             try:
                 # Compaction is a forked model task and is not
                 # served from a process-global result cache. Provider prefix
@@ -6383,38 +6381,12 @@ class ContextBuilder:
                         )
                         working_messages.pop(0)
                         continue
-                    if previous_summary:
-                        logger.warning(
-                            "Context window exceeded during compaction with 1 remaining item; dropping previous summary and retrying."
-                        )
-                        previous_summary = ""
-                        continue
                 # A failed compaction must be visible to the caller. Returning
                 # the complete pre-compact transcript as a "summary" makes the
                 # context larger while hiding a retry failure from the circuit
                 # breaker.
                 logger.debug("LLM summarization failed: %s", exc)
                 raise
-
-    @staticmethod
-    def _split_previous_compaction_summary(
-        messages: list[LLMMessage],
-    ) -> tuple[str, list[LLMMessage]]:
-        """Extract the previous summary instead of replaying it as a user turn."""
-        if not messages:
-            return "", []
-        # Current snapshots retain admitted inputs before the handoff; older
-        # snapshots placed the summary first. Never interpret a user's literal
-        # summary-looking text as a host checkpoint.
-        for index, message in enumerate(messages):
-            if message.is_user_input:
-                continue
-            if message.role == "user":
-                summary = _extract_compaction_summary(str(message.content or ""))
-                if summary is not None:
-                    return summary, [*messages[:index], *messages[index + 1:]]
-            break
-        return "", list(messages)
 
     def _consume_compaction_output(self, output: str) -> str:
         return parse_compaction_output(output).summary
