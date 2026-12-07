@@ -4523,6 +4523,51 @@ describe("EditorPanel", () => {
     });
   });
 
+  it("opens three Code groups with one shared dirty buffer, independent input selection and last-owner close protection", async () => {
+    const { waitEditorDraftRecovery } = await import("../stores");
+    useAppStore.setState({ workingDirectory: "/repo" });
+    await waitEditorDraftRecovery();
+    useAppStore.setState({ appMode: "code", workingDirectory: "/repo", editorExplorerOpen: false,
+      editorTabs: [
+        { id: "group-a", path: "a.ts", content: "const a = 1;", original: "const a = 1;", loading: false },
+        { id: "group-b", path: "b.ts", content: "const b = 2;", original: "const b = 2;", loading: false },
+      ], activeTabPath: "a.ts", activeEditorPath: "a.ts" });
+    const view = render(<EditorPanel />);
+    const first = await screen.findByTestId("monaco-editor", {}, { timeout: 5000 }) as HTMLTextAreaElement;
+    fireEvent.keyDown(first, { key: "\\", ctrlKey: true });
+    await waitFor(() => expect(screen.getAllByTestId("monaco-editor")).toHaveLength(2));
+    const secondGroup = view.container.querySelector<HTMLElement>('[data-editor-group="group-2"]')!;
+    const second = within(secondGroup).getByTestId("monaco-editor") as HTMLTextAreaElement;
+    expect(second.dataset.modelPath).toBe(first.dataset.modelPath);
+    expect(view.container.querySelector('[data-editor-group="primary"] [data-testid="monaco-editor"]')).toBe(first);
+    fireEvent.change(second, { target: { value: "const unsaved = 3;" } });
+    expect(first.value).toBe("const unsaved = 3;");
+    fireEvent.click(within(secondGroup).getByRole("button", { name: "更多编辑器操作" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "向下拆分编辑器" }));
+    await waitFor(() => expect(screen.getAllByTestId("monaco-editor")).toHaveLength(3));
+    const thirdGroup = view.container.querySelector<HTMLElement>('[data-editor-group="group-3"]')!;
+    const third = within(thirdGroup).getByTestId("monaco-editor") as HTMLTextAreaElement;
+    fireEvent.focus(third);
+    act(() => useAppStore.getState().openEditorFile("b.ts", undefined, { exact: true, preview: false }));
+    await waitFor(() => expect(third.dataset.modelPath).toContain("b.ts"));
+    expect(first.dataset.modelPath).toContain("a.ts");
+    expect(second.dataset.modelPath).toContain("a.ts");
+    expect(useAppStore.getState().activeTabPath).toBe("b.ts");
+    fireEvent.contextMenu(within(secondGroup).getByRole("tab", { name: "a.ts" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "关闭所有标签页", exact: true }));
+    await waitFor(() => expect(screen.getAllByTestId("monaco-editor")).toHaveLength(2));
+    expect(editorMocks.showChoice).not.toHaveBeenCalled();
+    expect(useAppStore.getState().editorTabs.find(tab => tab.id === "group-a")?.content).toBe("const unsaved = 3;");
+    // The third group still owns a.ts as well as b.ts; closing it drops only its reference.
+    fireEvent.click(within(thirdGroup).getByRole("button", { name: "关闭 a.ts" }));
+    expect(editorMocks.showChoice).not.toHaveBeenCalled();
+    editorMocks.showChoice.mockResolvedValue(null);
+    fireEvent.click(within(view.container.querySelector<HTMLElement>('[data-editor-group="primary"]')!).getByRole("button", { name: "关闭 a.ts" }));
+    await waitFor(() => expect(editorMocks.showChoice).toHaveBeenCalledOnce());
+    expect(useAppStore.getState().editorTabs.find(tab => tab.id === "group-a")?.content).toBe("const unsaved = 3;");
+    expect(first.isConnected).toBe(true);
+  });
+
   it("W10GATE-07: keeps the primary Monaco instance mounted across split open/close and always passes keepCurrentModel=true for shared non-TS/read-only models", async () => {
     await import("./EditorSplitPane");
     const { waitEditorDraftRecovery } = await import("../stores");

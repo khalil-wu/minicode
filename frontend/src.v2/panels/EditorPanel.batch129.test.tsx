@@ -707,15 +707,23 @@ describe("EditorPanel indentation override and tab context menu enablement", () 
     expect(useAppStore.getState().editorExplorerOpen).toBe(true);
     expect(useAppStore.getState().fileTreeRevealRequests.length).toBeGreaterThanOrEqual(1);
 
-    // Split editor opens resizable sash with ArrowRight / double-click reset to 50%
+    // The actual native SplitView sash resizes both group hosts and resets evenly.
     fireEvent.contextMenu(screen.getByRole("tab", { name: "b.ts" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: /在右侧拆分打开/ }));
-    const sash = await screen.findByTestId("editor-split-sash");
-    expect(sash.getAttribute("aria-valuenow")).toBe("50");
-    fireEvent.keyDown(sash, { key: "ArrowRight" });
-    expect(sash.getAttribute("aria-valuenow")).toBe("55");
+    await waitFor(() => expect(document.querySelector(".mc-native-editor-grid .monaco-sash.vertical")).toBeTruthy());
+    const sash = document.querySelector<HTMLElement>(".mc-native-editor-grid .monaco-sash.vertical")!;
+    const primary = document.querySelector<HTMLElement>('[data-editor-group="primary"]')!;
+    const secondary = document.querySelector<HTMLElement>('[data-editor-group="group-2"]')!;
+    expect(primary.style.width).toBe("450px");
+    expect(secondary.style.width).toBe("450px");
+    fireEvent.mouseDown(sash, { button: 0, clientX: 450, clientY: 100 });
+    fireEvent.mouseMove(window, { buttons: 1, clientX: 540, clientY: 100 });
+    fireEvent.mouseUp(window, { button: 0, clientX: 540, clientY: 100 });
+    expect(primary.style.width).toBe("540px");
+    expect(secondary.style.width).toBe("360px");
     fireEvent.doubleClick(sash);
-    expect(sash.getAttribute("aria-valuenow")).toBe("50");
+    expect(primary.style.width).toBe("450px");
+    expect(secondary.style.width).toBe("450px");
   });
 
   it("W10FW12B-03: defaults code files to wordWrap=off while defaulting Markdown documents to wordWrap=on with per-doc toggle", async () => {
