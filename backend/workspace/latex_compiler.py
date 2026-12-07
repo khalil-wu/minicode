@@ -5,6 +5,7 @@ import asyncio
 import glob
 import gzip
 import hashlib
+import io
 import os
 from pathlib import Path
 import re
@@ -546,6 +547,28 @@ def _resolve_synctex_workspace_path(
     return None
 
 
+_SYNCTEX_MAX_DECOMPRESSED_BYTES = 64 * 1024 * 1024  # 64 MiB strict ceiling
+_SYNCTEX_DECOMPRESS_CHUNK_BYTES = 64 * 1024
+
+
+def _decompress_synctex_bounded(raw_bytes: bytes, *, max_bytes: int = _SYNCTEX_MAX_DECOMPRESSED_BYTES) -> bytes | None:
+    """Stream-decompress gzip SyncTeX payload with a strict byte ceiling before loading into memory."""
+    buf = bytearray()
+    try:
+        with gzip.GzipFile(fileobj=io.BytesIO(raw_bytes), mode="rb") as gz:
+            while True:
+                remaining = max_bytes - len(buf)
+                chunk = gz.read(min(_SYNCTEX_DECOMPRESS_CHUNK_BYTES, remaining + 1))
+                if not chunk:
+                    break
+                buf.extend(chunk)
+                if len(buf) > max_bytes:
+                    return None
+    except (OSError, EOFError, ValueError):
+        return None
+    return bytes(buf)
+
+
 def parse_synctex_bytes(
     raw_bytes: bytes,
     *,
@@ -558,12 +581,10 @@ def parse_synctex_bytes(
         return None
     payload = raw_bytes
     if raw_bytes[:2] == b"\x1f\x8b":
-        try:
-            payload = gzip.decompress(raw_bytes)
-        except OSError:
+        decompressed = _decompress_synctex_bounded(raw_bytes, max_bytes=_SYNCTEX_MAX_DECOMPRESSED_BYTES)
+        if decompressed is None:
             return None
-        if len(payload) > _SYNCTEX_MAX_RAW_BYTES * 4:
-            return None
+        payload = decompressed
     text = payload.decode("utf-8", errors="replace")
 
     root = workspace_root.resolve()
@@ -730,8 +751,11 @@ def _extract_synctex_source_map(
         if not cand.is_file() or cand.is_symlink():
             continue
         try:
-            raw = cand.read_bytes()
+            with cand.open("rb") as fh:
+                raw = fh.read(_SYNCTEX_MAX_RAW_BYTES + 1)
         except OSError:
+            continue
+        if len(raw) > _SYNCTEX_MAX_RAW_BYTES:
             continue
         parsed = parse_synctex_bytes(
             raw,
@@ -762,6 +786,8 @@ async def compile_latex_file(
         raise ValueError("Path is outside workspace root.")
     if target.suffix.lower() != ".tex":
         raise ValueError("Only .tex files are supported.")
+    if target.name.startswith("-") or target.stem.startswith("-") or "\x00" in target.name:
+        raise ValueError("Invalid LaTeX filename: filenames starting with '-' are not allowed.")
     if not target.is_file():
         raise ValueError(f"LaTeX source file not found: {raw_rel}")
 
@@ -827,14 +853,14 @@ async def compile_latex_file(
                     "TEXMFVAR": str(tex_cache),
                     "TEXMFCACHE": str(tex_cache),
                     "openout_any": "p",
+                    "openin_any": "p",
                     "shell_escape": "f",
                     "shell_escape_commands": "",
+                    "TEXINPUTS": f"{source_dir}{os.pathsep}{root}{os.pathsep}",
                     "BIBINPUTS": f"{source_dir}{os.pathsep}{root}{os.pathsep}",
                     "BSTINPUTS": f"{source_dir}{os.pathsep}{root}{os.pathsep}",
                 }
             )
-            if source_dir == root:
-                env["openin_any"] = "p"
             latexmk_path = _detect_sibling_tool(executable, "latexmk", search_path=search_path)
             bibtex_path = _detect_sibling_tool(executable, "bibtex", search_path=search_path)
             biber_path = _detect_sibling_tool(executable, "biber", search_path=search_path)
@@ -867,6 +893,7 @@ async def compile_latex_file(
                     "--synctex",
                     "--print",
                     "--untrusted",
+                    "--",
                     target.name,
                 ]
                 returncode, stdout_text, stderr_text = await _run_sandboxed_latex_command(
@@ -885,7 +912,7 @@ async def compile_latex_file(
                 }[kind]
                 engine_cmd = (
                     f"{shlex.quote(executable)} -no-shell-escape -interaction=nonstopmode "
-                    f"-halt-on-error -file-line-error -synctex=1 %O %S"
+                    f"-halt-on-error -file-line-error -synctex=1 %O -- %S"
                 )
                 argv = [
                     latexmk_path,
@@ -934,6 +961,7 @@ async def compile_latex_file(
                         "-synctex=1",
                         "-output-directory",
                         str(staging_path),
+                        "--",
                         target.name,
                     ]
                     returncode, stdout_text, stderr_text = await _run_sandboxed_latex_command(
@@ -957,7 +985,7 @@ async def compile_latex_file(
                         bib_remaining = deadline - time.monotonic()
                         if bib_remaining > 0:
                             await _run_sandboxed_latex_command(
-                                argv=[biber_path, target.stem],
+                                argv=[biber_path, "--", target.stem],
                                 cwd=staging_path,
                                 policy=policy,
                                 timeout_seconds=bib_remaining,
@@ -973,7 +1001,7 @@ async def compile_latex_file(
                             bib_remaining = deadline - time.monotonic()
                             if bib_remaining > 0:
                                 await _run_sandboxed_latex_command(
-                                    argv=[bibtex_path, target.stem],
+                                    argv=[bibtex_path, "--", target.stem],
                                     cwd=staging_path,
                                     policy=policy,
                                     timeout_seconds=bib_remaining,
