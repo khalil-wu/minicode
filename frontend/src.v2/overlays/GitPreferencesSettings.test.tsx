@@ -208,13 +208,14 @@ it("W10CHK-07: disabling git_based_review stops background requestGitChanges pol
   });
   try {
     render(<GitPreferencesSettings />);
-    const toggle = await screen.findByRole("switch", { name: "基于 Git 的变更审查" });
+    const toggle = await screen.findByRole("switch", { name: "基于 Git 的审查" });
     await waitFor(() => expect(toggle).toHaveProperty("disabled", false));
     expect(isGitBasedReviewEnabled()).toBe(true);
 
     // Disable git_based_review -> background requestGitChanges must NOT send diff.git_* commands
     fireEvent.click(toggle);
     await waitFor(() => expect(isGitBasedReviewEnabled()).toBe(false));
+    expect(preferences.git_based_review).toBe(false);
     sendSpy.mockClear();
     useAppStore.getState().requestGitChanges();
     expect(sendSpy).not.toHaveBeenCalled();
@@ -227,6 +228,7 @@ it("W10CHK-07: disabling git_based_review stops background requestGitChanges pol
     sendSpy.mockClear();
     fireEvent.click(toggle);
     await waitFor(() => expect(isGitBasedReviewEnabled()).toBe(true));
+    expect(preferences.git_based_review).toBe(true);
     expect(sendSpy).toHaveBeenCalledWith(expect.objectContaining({ type: "diff.git_working_tree" }), { silent: true });
     expect(sendSpy).toHaveBeenCalledWith(expect.objectContaining({ type: "diff.git_staged" }), { silent: true });
   } finally {

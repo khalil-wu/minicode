@@ -3193,7 +3193,7 @@
   "打开 AGENTS.md": "Open AGENTS.md",
   "打开 SECURITY.md": "Open SECURITY.md",
   "基于 Git 的变更审查": "Git-based review",
-  "关闭后不在变更列表后台轮询 Git，仅展示当前或最近一轮修改": "Turn off to avoid background Git operations in the Changes tab",
+  "关闭后不在变更列表后台轮询 Git，仅展示当前或最近一轮修改": "When off, the Changes panel shows only Last Turn and avoids background Git operations",
   "系统通知权限未开启": "Notifications are off",
   "当前系统或应用上下文未授予通知权限，请在系统设置中开启通知以接收完成和审批提醒。": "Notification permission is denied in this system context. Enable notifications in System Settings to receive alerts.",
   "全宽页面": "Full width pages",
