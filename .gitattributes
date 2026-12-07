@@ -12,6 +12,8 @@
 # include the producer's exact license/notice/manifest bytes on every host.
 /backend/permissions/resources/execpolicy/x86_64-pc-windows-msvc/* -text
 /backend/permissions/resources/execpolicy/aarch64-apple-darwin/* -text
+/backend/agent/code_mode_resources/** -text
+/backend/agent/code_mode_resources/**/LICENSE.openai-codex whitespace=cr-at-eol
 
 # Preserve the upstream license wording and whitespace in generated notices.
 /backend/network/resources/**/THIRD_PARTY_NOTICES.txt whitespace=-blank-at-eol

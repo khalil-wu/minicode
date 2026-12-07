@@ -21,6 +21,8 @@ class CodeCellReceipt:
     output: list[dict]
     discarded_calls: int
     output_segments: list[list[dict]] = field(default_factory=list)
+    tool_name: str = "tool_exec"
+    native_host_duration_ns: int | None = None
 
 
 class CodeExecutionStore:
@@ -33,6 +35,7 @@ class CodeExecutionStore:
         self.runtimes: set[CodeExecutionRuntime] = set()
         self.retirements: dict[CodeExecutionRuntime, asyncio.Task] = {}
         self._host_session = None
+        self._native_host_session = None
         self.elicitations = ElicitationService()
 
     def _session(self):
@@ -48,6 +51,13 @@ class CodeExecutionStore:
 
     def create_vm(self):
         return self._session().cell()
+
+    def create_native_cell(self, *, invoke, notify, started=None):
+        from backend.agent.native_code_host import NativeCodeHostSession
+
+        if self._native_host_session is None:
+            self._native_host_session = NativeCodeHostSession()
+        return self._native_host_session.cell(invoke=invoke, notify=notify, started=started)
 
     def pending_tasks(self, llm: Any = None) -> set[asyncio.Task]:
         tasks = {cell.task for cell in self.cells.values()
@@ -154,6 +164,9 @@ class CodeExecutionStore:
         if release_host and self._host_session is not None:
             await self._host_session.aclose()
             self._host_session = None
+        if release_host and self._native_host_session is not None:
+            await self._native_host_session.aclose()
+            self._native_host_session = None
 
     def put(self, key: str, value: Any) -> None:
         self.commit_writes({key: value})

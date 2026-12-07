@@ -28,6 +28,7 @@ from backend.tools.schema import code_mode_tool_description, code_mode_tool_name
 from backend.tools.toolsets import ACTIVE_TOOLSET_POLICY_METADATA_KEY, ToolsetPolicy
 
 CODE_TOOLS = frozenset({"exec", "wait", "tool_exec", "tool_wait"})
+SOURCE_WAIT_YIELD_TIME_MS = 10000
 
 
 @dataclass
@@ -54,6 +55,12 @@ class CodeCell:
     pending_tools: dict[str, str] = field(default_factory=dict)
     image_artifacts: dict[tuple[str, str, str], dict] = field(default_factory=dict)
     image_artifacts_by_call: dict[tuple[str, str, str], dict] = field(default_factory=dict)
+    initial_yield_time_ms: int = 30000
+    native_vm: Any = None
+    native_ready: asyncio.Event = field(default_factory=asyncio.Event)
+    native_initial_done: asyncio.Event = field(default_factory=asyncio.Event)
+    native_terminal_status: str = "running"
+    native_host_duration_ns: int | None = None
 
 
 class CodeExecutionRuntime:
@@ -102,7 +109,7 @@ class CodeExecutionRuntime:
             return ToolResult("This turn's code runtime has closed.", is_error=True, status="cancelled")
         cell_id = self._by_call.get(parent.tool_call_id)
         if cell_id is None:
-            if sum(cell.status == "running" for cell in self.store.cells.values()) >= 4:
+            if tool_name != "exec" and sum(cell.status == "running" for cell in self.store.cells.values()) >= 4:
                 wait_name = "wait" if tool_name == "exec" else "tool_wait"
                 return ToolResult(f"Four code cells are active. Use {wait_name} to finish or stop one before starting another.", is_error=True, status="blocked")
             registry = parent.tool_registry
@@ -141,7 +148,7 @@ class CodeExecutionRuntime:
             names = frozenset(entry["name"] for entry in catalog)
             cell_id = "cell_" + uuid4().hex
             cell = CodeCell(cell_id, parent, code, names, catalog, registry, base_policy,
-                max_output_tokens=max_output_tokens, tool_name=tool_name)
+                max_output_tokens=max_output_tokens, tool_name=tool_name, initial_yield_time_ms=yield_time_ms)
             self.cells[cell_id] = cell
             self.store.cells[cell_id] = cell
             self._by_call[parent.tool_call_id] = cell_id
@@ -173,6 +180,10 @@ class CodeExecutionRuntime:
             if not cell.task.cancelling():
                 cell.task.cancel()
             await asyncio.gather(cell.task, return_exceptions=True)
+        elif cell.status == "running" and cell.tool_name == "exec":
+            await self._wait_native(cell, yield_time_ms)
+            if cell.native_terminal_status != "running" and cell.task is not asyncio.current_task():
+                await asyncio.shield(cell.task)
         elif cell.status == "running" and not cell.output_segments and yield_time_ms > 0:
             steer_ctx = (
                 self.kernel.steer_wake_event()
@@ -233,8 +244,39 @@ class CodeExecutionRuntime:
                           status="cancelled" if reported_status == "cancelled" else "failed" if reported_status == "failed" else "success",
                           display_summary="Script yielded" if reported_status == "running" else f"Script {reported_status}",
                           runtime_metadata={"code_cell": report,
-                            "code_mode_status": native_status, "code_mode_wall_time_seconds": time.monotonic() - started,
+                            "code_mode_status": native_status, "code_mode_wall_time_seconds":
+                                cell.native_host_duration_ns / 1_000_000_000 if cell.tool_name == "exec"
+                                and cell.native_host_duration_ns is not None else time.monotonic() - started,
                             "code_mode_raw_output": deepcopy(native)})
+
+    async def _wait_native(self, cell, yield_time_ms):
+        initial = not cell.native_initial_done.is_set()
+        if not initial and cell.output_segments:
+            return
+        steer_ctx = (self.kernel.steer_wake_event()
+            if self.kernel is not None and hasattr(self.kernel, "steer_wake_event") else nullcontext(None))
+        with steer_ctx as steer_event:
+            changed = cell.native_initial_done if initial else cell.changed
+            waiter = asyncio.create_task(changed.wait())
+            steer_waiter = asyncio.create_task(steer_event.wait()) if steer_event is not None else None
+            waiting = {waiter, cell.task}
+            if steer_waiter is not None:
+                waiting.add(steer_waiter)
+            timeout_ms = yield_time_ms + (1000 if yield_time_ms >= 10000 else 0)
+            try:
+                done, _ = await asyncio.wait(waiting, timeout=None if initial else timeout_ms / 1000,
+                    return_when=asyncio.FIRST_COMPLETED)
+                preempted = steer_waiter is not None and steer_waiter in done
+                if (preempted or not done) and not changed.is_set() and cell.native_terminal_status == "running":
+                    await cell.native_ready.wait()
+                    if cell.native_vm is not None:
+                        await cell.native_vm.yield_observation(initial=initial)
+                    await asyncio.wait({waiter, cell.task}, return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                waiter.cancel()
+                if steer_waiter is not None:
+                    steer_waiter.cancel()
+                await asyncio.gather(waiter, *([steer_waiter] if steer_waiter is not None else []), return_exceptions=True)
 
     def _deliver_notifications(self, cell: CodeCell, notifications: list[dict[str, Any]]) -> None:
         if not notifications:
@@ -264,7 +306,12 @@ class CodeExecutionRuntime:
     async def _emit(self, cell: CodeCell, event: AgentEvent, source: ToolCallSource) -> None:
         await publish_tool_event(self.tool_context.run_context, event, source)
 
-    async def _dispatch(self, cell: CodeCell, requests: list[dict]) -> None:
+    async def _dispatch(self, cell: CodeCell, requests: list[dict], *, reply_sink=None) -> None:
+        async def deliver(reply):
+            if reply_sink is not None:
+                await reply_sink(reply)
+            else:
+                await cell.replies.put(reply)
         # Bound submitted batches as well as executing calls. Otherwise a large
         # Promise.all can retain thousands of completed, full-sized results.
         for start in range(0, len(requests), 10):
@@ -278,7 +325,8 @@ class CodeExecutionRuntime:
                 calls.append(ToolCallEvent(id=call_id, name=request["name"], arguments=request["args"]))
                 cell.pending_tools[call_id] = request["name"]
                 request_ids[call_id] = request["id"]
-                sources[call_id] = ToolCallSource("code_mode", cell.parent.tool_call_id, cell.id, request["id"])
+                sources[call_id] = ToolCallSource("code_mode", cell.parent.tool_call_id, cell.id,
+                    str(request.get("runtime_tool_call_id", request["id"])))
             results: dict[str, ToolResult] = {}
             def receive(call, result):
                 results[call.id] = result
@@ -307,7 +355,7 @@ class CodeExecutionRuntime:
                         result = results.pop(call_id)
                         post_output = result.post_tool_use_output
                         if post_output is not None and post_output.should_block:
-                            await cell.replies.put({"id": request_ids[call_id], "error": post_output.feedback,
+                            await deliver({"id": request_ids[call_id], "error": post_output.feedback,
                                 "tool_call_id": call_id})
                             continue
                         value = {item.name: getattr(result, item.name) for item in fields(result) if item.name not in {"runtime_metadata", "mcp_result", "code_mode_output", "native_tool_output", "tool_call_outcome", "post_tool_use_output", "external_context"}}
@@ -336,9 +384,95 @@ class CodeExecutionRuntime:
                             value = deepcopy(result.mcp_result)
                         if not result.is_error and "code_mode_result" in result.runtime_metadata:
                             value = deepcopy(result.runtime_metadata["code_mode_result"])
-                        await cell.replies.put({"id": request_ids[call_id], "value": value, "tool_call_id": call_id})
+                        await deliver({"id": request_ids[call_id], "value": value, "tool_call_id": call_id})
+
+    def _apply_native_outcome(self, cell, outcome):
+        kind, response = next(iter(outcome.items()))
+        cell.native_host_duration_ns = response["code_mode_host_duration_ns"]
+        for raw in response["content_items"]:
+            item_kind = {"input_text": "text", "input_image": "image", "input_audio": "audio"}[raw["type"]]
+            item = {"kind": item_kind, **{key: value for key, value in raw.items() if key != "type"}}
+            if item_kind == "image":
+                item.setdefault("detail", "high")
+                pixels = selected_media([item], "image")
+                if pixels:
+                    matches = [(artifact, ownership) for (artifact, media_type, data), ownership in cell.image_artifacts.items()
+                        if (media_type, data) == (pixels[0]["media_type"], pixels[0]["data"])]
+                    if len(matches) == 1:
+                        artifact, ownership = matches[0]
+                        item.update(ownership, artifact_id=artifact)
+            cell.output.append(item)
+        if kind == "Yielded":
+            cell.output_segments.append(list(cell.output))
+            cell.output.clear()
+        elif kind == "Terminated":
+            cell.native_terminal_status = "cancelled"
+        elif kind == "Result":
+            cell.error = response.get("error_text") or ""
+            cell.native_terminal_status = "failed" if cell.error else "completed"
+        cell.changed.set()
+
+    async def _run_native(self, cell):
+        vm = None
+        terminal_status = "failed"
+        try:
+            async def invoke(request, sink):
+                await self._dispatch(cell, [request], reply_sink=sink)
+            def started(source_cell_id):
+                self.cells.pop(cell.id, None)
+                self.store.cells.pop(cell.id, None)
+                cell.id = source_cell_id
+                self.cells[cell.id] = cell
+                self.store.cells[cell.id] = cell
+                self._by_call[cell.parent.tool_call_id] = cell.id
+            vm = self.store.create_native_cell(invoke=invoke,
+                notify=lambda text: self._deliver_notifications(cell, [{"text": text}]), started=started)
+            cell.native_vm = vm
+            cell.native_ready.set()
+            outcome = await vm.execute(code=cell.code, catalog=cell.catalog, tool_call_id=cell.parent.tool_call_id,
+                yield_time_ms=cell.initial_yield_time_ms, max_output_tokens=cell.max_output_tokens)
+            self._apply_native_outcome(cell, outcome)
+            cell.native_initial_done.set()
+            while cell.native_terminal_status == "running":
+                self._apply_native_outcome(cell, await vm.observe(SOURCE_WAIT_YIELD_TIME_MS))
+            terminal_status = cell.native_terminal_status
+        except asyncio.CancelledError:
+            cell.terminated = True
+            terminal_status = "cancelled"
+            raise
+        except Exception as error:
+            cell.error = f"{type(error).__name__}: {error}"
+        finally:
+            cell.native_ready.set()
+            cell.native_initial_done.set()
+            cell.cancel.set()
+            delegate_tasks = list(vm.delegates.values()) if vm is not None else []
+            if vm is not None:
+                try:
+                    await vm.aclose()
+                except Exception as error:
+                    terminal_status = "failed"
+                    cell.error = f"{cell.error}\nCode host cleanup: {error}".strip()
+            receipt = await cancel_and_drain_receipt(delegate_tasks, timeout=CANCELLATION_DRAIN_TIMEOUT_SECONDS,
+                label="native code cell tools", owner=self.tool_context.pending_cleanup_tasks)
+            if receipt.pending:
+                terminal_status = "failed"
+                cell.error = "Nested tool cleanup remains pending; inspect execution evidence before retrying."
+            cell.image_artifacts.clear()
+            cell.image_artifacts_by_call.clear()
+            if cell.terminated:
+                terminal_status = "cancelled"
+            cell.status = terminal_status
+            self.store.receipts[cell.id] = CodeCellReceipt(
+                cell.id, cell.status, cell.error, cell.output, cell.discarded_calls, cell.output_segments,
+                tool_name=cell.tool_name, native_host_duration_ns=cell.native_host_duration_ns)
+            self.store.cells.pop(cell.id, None)
+            cell.changed.set()
 
     async def _run(self, cell: CodeCell) -> None:
+        if cell.tool_name == "exec":
+            await self._run_native(cell)
+            return
         vm = None
         host_failure = None
         jobs: set[asyncio.Task] = set()

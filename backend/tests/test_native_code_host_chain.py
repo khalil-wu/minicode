@@ -1,0 +1,212 @@
+from __future__ import annotations
+
+import asyncio
+from contextlib import asynccontextmanager, contextmanager
+
+import pytest
+
+from backend.agent.native_code_host import NativeCodeHostSession
+from backend.agent.turn_kernel import TurnKernel
+from backend.config import LLMSettings
+from backend.llm.base import StreamEvent, StreamEventType, ToolCallEvent
+from backend.tests import test_ws_code_cell_ownership as ownership
+from backend.tests.test_code_execution import ScriptModel, run_model
+from backend.tests.test_source_code_mode_chain import definition
+from backend.tools.code_execution import ExecTool, WaitTool
+
+
+@asynccontextmanager
+async def session(*, limits=None):
+    host = NativeCodeHostSession(limits=limits)
+    try:
+        yield host
+    finally:
+        await host.aclose()
+
+
+async def run(host, code, *, catalog=(), invoke=None, notify=None, yield_time_ms=10000):
+    async def unavailable(request, sink):
+        await sink({"error": "No tools in this probe"})
+    cell = host.cell(invoke=invoke or unavailable, notify=notify or (lambda text: None))
+    result = await cell.execute(code=code, catalog=list(catalog), tool_call_id="source-parent",
+        yield_time_ms=yield_time_ms, max_output_tokens=10000)
+    return cell, result
+
+
+def text(result):
+    response = next(iter(result.values()))
+    return [item["text"] for item in response["content_items"] if item["type"] == "input_text"]
+
+
+@pytest.mark.asyncio
+async def test_real_source_host_compiles_fresh_async_modules_without_node_or_invented_function_scope():
+    async with session() as host:
+        first, result = await run(host, "export const source_value=7; await Promise.resolve(); var module_local=8; "
+            "text(this===undefined);text(source_value);text(typeof globalThis.module_local);"
+            "text([typeof process,typeof require,typeof console].join(','));")
+        assert text(result) == ["true", "7", "undefined", "undefined,undefined,undefined"]
+        assert "Result" in result and result["Result"]["code_mode_host_duration_ns"] >= 0
+        second, result = await run(host, "text(typeof source_value);text(typeof module_local);")
+        assert text(result) == ["undefined", "undefined"]
+        await first.aclose()
+        await second.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source,error", [
+    ("import value from 'fs';", "Unsupported import in exec: fs"),
+    ("await import('fs');", "unsupported import in exec"),
+    ("return 7;", "Illegal return statement"),
+])
+async def test_real_source_host_preserves_module_import_and_return_errors(source, error):
+    async with session() as host:
+        cell, result = await run(host, source)
+        assert error in result["Result"]["error_text"]
+        await cell.aclose()
+
+
+@pytest.mark.asyncio
+async def test_real_source_exit_terminates_v8_without_running_catch_finally_or_late_timeouts():
+    async with session() as host:
+        cell, result = await run(host, "text('before');setTimeout(()=>text('late'),0);"
+            "try{exit();}catch{text('caught');}finally{text('finally');}text('after');")
+        assert text(result) == ["before"] and result["Result"]["error_text"] is None
+        await cell.aclose()
+
+
+@pytest.mark.asyncio
+async def test_real_source_session_owns_store_values_beyond_removed_minicode_default_cap():
+    async with session() as host:
+        first, result = await run(host, "const rows=[1,2];store('rows',rows);rows.push(3);"
+            "store('large','x'.repeat(9*1024*1024));text(load('rows'));text(load('large').length);")
+        assert text(result) == ["[1,2]", str(9 * 1024 * 1024)]
+        second, result = await run(host, "const rows=load('rows');rows.push(4);text(load('rows'));text(load('large').length);")
+        assert text(result) == ["[1,2]", str(9 * 1024 * 1024)]
+        await first.aclose()
+        await second.aclose()
+
+
+@pytest.mark.asyncio
+async def test_real_source_default_resource_contract_and_unresolved_promise_termination_preserve_other_sessions():
+    async with session(limits={"max_heap_size_bytes": 1024}) as left, session() as right:
+        live, result = await run(left, "await new Promise(()=>{});", yield_time_ms=0)
+        assert "Yielded" in result and not live.closed.is_set()
+        assert "Yielded" in await live.observe(0)
+        good, result = await run(right, "store('right',7);text(load('right'));")
+        connection = left.connection
+        assert text(result) == ["7"] and right.connection is connection
+        await live.aclose()
+        await left.aclose()
+        assert connection.alive
+        after, result = await run(right, "text(load('right'));")
+        assert text(result) == ["7"]
+        await good.aclose()
+        await after.aclose()
+
+
+@pytest.mark.asyncio
+async def test_real_source_v1_delegates_keep_original_tool_identity_and_notifications():
+    captured, notes = [], []
+    async def invoke(request, sink):
+        captured.append(request)
+        await sink({"value": request["args"]["value"]})
+    tool = {"name": "backend_echo", "public_name": "source_echo", "description": "Actual source declaration.",
+        "parameters": {"type": "object", "properties": {"value": {"type": "string"}}}}
+    async with session() as host:
+        cell, result = await run(host, "text(ALL_TOOLS);notify('actual notice');text(await tools.source_echo({value:'actual value'}));",
+            catalog=[tool], invoke=invoke, notify=notes.append)
+        assert text(result) == ['[{"name":"source_echo","description":"Actual source declaration."}]', "actual value"]
+        assert notes == ["actual notice"]
+        assert len(captured) == 1 and captured[0]["name"] == "backend_echo"
+        assert captured[0]["runtime_tool_call_id"] == "tool-1"
+        assert captured[0]["args"] == {"value": "actual value"}
+        await cell.aclose()
+
+
+@pytest.mark.asyncio
+async def test_real_source_cpu_bound_cell_terminates_without_stopping_other_session():
+    async with session() as left, session() as right:
+        busy, result = await run(left, "while(true){}", yield_time_ms=0)
+        assert "Yielded" in result
+        healthy, result = await run(right, "text('other session');")
+        assert text(result) == ["other session"]
+        await busy.aclose()
+        await healthy.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("initial", [True, False])
+async def test_real_source_observation_yield_preserves_the_running_cell(initial):
+    async with session() as host:
+        if initial:
+            async def unavailable(request, sink):
+                await sink({"error": "No tools in this probe"})
+            cell = host.cell(invoke=unavailable, notify=lambda text: None)
+            observing = asyncio.create_task(cell.execute(code="while(true){}", catalog=[], tool_call_id="yield-parent",
+                yield_time_ms=30000, max_output_tokens=1000))
+            await asyncio.wait_for(cell._execution_started.wait(), 5)
+        else:
+            cell, result = await run(host, "while(true){}", yield_time_ms=0)
+            assert "Yielded" in result
+            observing = asyncio.create_task(cell.observe(30000))
+            await asyncio.wait_for(cell._observation_started.wait(), 5)
+        await asyncio.wait_for(cell.yield_observation(initial=initial), 5)
+        assert "Yielded" in await asyncio.wait_for(observing, 5)
+        assert not cell.source_closed and not cell.result_seen
+        await cell.aclose()
+
+
+@pytest.mark.asyncio
+async def test_real_harness_steer_wakes_native_initial_observation_and_retains_the_cell(tmp_path, monkeypatch):
+    steer, admitted = asyncio.Event(), asyncio.Event()
+    register = NativeCodeHostSession.register
+    def registered(self, cell):
+        register(self, cell)
+        admitted.set()
+    @contextmanager
+    def steer_wake(self):
+        try:
+            yield steer
+        finally:
+            steer.clear()
+    monkeypatch.setattr(NativeCodeHostSession, "register", registered)
+    monkeypatch.setattr(TurnKernel, "steer_wake_event", steer_wake)
+    model = ScriptModel("text('source pending');await new Promise(()=>{});", exec_name="exec", wait_name="wait",
+        yield_time_ms=30000, terminate=True)
+    model._settings = LLMSettings(api_key="source")
+    running = asyncio.create_task(run_model(tmp_path, model, model_info=definition(), canonical_registry=True))
+    try:
+        await asyncio.wait_for(admitted.wait(), 5)
+        steer.set()
+        state, _, _, _, _ = await asyncio.wait_for(asyncio.shield(running), 5)
+        assert state.terminal_status == "completed"
+        assert model.reports[0]["status"] == "running"
+        assert model.reports[0]["cell_id"] == "1" and model.reports[-1]["cell_id"] == "1"
+        assert model.reports[-1]["status"] == "cancelled"
+    finally:
+        if not running.done():
+            running.cancel()
+        await asyncio.gather(running, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("original", [
+    "test_ws_unload_closes_its_completed_turns_cell_and_preserves_thread_data",
+    "test_ws_shutdown_waits_for_retained_cell_before_closing_its_model",
+    "test_ws_model_rotation_keeps_old_adapter_until_cell_and_actual_tool_finish",
+    "test_ws_pending_code_cleanup_keeps_store_source_and_original_adapter",
+])
+async def test_source_native_host_runs_actual_websocket_cell_ownership_contract(tmp_path, monkeypatch, original):
+    async def native_stream(self, messages, tools=None, metadata=None):
+        self.step += 1
+        if self.step == 1:
+            yield StreamEvent(StreamEventType.TOOL_CALL, tool_calls=[ToolCallEvent("start-cell", "exec", {
+                "code": "text('yielded'); const result=await tools.held_process({}); text(result.content);", "yield_time_ms": 1})])
+            yield StreamEvent(StreamEventType.DONE, finish_reason="tool_calls")
+        else:
+            yield StreamEvent(StreamEventType.TEXT_CHUNK, content="Keep the yielded code cell.", phase="final_answer")
+            yield StreamEvent(StreamEventType.DONE, finish_reason="stop", end_turn=True)
+    monkeypatch.setattr(ownership.CellModel, "stream_chat", native_stream)
+    monkeypatch.setattr(ownership, "ToolExecTool", ExecTool)
+    monkeypatch.setattr(ownership, "ToolWaitTool", WaitTool)
+    await getattr(ownership, original)(tmp_path, monkeypatch)

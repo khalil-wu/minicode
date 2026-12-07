@@ -1,0 +1,5 @@
+Codex Code Mode host, OpenAI. Apache-2.0.
+Pinned observed official package version: 0.168.0, aarch64-apple-darwin.
+Source protocol compatibility reference: 37103d7f01e82162472c6fba7b4088d5a1303321.
+The executable is copied from the official managed desktop package; this reference does not assert an exact build commit for the executable.
+V1 framed JSON stdio is used explicitly. Package 0.172.0 uses gRPC for stdio aliases and is outside this pinned transport.

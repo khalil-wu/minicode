@@ -1,0 +1,15 @@
+{
+  "identity": "codex-code-mode-host",
+  "version": "0.168.0",
+  "target": "aarch64-apple-darwin",
+  "binary": "codex-code-mode-host",
+  "transport": "v1-stdio",
+  "package": "app-server-daemon",
+  "compatible_source_commit": "37103d7f01e82162472c6fba7b4088d5a1303321",
+  "files": {
+    "LICENSE.openai-codex": "aa5e89edcbbd01fc3fb188a527d8bdc0da5812305cab220c84348c14ea427288",
+    "NOTICE.openai-codex": "c2f7ad32f20df49c1067cb9d8bf38818fe00ff9bdc23b61d38862eee9900ad77",
+    "codex-code-mode-host": "4c0cdf9c6e826ab3e17eae26cf132a6b8686448a5ae51b3466365da5e041f7e6",
+    "codex-package.json": "2d98a2b5dfad02403a111b4f00812cac0426b68aa779f3a45a56cbeeadf3e698"
+  }
+}

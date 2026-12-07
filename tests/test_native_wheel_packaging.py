@@ -1,5 +1,6 @@
 """Build command contracts, including simulated CI manifests without native execution."""
 import ast
+import hashlib
 import json
 from pathlib import Path
 import shutil
@@ -10,7 +11,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 WINDOWS_TARGET = "x86_64-pc-windows-msvc"
 LINUX_TARGET = "x86_64-unknown-linux-gnu"
-RESOURCE_FAMILIES = ("permissions/resources/execpolicy", "network/resources")
+RESOURCE_FAMILIES = ("permissions/resources/execpolicy", "network/resources", "agent/code_mode_resources")
 
 
 @pytest.fixture
@@ -28,8 +29,17 @@ def native_commands():
 
 def stage_known_manifest_samples(directory, target):
     for resources in RESOURCE_FAMILIES:
-        source = ROOT / "backend" / resources / WINDOWS_TARGET
         runtime = directory / "backend" / resources / target
+        if resources == "agent/code_mode_resources":
+            runtime.mkdir(parents=True)
+            known = {"codex-code-mode-host": b"known native host fixture",
+                "LICENSE.openai-codex": (ROOT / "backend" / resources / "aarch64-apple-darwin/LICENSE.openai-codex").read_bytes()}
+            for name, contents in known.items():
+                (runtime / name).write_bytes(contents)
+            (runtime / "runtime.json").write_text(json.dumps({"target": target, "transport": "v1-stdio",
+                "files": {name: hashlib.sha256(contents).hexdigest() for name, contents in known.items()}}), encoding="utf-8")
+            continue
+        source = ROOT / "backend" / resources / WINDOWS_TARGET
         shutil.copytree(source, runtime)
         manifest_path = runtime / "runtime.json"
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -40,7 +50,7 @@ def stage_known_manifest_samples(directory, target):
 
 
 @pytest.mark.parametrize("host,target", [("win-amd64", WINDOWS_TARGET), ("linux-x86_64", LINUX_TARGET)])
-def test_native_build_validates_both_manifests_and_tags_the_actual_host(native_commands, tmp_path, monkeypatch, host, target):
+def test_native_build_validates_all_manifests_and_tags_the_actual_host(native_commands, tmp_path, monkeypatch, host, target):
     stage_known_manifest_samples(tmp_path, target)
     public = tmp_path / "frontend/public"
     for relative, data in (("apps/menu-settings.svg", b"<svg/>"), ("pets/codex.webp", b"RIFF-known-image"), ("theme-boot.js", b"document.documentElement.dataset.theme='light';")):
@@ -106,21 +116,6 @@ def test_native_build_checks_mapped_platform_resources_before_copying(native_com
     command = native_commands["NativeBuild"](distribution)
     command.build_lib = str(tmp_path / "build-lib")
     assert command._resolve_target(host.replace("-", "_")) == target
-    if host.startswith("linux"):
-        with pytest.raises(FileNotFoundError, match=target):
-            command.run()
-        assert copied == []
-    else:
-        # macOS has a supported Python fallback; optional resources are warned
-        # about while public assets are still staged and the wheel stays native.
-        public = tmp_path / "frontend/public"
-        for directory in ("apps", "pets"):
-            (public / directory).mkdir(parents=True)
-        (public / "theme-boot.js").write_text("// fixture theme boot", encoding="utf-8")
-        warnings = []
-        monkeypatch.setattr(command, "warn", warnings.append)
+    with pytest.raises(FileNotFoundError, match=target):
         command.run()
-        assert copied == [command]
-        assert len(warnings) == 2 and all(target in warning for warning in warnings)
-        assert (Path(command.build_lib) / "backend/public/theme-boot.js").is_file()
-        assert native_commands["NativeWheel"](distribution).get_tag() == ("py3", "none", host.replace("-", "_"))
+    assert copied == []
