@@ -270,7 +270,12 @@ export function ImportSettingsTab({ active = true, variant = "page", searchTarge
       && extensionSettingsOwnerMatches(requestOwner);
     try {
       const [stateResult, detectResult] = await Promise.allSettled([
-        request<ImportState>("", undefined, "GET", controller.signal, IMPORT_STATE_TIMEOUT_MS),
+        request<ImportState>("", undefined, "GET", controller.signal, IMPORT_STATE_TIMEOUT_MS).then(next => {
+          // Restored work already has an owner and progress. Publish it as
+          // soon as it arrives instead of waiting for the slower disk scan.
+          if (isCurrent()) receiveState(next);
+          return next;
+        }),
         request<Detection>(
           "/detect",
           { workspace_roots: JSON.parse(requestRootsKey), provider_ids: ["claude", "claude_cowork", "cursor"], include_home: true, max_session_age_days: 30, max_sessions: 50 },
@@ -280,9 +285,6 @@ export function ImportSettingsTab({ active = true, variant = "page", searchTarge
         ),
       ]);
       if (!isCurrent()) return;
-      if (stateResult.status === "fulfilled") {
-        receiveState(stateResult.value);
-      }
       if (detectResult.status === "fulfilled") {
         setOwnedDetection({
           detection: detectResult.value,

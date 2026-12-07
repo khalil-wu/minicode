@@ -213,7 +213,12 @@ it("keeps sync unavailable before a successful import and persists its actual co
 });
 
 it("does not claim a failed scan succeeded and retries the actual detection request", async () => {
-  vi.mocked(fetch).mockResolvedValueOnce(Response.json({ detail: "fixture scan error" }, { status: 500 }));
+  const actualFetch = vi.mocked(fetch).getMockImplementation()!;
+  let failed = false;
+  vi.mocked(fetch).mockImplementation((input, init) => {
+    if (!failed && String(input).endsWith("/detect")) { failed = true; return Promise.resolve(Response.json({ detail: "fixture scan error" }, { status: 500 })); }
+    return actualFetch(input, init);
+  });
   render(<ImportSettingsTab />);
   expect((await screen.findByRole("alert")).textContent).toContain("fixture scan error");
   fireEvent.click(screen.getByRole("button", { name: "重试" }));

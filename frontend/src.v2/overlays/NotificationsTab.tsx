@@ -269,9 +269,9 @@ export const NotificationsTab = ({ active = true }: { active?: boolean }) => {
           ))}
           <div className="settings-row settings-row-compact">
             <div className="settings-row-copy">
-              <div className="settings-row-title">{pick("启用 Dot 通知", "Enable dot notifications")}</div>
+              <div className="settings-row-title">{pick("启用 dot 通知", "Enable dot notifications")}</div>
               <div className="settings-row-description">
-                {pick("当 Dot 向你发送消息或需要你提供意见时显示提醒", "Show alerts when a dot messages you or needs your input")}
+                {pick("当 dot 向你发送消息或需要你提供意见时显示提醒", "Show alerts when a dot messages you or needs your input")}
               </div>
             </div>
             <div className="settings-row-control">
@@ -279,7 +279,7 @@ export const NotificationsTab = ({ active = true }: { active?: boolean }) => {
                 type="button"
                 className="settings-toggle"
                 role="switch"
-                aria-label={pick("启用 Dot 通知", "Enable dot notifications")}
+                aria-label={pick("启用 dot 通知", "Enable dot notifications")}
                 aria-checked={preferences.dotNotifications ?? true}
                 data-active={preferences.dotNotifications ?? true}
                 disabled={controlsDisabled}
