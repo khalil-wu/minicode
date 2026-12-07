@@ -5,7 +5,6 @@ import { ContextMenu } from "../components/ContextMenu";
 import { canOpenThreadWindow, openThreadWindow } from "./threadWindowActions";
 import { useAppStore } from "../stores";
 import { formatShortcutForDisplay } from "../lib/keyboard-shortcuts";
-import { copyConversationSessionId } from "../lib/thread-actions";
 import { threadMenuIcon } from "./sidebarComponents";
 import type { ConversationMenuProps } from "./ConversationMenu";
 
@@ -61,8 +60,7 @@ export const ConversationMenuSurface = ({
         }] : []),
       ] : []),
       { label: tr("复制"), icon: threadMenuIcon("copy"), submenu: [
-        { label: isEn ? "Copy deeplink" : "复制深层链接", icon: threadMenuIcon("copy"), shortcut: formatShortcutForDisplay(shortcutBindings.copyDeeplink), onClick: onCopyLink },
-        { label: isEn ? "Copy session ID" : "复制会话 ID", icon: threadMenuIcon("copy"), onClick: () => { void copyConversationSessionId(conversationId); } },
+        { label: isEn ? "Copy deeplink" : "复制深度链接", icon: threadMenuIcon("copy"), shortcut: formatShortcutForDisplay(shortcutBindings.copyDeeplink), onClick: onCopyLink },
         { label: tr("复制为 Markdown"), icon: threadMenuIcon("copy"), onClick: onCopyMarkdown },
         { label: tr("复制工作目录"), icon: threadMenuIcon("copy"), shortcut: formatShortcutForDisplay(shortcutBindings.copyWorkingDirectory), disabled: !canCopy, onClick: onCopy },
       ] },
