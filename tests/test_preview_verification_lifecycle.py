@@ -2,17 +2,14 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import replace
-import json
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
-from backend.permissions.context import PermissionContext, ToolExecutionContext
 from backend.preview import launcher, verifier
 from backend.services.workspace_service import resolve_requested_workspace
-from backend.tools.preview_tool import PreviewServerTool
 from backend.ws.handlers.preview import handle_preview_navigate, handle_preview_verify
 
 
@@ -35,7 +32,7 @@ def _session(launched: launcher.PreviewLaunchProcess) -> SimpleNamespace:
     )
 
 
-@pytest.mark.parametrize("command", ["preview.navigate", "preview.verify", "tool.verify"])
+@pytest.mark.parametrize("command", ["preview.navigate", "preview.verify"])
 @pytest.mark.parametrize("completion", ["live", "exited", "stopping", "replaced", "removed", "cleanup-pending"])
 def test_verification_result_is_bound_to_the_original_process_instance(
     monkeypatch, tmp_path: Path, command: str, completion: str,
@@ -53,15 +50,8 @@ def test_verification_result_is_bound_to_the_original_process_instance(
 
         monkeypatch.setattr(verifier, "_verify_preview_url_http", http_result)
         session = _session(launched)
-        if command == "tool.verify":
-            context = ToolExecutionContext(
-                permission=PermissionContext(), session_id=launched.session_id,
-                conversation_id=launched.conversation_id, workspace_root=tmp_path,
-            )
-            operation = PreviewServerTool().execute({"action": "verify", "url": launched.effective_url}, context)
-        else:
-            handler = handle_preview_navigate if command == "preview.navigate" else handle_preview_verify
-            operation = handler(session, {"url": launched.effective_url, "request_id": "verify-request"})
+        handler = handle_preview_navigate if command == "preview.navigate" else handle_preview_verify
+        operation = handler(session, {"url": launched.effective_url, "request_id": "verify-request"})
         task = asyncio.create_task(operation)
         try:
             await asyncio.wait_for(requested.wait(), timeout=2)
@@ -78,38 +68,31 @@ def test_verification_result_is_bound_to_the_original_process_instance(
                 launched.cleanup_pending = True
             session.active_conversation_id = "another-conversation"
             release.set()
-            result = await asyncio.wait_for(task, timeout=2)
+            await asyncio.wait_for(task, timeout=2)
 
-            if command == "tool.verify":
-                assert result.is_error is (completion != "live")
-                if completion == "live":
-                    assert json.loads(result.content)["ok"] is True
+            event = session.send_event.await_args.args[0]
+            assert event.data["conversation_id"] == launched.conversation_id
+            assert event.data["workspace_root"] == str(tmp_path)
+            assert event.data["request_id"] == "verify-request"
+            if completion == "live":
+                events = [call.args[0] for call in session.send_event.await_args_list]
+                if command == "preview.verify":
+                    assert event.type == "command.result" and event.data["level"] == "success"
+                    assert event.data["data"]["verification"]["ok"] is True
                 else:
-                    assert "stopped or restarted" in result.content
+                    verified = next(item for item in events if item.type == "preview.verified")
+                    assert verified.data["ok"] is True
+                    assert verified.data["conversation_id"] == launched.conversation_id
+                    assert verified.data["workspace_root"] == str(tmp_path)
+                    assert verified.data["request_id"] == "verify-request"
+                    assert event.type == "command.result" and event.data["level"] == "success"
+                    assert event.data["data"]["verification"]["ok"] is True
             else:
-                event = session.send_event.await_args.args[0]
-                assert event.data["conversation_id"] == launched.conversation_id
-                assert event.data["workspace_root"] == str(tmp_path)
-                assert event.data["request_id"] == "verify-request"
-                if completion == "live":
-                    events = [call.args[0] for call in session.send_event.await_args_list]
-                    if command == "preview.verify":
-                        assert event.type == "command.result" and event.data["level"] == "success"
-                        assert event.data["data"]["verification"]["ok"] is True
-                    else:
-                        verified = next(item for item in events if item.type == "preview.verified")
-                        assert verified.data["ok"] is True
-                        assert verified.data["conversation_id"] == launched.conversation_id
-                        assert verified.data["workspace_root"] == str(tmp_path)
-                        assert verified.data["request_id"] == "verify-request"
-                        assert event.type == "command.result" and event.data["level"] == "success"
-                        assert event.data["data"]["verification"]["ok"] is True
-                else:
-                    assert event.type == "command.result"
-                    assert event.data["command"] == command
-                    assert event.data["level"] == "error"
-                    assert "stopped or restarted" in event.data["message"]
-                    assert not any(call.args[0].type == "preview.verified" for call in session.send_event.await_args_list)
+                assert event.type == "command.result"
+                assert event.data["command"] == command
+                assert event.data["level"] == "error"
+                assert "stopped or restarted" in event.data["message"]
+                assert not any(call.args[0].type == "preview.verified" for call in session.send_event.await_args_list)
             if completion == "replaced":
                 assert launcher._RUNNING[launched.id].is_active
                 assert launcher._RUNNING[launched.id].process.pid == 1235

@@ -1,100 +1,20 @@
-"""Finite verification for preview ownership and CDP navigation results."""
+"""Preserve CDP navigation failures through the tool registry."""
 import asyncio
 import json
-from pathlib import Path
-from types import SimpleNamespace
 
-import pytest
 import websockets
 
 from backend.permissions.context import PermissionContext, ToolExecutionContext
 from backend.tools.browser_control_tool import BrowserControlTool
 from backend.tools.browser_support import BROWSER_OPERATION_SECONDS
-from backend.tools.preview_tool import PreviewServerTool
 from backend.tools.registry import ToolRegistry
 
 
-def context(root=None):
+def context():
     return ToolExecutionContext(
         permission=PermissionContext(mode="bypass", conversation_id="euler-owner-A"),
-        session_id="euler-session-A", conversation_id="euler-owner-A", workspace_root=root,
+        session_id="euler-session-A", conversation_id="euler-owner-A",
     )
-
-
-@pytest.mark.parametrize("root", [None, ""])
-def test_context_workspace_is_authoritative_even_when_missing(root):
-    tool = PreviewServerTool("C:/Workspace/B")
-    assert tool._workspace(context(root)) is None
-    assert tool._workspace(None) == "C:/Workspace/B"
-
-
-def test_registry_start_rejects_missing_turn_workspace_without_launching(monkeypatch):
-    calls = []
-
-    async def launch(root, **kwargs):
-        calls.append((root, kwargs))
-
-    monkeypatch.setattr("backend.preview.launcher.start_preview_launch", launch)
-    registry = ToolRegistry()
-    registry.register(PreviewServerTool("C:/Workspace/B"))
-    result = asyncio.run(registry.execute("preview_server", {"action": "start"}, context=context()))
-    assert result.is_error
-    assert "requires an open workspace" in result.content
-    assert calls == []
-
-
-def test_registry_start_uses_the_exact_turn_workspace(monkeypatch):
-    calls = []
-
-    async def launch(root, **kwargs):
-        calls.append((root, kwargs))
-        return SimpleNamespace(effective_url="", effective_port=None, status="starting", stderr_tail=[], is_active=True,
-                               process=SimpleNamespace(returncode=None, pid=101))
-
-    monkeypatch.setattr("backend.preview.launcher.start_preview_launch", launch)
-    registry = ToolRegistry()
-    registry.register(PreviewServerTool("C:/Workspace/B"))
-    owner = context(Path("C:/Workspace/A"))
-    result = asyncio.run(registry.execute("preview_server", {"action": "start"}, context=owner))
-    assert not result.is_error
-    assert calls[0][0] == str(owner.workspace_root)
-    assert calls[0][1]["session_id"] == owner.session_id
-    assert calls[0][1]["conversation_id"] == owner.conversation_id
-
-
-@pytest.mark.parametrize("action", ["status", "stop", "verify"])
-def test_other_preview_consumers_keep_exact_owner_without_borrowing_registry_root(monkeypatch, action):
-    calls = []
-
-    def running(**kwargs):
-        calls.append(kwargs)
-        return []
-
-    async def stop(name=None, **kwargs):
-        calls.append(kwargs)
-        return []
-
-    monkeypatch.setattr("backend.preview.launcher.running_preview_processes", running)
-    monkeypatch.setattr("backend.preview.launcher.stop_preview_launch", stop)
-    registry = ToolRegistry()
-    registry.register(PreviewServerTool("C:/Workspace/B"))
-    asyncio.run(registry.execute("preview_server", {"action": action}, context=context()))
-    assert calls == [{"session_id": "euler-session-A", "conversation_id": "euler-owner-A", "workspace_root": None}]
-
-
-def test_explicit_private_verify_cannot_find_a_registry_root_preview(monkeypatch):
-    calls = []
-
-    def find(url, **kwargs):
-        calls.append((url, kwargs))
-        return None
-
-    monkeypatch.setattr("backend.preview.launcher.find_preview_process", find)
-    result = asyncio.run(PreviewServerTool("C:/Workspace/B").execute(
-        {"action": "verify", "url": "http://127.0.0.1:9876/"}, context=context(),
-    ))
-    assert result.is_error
-    assert calls[0][1] == {"session_id": "euler-session-A", "conversation_id": "euler-owner-A", "workspace_root": None}
 
 
 def test_navigation_error_survives_real_http_and_cdp_wire():

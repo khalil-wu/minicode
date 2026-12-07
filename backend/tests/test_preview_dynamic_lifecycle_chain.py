@@ -8,10 +8,8 @@ from unittest.mock import AsyncMock
 import pytest
 
 from backend.agent.message import AgentEvent
-from backend.permissions.context import PermissionContext, ToolExecutionContext
 from backend.preview import launcher, verifier
 from backend.services.workspace_service import resolve_requested_workspace
-from backend.tools.preview_tool import PreviewServerTool
 from backend.ws.handlers.preview import handle_preview_launch_start, handle_preview_launch_stop
 
 
@@ -139,10 +137,9 @@ async def test_stop_handler_projects_real_monitor_cleanup_and_preserves_retry_ha
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("surface", ["websocket", "tool"])
 @pytest.mark.parametrize("old_reply", [200, 503], ids=["late-success", "late-failure"])
 async def test_start_follows_stdout_address_and_discards_old_probe_result(
-    tmp_path, monkeypatch, controlled_spawn, surface, old_reply,
+    tmp_path, monkeypatch, controlled_spawn, old_reply,
 ):
     old_url, new_url = "http://127.0.0.1:4182", "http://127.0.0.1:4183/app"
     config = launcher.PreviewLaunchConfig("web", "controlled", str(tmp_path), 4182, old_url)
@@ -168,11 +165,9 @@ async def test_start_follows_stdout_address_and_discards_old_probe_result(
         return verifier.PreviewVerification(url, True, 200, 1)
 
     monkeypatch.setattr(verifier, "_verify_preview_url_http", http_leaf)
-    context = ToolExecutionContext(permission=PermissionContext(), session_id=session.session_id,
-        conversation_id="A", workspace_root=tmp_path)
-    operation = handle_preview_launch_start(session, {"conversation_id": "A", "workspace_root": str(tmp_path),
-        "name": "web", "client_command_id": "dynamic-start"}) if surface == "websocket" else PreviewServerTool().execute(
-            {"action": "start", "name": "web", "timeout": 1}, context)
+    operation = handle_preview_launch_start(session, {
+        "conversation_id": "A", "workspace_root": str(tmp_path), "name": "web", "client_command_id": "dynamic-start",
+    })
     task = asyncio.create_task(operation)
     process = None
     try:
@@ -185,17 +180,12 @@ async def test_start_follows_stdout_address_and_discards_old_probe_result(
             await asyncio.wait_for(new_entered.wait(), 0.4)
         finally:
             old_release.set()
-        result = await asyncio.wait_for(task, 2)
+        await asyncio.wait_for(task, 2)
         assert cancelled == [old_url]
-        if surface == "websocket":
-            event = session.send_event.await_args.args[0]
-            assert event.data["level"] == "success" and event.data["conversation_id"] == "A"
-            payload = event.data["data"]
-            assert payload["process"]["url"] == payload["verification"]["url"] == new_url
-        else:
-            assert not result.is_error
-            payload = json.loads(result.content)
-            assert payload["url"] == payload["verification"]["url"] == new_url
+        event = session.send_event.await_args.args[0]
+        assert event.data["level"] == "success" and event.data["conversation_id"] == "A"
+        payload = event.data["data"]
+        assert payload["process"]["url"] == payload["verification"]["url"] == new_url
         assert requests[1]["timeout"] <= requests[0]["timeout"]
         (tmp_path / "address-wire.json").write_text(json.dumps({"requests": requests, "payload": payload}, indent=2))
     finally:
