@@ -384,16 +384,16 @@ const DesktopGeneralPreferences = ({ active, onOpenLicenses }: { active: boolean
       </SettingsRow>
       <ManualUpdateCheckRow active={active} />
       <SettingsRow
-        title={locale === "en-US" ? "Auto-install updates when idle" : "空闲时自动安装更新"}
+        title={locale === "en-US" ? "Update app when idle" : "在空闲时更新应用"}
         description={locale === "en-US"
-          ? "Automatically install downloaded updates when no active tasks or unsaved edits are running."
-          : "在没有活跃任务或未保存编辑时，自动安装已下载的应用更新。"}
+          ? "Restarts the app to install updates when your computer is idle"
+          : "在电脑空闲时重启应用，以安装更新"}
       >
         <button
           type="button"
           className="settings-toggle"
           role="switch"
-          aria-label={locale === "en-US" ? "Auto-install updates when idle" : "空闲时自动安装更新"}
+          aria-label={locale === "en-US" ? "Update app when idle" : "在空闲时更新应用"}
           aria-checked={Boolean(preferences.autoInstallUpdatesWhenIdle)}
           data-active={Boolean(preferences.autoInstallUpdatesWhenIdle)}
           data-auto-install-updates-idle="true"
