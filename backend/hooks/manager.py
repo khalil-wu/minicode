@@ -1014,8 +1014,13 @@ class HookManager:
 
     async def drain_async_hooks(self) -> None:
         while self._async_tasks:
-            tasks = tuple(self._async_tasks)
+            tracked = self._async_tasks
+            tasks = tuple(tracked)
             await asyncio.gather(*tasks, return_exceptions=True)
+            # A completed older generation may have adopted a different
+            # session runtime before its callback runs. Drain the set we
+            # actually awaited, while retaining newly scheduled work.
+            tracked.difference_update(tasks)
 
     async def finalize_async_hooks(self) -> None:
         """Cancel and drain unfinished session hooks during final teardown."""
@@ -1920,10 +1925,11 @@ class HookManager:
         task: asyncio.Task[Any],
         event: HookEvent,
     ) -> None:
-        self._async_tasks.add(task)
+        tracked = self._async_tasks
+        tracked.add(task)
 
         def _done(done: asyncio.Task[Any]) -> None:
-            self._async_tasks.discard(done)
+            tracked.discard(done)
             if done.cancelled():
                 return
             try:
