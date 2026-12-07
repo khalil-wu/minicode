@@ -34,6 +34,7 @@ from backend.agent.context_ledger import (
     estimate_native_attachments,
 )
 from backend.agent.state import AgentState
+from backend.agent.message import AgentEvent
 from backend.agent.history_store import (
     ConversationHistory,
     group_raw_messages,
@@ -51,7 +52,7 @@ from backend.agent.attachment_policy import (
 from backend.attachments.store import AttachmentStore
 from backend.llm.base import (
     LLMAdapter, LLMMessage, LLMSideCallContext, SideQueryOptions, ToolCallEvent, UsageInfo,
-    estimate_llm_context_tokens, estimate_llm_message_tokens, estimate_text_tokens,
+    estimate_llm_context_tokens, estimate_llm_message_tokens, estimate_responses_item_tokens, estimate_text_tokens,
     estimate_tool_schema_tokens,
 )
 from backend.llm.capabilities import capabilities_for_adapter
@@ -149,6 +150,7 @@ MODEL_CONTEXT_SNAPSHOT_KEYS = frozenset({
     "consecutive_autocompact_failures", "context_ledger", "context_window_state",
     "inactive_context_windows", "history_notes_hint",
     "context_sampling_usage",
+    "token_usage_info",
     "reference_context_item", "turn_context_items",
     "previous_turn_settings", "prefix_model_slug", "last_announced_model_slug",
     "prefix_tool_runtime_context", "last_emitted_tool_runtime_context",
@@ -276,6 +278,8 @@ def clone_context_builder(builder: "ContextBuilder", *, copy_history: bool = Tru
         "_skill_config_stack",
         "_history_notes_hint",
         "_context_window_input_preferences",
+        "_latest_rate_limits",
+        "_token_count_info",
     ):
         if hasattr(builder, name):
             setattr(cloned, name, deepcopy(getattr(builder, name)))
@@ -957,6 +961,8 @@ class ContextBuilder:
         self._last_actual_prompt_tokens = 0
         self._last_estimated_prompt_tokens = 0
         self._context_sampling_usage: dict[str, Any] | None = None
+        self._latest_rate_limits: dict[str, Any] | None = None
+        self._token_count_info: dict[str, Any] | None = None
         self._request_prompt_estimate = 0
         self._request_history_estimate = 0
         self._request_history_count = 0
@@ -1303,7 +1309,23 @@ class ContextBuilder:
             added = sum(self._window_item_tokens(message)
                 for message in self._history[window.last_usage_history_count:])
             used = window.last_response_total_tokens + added
+            if self._token_count_info is not None and self._token_count_info.get("last_usage_includes_reasoning") is not True:
+                used += self._non_last_reasoning_tokens()
         return window.status(self._model_context_window_config, self._llm, used, self._context_window_model_info)
+
+    def _non_last_reasoning_tokens(self) -> int:
+        # history.rs excludes the current instruction's reasoning and items
+        # already charged by the unreported tail. Admission provenance keeps
+        # contextual user fragments outside the instruction boundary.
+        last_instruction = next((index for index in range(len(self._history) - 1, -1, -1)
+            if self._history[index].is_user_input or self._history[index].input_origin == "agent"), None)
+        if last_instruction is None:
+            return 0
+        covered = min(last_instruction, self._context_window_state.last_usage_history_count)
+        return sum(estimate_responses_item_tokens(item)
+            for message in self._history[:covered]
+            for item in message.provider_items
+            if item.get("type") == "reasoning" and item.get("encrypted_content") is not None)
 
     def _record_model_output_boundary(self, message: LLMMessage) -> None:
         window = self._context_window_state
@@ -5036,7 +5058,8 @@ class ContextBuilder:
         return self._sampled_through_timestamp_ms
 
     def record_actual_usage(
-        self, usage: UsageInfo | None, provider_raw: dict[str, Any] | None = None
+        self, usage: UsageInfo | None, provider_raw: dict[str, Any] | None = None,
+        *, includes_reasoning: bool | None = None, spending_already_recorded: bool = False,
     ) -> dict[str, Any] | None:
         """Fold provider-reported prompt usage back into budget checks.
 
@@ -5063,6 +5086,13 @@ class ContextBuilder:
             ),
             "total_tokens": int(getattr(usage, "total_tokens", 0) or 0),
         }
+        from backend.llm.rate_limits import accumulate_token_usage_info
+        self._token_count_info = accumulate_token_usage_info(
+            self._token_count_info, self._last_request_usage,
+            self._model_context_window_config.limits(self._llm, self._context_window_model_info)[1],
+            includes_reasoning=(self.default_usage_includes_reasoning() if includes_reasoning is None else includes_reasoning),
+            append_usage=not spending_already_recorded,
+        )
         window = self._context_window_state
         window.last_response_total_tokens = usage.total_tokens
         window.last_usage_history_count = max(
@@ -5101,6 +5131,51 @@ class ContextBuilder:
                 cache_hit_pct,
             )
         return self._context_sampling_usage if observed > 0 else None
+
+    def default_usage_includes_reasoning(self) -> bool:
+        """Use the captured source ModelInfo default before a server override."""
+        if capabilities_for_adapter(self._llm).wire_api != "responses":
+            return False
+        execution = getattr(self._tool_execution_context, "model_execution", None)
+        model_info = getattr(execution, "model_info", None)
+        if model_info is None:
+            model_info = getattr(getattr(self._llm, "provider_adapter_spec", None), "model", None)
+        extra = getattr(model_info, "extra", {})
+        if "use_responses_lite" in extra:
+            return extra["use_responses_lite"] is True
+        from backend.llm.model_metadata import source_guardian_model_metadata
+
+        return source_guardian_model_metadata(capabilities_for_adapter(self._llm).model).get("use_responses_lite") is True
+
+    def record_spending_usage(self, usage: UsageInfo | None) -> None:
+        """Add reported spending without changing the last usable context sample."""
+        if usage is None:
+            return
+        from backend.llm.rate_limits import add_spending_token_usage_info
+
+        self._token_count_info = add_spending_token_usage_info(self._token_count_info, {
+            "input_tokens": usage.input_tokens,
+            "cached_input_tokens": usage.cache_read_input_tokens,
+            "cache_write_input_tokens": usage.cache_creation_input_tokens,
+            "output_tokens": usage.output_tokens,
+            "reasoning_output_tokens": usage.reasoning_output_tokens,
+            "total_tokens": usage.total_tokens,
+        }, self._model_context_window_config.limits(self._llm, self._context_window_model_info)[1])
+
+    def record_rate_limits(self, snapshot: dict[str, Any] | None) -> None:
+        if snapshot is not None:
+            from backend.llm.rate_limits import merge_rate_limit_fields
+            self._latest_rate_limits = merge_rate_limit_fields(self._latest_rate_limits, snapshot)
+
+    def token_count_event(self) -> AgentEvent:
+        return AgentEvent.token_count(info=self._token_count_info, rate_limits=self._latest_rate_limits,
+            conversation_id=self._conversation_id)
+
+    async def emit_rate_limits(self) -> None:
+        execution = self._tool_execution_context
+        if execution is not None and execution.emit_event is not None:
+            event = self.token_count_event()
+            await execution.emit_event(event.type, event.data)
 
     def strip_historical_media(
         self, *, keep_recent_user_turns: int = 1
@@ -6260,6 +6335,7 @@ class ContextBuilder:
         from backend.llm.base import (
             StreamEvent,
             StreamEventType,
+            capture_response_items,
             safe_stream_chat_with_request_metadata,
         )
 
@@ -6269,7 +6345,7 @@ class ContextBuilder:
         # Lightweight in-process embedders without a streaming interface remain
         # readable; production adapters use their ordinary selected model path.
         if not callable(getattr(self._llm, "stream_chat", None)):
-            return str(await self._llm.simple_chat(messages))
+            return self._consume_compaction_output(str(await self._llm.simple_chat(messages)))
 
         metadata = dict(request_metadata or {})
         if self._llm_turn_context is not None:
@@ -6299,19 +6375,34 @@ class ContextBuilder:
         record = accounting.record
         attempt = 0
         started = time.monotonic()
+        source_items = capabilities_for_adapter(self._llm).wire_api == "responses"
+        capture_token = capture_response_items.set(True) if source_items else None
         try:
             while True:
-                item_text: dict[str, list[str]] = {}
+                item_text: dict[str, dict[int, list[str]]] = {}
+                completed_items: list[dict[str, Any]] = []
                 error = None
                 usage = None
+                includes_reasoning = self.default_usage_includes_reasoning()
                 completed = False
                 stream = safe_stream_chat_with_request_metadata(self._llm, deepcopy(messages), tools=[], metadata=metadata)
                 async with aclosing(stream):
                     async for event in stream:
                         if event.usage is not None:
                             usage = event.usage
-                        if event.type == StreamEventType.TEXT_CHUNK:
-                            item_text.setdefault(event.item_id, []).append(event.content)
+                        if event.type == StreamEventType.RATE_LIMITS:
+                            self.record_rate_limits(event.rate_limits)
+                            await self.emit_rate_limits()
+                        elif event.type == StreamEventType.SERVER_REASONING_INCLUDED:
+                            includes_reasoning = event.includes_reasoning is True
+                        elif source_items and event.type == StreamEventType.TRANSPORT_ACTIVITY:
+                            completed_items.extend(deepcopy(event.provider_items))
+                        elif event.type == StreamEventType.TEXT_CHUNK:
+                            if event.lifecycle == "item_completed":
+                                completed_items.extend(deepcopy(event.provider_items))
+                            elif event.content_kind != "refusal" and not event.raw.get("provider_refusal"):
+                                index = event.content_index if event.content_index is not None else 0
+                                item_text.setdefault(event.item_id, {}).setdefault(index, []).append(event.content)
                         elif event.type == StreamEventType.ERROR:
                             error = event
                             break
@@ -6331,15 +6422,24 @@ class ContextBuilder:
                         model_id=model, input_includes_cache_read=usage.input_includes_cache_read,
                         context=accounting, model_cost=getattr(self._llm, "_request_model_costs", {}).get(model),
                         completed=completed)
+                    if not completed:
+                        self.record_spending_usage(usage)
+                        await self.emit_rate_limits()
                 if completed:
+                    self.record_actual_usage(usage, includes_reasoning=includes_reasoning)
+                    await self.emit_rate_limits()
                     record["status"] = "success"
-                    # compact.rs takes the last assistant message, including a
-                    # message with no explicit phase. Reasoning is never summary text.
-                    for parts in reversed(item_text.values()):
-                        summary = "".join(parts)
-                        if summary.strip():
-                            return summary
-                    return ""
+                    # OutputItemDone order owns the summary. Its typed content
+                    # excludes input text/refusal and can differ from delta order.
+                    if source_items or completed_items:
+                        return self._last_compaction_assistant_output(completed_items)
+                    # Compatibility streams without item boundaries still keep
+                    # content-part order and the last visible assistant message.
+                    return self._last_compaction_assistant_output([
+                        LLMMessage(role="assistant", content="".join(
+                            "".join(parts[index]) for index in sorted(parts)))
+                        for parts in item_text.values()
+                    ])
                 if error is None:
                     error = StreamEvent(type=StreamEventType.ERROR,
                         content="stream closed before response.completed", raw={"provider_error_type": "network"})
@@ -6358,6 +6458,8 @@ class ContextBuilder:
                 record["error_type"] = type(exc).__name__
             raise
         finally:
+            if capture_token is not None:
+                capture_response_items.reset(capture_token)
             record["retry_count"] = record.get("retry_count", 0) + attempt
             if owns_accounting:
                 record["elapsed_ms"] = max(0, int((time.monotonic() - started) * 1000))
@@ -6450,11 +6552,16 @@ class ContextBuilder:
                         request_metadata=compact_metadata,
                         accounting=accounting,
                     )
-                    if output.strip():
-                        summary = self._consume_compaction_output(output)
-                        record["status"] = "success"
-                        return summary
-                    raise RuntimeError("Compaction model returned an empty summary")
+                    summary = output
+                    compaction = compact_metadata.get("_source_responses_metadata", {}).get("compaction", {})
+                    if not summary.strip():
+                        if compaction.get("phase") == "post_turn":
+                            raise RuntimeError("Post-turn compaction completed without an assistant summary")
+                        # Non-post-turn output is appended to source history;
+                        # when it has no visible assistant text, earlier work wins.
+                        summary = self._last_compaction_assistant_output(self._history or early)
+                    record["status"] = "success"
+                    return summary
                 except Exception as exc:
                     # compact.rs resets the stream retry budget after trimming,
                     # while the same compact attempt owns all request usage.
@@ -6478,7 +6585,41 @@ class ContextBuilder:
                 self._llm_turn_context.side_call_records.append(record)
 
     def _consume_compaction_output(self, output: str) -> str:
-        return parse_compaction_output(output).summary
+        from backend.memory.citations import strip_citations
+
+        # Source selects with plan_mode=false and preserves visible whitespace.
+        visible, _ = strip_citations(str(output or ""))
+        return parse_compaction_output(visible).summary if visible.strip() else ""
+
+    def _last_compaction_assistant_output(self, items: Sequence[LLMMessage | Mapping[str, Any]]) -> str:
+        """Select source OutputText in reverse item order without filtering phase."""
+        for item in reversed(items):
+            if isinstance(item, LLMMessage):
+                native_messages = [native for native in item.provider_items
+                    if native.get("type") in {"message", "agent_message"}]
+                if native_messages:
+                    summary = self._last_compaction_assistant_output(native_messages)
+                    if summary:
+                        return summary
+                    continue
+                if item.role != "assistant":
+                    continue
+                combined = item.content
+            else:
+                if item.get("type") != "message" or item.get("role") != "assistant":
+                    continue
+                content = item.get("content")
+                if not isinstance(content, list):
+                    continue
+                combined = "".join(part["text"] for part in content
+                    if isinstance(part, Mapping) and part.get("type") == "output_text"
+                    and isinstance(part.get("text"), str))
+            if not combined:
+                continue
+            summary = self._consume_compaction_output(combined)
+            if summary.strip():
+                return summary
+        return ""
 
     def _get_history_within_budget(self) -> list[LLMMessage]:
         prefix_end = 0
@@ -6501,6 +6642,7 @@ class ContextBuilder:
         clear_system_prompt_sections()
         self._recovery_snapshot = None
         self._history_store.clear()
+        self._token_count_info = None
         if reset_guardian:
             self.guardian_evidence.reset_history()
         self._withheld_media_timestamps.clear()
@@ -6790,6 +6932,8 @@ class ContextBuilder:
             "context_ledger": self.context_ledger(),
             **({"context_sampling_usage": dict(self._context_sampling_usage)}
                if self._context_sampling_usage is not None and max_messages is None and max_chars is None else {}),
+            **({"token_usage_info": deepcopy(self._token_count_info)}
+               if self._token_count_info is not None and max_messages is None and max_chars is None else {}),
             "context_window_state": window_state,
             **({"inactive_context_windows": deepcopy(self._inactive_context_windows)} if self._inactive_context_windows else {}),
             **({"history_notes_hint": deepcopy(self._history_notes_hint)} if self._history_notes_hint else {}),
@@ -7163,6 +7307,7 @@ class ContextBuilder:
         if "context_window_state" in snapshot:
             self._context_window_state = ContextWindowState(**snapshot["context_window_state"])
         self._context_sampling_usage = deepcopy(snapshot.get("context_sampling_usage"))
+        self._token_count_info = deepcopy(snapshot.get("token_usage_info"))
         self._inactive_context_windows = deepcopy(snapshot.get("inactive_context_windows", []))
         from backend.agent.checkpoint import CONTEXT_SNAPSHOT_SCHEMA_VERSION
         if int(snapshot.get("context_schema_version") or 1) not in (1, 2, 3, CONTEXT_SNAPSHOT_SCHEMA_VERSION):

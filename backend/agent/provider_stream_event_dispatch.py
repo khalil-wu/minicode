@@ -131,6 +131,21 @@ async def dispatch_provider_event(
         )
         return
 
+    if event.type == StreamEventType.RATE_LIMITS:
+        context_builder.record_rate_limits(event.rate_limits)
+        stream_state.rate_limits_updated = True
+        yield _result(action="continue", usage=usage, finish_reason=finish_reason,
+            response_phase=response_phase, awaiting_trailing_tool_done=awaiting_trailing_tool_done,
+            visible_text_sanitizer=visible_text_sanitizer, thinking_chars=thinking_chars)
+        return
+
+    if event.type == StreamEventType.SERVER_REASONING_INCLUDED:
+        stream_state.includes_reasoning = event.includes_reasoning
+        yield _result(action="continue", usage=usage, finish_reason=finish_reason,
+            response_phase=response_phase, awaiting_trailing_tool_done=awaiting_trailing_tool_done,
+            visible_text_sanitizer=visible_text_sanitizer, thinking_chars=thinking_chars)
+        return
+
     if event.type == StreamEventType.TEXT_CHUNK and (
         event.content or event.lifecycle in {"start", "end", "item_completed"}
     ):

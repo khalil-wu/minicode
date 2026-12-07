@@ -4,6 +4,30 @@ from __future__ import annotations
 
 from typing import Any
 
+
+def strip_citations(text: str) -> tuple[str, list[str]]:
+    """Remove literal, non-nested Codex memory citations, including open tags at EOF."""
+    opening = "<oai-mem-citation>"
+    closing = "</oai-mem-citation>"
+    visible: list[str] = []
+    citations: list[str] = []
+    cursor = 0
+    while True:
+        start = text.find(opening, cursor)
+        if start < 0:
+            visible.append(text[cursor:])
+            break
+        visible.append(text[cursor:start])
+        body_start = start + len(opening)
+        end = text.find(closing, body_start)
+        if end < 0:
+            citations.append(text[body_start:])
+            break
+        citations.append(text[body_start:end])
+        cursor = end + len(closing)
+    return "".join(visible), citations
+
+
 def parse_memory_citation(citations: list[str]) -> dict[str, Any] | None:
     entries: list[dict[str, Any]] = []
     rollout_ids: list[str] = []

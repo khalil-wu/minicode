@@ -73,8 +73,8 @@ class CompactEndpoint:
                 content_type = "application/json"
                 if payload.get("stream") and endpoint.status == 200:
                     content_type = "text/event-stream"
-                    encoded = ("data: " + json.dumps({"type": "response.output_text.delta", "item_id": "summary",
-                        "delta": "Retained actual user constraints and completed work."}) + "\n\n"
+                    encoded = ("data: " + json.dumps({"type": "response.output_item.done", "output_index": 0,
+                        "item": body["output"][0]}) + "\n\n"
                         + "data: " + json.dumps({"type": "response.completed", "response": body}) + "\n\n").encode()
                 self.send_response(endpoint.status)
                 self.send_header("Content-Type", content_type)

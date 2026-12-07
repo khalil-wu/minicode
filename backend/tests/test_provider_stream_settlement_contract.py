@@ -129,12 +129,14 @@ def test_context_sample_survives_budget_stop_and_excludes_rejected_responses(
         )]
 
     updates = asyncio.run(collect())
-    samples = [item.data for item in updates if isinstance(item, AgentEvent) and item.type == "context_usage"]
-    assert [(sample["used"], sample["limit"]) for sample in samples] == ([(12_150, 50_000)] if accepted else [])
+    counts = [item.data["info"] for item in updates if isinstance(item, AgentEvent) and item.type == "token_count"]
+    assert [count["last_token_usage"]["total_tokens"] for count in counts] == (
+        [12_150 if accepted else 110] if done and not steered and not rebuild else [])
+    assert all(count["model_context_window"] is None for count in counts)
     assert builder.export_snapshot()["context_sampling_usage"]["used"] == (12_150 if accepted else 110)
     if boundary:
         assert observed_before_stop == [12_150]
-        assert [item.type for item in updates if isinstance(item, AgentEvent)] == ["context_usage", "budget_update"]
+        assert [item.type for item in updates if isinstance(item, AgentEvent)] == ["token_count", "budget_update"]
         assert updates[-1].action == "terminate"
     elif stopped:
         assert updates[-1].action == "terminate"

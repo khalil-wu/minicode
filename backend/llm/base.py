@@ -360,6 +360,8 @@ class StreamEventType(Enum):
     TOOL_CALL_DELTA = "tool_call_delta"  # 工具参数 JSON 片段
     TOOL_CALL = "tool_call"  # 工具调用请求（完整参数）
     USAGE = "usage"  # Cumulative usage reported before the terminal frame.
+    RATE_LIMITS = "rate_limits"  # Native Responses rate-limit snapshot.
+    SERVER_REASONING_INCLUDED = "server_reasoning_included"  # Context counts include retained reasoning.
     DONE = "done"  # 生成完毕
     ERROR = "error"  # 错误
 
@@ -649,6 +651,7 @@ class StreamEvent:
     # tool_calls_final=False as individual tool_use blocks become complete.
     tool_calls_final: bool = True
     usage: UsageInfo | None = None
+    includes_reasoning: bool | None = None
     image_data: str = ""
     image_media_type: str = ""
     # Provider-normalized terminal reason on DONE events, e.g. "stop",
@@ -680,6 +683,7 @@ class StreamEvent:
     tool_calls_committed: bool = False
     # Opaque provider response identity, kept separate from public diagnostics.
     response_id: str = ""
+    rate_limits: dict[str, Any] | None = None
 
 
 @dataclass

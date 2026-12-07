@@ -161,7 +161,9 @@ async def model_receiver(root: Path):
                     },
                 }
                 payload = (
-                    "data: " + json.dumps(response, ensure_ascii=False) + "\n\n"
+                    "data: " + json.dumps({"type": "response.output_item.done",
+                        "output_index": 0, "item": output[0]}, ensure_ascii=False) + "\n\n"
+                    + "data: " + json.dumps(response, ensure_ascii=False) + "\n\n"
                 ).encode()
             writer.write(
                 b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\nContent-Length: "

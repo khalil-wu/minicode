@@ -95,6 +95,7 @@ from backend.llm.capabilities import (
     capabilities_from_openai_settings,
     is_gpt_image_model,
 )
+from backend.llm.rate_limits import parse_all_rate_limits, parse_rate_limit_event
 from backend.llm.openai_trace import (
     _CHAT_TOOL_FINISH_REASONS,
     _RESPONSES_MAX_OUTPUT_REASONS,
@@ -3936,6 +3937,13 @@ class OpenAIAdapter(LLMAdapter):
             )
             await self._responses_http_raise_for_status(response)
 
+            # codex-api/sse/responses.rs publishes every header family before
+            # consuming the SSE body, including the empty default Codex bucket.
+            for snapshot in parse_all_rate_limits(getattr(response, "headers", {})):
+                yield StreamEvent(type=StreamEventType.RATE_LIMITS, rate_limits=snapshot)
+            if "x-reasoning-included" in getattr(response, "headers", {}):
+                yield StreamEvent(type=StreamEventType.SERVER_REASONING_INCLUDED, includes_reasoning=True)
+
             malformed_budget = SSEMalformedBudget()
             active_response_id = ""
             response_completed = False
@@ -4100,8 +4108,13 @@ class OpenAIAdapter(LLMAdapter):
         url = urlparse(self._responses_url())
         ws_url = url._replace(scheme="wss" if url.scheme == "https" else "ws").geturl()
         async def handshake(status: int, response_headers: dict[str, str]) -> None:
+            nonlocal server_reasoning_included
+            reasoning_headers = (request.connection.socket.response.headers
+                if request.info.get("connection_reused") and request.connection is not None else response_headers)
+            server_reasoning_included = any(name.lower() == "x-reasoning-included" for name in reasoning_headers)
             self._remember_responses_turn_state(metadata, response_headers)
             await emit_provider_lifecycle_response(metadata, status, response_headers)
+        server_reasoning_included = False
         if not request.pool.http_only:
             interrupt_on_cancel = self._ws_interrupt_on_cancel_enabled(metadata)
             events = request.events(
@@ -4116,7 +4129,15 @@ class OpenAIAdapter(LLMAdapter):
             response_completed = False
             try:
                 async for event in events:
+                    if server_reasoning_included:
+                        yield StreamEvent(type=StreamEventType.SERVER_REASONING_INCLUDED, includes_reasoning=True)
+                        server_reasoning_included = False
                     ev_type = str(event.get("type") or "")
+                    if ev_type == "codex.rate_limits":
+                        snapshot = parse_rate_limit_event(event)
+                        if snapshot is not None:
+                            yield StreamEvent(type=StreamEventType.RATE_LIMITS, rate_limits=snapshot)
+                        continue
                     if ev_type == "response.metadata":
                         self._remember_responses_turn_state(metadata, event.get("headers"))
                     elif ev_type in {"response.completed", "response.failed", "response.incomplete"}:
@@ -5088,6 +5109,9 @@ class OpenAIAdapter(LLMAdapter):
                 if event is _RESPONSES_TRANSPORT_ACTIVITY:
                     yield StreamEvent(type=StreamEventType.TRANSPORT_ACTIVITY)
                     continue
+                if isinstance(event, StreamEvent) and event.type in {StreamEventType.RATE_LIMITS, StreamEventType.SERVER_REASONING_INCLUDED}:
+                    yield event
+                    continue
                 event_type = str(_get_attr_or_item(event, "type", "") or "")
                 if capture_response_items.get():
                     # Sample at the native response boundary. Executable
@@ -5109,10 +5133,13 @@ class OpenAIAdapter(LLMAdapter):
                             usage=usage_info_from_openai(reported) if reported is not None else None)
                         return
                     elif event_type in {"error", "response.failed", "response.incomplete"}:
+                        response_obj = _get_attr_or_item(event, "response", None)
+                        reported = _get_attr_or_item(response_obj, "usage", None)
                         error = _get_attr_or_item(event, "error", None) or _get_attr_or_item(
-                            _get_attr_or_item(event, "response", None), "error", None)
+                            response_obj, "error", None)
                         message, raw = _responses_error_event_raw(event_type, error, fallback=event_type)
-                        yield StreamEvent(type=StreamEventType.ERROR, content=message, raw=raw)
+                        yield StreamEvent(type=StreamEventType.ERROR, content=message, raw=raw,
+                            usage=usage_info_from_openai(reported) if reported is not None else None)
                         return
                     continue
                 event_response_obj = _get_attr_or_item(event, "response", None)

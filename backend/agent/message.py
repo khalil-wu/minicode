@@ -1737,6 +1737,8 @@ class AgentEvent:
         limit: int,
         conversation_id: str = "",
         ledger: ContextLedger | None = None,
+        rate_limits: dict[str, Any] | None = None,
+        token_info: dict[str, Any] | None = None,
     ) -> AgentEvent:
         data: dict[str, Any] = {
             "used": _non_negative_event_int(used, field_name="used"),
@@ -1751,7 +1753,19 @@ class AgentEvent:
             data["conversation_id"] = clean_conversation_id
         if ledger is not None:
             data["ledger"] = _bounded_event_record(ledger, field_name="ledger")
+        if rate_limits is not None:
+            data["rate_limits"] = deepcopy(rate_limits)
+        if token_info is not None:
+            data["token_info"] = deepcopy(token_info)
         return cls(type="context_usage", data=data)
+
+    @classmethod
+    def token_count(cls, *, info: dict[str, Any] | None, rate_limits: dict[str, Any] | None,
+        conversation_id: str = "") -> AgentEvent:
+        data = {"info": deepcopy(info), "rate_limits": deepcopy(rate_limits)}
+        if conversation_id:
+            data["conversation_id"] = conversation_id
+        return cls(type="token_count", data=data)
 
     @classmethod
     def budget_update(

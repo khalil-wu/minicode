@@ -142,6 +142,7 @@ CONVERSATION_SCOPED_EVENT_TYPES = {
     "ask_user",
     "request_user_input",
     "context_usage",
+    "token_count",
     "context_compacted",
     "context_forked",
     "context_ledger",

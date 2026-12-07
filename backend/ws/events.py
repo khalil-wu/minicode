@@ -112,6 +112,7 @@ ServerEventType = Literal[
     "approval.file_diff",
     # Context lifecycle
     "context_usage",
+    "token_count",
     "context_compacted",
     "context_forked",
     "context_ledger",

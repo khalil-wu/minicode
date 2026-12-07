@@ -6712,6 +6712,27 @@ async def run_thread_turn(
                                 "modelContextWindow": model_ctx_window,
                             },
                         })
+                    snapshot = data.get("rate_limits")
+                    if isinstance(snapshot, Mapping):
+                        from backend.llm.rate_limits import rate_limit_snapshot_for_api
+                        await session.notify("account/rateLimits/updated", {
+                            "rateLimits": rate_limit_snapshot_for_api(dict(snapshot)),
+                        })
+                elif etype == "token_count":
+                    from backend.llm.rate_limits import rate_limit_snapshot_for_api, token_usage_info_for_api
+                    info, snapshot = data.get("info"), data.get("rate_limits")
+                    turn_step_usage_emitted = True
+                    if isinstance(info, Mapping):
+                        canonical_usage = token_usage_info_for_api(info)
+                        thread_total_usage = copy.deepcopy(canonical_usage["total"])
+                        await session.notify("thread/tokenUsage/updated", {
+                            "threadId": thread_id, "turnId": turn_id,
+                            "tokenUsage": canonical_usage,
+                        })
+                    if isinstance(snapshot, Mapping):
+                        await session.notify("account/rateLimits/updated", {
+                            "rateLimits": rate_limit_snapshot_for_api(dict(snapshot)),
+                        })
                 elif etype == "done":
                     usage = data.get("usage")
                     if isinstance(usage, dict) and not turn_step_usage_emitted:

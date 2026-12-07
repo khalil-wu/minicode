@@ -42,6 +42,7 @@ class StreamingToolExecution:
         self._tracker: Any | None = None
         self._dispatch_gate: asyncio.Event | None = None
         self._deferred_aborted = False
+        self._pending_token_count = False
         maximum = owner.settings.max_tool_calls
         self._remaining = max(0, maximum - (len(owner.agent_state.tool_calls) - owner.turn_start_tool_call_count)) if maximum > 0 else None
 
@@ -241,6 +242,10 @@ class StreamingToolExecution:
             async for event in events:
                 if isinstance(event, ProviderStreamResult):
                     result = event
+                elif isinstance(event, AgentEvent) and event.type == "token_count":
+                    # session/turn.rs persists usage after pending tools drain,
+                    # including tools that pause for user input or cancellation.
+                    self._pending_token_count = True
                 else:
                     await self._publish(event)
         return result
@@ -304,6 +309,9 @@ class StreamingToolExecution:
                     finally:
                         acknowledged.set()
                     next_event = asyncio.create_task(self._events.get())
+            if self._pending_token_count:
+                yield self.owner.context_builder.token_count_event()
+                self._pending_token_count = False
             if failure is not None:
                 raise failure
             if result is not None:

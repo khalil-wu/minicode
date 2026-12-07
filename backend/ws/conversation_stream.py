@@ -25,7 +25,7 @@ THREAD_OBSERVATION_TYPES = frozenset({
     "elicitation_abandoned", "patch_apply_updated", "private_session_event",
     "agent.progress", "task.update",
     "user_message.queue.updated", "control_request", "approval.cancelled", "done", "error",
-    "system_notice", "context_usage", "context_compacted", "budget_update", "budget.warning",
+    "system_notice", "context_usage", "token_count", "context_compacted", "budget_update", "budget.warning",
     "rate_limit", "session.state_changed", "conversation.compaction.updated", "goal.updated",
     "turn.plan.updated", "turn.diff.updated", "subagent.start", "subagent.event",
     "subagent.progress", "subagent.done", "citation.add", "artifact.preview", "file.changed",

@@ -118,16 +118,27 @@ async def settle_provider_stream(
         and not state.stopped_reason
         and not getattr(stream_state, "committed_tool_ids", ())
     )
-    if provider_done and not provider_stream_steered and not rebuild_context_and_retry:
+    from backend.llm.capabilities import capabilities_for_adapter
+    source_responses = capabilities_for_adapter(getattr(context_builder, "_llm", None)).wire_api == "responses"
+    source_incomplete = source_responses and provider_raw_done.get("event_type") == "response.incomplete"
+    if provider_done and not source_incomplete and not provider_stream_steered and not rebuild_context_and_retry:
         # A completed response owns the latest context sample even when its
         # spending exhausts the turn budget. Rejected prompts and transport
         # failures still contribute to billing, but cannot replace this sample.
         sampled = context_builder.record_actual_usage(
             usage if provider_attempt.usage_reported else None,
             provider_raw=provider_raw_done,
+            includes_reasoning=getattr(stream_state, "includes_reasoning", None),
+            spending_already_recorded=getattr(stream_state, "token_usage_accounted", False),
         )
-        if sampled is not None:
+        if source_responses:
+            yield context_builder.token_count_event()
+        elif sampled is not None:
             yield AgentEvent.context_usage(used=sampled["used"], limit=sampled["limit"])
+        elif getattr(stream_state, "rate_limits_updated", False):
+            yield context_builder.token_count_event()
+    elif getattr(stream_state, "rate_limits_updated", False) or (source_responses and getattr(stream_state, "token_usage_accounted", False)):
+        yield context_builder.token_count_event()
     if retry_budget_boundary is not None:
         _, events = await budget_runtime.apply_boundary(retry_budget_boundary)
         for event in events:
@@ -206,7 +217,8 @@ async def settle_provider_stream(
 
 
 def record_provider_attempt_usage(*, llm, provider_attempt, stream_state, provider_raw_done,
-                                  budget_runtime, turn_usage, chain, raw=None, completed: bool | None = None) -> None:
+                                  budget_runtime, turn_usage, chain, context_builder=None,
+                                  raw=None, completed: bool | None = None) -> None:
     """Account for one provider attempt exactly once, including failed attempts."""
     if provider_attempt is None or provider_attempt.usage_settled:
         return
@@ -230,6 +242,9 @@ def record_provider_attempt_usage(*, llm, provider_attempt, stream_state, provid
         completed=is_completed,
     )
     provider_attempt.usage_settled = True
+    if provider_attempt.usage_reported and context_builder is not None:
+        context_builder.record_spending_usage(request_usage)
+        stream_state.token_usage_accounted = True
     request_raw["price_source"] = price_source
     request_raw.setdefault("model", model_id)
     if summary:

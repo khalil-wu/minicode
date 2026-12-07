@@ -78,6 +78,7 @@ async def stream_provider_response(
     def settle_attempt_usage(raw: dict[str, Any] | None = None, *, completed: bool | None = None) -> None:
         record_provider_attempt_usage(
             llm=llm, provider_attempt=provider_attempt, stream_state=stream_state,
+            context_builder=context_builder,
             provider_raw_done=provider_raw_done, budget_runtime=budget_runtime, turn_usage=turn_usage,
             chain=chain, raw=raw, completed=(request_completed if completed is None else bool(completed)),
         )

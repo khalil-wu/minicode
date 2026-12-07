@@ -597,6 +597,9 @@ class StreamAttemptState:
     finish_reason: str = ""
     provider_done: bool = False
     end_turn: bool | None = None
+    rate_limits_updated: bool = False
+    includes_reasoning: bool | None = None
+    token_usage_accounted: bool = False
     saw_partial_tool_call: bool = False
     has_non_text_result: bool = False
     # Provider thinking/activity is observable progress, but it is still
@@ -746,6 +749,9 @@ class StreamAttemptState:
         self.finish_reason = ""
         self.provider_done = False
         self.end_turn = None
+        self.rate_limits_updated = False
+        self.includes_reasoning = None
+        self.token_usage_accounted = False
         self.has_non_text_result = False
         self.saw_visible_output = False
         self.saw_provider_activity = False
