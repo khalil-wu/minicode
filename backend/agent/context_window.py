@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import secrets
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal
 from uuid import UUID
@@ -19,6 +20,41 @@ TOKEN_BUDGET_REMINDER_TEMPLATE = (
 )
 NEW_CONTEXT_MESSAGE = "A new context window will start without summarizing conversation history."
 CONTEXT_TOOL_NAMES = frozenset({"new_context", "get_context_remaining"})
+_I64_MIN = -(1 << 63)
+_I64_MAX = (1 << 63) - 1
+
+
+def _i64(value: Any) -> int | None:
+    return value if type(value) is int and _I64_MIN <= value <= _I64_MAX else None
+
+
+def _model_i64_field(model: Any, name: str, *, unknown_zero: bool = False) -> int | None:
+    """Native Option<i64> presence precedes compatibility model-limit fields."""
+    extra = getattr(model, "extra", None)
+    if isinstance(extra, Mapping) and name in extra:
+        raw = extra[name]
+        if raw is None:
+            return None
+        value = _i64(raw)
+        if value is not None:
+            return value
+    value = _i64(getattr(model, name, None))
+    return None if unknown_zero and value == 0 else value
+
+
+def _trunc_div(value: int, divisor: int) -> int:
+    """Rust signed division truncates toward zero, including negative limits."""
+    return -(abs(value) // divisor) if value < 0 else value // divisor
+
+
+def _saturating_mul(left: int, right: int) -> int:
+    return max(_I64_MIN, min(_I64_MAX, left * right))
+
+
+def _wrapping_mul(left: int, right: int) -> int:
+    # ModelInfo::auto_compact_token_limit uses ordinary i64 multiplication;
+    # the pinned native release profile leaves overflow checks disabled.
+    return ((left * right - _I64_MIN) % (1 << 64)) + _I64_MIN
 
 
 def is_context_window_rollover(before: dict[str, Any], after: dict[str, Any]) -> bool:
@@ -139,26 +175,22 @@ class ContextWindowConfig:
     def resolved_context_window(self, llm: Any, model_info: Any = None) -> int | None:
         model = model_info if model_info is not None else capabilities_for_adapter(llm)
         model_window = self.model_context_window
-        if model_window is not None and model.max_context_window:
-            model_window = min(model_window, int(model.max_context_window))
+        maximum = _model_i64_field(model, "max_context_window", unknown_zero=True)
+        if model_window is not None and maximum is not None:
+            model_window = min(model_window, maximum)
         if model_window is None:
-            model_window = int(model.context_window or model.max_context_window) or None
+            model_window = _model_i64_field(model, "context_window", unknown_zero=True)
+            if model_window is None:
+                model_window = maximum
         return model_window
 
     def limits(self, llm: Any, model_info: Any = None) -> tuple[int | None, int | None]:
         model = model_info if model_info is not None else capabilities_for_adapter(llm)
-        extra = getattr(model, "extra", None)
-        if not isinstance(extra, dict):
-            extra = {}
         model_window = self.resolved_context_window(llm, model_info)
-        context_limit = model_window * 9 // 10 if model_window is not None else None
+        context_limit = _trunc_div(_wrapping_mul(model_window, 9), 10) if model_window is not None else None
         configured_limit = self.model_auto_compact_token_limit
         if configured_limit is None:
-            raw_limit = extra.get("auto_compact_token_limit")
-            if raw_limit is None:
-                raw_limit = getattr(model, "auto_compact_token_limit", None)
-            if not isinstance(raw_limit, bool) and isinstance(raw_limit, int) and raw_limit > 0:
-                configured_limit = raw_limit
+            configured_limit = _model_i64_field(model, "auto_compact_token_limit")
         auto_limit = configured_limit
         if context_limit is not None:
             auto_limit = min(configured_limit, context_limit) if configured_limit is not None else context_limit
@@ -166,15 +198,9 @@ class ContextWindowConfig:
             auto_limit = self.model_auto_compact_token_limit
         # The full window is the model's declared usable share of its context
         # (Source resolved_context_window * effective_context_window_percent).
-        raw_percent = extra.get("effective_context_window_percent")
-        if raw_percent is None:
-            raw_percent = getattr(model, "effective_context_window_percent", None)
-        percent = (
-            int(raw_percent)
-            if not isinstance(raw_percent, bool) and isinstance(raw_percent, int) and 1 <= raw_percent <= 100
-            else 95
-        )
-        full_limit = model_window * percent // 100 if model_window is not None else None
+        raw_percent = _model_i64_field(model, "effective_context_window_percent")
+        percent = raw_percent if raw_percent is not None else 95
+        full_limit = _trunc_div(_saturating_mul(model_window, percent), 100) if model_window is not None else None
         return auto_limit, full_limit
 
     @property
