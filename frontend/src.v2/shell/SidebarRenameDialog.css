@@ -63,7 +63,7 @@
   border: 1px solid var(--color-border-primary-outline, light-dark(#0d0d0d29, #ffffff40));
   border-radius: var(--radius-md-base, 8px);
   outline: none;
-  background: var(--color-background-primary-soft, light-dark(#ededed, #303030));
+  background: var(--codex-background-control);
   color: var(--text-primary);
   font: inherit;
   font-size: var(--text-sm);
@@ -91,7 +91,7 @@
   cursor: pointer;
 }
 
-.mc-sidebar-rename-button[data-color="outline"] { background: var(--color-background-neutral-soft-alpha, light-dark(#0d0d0d14, #ffffff1f)); }
+.mc-sidebar-rename-button[data-color="outline"] { background: var(--codex-background-neutral-soft-alpha); }
 .mc-sidebar-rename-button[data-color="primary"] { background: var(--color-background-primary-solid, light-dark(#181818, #f3f3f3)); color: var(--color-text-primary-solid, light-dark(#fff, #0d0d0d)); }
 .mc-sidebar-rename-button[data-color="outline"]:hover:not(:disabled), .mc-sidebar-rename-close:hover { background: var(--codex-background-secondary-ghost-hover); }
 .mc-sidebar-rename-button[data-color="primary"]:hover:not(:disabled) { background: var(--color-background-primary-solid-hover, light-dark(#303030, #ededed)); }
