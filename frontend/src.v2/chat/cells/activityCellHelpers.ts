@@ -218,7 +218,7 @@ export function readableFallback(value: string | undefined): string {
   return String(value || "").trim();
 }
 
-export function readableTimelineTitle(cell: ActivityCellState, t: Translate = key => key, locale: Locale = "zh-CN"): string {
+export function readableTimelineTitle(cell: ActivityCellState, t: Translate = translateApp, _locale: Locale = "zh-CN"): string {
   const records = cell.toolCallRecords ?? [];
   if (records.length > 0 && records.every(record => record.mcpSource && !record.streamingAnnouncement)) {
     return records.map(mcpCallLabel).join(" · ");
@@ -230,18 +230,13 @@ export function readableTimelineTitle(cell: ActivityCellState, t: Translate = ke
   const completed = records.length > 0 ? records.every((record) => recordPresentationStatus(record) === "success") : cell.status === "done";
   if (records.length > 0 && records.every(isImageViewRecord)) {
     const imageCount = records.reduce((count, record) => count + Math.max(imageViewTargets(record).length, 1), 0);
-    const allFailed = records.every((record) =>
-      ["failed", "blocked", "timeout", "cancelled"].includes(recordPresentationStatus(record)),
-    );
     if (running) {
-      return locale === "en-US"
-        ? (imageCount > 1 ? `Viewing ${imageCount} images` : "Viewing image")
-        : (imageCount > 1 ? `正在查看 ${imageCount} 张图像` : "正在查看图像");
+      return imageCount > 1 ? t("正在查看 {count} 张图像", { count: imageCount }) : t("正在查看图像");
     }
-    if (allFailed) return locale === "en-US" ? "View image" : "查看图像";
-    return locale === "en-US"
-      ? (imageCount === 1 ? "Viewed an image" : `Viewed ${imageCount} images`)
-      : `已查看 ${imageCount} 张图像`;
+    if (completed) {
+      return imageCount === 1 ? t("toolCard.viewedOneImage") : t("已查看 {count} 张图像", { count: imageCount });
+    }
+    return t("查看图像");
   }
   // The projection owns classification; persisted render summaries must not
   // replace the operation with a success receipt or a shortened target.
@@ -251,11 +246,11 @@ export function readableTimelineTitle(cell: ActivityCellState, t: Translate = ke
   if (cell.activityKind === "fileChange") {
     const fileMeta = singleFileChangeMeta(records);
     if (fileMeta?.changeKind === "added") {
-      if (running) return locale === "en-US" ? "Creating" : "正在创建";
-      if (completed) return locale === "en-US" ? "Created" : "已创建";
+      if (running) return t("正在创建");
+      if (completed) return t("已创建");
     } else if (fileMeta?.changeKind === "deleted") {
-      if (running) return locale === "en-US" ? "Deleting" : "正在删除";
-      if (completed) return locale === "en-US" ? "Deleted" : "已删除";
+      if (running) return t("正在删除");
+      if (completed) return t("已删除");
     }
     return t(running ? "正在编辑" : completed ? "已编辑" : "编辑文件");
   }
@@ -266,8 +261,7 @@ export function readableTimelineTitle(cell: ActivityCellState, t: Translate = ke
   if (cell.activityKind === "webSearch") {
     const webAction = records.length > 0 ? parseWebSearchAction(records[0]) : null;
     if (webAction?.kind === "find_in_page") {
-      if (locale === "en-US") return running ? "Finding in page" : completed ? "Found in page" : "Find in page";
-      return running ? "正在页内查找" : completed ? "已页内查找" : "页内查找";
+      return t(running ? "正在页内查找" : completed ? "已页内查找" : "页内查找");
     }
     if (webAction?.kind === "open_page" || isWebFetchActivity(cell)) {
       return t(running ? "正在读取网页" : completed ? "已读取网页" : "读取网页");
@@ -291,7 +285,7 @@ export function readableRecordLabel(record: ActivityToolRecord, t: Translate = t
     if (isToolCallExecuting(record)) {
       return count > 1 ? t("正在查看 {count} 张图像", { count }) : t("正在查看图像");
     }
-    if (["failed", "blocked", "timeout", "cancelled"].includes(recordPresentationStatus(record))) {
+    if (recordPresentationStatus(record) !== "success") {
       return t("查看图像");
     }
     return count === 1 ? t("toolCard.viewedOneImage") : t("已查看 {count} 张图像", { count });

@@ -14,6 +14,7 @@ import type { ActivityCellState } from "./cellTypes";
 import type { ToolCallRecord } from "../../lib/tool-call-reducer";
 import type { ViewMode } from "../../stores/types";
 import { activityKindFromToolRecord } from "../../lib/turn-projection";
+import { translate } from "../../i18n";
 
 const source = { kind: "code_mode" as const, cell_id: "cell_private_runtime", parent_call_id: "call_private_parent", runtime_call_id: "runtime_private_call" };
 const record = (overrides: Partial<ToolCallRecord> = {}): ToolCallRecord => ({
@@ -344,8 +345,8 @@ describe("tool protocol result presentation", () => {
     const second = record({ ...first, id: "image-second", outputFiles: undefined });
     const grouped = { ...cell(first), toolCallRecords: [first, second] };
     expect(readableRecordLabel(first)).toBe("已查看 1 张图像");
-    expect(readableTimelineTitle(grouped, key => key, "zh-CN")).toBe("已查看 2 张图像");
-    expect(readableTimelineTitle(grouped, key => key, "en-US")).toBe("Viewed 2 images");
+    expect(readableTimelineTitle(grouped, (key, values) => translate("zh-CN", key, values), "zh-CN")).toBe("已查看 2 张图像");
+    expect(readableTimelineTitle(grouped, (key, values) => translate("en-US", key, values), "en-US")).toBe("Viewed 2 images");
   });
 
   it("projects Codex imageView and created/deleted fileChange summaries in both locales", () => {
@@ -353,11 +354,21 @@ describe("tool protocol result presentation", () => {
     const doneImgs = record({ name: "view_image", activityKind: "imageView", resultKind: "image_view", status: "success", args: { paths: ["a.png", "b.png"] } });
     expect(readableRecordLabel(runningImg)).toBe("正在查看图像");
     expect(readableRecordLabel(doneImgs)).toBe("已查看 2 张图像");
-    expect(readableTimelineTitle({ ...cell(doneImgs), activityKind: "genericTool" }, (k) => k, "en-US")).toBe("Viewed 2 images");
+    expect(readableTimelineTitle({ ...cell(doneImgs), activityKind: "genericTool" }, (key, values) => translate("en-US", key, values), "en-US")).toBe("Viewed 2 images");
 
     const added = record({ name: "write_file", activityKind: "fileChange", status: "success", args: { file_path: "new.py" }, diff: { plus: 5, minus: 0, files: [{ path: "new.py", plus: 5, minus: 0, status: "added" }] } });
     const deleted = record({ name: "apply_patch", activityKind: "fileChange", status: "running", args: {}, diff: { plus: 0, minus: 3, files: [{ path: "old.py", plus: 0, minus: 3, status: "deleted" }] } });
     expect(readableTimelineTitle({ ...cell(added), activityKind: "fileChange" })).toBe("已创建");
     expect(readableTimelineTitle({ ...cell(deleted), activityKind: "fileChange" })).toBe("正在删除");
+  });
+
+  it.each(["pending", "partial", "cancelled"] as const)("does not report a %s image inspection as completed", status => {
+    const incomplete = record({ id: "image-unfinished", name: "view_image", activityKind: "imageView", resultKind: "image_view",
+      status, args: { path: "unread.png" } });
+    const completed = record({ ...incomplete, id: "image-completed", status: "success", args: { path: "read.png" } });
+    const restored = hydrateHistory([completed, incomplete]);
+    const english = (key: Parameters<typeof translate>[1], values?: Parameters<typeof translate>[2]) => translate("en-US", key, values);
+    expect(readableRecordLabel(restored[1], english)).toBe("View image");
+    expect(readableTimelineTitle({ ...cell(restored[0]), toolCallRecords: restored }, english, "en-US")).toBe("View image");
   });
 });
