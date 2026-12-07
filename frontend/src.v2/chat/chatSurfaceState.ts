@@ -1495,13 +1495,27 @@ function updateTurnCells(base: ChatTurnState, message: ChatMessage): ChatTurnSta
       if (kind === "tool" && !shallow(knownFilePathsForCell(previous), knownFilePathsForCell(projected.cells[0]))) resourceKey = {};
     } else if (kind === "text" && block.type === "text") {
       if (block.delivery === "async") return null;
+      if (!message.isStreaming || message.terminalStatus) return null;
       const index = positions.get(block.itemId || "");
       if (index === -1) return null;
       if (index !== undefined) {
         if (base.committedCells[index].kind !== "thinking") return null;
         replaceCell(index, { ...base.committedCells[index], content: block.content } as ThinkingCellState);
+        continue;
       }
-      activeCell = liveTail([block], message, heartbeatTurnFlags(base.userCell)) ?? activeCell;
+      // The active item is still streaming, so the completed-answer predicate
+      // cannot identify it. Its receipt preserves the item/source and topology;
+      // update that tail without walking every completed tool in the turn.
+      if (base.activeCell?.kind !== "streaming_assistant_tail"
+        || base.activeCell.id !== (block.itemId || `${message.id}-live-answer`)
+        || base.activeCell.source !== block.source) return null;
+      const nextActiveCell = liveTail([block], message, heartbeatTurnFlags(base.userCell));
+      // Never retain a stale activeCell via `?? activeCell`; fall back to full
+      // buildTurn so settled/empty/finalAnswerCell transitions project accurately.
+      if (!nextActiveCell) return null;
+      activeCell = nextActiveCell;
+    } else {
+      return null;
     }
   }
   cellPositions.set(committedCells, positions);
