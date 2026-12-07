@@ -1237,6 +1237,16 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     const tab = useAppStore.getState().editorTabs.find(tab => tab.id === group.active);
     if (tab) { lastGroupInput.current = tab.path; setActiveTab(tab.path); }
   };
+  const keepCodeGroupInput = (groupId: string, tabId: string, sticky?: boolean) => {
+    const state = codeGroupsRef.current;
+    const input = state.groups.find(group => group.id === groupId)?.inputs.find(input => input.tabId === tabId);
+    if (!input) return;
+    const next = pinGroupInput(state, groupId, tabId, sticky ?? input.sticky);
+    codeGroupsRef.current = next;
+    setCodeGroups(next);
+    const tab = useAppStore.getState().editorTabs.find(tab => tab.id === tabId);
+    if (tab) useAppStore.getState().keepEditorTab(tab.path);
+  };
   const splitCodeGroup = (groupId = codeGroupsRef.current.activeGroup, direction: "right" | "down" = "right") => {
     const previous = codeGroupsRef.current;
     nextGroupId.current = Math.max(nextGroupId.current, ...previous.groups.map(group => Number(/^group-(\d+)$/.exec(group.id)?.[1] ?? 1)));
@@ -3502,7 +3512,9 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     return request;
   };
 
-  const closeCodeGroupInput = async (groupId: string, tab: EditorTab): Promise<boolean> => {
+  const closeCodeGroupInput = async (groupId: string, tab: EditorTab, allowSticky = false): Promise<boolean> => {
+    const input = codeGroupsRef.current.groups.find(group => group.id === groupId)?.inputs.find(input => input.tabId === tab.id);
+    if (!input || input.sticky && !allowSticky) return false;
     const root = workingDirectory;
     if (inputGroupCount(codeGroupsRef.current, tab.id) <= 1 && !await handleCloseTab(tab.path, { allowPinned: true, expectedId: tab.id })) return false;
     if (!workspaceRootsEqual(useAppStore.getState().workingDirectory, root)) return false;
@@ -3518,7 +3530,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     const group = codeGroupsRef.current.groups.find(group => group.id === groupId);
     for (const input of group?.inputs ?? []) {
       const tab = useAppStore.getState().editorTabs.find(tab => tab.id === input.tabId);
-      if (tab && !await closeCodeGroupInput(groupId, tab)) return;
+      if (tab && !await closeCodeGroupInput(groupId, tab, true)) return;
     }
   };
 
@@ -4479,6 +4491,9 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
           }}>
           {primaryGroupTabs.map((tab, tabIndex) => {
             const tabDirty = editorTabHasChanges(tab);
+            const groupInput = isCodeWorkbench ? primaryGroup?.inputs.find(input => input.tabId === tab.id) : undefined;
+            const tabSticky = groupInput ? groupInput.sticky : Boolean(tab.pinned);
+            const tabPreview = groupInput ? !groupInput.pinned : Boolean(tab.preview);
             const active = editorPathsEqual(tab.path, activeTabPath, workingDirectory);
             const dirHint = tabDirHints.get(tab.id);
             const tabComparisonKey = editorPathComparisonKey(tab.path, workingDirectory);
@@ -4495,8 +4510,8 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
                 role="presentation"
                 className="editor-tab"
                 data-active={active || undefined}
-                data-preview={tab.preview || undefined}
-                data-pinned={tab.pinned || undefined}
+                data-preview={tabPreview || undefined}
+                data-pinned={tabSticky || undefined}
                 data-diagnostic={tabDiagnosticSeverity}
                 data-git-status={tabGitBadge}
                 data-dragging={draggedTabId === tab.id || undefined}
@@ -4511,7 +4526,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
                   event.dataTransfer.setData("application/x-minicode-editor-tab", tab.id);
                 }}
                 onDragEnd={finishTabDrag}
-                onDoubleClick={() => useAppStore.getState().keepEditorTab(tab.path)}
+                onDoubleClick={() => isCodeWorkbench ? keepCodeGroupInput("primary", tab.id) : useAppStore.getState().keepEditorTab(tab.path)}
                 onContextMenu={(e) => {
                   e.preventDefault();
                   setCtxMenu({ x: e.clientX, y: e.clientY, path: tab.path, workspaceRoot: workingDirectory, groupId: isCodeWorkbench ? "primary" : undefined });
@@ -4577,16 +4592,16 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
                   className="editor-tab-close"
                   data-dirty={tabDirty || undefined}
                   tabIndex={active ? 0 : -1}
-                  title={tab.pinned ? tr("取消固定标签") : tabDirty ? tr("未保存 · 关闭标签页") : tr("关闭标签页")}
-                  aria-label={tab.pinned ? `${tr("取消固定标签")} ${basename(tab.path)}` : tr("关闭 {v0}", { v0: basename(tab.path) })}
+                  title={tabSticky ? tr("取消固定标签") : tabDirty ? tr("未保存 · 关闭标签页") : tr("关闭标签页")}
+                  aria-label={tabSticky ? `${tr("取消固定标签")} ${basename(tab.path)}` : tr("关闭 {v0}", { v0: basename(tab.path) })}
                   onClick={(event) => {
                     event.stopPropagation();
-                    if (tab.pinned) useAppStore.getState().pinEditorTab(tab.path, false);
+                    if (tabSticky) { if (isCodeWorkbench) keepCodeGroupInput("primary", tab.id, false); else useAppStore.getState().pinEditorTab(tab.path, false); }
                     else void (isCodeWorkbench ? closeCodeGroupInput("primary", tab) : handleCloseTab(tab.path));
                   }}
                 >
                   {tabDirty && <Circle className="editor-tab-dirty" size={9} fill="currentColor" aria-hidden="true" />}
-                  {tab.pinned ? <Pin className="editor-tab-dismiss" size={14} aria-hidden="true" /> : <X className="editor-tab-dismiss" size={14} aria-hidden="true" />}
+                  {tabSticky ? <Pin className="editor-tab-dismiss" size={14} aria-hidden="true" /> : <X className="editor-tab-dismiss" size={14} aria-hidden="true" />}
                 </button>
               </div>
             );
@@ -5330,7 +5345,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
               const next = selectGroupInput(codeGroupsRef.current, groupId, tab, tabs, !tab.preview);
               codeGroupsRef.current = next; setCodeGroups(next); lastGroupInput.current = tab.path; setActiveTab(tab.path);
             }}
-            onKeep={tabId => setCodeGroups(state => pinGroupInput(state, groupId, tabId))}
+            onKeep={tabId => keepCodeGroupInput(groupId, tabId)} onUnstick={tabId => keepCodeGroupInput(groupId, tabId, false)}
             onClose={tab => { void closeCodeGroupInput(groupId, tab); }} onCloseGroup={() => { void closeCodeGroup(groupId); }}
             onSplit={direction => splitCodeGroup(groupId, direction)}
             onChange={(path, value) => { if (!projectIndex.ownsModel(path)) updateTabContent(path, value); }} onSave={tab => { void saveTargetTab(tab); }}
@@ -5698,9 +5713,12 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
           if (!isCodeWorkbench || !ctxMenu.groupId) { await handleCloseTabs(targets); return; }
           for (const tab of targets) if (!await closeCodeGroupInput(ctxMenu.groupId, tab)) break;
         };
-        const canKeepTab = Boolean(ctxTab?.preview);
-        const canCloseOtherTabs = contextTabs.some((tab) => !tab.pinned && !editorPathsEqual(tab.path, ctxMenu.path, workingDirectory));
-        const canCloseTabsToRight = ctxIndex >= 0 && contextTabs.slice(ctxIndex + 1).some((tab) => !tab.pinned);
+        const contextGroup = isCodeWorkbench && ctxMenu.groupId ? codeGroups.groups.find(group => group.id === ctxMenu.groupId) : undefined;
+        const contextInput = ctxTab && contextGroup?.inputs.find(input => input.tabId === ctxTab.id);
+        const isContextSticky = (tab: EditorTab) => contextGroup ? Boolean(contextGroup.inputs.find(input => input.tabId === tab.id)?.sticky) : Boolean(tab.pinned);
+        const canKeepTab = contextInput ? !contextInput.pinned : Boolean(ctxTab?.preview);
+        const canCloseOtherTabs = contextTabs.some((tab) => !isContextSticky(tab) && !editorPathsEqual(tab.path, ctxMenu.path, workingDirectory));
+        const canCloseTabsToRight = ctxIndex >= 0 && contextTabs.slice(ctxIndex + 1).some((tab) => !isContextSticky(tab));
         const canCompareCtxSaved = Boolean(ctxTab && !ctxTab.readOnly && (editorTabHasChanges(ctxTab) || ctxTab.externalChanged));
         const closeTabShortcut = formatShortcutForDisplay((shortcutBindings.closeTab ?? ["Mod+W"]).filter(Boolean));
         const copyPathShortcut = formatShortcutForDisplay("Alt+Mod+C");
@@ -5716,7 +5734,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
             {
               label: tr("关闭标签页"),
               shortcut: closeTabShortcut || undefined,
-              onClick: () => isCodeWorkbench && ctxMenu.groupId && ctxTab ? closeCodeGroupInput(ctxMenu.groupId, ctxTab) : handleCloseTab(ctxMenu.path, { allowPinned: true }),
+              onClick: () => isCodeWorkbench && ctxMenu.groupId && ctxTab ? closeCodeGroupInput(ctxMenu.groupId, ctxTab, true) : handleCloseTab(ctxMenu.path, { allowPinned: true }),
             },
             {
               label: tr("关闭其他标签页"),
@@ -5724,7 +5742,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
               onClick: () => {
                 const state = useAppStore.getState();
                 state.keepEditorTab(ctxMenu.path);
-                const targets = contextTabs.filter((tab) => !tab.pinned && !editorPathsEqual(tab.path, ctxMenu.path, workingDirectory));
+                const targets = contextTabs.filter((tab) => !isContextSticky(tab) && !editorPathsEqual(tab.path, ctxMenu.path, workingDirectory));
                 void closeContextTabs(targets);
               },
             },
@@ -5734,11 +5752,11 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
               onClick: () => {
                 const state = useAppStore.getState();
                 if (state.activeTabPath) state.keepEditorTab(state.activeTabPath);
-                if (ctxIndex >= 0) void closeContextTabs(contextTabs.slice(ctxIndex + 1).filter((tab) => !tab.pinned));
+                if (ctxIndex >= 0) void closeContextTabs(contextTabs.slice(ctxIndex + 1).filter((tab) => !isContextSticky(tab)));
               },
             },
-            { label: tr("关闭已保存标签"), onClick: () => { void closeContextTabs(contextTabs.filter((tab) => !tab.pinned && !editorTabHasChanges(tab))); } },
-            { label: tr("关闭所有标签页"), onClick: () => { void closeContextTabs(contextTabs.filter((tab) => !tab.pinned)); } },
+            { label: tr("关闭已保存标签"), onClick: () => { void closeContextTabs(contextTabs.filter((tab) => !isContextSticky(tab) && !editorTabHasChanges(tab))); } },
+            { label: tr("关闭所有标签页"), onClick: () => { void closeContextTabs(contextTabs.filter((tab) => !isContextSticky(tab))); } },
             { separator: true, label: "" },
             {
               label: tr("复制文件路径"),
@@ -5774,10 +5792,13 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
             }] : []),
             { separator: true, label: "" },
             {
-              label: ctxTab?.pinned ? tr("取消固定标签") : tr("固定标签"),
-              onClick: () => useAppStore.getState().pinEditorTab(ctxMenu.path, !ctxTab?.pinned),
+              label: ctxTab && isContextSticky(ctxTab) ? tr("取消固定标签") : tr("固定标签"),
+              onClick: () => {
+                if (contextGroup && ctxTab) keepCodeGroupInput(contextGroup.id, ctxTab.id, !isContextSticky(ctxTab));
+                else useAppStore.getState().pinEditorTab(ctxMenu.path, !ctxTab?.pinned);
+              },
             },
-            { label: tr("保留标签"), disabled: !canKeepTab, onClick: () => useAppStore.getState().keepEditorTab(ctxMenu.path) },
+            { label: tr("保留标签"), disabled: !canKeepTab, onClick: () => { if (contextGroup && ctxTab) keepCodeGroupInput(contextGroup.id, ctxTab.id); else useAppStore.getState().keepEditorTab(ctxMenu.path); } },
             {
               label: tr("在右侧拆分打开"),
               shortcut: splitShortcut || undefined,

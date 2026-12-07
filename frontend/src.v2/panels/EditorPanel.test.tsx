@@ -4568,6 +4568,37 @@ describe("EditorPanel", () => {
     expect(first.isConnected).toBe(true);
   });
 
+  it("keeps Code pinned tabs scoped to the context menu's editor group", async () => {
+    const { waitEditorDraftRecovery } = await import("../stores");
+    useAppStore.setState({ workingDirectory: "/group-sticky-audit" });
+    await waitEditorDraftRecovery();
+    useAppStore.setState({ appMode: "code", editorExplorerOpen: false,
+      editorTabs: [
+        { id: "sticky-a", path: "a.ts", content: "const a = 1;", original: "const a = 1;", loading: false },
+        { id: "sticky-b", path: "b.ts", content: "const b = 2;", original: "const b = 2;", loading: false },
+      ], activeTabPath: "a.ts", activeEditorPath: "a.ts" });
+    const view = render(<EditorPanel />);
+    const first = await screen.findByTestId("monaco-editor") as HTMLTextAreaElement;
+    fireEvent.keyDown(first, { key: "\\", ctrlKey: true });
+    await waitFor(() => expect(screen.getAllByTestId("monaco-editor")).toHaveLength(2));
+    const primary = view.container.querySelector<HTMLElement>('[data-editor-group="primary"]')!;
+    const secondary = view.container.querySelector<HTMLElement>('[data-editor-group="group-2"]')!;
+    fireEvent.contextMenu(within(secondary).getByRole("tab", { name: "a.ts" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "固定标签", exact: true }));
+    expect(within(secondary).getByRole("tab", { name: "a.ts" }).closest(".editor-tab")?.getAttribute("data-pinned")).toBe("true");
+    expect(within(primary).getByRole("tab", { name: "a.ts" }).closest(".editor-tab")?.getAttribute("data-pinned")).toBeNull();
+    expect(useAppStore.getState().editorTabs.find(tab => tab.id === "sticky-a")?.pinned).toBeUndefined();
+    fireEvent.keyDown(within(secondary).getByTestId("monaco-editor"), { key: "w", ctrlKey: true });
+    expect(screen.getAllByTestId("monaco-editor")).toHaveLength(2);
+    fireEvent.click(within(secondary).getByRole("button", { name: "取消固定标签 a.ts", exact: true }));
+    expect(within(secondary).getByRole("tab", { name: "a.ts" }).closest(".editor-tab")?.getAttribute("data-pinned")).toBeNull();
+    expect(within(primary).getByRole("tab", { name: "a.ts" }).closest(".editor-tab")?.getAttribute("data-pinned")).toBeNull();
+    fireEvent.contextMenu(within(primary).getByRole("tab", { name: "a.ts" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "固定标签", exact: true }));
+    expect(within(primary).getByRole("tab", { name: "a.ts" }).closest(".editor-tab")?.getAttribute("data-pinned")).toBe("true");
+    expect(within(secondary).getByRole("tab", { name: "a.ts" }).closest(".editor-tab")?.getAttribute("data-pinned")).toBeNull();
+  });
+
   it("restores each Code group's selected input after remount and keeps restored group ids unique", async () => {
     const { waitEditorDraftRecovery } = await import("../stores");
     useAppStore.setState({ workingDirectory: "/group-restore" });

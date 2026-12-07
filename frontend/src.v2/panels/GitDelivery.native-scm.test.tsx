@@ -108,13 +108,14 @@ describe("native SCM actions and graph", () => {
     expect((input as HTMLTextAreaElement).value).toBe("next commit draft");
   });
 
-  it("keeps graph rows compact and moves destructive history operations into the context menu", async () => {
+  it("keeps graph rows compact and exposes native commit actions without arbitrary reset", async () => {
     mount(); const first = await screen.findByRole("option", { name: /First commit/ });
     expect(first.querySelector("svg")?.getAttribute("height")).toBe("22");
     expect(within(first).queryByRole("button")).toBeNull();
     first.focus(); fireEvent.keyDown(first, { key: "ArrowDown" });
     expect(document.activeElement).toBe(screen.getByRole("option", { name: /Second commit/ }));
     fireEvent.contextMenu(first, { clientX: 20, clientY: 40 });
+    expect(screen.queryByRole("menuitem", { name: /重置|Reset/ })).toBeNull();
     fireEvent.click(screen.getByRole("menuitem", { name: "挑选提交", exact: true }));
     await waitFor(() => expect(posted).toHaveLength(1));
     expect(posted[0]).toMatchObject({ action: "cherry_pick", commit_hash: firstHash });

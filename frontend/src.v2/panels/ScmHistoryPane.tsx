@@ -15,7 +15,7 @@ export interface ScmHistoryCommit {
 }
 export function ScmHistoryPane({ commits, expanded, loading, error, hasMore, busy, isEn, onToggle, onLoadMore, onRefresh, onAction }: {
   commits: ScmHistoryCommit[]; expanded: boolean; loading: boolean; error: string; hasMore: boolean; busy: boolean; isEn: boolean;
-  onToggle: () => void; onLoadMore: () => void; onRefresh: () => void; onAction: (action: "cherry_pick" | "reset", hash: string) => void;
+  onToggle: () => void; onLoadMore: () => void; onRefresh: () => void; onAction: (hash: string) => void;
 }) {
   const graph = useMemo(() => computeGitHistoryGraph(commits), [commits]);
   const [selected, setSelected] = useState("");
@@ -57,8 +57,7 @@ export function ScmHistoryPane({ commits, expanded, loading, error, hasMore, bus
       {hasMore && <button type="button" disabled={loading} onClick={onLoadMore}>{isEn ? "Load More" : "加载更多"}</button>}
     </div>}
     {menu && menuCommit && <ContextMenu position={menu} returnFocusTo={menu.anchor} onClose={() => setMenu(null)} items={[
-      { label: isEn ? "Cherry Pick" : "挑选提交", disabled: busy, onClick: () => onAction("cherry_pick", menu.hash) },
-      { label: isEn ? "Reset Current Branch to Commit…" : "将当前分支重置到提交…", disabled: busy, onClick: () => onAction("reset", menu.hash) },
+      { label: isEn ? "Cherry Pick" : "挑选提交", disabled: busy, onClick: () => onAction(menu.hash) },
       { label: "", separator: true },
       {
         id: "git.copyCommitId",

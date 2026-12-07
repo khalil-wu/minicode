@@ -491,7 +491,7 @@ function GitDeliveryPanel({ workspaceRoot, stagedCount, onChanged, refreshKey = 
     {error && <p role="alert">{error}</p>}{feedback && <p role="status">{feedback}</p>}
     <ScmHistoryPane commits={historyCommits} expanded={historyOpen} loading={historyLoading} error={historyError} hasMore={historyHasMore} busy={Boolean(busy)} isEn={isEn}
       onToggle={() => setHistoryOpen(value => !value)} onLoadMore={() => void loadHistory(historyCommits.length, true)} onRefresh={() => void loadHistory(0, false)}
-      onAction={(action, hash) => void run(action, { commitHash: hash, resetMode: "soft" })} />
+      onAction={hash => void run("cherry_pick", { commitHash: hash })} />
     {codeMenu && <ContextMenu anchor={codeMenu.anchor} position={{ x: codeMenu.anchor.getBoundingClientRect().right, y: codeMenu.anchor.getBoundingClientRect().bottom }} onClose={() => setCodeMenu(null)}
       className="mc-editor-menu-surface" items={codeMenu.kind === "title" ? titleItems : commitItems} />}
     {branchSwitcherMode && <Suspense fallback={null}><GitBranchSwitcherModal workspaceRoot={workspaceRoot} initialMode={branchSwitcherMode} onClose={() => setBranchSwitcherMode(null)} onChanged={() => { setRevision(value => value + 1); onChanged(); }} /></Suspense>}

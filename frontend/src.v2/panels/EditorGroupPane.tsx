@@ -16,16 +16,16 @@ import { miniCodeCodeEditingOptions } from "./monacoEditorFeatures";
 import { EditorBreadcrumbs } from "./EditorBreadcrumbs";
 import { EditorActions, type EditorAction } from "./EditorActions";
 import type { WorkbenchPreferences } from "../lib/workbench-preferences";
-import { X, Circle } from "../lib/icons";
+import { X, Circle, Pin } from "../lib/icons";
 
-export function EditorGroupPane({ group, tabs, workspace, active, theme, fontSize, wordWrap, preferences, Editor, beforeMount, saveStatus, errorCount, warningCount, onChangeEncoding, renderSpecial, onSaveAll, onContextMenu, onActivate, onSelect, onKeep, onClose, onCloseGroup, onSplit, onChange, onSave, onBlurSave, onEditor }: {
+export function EditorGroupPane({ group, tabs, workspace, active, theme, fontSize, wordWrap, preferences, Editor, beforeMount, saveStatus, errorCount, warningCount, onChangeEncoding, renderSpecial, onSaveAll, onContextMenu, onActivate, onSelect, onKeep, onUnstick, onClose, onCloseGroup, onSplit, onChange, onSave, onBlurSave, onEditor }: {
   group: EditorGroup; tabs: readonly EditorTab[]; workspace: string; active: boolean; theme: string; fontSize: number; wordWrap: boolean; preferences: WorkbenchPreferences;
   Editor: ComponentType<EditorProps & { fileLoading: boolean }>;
   beforeMount: NonNullable<EditorProps["beforeMount"]>;
   saveStatus: "idle" | "saved" | "error"; errorCount: number; warningCount: number; onChangeEncoding: () => void;
   renderSpecial: (tab: EditorTab) => ReactNode | undefined; onSaveAll: () => void;
   onContextMenu: (event: MouseEvent, tab: EditorTab) => void;
-  onActivate: () => void; onSelect: (tab: EditorTab) => void; onKeep: (tabId: string) => void; onClose: (tab: EditorTab) => void; onCloseGroup: () => void;
+  onActivate: () => void; onSelect: (tab: EditorTab) => void; onKeep: (tabId: string) => void; onUnstick: (tabId: string) => void; onClose: (tab: EditorTab) => void; onCloseGroup: () => void;
   onSplit: (direction: "right" | "down") => void; onChange: (path: string, value: string) => void; onSave: (tab: EditorTab) => void;
   onBlurSave: (path: string) => void;
   onEditor: (editor: Monaco.editor.IStandaloneCodeEditor | null) => void;
@@ -78,8 +78,8 @@ export function EditorGroupPane({ group, tabs, workspace, active, theme, fontSiz
           }} style={{ display: "inline-flex", alignItems: "center", gap: 6, color: "inherit", background: "transparent", border: 0, minWidth: 0 }}>
             <span aria-hidden="true" style={{ color: fileGlyphColor(tab.path) }}>{fileIcon(tab.path, { size: 16 })}</span>{basename(tab.path)}
           </button>
-          <button className="editor-tab-close" data-dirty={editorTabHasChanges(tab) || undefined} aria-label={tr("关闭 {v0}", { v0: basename(tab.path) })} onClick={() => onClose(tab)}>
-            {editorTabHasChanges(tab) && <Circle className="editor-tab-dirty" size={9} fill="currentColor" aria-hidden="true" />}<X className="editor-tab-dismiss" size={14} aria-hidden="true" />
+          <button className="editor-tab-close" data-dirty={editorTabHasChanges(tab) || undefined} aria-label={item.sticky ? `${tr("取消固定标签")} ${basename(tab.path)}` : tr("关闭 {v0}", { v0: basename(tab.path) })} onClick={() => item.sticky ? onUnstick(tab.id) : onClose(tab)}>
+            {editorTabHasChanges(tab) && <Circle className="editor-tab-dirty" size={9} fill="currentColor" aria-hidden="true" />}{item.sticky ? <Pin className="editor-tab-dismiss" size={14} aria-hidden="true" /> : <X className="editor-tab-dismiss" size={14} aria-hidden="true" />}
           </button>
         </div>)}
       </div>
