@@ -330,12 +330,50 @@ describe("CommandPalette pending user action guard", () => {
     expect(screen.getByRole("option", { name: /^智能体编辑器/ })).toBeTruthy();
     for (const label of ["打开编辑器", "搜索项目内容", "查看代码问题", "管理预览服务", "打开预览",
       "检测开发服务器", "打开当前应用预览", "聚焦编辑器", "最大化当前面板", "关闭当前面板", "重置工作区布局", "打开 Git",
-      "新建隔离会话", "切换主题", "打开子智能体"]) {
+      "新建隔离会话", "打开子智能体"]) {
       expect(Boolean(screen.queryByRole("option", { name: new RegExp(`^${label}`) }))).toBe(appMode === "code");
     }
+    expect(screen.getAllByRole("option", { name: /^主题/ })).toHaveLength(1);
+    expect(screen.queryByRole("option", { name: /^切换主题/ })).toBeNull();
     for (const label of ["打开差异面板", "打开上下文", "打开浏览器", "打开终端", "快速打开文件"]) {
       expect(screen.getByRole("option", { name: new RegExp(`^${label}`) })).toBeTruthy();
     }
+  });
+
+  it.each(["cowork", "code"] as const)("opens the native theme page and returns with Escape without altering appearance in %s", (appMode) => {
+    useAppStore.setState({ appMode, themeMode: "system", resolvedTheme: "dark", appearanceThemes: {}, draft: "Keep draft" });
+    render(<CommandPalette />);
+    fireEvent.click(screen.getByRole("option", { name: /^主题/ }));
+    expect(useAppStore.getState()).toMatchObject({ commandPaletteOpen: true, themeMode: "system", draft: "Keep draft" });
+    expect(screen.getByPlaceholderText("搜索主题…")).toBeTruthy();
+    expect(screen.getByRole("option", { name: "切换为浅色主题" })).toBeTruthy();
+    expect(screen.queryByRole("option", { name: /^新建会话/ })).toBeNull();
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "Nord" } });
+    expect(screen.getAllByRole("option")).toHaveLength(1);
+    expect(screen.getByRole("option", { name: /Nord/ })).toBeTruthy();
+    fireEvent.keyDown(screen.getByRole("combobox"), { key: "Escape" });
+    expect(screen.getByRole("option", { name: /^主题/ })).toBeTruthy();
+    expect(useAppStore.getState()).toMatchObject({ commandPaletteOpen: true, themeMode: "system", draft: "Keep draft" });
+    fireEvent.keyDown(screen.getByRole("combobox"), { key: "Escape" });
+    expect(useAppStore.getState().commandPaletteOpen).toBe(false);
+  });
+
+  it("persists a color preset through the existing theme owner and switches only the requested appearance", async () => {
+    const state = useAppStore.getState();
+    state.setThemeMode("light");
+    useAppStore.setState({ commandPaletteOpen: true, appMode: "cowork", draft: "Keep theme draft" });
+    const previousDark = useAppStore.getState().appearanceThemes.dark;
+    render(<CommandPalette />);
+    fireEvent.click(screen.getByRole("option", { name: /^主题/ }));
+    expect(screen.queryByRole("option", { name: /Nord/ })).toBeNull();
+    fireEvent.click(screen.getByRole("option", { name: /Linear/ }));
+    await waitFor(() => expect(useAppStore.getState().appearanceThemes.light?.codeThemeId).toBe("linear"));
+    expect(useAppStore.getState()).toMatchObject({ themeMode: "light", commandPaletteOpen: false, draft: "Keep theme draft" });
+    expect(useAppStore.getState().appearanceThemes.dark).toEqual(previousDark);
+    act(() => useAppStore.setState({ commandPaletteOpen: true }));
+    fireEvent.click(screen.getByRole("option", { name: /^主题/ }));
+    fireEvent.click(screen.getByRole("option", { name: "切换为深色主题" }));
+    expect(useAppStore.getState()).toMatchObject({ themeMode: "dark", commandPaletteOpen: false, draft: "Keep theme draft" });
   });
 
   it.each([
