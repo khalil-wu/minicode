@@ -102,7 +102,6 @@ const OPTIONS = {
   defaultPermissionMode: ["confirm", "plan", "auto", "bypass"],
   showFullAccess: [true, false],
   showContextWindowUsage: [true, false],
-  localeOverride: [null, "en-US", "zh-CN"],
   terminalShell: ["powershell", "pwsh", "cmd", "gitBash", "wsl", "system"],
   confirmBeforeClose: ["never", "keyboardOnly", "always"],
   turnCompletionNotifications: ["never", "onlyWhenUnfocused", "always"],
@@ -376,6 +375,7 @@ function syncLocalHistoryCompressionCache(enabled) {
 
 function setPreferences(patch) {
   for (const [key, value] of Object.entries(patch)) {
+    if (key === "localeOverride" && (value === null || typeof value === "string")) continue;
     if (key === "sidebarWidth" && Number.isFinite(value) && value >= MIN_SIDEBAR_WIDTH && value <= MAX_SIDEBAR_WIDTH) continue;
     if (key === "popoutWindowShortcut" && (value === null || typeof value === "string" && value.trim())) continue;
     if (key === "openAvatarOverlayShortcut" && (value === null || typeof value === "string" && value.trim())) continue;

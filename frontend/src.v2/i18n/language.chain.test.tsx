@@ -97,12 +97,12 @@ describe("UI language boundary", () => {
     expect(await answer).toBe("改过且未提交的名称");
   });
 
-  it("detects only supported locales and keeps dynamic labels in their original language", () => {
+  it("resolves the Source locale directory and keeps dynamic labels in their original language", () => {
     expect(resolveLocale(null, "zh-CN")).toBe("zh-CN");
     expect(resolveLocale(null, "zh_Hans_CN")).toBe("zh-CN");
     expect(resolveLocale(null, "zh-SG")).toBe("zh-CN");
-    expect(resolveLocale(null, "zh-TW")).toBe("en-US");
-    expect(resolveLocale(null, "fr-FR")).toBe("en-US");
+    expect(resolveLocale(null, "zh-TW")).toBe("zh-TW");
+    expect(resolveLocale(null, "fr-FR")).toBe("fr-FR");
     expect(resolveLocale("en-US", "zh-CN")).toBe("en-US");
     expect(resolveLocale("zh-CN", "en-US")).toBe("zh-CN");
     expect(translate("en-US", "打开 {name}", { name: "设置与日志.txt" })).toBe("Open 设置与日志.txt");
@@ -119,7 +119,7 @@ describe("UI language boundary", () => {
     expect(Object.keys(appearanceZh).sort()).toEqual(Object.keys(appearanceEn).sort());
 
     const diskJsonFiles = fs.readdirSync(path.resolve(__dirname))
-      .filter((file) => file.endsWith(".json"))
+      .filter((file) => file.endsWith(".json") && !file.startsWith("source-"))
       .sort();
     const registeredFiles = I18N_CATALOG_MODULES
       .flatMap((mod) => [mod.enFile, mod.zhFile])

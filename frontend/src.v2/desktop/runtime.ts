@@ -826,7 +826,7 @@ export interface DesktopPreferences extends DictationPreferences {
   dockIconPreference: "app-default" | "minicode-system";
   useFontSmoothing: boolean;
   usePointerCursors: boolean;
-  localeOverride: "zh-CN" | "en-US" | null;
+  localeOverride: string | null;
   systemLocale: string;
   fileOpenTarget: FileOpenTargetId;
   fileOpenTargetPerPath: Record<string, FileOpenTargetId>;

@@ -71,6 +71,29 @@ test("pointer cursors use a boolean desktop preference that survives restart and
   assert.equal(fs.readFileSync(file, "utf8"), before);
 });
 
+test("Source nullable string locale owner persists all 66 choices, aliases and null without publishing rejected writes", (t) => {
+  const { directory, file } = fixture();
+  t.after(() => fs.rmSync(directory, { recursive: true }));
+  assert.equal(preferences.getPreferences().localeOverride, null);
+  const locales = ["en-US", ...require("../frontend/src.v2/i18n/source-locales.json").map(entry => entry.locale)];
+  assert.equal(locales.length, 66);
+  for (const localeOverride of [...locales, "en_GB", "zh-Hant-HK", "", null]) {
+    preferences.setPreferences({ localeOverride });
+    preferences.init(file);
+    assert.equal(preferences.getPreferences().localeOverride, localeOverride);
+  }
+  preferences.setPreferences({ localeOverride: "ja-JP" });
+  const before = fs.readFileSync(file, "utf8");
+  for (const invalid of [true, 1, {}, []]) {
+    assert.throws(() => preferences.setPreferences({ localeOverride: invalid }), /Unsupported desktop preference: localeOverride/);
+  }
+  assert.equal(fs.readFileSync(file, "utf8"), before);
+  t.mock.method(fs, "renameSync", () => { throw new Error("Actual locale preference disk error"); });
+  assert.throws(() => preferences.setPreferences({ localeOverride: "fr-FR" }), /Actual locale preference disk error/);
+  assert.equal(preferences.getPreferences().localeOverride, "ja-JP");
+  assert.equal(fs.readFileSync(file, "utf8"), before);
+});
+
 test("all actual reasoning visibility levels survive restart and none is rejected before durable publication", () => {
   const { file } = fixture();
   const levels = ["off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent", "focused"];

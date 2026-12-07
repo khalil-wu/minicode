@@ -1,4 +1,5 @@
-import { createContext, useContext, useLayoutEffect, useMemo, useSyncExternalStore, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
+import { createIntl, createIntlCache, type IntlShape, type MessageDescriptor } from "react-intl";
 import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
 import coreEn from "./en.json";
 import coreZh from "./zh-CN.json";
@@ -52,7 +53,11 @@ import browserUseEn from "./browser-use.en.json";
 import browserUseZh from "./browser-use.zh-CN.json";
 import shortcutsEn from "./shortcuts.en.json";
 import shortcutsZh from "./shortcuts.zh-CN.json";
-import { resolveLocale, type Locale } from "./locale";
+import { findLocaleCatalog, localeDirection, resolveLocaleSelection, type Locale, type LocaleCatalogEntry } from "./locale";
+import { getCachedLocaleMessages, loadLocaleMessages, type LocaleMessages } from "./locale-loader";
+import sourceAliases from "./source-message-aliases.json";
+import sourceDefaults from "./source-message-defaults.json";
+import sourceChineseSeed from "./source-message-seed.zh-CN.json";
 
 export interface I18nCatalogModule {
   readonly name: string;
@@ -131,8 +136,31 @@ export type TranslationKey = keyof typeof en;
 export type TranslationValues = Record<string, string | number>;
 export type Translate = (key: TranslationKey, values?: TranslationValues) => string;
 const messages: Record<Locale, Record<TranslationKey, string>> = { "en-US": en, "zh-CN": zh };
+const aliases: Readonly<Record<string, string>> = sourceAliases;
+const defaults: Readonly<Record<string, string>> = sourceDefaults;
+const intlCache = createIntlCache();
+const formatters = new Map<string, { messages: LocaleMessages | undefined; intl: IntlShape }>();
+
+function getFormatter(locale: Locale, catalog = getCachedLocaleMessages(locale) ?? (locale === "zh-CN" ? sourceChineseSeed : undefined)) {
+  const previous = formatters.get(locale);
+  if (previous && previous.messages === catalog) return previous.intl;
+  const intl = createIntl({ locale, defaultLocale: "en-US", messages: catalog, onError: () => {} }, intlCache);
+  formatters.set(locale, { messages: catalog, intl });
+  return intl;
+}
+
+export function formatSourceMessage(locale: Locale, descriptor: MessageDescriptor, values?: TranslationValues, catalog?: LocaleMessages): string {
+  return getFormatter(locale, catalog).formatMessage({ ...descriptor, defaultMessage: descriptor.defaultMessage ?? defaults[String(descriptor.id)] }, values);
+}
 
 export function translate(locale: Locale, key: TranslationKey, values?: TranslationValues | null): string {
+  const sourceId = typeof key === "string" ? aliases[key] : undefined;
+  const sourceCatalog = getCachedLocaleMessages(locale);
+  if (sourceId && sourceCatalog) {
+    const sourceValues: TranslationValues = { ...(values ?? {}) };
+    for (const match of defaults[sourceId].matchAll(/\{(\w+)\}/g)) sourceValues[match[1]] ??= "";
+    return formatSourceMessage(locale, { id: sourceId }, sourceValues, sourceCatalog);
+  }
   const catalog = messages[locale] ?? messages["en-US"];
   const template = Object.prototype.hasOwnProperty.call(catalog, key)
     ? catalog[key]
@@ -151,14 +179,16 @@ export function translate(locale: Locale, key: TranslationKey, values?: Translat
   });
 }
 
-function localeValue(locale: Locale) {
-  return { locale, t: ((key, values) => translate(locale, key, values)) as Translate };
+function localeValue(locale: Locale, catalog?: LocaleMessages) {
+  return { locale, t: ((key, values) => translate(locale, key, values)) as Translate,
+    formatMessage: (descriptor: MessageDescriptor, values?: TranslationValues) => formatSourceMessage(locale, descriptor, values, catalog) };
 }
 
 // Standalone components retain the project's authored Chinese copy. The app always
 // provides the user's explicit preference or the detected desktop/browser locale.
 const LanguageContext = createContext(localeValue("zh-CN"));
 let applicationLocale: Locale = "zh-CN";
+let applicationLanguage = { locale: applicationLocale, messages: undefined as LocaleMessages | undefined };
 export const getAppLocale = (): Locale => applicationLocale;
 export const translateApp = (key: TranslationKey, values?: TranslationValues) => translate(applicationLocale, key, values);
 const languageListeners = new Set<() => void>();
@@ -177,27 +207,39 @@ export function withLocaleHeader(headers?: HeadersInit, locale: Locale = applica
   return { ...(headers ?? {}), "X-MiniCode-Locale": locale };
 }
 
-export function LanguageProvider({ locale, children }: { locale: Locale; children: ReactNode }) {
-  const value = useMemo(() => localeValue(locale), [locale]);
+export function LanguageProvider({ locale, catalogEntry, children }: { locale: Locale; catalogEntry?: LocaleCatalogEntry; children: ReactNode }) {
+  const [loaded, setLoaded] = useState<{ locale: Locale; messages: LocaleMessages } | null>(null);
+  const catalog = loaded?.locale === locale ? loaded.messages : getCachedLocaleMessages(locale);
+  useEffect(() => {
+    let cancelled = false;
+    const entry = catalogEntry ?? findLocaleCatalog(locale);
+    if (entry) void loadLocaleMessages(entry).then(messages => {
+      if (!cancelled) setLoaded({ locale, messages });
+    }, () => { if (!cancelled) setLoaded(null); });
+    return () => { cancelled = true; };
+  }, [locale, catalogEntry]);
+  const value = useMemo(() => localeValue(locale, catalog), [locale, catalog]);
   useLayoutEffect(() => {
     document.documentElement.lang = locale;
+    document.documentElement.dir = localeDirection(locale);
     applicationLocale = locale;
+    applicationLanguage = { locale, messages: catalog };
     languageListeners.forEach((listener) => listener());
-  }, [locale]);
+  }, [locale, catalog]);
   return <LanguageContext.Provider value={value}>{children}</LanguageContext.Provider>;
 }
 
 /** Imperative dialogs own separate React roots and share the app's selected locale. */
 export function AppLanguageBridge({ children }: { children: ReactNode }) {
-  const locale = useSyncExternalStore(subscribeLanguage, () => applicationLocale);
-  const value = useMemo(() => localeValue(locale), [locale]);
+  const language = useSyncExternalStore(subscribeLanguage, () => applicationLanguage);
+  const value = useMemo(() => localeValue(language.locale, language.messages), [language]);
   return <LanguageContext.Provider value={value}>{children}</LanguageContext.Provider>;
 }
 
 export function DesktopLanguageProvider({ children }: { children: ReactNode }) {
   const { preferences } = useDesktopPreferences();
-  const locale = resolveLocale(preferences?.localeOverride ?? null, preferences?.systemLocale ?? navigator.language);
-  return <LanguageProvider locale={locale}>{children}</LanguageProvider>;
+  const selection = resolveLocaleSelection(preferences?.localeOverride ?? null, preferences?.systemLocale ?? navigator.language);
+  return <LanguageProvider locale={selection.locale} catalogEntry={selection.catalogEntry}>{children}</LanguageProvider>;
 }
 
 export const useI18n = () => useContext(LanguageContext);

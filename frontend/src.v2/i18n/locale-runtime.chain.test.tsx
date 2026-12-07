@@ -1,0 +1,137 @@
+/* @vitest-environment jsdom */
+import fs from "node:fs";
+import path from "node:path";
+import { gunzipSync } from "node:zlib";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { AppLanguageBridge, LanguageProvider, formatSourceMessage, useI18n } from "./index";
+import { findLocaleCatalog, getLanguageChoices, getLocaleCatalogs, languageMatches, localeDirection, localesEqual, normalizeLocale, resolveLocale, resolveLocaleSelection } from "./locale";
+import { getCachedLocaleMessages, loadLocaleMessages } from "./locale-loader";
+
+const directory = path.resolve(__dirname, "../../public/locales");
+const requests: string[] = [];
+const failFiles = new Set<string>();
+function originalCatalog(locale: string) {
+  const entry = findLocaleCatalog(locale)!;
+  const keys: string[] = JSON.parse(gunzipSync(fs.readFileSync(path.join(directory, entry.keys))).toString());
+  const values: string[] = JSON.parse(gunzipSync(fs.readFileSync(path.join(directory, entry.values))).toString());
+  return Object.fromEntries(keys.map((key, index) => [key, values[index]]));
+}
+beforeAll(() => {
+  vi.stubGlobal("fetch", async (url: string | URL | Request) => {
+    const file = String(url).split("/").at(-1)!;
+    requests.push(file);
+    if (failFiles.delete(file)) return new Response("failed", { status: 503 });
+    const bytes = fs.readFileSync(path.join(directory, file));
+    return new Response(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer);
+  });
+});
+afterEach(cleanup);
+afterAll(() => vi.unstubAllGlobals());
+
+function LocaleFixture() {
+  const { t, formatMessage } = useI18n();
+  return <>
+    <p data-testid="native-title">{formatMessage({ id: "settings.ide.language.label" })}</p>
+    <p data-testid="native-general">{t("常规")}</p>
+    <p data-testid="native-pointer">{t("使用指针光标")}</p>
+    <textarea data-testid="draft" defaultValue="用户原文 $skill @文件 — unsent draft" />
+  </>;
+}
+
+it("shares each pending load, caches success and retries an actual failed catalog fetch", async () => {
+  const entry = findLocaleCatalog("am")!;
+  failFiles.add(entry.values);
+  const first = loadLocaleMessages(entry);
+  expect(loadLocaleMessages(entry)).toBe(first);
+  await expect(first).rejects.toThrow("Could not load locale catalog: 503");
+  expect(getCachedLocaleMessages("am")).toBeUndefined();
+  expect(requests).toEqual([entry.keys, entry.values]);
+  const loaded = await loadLocaleMessages(entry);
+  expect(loaded).toEqual(originalCatalog("am"));
+  const count = requests.length;
+  expect(await loadLocaleMessages(entry)).toBe(loaded);
+  expect(requests).toHaveLength(count);
+});
+
+describe("actual Source locale resources and mounted consumers", () => {
+  it.each(getLocaleCatalogs().map(entry => [entry.locale] as const))("loads %s and renders its original catalog text without replacing the draft", async locale => {
+    const expected = originalCatalog(locale);
+    const view = render(<LanguageProvider locale="en-US"><LocaleFixture /></LanguageProvider>);
+    const draft = screen.getByTestId("draft");
+    fireEvent.change(draft, { target: { value: "仍未发送 — user content is preserved" } });
+    view.rerender(<LanguageProvider locale={locale}><LocaleFixture /></LanguageProvider>);
+    await waitFor(() => expect(getCachedLocaleMessages(locale)).toBeDefined());
+    await waitFor(() => expect(screen.getByTestId("native-title").textContent).toBe(expected["settings.ide.language.label"]));
+    expect(screen.getByTestId("native-general").textContent).toBe(expected["settings.nav.general-settings"]);
+    expect(screen.getByTestId("native-pointer").textContent).toBe(expected["settings.general.appearance.usePointerCursors.label"]);
+    expect(screen.getByTestId("draft")).toBe(draft);
+    expect(draft).toHaveProperty("value", "仍未发送 — user content is preserved");
+    expect(document.documentElement.lang).toBe(locale);
+    expect(document.documentElement.dir).toBe(localeDirection(locale));
+    const loaded = getCachedLocaleMessages(locale)!;
+    expect(Object.keys(loaded)).toHaveLength(locale === "hi-Latn" ? 36267 : 44496);
+    const { "settings.consumerBilling.cancelPlanButton": _patched, ...rest } = loaded;
+    const { "settings.consumerBilling.cancelPlanButton": _original, ...expectedRest } = expected;
+    expect(rest).toEqual(expectedRest);
+    if (locale === "de-DE") expect(loaded["settings.consumerBilling.cancelPlanButton"]).toBe("Verträge hier kündigen");
+  });
+});
+
+it("uses all 66 actual native names and searches native, English and current UI labels without accents", () => {
+  const choices = getLanguageChoices("zh-CN");
+  expect(choices).toHaveLength(66);
+  expect(new Set(choices.map(choice => choice.locale)).size).toBe(66);
+  expect(choices.find(choice => choice.locale === "zh-CN")?.label).toBe("简体中文");
+  expect(choices.find(choice => choice.locale === "zh-HK")?.label).toBe("繁體中文（香港）");
+  expect(choices.find(choice => choice.locale === "ms-MY")?.label).toBe("Bahasa Melayu");
+  const french = choices.find(choice => choice.locale === "fr-FR")!;
+  for (const query of ["français", "FRANCAIS", "French", "法语"]) expect(languageMatches(french, query)).toBe(true);
+  expect(choices.map(choice => choice.label)).toEqual(choices.map(choice => choice.label).sort((a, b) => a.localeCompare(b)));
+});
+
+it("uses the Source English equality, exact match, region and script fallbacks", () => {
+  expect(normalizeLocale("  zh_Hant_HK ")).toBe("zh-hant-hk");
+  expect(localesEqual("en-US", "EN_gb")).toBe(true);
+  expect(localesEqual("fr-CA", "fr-FR")).toBe(false);
+  for (const [input, expected] of [["es-MX", "es-419"], ["fr", "fr-FR"], ["pt", "pt-BR"], ["zh-Hant-HK", "zh-HK"], ["zh-Hant", "zh-TW"], ["zh-SG", "zh-CN"], ["ja", "ja-JP"], ["hi-Latn", "hi-Latn"]]) {
+    expect(resolveLocale(null, input)).toBe(expected);
+  }
+  expect(resolveLocale("en-GB", "zh-CN")).toBe("en-GB");
+  expect(resolveLocale("ar", "en-US")).toBe("ar");
+  expect(localeDirection("ar")).toBe("rtl");
+  expect(localeDirection("fa")).toBe("rtl");
+  expect(localeDirection("fr-FR")).toBe("ltr");
+});
+
+it("formats original ICU messages with the actual formatter and updates separate roots after a catalog load", async () => {
+  const descriptor = { id: "codex.review.pullRequests.commentCount", defaultMessage: "{count, plural, one {# comment} other {# comments}}" };
+  expect(formatSourceMessage("en-US", descriptor, { count: 1 })).toBe("1 comment");
+  expect(formatSourceMessage("en-US", descriptor, { count: 2 })).toBe("2 comments");
+  const expected = originalCatalog("fr-FR");
+  const view = render(<LanguageProvider locale="en-US"><LocaleFixture /></LanguageProvider>);
+  const separate = render(<AppLanguageBridge><LocaleFixture /></AppLanguageBridge>);
+  const drafts = screen.getAllByTestId("draft");
+  view.rerender(<LanguageProvider locale="fr-FR"><LocaleFixture /></LanguageProvider>);
+  await act(async () => { await loadLocaleMessages(findLocaleCatalog("fr-FR")!); });
+  await waitFor(() => expect(screen.getAllByTestId("native-title").map(node => node.textContent)).toEqual([expected["settings.ide.language.label"], expected["settings.ide.language.label"]]));
+  expect(screen.getAllByTestId("draft")).toEqual(drafts);
+  separate.unmount();
+});
+
+
+it("retains the native tl resource entry when the rendered locale canonicalizes to fil", async () => {
+  const selection = resolveLocaleSelection("tl", "en-US");
+  expect(selection.locale).toBe("fil");
+  expect(selection.catalogEntry?.locale).toBe("tl");
+  const expected = originalCatalog("tl");
+  const view = render(<LanguageProvider locale="en-US"><LocaleFixture /></LanguageProvider>);
+  const draft = screen.getByTestId("draft");
+  view.rerender(<LanguageProvider locale={selection.locale} catalogEntry={selection.catalogEntry}><LocaleFixture /></LanguageProvider>);
+  await waitFor(() => expect(screen.getByTestId("native-title").textContent).toBe(expected["settings.ide.language.label"]));
+  expect(screen.getByTestId("native-general").textContent).toBe(expected["settings.nav.general-settings"]);
+  expect(screen.getByTestId("native-pointer").textContent).toBe(expected["settings.general.appearance.usePointerCursors.label"]);
+  expect(document.documentElement.lang).toBe("fil");
+  expect(getCachedLocaleMessages("fil")).toBe(getCachedLocaleMessages("tl"));
+  expect(screen.getByTestId("draft")).toBe(draft);
+});

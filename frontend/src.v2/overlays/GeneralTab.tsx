@@ -1,4 +1,5 @@
 import { useI18n, type TranslationKey } from "../i18n";
+import { getLanguageChoices, isEnglishLocale, languageMatches, localesEqual } from "../i18n/locale";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { FollowUpBehavior, SendShortcut } from "../stores/types";
@@ -247,25 +248,19 @@ const ReasoningEffortVisibility = ({ active }: { active: boolean }) => {
 };
 
 const DesktopGeneralPreferences = ({ active, onOpenLicenses }: { active: boolean; onOpenLicenses?: () => void }) => {
-  const { t, locale } = useI18n();
+  const { t, locale, formatMessage } = useI18n();
   const { preferences, error, loading, update, pendingKeys, retry } = useDesktopPreferences();
   const confirmClosePending = Boolean(pendingKeys?.has("confirmBeforeClose"));
   const languagePicker = useMemo(() => {
-    const tags = { "en-US": "en", "zh-CN": "zh-Hans" };
-    const nativeNames = { "en-US": "English", "zh-CN": "简体中文" };
-    const englishNames = new Intl.DisplayNames(["en-US"], { type: "language", languageDisplay: "standard" });
-    const localizedNames = new Intl.DisplayNames([locale], { type: "language", languageDisplay: "standard" });
-    const choices = (["en-US", "zh-CN"] as const).map(id => ({
-      id, label: nativeNames[id],
-      searchLabels: [nativeNames[id], englishNames.of(tags[id])!, localizedNames.of(tags[id])!],
-    })).sort((left, right) => left.label.localeCompare(right.label));
-    const normalize = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+    const choices = getLanguageChoices(locale).map(choice => ({ ...choice, id: choice.locale }));
     return { choices, search: {
-      placeholder: t("搜索语言"), actionValue: "auto",
-      matches: (value: string, query: string) => choices.find(choice => choice.id === value)!.searchLabels
-        .some(label => normalize(label).includes(normalize(query).trim())),
+      placeholder: formatMessage({ id: "settings.ide.language.search" }), actionValue: "auto",
+      matches: (value: string, query: string) => {
+        const choice = choices.find(choice => choice.id === value);
+        return Boolean(choice && languageMatches(choice, query));
+      },
     } };
-  }, [locale, t]);
+  }, [locale, formatMessage]);
   const { targets, error: targetsError } = useDesktopPreferenceTargets(active, preferences?.terminalShell);
   const [fullAccessConfirmation, setFullAccessConfirmation] = useState(false);
   useEffect(() => { if (!active) setFullAccessConfirmation(false); }, [active]);
@@ -316,12 +311,14 @@ const DesktopGeneralPreferences = ({ active, onOpenLicenses }: { active: boolean
         </SelectMenu>
       </SettingsRow>}
       <SettingsRow
-        title={locale === "en-US" ? "App language" : "应用语言"}
-        description={locale === "en-US" ? "Choose the display language for menus and controls" : "选择菜单和控件的显示语言"}
+        title={formatMessage({ id: "settings.ide.language.label" })}
+        description={formatMessage({ id: "settings.ide.language.description" })}
       >
-        <SelectMenu ariaLabel={locale === "en-US" ? "App language" : "应用语言"} className="settings-select settings-select-regular" align="end" menuWidth={240} search={languagePicker.search}
-          disabled={!active} value={preferences.localeOverride ?? "auto"} onValueChange={(value) => void update({ localeOverride: value === "auto" ? null : value as "zh-CN" | "en-US" })}>
-          <option value="auto">{t("自动检测")}</option>
+        <SelectMenu ariaLabel={formatMessage({ id: "settings.ide.language.label" })} className="settings-select settings-select-regular" align="end" menuWidth={240} search={languagePicker.search}
+          disabled={!active} selectedLabel={languagePicker.choices.find(choice => localesEqual(choice.id, preferences.localeOverride))?.label ?? formatMessage({ id: "settings.ide.language.auto" })}
+          value={languagePicker.choices.find(choice => localesEqual(choice.id, preferences.localeOverride))?.id ?? preferences.localeOverride ?? "auto"}
+          onValueChange={(value) => void update({ localeOverride: value === "auto" ? null : isEnglishLocale(value) ? "en-US" : value }, { silent: true, optimistic: true })}>
+          <option value="auto">{formatMessage({ id: "settings.ide.language.auto" })}</option>
           {languagePicker.choices.map(choice => <option key={choice.id} value={choice.id}>{choice.label}</option>)}
         </SelectMenu>
       </SettingsRow>

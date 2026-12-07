@@ -31,7 +31,7 @@ export function NewTabRecents({ conversationId, replaceTabId, onOpen }: {
   onOpen: (item: NewTabRecentArtifact, replaceTabId: string, conversationId: string) => void;
 }) {
   const { t, locale } = useI18n();
-  const labels = copy[locale];
+  const labels = copy[locale === "zh-CN" ? "zh-CN" : "en-US"];
   const messages = useAppStore(state => state.conversationId === conversationId ? state.messages : noMessages);
   const preview = useAppStore(state => state.conversationId === conversationId ? selectActiveConversationPreview(state).previewArtifact : null);
   const items = useMemo(() => collectArtifacts(messages.filter(message => message.role === "assistant"), preview, conversationId)

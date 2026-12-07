@@ -107,7 +107,7 @@ it("writes null from unmatched Auto detect and follows real automatic locale upd
   fireEvent.click(screen.getByRole("option", { name: "自动检测" }));
   expect(native.set).toHaveBeenCalledExactlyOnceWith({ localeOverride: null });
   expect(await screen.findByRole("button", { name: "App language, current: Auto detect" })).toBe(trigger);
-  expect(document.documentElement.lang).toBe("en-US");
+  expect(document.documentElement.lang).toBe("fr-FR");
   act(() => native.emit({ ...native.initial, localeOverride: null, systemLocale: "zh_Hans_CN" }));
   expect(screen.getByRole("button", { name: "应用语言，当前：自动检测" })).toBe(trigger);
   expect(document.documentElement.lang).toBe("zh-CN");

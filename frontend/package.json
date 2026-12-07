@@ -81,6 +81,7 @@
     "react": "^18.3.1",
     "react-colorful": "5.8.0",
     "react-dom": "^18.3.1",
+    "react-intl": "12.2.3",
     "react-markdown": "^9.0.1",
     "rehype-katex": "^7.0.1",
     "remark-directive": "3.0.1",

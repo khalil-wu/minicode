@@ -1,0 +1,327 @@
+[
+  {
+    "locale": "am",
+    "keys": "keys.4b3fe023b4a1cd76.json.codex-gzip",
+    "values": "am.keys.4b3fe023b4a1cd76.79ca7ec6e84fa94c.json.codex-gzip"
+  },
+  {
+    "locale": "ar",
+    "keys": "keys.4b3fe023b4a1cd76.json.codex-gzip",
+    "values": "ar.keys.4b3fe023b4a1cd76.505ef84092ee1320.json.codex-gzip"
+  },
+  {
+    "locale": "bg-BG",
+    "keys": "keys.4b3fe023b4a1cd76.json.codex-gzip",
+    "values": "bg-BG.keys.4b3fe023b4a1cd76.65c3a9248be5b903.json.codex-gzip"
+  },
+  {
+    "locale": "bn-BD",
+    "keys": "keys.4b3fe023b4a1cd76.json.codex-gzip",
+    "values": "bn-BD.keys.4b3fe023b4a1cd76.ca619ad5b7e3c109.json.codex-gzip"
+  },
+  {
+    "locale": "bs-BA",
+    "keys": "keys.4b3fe023b4a1cd76.json.codex-gzip",
+    "values": "bs-BA.keys.4b3fe023b4a1cd76.ed3d97a9d9877239.json.codex-gzip"
+  },
+  {
+    "locale": "ca-ES",
+    "keys": "keys.4b3fe023b4a1cd76.json.codex-gzip",
+    "values": "ca-ES.keys.4b3fe023b4a1cd76.4fecc957a96d2803.json.codex-gzip"
+  },
+  {
+    "locale": "cs-CZ",
+    "keys": "keys.4b3fe023b4a1cd76.json.codex-gzip",
+    "values": "cs-CZ.keys.4b3fe023b4a1cd76.5f389b5a8f6b15c3.json.codex-gzip"
+  },
+  {
+    "locale": "da-DK",
+    "keys": "keys.4b3fe023b4a1cd76.json.codex-gzip",
+    "values": "da-DK.keys.4b3fe023b4a1cd76.145fa96956cb4d75.json.codex-gzip"
+  },
+  {
+    "locale": "de-DE",
+    "keys": "keys.4b3fe023b4a1cd76.json.codex-gzip",
+    "values": "de-DE.keys.4b3fe023b4a1cd76.cfd6a78263db508a.json.codex-gzip"
+  },
+  {
+    "locale": "el-GR",
+    "keys": "keys.4b3fe023b4a1cd76.json.codex-gzip",
+    "values": "el-GR.keys.4b3fe023b4a1cd76.080387326890571b.json.codex-gzip"
+  },
+  {
+    "locale": "es-419",
+    "keys": "keys.4b3fe023b4a1cd76.json.codex-gzip",
+    "values": "es-419.keys.4b3fe023b4a1cd76.0611cc20921c10d1.json.codex-gzip"
+  },
+  {
+    "locale": "es-ES",
+    "keys": "keys.4b3fe023b4a1cd76.json.codex-gzip",
+    "values": "es-ES.keys.4b3fe023b4a1cd76.9e11eebabb234aee.json.codex-gzip"
+  },
+  {
+    "locale": "et-EE",
+    "keys": "keys.4b3fe023b4a1cd76.json.codex-gzip",
+    "values": "et-EE.keys.4b3fe023b4a1cd76.f1af81385da4b165.json.codex-gzip"
+  },
+  {
+    "locale": "fa",
+    "keys": "keys.4b3fe023b4a1cd76.json.codex-gzip",
+    "values": "fa.keys.4b3fe023b4a1cd76.60f7f64d3d73cb67.json.codex-gzip"
+  },
+  {
+    "locale": "fi-FI",
+    "keys": "keys.4b3fe023b4a1cd76.json.codex-gzip",
+    "values": "fi-FI.keys.4b3fe023b4a1cd76.410ea86bfded9cd1.json.codex-gzip"
+  },
+  {
+    "locale": "fr-CA",
+    "keys": "keys.4b3fe023b4a1cd76.json.codex-gzip",
+    "values": "fr-CA.keys.4b3fe023b4a1cd76.79d4337ed7a02a53.json.codex-gzip"
+  },
+  {
+    "locale": "fr-FR",
+    "keys": "keys.4b3fe023b4a1cd76.json.codex-gzip",
+    "values": "fr-FR.keys.4b3fe023b4a1cd76.7b7469f59b2aff1d.json.codex-gzip"
+  },
+  {
+    "locale": "gu-IN",
+    "keys": "keys.4b3fe023b4a1cd76.json.codex-gzip",
+    "values": "gu-IN.keys.4b3fe023b4a1cd76.a580142844500b0c.json.codex-gzip"
+  },
+  {
+    "locale": "hi-IN",
+    "keys": "keys.4b3fe023b4a1cd76.json.codex-gzip",
+    "values": "hi-IN.keys.4b3fe023b4a1cd76.8bcf46f73720c1a8.json.codex-gzip"
+  },
+  {
+    "locale": "hi-Latn",
+    "keys": "keys.965892dff741eaaa.json.codex-gzip",
+    "values": "hi-Latn.keys.965892dff741eaaa.926eb9c9f7274b07.json.codex-gzip"
+  },
+  {
+    "locale": "hr-HR",
+    "keys": "keys.4b3fe023b4a1cd76.json.codex-gzip",
+    "values": "hr-HR.keys.4b3fe023b4a1cd76.71dd2576b1c8ee50.json.codex-gzip"
+  },
+  {
+    "locale": "hu-HU",
+    "keys": "keys.4b3fe023b4a1cd76.json.codex-gzip",
+    "values": "hu-HU.keys.4b3fe023b4a1cd76.6ecbceb74a8851d5.json.codex-gzip"
+  },
+  {
+    "locale": "hy-AM",
+    "keys": "keys.4b3fe023b4a1cd76.json.codex-gzip",
+    "values": "hy-AM.keys.4b3fe023b4a1cd76.c6f60c93ad8c4b74.json.codex-gzip"
+  },
+  {
+    "locale": "id-ID",
+    "keys": "keys.4b3fe023b4a1cd76.json.codex-gzip",
+    "values": "id-ID.keys.4b3fe023b4a1cd76.6afe97ddae89da7d.json.codex-gzip"
+  },
+  {
+    "locale": "is-IS",
+    "keys": "keys.4b3fe023b4a1cd76.json.codex-gzip",
+    "values": "is-IS.keys.4b3fe023b4a1cd76.94e266f70739e0de.json.codex-gzip"
+  },
+  {
+    "locale": "it-IT",
+    "keys": "keys.4b3fe023b4a1cd76.json.codex-gzip",
+    "values": "it-IT.keys.4b3fe023b4a1cd76.8bc688396a7c7f34.json.codex-gzip"
+  },
+  {
+    "locale": "ja-JP",
+    "keys": "keys.4b3fe023b4a1cd76.json.codex-gzip",
+    "values": "ja-JP.keys.4b3fe023b4a1cd76.6d3388efcf590a08.json.codex-gzip"
+  },
+  {
+    "locale": "ka-GE",
+    "keys": "keys.4b3fe023b4a1cd76.json.codex-gzip",
+    "values": "ka-GE.keys.4b3fe023b4a1cd76.4a7e9b853b2ce03c.json.codex-gzip"
+  },
+  {
+    "locale": "kk",
+    "keys": "keys.4b3fe023b4a1cd76.json.codex-gzip",
+    "values": "kk.keys.4b3fe023b4a1cd76.90e26d4a96d01c30.json.codex-gzip"
+  },
+  {
+    "locale": "kn-IN",
+    "keys": "keys.4b3fe023b4a1cd76.json.codex-gzip",
+    "values": "kn-IN.keys.4b3fe023b4a1cd76.90bcedf798f5e582.json.codex-gzip"
+  },
+  {
+    "locale": "ko-KR",
+    "keys": "keys.4b3fe023b4a1cd76.json.codex-gzip",
+    "values": "ko-KR.keys.4b3fe023b4a1cd76.b4db5a8c3d0686f3.json.codex-gzip"
+  },
+  {
+    "locale": "lt",
+    "keys": "keys.4b3fe023b4a1cd76.json.codex-gzip",
+    "values": "lt.keys.4b3fe023b4a1cd76.e7cd9186ec03d9f0.json.codex-gzip"
+  },
+  {
+    "locale": "lv-LV",
+    "keys": "keys.4b3fe023b4a1cd76.json.codex-gzip",
+    "values": "lv-LV.keys.4b3fe023b4a1cd76.eb513bdc8c5f1ceb.json.codex-gzip"
+  },
+  {
+    "locale": "mk-MK",
+    "keys": "keys.4b3fe023b4a1cd76.json.codex-gzip",
+    "values": "mk-MK.keys.4b3fe023b4a1cd76.f8e406390ad9c0db.json.codex-gzip"
+  },
+  {
+    "locale": "ml",
+    "keys": "keys.4b3fe023b4a1cd76.json.codex-gzip",
+    "values": "ml.keys.4b3fe023b4a1cd76.1dbf6f1e633c3b39.json.codex-gzip"
+  },
+  {
+    "locale": "mn",
+    "keys": "keys.4b3fe023b4a1cd76.json.codex-gzip",
+    "values": "mn.keys.4b3fe023b4a1cd76.1e7204b85f943b28.json.codex-gzip"
+  },
+  {
+    "locale": "mr-IN",
+    "keys": "keys.4b3fe023b4a1cd76.json.codex-gzip",
+    "values": "mr-IN.keys.4b3fe023b4a1cd76.10d13318d58e2c2b.json.codex-gzip"
+  },
+  {
+    "locale": "ms-MY",
+    "keys": "keys.4b3fe023b4a1cd76.json.codex-gzip",
+    "values": "ms-MY.keys.4b3fe023b4a1cd76.8a96f02c93c5ff4b.json.codex-gzip"
+  },
+  {
+    "locale": "my-MM",
+    "keys": "keys.4b3fe023b4a1cd76.json.codex-gzip",
+    "values": "my-MM.keys.4b3fe023b4a1cd76.583e3bd2edccbcba.json.codex-gzip"
+  },
+  {
+    "locale": "nb-NO",
+    "keys": "keys.4b3fe023b4a1cd76.json.codex-gzip",
+    "values": "nb-NO.keys.4b3fe023b4a1cd76.1964dadbe6711af3.json.codex-gzip"
+  },
+  {
+    "locale": "nl-NL",
+    "keys": "keys.4b3fe023b4a1cd76.json.codex-gzip",
+    "values": "nl-NL.keys.4b3fe023b4a1cd76.77dbf36171afc7e2.json.codex-gzip"
+  },
+  {
+    "locale": "pa",
+    "keys": "keys.4b3fe023b4a1cd76.json.codex-gzip",
+    "values": "pa.keys.4b3fe023b4a1cd76.d9c1fb2c5d261b29.json.codex-gzip"
+  },
+  {
+    "locale": "pl-PL",
+    "keys": "keys.4b3fe023b4a1cd76.json.codex-gzip",
+    "values": "pl-PL.keys.4b3fe023b4a1cd76.7a70d0c6fdd07378.json.codex-gzip"
+  },
+  {
+    "locale": "pt-BR",
+    "keys": "keys.4b3fe023b4a1cd76.json.codex-gzip",
+    "values": "pt-BR.keys.4b3fe023b4a1cd76.b2c6fec1d7a8197f.json.codex-gzip"
+  },
+  {
+    "locale": "pt-PT",
+    "keys": "keys.4b3fe023b4a1cd76.json.codex-gzip",
+    "values": "pt-PT.keys.4b3fe023b4a1cd76.670177bf8c51b338.json.codex-gzip"
+  },
+  {
+    "locale": "ro-RO",
+    "keys": "keys.4b3fe023b4a1cd76.json.codex-gzip",
+    "values": "ro-RO.keys.4b3fe023b4a1cd76.c17112fc1ca5f5a1.json.codex-gzip"
+  },
+  {
+    "locale": "ru-RU",
+    "keys": "keys.4b3fe023b4a1cd76.json.codex-gzip",
+    "values": "ru-RU.keys.4b3fe023b4a1cd76.8093fcc45e47dcd5.json.codex-gzip"
+  },
+  {
+    "locale": "sk-SK",
+    "keys": "keys.4b3fe023b4a1cd76.json.codex-gzip",
+    "values": "sk-SK.keys.4b3fe023b4a1cd76.931c61125831c8de.json.codex-gzip"
+  },
+  {
+    "locale": "sl-SI",
+    "keys": "keys.4b3fe023b4a1cd76.json.codex-gzip",
+    "values": "sl-SI.keys.4b3fe023b4a1cd76.d8524b340a9434a6.json.codex-gzip"
+  },
+  {
+    "locale": "so-SO",
+    "keys": "keys.4b3fe023b4a1cd76.json.codex-gzip",
+    "values": "so-SO.keys.4b3fe023b4a1cd76.abc917ebe72c27d7.json.codex-gzip"
+  },
+  {
+    "locale": "sq-AL",
+    "keys": "keys.4b3fe023b4a1cd76.json.codex-gzip",
+    "values": "sq-AL.keys.4b3fe023b4a1cd76.2f0f83a521ee8d80.json.codex-gzip"
+  },
+  {
+    "locale": "sr-RS",
+    "keys": "keys.4b3fe023b4a1cd76.json.codex-gzip",
+    "values": "sr-RS.keys.4b3fe023b4a1cd76.b3cb73d0c4d19483.json.codex-gzip"
+  },
+  {
+    "locale": "sv-SE",
+    "keys": "keys.4b3fe023b4a1cd76.json.codex-gzip",
+    "values": "sv-SE.keys.4b3fe023b4a1cd76.5eb5551738252659.json.codex-gzip"
+  },
+  {
+    "locale": "sw-TZ",
+    "keys": "keys.4b3fe023b4a1cd76.json.codex-gzip",
+    "values": "sw-TZ.keys.4b3fe023b4a1cd76.808e43457dc60541.json.codex-gzip"
+  },
+  {
+    "locale": "ta-IN",
+    "keys": "keys.4b3fe023b4a1cd76.json.codex-gzip",
+    "values": "ta-IN.keys.4b3fe023b4a1cd76.eac4e06590efc169.json.codex-gzip"
+  },
+  {
+    "locale": "te-IN",
+    "keys": "keys.4b3fe023b4a1cd76.json.codex-gzip",
+    "values": "te-IN.keys.4b3fe023b4a1cd76.3beca3c422630688.json.codex-gzip"
+  },
+  {
+    "locale": "th-TH",
+    "keys": "keys.4b3fe023b4a1cd76.json.codex-gzip",
+    "values": "th-TH.keys.4b3fe023b4a1cd76.bc692fbf4217281b.json.codex-gzip"
+  },
+  {
+    "locale": "tl",
+    "keys": "keys.4b3fe023b4a1cd76.json.codex-gzip",
+    "values": "tl.keys.4b3fe023b4a1cd76.b123714e1b9417a5.json.codex-gzip"
+  },
+  {
+    "locale": "tr-TR",
+    "keys": "keys.4b3fe023b4a1cd76.json.codex-gzip",
+    "values": "tr-TR.keys.4b3fe023b4a1cd76.d67b49928de07ea7.json.codex-gzip"
+  },
+  {
+    "locale": "uk-UA",
+    "keys": "keys.4b3fe023b4a1cd76.json.codex-gzip",
+    "values": "uk-UA.keys.4b3fe023b4a1cd76.087b7e44457199c6.json.codex-gzip"
+  },
+  {
+    "locale": "ur",
+    "keys": "keys.4b3fe023b4a1cd76.json.codex-gzip",
+    "values": "ur.keys.4b3fe023b4a1cd76.dcde334534ff0a87.json.codex-gzip"
+  },
+  {
+    "locale": "vi-VN",
+    "keys": "keys.4b3fe023b4a1cd76.json.codex-gzip",
+    "values": "vi-VN.keys.4b3fe023b4a1cd76.9f5421cdd868fdc1.json.codex-gzip"
+  },
+  {
+    "locale": "zh-CN",
+    "keys": "keys.4b3fe023b4a1cd76.json.codex-gzip",
+    "values": "zh-CN.keys.4b3fe023b4a1cd76.568fc325f482a18b.json.codex-gzip"
+  },
+  {
+    "locale": "zh-HK",
+    "keys": "keys.4b3fe023b4a1cd76.json.codex-gzip",
+    "values": "zh-HK.keys.4b3fe023b4a1cd76.87f8a488cebf1c77.json.codex-gzip"
+  },
+  {
+    "locale": "zh-TW",
+    "keys": "keys.4b3fe023b4a1cd76.json.codex-gzip",
+    "values": "zh-TW.keys.4b3fe023b4a1cd76.2bd53b881cfd7ed4.json.codex-gzip"
+  }
+]

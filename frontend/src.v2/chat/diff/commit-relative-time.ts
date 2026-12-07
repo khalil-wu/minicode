@@ -1,5 +1,5 @@
 /** Compact age uses calendar days after the first 24 hours. */
-export function compactCommitTime(dateString: string, now: Date, locale: "zh-CN" | "en-US"): string {
+export function compactCommitTime(dateString: string, now: Date, locale: string): string {
   const date = new Date(dateString);
   const elapsed = now.getTime() - date.getTime();
   if (!Number.isFinite(elapsed)) return "";
