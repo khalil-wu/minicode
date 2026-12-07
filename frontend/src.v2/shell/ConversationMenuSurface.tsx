@@ -18,6 +18,7 @@ const threadMenuShortcut = (binding: string[] | undefined, defaultBinding: strin
 export const ConversationMenuSurface = ({
   anchor, position, menuId, conversationId, conversationType, environment, archived, canCopy,
   pinned = false, hasUnreadTurn = false, currentProject = "", projectOptions = [], onPin, onReadState, onProjectChange,
+  sectionOptions = [], currentSection, onSectionChange, onNewSection,
   onRename, onCopy, onCopyLink, onCopyMarkdown, onFork, onDelete, onArchive, onClose,
 }: ConversationMenuProps) => {
   const { t: tr, locale } = useI18n();
@@ -29,6 +30,7 @@ export const ConversationMenuSurface = ({
   const currentProjectName = currentProject
     ? (projectOptions.find((project) => project.id === currentProject)?.name ?? currentProject)
     : "";
+  const assignedSection = sectionOptions.find((section) => section.id === currentSection);
   const projectItems = [
     ...otherProjects.map((project) => ({
       label: project.name,
@@ -74,6 +76,26 @@ export const ConversationMenuSurface = ({
           label: isEn ? "Project" : "项目",
           icon: threadMenuIcon("project"),
           submenu: projectItems,
+        }] : []),
+        ...(onSectionChange && onNewSection ? [{
+          label: isEn ? "Section" : "分区",
+          icon: threadMenuIcon("section"),
+          submenu: [
+            ...sectionOptions.map((section) => ({
+              label: section.name,
+              icon: threadMenuIcon("section"),
+              checkType: "checkbox" as const,
+              checked: section.id === currentSection,
+              onClick: () => onSectionChange(section.id === currentSection ? null : section.id),
+            })),
+            ...(assignedSection ? [{
+              label: isEn ? `Remove from ${assignedSection.name}` : `从“${assignedSection.name}”中移除`,
+              icon: threadMenuIcon("remove-project"),
+              onClick: () => onSectionChange(null),
+            }] : []),
+            ...(sectionOptions.length > 0 ? [{ label: "", separator: true }] : []),
+            { label: isEn ? "New section…" : "新建分区…", icon: threadMenuIcon("section"), onClick: onNewSection },
+          ],
         }] : []),
         ...(onFork ? [{
           label: isEn ? "Fork chat" : "创建聊天分叉",
