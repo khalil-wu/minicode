@@ -15,7 +15,6 @@ import { openExternal } from "../desktop/runtime";
 import { readLS, writeLS } from "../stores/shared-helpers";
 import { safeJsonParse } from "../lib/safe-parse";
 import { SelectMenu } from "../components/SelectMenu";
-import { openSettings } from "../lib/settings-navigation";
 import { appendOutputLog } from "../lib/output-channels";
 import type { GitPreferences } from "../protocol/git-preferences";
 import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
@@ -389,11 +388,11 @@ function GitDeliveryPanel({ workspaceRoot, stagedCount, onChanged, refreshKey = 
   const createPRLabel = draftPR ? tr("创建草稿 PR") : tr("创建 PR");
   const githubReady = !statusLoading && Boolean(github?.eligible && github.available && github.authenticated === true);
   const githubReason = statusLoading ? tr("正在读取 GitHub 连接状态…") : !github ? tr("GitHub 连接状态待确认。")
-    : github.remote && github.message ? github.message
+    : github.remote ? github.message || tr("GitHub 连接状态待确认。")
     : !github.eligible ? github.message || tr("当前仓库未关联 GitHub 远端。")
-    : !github.available ? tr("GitHub 连接组件未就绪。")
-    : github.authenticated === null ? github.message || tr("GitHub 连接状态待确认。")
-    : !github.authenticated ? draftPR ? tr("连接 GitHub 后可创建草稿 PR。") : tr("连接 GitHub 后可创建 PR。") : "";
+    : !github.available ? tr("安装 GitHub CLI (gh) 以创建 PR")
+    : github.authenticated === false ? tr("验证 GitHub CLI：运行“gh auth login”")
+    : github.authenticated !== true ? tr("无法确认 GitHub 连接，请刷新 Git 状态。") : "";
 
   useEffect(() => {
     if (isCode && active && historyOpen && status?.is_git_repo) void loadHistory(0, false);
@@ -478,7 +477,6 @@ function GitDeliveryPanel({ workspaceRoot, stagedCount, onChanged, refreshKey = 
     ...(onToggleWorktrees ? [{ label: isEn ? "Worktrees" : "工作树", onClick: onToggleWorktrees }] : []),
     { label: isEn ? "Remotes" : "远端", submenu: (status?.remotes ?? []).map(name => ({ label: name, checked: remote === name, checkType: "radio" as const, onClick: () => setRemote(name) })) },
     { label: createPRLabel, disabled: Boolean(busy) || !githubReady || status?.detached, tooltip: githubReason, onClick: () => void createPullRequest() },
-    ...(!githubReady && !github?.remote ? [{ label: tr("查看 GitHub 连接设置"), onClick: () => openSettings("workspaceGit") }] : []),
     { label: isEn ? "Generate Commit Message" : tr("生成提交说明"), disabled: Boolean(busy), onClick: () => void generate("commit") },
   ];
   const changes = status?.has_changes ?? stagedCount > 0;
@@ -659,7 +657,7 @@ function GitDeliveryPanel({ workspaceRoot, stagedCount, onChanged, refreshKey = 
           </div>
         ))}
       </details>
-      {!githubReady && <div className="mc-git-pr-connection"><p role="status">{githubReason}</p>{!github?.remote && <button type="button" onClick={() => openSettings("workspaceGit")}>{tr("查看 GitHub 连接设置")}</button>}</div>}
+      {!githubReady && <div className="mc-git-pr-connection"><p role="status">{githubReason}</p></div>}
       <details><summary>{createPRLabel}</summary><input aria-label={tr("PR 标题")} placeholder={tr("标题")} value={title} disabled={!githubReady || (Boolean(busy) && busy !== "generate_pull_request")} onChange={(event) => setTitle(event.target.value)} /><input aria-label={tr("PR 目标分支")} placeholder={tr("目标分支")} value={base} disabled={!githubReady || Boolean(busy)} onChange={(event) => setBase(event.target.value)} />
         <textarea aria-label={tr("PR 说明")} placeholder={tr("说明与验证结果")} rows={4} value={body} disabled={!githubReady || (Boolean(busy) && busy !== "generate_pull_request")} onChange={(event) => setBody(event.target.value)} />
         <button type="button" disabled={!githubReady || !base.trim() || Boolean(busy) || Boolean(title.trim() && body.trim())} onClick={() => void generate("pull_request")}><Sparkles size={13} />{busy === "generate_pull_request" ? tr("生成中…") : tr("生成 PR 标题和说明")}</button>

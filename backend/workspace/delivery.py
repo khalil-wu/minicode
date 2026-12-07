@@ -471,7 +471,7 @@ async def git_delivery_status(root: Path, *, include_github: bool = True):
                 connection = await github_connection_status()
             except (GitHubCommandError, OSError, asyncio.TimeoutError):
                 connection = {"available": bool(github_cli_command()), "authenticated": None,
-                    "message": "暂时无法确认 GitHub 连接，请刷新连接设置。"}
+                    "message": "无法确认 GitHub 连接，请刷新 Git 状态。"}
         result["github"] = {**repository, **connection}
     return result
 
