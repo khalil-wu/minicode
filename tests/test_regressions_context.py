@@ -34,7 +34,6 @@ from backend.llm.anthropic_adapter import AnthropicAdapter
 from backend.llm.base import (
     LLMAdapter,
     LLMMessage,
-    LLMSideCallContext,
     StreamEvent,
     StreamEventType,
     ToolCallEvent,
@@ -80,17 +79,22 @@ class _SummaryLLM(LLMAdapter):
     def __init__(self, model: str, response: str) -> None:
         self._model = model
         self.response = _valid_compaction_summary(response)
-        self.simple_calls = 0
-        self.simple_max_tokens: list[int | None] = []
-        self.simple_messages: list[list[LLMMessage]] = []
+        self.stream_calls = 0
+        self.stream_metadata: list[dict] = []
+        self.stream_messages: list[list[LLMMessage]] = []
 
     async def stream_chat(
         self,
         messages: list[LLMMessage],
         tools: list[dict[str, object]] | None = None,
+        metadata=None,
     ):
-        if False:
-            yield StreamEvent(type=StreamEventType.DONE)
+        assert tools == []
+        self.stream_calls += 1
+        self.stream_metadata.append(dict(metadata or {}))
+        self.stream_messages.append(messages)
+        yield StreamEvent(type=StreamEventType.TEXT_CHUNK, content=self.response)
+        yield StreamEvent(type=StreamEventType.DONE)
 
     async def simple_chat(
         self,
@@ -98,10 +102,7 @@ class _SummaryLLM(LLMAdapter):
         *,
         max_tokens: int | None = None,
     ) -> str:
-        self.simple_calls += 1
-        self.simple_max_tokens.append(max_tokens)
-        self.simple_messages.append(messages)
-        return self.response
+        raise AssertionError("Source local compaction uses the ordinary model stream")
 
 
 def test_compaction_history_formatter_keeps_recent_role_summaries() -> None:
@@ -125,7 +126,7 @@ def test_parse_compaction_output_preserves_upstream_summary_text() -> None:
 
     parsed = parse_compaction_output(output)
 
-    assert parsed.summary == "## Active Task\nFix context compaction"
+    assert parsed.summary == output
 
 
 def test_context_builder_token_usage_uses_cached_history_estimates() -> None:
@@ -277,10 +278,10 @@ def test_context_builder_does_not_share_compaction_results_through_process_cache
 
     assert first == llm.response
     assert second == llm.response
-    assert llm.simple_calls == 2
+    assert llm.stream_calls == 2
 
 
-def test_context_builder_compact_preserves_recent_message_objects() -> None:
+def test_context_builder_compact_summarizes_recent_settled_objects_without_mutating_them() -> None:
     llm = _SummaryLLM(model="model-a", response="cache-safe summary")
     builder = ContextBuilder(
         # The tail budget must fit both recent messages. Object identity is
@@ -307,15 +308,16 @@ def test_context_builder_compact_preserves_recent_message_objects() -> None:
     summary = asyncio.run(builder.compact(focus="continue safely"))
 
     assert summary == llm.response
-    assert builder._history[1] is recent_user  # type: ignore[attr-defined]
-    assert builder._history[2] is recent_assistant  # type: ignore[attr-defined]
+    assert builder._history[-1].content.startswith(COMPACTION_SUMMARY_PREFIX)
+    assert any(message.content == recent_user_content for message in llm.stream_messages[0])
+    assert any(message.content == recent_assistant_content for message in llm.stream_messages[0])
     assert recent_user.content == recent_user_content
     assert recent_assistant.content == recent_assistant_content
     assert old_tool.content == old_tool_content
     assert old_user.content == old_user_content
 
 
-def test_context_builder_compact_summarizes_split_turn_prefix() -> None:
+def test_context_builder_compact_summarizes_the_full_settled_turn() -> None:
     llm = _SummaryLLM(model="model-a", response="summary checkpoint")
     builder = ContextBuilder(
         # Function name/namespace and the result call id are native costs.
@@ -346,16 +348,13 @@ def test_context_builder_compact_summarizes_split_turn_prefix() -> None:
 
     summary = asyncio.run(builder.compact())
 
-    assert llm.simple_calls == 1
-    # Compaction follows the fixed 20k summary cap used by MiniCode;
-    # it is not derived from the recent-context reserve.
-    assert llm.simple_max_tokens == [20_000]
+    assert llm.stream_calls == 1
+    assert llm.stream_metadata[0]["query_source"] == "compact"
     assert summary == llm.response
-    assert builder._history[1:] == [  # type: ignore[attr-defined]
-        tool_call,
-        tool_result,
-        recent_answer,
-    ]
+    assert builder._history[-1].content.startswith(COMPACTION_SUMMARY_PREFIX)
+    assert tool_call in llm.stream_messages[0]
+    assert tool_result in llm.stream_messages[0]
+    assert recent_answer in llm.stream_messages[0]
 
 
 def test_context_builder_updates_previous_compaction_summary() -> None:
@@ -377,7 +376,7 @@ def test_context_builder_updates_previous_compaction_summary() -> None:
         )
     )
 
-    messages = llm.simple_messages[0]
+    messages = llm.stream_messages[0]
     assert summary == llm.response
     assert [(message.role, message.content) for message in messages[1:-1]] == [
         ("user", previous), ("user", "new progress"), ("assistant", "implemented change")]
@@ -392,21 +391,17 @@ def test_context_builder_retries_transient_compaction_failure() -> None:
             self.side_session_ids: list[str] = []
             self.side_cache_flags: list[bool] = []
 
-        async def _side_query_chat(
-            self,
-            messages,
-            *,
-            context: LLMSideCallContext,
-        ):
-            self.simple_calls += 1
-            self.simple_max_tokens.append(context.options.max_tokens)
-            self.simple_messages.append(messages)
-            options = context.options
-            self.side_session_ids.append(options.session_id)
-            self.side_cache_flags.append(options.enable_prompt_cache)
-            if self.simple_calls < 3:
-                raise RuntimeError("503 service unavailable")
-            return self.response
+        async def stream_chat(self, messages, tools=None, metadata=None):
+            assert tools == []
+            self.stream_calls += 1
+            self.stream_messages.append(messages)
+            self.stream_metadata.append(dict(metadata or {}))
+            self.side_session_ids.append(metadata["run_id"])
+            if self.stream_calls < 3:
+                yield StreamEvent(type=StreamEventType.ERROR, content="503 service unavailable")
+                return
+            yield StreamEvent(type=StreamEventType.TEXT_CHUNK, content=self.response)
+            yield StreamEvent(type=StreamEventType.DONE)
 
     llm = _FlakySummaryLLM(model="model-a", response="summary after retry")
     builder = ContextBuilder(
@@ -427,46 +422,40 @@ def test_context_builder_retries_transient_compaction_failure() -> None:
     )
 
     assert summary == llm.response
-    assert llm.simple_calls == 3
-    assert llm.simple_max_tokens == [20_000, 20_000, 20_000]
+    assert llm.stream_calls == 3
     assert len(set(llm.side_session_ids)) == 1
-    assert llm.side_cache_flags == [False, False, False]
+    assert {metadata["query_source"] for metadata in llm.stream_metadata} == {"compact"}
 
 
-def test_compaction_has_one_side_query_retry_owner(monkeypatch) -> None:
-    """Compaction retries stay in one owner and cover a short 429 window."""
+def test_compaction_has_one_provider_stream_retry_owner(monkeypatch) -> None:
+    """The provider stream budget owns compaction retries."""
 
     class _CountingSummaryLLM(_SummaryLLM):
         def __init__(self, model: str, response: str) -> None:
             super().__init__(model, response)
-            self.options_seen = []
+            self._stream_max_retries = 5
 
-        async def _side_query_chat(
-            self,
-            messages,
-            *,
-            context: LLMSideCallContext,
-        ):
-            self.simple_calls += 1
-            self.simple_max_tokens.append(context.options.max_tokens)
-            self.simple_messages.append(messages)
-            options = context.options
-            self.options_seen.append(options)
-            if self.simple_calls < 6:
-                raise RuntimeError("503 service unavailable")
-            return self.response
+        async def stream_chat(self, messages, tools=None, metadata=None):
+            assert tools == []
+            self.stream_calls += 1
+            self.stream_messages.append(messages)
+            self.stream_metadata.append(dict(metadata or {}))
+            if self.stream_calls < 6:
+                yield StreamEvent(type=StreamEventType.ERROR, content="503 service unavailable")
+                return
+            yield StreamEvent(type=StreamEventType.TEXT_CHUNK, content=self.response)
+            yield StreamEvent(type=StreamEventType.DONE)
 
     sleep_calls: list[float] = []
 
     async def no_sleep(delay: float) -> None:
         sleep_calls.append(delay)
 
-    monkeypatch.setattr("backend.llm.base.asyncio.sleep", no_sleep)
+    monkeypatch.setattr("backend.agent.context.asyncio.sleep", no_sleep)
     llm = _CountingSummaryLLM(model="model-a", response="bounded compaction")
     builder = ContextBuilder(
         agent_settings=AgentSettings(
-            # A large foreground stream budget must not multiply compaction's
-            # independent side-query retry count.
+            # The selected provider budget takes precedence over the host default.
             stream_max_attempts=10,
             stream_retry_delay_seconds=0,
         ),
@@ -483,12 +472,10 @@ def test_compaction_has_one_side_query_retry_owner(monkeypatch) -> None:
     )
 
     assert summary == llm.response
-    assert llm.simple_calls == 6
+    assert llm.stream_calls == 6
     assert len(sleep_calls) == 5
-    assert {options.operation for options in llm.options_seen} == {"compact"}
-    assert {options.query_source for options in llm.options_seen} == {"compact"}
-    assert {options.max_retries for options in llm.options_seen} == {None}
-    assert len({options.session_id for options in llm.options_seen}) == 1
+    assert {metadata["query_source"] for metadata in llm.stream_metadata} == {"compact"}
+    assert len({metadata["run_id"] for metadata in llm.stream_metadata}) == 1
 
 
 def test_context_builder_compact_resets_actual_usage_floor() -> None:
@@ -923,8 +910,8 @@ def test_context_builder_summary_cache_is_scoped_by_model() -> None:
 
     assert first == first_llm.response
     assert second == second_llm.response
-    assert first_llm.simple_calls == 1
-    assert second_llm.simple_calls == 1
+    assert first_llm.stream_calls == 1
+    assert second_llm.stream_calls == 1
 
 
 def test_context_builder_can_load_snapshot_partially_then_hydrate_older_history() -> (
@@ -1039,8 +1026,7 @@ def test_snapshot_bounds_keep_tool_call_and_result_as_one_group() -> None:
 def test_failed_compaction_does_not_advance_compaction_count() -> None:
     class _FailingSummaryLLM(LLMAdapter):
         async def stream_chat(self, messages, tools=None):
-            if False:
-                yield StreamEvent(type=StreamEventType.DONE)
+            yield StreamEvent(type=StreamEventType.ERROR, content="summary failed")
 
         async def simple_chat(self, messages, *, max_tokens=None):
             del max_tokens
@@ -1177,7 +1163,7 @@ def test_context_ledger_counts_prompt_sections_as_items() -> None:
     assert system_entry["item_count"] == 1
 
 
-def test_context_builder_full_compact_uses_the_same_token_tail_contract() -> None:
+def test_context_builder_full_compact_uses_the_same_full_window_contract() -> None:
     llm = _SummaryLLM(model="model-a", response="compact summary")
     ctx = ContextBuilder(
         token_budget=TokenBudget(total=120, system_prompt=0, active_skills=0, memory_index=0, tool_schemas=0, agent_state=0, response_reserve=8),
@@ -1193,6 +1179,6 @@ def test_context_builder_full_compact_uses_the_same_token_tail_contract() -> Non
     summary = asyncio.run(ctx.full_compact())
 
     assert summary == llm.response
-    assert llm.simple_calls == 1
+    assert llm.stream_calls == 1
     assert ctx.history_length < before
     assert ctx._history_tokens_total < before_history_tokens  # type: ignore[attr-defined]

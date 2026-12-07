@@ -273,7 +273,7 @@ def test_concurrent_requests_have_separate_sockets_without_serializing():
             arrived += 1
             if arrived == 2: ready.set()
             await asyncio.wait_for(ready.wait(), 2)
-            await socket.send(json.dumps(terminal(str(index), text=request["input"][0]["content"])))
+            await socket.send(json.dumps(terminal(str(index), text=request["input"][0]["content"][0]["text"])))
         async with endpoint(respond) as (adapter, requests, connections):
             a, b = await asyncio.gather(
                 collect(adapter, [LLMMessage(role="user", content="a")], owner="a"),
@@ -320,7 +320,8 @@ def test_next_turn_reuses_thread_connection_with_a_fresh_routing_token(change):
             assert events[-1].type == StreamEventType.DONE
             assert requests[2]["previous_response_id"] == "2"
             assert requests[2]["client_metadata"]["x-codex-turn-state"] == "route-two"
-            assert requests[2]["input"] == [{"role": "user", "content": "same turn continuation"}]
+            assert requests[2]["input"] == [{"type": "message", "role": "user",
+                "content": [{"type": "input_text", "text": "same turn continuation"}]}]
     asyncio.run(scenario())
 
 
@@ -334,7 +335,7 @@ def test_concurrent_turns_in_one_thread_lease_separate_sockets():
             if arrived == 2:
                 ready.set()
             await asyncio.wait_for(ready.wait(), 2)
-            await socket.send(json.dumps(terminal(str(index), text=request["input"][0]["content"])))
+            await socket.send(json.dumps(terminal(str(index), text=request["input"][0]["content"][0]["text"])))
         async with endpoint(respond) as (adapter, requests, connections):
             async def turn(ident):
                 return [event async for event in adapter.stream_chat([LLMMessage(role="user", content=ident)],
@@ -579,7 +580,8 @@ def test_large_opaque_reasoning_frames_round_trip_without_truncation():
             assert done.provider_items[0]["encrypted_content"] == reasoning["encrypted_content"]
             await collect(adapter, [*messages, LLMMessage(role="assistant", provider_items=done.provider_items), LLMMessage(role="user", content="next")])
             assert requests[1]["previous_response_id"] == "1"
-            assert requests[1]["input"] == [{"role": "user", "content": "next"}]
+            assert requests[1]["input"] == [{"type": "message", "role": "user",
+                "content": [{"type": "input_text", "text": "next"}]}]
     asyncio.run(scenario())
 
 

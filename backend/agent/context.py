@@ -5,12 +5,12 @@ from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 import hashlib
 import html
-import inspect
 import json
 import logging
 import os
 import re
 import time
+from contextlib import aclosing
 from copy import copy, deepcopy
 from dataclasses import asdict, replace
 from datetime import datetime
@@ -569,10 +569,6 @@ POST_COMPACTION_RESTORE_TOOLS = frozenset({"read_file", "edit_file", "write_file
 POST_COMPACT_MAX_FILES_TO_RESTORE = 5
 POST_COMPACT_TOKEN_BUDGET = 50_000
 POST_COMPACT_MAX_TOKENS_PER_FILE = 5_000
-# Summary output is bounded independently from the user-message compaction
-# budget.
-COMPACTION_SUMMARY_MAX_OUTPUT_TOKENS = 20_000
-
 # Bounded additional_context tool output naming (`codex-rs/context-fragments`).
 ADDITIONAL_CONTEXT_TOOL_NAMESPACE = "agent"
 _MAX_ADDITIONAL_CONTEXT_TOOL_NAME_CHARS = 128
@@ -5714,7 +5710,7 @@ class ContextBuilder:
         request_metadata: dict[str, Any] | None = None,
         wait_for_background: bool = True,
     ) -> str:
-        """Compact the explicit model window or the automatic older prefix."""
+        """Compact the current settled model window."""
         await self._ensure_environment_project_instructions()
         if self.token_budget_enabled:
             return self.start_new_context_window(
@@ -5775,9 +5771,10 @@ class ContextBuilder:
         if pinned_end:
             self._llm.validate_context(self._history)
         budget = replacement_budget if replacement_budget is not None else self._budget
-        keep_recent = min(self._agent_settings.compaction_keep_recent_tokens, max(0, budget.history_budget // 2))
-        recent_start = min(len(self._history) if manual else self._compaction_cut(keep_recent),
-            self._compaction_inflight_start())
+        # The caller chooses when to compact. compact.rs gives the compactor
+        # the full current window; only live tool settlement remains outside
+        # the replacement boundary.
+        recent_start = self._compaction_inflight_start()
 
         if recent_start <= pinned_end:
             raise CompactionNoopError()
@@ -5794,17 +5791,14 @@ class ContextBuilder:
         user_messages = retain_user_inputs(
             [replace(message, content=self._strip_trusted_runtime_context(message))
              for message in early_messages if message.is_user_input],
-            min(COMPACTION_USER_INPUT_MAX_TOKENS, available // 2),
-        )
-        summary_limit = min(
-            self._compaction_output_limit(0.8),
-            available - sum(self._estimate_history_message(message) for message in user_messages),
+            COMPACTION_USER_INPUT_MAX_TOKENS,
         )
         # One summary sees the complete removed prefix, even when the cut is
         # inside a turn. User constraints also survive as admitted source text.
         try:
             compressed_summary = await self._summarize_early(
-                early_messages, focus=focus, max_tokens=summary_limit,
+                early_messages, focus=focus,
+                request_metadata=request_metadata,
             )
         except Exception as exc:
             if replacement_llm is not None and should_retry_compaction_with_current_model(
@@ -6224,69 +6218,116 @@ class ContextBuilder:
         self,
         messages: list[LLMMessage],
         *,
-        max_tokens: int,
+        request_metadata: dict[str, Any] | None = None,
     ) -> str:
-        """Apply the summary output cap and transient retry contract."""
-
-        # Create one standalone summary session for a compaction operation.
-        # Build the immutable options once so every bounded retry reuses that
-        # same identity, while long-lived prompt-cache retention stays disabled.
-        compaction_options = SideQueryOptions(
-            operation="compact",
-            max_tokens=max_tokens,
-            disable_reasoning=True,
-            enable_prompt_cache=False,
-            query_source="compact",
+        """Drain the normal model stream, as compact.rs::drain_to_completed does."""
+        from backend.agent.loop_runtime_helpers import plan_stream_retry
+        from backend.agent.policies.stream_retry import DefaultStreamRetryPolicy
+        from backend.agent.provider_stream_error_event import (
+            parse_retry_after_seconds,
+            provider_error_details,
+        )
+        from backend.llm.base import (
+            LLMSideCallContext,
+            StreamEvent,
+            StreamEventType,
+            safe_stream_chat_with_request_metadata,
         )
 
-        async def complete_once() -> str:
-            side_query = getattr(self._llm, "side_query", None)
-            if callable(side_query):
-                return str(
-                    await side_query(
-                        messages,
-                        options=compaction_options,
-                        turn_context=self._llm_turn_context,
-                    )
-                )
-            simple_chat = getattr(self._llm, "simple_chat")
-            try:
-                parameters = inspect.signature(simple_chat).parameters
-                accepts_limit = "max_tokens" in parameters or any(
-                    parameter.kind == inspect.Parameter.VAR_KEYWORD
-                    for parameter in parameters.values()
-                )
-            except (TypeError, ValueError):
-                accepts_limit = False
-            if accepts_limit:
-                return str(await simple_chat(messages, max_tokens=max_tokens))
-            return str(await simple_chat(messages))
+        validate_context = getattr(self._llm, "validate_context", None)
+        if callable(validate_context):
+            validate_context(messages)
+        # Lightweight in-process embedders without a streaming interface remain
+        # readable; production adapters use their ordinary selected model path.
+        if not callable(getattr(self._llm, "stream_chat", None)):
+            return str(await self._llm.simple_chat(messages))
 
-        # ``LLMAdapter.side_query`` is the sole retry owner for compaction.
-        # Keeping this wrapper single-shot avoids multiplying its bounded
-        # auxiliary budget by the foreground stream retry policy.
-        return await complete_once()
-
-    def _compaction_output_limit(self, reserve_fraction: float) -> int:
-        # Keep the summary bounded by both the canonical compaction ceiling and
-        # the provider's output budget.  reserve_fraction is intentional: the
-        # early pass leaves room for a final answer, while the final pass may
-        # consume more of the provider budget.
-        capabilities = capabilities_for_adapter(self._llm)
-        model_limit = max(0, int(capabilities.max_output_tokens or 0))
+        metadata = dict(request_metadata or {})
+        if self._llm_turn_context is not None:
+            metadata.update(self._llm_turn_context.request_metadata())
+        metadata.setdefault("session_id", self._conversation_id)
+        metadata.setdefault("thread_id", self._conversation_id)
+        metadata["query_source"] = "compact"
+        metadata.pop("_source_hosted_web_search_tool", None)
+        source_metadata = dict(metadata.get("_source_responses_metadata") or {})
+        source_metadata["request_kind"] = "compaction"
+        metadata["_source_responses_metadata"] = source_metadata
+        # This is a new client session for this compact operation. The provider
+        # turn id stays intact while the local transport owner survives retries.
+        metadata.setdefault("run_id", new_uuid7())
+        provider_retries = getattr(self._llm, "_stream_max_retries", None)
+        settings = self._agent_settings
+        if isinstance(provider_retries, int) and not isinstance(provider_retries, bool):
+            settings = replace(settings, stream_max_attempts=provider_retries)
+        retry_policy = settings.stream_retry_policy or DefaultStreamRetryPolicy(settings)
+        record = {"id": metadata["run_id"], "operation": "compact", "status": "running"}
+        accounting = LLMSideCallContext(SideQueryOptions(operation="compact",
+            session_id=metadata.get("session_id", ""), thread_id=metadata.get("thread_id", ""),
+            turn_id=metadata.get("turn_id", "")), record=record, turn=self._llm_turn_context)
+        attempt = 0
+        started = time.monotonic()
         try:
-            fraction = min(1.0, max(0.1, float(reserve_fraction)))
-        except (TypeError, ValueError):
-            fraction = 1.0
-        if model_limit <= 0:
-            return COMPACTION_SUMMARY_MAX_OUTPUT_TOKENS
-        return max(
-            1,
-            min(
-                COMPACTION_SUMMARY_MAX_OUTPUT_TOKENS,
-                int(model_limit * fraction),
-            ),
-        )
+            while True:
+                item_text: dict[str, list[str]] = {}
+                error = None
+                usage = None
+                completed = False
+                stream = safe_stream_chat_with_request_metadata(self._llm, deepcopy(messages), tools=[], metadata=metadata)
+                async with aclosing(stream):
+                    async for event in stream:
+                        if event.usage is not None:
+                            usage = event.usage
+                        if event.type == StreamEventType.TEXT_CHUNK:
+                            item_text.setdefault(event.item_id, []).append(event.content)
+                        elif event.type == StreamEventType.ERROR:
+                            error = event
+                            break
+                        elif event.type == StreamEventType.DONE:
+                            if event.finish_reason in {"length", "max_tokens", "content_filter"}:
+                                error = StreamEvent(type=StreamEventType.ERROR,
+                                    content=f"Incomplete Chat completion returned, reason: {event.finish_reason}",
+                                    raw={"provider_error_type": "protocol", "finish_reason": event.finish_reason})
+                                break
+                            completed = True
+                            break
+                if usage is not None:
+                    adapter_settings = getattr(self._llm, "_settings", None)
+                    model = str(getattr(adapter_settings, "model", "") or getattr(self._llm, "_model", ""))
+                    LLMAdapter.record_non_stream_usage(usage,
+                        provider=str(getattr(adapter_settings, "provider", "") or "custom"),
+                        model_id=model, input_includes_cache_read=usage.input_includes_cache_read,
+                        context=accounting, model_cost=getattr(self._llm, "_request_model_costs", {}).get(model),
+                        completed=completed)
+                if completed:
+                    record["status"] = "success"
+                    # compact.rs takes the last assistant message, including a
+                    # message with no explicit phase. Reasoning is never summary text.
+                    for parts in reversed(item_text.values()):
+                        summary = "".join(parts)
+                        if summary.strip():
+                            return summary
+                    return ""
+                if error is None:
+                    error = StreamEvent(type=StreamEventType.ERROR,
+                        content="stream closed before response.completed", raw={"provider_error_type": "network"})
+                classification_input, classification, _ = provider_error_details(error)
+                if classification.error_type == "prompt_too_long" or classification.fatal:
+                    raise RuntimeError(classification_input)
+                next_attempt, delay = plan_stream_retry(retry_policy, classification_input, attempt, query_source="compact")
+                if delay is None:
+                    raise RuntimeError(classification_input)
+                header_delay = parse_retry_after_seconds(error.raw)
+                attempt = next_attempt
+                await asyncio.sleep(delay if header_delay is None else header_delay)
+        except BaseException as exc:
+            record["status"] = "cancelled" if isinstance(exc, asyncio.CancelledError) else "failed"
+            record["error_type"] = type(exc).__name__
+            raise
+        finally:
+            record["retry_count"] = attempt
+            record["elapsed_ms"] = max(0, int((time.monotonic() - started) * 1000))
+            if self._llm_turn_context is not None:
+                self._llm_turn_context.side_call_records.append(record)
 
     async def full_compact(self, restore_state: AgentState | None = None) -> str:
         """Overflow recovery uses the same session compaction contract."""
@@ -6329,7 +6370,8 @@ class ContextBuilder:
                 logger.warning("Failed to read experimental_compact_prompt_file %s: %s", candidate, exc)
         return None
 
-    async def _summarize_early(self, early: list[LLMMessage], focus: str = "", *, max_tokens: int | None = None) -> str:
+    async def _summarize_early(self, early: list[LLMMessage], focus: str = "", *,
+        request_metadata: dict[str, Any] | None = None) -> str:
         from backend.agent.error_withholding import is_context_overflow_error
 
         if not early:
@@ -6341,6 +6383,10 @@ class ContextBuilder:
         # history. Previous checkpoints and typed tool/media items stay in that
         # history; flattening them into a new user transcript changes ownership.
         working_messages = deepcopy(early)
+        compact_metadata = dict(request_metadata or {})
+        if compact_metadata.get("run_id"):
+            compact_metadata.setdefault("turn_id", compact_metadata["run_id"])
+        compact_metadata["run_id"] = new_uuid7()
         prompt = self._resolve_custom_compaction_prompt() or CODEX_SUMMARIZATION_PROMPT
         if str(focus or "").strip():
             prompt = str(focus).strip()
@@ -6362,17 +6408,16 @@ class ContextBuilder:
                 # caching still applies to the repeated message prefix.
                 output = await self._compaction_chat(
                     cache_messages,
-                    max_tokens=max_tokens if max_tokens is not None else self._compaction_output_limit(0.8),
+                    request_metadata=compact_metadata,
                 )
-                output = output.strip()
-                if output:
+                if output.strip():
                     return self._consume_compaction_output(output)
                 raise RuntimeError("Compaction model returned an empty summary")
             except Exception as exc:
                 # Codex parity (compact.rs:347-359): on ContextWindowExceeded during
                 # local compaction, drop the oldest history item and retry until it fits.
                 if is_context_overflow_error(exc):
-                    if len(working_messages) > 1:
+                    if working_messages:
                         logger.warning(
                             "Context window exceeded while compacting; removing oldest history item (%d -> %d). Error: %s",
                             len(working_messages),

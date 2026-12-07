@@ -39,7 +39,8 @@ async def test_host_identity_keeps_original_single_text_and_public_id_across_wra
     try:
         items = adapter._build_responses_input([message])
         assert items == adapter._build_responses_input([message])
-        assert items[0] == {"role": "user", "content": prefix + task}
+        assert items[0] == {"type": "message", "role": "user",
+            "content": [{"type": "input_text", "text": prefix + task}]}
         accepted = items[1]
         assert accepted["id"] == message.accepted_input["model_item_id"]
         assert UUID(accepted["id"].removeprefix("msg_")).version == 7
@@ -107,7 +108,8 @@ async def test_legacy_inputs_never_mint_host_identity_or_infer_origin_from_liter
             accepted_input={"model_item_id": "msg_model_supplied", "turn_id": "model-turn"})]
     try:
         assert adapter._build_responses_input(messages) == [
-            {"role": "user", "content": message.content} for message in messages]
+            {"type": "message", "role": "user", "content": [{"type": "input_text", "text": message.content}]}
+            for message in messages]
     finally:
         await adapter.aclose()
 

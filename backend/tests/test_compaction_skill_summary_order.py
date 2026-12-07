@@ -28,12 +28,13 @@ class _SummaryLLM(LLMAdapter):
         self.calls: list[list[LLMMessage]] = []
 
     async def stream_chat(self, messages, tools=None):
-        if False:
-            yield StreamEvent(type=StreamEventType.DONE)
+        assert tools == []
+        self.calls.append(messages)
+        yield StreamEvent(type=StreamEventType.TEXT_CHUNK, content=_summary(f"SUMMARY-{len(self.calls)}"))
+        yield StreamEvent(type=StreamEventType.DONE)
 
     async def simple_chat(self, messages, *, max_tokens=None):
-        self.calls.append(messages)
-        return _summary(f"SUMMARY-{len(self.calls)}")
+        raise AssertionError("Compaction must drain the normal model stream")
 
 
 async def _turns(builder: ContextBuilder, start: int, *, skill: bool = False) -> None:

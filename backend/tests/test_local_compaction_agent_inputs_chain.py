@@ -134,9 +134,6 @@ async def test_real_v2_inputs_enter_local_summary_and_cold_chat_request(tmp_path
             builder.append_assistant("RECENT_TAIL Resume the verified implementation.")
             builder._agent_settings = AgentSettings(compaction_keep_recent_tokens=builder._history_token_estimates[-1])
             assert not builder.token_budget_enabled and not adapter.capabilities.native_compaction
-            cut = len(builder._history) if manual else builder._compaction_cut(builder._agent_settings.compaction_keep_recent_tokens)
-            assert all(builder._history.index(message) < cut for message in agent_messages)
-            assert cut == len(builder._history) - (0 if manual else 1)
             await adapter.simple_chat(builder._history)
             before = builder.export_snapshot()
             (tmp_path / "before.json").write_text(json.dumps(before, ensure_ascii=False))
@@ -151,7 +148,7 @@ async def test_real_v2_inputs_enter_local_summary_and_cold_chat_request(tmp_path
                     assert f"Message Type: {kind}" in text or f"Message Type: {kind}" in json.loads(text)["messages"][1]["content"]
             assert [message.provider_items for message in agent_messages] == original_items
             assert state.user_message in prompt and "TOOL_BODY" in prompt and "A17.py" in prompt
-            assert ("RECENT_TAIL" in prompt) == manual
+            assert "RECENT_TAIL" in prompt
             assert [message.provider_items for message in agent_messages] == original_items
             assert not any(message.provider_items for message in builder._history)
             snapshot_path = tmp_path / "snapshot.json"

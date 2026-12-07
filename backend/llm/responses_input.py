@@ -104,6 +104,12 @@ def agent_message_response_item(*, author: str, recipient: str, content: str = "
 
 
 def admitted_response_items(message: LLMMessage, item: dict[str, Any]) -> list[dict[str, Any]]:
+    # ResponseInputItem::Message and ResponseItem::Message both serialize
+    # content as Vec<ContentItem>, including synthesized and legacy input.
+    # This projection grants no admission identity or content attribution.
+    content = item["content"]
+    parts = [{"type": "input_text", "text": content}] if isinstance(content, str) else content
+    item = {"type": "message", **item, "content": parts}
     facts = message.accepted_input
     goal_kind = (facts or {}).get("kind")
     user_goal = goal_kind in {"user.goal", "user.goal.omitted"}
@@ -117,8 +123,6 @@ def admitted_response_items(message: LLMMessage, item: dict[str, Any]) -> list[d
     runtime = "".join(prefix_parts)
     body = text_parts[-1] if text_parts else ""
     prefix, suffix = runtime, ""
-    content = item["content"]
-    parts = [{"type": "input_text", "text": content}] if isinstance(content, str) else content
     if facts["single_text"]:
         start = facts["text_start"]
         end = start + facts["text_length"]
@@ -138,8 +142,8 @@ def admitted_response_items(message: LLMMessage, item: dict[str, Any]) -> list[d
             metadata["content_item_kinds"] = [goal_kind]
     accepted = {"type": "message", "id": facts["model_item_id"], "role": "user", "content": parts,
         "internal_chat_message_metadata_passthrough": metadata}
-    return [*([{"role": "user", "content": prefix}] if prefix else []), accepted,
-        *([{"role": "user", "content": suffix}] if suffix else [])]
+    return [*([{"type": "message", "role": "user", "content": [{"type": "input_text", "text": prefix}]}] if prefix else []), accepted,
+        *([{"type": "message", "role": "user", "content": [{"type": "input_text", "text": suffix}]}] if suffix else [])]
 
 
 def prepare_content_item_kinds(items: list[dict[str, Any]], *, enabled: bool) -> list[dict[str, Any]]:

@@ -370,14 +370,8 @@ async def test_real_hook_developer_prefix_enters_summary_and_cold_chat_responses
             builder._agent_settings = AgentSettings(
                 compaction_keep_recent_tokens=builder._history_token_estimates[-1]
             )
-            cut = (
-                len(builder._history)
-                if manual
-                else builder._compaction_cut(
-                    builder._agent_settings.compaction_keep_recent_tokens
-                )
-            )
-            assert cut == len(builder._history) - (0 if manual else 1)
+            cut = builder._compaction_inflight_start()
+            assert cut == len(builder._history)
             assert all(
                 builder._history.index(message) < cut for message in hook_messages
             )
@@ -421,7 +415,7 @@ async def test_real_hook_developer_prefix_enters_summary_and_cold_chat_responses
             [receipt] = [message for message in requests[1]["messages"]
                 if message.get("role") == "tool" and message.get("tool_call_id") == "read-evidence"]
             assert receipt["name"] == "read_file" and "READ_BODY_原件" in receipt["content"]
-            assert ("RECENT_TAIL" in prompt) == manual
+            assert "RECENT_TAIL" in prompt
             assert not any(
                 message.content_kind == "hooks.additional_context"
                 for message in builder._history
@@ -455,7 +449,7 @@ async def test_real_hook_developer_prefix_enters_summary_and_cold_chat_responses
 
 
 @pytest.mark.asyncio
-async def test_recent_hook_tail_remains_once_and_is_not_summarized_or_recreated(
+async def test_recent_hook_context_enters_full_summary_once_and_is_not_recreated(
     tmp_path,
 ):
     assert (
@@ -512,17 +506,15 @@ async def test_recent_hook_tail_remains_once_and_is_not_summarized_or_recreated(
             )
             prompt = json.dumps(requests[1]["messages"][:-1], ensure_ascii=False, separators=(",", ":"))
             assert "OLDER_USER" in prompt and "OLDER_WORK" in prompt
-            assert "RECENT_USER" not in prompt and "READ_BODY_原件" not in prompt
-            assert not any(marker in prompt or marker in summary for marker in MARKERS)
+            assert "RECENT_USER" in prompt and "READ_BODY_原件" in prompt
+            assert all(prompt.count(marker) == summary.count(marker) == 1 for marker in MARKERS)
             remaining = [
                 message
                 for message in builder._history
                 if message.content_kind == "hooks.additional_context"
             ]
-            assert len(remaining) == 2 and all(
-                left is right for left, right in zip(remaining, hook_messages)
-            )
-            assert [message.content_metadata for message in remaining] == metadata
+            assert remaining == []
+            assert [message.content_metadata for message in hook_messages] == metadata
             cold = await verify_cold_requests(
                 tmp_path, builder, state, chat, responses, requests, MARKERS
             )
@@ -530,7 +522,7 @@ async def test_recent_hook_tail_remains_once_and_is_not_summarized_or_recreated(
                 (message.role, message.content, message.content_metadata)
                 for message in cold._history
                 if message.content_kind == "hooks.additional_context"
-            ] == [("developer", PRE, metadata[0]), ("developer", POST, metadata[1])]
+            ] == []
             assert not errors
             (tmp_path / "observations.json").write_text(
                 json.dumps(

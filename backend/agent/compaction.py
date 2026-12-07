@@ -105,7 +105,7 @@ def format_compaction_history(messages: list[LLMMessage]) -> str:
 def parse_compaction_output(
     output: str,
 ) -> CompactionOutput:
-    summary = str(output or "").strip()
-    if not summary:
+    summary = str(output or "")
+    if not summary.strip():
         raise ValueError("Compaction output is empty")
     return CompactionOutput(summary=summary)

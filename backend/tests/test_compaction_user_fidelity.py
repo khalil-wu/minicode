@@ -1,17 +1,16 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from types import SimpleNamespace
 
 import pytest
 
 from backend.agent.compaction import retain_user_inputs
 from backend.agent.attachment_policy import AttachmentUnavailableError, build_attachment_input_plan
-from backend.agent.context import COMPACTION_SUMMARY_PREFIX, COMPACTION_SUMMARY_SUFFIX, CompactionNoopError, ContextBuilder, clone_context_builder
+from backend.agent.context import COMPACTION_SUMMARY_PREFIX, COMPACTION_SUMMARY_SUFFIX, ContextBuilder, clone_context_builder
 from backend.agent.state import AgentState
 from backend.config import AgentSettings, TokenBudget
-from backend.llm.base import LLMMessage, ToolCallEvent, estimate_text_tokens
+from backend.llm.base import LLMMessage, StreamEvent, StreamEventType, ToolCallEvent, estimate_text_tokens
 from backend.memory.text_utils import truncate_middle_tokens
 from backend.tools.base import ToolResult
 
@@ -20,9 +19,11 @@ class SummaryModel:
     def __init__(self):
         self.calls = []
 
-    async def simple_chat(self, messages, *, max_tokens=None):
-        self.calls.append((messages, max_tokens))
-        return "Continue the investigation."
+    async def stream_chat(self, messages, tools=None, metadata=None):
+        assert tools == []
+        self.calls.append((messages, metadata))
+        yield StreamEvent(type=StreamEventType.TEXT_CHUNK, content="Continue the investigation.")
+        yield StreamEvent(type=StreamEventType.DONE)
 
 
 @pytest.mark.parametrize("manual", [False, True])
@@ -52,19 +53,15 @@ def test_local_compaction_preserves_admitted_tool_arguments_and_results_beyond_5
     asyncio.run(scenario())
 
 
-def test_source_manual_compaction_sends_the_actual_short_window_without_the_automatic_tail_threshold():
+@pytest.mark.parametrize("manual", [False, True])
+def test_source_compaction_sends_the_actual_short_window_when_the_caller_invokes_it(manual):
     async def scenario():
         model = SummaryModel()
         builder = ContextBuilder(llm=model)
         original = "Keep the user's current API and all attachments."
         await builder.start_turn(original, AgentState(user_message=original))
         builder.append_assistant("The requested implementation has been inspected.")
-        before = builder.export_snapshot()
-        with pytest.raises(CompactionNoopError):
-            await builder.compact()
-        assert model.calls == []
-        assert builder.export_snapshot() == before
-        assert await builder.compact(manual=True) == "Continue the investigation."
+        assert await builder.compact(manual=manual) == "Continue the investigation."
         assert len(model.calls) == 1
         assert any(original in message.content for message in model.calls[0][0])
         assert any("implementation has been inspected" in message.content for message in model.calls[0][0])
@@ -111,8 +108,9 @@ def test_in_turn_manual_compaction_retains_the_live_tool_message_and_results_arr
         async def summarize(messages, **kwargs):
             assert any(message is active for message in builder._history)
             builder.append_tool_result("peer-active", "read_file", ToolResult("Actual peer result"))
-            return "Historical work preserved."
-        model.simple_chat = summarize
+            yield StreamEvent(type=StreamEventType.TEXT_CHUNK, content="Historical work preserved.")
+            yield StreamEvent(type=StreamEventType.DONE)
+        model.stream_chat = summarize
         await builder.compact(manual=True)
         assert any(message is active for message in builder._history)
         builder.append_tool_result("compact-active", "compact_owned", ToolResult("Actual compaction committed"))
@@ -122,7 +120,7 @@ def test_in_turn_manual_compaction_retains_the_live_tool_message_and_results_arr
     asyncio.run(scenario())
 
 
-def test_two_compactions_preserve_user_constraints_and_tool_pairs_through_cold_restore():
+def test_two_compactions_preserve_user_constraints_and_summarize_settled_tool_pairs_through_cold_restore():
     async def run():
         model = SummaryModel()
         builder = ContextBuilder(llm=model, agent_settings=AgentSettings(compaction_keep_recent_tokens=20))
@@ -135,23 +133,20 @@ def test_two_compactions_preserve_user_constraints_and_tool_pairs_through_cold_r
         builder.append_assistant("analysis " * 1000)
         builder.append_assistant_tool_calls([ToolCallEvent(id="verify", name="run_command", arguments={"command": "pytest"})])
         builder.append_tool_result("verify", "run_command", ToolResult(content="tail output " * 10))
-        # Reserve exactly the complete final pair. An intentionally smaller
-        # budget now summarizes the pair, covered by the oversized-group test.
-        builder._agent_settings = AgentSettings(
-            compaction_keep_recent_tokens=sum(builder._history_token_estimates[-2:])
-        )
         before = builder.export_snapshot()
         for _ in range(2):
             await builder.compact()
             assert [m.content for m in builder._history if m.is_user_input] == [original, current]
             handoff = next(i for i, m in enumerate(builder._history) if m.content.startswith(COMPACTION_SUMMARY_PREFIX))
             assert all(i < handoff for i, m in enumerate(builder._history) if m.is_user_input)
-            assert [m.role for m in builder._history[-2:]] == ["assistant", "tool"]
-            assert builder._history[-1].tool_call_id == "verify"
+            assert builder._history[-1].content.startswith(COMPACTION_SUMMARY_PREFIX)
+            assert not any(m.tool_call_id == "verify" or m.tool_calls for m in builder._history)
             assert not any("custom verification hook" in m.content for m in builder._history if m.is_user_input)
         assert len(model.calls) == 2
         assert any(original in message.content for message in model.calls[0][0])
         assert any(current in message.content for message in model.calls[0][0])
+        assert any(message.tool_call_id == "verify" for message in model.calls[0][0])
+        assert any(call.id == "verify" for message in model.calls[0][0] for call in message.tool_calls or ())
         assert any(message.content.startswith(COMPACTION_SUMMARY_PREFIX) for message in model.calls[1][0])
         assert before["history"][0]["content"].endswith(original)
         restored = ContextBuilder(llm=model)
@@ -235,7 +230,7 @@ def test_small_context_reserves_space_for_user_text_tail_and_summary():
             builder.append_assistant("working " * 200)
         await builder.compact()
         assert len(model.calls) == 1
-        assert 0 < model.calls[0][1] < budget.history_budget
+        assert model.calls[0][1]["query_source"] == "compact"
         assert sum(builder._history_token_estimates) <= budget.history_budget
         assert any(m.is_user_input for m in builder._history)
     asyncio.run(run())

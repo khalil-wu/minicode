@@ -2959,6 +2959,13 @@ class OpenAIAdapter(LLMAdapter):
     def native_context_origin(self) -> str:
         return responses_context_origin(_normalized_openai_base_url(self._settings.base_url)) if self._settings.wire_api == "responses" else ""
 
+    def validate_context(self, messages: list[LLMMessage]) -> None:
+        super().validate_context(messages)
+        if self._settings.wire_api != "responses":
+            for message in messages:
+                if message.role == "user":
+                    message.user_text_parts()
+
     def configure_remote_compaction(
         self,
         support: str,
@@ -3149,7 +3156,8 @@ class OpenAIAdapter(LLMAdapter):
     def hosted_web_search_supports_indexed(self) -> bool:
         return self.supports_hosted_web_search()
 
-    def _apply_model_request_options(self, payload: dict[str, Any], *, model: str, responses: bool, disable_reasoning: bool = False) -> None:
+    def _apply_model_request_options(self, payload: dict[str, Any], *, model: str, responses: bool,
+        disable_reasoning: bool = False, allow_final_output_schema: bool = True) -> None:
         if self._settings.provider == "gcp" and responses and "reasoning" in payload:
             payload["reasoning"].pop("summary", None)
             if not payload["reasoning"]:
@@ -3170,7 +3178,7 @@ class OpenAIAdapter(LLMAdapter):
                 payload.setdefault("text", {})["verbosity"] = policy.verbosity
             else:
                 payload["verbosity"] = policy.verbosity
-        if policy.final_output_json_schema is not None:
+        if allow_final_output_schema and policy.final_output_json_schema is not None:
             schema = {"name": "codex_output_schema", "strict": policy.final_output_json_schema_strict, "schema": policy.final_output_json_schema}
             if responses:
                 payload.setdefault("text", {}).setdefault("format", {"type": "json_schema", **schema})
@@ -4290,6 +4298,7 @@ class OpenAIAdapter(LLMAdapter):
             model=model,
             responses=True,
             disable_reasoning=explicitly_off,
+            allow_final_output_schema=(metadata or {}).get("query_source") != "compact",
         )
         if (uses_sequential_cutoff_summaries
                 and "reasoning" in kwargs and "summary" in kwargs["reasoning"]):
@@ -6600,7 +6609,8 @@ class OpenAIAdapter(LLMAdapter):
             if role == "system":
                 continue
             elif role == "developer":
-                item = {"role": "developer", "content": _message_content_text(msg.content)}
+                item = {"type": "message", "role": "developer",
+                    "content": [{"type": "input_text", "text": _message_content_text(msg.content)}]}
                 if msg.content_kind or msg.content_metadata:
                     metadata: dict[str, Any] = {"content_item_kinds": [msg.content_kind]}
                     if msg.content_metadata:
@@ -6680,8 +6690,9 @@ class OpenAIAdapter(LLMAdapter):
                 assistant_text = _message_content_text(msg.content)
                 if assistant_text and not any(item.get("type") in {"message", "agent_message"} for item in provider_items):
                     assistant_item: dict[str, Any] = {
+                        "type": "message",
                         "role": "assistant",
-                        "content": assistant_text,
+                        "content": [{"type": "output_text", "text": assistant_text}],
                     }
                     phase = str(getattr(msg, "phase", "") or "").strip()
                     if phase:
@@ -7389,7 +7400,8 @@ class OpenAIAdapter(LLMAdapter):
         if thinking_control is not None:
             kwargs["thinking"] = thinking_control
         self._apply_model_request_options(kwargs, model=model, responses=False,
-            disable_reasoning=disable_reasoning)
+            disable_reasoning=disable_reasoning,
+            allow_final_output_schema=(metadata or {}).get("query_source") != "compact")
         if request_metadata:
             kwargs["metadata"] = request_metadata
             kwargs["store"] = False

@@ -52,8 +52,13 @@ class _GateSummaryLLM(LLMAdapter):
         messages: list[LLMMessage],
         tools: list[dict[str, object]] | None = None,
     ):
-        if False:
-            yield StreamEvent(type=StreamEventType.DONE)
+        assert tools == []
+        self.calls.append(messages)
+        self.started.set()
+        if self.gated:
+            await self.release.wait()
+        yield StreamEvent(type=StreamEventType.TEXT_CHUNK, content=self.response)
+        yield StreamEvent(type=StreamEventType.DONE)
 
     async def simple_chat(
         self,
@@ -61,11 +66,7 @@ class _GateSummaryLLM(LLMAdapter):
         *,
         max_tokens: int | None = None,
     ) -> str:
-        self.calls.append(messages)
-        self.started.set()
-        if self.gated:
-            await self.release.wait()
-        return self.response
+        raise AssertionError("Compaction must drain the normal model stream")
 
 
 class _GateHydrationRuntime(ConversationRuntime):

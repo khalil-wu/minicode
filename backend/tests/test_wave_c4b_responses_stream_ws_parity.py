@@ -1085,7 +1085,8 @@ async def test_llm01_real_loopback_ws_cancel_drain_and_response_id_validation(
                 "response.interrupt",
                 "response.create",
             ]
-            assert requests[2]["input"] == [{"role": "user", "content": "NEW QUESTION"}]
+            assert requests[2]["input"] == [{"type": "message", "role": "user",
+                "content": [{"type": "input_text", "text": "NEW QUESTION"}]}]
             assert next_answer == "FRESH_ANSWER"
             assert next_usage == [22]
             assert len(connections) == expected_connections
@@ -1120,7 +1121,8 @@ async def test_llm01_delayed_old_completion_does_not_block_replacement_request()
                     await socket.send(
                         json.dumps(_ws_completed("old-response", "STALE_OLD_ANSWER", 11))
                     )
-                elif request.get("input") == [{"role": "user", "content": "old question"}]:
+                elif request.get("input") == [{"type": "message", "role": "user",
+                    "content": [{"type": "input_text", "text": "old question"}]}]:
                     await socket.send(
                         json.dumps({"type": "response.created", "response": {"id": "old-response"}})
                     )
