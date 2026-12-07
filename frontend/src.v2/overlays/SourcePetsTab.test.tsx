@@ -327,11 +327,14 @@ it("SETTINGS-04: toggles Mini visibility mode, records/clears openAvatarOverlay 
     ],
   };
   render(<SourcePetsTab onCreatePet={vi.fn()} />);
+  await screen.findByRole("button", { name: "Codex The original Codex companion." });
+  fireEvent.click(screen.getByRole("button", { name: "自定义", exact: true }));
   expect(await screen.findByTestId("pet-visibility-control")).toBeTruthy();
 
   // 1. Visibility mode: always-visible -> on-demand
   fireEvent.click(screen.getByRole("radio", { name: "按需唤出" }));
   await waitFor(() => expect(api.update).toHaveBeenCalledWith({ petVisibility: "on-demand" }));
+  fireEvent.keyDown(screen.getByRole("dialog", { name: "自定义虚拟宠物" }), { key: "Escape" });
 
   // 2. Inline openAvatarOverlay shortcut recorder + active badge + clear
   const recordBtn = screen.getByTestId("pet-overlay-shortcut-record");
