@@ -1194,7 +1194,7 @@ describe("useDesktopEvents open actions", () => {
       });
       expect(sentCommands.map((cmd) => cmd.type)).toEqual(expect.arrayContaining(["session.sync", "session.status.inspect"]));
       expect(composerFocusSpy).toHaveBeenCalledTimes(1);
-      expect(ackDeepLink).toHaveBeenCalledWith("dl-wake");
+      await waitFor(() => expect(ackDeepLink).toHaveBeenCalledWith("dl-wake"));
 
       // 2. apply_config dispatches real backend catalog/session refresh commands + settings:apply-config
       sentCommands.length = 0;

@@ -330,14 +330,13 @@ export function PresentationEditor({
 
   const updateSelectedElement = async (patch: Partial<SlideElementRecord>) => {
     if (!activeSlide || !selectedElement) return;
-    const nextElement: SlideElementRecord = {
-      ...selectedElement,
+    // The host merges upserts. Resending a rendered snapshot would overwrite
+    // fields changed by an earlier queued edit or a concurrent collaborator.
+    const nextElement: Partial<SlideElementRecord> = {
+      id: selectedElement.id,
+      kind: selectedElement.kind,
       ...patch,
-      ...(patch.crop !== undefined
-        ? { crop: normalizeSlideCropForHost(patch.crop) }
-        : selectedElement.crop
-          ? { crop: normalizeSlideCropForHost(selectedElement.crop) }
-          : {}),
+      ...(patch.crop !== undefined ? { crop: normalizeSlideCropForHost(patch.crop) } : {}),
     };
     await applyOps([
       {
@@ -393,7 +392,7 @@ export function PresentationEditor({
         {
           type: "element.upsert",
           slideId: activeSlide.id,
-          element: { ...element, crop: latestCrop },
+          element: { id: element.id, kind: element.kind, crop: latestCrop },
         },
       ]);
     };
