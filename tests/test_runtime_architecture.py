@@ -2560,36 +2560,31 @@ def test_visible_tool_schemas_never_advertise_a_tool_the_chokepoint_denies(
     """Schema visibility must use the authorizing decision, not the raw level.
 
     ``get_schemas`` filtered on ``check()`` while the tool chokepoint authorizes
-    with ``evaluate()``, which turns any "ask" into a deny when
-    ``approval_policy == "never"``. In separate approval policy the model was handed write_file
-    and run_command it could never call.
+    with ``evaluate()``. A patch that requires review is unavailable when
+    the approval policy is "never". Read-only image inspection stays available.
     """
-    from backend.artifact.store import ArtifactStore
     from backend.permissions.checker import evaluate_permission_decision
     from backend.services.tool_registry_factory import build_tool_registry
 
     checker = PermissionChecker(PermissionSettings(), tmp_path)
-    registry = build_tool_registry(ArtifactStore(storage_dir=tmp_path / "artifacts"))
+    registry = build_tool_registry(
+        ArtifactStore(storage_dir=tmp_path / "artifacts"),
+        config=AppConfig(llm=LLMSettings(api_key="")),
+    )
 
-    for mode in ("confirm", "bypass"):
-        context = checker.build_context(mode=mode, source="test")
+    for mode, approval_policy in (("confirm", "on-request"), ("confirm", "never"), ("bypass", "never")):
+        context = checker.build_context(mode=mode, source="test", approval_policy=approval_policy)
         visible = {
             schema["function"]["name"]
             for schema in registry.get_schemas(
                 permission_checker=checker, permission_context=context
             )
         }
+        assert "view_image" in visible
+        if mode == "confirm":
+            assert ("apply_patch" in visible) == (approval_policy == "on-request")
         for name in visible:
             decision = evaluate_permission_decision(
                 checker, name, context=context, tool=registry.get_tool(name)
             )
-            assert decision.decision != "deny", (mode, name)
-
-    confirm_context = checker.build_context(mode="confirm", source="test")
-    confirm_visible = {
-        schema["function"]["name"]
-        for schema in registry.get_schemas(
-            permission_checker=checker, permission_context=confirm_context
-        )
-    }
-    assert "read_file" in confirm_visible
+            assert decision.decision != "deny", (mode, approval_policy, name)
