@@ -1169,5 +1169,9 @@
   "composer.mode.rateLimit.hour": "{hours}h",
   "composer.mode.rateLimit.minute": "{minutes}m",
   "composer.mode.rateLimit.heading": "Usage remaining",
-  "codex.ui.bulletSeparator": "·"
+  "codex.ui.bulletSeparator": "·",
+  "sidebarHelp.whatsNew": "What's new",
+  "sidebarHelp.submenu": "Help",
+  "sidebarHelp.keyboardShortcuts": "Keyboard shortcuts",
+  "codex.profileDropdown.settingsPage": "Settings"
 }

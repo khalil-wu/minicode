@@ -172,17 +172,19 @@ it("opens the Source Help submenu and routes shortcuts and the documented guide"
   fireEvent.click(screen.getByRole("menuitem", { name: "帮助" }));
   const helpMenu = screen.getByRole("menu", { name: "帮助" });
   const helpLabels = within(helpMenu).getAllByRole("menuitem").map((item) => item.textContent);
-  expect(helpLabels[0]).toBe("新增内容");
-  expect(helpLabels).toContain("完整更新日志");
-  expect(helpLabels.slice(-2)).toEqual(["键盘快捷键", "使用指南"]);
-  expect(within(helpMenu).getByTestId("whats-new-timeline").querySelectorAll("[data-changelog-version]").length).toBe(3);
+  expect(helpLabels[0]).toBe("新功能");
+  expect(screen.getAllByRole("menu")).toHaveLength(2);
+  expect(helpLabels.at(-2)).toContain("键盘快捷键");
+  expect(helpLabels.at(-1)).toBe("用户指南");
+  expect(screen.queryByTestId("whats-new-timeline")).toBeNull();
   fireEvent.click(screen.getByRole("menuitem", { name: "键盘快捷键" }));
   expect(useAppStore.getState().shortcutsHelpOpen).toBe(true);
   fireEvent.click(screen.getByRole("button", { name: "打开个人资料菜单" }));
   fireEvent.click(screen.getByRole("menuitem", { name: "帮助" }));
-  fireEvent.click(screen.getByRole("menuitem", { name: "使用指南" }));
-  expect(mocks.openLink).not.toHaveBeenCalled();
-  expect(screen.getByTestId("quickstart-guide-dialog")).toBeTruthy();
+  fireEvent.click(screen.getByRole("menuitem", { name: "用户指南" }));
+  expect(mocks.openLink).toHaveBeenCalledExactlyOnceWith("https://learn.chatgpt.com/docs/quickstart", undefined,
+    { ctrlKey: false, metaKey: false, altKey: false, shiftKey: false });
+  expect(screen.queryByTestId("quickstart-guide-dialog")).toBeNull();
 });
 
 it("W8FE1-03/06/07/08/09/15 & W11SET-12: renders Chronicle carousel/consent/timeline/clear, Debug DOM isolation, GlobalDictation, Standalone Diff/Plan, Handoff, BrowserExtension & MCP settings pages", async () => {

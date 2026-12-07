@@ -3,8 +3,6 @@
 import { useRef, useState } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { LanguageProvider } from "../i18n";
-import { ProfileAccountMenu } from "./AccountMenu";
 import { NavigationRail } from "./NavigationRail";
 import { useAppStore } from "../stores";
 import type { DesktopPetState } from "../desktop/runtime";
@@ -69,8 +67,8 @@ it("routes every global rail destination without borrowing the owner, expanding 
   fireEvent.click(within(rail).getByRole("button", { name: "插件" }));
   expect(useAppStore.getState()).toMatchObject({ skillsMarketplaceOpen: true, skillsMarketplaceTab: "plugins", skillsMarketplaceReturnTarget: "app" });
   openProfile();
-  fireEvent.click(screen.getByRole("menuitem", { name: "模型与账号", exact: true }));
-  expect(useAppStore.getState()).toMatchObject({ modelsOpen: true, settingsOpen: false, skillsMarketplaceOpen: false });
+  fireEvent.click(screen.getByRole("menuitem", { name: /^设置/ }));
+  expect(useAppStore.getState()).toMatchObject({ modelsOpen: false, settingsOpen: true, skillsMarketplaceOpen: false });
   expect(within(rail).getByRole("button", { name: "探索" }).getAttribute("aria-current")).toBeNull();
   fireEvent.click(within(rail).getByRole("button", { name: "探索" }));
   fireEvent.click(screen.getByRole("menuitem", { name: "项目", exact: true }));
@@ -106,14 +104,16 @@ it("keeps profile settings and the nested Help menu on the real source destinati
   expect(help.querySelector('[data-menu-source-icon="help"]')).toBeTruthy();
   expect(help.querySelector('[data-menu-source-icon="submenu"]')).toBeTruthy();
   help.focus(); fireEvent.keyDown(help, { key: "ArrowRight" });
-  expect(screen.getByRole("menuitem", { name: "新增内容" })).toBe(document.activeElement);
-  expect(screen.getByRole("menuitem", { name: "新增内容" }).querySelector('[data-menu-source-icon="whats-new"]')).toBeTruthy();
-  expect(screen.getByTestId("whats-new-timeline").querySelectorAll("[data-changelog-version]").length).toBe(3);
+  expect(screen.getByRole("menuitem", { name: "新功能" })).toBe(document.activeElement);
+  expect(screen.getByRole("menuitem", { name: "新功能" }).querySelector('[data-menu-source-icon="whats-new"]')).toBeTruthy();
+  expect(screen.queryByTestId("whats-new-timeline")).toBeNull();
+  expect(screen.getAllByRole("menu")).toHaveLength(2);
   expect(screen.getByRole("menuitem", { name: "键盘快捷键" }).querySelector('[data-menu-source-icon="shortcuts"]')).toBeTruthy();
-  expect(screen.getByRole("menuitem", { name: "使用指南" }).querySelector('[data-menu-source-icon="guide"]')).toBeTruthy();
-  fireEvent.click(screen.getByRole("menuitem", { name: "使用指南" }));
-  expect(fixture.openLink).not.toHaveBeenCalled();
-  expect(screen.getByTestId("quickstart-guide-dialog")).toBeTruthy();
+  expect(screen.getByRole("menuitem", { name: "用户指南" }).querySelector('[data-menu-source-icon="guide"]')).toBeTruthy();
+  fireEvent.click(screen.getByRole("menuitem", { name: "用户指南" }));
+  expect(fixture.openLink).toHaveBeenCalledExactlyOnceWith("https://learn.chatgpt.com/docs/quickstart", undefined,
+    { ctrlKey: false, metaKey: false, altKey: false, shiftKey: false });
+  expect(screen.queryByTestId("quickstart-guide-dialog")).toBeNull();
   fireEvent.keyDown(document, { key: "Escape" });
   expect(useAppStore.getState().draft).toBe("Original chat draft");
 });
@@ -136,7 +136,9 @@ it("shows and hides the pet from actual native window state rather than the save
   fireEvent.click(showItem);
   expect(fixture.update).toHaveBeenCalledExactlyOnceWith({ petVisible: true });
   openProfile();
-  fireEvent.click(await screen.findByRole("menuitem", { name: "隐藏智能伙伴" }));
+  const hideItem = await screen.findByRole("menuitem", { name: "隐藏智能伙伴" });
+  expect(hideItem.querySelector(".mc-menu-shortcut")).toBeNull();
+  fireEvent.click(hideItem);
   expect(fixture.update).toHaveBeenNthCalledWith(2, { petVisible: false });
   openProfile(); expect(await screen.findByRole("menuitem", { name: "显示智能伙伴" })).toBeTruthy();
   expect(useAppStore.getState()).toMatchObject({ conversationId: "original-owner", draft: "Original chat draft", leftSidebarWidth: 0 });
@@ -201,282 +203,24 @@ it("keeps activeRailDestinationId on settings or settings-entered plugins and on
   expect(within(remountedRail).getByRole("button", { name: "首页" }).getAttribute("aria-current")).toBeNull();
 });
 
-it("drills down within one surface, renders all 11 brand icons, and starts browser OAuth inline", async () => {
+it("keeps CLI accounts and their credential mutations out of the desktop profile menu", () => {
   fixture.available = false;
-  const providers = [
-    { id: "codex", name: "Codex", login_mode: "browser" },
-    { id: "claude", name: "Claude Code", login_mode: "terminal", login_command: "claude auth login" },
-    { id: "cursor", name: "Cursor", login_mode: "browser" },
-    { id: "grok", name: "Grok Build", login_mode: "terminal", login_command: "grok login" },
-    { id: "kiro", name: "Kiro", login_mode: "terminal" },
-    { id: "opencode", name: "OpenCode", login_mode: "terminal" },
-    { id: "pi", name: "Pi", login_mode: "terminal" },
-    { id: "antigravity", name: "Antigravity", login_mode: "browser" },
-    { id: "muse", name: "Muse Code", login_mode: "terminal" },
-    { id: "fx", name: "fx", login_mode: "terminal" },
-    { id: "acp", name: "ACP 智能体", login_mode: "native" },
-  ];
-  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = String(input);
-    if (url.endsWith("/api/official-agents/connect") && init?.method === "POST") {
-      return Response.json({
-        connection: {
-          id: "conn-agy", provider: "antigravity", name: "Antigravity", binary_path: "agy",
-          enabled: true, can_run: false, state: "checking", runtime: { available: true },
-          auth: { status: "signed_out" }, models: [],
-          operation: { id: "op-1", type: "login", status: "pending", authorization_url: "https://accounts.google.com/o/oauth2/auth", message: "请在浏览器完成 Google 授权" },
-        },
-      });
-    }
-    return Response.json({
-      providers,
-      connections: [{
-        id: "conn-codex", provider: "codex", name: "Codex", binary_path: "codex",
-        enabled: true, can_run: true, state: "ready", runtime: { available: true },
-        auth: { status: "signed_in", label: "me@example.com" }, models: [{ id: "gpt-5.4", name: "GPT-5.4" }],
-      }],
-    });
-  });
-  vi.stubGlobal("fetch", fetchMock);
-  useAppStore.setState({ isConnected: true });
-  render(<NavigationRail />);
-  openProfile();
-  fireEvent.click(screen.getByRole("menuitem", { name: "订阅账号" }));
-  await waitFor(() => expect(document.querySelectorAll(".mc-account-list [data-official-account-brand]")).toHaveLength(11));
-  expect(document.querySelectorAll('[role="menu"]')).toHaveLength(1);
-  fireEvent.click(screen.getByRole("menuitem", { name: /Antigravity/ }));
-  await waitFor(() => expect(screen.getByRole("button", { name: "返回订阅账号" })).toBeTruthy());
-  expect(fetchMock.mock.calls.some(([url, init]) => String(url).endsWith("/api/official-agents/connect") && init?.method === "POST")).toBe(true);
-  expect(await screen.findByRole("menuitem", { name: "在浏览器打开授权页" })).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "返回订阅账号" }));
-  expect(screen.getByRole("button", { name: "返回上一级" })).toBeTruthy();
-});
-
-it("shows error identity and logout option in account detail when Cursor probe returns auth error", async () => {
-  const providers = [{ id: "cursor", name: "Cursor", login_mode: "browser", supports_multi_account: true }];
   const fetchMock = vi.fn(async () => Response.json({
-    providers,
-    connections: [{
-      id: "conn-cursor", provider: "cursor", name: "Cursor", binary_path: "",
-      enabled: true, can_run: false, state: "error", runtime: { available: true },
-      auth: { status: "error", label: "free@example.com", message: "该 Cursor 账号为免费版，官方 SDK 需要 Cursor Pro。" },
-      models: [],
-      operation: { id: "op-c1", type: "login", status: "error", message: "该 Cursor 账号为免费版，官方 SDK 需要 Cursor Pro。" },
-    }],
+    providers: [{ id: "codex", name: "Codex" }, { id: "cursor", name: "Cursor" }],
+    connections: [{ id: "cli-account", provider: "codex", name: "CLI account", enabled: true, can_run: true,
+      state: "ready", auth: { status: "signed_in", label: "cli@example.com" }, models: [] }],
   }));
   vi.stubGlobal("fetch", fetchMock);
-  useAppStore.setState({ isConnected: true });
+  useAppStore.setState({ isConnected: true, currentProvider: "codex" });
   render(<NavigationRail />);
   openProfile();
-  fireEvent.click(screen.getByRole("menuitem", { name: "订阅账号" }));
-  await screen.findByText("失败");
-  const cursorRow = await screen.findByRole("menuitem", { name: /Cursor/ });
-  fireEvent.click(cursorRow);
-  await waitFor(() => expect(screen.getByRole("button", { name: "返回订阅账号" })).toBeTruthy());
-  const masked = screen.getByText("f**e@example.com");
-  expect(masked).toBeTruthy();
-  fireEvent.mouseEnter(masked);
-  expect(screen.getByText("free@example.com")).toBeTruthy();
-  fireEvent.mouseLeave(masked);
-  expect(screen.getByRole("alert").textContent).toContain("Cursor Pro");
-  fireEvent.click(screen.getByRole("menuitem", { name: "退出登录" }));
-  await waitFor(() => expect(fetchMock.mock.calls.some(([url, init]) => String(url).endsWith("/api/official-agents/conn-cursor/logout") && init?.method === "POST")).toBe(true));
-});
-
-describe("ProfileAccountMenu env credential IME composition guard", () => {
-  const provider = {
-    id: "owned-env-agent",
-    name: "Owned Env Agent",
-    runtime_kind: "cli" as const,
-    default_env_vars: ["OWNED_AUDIT_TOKEN"],
-  };
-  const baseConnection = {
-    id: "owned-env-account",
-    provider: provider.id,
-    name: "Owned Env Account",
-    binary_path: "/owned-fixture/bin/agent",
-    enabled: true,
-    can_run: false,
-    state: "signed_out" as const,
-    runtime: { available: true },
-    auth: {
-      status: "signed_out" as const,
-      configured_env_vars: [] as string[],
-      methods: [{ id: "owned-env-method", name: "Owned env login", type: "env_var" as const, env_var_names: ["OWNED_AUDIT_TOKEN"] }],
-    },
-    models: [],
-    operation: null,
-  };
-  const credentialDraft = "自有审计凭据候选，尚未确认";
-
-  afterEach(() => {
-    render(<LanguageProvider locale="zh-CN"><span /></LanguageProvider>);
-    cleanup();
-    document.documentElement.lang = "";
-  });
-
-  async function mountEnvDetail(
-    locale: "zh-CN" | "en-US",
-    fetchHandler?: (url: URL, init?: RequestInit) => Promise<Response>,
-  ) {
-    const onClose = vi.fn();
-    let current = { ...baseConnection, auth: { ...baseConnection.auth, configured_env_vars: [...baseConnection.auth.configured_env_vars] } };
-    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = new URL(String(input), window.location.origin);
-      if (fetchHandler) return await fetchHandler(url, init);
-      if (init?.method === "POST" && url.pathname.endsWith("/env")) {
-        current = { ...current, auth: { ...current.auth, configured_env_vars: ["OWNED_AUDIT_TOKEN"] } };
-        return Response.json({ connection: current });
-      }
-      if (init?.method === "POST" && url.pathname.endsWith("/refresh")) {
-        return Response.json({ connection: current });
-      }
-      return Response.json({ providers: [provider], connections: [current] });
-    });
-    vi.stubGlobal("fetch", fetchMock);
-    useAppStore.setState({ isConnected: true, draft: "UNSENT_ENV_AUDIT_DRAFT" });
-
-    function Harness() {
-      const trigger = useRef<HTMLButtonElement>(null);
-      const [open, setOpen] = useState(false);
-      return (
-        <>
-          <button ref={trigger} type="button" onClick={() => setOpen(true)}>Owned profile trigger</button>
-          {open && (
-            <ProfileAccountMenu
-              position={{ x: 30, y: 30 }}
-              anchor={trigger.current!}
-              returnFocusTo={trigger.current!}
-              onOpenSettings={() => { throw new Error("Unexpected settings navigation"); }}
-              onClose={() => {
-                onClose();
-                setOpen(false);
-              }}
-            />
-          )}
-        </>
-      );
-    }
-
-    render(<LanguageProvider locale={locale}><Harness /></LanguageProvider>);
-    const trigger = screen.getByRole("button", { name: "Owned profile trigger" });
-    fireEvent.click(trigger);
-    fireEvent.click(screen.getByRole("menuitem", { name: locale === "zh-CN" ? "订阅账号" : "Subscription accounts" }));
-    fireEvent.click(await screen.findByRole("menuitem", { name: /Owned Env Account/ }));
-    const menu = await screen.findByRole("menu", { name: "Owned Env Account" });
-    const input = menu.querySelector<HTMLInputElement>('input[type="password"]')!;
-    await act(async () => { await new Promise<void>((resolve) => requestAnimationFrame(() => resolve())); });
-    input.focus();
-    fireEvent.change(input, { target: { value: credentialDraft } });
-    return { trigger, menu, input, onClose, fetchMock };
-  }
-
-  const writeCalls = (fetchMock: ReturnType<typeof vi.fn>) =>
-    fetchMock.mock.calls.filter(([, init]) => init?.method && init.method !== "GET");
-
-  it.each([
-    ["zh-CN", { isComposing: true }],
-    ["zh-CN", { keyCode: 229, isComposing: false }],
-    ["en-US", { isComposing: true }],
-    ["en-US", { keyCode: 229, isComposing: false }],
-  ] as const)("keeps credential draft, menu and focus intact on composing Enter and Escape in %s (%j)", async (locale, flags) => {
-    const { input, onClose, fetchMock } = await mountEnvDetail(locale);
-
-    fireEvent.keyDown(input, { key: "Enter", ...flags });
-    expect(writeCalls(fetchMock)).toHaveLength(0);
-    expect(onClose).not.toHaveBeenCalled();
-    expect(screen.getByRole("menu", { name: "Owned Env Account" })).toBeTruthy();
-    expect(input.value).toBe(credentialDraft);
-    expect(document.activeElement).toBe(input);
-
-    fireEvent.keyDown(input, { key: "Escape", ...flags });
-    expect(writeCalls(fetchMock)).toHaveLength(0);
-    expect(onClose).not.toHaveBeenCalled();
-    expect(screen.getByRole("menu", { name: "Owned Env Account" })).toBeTruthy();
-    expect(input.value).toBe(credentialDraft);
-    expect(document.activeElement).toBe(input);
-    expect(useAppStore.getState().draft).toBe("UNSENT_ENV_AUDIT_DRAFT");
-  });
-
-  it.each(["ordinary Enter", "explicit Save & verify"] as const)("%s saves and verifies once after composition ends", async (kind) => {
-    const { input, onClose, fetchMock } = await mountEnvDetail("en-US");
-    if (kind === "ordinary Enter") {
-      fireEvent.keyDown(input, { key: "Enter" });
-    } else {
-      fireEvent.click(screen.getByRole("menuitem", { name: "Save & verify" }));
-    }
-
-    await waitFor(() => expect(writeCalls(fetchMock).map(([url]) => new URL(String(url), window.location.origin).pathname)).toEqual([
-      "/api/official-agents/owned-env-account/env",
-      "/api/official-agents/owned-env-account/refresh",
-    ]));
-    expect(JSON.parse(String(writeCalls(fetchMock)[0][1]?.body))).toEqual({ env: { OWNED_AUDIT_TOKEN: credentialDraft } });
-    await waitFor(() => expect(input.value).toBe(""));
-    expect(onClose).not.toHaveBeenCalled();
-  });
-
-  it("deduplicates repeated Enter while saving, keeps draft on error, and closes on ordinary Escape returning focus", async () => {
-    let finishEnv!: (res: Response) => void;
-    let failNextEnv = false;
-    const { trigger, input, onClose, fetchMock } = await mountEnvDetail("en-US", async (url, init) => {
-      if (init?.method === "POST" && url.pathname.endsWith("/env")) {
-        if (failNextEnv) {
-          return new Response(JSON.stringify({ detail: "Owned env save rejected" }), { status: 500 });
-        }
-        return await new Promise<Response>((resolve) => { finishEnv = resolve; });
-      }
-      if (init?.method === "POST" && url.pathname.endsWith("/refresh")) {
-        return Response.json({ connection: baseConnection });
-      }
-      return Response.json({ providers: [provider], connections: [baseConnection] });
-    });
-
-    fireEvent.keyDown(input, { key: "Enter" });
-    await waitFor(() => expect(writeCalls(fetchMock)).toHaveLength(1));
-    expect((screen.getByRole("menuitem", { name: "Save & verify" }) as HTMLButtonElement).disabled).toBe(true);
-    fireEvent.keyDown(input, { key: "Enter" });
-    expect(writeCalls(fetchMock)).toHaveLength(1);
-
-    await act(async () => finishEnv(Response.json({ connection: baseConnection })));
-    await waitFor(() => expect(input.value).toBe(""));
-
-    failNextEnv = true;
-    fireEvent.change(input, { target: { value: "retryable-secret" } });
-    fireEvent.keyDown(input, { key: "Enter" });
-    await waitFor(() => expect(writeCalls(fetchMock).filter(([u]) => String(u).endsWith("/env"))).toHaveLength(2));
-    expect(input.value).toBe("retryable-secret");
-
-    fireEvent.keyDown(input, { key: "Escape" });
-    expect(onClose).toHaveBeenCalledOnce();
-    expect(screen.queryByRole("menu")).toBeNull();
-    expect(document.activeElement).toBe(trigger);
-  });
-
-  it("W4FE2-02: keeps env form and verify action unlocked (without cancelLogin trap) when operation status is requires_action", async () => {
-    const requiresActionConnection = {
-      ...baseConnection,
-      operation: {
-        id: "refresh-action-1",
-        type: "refresh" as const,
-        status: "requires_action" as const,
-        message: "请配置环境变量后验证连接。",
-      },
-    };
-    const { input, fetchMock } = await mountEnvDetail("zh-CN", async (url, init) => {
-      if (init?.method === "POST" && url.pathname.endsWith("/refresh")) {
-        return Response.json({ connection: requiresActionConnection });
-      }
-      return Response.json({ providers: [provider], connections: [requiresActionConnection] });
-    });
-
-    expect(screen.getByText("请配置环境变量后验证连接。")).toBeTruthy();
-    expect(screen.queryByRole("menuitem", { name: "取消登录" })).toBeNull();
-    expect(input).toBeTruthy();
-    const verifyBtn = screen.getByRole("menuitem", { name: "验证连接" }) as HTMLButtonElement;
-    expect(verifyBtn.disabled).toBe(false);
-    fireEvent.click(verifyBtn);
-    await waitFor(() => expect(writeCalls(fetchMock).some(([u]) => String(u).endsWith("/refresh"))).toBe(true));
-  });
+  expect(screen.queryByRole("menuitem", { name: "订阅账号" })).toBeNull();
+  expect(screen.queryByRole("menuitem", { name: "模型与账号" })).toBeNull();
+  expect(screen.queryByText("cli@example.com")).toBeNull();
+  expect(screen.queryByRole("textbox")).toBeNull();
+  expect(screen.queryByRole("menuitem", { name: "退出登录" })).toBeNull();
+  expect(fetchMock.mock.calls.filter(([url]) => String(url).includes("/api/official-agents"))).toHaveLength(0);
+  expect(useAppStore.getState()).toMatchObject({ conversationId: "original-owner", draft: "Original chat draft" });
 });
 
 describe("W10ICO-06: Automations unread dot and HeaderBar 3-state sidebar collapse icon", () => {
@@ -610,10 +354,12 @@ describe("W10ICO-06: Automations unread dot and HeaderBar 3-state sidebar collap
     });
 
     // Repeated loginConnection while in-flight must NOT overwrite loginIntent.id.
-    const login1 = api.loginConnection("conn-a");
+    let login1!: ReturnType<typeof api.loginConnection>;
+    act(() => { login1 = api.loginConnection("conn-a"); });
     const firstIntentId = api.loginIntent?.id;
     expect(firstIntentId).toBeTypeOf("number");
-    const login2 = api.loginConnection("conn-a");
+    let login2!: ReturnType<typeof api.loginConnection>;
+    act(() => { login2 = api.loginConnection("conn-a"); });
     expect(api.loginIntent?.id).toBe(firstIntentId);
     await act(async () => {
       resolveLogin(Response.json({ connection: baseConnections[0] }));

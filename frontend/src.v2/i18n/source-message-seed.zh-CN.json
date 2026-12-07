@@ -1169,5 +1169,9 @@
   "composer.mode.rateLimit.hour": "{hours} 小时",
   "composer.mode.rateLimit.minute": "{minutes} 分钟",
   "composer.mode.rateLimit.heading": "剩余用量",
-  "codex.ui.bulletSeparator": "·"
+  "codex.ui.bulletSeparator": "·",
+  "sidebarHelp.whatsNew": "新功能",
+  "sidebarHelp.submenu": "帮助",
+  "sidebarHelp.keyboardShortcuts": "键盘快捷键",
+  "codex.profileDropdown.settingsPage": "设置"
 }

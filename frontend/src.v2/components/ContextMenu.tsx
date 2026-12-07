@@ -21,7 +21,7 @@ export interface ContextMenuItem {
   danger?: boolean;
   separator?: boolean;
   sectionHeader?: boolean;
-  onClick?: () => void;
+  onClick?: (event?: ReactMouseEvent<HTMLButtonElement>) => void;
   submenu?: ContextMenuItem[];
   submenuClassName?: string;
   submenuMaxHeight?: number;
@@ -130,7 +130,7 @@ export const ContextMenu = ({ items, position, onClose, onEscape, id, ariaLabel,
   }, [onClose, onEscape, anchor, visible]);
   useEffect(() => { if (!visible) closeMenu(); }, [visible]);
 
-  const select = (item: ContextMenuItem) => { if (dismiss()) item.onClick?.(); };
+  const select = (item: ContextMenuItem, event?: ReactMouseEvent<HTMLButtonElement>) => { if (dismiss()) item.onClick?.(event); };
   return visible ? createPortal(<MenuSurface items={items} position={position} surfaces={surfaces.current} onDismiss={dismiss} onSelect={select}
     id={id} ariaLabel={ariaLabel} className={className} style={style} itemFontSize={itemFontSize} trigger={anchor} side={side} align={align} alignOffset={alignOffset} focusFirst={focusFirst} loopTab={loopTab} surfaceRef={surfaceRef} />, document.body) : null;
 };
@@ -173,7 +173,7 @@ function MenuSurface({ items, position, anchor, trigger, side, align = "end", al
   loopTab?: boolean;
   surfaces: Set<HTMLElement>;
   onDismiss: () => void;
-  onSelect: (item: ContextMenuItem) => void;
+  onSelect: (item: ContextMenuItem, event?: ReactMouseEvent<HTMLButtonElement>) => void;
   onBack?: () => void;
   id?: string;
   ariaLabel?: string;
@@ -609,7 +609,7 @@ function MenuSurface({ items, position, anchor, trigger, side, align = "end", al
                 clearDisplacementShield();
                 pressedRef.current = null;
                 if (item.submenu) openSubmenu(itemKey, event.currentTarget, true);
-                else onSelect(item);
+                else onSelect(item, event);
                 return;
               }
               const movedAfterShift = pointerMovedSinceShift(event.clientX, event.clientY);
@@ -621,7 +621,7 @@ function MenuSurface({ items, position, anchor, trigger, side, align = "end", al
               rejectedClickRef.current = null;
               if (blockedByShift || stalePress) return;
               if (item.submenu) openSubmenu(itemKey, event.currentTarget, true);
-              else onSelect(item);
+              else onSelect(item, event);
             }}
             style={{
               display: "flex",
