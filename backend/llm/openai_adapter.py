@@ -3240,6 +3240,64 @@ class OpenAIAdapter(LLMAdapter):
 
     async def standalone_web_search(self, payload: dict[str, Any], *, metadata=None) -> dict[str, Any]:
         """Execute the native extension route using this issuing provider's auth and transport."""
+        from email.utils import parsedate_to_datetime
+        from http import HTTPStatus
+        import random
+
+        def debug_string(value: str) -> str:
+            # Source TransportError::Http displays Option<String> with Rust Debug.
+            escaped = {"\0": r"\0", "\t": r"\t", "\r": r"\r", "\n": r"\n", '"': r'\"', "\\": r"\\"}
+            return '"' + "".join(escaped.get(char, char if char.isprintable()
+                else "\\u{" + format(ord(char), "x") + "}") for char in value) + '"'
+
+        def source_retry_deadline(response_headers) -> float | None:
+            # RetryAfter samples wall time before the monotonic receipt instant.
+            now, received_at = time.time(), time.monotonic()
+            value = str(response_headers.get("retry-after", "")).strip()
+            if value and value.isascii() and value.isdigit():
+                digits = value.lstrip("0") or "0"
+                if len(digits) > 20 or (len(digits) == 20 and digits > "18446744073709551615"):
+                    return None
+                seconds = int(digits)
+                delay = seconds
+            else:
+                # httpdate accepts the three HTTP date formats, rather than the
+                # broader email-date or floating-point delay grammar.
+                weekday = r"(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)"
+                month = r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)"
+                formats = (
+                    weekday + r", [0-9]{2} " + month + r" [0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2} GMT",
+                    r"(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), [0-9]{2}-"
+                        + month + r"-[0-9]{2}[\x00-\x7f][0-9]{2}:[0-9]{2}:[0-9]{2} GMT",
+                    weekday + r" " + month + r" (?: [0-9]|[0-9]{2}) [0-9]{2}:[0-9]{2}:[0-9]{2} [0-9]{4}",
+                )
+                if not any(re.fullmatch(pattern, value) for pattern in formats):
+                    return None
+                try:
+                    if "-" in value:
+                        suffix = value.split(", ", 1)[1]
+                        year = int(suffix[7:9])
+                        value = value.split(", ", 1)[0] + ", " + suffix[:9] + " " + suffix[10:]
+                    date = parsedate_to_datetime(value)
+                    if "-" in value:
+                        date = date.replace(year=year + (2000 if year < 70 else 1900))
+                    if ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")[date.weekday()] != value[:3]:
+                        return None
+                    if date.tzinfo is None:
+                        from datetime import timezone
+                        date = date.replace(tzinfo=timezone.utc)
+                    timestamp = date.timestamp()
+                    if timestamp < 0:
+                        return None
+                    delay = max(0.0, timestamp - now)
+                except (TypeError, ValueError, OverflowError):
+                    return None
+            # std::time::Instant::checked_add rejects durations beyond its
+            # signed seconds representation, including u64::MAX seconds.
+            if delay > 2 ** 63 - 1 - received_at:
+                return None
+            return received_at + delay
+
         sent_payload, headers = await self._prepare_http_request(payload, metadata=metadata,
             base_headers=self._images_headers())
         if isinstance(metadata, dict):
@@ -3250,13 +3308,51 @@ class OpenAIAdapter(LLMAdapter):
         url = self._append_query_params(f"{_normalized_openai_base_url(self._settings.base_url)}/alpha/search")
         if self._http_client is None:
             raise RuntimeError("OpenAI HTTP client is not initialized")
-        async with _openai_http_stream(self._http_client, "POST", url,
-                headers=headers, json_payload=sent_payload) as response:
-            await emit_provider_lifecycle_response(metadata,
-                int(getattr(response, "status_code", 200) or 200), getattr(response, "headers", {}))
-            await self._responses_http_raise_for_status(response)
-            await response.aread()
-            return response.json()
+        # EndpointSession executes the provider's transport policy. This route
+        # never uses the auxiliary-model retry owner or provider error envelopes.
+        retries = self._request_max_retries if self._request_max_retries is not None else 4
+        attempt = 0
+        while True:
+            delay = None
+            try:
+                async with _openai_http_stream(self._http_client, "POST", url,
+                        headers=headers, json_payload=sent_payload) as response:
+                    retry_deadline = source_retry_deadline(response.headers)
+                    await emit_provider_lifecycle_response(metadata,
+                        int(getattr(response, "status_code", 200) or 200), getattr(response, "headers", {}))
+                    raw_body = await response.aread()
+                    if not 200 <= response.status_code < 300:
+                        try:
+                            body = "Some(" + debug_string(raw_body.decode("utf-8")) + ")"
+                        except UnicodeDecodeError:
+                            body = "None"
+                        try:
+                            reason = HTTPStatus(response.status_code).phrase
+                        except ValueError:
+                            reason = "<unknown status code>"
+                        error = httpx.HTTPStatusError(f"http {response.status_code} {reason}: {body}",
+                            request=response.request, response=response)
+                        delay = max(0.0, retry_deadline - time.monotonic()) if retry_deadline is not None else None
+                        raise error
+                    try:
+                        return json.loads(raw_body.decode("utf-8"))
+                    except (ValueError, UnicodeDecodeError) as error:
+                        raise ValueError(f"stream error: failed to decode search response: {error}") from error
+            except httpx.HTTPStatusError as error:
+                if not 500 <= error.response.status_code < 600 or attempt >= retries:
+                    raise
+            except httpx.TransportError as error:
+                if attempt >= retries:
+                    if isinstance(error, httpx.TimeoutException):
+                        raise TimeoutError("timeout") from error
+                    prefix = "connection failed" if isinstance(error, httpx.ConnectError) else "network error"
+                    raise RuntimeError(f"{prefix}: {error}") from error
+            if delay is None:
+                maximum_millis = 2 ** 64 - 1
+                raw_millis = min(maximum_millis, 200 * (2 ** attempt))
+                delay = min(maximum_millis, int(raw_millis * random.uniform(0.9, 1.1))) / 1000
+            attempt += 1
+            await asyncio.sleep(delay)
 
     def _responses_headers(self) -> dict[str, str]:
         headers = self._openai_transport_headers()

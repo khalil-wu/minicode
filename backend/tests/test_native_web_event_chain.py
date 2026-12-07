@@ -43,7 +43,11 @@ def test_source_action_priority_and_null_fields(commands, action, query):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("fails", [False, True])
 async def test_native_factory_http_completion_journal_rpc_and_cold_history(tmp_path, monkeypatch, fails):
+    from dataclasses import replace
+
     config, definition = config_and_model(lite=True)
+    if fails:
+        config = replace(config, llm=replace(config.llm, request_max_retries=0))
     commands = {"search_query": [{"q": "one"}, {"q": "two"}]}
     results = [{"type": "text_result", "url": "https://source.test/page", "title": " Actual title "},
         {"type": "future_result", "unknown": [None, 42, {"opaque": "x" * 60000}]}]
