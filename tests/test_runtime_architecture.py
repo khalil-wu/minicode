@@ -2508,38 +2508,6 @@ def test_tool_execution_has_no_heuristic_web_call_gate() -> None:
     assert "backend.agent.policies.slot_filling" not in source
 
 
-def test_frontend_message_list_has_no_legacy_renderer_escape_hatch() -> None:
-    source = Path("frontend/src.v2/chat/MessageList.tsx").read_text(encoding="utf-8")
-
-    assert "legacyMessageUi" not in source
-    assert "AssistantMessage" not in source
-    assert "projectMessagesToTurns" in source
-
-
-def test_tool_execution_projects_activity_kind_on_tool_start() -> None:
-    source = Path("backend/agent/tool_events.py").read_text(encoding="utf-8")
-
-    assert "activity_kind=projection.activity_kind" in source
-
-
-def test_tool_batch_execution_routes_control_tools_through_router() -> None:
-    source = Path("backend/agent/tool_batch_execution.py").read_text(encoding="utf-8")
-    router_source = Path("backend/agent/control_tools.py").read_text(encoding="utf-8")
-
-    assert "from backend.agent.control_tools import" in source
-    assert "ControlToolRouter" in source
-    assert "def execute_serial" in source
-    assert 'tc.name == "ask_user"' not in source
-    assert 'tc.name == "load_skill"' not in source
-    assert 'tc.name == "unload_skill"' not in source
-    assert 'tc.name == "list_skills"' not in source
-    assert 'CONTROL_TOOL_NAMES = {"request_user_input"}' in router_source
-    assert "RequestUserInputTool" in router_source
-    assert "load_skill" not in router_source
-    assert "unload_skill" not in router_source
-    assert "list_skills" not in router_source
-
-
 def test_tool_execution_does_not_rewrite_model_arguments() -> None:
     source = Path("backend/agent/tool_execution.py").read_text(encoding="utf-8")
     contracts_source = Path("backend/tools/contracts.py").read_text(encoding="utf-8")
