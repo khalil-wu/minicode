@@ -66,7 +66,16 @@ class _MemoryTool(BaseTool):
 def memory_tools_for_run(registry, memory: FileMemory | None):
     """Project builtin memory capabilities onto the run's captured preference."""
     result = registry.fork()
-    for name in ("memory_list", "memory_read", "memory_search", "memory_add_ad_hoc_note"):
+    for name in (
+        "memory_list",
+        "memory_read",
+        "memory_search",
+        "memory_add_ad_hoc_note",
+        "memories.list",
+        "memories.read",
+        "memories.search",
+        "memories.add_ad_hoc_note",
+    ):
         if isinstance(result.get_tool(name), _MemoryTool):
             result.unregister(name)
     if memory is not None:
@@ -76,7 +85,11 @@ def memory_tools_for_run(registry, memory: FileMemory | None):
 
 
 class MemoryListTool(_MemoryTool):
-    name = "memory_list"
+    name = "memories.list"
+    canonical_name = "memories.list"
+    namespace = "memories"
+    namespace_tool_name = "list"
+    policy_aliases = ("memory_list", "memories.list")
     display_label = "List memories"
     activity_kind = "fileRead"
     read_only = True
@@ -112,7 +125,11 @@ class MemoryListTool(_MemoryTool):
 
 
 class MemoryReadTool(_MemoryTool):
-    name = "memory_read"
+    name = "memories.read"
+    canonical_name = "memories.read"
+    namespace = "memories"
+    namespace_tool_name = "read"
+    policy_aliases = ("memory_read", "memories.read")
     display_label = "Read memory"
     activity_kind = "fileRead"
     read_only = True
@@ -155,7 +172,11 @@ class MemoryReadTool(_MemoryTool):
 
 
 class MemorySearchTool(_MemoryTool):
-    name = "memory_search"
+    name = "memories.search"
+    canonical_name = "memories.search"
+    namespace = "memories"
+    namespace_tool_name = "search"
+    policy_aliases = ("memory_search", "memories.search")
     display_label = "Search memories"
     activity_kind = "search"
     read_only = True
@@ -227,7 +248,11 @@ class MemorySearchTool(_MemoryTool):
 
 
 class MemoryAddAdHocNoteTool(_MemoryTool):
-    name = "memory_add_ad_hoc_note"
+    name = "memories.add_ad_hoc_note"
+    canonical_name = "memories.add_ad_hoc_note"
+    namespace = "memories"
+    namespace_tool_name = "add_ad_hoc_note"
+    policy_aliases = ("memory_add_ad_hoc_note", "memories.add_ad_hoc_note")
     display_label = "Add memory note"
     activity_kind = "fileChange"
     mutates_external_state = True

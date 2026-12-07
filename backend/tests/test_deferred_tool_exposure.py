@@ -44,6 +44,13 @@ def enabled_utility_config():
         {"features": {"sleep_tool": {"mode": "always_on"}}, "tools": {"update_plan": {"enabled": True}}}),)))
 
 
+def register_deferred_counter(registry):
+    tool = MCPToolProxy("catalog", MCPToolDef("inspect_counter", "Inspect counter contents",
+        annotations={"readOnlyHint": True}), None)
+    registry.register(tool)
+    return tool
+
+
 def search_names(result):
     assert json.loads(result.content) == result.tool_search_output
     return {tool["name"] for namespace in result.tool_search_output for tool in namespace["tools"]}
@@ -151,49 +158,16 @@ def test_search_rejects_invalid_source_limits_without_catalog_side_effects(limit
 
 
 def test_search_capable_registry_defers_optional_tools_behind_bridge(tmp_path, enabled_utility_config) -> None:
-    registry = build_tool_registry(ArtifactStore(storage_dir=tmp_path / "artifacts"), config=enabled_utility_config, include_legacy_tools=True)
-
+    registry = build_tool_registry(ArtifactStore(storage_dir=tmp_path / "artifacts"), config=enabled_utility_config)
+    optional_tool = register_deferred_counter(registry)
     direct_names = {schema["function"]["name"] for schema in registry.get_schemas(toolset_policy=SEARCH_POLICY)}
     deferred_names = {entry.name for entry in DeferredToolCatalog(registry, toolset_policy=SEARCH_POLICY).entries()}
-
-    assert "tool_search" in direct_names
-    assert {"tool_describe", "tool_call"}.isdisjoint(direct_names)
-    assert "read_artifact" in direct_names
-    assert "web_fetch" in direct_names
-    assert "web_search" in direct_names
-    assert "clock__sleep" in direct_names
-    resource_names = {"list_mcp_resources", "read_mcp_resource", "list_mcp_resource_templates"}
-    assert resource_names <= direct_names
-    assert {
-        "todo_write",
-        "preview_server",
-        "skill_search",
-    }.isdisjoint(direct_names)
-    assert {
-        "request_user_input",
-        "list_files",
-        "task",
-        "task_status",
-        "task_stop",
-        "send_message",
-    } <= direct_names
-    assert "update_plan" in direct_names
-    assert {
-        "preview_server",
-    } <= deferred_names
-    assert "clock__sleep" not in deferred_names
-    assert resource_names.isdisjoint(deferred_names)
-    assert {"todo_write", "update_plan"}.isdisjoint(deferred_names)
-    assert {"web_search", "web_fetch"}.isdisjoint(deferred_names)
-    assert "skill_search" not in deferred_names
-    assert {
-        "request_user_input",
-        "list_files",
-        "task",
-        "task_status",
-        "task_stop",
-        "send_message",
-    }.isdisjoint(deferred_names)
+    core_names = {"tool_search", "exec_command", "write_stdin", "apply_patch", "request_user_input",
+        "update_plan", "clock__sleep", "list_mcp_resources", "read_mcp_resource", "list_mcp_resource_templates"}
+    assert core_names <= direct_names
+    assert core_names.isdisjoint(deferred_names)
+    assert optional_tool.name in deferred_names
+    assert optional_tool.name not in direct_names
 
 
 def test_default_schema_budget_never_hides_core_execution_entrypoints(tmp_path) -> None:
@@ -210,16 +184,16 @@ def test_default_schema_budget_never_hides_core_execution_entrypoints(tmp_path) 
 
 
 def test_code_mode_catalog_lists_nested_tools_without_disabled_capabilities(tmp_path) -> None:
-    registry = build_tool_registry(ArtifactStore(storage_dir=tmp_path / "artifacts"), include_legacy_tools=True)
-    policy = ToolsetPolicy(code_mode_only=True, disabled_tools=frozenset({"run_command"}))
+    registry = build_tool_registry(ArtifactStore(storage_dir=tmp_path / "artifacts"))
+    policy = ToolsetPolicy(code_mode_only=True, disabled_tools=frozenset({"exec_command"}))
     schemas = registry.get_schemas(toolset_policy=policy)
     names = {schema["function"]["name"] for schema in schemas}
-    tool_exec = next(schema for schema in schemas if schema["function"]["name"] == "tool_exec")
+    execution = next(schema for schema in schemas if schema["function"]["name"] == "exec")
 
-    assert "read_file" not in names
-    assert "- tools.read_file(" in tool_exec["function"]["description"]
-    assert "- tools.run_command(" not in tool_exec["function"]["description"]
-    assert "- tools.read_file(" in tool_exec["_minicode_freeform"]["description"]
+    assert "apply_patch" not in names
+    assert "tools.apply_patch(" in execution["function"]["description"]
+    assert "tools.exec_command(" not in execution["function"]["description"]
+    assert "tools.apply_patch(" in execution["_minicode_freeform"]["description"]
 
 
 def test_model_tool_modes_choose_distinct_direct_surfaces(tmp_path) -> None:
@@ -316,7 +290,8 @@ def test_schema_postprocess_preserves_common_task_words(tmp_path, enabled_utilit
     deferred_names = {entry.name for entry in DeferredToolCatalog(registry, toolset_policy=SEARCH_POLICY).entries()}
     assert {"update_plan", "todo_write"}.isdisjoint(deferred_names)
 def test_tool_search_returns_namespaces_and_activates_optional_tools(tmp_path) -> None:
-    registry = build_tool_registry(ArtifactStore(storage_dir=tmp_path / "artifacts"), include_legacy_tools=True)
+    registry = build_tool_registry(ArtifactStore(storage_dir=tmp_path / "artifacts"))
+    optional_tool = register_deferred_counter(registry)
     state = AgentState(user_message="activate tools")
     context = ToolExecutionContext(
         permission=PermissionContext(),
@@ -325,16 +300,19 @@ def test_tool_search_returns_namespaces_and_activates_optional_tools(tmp_path) -
 
     search_result = asyncio.run(
         ToolSearchTool(registry).execute(
-            {"query": "preview_server", "limit": 1},
+            {"query": "inspect_counter", "limit": 1},
             context=context,
         )
     )
     selected_names = search_names(search_result)
 
-    assert selected_names == {"preview_server"}
-    assert state.loaded_deferred_tools == selected_names
+    assert selected_names == {"inspect_counter"}
+    assert state.loaded_deferred_tools == {optional_tool.name}
 
-    active_policy = ToolsetPolicy.from_iterables(enabled_tools=state.loaded_deferred_tools, supports_search_tool=True)
+    active_policy = ToolsetPolicy.from_iterables(
+        enabled_tools=[registry.get_tool_spec(name).policy_identity for name in state.loaded_deferred_tools],
+        supports_search_tool=True,
+    )
     direct_names = {
         schema["function"]["name"]
         for schema in registry.get_schemas(toolset_policy=active_policy)
@@ -346,29 +324,30 @@ def test_tool_search_returns_namespaces_and_activates_optional_tools(tmp_path) -
             toolset_policy=active_policy,
         ).entries()
     }
-    assert selected_names <= direct_names
+    assert optional_tool.name in direct_names
     # Source retains loaded definitions in the searchable catalog.
-    assert selected_names <= deferred_names
+    assert optional_tool.name in deferred_names
 
     repeated = asyncio.run(
         ToolSearchTool(registry).execute(
-            {"query": "preview_server", "limit": 1},
+            {"query": "inspect_counter", "limit": 1},
             context=context,
         )
     )
     assert search_names(repeated) == selected_names
-    assert state.loaded_deferred_tools == selected_names
+    assert state.loaded_deferred_tools == {optional_tool.name}
 
 
 def test_deferred_keyword_search_returns_source_namespace_definitions(tmp_path) -> None:
-    registry = build_tool_registry(ArtifactStore(storage_dir=tmp_path / "artifacts"), include_legacy_tools=True)
+    registry = build_tool_registry(ArtifactStore(storage_dir=tmp_path / "artifacts"))
+    optional_tool = register_deferred_counter(registry)
 
     schema_result = asyncio.run(
-        ToolSearchTool(registry).execute({"query": "preview dev server", "limit": 1})
+        ToolSearchTool(registry).execute({"query": "inspect counter contents", "limit": 1})
     )
-    assert search_names(schema_result) == {"preview_server"}
+    assert search_names(schema_result) == {"inspect_counter"}
     namespace = schema_result.tool_search_output[0]
-    assert namespace["type"] == "namespace" and namespace["name"] == "functions"
+    assert namespace["type"] == "namespace" and namespace["name"] == optional_tool.model_namespace
     assert namespace["tools"][0]["type"] == "function"
     assert namespace["tools"][0]["defer_loading"] is True
 
@@ -383,12 +362,12 @@ def test_tool_search_does_not_return_core_tools(tmp_path) -> None:
 
     result = asyncio.run(
         ToolSearchTool(registry).execute(
-            {"query": "read_file"},
+            {"query": "apply_patch"},
             context=context,
         )
     )
-    assert "read_file" not in search_names(result)
-    assert "read_file" not in state.loaded_deferred_tools
+    assert "apply_patch" not in search_names(result)
+    assert "apply_patch" not in state.loaded_deferred_tools
     assert state.loaded_deferred_tools == search_names(result)
 
 
@@ -532,30 +511,6 @@ def test_source_guidance_has_no_synthetic_available_tools_directory(tmp_path) ->
     assert "available-deferred-tools" not in state.runtime_guidance
 
 
-def test_coordination_tools_are_direct_not_deferred(tmp_path) -> None:
-    registry = build_tool_registry(ArtifactStore(storage_dir=tmp_path / "artifacts"), include_legacy_tools=True)
-
-    direct_names = {schema["function"]["name"] for schema in registry.get_schemas()}
-    default_names = {entry.name for entry in DeferredToolCatalog(registry).entries()}
-    coordination_names = {
-        entry.name for entry in DeferredToolCatalog(registry, scope="coordination").entries()
-    }
-
-    coordination_tools = {
-        "message_list",
-        "task_create",
-        "task_list",
-        "task_get",
-        "task_update",
-        "task_output",
-        "team_create",
-        "team_list",
-        "team_delete",
-    }
-    assert coordination_tools <= direct_names
-    assert coordination_tools.isdisjoint(default_names)
-    assert coordination_names == set()
-
 
 def test_deferred_catalog_respects_its_scope_without_prompt_directory(tmp_path) -> None:
     registry = build_tool_registry(ArtifactStore(storage_dir=tmp_path / "artifacts"))
@@ -670,28 +625,18 @@ def test_subagent_deferred_catalog_filters_denied_parent_tools() -> None:
 
 
 def test_enabled_toolsets_is_a_whitelist_that_can_exclude_by_omission(tmp_path, enabled_utility_config) -> None:
-    """Naming concrete groups must mean "only these groups".
-
-    ``exposure == "core"`` used to be visible whenever the ``core`` *toolset* was
-    enabled, regardless of the tool's own group, so selecting ``{"core"}`` still
-    exposed run_command/monitor/update_plan (``default``), the agent group and
-    read_artifact (``artifact``) — a caller could never exclude a group by
-    leaving it out. The default selection is the ``*`` sentinel so plugins that
-    register their own group stay visible without enumerating groups here.
-    """
-    registry = build_tool_registry(ArtifactStore(storage_dir=tmp_path / "artifacts"), config=enabled_utility_config, include_legacy_tools=True)
-    specs = [registry.get_tool_spec(name) for name in registry._tools]
-
-    default_visible = {s.name for s in specs if ToolsetPolicy.default().is_directly_visible(s)}
-    assert {"run_command", "read_artifact", "send_message", "update_plan"} <= default_visible
+    registry = build_tool_registry(ArtifactStore(storage_dir=tmp_path / "artifacts"), config=enabled_utility_config)
+    specs = [registry.get_tool_spec(name) for name in registry.list_tools()]
+    default_visible = {spec.name for spec in specs if ToolsetPolicy.default().is_directly_visible(spec)}
+    assert {"exec_command", "send_input", "update_plan", "apply_patch"} <= default_visible
 
     core_only = ToolsetPolicy.from_iterables(enabled_toolsets=["core"])
-    core_visible = {s.name for s in specs if core_only.is_directly_visible(s)}
-    assert {"read_file", "write_file", "grep_files"} <= core_visible
-    assert core_visible.isdisjoint({"run_command", "read_artifact", "send_message", "update_plan"})
+    core_visible = {spec.name for spec in specs if core_only.is_directly_visible(spec)}
+    assert {"apply_patch", "view_image"} <= core_visible
+    assert core_visible.isdisjoint({"exec_command", "send_input", "update_plan"})
 
     with_agent = ToolsetPolicy.from_iterables(enabled_toolsets=["core", "agent"])
-    assert "send_message" in {s.name for s in specs if with_agent.is_directly_visible(s)}
+    assert "send_input" in {spec.name for spec in specs if with_agent.is_directly_visible(spec)}
 
 
 def test_active_tool_selection_cannot_widen_session_ceiling() -> None:

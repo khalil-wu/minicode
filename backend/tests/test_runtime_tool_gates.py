@@ -78,11 +78,10 @@ def policy_for(registry, config, *, info=None, child=False, background=False, mo
         model_execution=snapshot, is_subagent=child)
 
 
-@pytest.mark.parametrize("include_legacy", [False, True])
-def test_constrained_background_factory_keeps_equivalent_code_routes_and_shell_restrictions(tmp_path, artifacts, include_legacy):
+def test_constrained_background_factory_keeps_equivalent_code_routes_and_shell_restrictions(tmp_path, artifacts):
     from backend.services.tool_registry_factory import build_tool_registry
     config = configured()
-    registry = build_tool_registry(artifacts, config=config, workspace_root=tmp_path, mcp_manager=None, include_legacy_tools=include_legacy)
+    registry = build_tool_registry(artifacts, config=config, workspace_root=tmp_path, mcp_manager=None)
     profile = build_agent_execution_profile(background=True)
     assert profile.constrained_async_surface
     policy = effective_toolset_policy(base_policy=subagent_toolset_policy(execution_profile=profile),
@@ -96,12 +95,7 @@ def test_constrained_background_factory_keeps_equivalent_code_routes_and_shell_r
     for name in ("exec", "wait", "exec_command"):
         assert toolset_policy_guard_reason(ToolCallEvent("canonical", name, {}), registry, context) == ""
     assert "unavailable" in toolset_policy_guard_reason(ToolCallEvent("canonical", "write_stdin", {}), registry, context)
-    if include_legacy:
-        for name in ("tool_exec", "tool_wait", "run_command"):
-            assert toolset_policy_guard_reason(ToolCallEvent("legacy", name, {}), registry, context) == ""
-        assert "unavailable" in toolset_policy_guard_reason(ToolCallEvent("legacy", "monitor", {}), registry, context)
-    else:
-        assert not {"task", "run_command", "monitor"}.intersection(registry.list_tools())
+    assert not {"task", "run_command", "monitor"}.intersection(registry.list_tools())
 
 
 @pytest.mark.parametrize("child", [False, True])
@@ -357,7 +351,7 @@ def test_role_memory_disable_is_canonical_and_survives_inheritance(tmp_path, key
     from backend.tools.memory_tools import MemoryReadTool
     registry = ToolRegistry()
     registry.register(MemoryReadTool(FileMemory(tmp_path / "memory")))
-    assert role_tool_denials({"features": resumed.feature_flags.flags}, registry) == ["memory_read"]
+    assert role_tool_denials({"features": resumed.feature_flags.flags}, registry) == ["memories.read"]
 
 
 @pytest.mark.asyncio
@@ -425,6 +419,7 @@ async def test_runtime_inspect_and_workspace_switch_publish_the_same_fresh_scope
         _mcp_registry_version_snapshot=0, _extension_runtime_states={}, provider="custom", selected_model=on.llm.model,
         _model_runtime_for_conversation=lambda _: None, skill_manager=None,
         _provider_capabilities_payload=lambda _: {}, _runtime_permission_payload=lambda: {},
+        _projected_runtime_permission_payload=lambda _: ({}, {}),
         command_registry=SimpleNamespace(list_extension_slash_commands=lambda **_: []))
     session._llm_selection_payload = lambda **_: llm_model_updated_payload(
         provider=session.provider, selected_model=session.selected_model,

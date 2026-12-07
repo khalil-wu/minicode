@@ -489,7 +489,7 @@ def role_tool_denials(overrides: dict[str, Any], registry: Any) -> list[str]:
         spec = registry.get_tool_spec(name)
         owner = registry.get_tool_owner(name) or ""
         if ((disabled.get("shell_tool") is False and (spec.capability.startswith("shell.") or name == "monitor"))
-            or (disabled.get("memories") is False and (spec.toolset == "memory" or spec.capability.startswith("memory.") or name.startswith("memory_")))
+            or (disabled.get("memories") is False and (spec.toolset == "memory" or spec.namespace == "memories" or spec.capability.startswith("memory.") or name.startswith(("memory_", "memories."))))
             or (disabled.get("request_permissions_tool") is False and name == "request_permissions")
             or (disabled.get("plugins") is False and (owner.startswith("plugin:") or owner.startswith("mcp:plugin:")))
             or (disabled.get("apps") is False and (spec.toolset == "apps" or owner.startswith("app:") or owner.startswith("mcp:codex_apps")))):

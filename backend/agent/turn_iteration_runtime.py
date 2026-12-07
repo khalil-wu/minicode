@@ -491,12 +491,6 @@ class TurnIterationRuntime:
         if not active_policy.code_mode_only and (mcp_manager is None or not mcp_manager.has_enabled_servers()):
             active_policy = active_policy.with_disabled_tools({"list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource"})
         permission_decisions: dict[str, Any] = {}
-        from backend.mcp.cua_selection import cua_owns_default_browser_catalog
-
-        if cua_owns_default_browser_catalog(self.tool_registry, requested_policy=requested_policy,
-                active_policy=active_policy, permission_checker=self.permission_checker,
-                permission_context=self.tool_context.permission, permission_decisions=permission_decisions):
-            active_policy = active_policy.with_disabled_tools({"browser_control"})
         # The execution boundary reads the policy from metadata as well as
         # the schema builder.  Publish the *final* policy after deferred tools
         # have been activated; writing the pre-activation value here would let
