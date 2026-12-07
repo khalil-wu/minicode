@@ -2430,8 +2430,6 @@
   "图像菜单": "Image menu",
   "图像网址": "Image address",
   "创建与清理": "Creation and cleanup",
-  "为编辑创建工作树": "Create worktrees for edits",
-  "MiniCode 可按需创建工作树，将它的编辑与你的编辑分开。": "MiniCode can create a worktree as needed to keep its edits separate from yours.",
   "需要时询问": "Ask when needed",
   "始终允许": "Always allow",
   "工作区有未提交更改时允许": "Allow when checkout is dirty",

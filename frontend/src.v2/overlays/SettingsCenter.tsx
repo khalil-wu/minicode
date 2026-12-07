@@ -980,7 +980,7 @@ export const SettingsCenter = memo(function SettingsCenter({ withGlobalRail = fa
               {tab === "config" && <ConfigTab active={settingsOpen && tab === activeTab} />}
               {tab === "hooks" && <HooksTab active={settingsOpen && tab === activeTab} toolbarHost={toolbarHost} />}
               {tab === "storage" && <StorageTab active={settingsOpen && tab === activeTab} />}
-              {tab === "worktrees" && <WorktreesTab active={settingsOpen && tab === activeTab} searchTarget={searchTarget?.tab === "worktrees" ? searchTarget.sourceTitle ?? searchTarget.title : undefined} />}
+              {tab === "worktrees" && <WorktreesTab active={settingsOpen && tab === activeTab} />}
               {tab === "personalization" && <PersonalizationTab active={settingsOpen && tab === activeTab} />}
               {tab === "shortcuts" && <ShortcutsTab active={settingsOpen && tab === activeTab} toolbarHost={toolbarHost} searchTarget={searchTarget?.tab === "shortcuts" ? searchTarget.title : undefined} />}
               {tab === "general" && (
