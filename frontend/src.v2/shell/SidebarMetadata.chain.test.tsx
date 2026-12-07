@@ -33,6 +33,7 @@ beforeEach(() => {
   revision = 0;
   send.mockClear();
   localStorage.removeItem("minicode.sidebar.conversations.state");
+  localStorage.removeItem("minicode.sidebar.organizeMode");
   useAppStore.setState({ conversationId: "reader", workingDirectory: "C:/B", appMode: "cowork", draft: "Original reader draft",
     messages: [], conversations: [], conversationMessages: {}, isConnected: false, isStreaming: false, conversationStreaming: {},
     pendingConversationSwitchId: null, pendingConversationCreateId: null, conversationInventoryInstanceId: null, conversationInventoryRevision: 0,
@@ -120,7 +121,9 @@ it("moves the pinned task to a real project then removes membership while preser
   expect(useAppStore.getState().conversations.find(item => item.id === "task")?.executionCwd).toBe("C:/A");
   menuFor(target);
   fireEvent.click(screen.getByRole("menuitem", { name: "项目", exact: true }));
-  fireEvent.click(screen.getByRole("menuitem", { name: "从 B 移出", exact: true }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "从“B”中移除", exact: true }));
+  await waitFor(() => expect(send).toHaveBeenCalledWith({ type: "conversation.project.set", conversation_id: "task", project_id: "" },
+    "conversation.project.set", expect.anything()));
   publish({ revision: 4, project_id: "" });
   expect(within(target).queryByText("Actual task")).toBeNull();
   expect(within(screen.getByRole("region", { name: "最近" })).getByText("Actual task")).toBeTruthy();
@@ -130,6 +133,7 @@ it("moves the pinned task to a real project then removes membership while preser
 });
 
 it.each(["pinned", "recent", "project"] as const)("uses the same legacy named-project membership in the %s occurrence instead of its execution folder", async occurrence => {
+  if (occurrence === "recent") localStorage.setItem("minicode.sidebar.organizeMode", "list");
   useAppStore.setState({ recentWorkspaces: [
     { path: "C:/A", name: "Project A", projectType: "project", lastOpened: 1, named: true, sourceFolders: ["C:/source-a", "C:/second-a"] },
     { path: "C:/B", name: "Project B", projectType: "project", lastOpened: 2, named: true, sourceFolders: ["C:/B"] },
@@ -139,7 +143,7 @@ it.each(["pinned", "recent", "project"] as const)("uses the same legacy named-pr
   show();
   menuFor(screen.getByRole("region", { name: occurrence === "pinned" ? "已固定" : occurrence === "recent" ? "最近" : "工作区 Project A" }));
   fireEvent.click(screen.getByRole("menuitem", { name: "项目", exact: true }));
-  expect(screen.getByRole("menuitem", { name: "从 Project A 移出", exact: true })).toBeTruthy();
+  expect(screen.getByRole("menuitem", { name: "从“Project A”中移除", exact: true })).toBeTruthy();
   expect(screen.queryByRole("menuitem", { name: "Project A", exact: true })).toBeNull();
   expect(screen.queryByRole("menuitem", { name: /worktrees|source-a/ })).toBeNull();
   fireEvent.click(screen.getByRole("menuitem", { name: "Project B", exact: true }));
@@ -162,7 +166,7 @@ it("keeps explicit removal from a named project authoritative even when its old 
   fireEvent.click(screen.getByRole("menuitem", { name: "项目", exact: true }));
   expect(screen.getByRole("menuitem", { name: "Project A", exact: true })).toBeTruthy();
   expect(screen.getByRole("menuitem", { name: "Project B", exact: true })).toBeTruthy();
-  expect(screen.queryByRole("menuitem", { name: /^从 / })).toBeNull();
+  expect(screen.queryByRole("menuitem", { name: /^从“/ })).toBeNull();
   expect(send).not.toHaveBeenCalled();
 });
 
@@ -180,6 +184,7 @@ it("opens a background conversation's real context menu at the pointer without s
 });
 
 it.each([{ key: "ContextMenu" }, { key: "F10", shiftKey: true }])("opens the row menu with $key and restores that occurrence on Escape", async shortcut => {
+  localStorage.setItem("minicode.sidebar.organizeMode", "list");
   show();
   const row = within(screen.getByRole("region", { name: "最近" })).getByRole("button", { name: "Actual task", exact: true });
   row.focus();

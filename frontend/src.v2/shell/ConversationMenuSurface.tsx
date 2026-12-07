@@ -29,7 +29,19 @@ export const ConversationMenuSurface = ({
   const currentProjectName = currentProject
     ? (projectOptions.find((project) => project.id === currentProject)?.name ?? currentProject)
     : "";
-  const hasProjectSection = !archived && (otherProjects.length > 0 || Boolean(currentProject));
+  const projectItems = [
+    ...otherProjects.map((project) => ({
+      label: project.name,
+      icon: threadMenuIcon("project-target"),
+      onClick: () => onProjectChange(project.id),
+    })),
+    ...(currentProject && otherProjects.length > 0 ? [{ label: "", separator: true }] : []),
+    ...(currentProject ? [{
+      label: isEn ? `Remove from ${currentProjectName}` : `从“${currentProjectName}”中移除`,
+      icon: threadMenuIcon("remove-project"),
+      onClick: () => onProjectChange(""),
+    }] : []),
+  ];
   useEffect(() => {
     document.getElementById(menuId)?.querySelector<HTMLButtonElement>('button[role="menuitem"]')?.focus();
   }, [menuId]);
@@ -58,6 +70,11 @@ export const ConversationMenuSurface = ({
           shortcut: threadMenuShortcut(shortcutBindings.openThreadInNewWindow, "", "W"),
           onClick: () => void openThreadWindow(conversationId),
         }] : []),
+        ...(projectItems.length > 0 ? [{
+          label: isEn ? "Project" : "项目",
+          icon: threadMenuIcon("project"),
+          submenu: projectItems,
+        }] : []),
         ...(onFork ? [{
           label: isEn ? "Fork chat" : "创建聊天分叉",
           icon: <GitBranch size={14} aria-hidden="true" />,
@@ -78,23 +95,5 @@ export const ConversationMenuSurface = ({
         danger: true,
         onClick: onDelete,
       }] : []),
-      ...(hasProjectSection ? [
-        { label: "", separator: true },
-        ...(currentProjectName ? [{ label: currentProjectName, sectionHeader: true }] : []),
-        ...(otherProjects.length > 0 ? [{
-          label: isEn ? "Move to project" : "移至项目",
-          icon: threadMenuIcon("project"),
-          submenu: otherProjects.map((project) => ({
-            label: project.name,
-            icon: threadMenuIcon("project-target"),
-            onClick: () => onProjectChange(project.id),
-          })),
-        }] : []),
-        ...(currentProject ? [{
-          label: isEn ? `Remove from "${currentProjectName}"` : `从“${currentProjectName}”中移除`,
-          icon: threadMenuIcon("remove-project"),
-          onClick: () => onProjectChange(""),
-        }] : []),
-      ] : []),
     ]} />;
 };
