@@ -28,7 +28,7 @@ beforeEach(() => {
   mocks.confirm.mockResolvedValue(true);
   mocks.inventory.mockResolvedValue([]);
   useAppStore.setState({ conversationId: "A", pendingConversationSwitchId: null, workingDirectory: "C:/A", sideChatOpen: false, activeSideChatId: null, sideChats: {}, appMode: "code",
-    rightPanelOpen: false, commandPaletteOpen: false, isStreaming: true, isConnected: true,
+    rightPanelOpen: false, commandPaletteOpen: false, isStreaming: true, conversationStreaming: {}, isConnected: true,
     shortcutBindings: structuredClone(DEFAULT_SHORTCUT_BINDINGS), scheduledTasks: [],
     conversations: [{ id: "A", title: "Chat A", workspaceRoot: "C:/A", updatedAt: "today" }, { id: "B", title: "Chat B", workspaceRoot: "C:/B", updatedAt: "today" }],
     messages: [{ id: "a-user", role: "user", content: "Inspect project A", timestamp: 1 }],
@@ -147,7 +147,7 @@ it("copies the source deeplink and working directory through the Copy submenu", 
 });
 
 it("creates a chat on the current checkout and activates it from the canonical switched event", async () => {
-  useAppStore.setState({ activeConversationDraftId: null, pendingConversationCreateId: null });
+  useAppStore.setState({ activeConversationDraftId: null, pendingConversationCreateId: null, isStreaming: false });
   let finish!: (result: ServerEvent) => void;
   mocks.send.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
   render(<ChatActionsButton />); open();
