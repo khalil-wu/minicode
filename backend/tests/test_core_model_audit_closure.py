@@ -31,6 +31,59 @@ from backend.tools.registry import ToolRegistry
 PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="
 
 
+@pytest.mark.asyncio
+async def test_terra_source_context_and_admission_metadata_reach_runtime_and_responses():
+    import hashlib
+
+    from backend.agent.codex_prompts import codex_model_instructions
+    from backend.agent.prompting import split_sys_prompt_prefix
+
+    template_sha = "35bd51b5f577cb7b24cd5f4629e49e37cb724ab57754ce6f8f202001635bab8a"
+    runtime = ModelRuntime(provider_configs={"owned": {
+        "api": "openai-responses", "base_url": "https://source-audit.invalid/v1", "api_key": "offline",
+        "models": [{"id": "gpt-6.1-terra"}],
+    }})
+    model = runtime.get_model("owned", "gpt-6.1-terra")
+    assert model.source_model_metadata is not None
+    assert model.truncation_policy == {"mode": "tokens", "limit": 10000}
+    assert model.supports_image_detail_original is True
+    assert model.supports_search_tool is True
+    assert model.comp_hash == "3000"
+    assert model.extra["node_repl_auto_review_required"] is True
+    assert model.extra["multi_agent_version"] == "v2"
+    assert model.extra["multi_agent_reasoning_effort"] == "xhigh"
+    assert model.extra["supports_reasoning_effort_updates"] is True
+    assert model.extra["use_responses_lite"] is True
+    assert hashlib.sha256(codex_model_instructions("gpt-6.1-terra").encode()).hexdigest() == template_sha
+
+    adapter = build_provider_adapter("owned", "gpt-6.1-terra", model_runtime=runtime)
+    context = ContextBuilder(llm=adapter)
+    state = AgentState(user_message="Inspect the source")
+    state.prompt_context["update_plan_enabled"] = True
+    await context.start_turn(state.user_message, state)
+    messages = await context.build(state)
+    stable = split_sys_prompt_prefix(messages[0].content).stable_prefix
+    assert hashlib.sha256(stable.encode()).hexdigest() == template_sha
+    captured = []
+
+    async def respond(request):
+        captured.append(json.loads(request.content))
+        event = {"type": "response.completed", "response": {
+            "id": "source-terra", "status": "completed", "output": [],
+            "usage": {"input_tokens": 1, "output_tokens": 0},
+        }}
+        return httpx.Response(200, headers={"content-type": "text/event-stream"},
+            text="data: " + json.dumps(event) + "\n\n")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        adapter._http_client = client
+        events = [event async for event in adapter.stream_chat(messages, [])]
+        assert any(event.type == StreamEventType.DONE for event in events)
+    wire_prefix = split_sys_prompt_prefix(captured[0]["instructions"]).stable_prefix
+    assert hashlib.sha256(wire_prefix.encode()).hexdigest() == template_sha
+    await adapter.aclose()
+
+
 class Model(LLMAdapter):
     def __init__(self, mode="normal", model="audit-model", window=100000):
         self.mode, self._model, self._small_fast_model = mode, model, model

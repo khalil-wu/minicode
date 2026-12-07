@@ -1,5 +1,5 @@
 {
-  "reference_commit": "970111f6cb62cc02fe36a82ea7d71b37a2889c97",
+  "reference_commit": "37103d7f01e82162472c6fba7b4088d5a1303321",
   "source_file": "codex-rs/models-manager/models.json",
   "models": {
     "gpt-6-astra": {
@@ -14,6 +14,17 @@
       "use_responses_lite": true
     },
     "gpt-6.1-sol": {
+      "model_specialty": null,
+      "node_repl_auto_review_required": true,
+      "node_repl_disabled": false,
+      "guardian": null,
+      "auto_review_model_override": null,
+      "multi_agent_version": "v2",
+      "multi_agent_reasoning_effort": "xhigh",
+      "supports_reasoning_effort_updates": true,
+      "use_responses_lite": true
+    },
+    "gpt-6.1-terra": {
       "model_specialty": null,
       "node_repl_auto_review_required": true,
       "node_repl_disabled": false,
