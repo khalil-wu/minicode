@@ -82,23 +82,23 @@ it("keeps the conditional directory Reset without changing stored terminal prefe
 it("renders native task power on supported platforms and menu bar availability only on macOS", () => {
   fixture.platform = "darwin";
   const view = render(<GeneralTab />);
-  fireEvent.click(screen.getByRole("switch", { name: "在菜单栏中显示 MiniCode" }));
+  fireEvent.click(screen.getByRole("switch", { name: "在菜单栏中显示" }));
   fireEvent.click(screen.getByRole("switch", { name: "运行时防止系统休眠" }));
   expect(fixture.update.mock.calls).toEqual([[{ macMenuBarEnabled: false }], [{ preventSleepWhileRunning: true }]]);
   fixture.platform = "win32";
   view.rerender(<GeneralTab />);
-  expect(screen.queryByRole("switch", { name: "在菜单栏中显示 MiniCode" })).toBeNull();
+  expect(screen.queryByRole("switch", { name: "在菜单栏中显示" })).toBeNull();
   expect(screen.queryByRole("switch", { name: "运行时防止系统休眠" })).toBeNull();
   expect(useAppStore.getState().draft).toBe("Original unsent draft");
 });
 
 it("describes the actual inverse follow-up shortcut for the selected send behavior", () => {
   const view = render(<GeneralTab />);
-  expect(screen.getByText(/按 Ctrl\+⏎ 可对单条消息执行相反行为/)).toBeTruthy();
+  expect(screen.getByText(/按 Ctrl\+⏎ 可对单条消息执行相反操作/)).toBeTruthy();
   act(() => useAppStore.setState({ sendShortcut: "mod-enter" }));
   view.rerender(<GeneralTab />);
-  expect(screen.getByText(/按 Ctrl\+Shift\+⏎ 可对单条消息执行相反行为/)).toBeTruthy();
-  expect(screen.getByText("在新聊天中以完整视图打开内容标签页。")).toBeTruthy();
+  expect(screen.getByText(/按 Ctrl\+Shift\+⏎ 可对单条消息执行相反操作/)).toBeTruthy();
+  expect(screen.getByText("在新聊天中以完整视图打开内容标签页")).toBeTruthy();
 });
 
 it("writes full-view and Toys preferences without changing Popout preferences or firing a celebration", () => {
@@ -113,7 +113,7 @@ it("writes full-view and Toys preferences without changing Popout preferences or
 it("writes composer behaviors through the desktop owner without changing the local draft before confirmation", () => {
   render(<GeneralTab />);
   fireEvent.click(screen.getByRole("button", { name: /^发送消息，当前：/ }));
-  fireEvent.click(screen.getByRole("option", { name: "总是使用 Ctrl + Enter" }));
+  fireEvent.click(screen.getByRole("option", { name: "始终按 Ctrl + Enter" }));
   expect(fixture.update).toHaveBeenLastCalledWith({ sendShortcut: "mod-enter" });
   fireEvent.click(screen.getByRole("radio", { name: "引导" }));
   expect(fixture.update).toHaveBeenLastCalledWith({ followUpBehavior: "steer" });

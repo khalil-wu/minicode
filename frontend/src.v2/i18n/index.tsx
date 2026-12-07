@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
-import { createIntl, createIntlCache, type IntlShape, type MessageDescriptor } from "react-intl";
+import { createIntl, createIntlCache, type IntlShape, type MessageDescriptor, type PrimitiveType } from "react-intl";
 import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
 import coreEn from "./en.json";
 import coreZh from "./zh-CN.json";
@@ -134,6 +134,7 @@ const en = { ...coreEn, ...desktopEn, ...processEn, ...rootEn, ...guardianEn, ..
 const zh = { ...coreZh, ...desktopZh, ...processZh, ...rootZh, ...guardianZh, ...connectionsZh, ...appearanceZh, ...gitZh, ...navigationZh, ...projectsZh, ...goalsZh, ...localEnvironmentsZh, ...petsZh, ...pluginMarketplacesZh, ...generalExtraZh, ...appearanceSourceZh, ...voiceZh, ...computerUseZh, ...configurationZh, ...automationsZh, ...filesZh, ...alignmentZh, ...personalizationZh, ...appshotsZh, ...browserUseZh, ...shortcutsZh };
 export type TranslationKey = keyof typeof en;
 export type TranslationValues = Record<string, string | number>;
+export type RichTranslationValues = Record<string, ReactNode | PrimitiveType | ((chunks: ReactNode[]) => ReactNode)>;
 export type Translate = (key: TranslationKey, values?: TranslationValues) => string;
 const messages: Record<Locale, Record<TranslationKey, string>> = { "en-US": en, "zh-CN": zh };
 const aliases: Readonly<Record<string, string>> = sourceAliases;
@@ -150,6 +151,10 @@ function getFormatter(locale: Locale, catalog = getCachedLocaleMessages(locale) 
 }
 
 export function formatSourceMessage(locale: Locale, descriptor: MessageDescriptor, values?: TranslationValues, catalog?: LocaleMessages): string {
+  return getFormatter(locale, catalog).formatMessage({ ...descriptor, defaultMessage: descriptor.defaultMessage ?? defaults[String(descriptor.id)] }, values);
+}
+
+export function formatSourceRichMessage(locale: Locale, descriptor: MessageDescriptor, values?: RichTranslationValues, catalog?: LocaleMessages): ReactNode {
   return getFormatter(locale, catalog).formatMessage({ ...descriptor, defaultMessage: descriptor.defaultMessage ?? defaults[String(descriptor.id)] }, values);
 }
 
@@ -181,7 +186,8 @@ export function translate(locale: Locale, key: TranslationKey, values?: Translat
 
 function localeValue(locale: Locale, catalog?: LocaleMessages) {
   return { locale, t: ((key, values) => translate(locale, key, values)) as Translate,
-    formatMessage: (descriptor: MessageDescriptor, values?: TranslationValues) => formatSourceMessage(locale, descriptor, values, catalog) };
+    formatMessage: (descriptor: MessageDescriptor, values?: TranslationValues) => formatSourceMessage(locale, descriptor, values, catalog),
+    formatRichMessage: (descriptor: MessageDescriptor, values?: RichTranslationValues) => formatSourceRichMessage(locale, descriptor, values, catalog) };
 }
 
 // Standalone components retain the project's authored Chinese copy. The app always

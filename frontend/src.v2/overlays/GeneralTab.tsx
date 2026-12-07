@@ -23,15 +23,15 @@ import { setPluginsFeatureEnabled, usePluginsFeature } from "../hooks/usePlugins
 import { openFeedbackDiagnosticsModal } from "../lib/feedback-diagnostics-navigation";
 
 const SEND_SHORTCUT_CHOICES = [
-  { id: "enter", label: "按 Enter 键", title: "按 Enter 发送，Shift + Enter 换行" },
-  { id: "cmdIfMultiline", label: "{modifierSymbol} + Enter 用于多行提示", title: "单行按 Enter 发送，多行按 Ctrl/Cmd + Enter 发送" },
-  { id: "mod-enter", label: "总是使用 {modifierSymbol} + Enter", title: "按 Ctrl/Cmd + Enter 发送，Enter 换行" },
- ] as const satisfies readonly { id: SendShortcut; label: TranslationKey; title: TranslationKey }[];
+  { id: "enter", messageId: "settings.general.enterBehavior.enter" },
+  { id: "cmdIfMultiline", messageId: "settings.general.enterBehavior.cmdIfMultiline" },
+  { id: "mod-enter", messageId: "settings.general.enterBehavior.cmdAlways" },
+] as const satisfies readonly { id: SendShortcut; messageId: string }[];
 
 const FOLLOW_UP_CHOICES = [
-  { id: "queue", label: "排队", title: "当前任务结束后再处理新消息" },
-  { id: "steer", label: "引导", title: "把新消息立即加入当前任务" },
- ] as const satisfies readonly { id: FollowUpBehavior; label: TranslationKey; title: TranslationKey }[];
+  { id: "queue", label: "排队", messageId: "settings.general.followUpQueueMode.queue" },
+  { id: "steer", label: "引导", messageId: "settings.general.followUpQueueMode.interrupt" },
+ ] as const satisfies readonly { id: FollowUpBehavior; label: TranslationKey; messageId: string }[];
 
 const TERMINAL_LOCATION_CHOICES = [
   { id: "bottom", label: "底部" },
@@ -44,11 +44,11 @@ type AgentEnvChoice = "windows-native" | "wsl";
 const SegmentedPreference = <T extends string,>({ label, value, choices, onSelect, disabled = false }: {
   label: string;
   value: T;
-  choices: readonly { id: T; label: TranslationKey; title?: TranslationKey }[];
+  choices: readonly { id: T; label: TranslationKey; title?: TranslationKey; messageId?: string }[];
   onSelect: (value: T) => void;
   disabled?: boolean;
 }) => {
-  const { t } = useI18n();
+  const { t, formatMessage } = useI18n();
   return <div className="settings-segmented settings-general-segmented" role="radiogroup" aria-label={label}
     onKeyDown={event => {
       if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
@@ -63,7 +63,7 @@ const SegmentedPreference = <T extends string,>({ label, value, choices, onSelec
     {choices.map(choice => <button key={choice.id} type="button" role="radio" className="settings-segment"
       title={choice.title && t(choice.title)} data-value={choice.id} data-active={value === choice.id} disabled={disabled}
       aria-checked={value === choice.id} tabIndex={value === choice.id ? 0 : -1}
-      onClick={() => onSelect(choice.id)}>{t(choice.label)}</button>)}
+      onClick={() => onSelect(choice.id)}>{choice.messageId ? formatMessage({ id: choice.messageId }) : t(choice.label)}</button>)}
   </div>;
 };
 
@@ -74,8 +74,7 @@ export const GeneralTab = ({
   active?: boolean;
   onOpenLicenses?: () => void;
 }) => {
-  const { t, locale } = useI18n();
-  const isEn = locale === "en-US";
+  const { formatMessage } = useI18n();
   const localSendShortcut = useAppStore((s) => s.sendShortcut);
   const setSendShortcut = useAppStore((s) => s.setSendShortcut);
   const localFollowUpBehavior = useAppStore((s) => s.followUpBehavior);
@@ -90,20 +89,20 @@ export const GeneralTab = ({
   return (
     <div className="settings-general-groups">
       {isDesktop() && <DesktopGeneralPreferences active={active} onOpenLicenses={onOpenLicenses} />}
-      <SettingsGroup title={t("编辑器")}>
+      <SettingsGroup title={formatMessage({ id: "settings.general.composer.groupTitle" })}>
         <PlainTextComposerPreference />
         {isDesktop() && <ComposerContextUsagePreference />}
-        <SettingsRow title={isEn ? "Send message" : "发送消息"} description={t("选择按 Enter 时是发送提示词还是换行")}>
-          <SelectMenu ariaLabel={isEn ? "Send message" : "发送消息"} className="settings-select settings-select-regular" align="end" value={sendShortcut}
+        <SettingsRow title={formatMessage({ id: "settings.keyboardShortcuts.send.enterBehavior" })} description={formatMessage({ id: "settings.general.enterBehavior.description.v2" })}>
+          <SelectMenu ariaLabel={formatMessage({ id: "settings.keyboardShortcuts.send.enterBehavior" })} className="settings-select settings-select-regular" align="end" value={sendShortcut}
             disabled={composerPreferencesDisabled} onValueChange={(value) => {
               if (desktopPreferences) void update({ sendShortcut: value as SendShortcut });
               else setSendShortcut(value as SendShortcut);
             }}>
-            {SEND_SHORTCUT_CHOICES.map(choice => <option key={choice.id} value={choice.id} title={t(choice.title)}>{t(choice.label, { modifierSymbol })}</option>)}
+            {SEND_SHORTCUT_CHOICES.map(choice => <option key={choice.id} value={choice.id}>{formatMessage({ id: choice.messageId }, { modifierSymbol })}</option>)}
           </SelectMenu>
         </SettingsRow>
-        <SettingsRow title={t("后续消息处理方式")} description={t("MiniCode 运行时将后续消息排队，或引导当前任务。按 {invertFollowUpShortcutLabel} 可对单条消息执行相反行为。", { invertFollowUpShortcutLabel })}>
-          <SegmentedPreference label={t("后续消息处理方式")} value={followUpBehavior} choices={FOLLOW_UP_CHOICES}
+        <SettingsRow title={formatMessage({ id: "settings.general.followUpQueueMode.label" })} description={formatMessage({ id: "settings.general.followUpQueueMode.description" }, { appName: "MiniCode", invertFollowUpShortcutLabel })}>
+          <SegmentedPreference label={formatMessage({ id: "settings.general.followUpQueueMode.label" })} value={followUpBehavior} choices={FOLLOW_UP_CHOICES}
             onSelect={(value) => {
               if (desktopPreferences) void update({ followUpBehavior: value });
               else setFollowUpBehavior(value);
@@ -130,23 +129,23 @@ const SettingsGroup = ({ title, children }: { title: string; children: ReactNode
 );
 
 const ComposerContextUsagePreference = () => {
-  const { t } = useI18n();
+  const { formatMessage } = useI18n();
   const { preferences, update } = useDesktopPreferences();
   if (!preferences) return null;
-  return <SettingsRow title={t("显示上下文窗口使用情况")} description="">
-    <button type="button" className="settings-toggle" role="switch" aria-label={t("显示上下文窗口使用情况")}
+  return <SettingsRow title={formatMessage({ id: "settings.general.contextUsageIndicator.label" })} description={formatMessage({ id: "settings.composer.contextUsage.help" })}>
+    <button type="button" className="settings-toggle" role="switch" aria-label={formatMessage({ id: "settings.general.contextUsageIndicator.ariaLabel" })}
       aria-checked={preferences.showContextWindowUsage} data-active={preferences.showContextWindowUsage}
       onClick={() => void update({ showContextWindowUsage: !preferences.showContextWindowUsage })}><span /></button>
   </SettingsRow>;
 };
 
 const PlainTextComposerPreference = () => {
-  const { t } = useI18n();
+  const { formatMessage } = useI18n();
   const plain = useAppStore(state => state.composerPlainTextMode);
   const setPlain = useAppStore(state => state.setComposerPlainTextMode);
   const [saving, setSaving] = useState(false);
-  return <SettingsRow title={t("纯文本编辑器")} description={t("编写消息时，将代码、Markdown 和链接保留为纯文本")}>
-    <button type="button" className="settings-toggle" role="switch" aria-label={t("纯文本编辑器")}
+  return <SettingsRow title={formatMessage({ id: "settings.general.composer.plainTextMode.label" })} description={formatMessage({ id: "settings.general.composer.plainTextMode.messageFormattingDescription" })}>
+    <button type="button" className="settings-toggle" role="switch" aria-label={formatMessage({ id: "settings.general.composer.plainTextMode.label" })}
       aria-checked={plain} data-active={plain} disabled={saving} onClick={async () => {
         setSaving(true);
         try { await setPlain(!plain); }
@@ -248,7 +247,7 @@ const ReasoningEffortVisibility = ({ active }: { active: boolean }) => {
 };
 
 const DesktopGeneralPreferences = ({ active, onOpenLicenses }: { active: boolean; onOpenLicenses?: () => void }) => {
-  const { t, locale, formatMessage } = useI18n();
+  const { t, locale, formatMessage, formatRichMessage } = useI18n();
   const { preferences, error, loading, update, pendingKeys, retry } = useDesktopPreferences();
   const confirmClosePending = Boolean(pendingKeys?.has("confirmBeforeClose"));
   const languagePicker = useMemo(() => {
@@ -271,19 +270,21 @@ const DesktopGeneralPreferences = ({ active, onOpenLicenses }: { active: boolean
   </div>;
   if (!preferences) return <p className="settings-page-note" role="status">{t("正在读取桌面设置…")}</p>;
   return <>
-    <SettingsGroup title={t("权限")}>
-      <SettingsRow title={t("默认权限")} description={t("默认情况下，MiniCode 可以读取和编辑其工作空间中的文件。需要时，它可以请求额外访问权限。") }>
-        <button type="button" className="settings-toggle" role="switch" aria-label={t("始终显示默认权限")} aria-checked="true" data-active="true" disabled><span /></button>
+    <SettingsGroup title={formatMessage({ id: "settings.agent.permissionsMode.groupTitle" })}>
+      <SettingsRow title={formatMessage({ id: "settings.agent.permissionsMode.default.title" })} description={formatMessage({ id: "settings.agent.permissionsMode.default.description" }) }>
+        <button type="button" className="settings-toggle" role="switch" aria-label={formatMessage({ id: "settings.agent.permissionsMode.default.toggle" })} aria-checked="true" data-active="true" disabled><span /></button>
       </SettingsRow>
-      <SettingsRow title={t("完整访问权限")} description={<>{t("当 MiniCode 以完整访问权限运行时，它无需你的批准即可编辑你电脑上的任何文件，并运行可访问网络的命令。这会显著增加数据丢失、泄露或意外行为的风险。")}{" "}<a href={PERMISSIONS_LEARN_MORE_URL} className="settings-full-access-learn-more" onClick={event => {
-        event.preventDefault(); void import("../lib/open-preferred-target").then(({ openPreferredWebLink }) => openPreferredWebLink(PERMISSIONS_LEARN_MORE_URL));
-      }}>{t("了解更多")}</a>{t("关于风险升高的信息。")}</>}>
-        <button type="button" className="settings-toggle" role="switch" aria-label={t("完整访问权限")} aria-checked={preferences.showFullAccess} data-active={preferences.showFullAccess}
+      <SettingsRow title={formatMessage({ id: "settings.agent.permissionsMode.fullAccess.title" })} description={formatRichMessage({ id: "settings.agent.permissionsMode.fullAccess.description" }, {
+        a: chunks => <a href={PERMISSIONS_LEARN_MORE_URL} className="settings-full-access-learn-more" onClick={event => {
+          event.preventDefault(); void import("../lib/open-preferred-target").then(({ openPreferredWebLink }) => openPreferredWebLink(PERMISSIONS_LEARN_MORE_URL));
+        }}>{chunks}</a>,
+      })}>
+        <button type="button" className="settings-toggle" role="switch" aria-label={formatMessage({ id: "settings.agent.permissionsMode.fullAccess.title" })} aria-checked={preferences.showFullAccess} data-active={preferences.showFullAccess}
           onClick={() => preferences.showFullAccess ? void update({ showFullAccess: false }) : setFullAccessConfirmation(true)}><span /></button>
       </SettingsRow>
     </SettingsGroup>
     <SettingsGroup title={t("常规")}>
-      <SettingsRow title={t("项目外聊天文件夹")} description={locale === "en-US" ? "Choose where files are stored for new chats outside a project" : "选择项目外新建聊天的文件存储位置"}>
+      <SettingsRow title={formatMessage({ id: "settings.general.projectlessChatFolder.label" })} description={formatMessage({ id: "settings.general.projectlessChatFolder.description" })}>
         <TaskDirectoryPath text={preferences.defaultTaskDirectory} />
         <div className="settings-general-task-actions">
           <button type="button" className="settings-action-button" disabled={changingTaskDirectory} aria-busy={changingTaskDirectory} onClick={() => {
@@ -295,8 +296,8 @@ const DesktopGeneralPreferences = ({ active, onOpenLicenses }: { active: boolean
           {preferences.taskDirectoryOverride != null && <button type="button" className="settings-action-button settings-general-task-reset" onClick={() => void update({ defaultTaskDirectory: null })}>{t("重置")}</button>}
         </div>
       </SettingsRow>
-      <SettingsRow title={t("默认文件打开位置")} description={t("默认打开文件和文件夹的位置。")}>
-        <SelectMenu ariaLabel={t("默认文件打开位置")} className="settings-select settings-select-regular" align="end" menuMaxHeight={320}
+      <SettingsRow title={formatMessage({ id: "settings.ide.defaultOpenTarget.label" })} description={formatMessage({ id: "settings.ide.defaultOpenTarget.description" })}>
+        <SelectMenu ariaLabel={formatMessage({ id: "settings.ide.defaultOpenTarget.label" })} className="settings-select settings-select-regular" align="end" menuMaxHeight={320}
           disabled={!active || !targets} selectedLabel={!targets ? t("正在读取桌面设置…") : undefined}
           renderOptionIcon={targets ? (value) => <FileOpenTargetIcon target={targets.fileOpenTargets.find(target => target.id === value)!} /> : undefined}
           value={preferences.fileOpenTarget} onValueChange={(value) => void update({ fileOpenTarget: value as typeof preferences.fileOpenTarget })}>
@@ -304,8 +305,8 @@ const DesktopGeneralPreferences = ({ active, onOpenLicenses }: { active: boolean
         </SelectMenu>
         {targetsError && <p className="settings-inline-error" role="alert">{targetsError}</p>}
       </SettingsRow>
-      {desktop()!.platformInfo.platform === "win32" && <SettingsRow title={t("集成终端 Shell")} description={t("选择要在集成终端中打开的 Shell。")}>
-        <SelectMenu ariaLabel={t("集成终端 Shell")} className="settings-select settings-select-regular" align="end" disabled={!active || !targets} selectedLabel={!targets ? t("正在读取桌面设置…") : undefined}
+      {desktop()!.platformInfo.platform === "win32" && <SettingsRow title={formatMessage({ id: "settings.openIn.integratedTerminalShell.label" })} description={formatMessage({ id: "settings.openIn.integratedTerminalShell.description" })}>
+        <SelectMenu ariaLabel={formatMessage({ id: "settings.openIn.integratedTerminalShell.label" })} className="settings-select settings-select-regular" align="end" disabled={!active || !targets} selectedLabel={!targets ? t("正在读取桌面设置…") : undefined}
           value={preferences.terminalShell} onValueChange={(value) => void update({ terminalShell: value as typeof preferences.terminalShell })}>
           {targets?.terminalShellTargets.map((target) => <option key={target.id} value={target.id}>{target.label}</option>)}
         </SelectMenu>
@@ -322,20 +323,20 @@ const DesktopGeneralPreferences = ({ active, onOpenLicenses }: { active: boolean
           {languagePicker.choices.map(choice => <option key={choice.id} value={choice.id}>{choice.label}</option>)}
         </SelectMenu>
       </SettingsRow>
-      {desktop()!.platformInfo.platform === "darwin" && <SettingsRow title={t("在菜单栏中显示")} description={t("主窗口关闭后，仍在 macOS 菜单栏中保留 MiniCode。")}>
-        <button type="button" className="settings-toggle" role="switch" aria-label={t("在菜单栏中显示 MiniCode")}
+      {desktop()!.platformInfo.platform === "darwin" && <SettingsRow title={formatMessage({ id: "settings.general.macMenuBar.label" })} description={formatMessage({ id: "settings.general.macMenuBar.description" }, { appName: "MiniCode" })}>
+        <button type="button" className="settings-toggle" role="switch" aria-label={formatMessage({ id: "settings.general.macMenuBar.label" })}
           aria-checked={preferences.macMenuBarEnabled} data-active={preferences.macMenuBarEnabled}
           onClick={() => void update({ macMenuBarEnabled: !preferences.macMenuBarEnabled })}><span /></button>
       </SettingsRow>}
-      <SettingsRow title={t("关闭窗口前确认")} description={preferences.confirmBeforeClose === "keyboardOnly" ? t("当关闭标签页快捷键将关闭窗口时提醒。") : desktop()?.platformInfo.platform === "darwin" ? t("选择何时在关闭窗口前提醒；关闭按钮仅在始终确认时提醒。") : t("选择何时在关闭窗口前提醒；Alt+F4 和关闭按钮仅在始终确认时提醒。")}>
-        <SelectMenu ariaLabel={t("关闭窗口前确认")} className="settings-select settings-select-regular" align="end" disabled={!active || confirmClosePending} value={preferences.confirmBeforeClose} onValueChange={(value) => {
+      <SettingsRow title={formatMessage({ id: "settings.general.confirmBeforeClose.label" })} description={preferences.confirmBeforeClose === "keyboardOnly" ? t("当关闭标签页快捷键将关闭窗口时提醒。") : desktop()?.platformInfo.platform === "darwin" ? t("选择何时在关闭窗口前提醒；关闭按钮仅在始终确认时提醒。") : t("选择何时在关闭窗口前提醒；Alt+F4 和关闭按钮仅在始终确认时提醒。")}>
+        <SelectMenu ariaLabel={formatMessage({ id: "settings.general.confirmBeforeClose.label" })} className="settings-select settings-select-regular" align="end" disabled={!active || confirmClosePending} value={preferences.confirmBeforeClose} onValueChange={(value) => {
           if (!confirmClosePending) void update({ confirmBeforeClose: value as typeof preferences.confirmBeforeClose });
         }}>
           <option value="never">{t("从不")}</option><option value="keyboardOnly">{t("仅关闭快捷键")}</option><option value="always">{t("始终")}</option>
         </SelectMenu>
       </SettingsRow>
-      <SettingsRow title={t("默认使用完整视图")} description={t("在新聊天中以完整视图打开内容标签页。")}>
-        <button type="button" className="settings-toggle" role="switch" aria-label={t("默认使用完整视图")}
+      <SettingsRow title={formatMessage({ id: "settings.general.defaultWorkspaceFullView.label" })} description={formatMessage({ id: "settings.general.defaultWorkspaceFullView.description" })}>
+        <button type="button" className="settings-toggle" role="switch" aria-label={formatMessage({ id: "settings.general.defaultWorkspaceFullView.label" })}
           aria-checked={preferences.defaultWorkspaceFullView} data-active={preferences.defaultWorkspaceFullView}
           onClick={() => void update({ defaultWorkspaceFullView: !preferences.defaultWorkspaceFullView })}><span /></button>
       </SettingsRow>
@@ -358,15 +359,15 @@ const DesktopGeneralPreferences = ({ active, onOpenLicenses }: { active: boolean
         <SegmentedPreference label={t("默认终端位置")} value={preferences.defaultTerminalLocation} choices={TERMINAL_LOCATION_CHOICES}
           onSelect={location => void update({ defaultTerminalLocation: location })} disabled={!active} />
       </SettingsRow>
-      {desktop()!.platformInfo.platform !== "win32" && <SettingsRow title={t("运行时防止系统休眠")} description={t("MiniCode 执行任务时保持电脑唤醒。")}>
-        <button type="button" className="settings-toggle" role="switch" aria-label={t("运行时防止系统休眠")}
+      {desktop()!.platformInfo.platform !== "win32" && <SettingsRow title={formatMessage({ id: "settings.general.power.preventSleepWhileRunning.label" })} description={formatMessage({ id: "settings.general.power.preventSleepWhileRunning.description" }, { appName: "MiniCode" })}>
+        <button type="button" className="settings-toggle" role="switch" aria-label={formatMessage({ id: "settings.general.power.preventSleepWhileRunning.label" })}
           aria-checked={preferences.preventSleepWhileRunning} data-active={preferences.preventSleepWhileRunning}
           onClick={() => void update({ preventSleepWhileRunning: !preferences.preventSleepWhileRunning })}><span /></button>
       </SettingsRow>}
-      <SettingsRow title={t("自动归档不活跃的聊天")} description={t("将一段时间未活动的本地聊天归档") }>
-        <SelectMenu ariaLabel={t("自动归档不活跃的聊天")} className="settings-select settings-select-regular" align="end" disabled={!active}
+      <SettingsRow title={formatMessage({ id: "settings.general.autoArchive.label" })} description={formatMessage({ id: "settings.general.autoArchive.description" }) }>
+        <SelectMenu ariaLabel={formatMessage({ id: "settings.general.autoArchive.label" })} className="settings-select settings-select-regular" align="end" disabled={!active}
           value={String(preferences.autoArchiveAfterDays)} onValueChange={value => void update({ autoArchiveAfterDays: Number(value) as typeof preferences.autoArchiveAfterDays })}>
-          {[0, 1, 7, 14, 30, 90].map(days => <option key={days} value={days}>{days === 0 ? t("从不") : t("{count} 天", { count: days })}</option>)}
+          {[0, 1, 7, 14, 30, 90].map(days => <option key={days} value={days}>{days === 0 ? formatMessage({ id: "settings.general.autoArchive.never" }) : formatMessage({ id: "settings.general.autoArchive.days" }, { days })}</option>)}
         </SelectMenu>
       </SettingsRow>
       <SettingsRow title={t("压缩本地保存的聊天历史记录")} description={t("压缩较早的本地聊天历史以节省磁盘空间。重启 MiniCode 后生效。") }>
@@ -376,21 +377,19 @@ const DesktopGeneralPreferences = ({ active, onOpenLicenses }: { active: boolean
           onClick={() => void update({ localHistoryCompression: !preferences.localHistoryCompression })}><span /></button>
       </SettingsRow>
       <ReasoningEffortVisibility active={active} />
-      <SettingsRow title={t("开源许可证")} description={t("已打包依赖的第三方声明。") }>
-        <button type="button" className="settings-action-button" onClick={onOpenLicenses}>{t("查看")}</button>
+      <SettingsRow title={formatMessage({ id: "settings.openSourceLicenses.rowLabel" })} description={formatMessage({ id: "settings.openSourceLicenses.rowDescription" }) }>
+        <button type="button" className="settings-action-button" onClick={onOpenLicenses}>{formatMessage({ id: "settings.openSourceLicenses.view" })}</button>
       </SettingsRow>
       <ManualUpdateCheckRow active={active} />
       <SettingsRow
-        title={locale === "en-US" ? "Update app when idle" : "在空闲时更新应用"}
-        description={locale === "en-US"
-          ? "Restarts the app to install updates when your computer is idle"
-          : "在电脑空闲时重启应用，以安装更新"}
+        title={formatMessage({ id: "settings.general.autoInstallUpdates.label" })}
+        description={formatMessage({ id: "settings.general.autoInstallUpdates.description" })}
       >
         <button
           type="button"
           className="settings-toggle"
           role="switch"
-          aria-label={locale === "en-US" ? "Update app when idle" : "在空闲时更新应用"}
+          aria-label={formatMessage({ id: "settings.general.autoInstallUpdates.label" })}
           aria-checked={Boolean(preferences.autoInstallUpdatesWhenIdle)}
           data-active={Boolean(preferences.autoInstallUpdatesWhenIdle)}
           data-auto-install-updates-idle="true"
@@ -1157,13 +1156,13 @@ const DesktopHelpDiagnosticsPreferences = ({ active }: { active: boolean }) => {
 };
 
 const ToysPreferences = () => {
-  const { t } = useI18n();
+  const { formatMessage } = useI18n();
   const { preferences, update, pendingKeys } = useDesktopPreferences();
   if (!preferences) return null;
   const confettiPending = Boolean(pendingKeys?.has("confettiEnabled"));
-  return <SettingsGroup title={t("趣味实验")}>
-    <SettingsRow title={t("彩纸礼炮")} description={t("按你的要求，在应用内展示彩纸特效！")}>
-      <button type="button" className="settings-toggle" role="switch" aria-label={t("彩纸礼炮")}
+  return <SettingsGroup title={formatMessage({ id: "settings.toys.groupTitle" })}>
+    <SettingsRow title={formatMessage({ id: "settings.toys.confetti.label" })} description={formatMessage({ id: "settings.toys.confetti.description" })}>
+      <button type="button" className="settings-toggle" role="switch" aria-label={formatMessage({ id: "settings.toys.confetti.label" })}
         aria-checked={preferences.confettiEnabled} data-active={preferences.confettiEnabled}
         disabled={confettiPending}
         onClick={() => {
@@ -1221,9 +1220,9 @@ const StartupAppsPreference = ({ active }: { active: boolean }) => {
 
 const PERMISSIONS_LEARN_MORE_URL = "https://developers.openai.com/codex/concepts/sandboxing#how-you-control-it";
 const FullAccessAvailabilityDialog = ({ onClose, onConfirm }: { onClose: () => void; onConfirm: () => void }) => {
-  const { t } = useI18n();
+  const { formatMessage, formatRichMessage } = useI18n();
   const dialogRef = useFocusTrap(true);
-  const title = t("要启用完整访问权限吗？");
+  const title = formatMessage({ id: "settings.agent.permissionsMode.fullAccess.confirm.title" });
   return createPortal(<div className="settings-full-access-backdrop" onClick={onClose}>
     <div ref={dialogRef} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1}
       className="settings-full-access-dialog" onClick={event => event.stopPropagation()} onKeyDown={event => {
@@ -1233,14 +1232,16 @@ const FullAccessAvailabilityDialog = ({ onClose, onConfirm }: { onClose: () => v
       <form onSubmit={event => { event.preventDefault(); onConfirm(); }}>
         <h3><ShieldAlert size={16} aria-hidden="true" />{title}</h3>
         <div className="settings-full-access-copy">
-          <p>{t("选中后，MiniCode 可以访问互联网，并在无需请求批准的情况下读取和编辑文件，包括执行可能具有破坏性的命令")}</p>
-          <p>{t("开启后会将“完整访问权限”添加到权限菜单中，但不会开启“完整访问权限”。")}{" "}<a href={PERMISSIONS_LEARN_MORE_URL} onClick={event => {
-            event.preventDefault(); void desktop()!.openExternal(PERMISSIONS_LEARN_MORE_URL);
-          }}>{t("了解更多")}</a></p>
+          <p>{formatMessage({ id: "settings.agent.permissionsMode.fullAccess.confirm.body" })}</p>
+          <p>{formatRichMessage({ id: "settings.agent.permissionsMode.fullAccess.confirm.availabilityDescription" }, {
+            a: chunks => <a href={PERMISSIONS_LEARN_MORE_URL} onClick={event => {
+              event.preventDefault(); void desktop()!.openExternal(PERMISSIONS_LEARN_MORE_URL);
+            }}>{chunks}</a>,
+          })}</p>
         </div>
         <div className="settings-full-access-actions">
-          <button type="button" className="settings-action-button" onClick={onClose}>{t("取消")}</button>
-          <button type="submit" className="settings-action-button" data-danger="true"><ShieldAlert size={16} aria-hidden="true" />{t("确认")}</button>
+          <button type="button" className="settings-action-button" onClick={onClose}>{formatMessage({ id: "settings.agent.permissionsMode.fullAccess.confirm.cancel" })}</button>
+          <button type="submit" className="settings-action-button" data-danger="true"><ShieldAlert size={16} aria-hidden="true" />{formatMessage({ id: "settings.agent.permissionsMode.fullAccess.confirm.confirm" })}</button>
         </div>
       </form>
     </div>

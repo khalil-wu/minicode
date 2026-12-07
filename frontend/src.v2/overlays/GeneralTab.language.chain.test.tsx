@@ -1,8 +1,12 @@
 /* @vitest-environment jsdom */
+import fs from "node:fs";
+import path from "node:path";
+import { gunzipSync } from "node:zlib";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { DesktopPreferences, DesktopPreferencesPatch } from "../desktop/runtime";
 import { DesktopLanguageProvider } from "../i18n";
+import { findLocaleCatalog } from "../i18n/locale";
 import { defaultWorkbenchPreferences, dictationPreferencesOf } from "../lib/workbench-preferences";
 import { useAppStore } from "../stores";
 import { GeneralTab } from "./GeneralTab";
@@ -56,7 +60,7 @@ function bindDesktopLanguage(systemLocale = "en-US") {
   } };
 }
 
-afterEach(() => { cleanup(); delete window.__MINICODE_RUNTIME__; vi.restoreAllMocks(); });
+afterEach(() => { cleanup(); delete window.__MINICODE_RUNTIME__; vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 it("searches native, English and current UI names and writes actual language preferences without replacing General", async () => {
   const native = bindDesktopLanguage();
@@ -182,4 +186,38 @@ it("disables confetti and confirm-before-close controls while their preference p
   });
   expect(confirmTrigger.disabled).toBe(false);
   expect(screen.getByRole("button", { name: "关闭窗口前确认，当前：始终" })).toBe(confirmTrigger);
+});
+
+
+it.each(["fr-FR", "ar", "ja-JP", "tl"])("a real General language selection renders %s original row messages and permission links", async locale => {
+  const directory = path.resolve(__dirname, "../../public/locales");
+  const entry = findLocaleCatalog(locale)!;
+  const keys: string[] = JSON.parse(gunzipSync(fs.readFileSync(path.join(directory, entry.keys))).toString());
+  const values: string[] = JSON.parse(gunzipSync(fs.readFileSync(path.join(directory, entry.values))).toString());
+  const original = Object.fromEntries(keys.map((key, index) => [key, values[index]]));
+  vi.stubGlobal("fetch", async (url: string | URL | Request) => {
+    if (!String(url).includes("locales/")) return new Response("{}", { status: 200 });
+    const bytes = fs.readFileSync(path.join(directory, String(url).split("/").at(-1)!));
+    return new Response(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer);
+  });
+  const native = bindDesktopLanguage();
+  const view = render(<DesktopLanguageProvider><GeneralTab /></DesktopLanguageProvider>);
+  const trigger = await screen.findByRole("button", { name: "应用语言，当前：简体中文" });
+  const group = trigger.closest(".settings-general-groups")!;
+  fireEvent.click(trigger);
+  fireEvent.click(document.querySelector(`.mc-select-popover [data-value="${locale}"]`)!);
+  expect(native.set).toHaveBeenLastCalledWith({ localeOverride: locale });
+  await waitFor(() => expect(group.querySelector(".settings-row-title")?.textContent).toBe(original["settings.agent.permissionsMode.default.title"]));
+  for (const id of ["settings.agent.permissionsMode.groupTitle", "settings.agent.permissionsMode.fullAccess.title", "settings.general.projectlessChatFolder.label", "settings.general.projectlessChatFolder.description", "settings.general.composer.groupTitle", "settings.keyboardShortcuts.send.enterBehavior", "settings.general.autoArchive.label", "settings.general.autoInstallUpdates.label"]) {
+    expect(within(group as HTMLElement).getAllByText(original[id], { exact: true }).length, id).toBeGreaterThan(0);
+  }
+  const permissionRow = [...group.querySelectorAll(".settings-row")].find(row => row.querySelector(".settings-row-title")?.textContent === original["settings.agent.permissionsMode.fullAccess.title"])!;
+  expect(permissionRow.querySelector("a")?.textContent).toBe(original["settings.agent.permissionsMode.fullAccess.description"].match(/<a>(.*?)<\/a>/)![1]);
+  expect(permissionRow.textContent).not.toContain("<a>");
+  const sourceFullAccess = within(permissionRow as HTMLElement).getByRole("switch");
+  fireEvent.click(sourceFullAccess);
+  expect(native.set).toHaveBeenLastCalledWith({ showFullAccess: false });
+  expect(view.container.querySelector(".settings-general-groups")).toBe(group);
+  expect(useAppStore.getState().draft).toBe("原始未发送草稿 $skill @文件");
+  expect(document.documentElement.lang).toBe(locale === "tl" ? "fil" : locale);
 });

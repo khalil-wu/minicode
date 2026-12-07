@@ -189,7 +189,7 @@ it("changes the actual composer choices and keeps unrelated stored media prefere
   useAppStore.setState({ remoteImagePolicy: "block", allowedRemoteImageDomains: ["images.example.com"] });
   render(<GeneralTab />);
   fireEvent.click(screen.getByRole("button", { name: "发送消息，当前：按 Enter 键" }));
-  fireEvent.click(screen.getByRole("option", { name: "总是使用 Ctrl + Enter" }));
+  fireEvent.click(screen.getByRole("option", { name: "始终按 Ctrl + Enter" }));
   expect(native.update).toHaveBeenLastCalledWith({ sendShortcut: "mod-enter" });
   fireEvent.click(screen.getByRole("radio", { name: "引导" }));
   expect(native.update).toHaveBeenLastCalledWith({ followUpBehavior: "steer" });
@@ -220,8 +220,8 @@ it("keeps Queue and Steer as one keyboard-accessible segmented preference", () =
 it("persists real maintenance choices in GeneralTab and a native sound selection in NotificationsTab while retaining the original draft", async () => {
   native.previewNotificationSound.mockResolvedValue(undefined);
   const generalView = render(<GeneralTab />);
-  fireEvent.click(screen.getByRole("button", { name: "自动归档不活跃的聊天，当前：从不" }));
-  expect(screen.getAllByRole("option").map(option => option.textContent)).toEqual(["从不", "1 天", "7 天", "14 天", "30 天", "90 天"]);
+  fireEvent.click(screen.getByRole("button", { name: "自动归档不活跃的聊天，当前：永不" }));
+  expect(screen.getAllByRole("option").map(option => option.textContent)).toEqual(["永不", "1 天", "7 天", "14 天", "30 天", "90 天"]);
   fireEvent.click(screen.getByRole("option", { name: "14 天" }));
   expect(native.update).toHaveBeenLastCalledWith({ autoArchiveAfterDays: 14 });
   fireEvent.click(screen.getByRole("switch", { name: "压缩本地保存的聊天历史记录" }));
@@ -278,13 +278,13 @@ it("selects Source's multiline Enter mode and displays the committed preference 
   const view = render(<GeneralTab />);
   fireEvent.click(screen.getByRole("button", { name: "发送消息，当前：按 Enter 键" }));
   expect(screen.getAllByRole("option").map(option => option.textContent)).toEqual([
-    "按 Enter 键", "Ctrl + Enter 用于多行提示", "总是使用 Ctrl + Enter",
+    "按 Enter 键", "按 Ctrl + Enter 换行", "始终按 Ctrl + Enter",
   ]);
-  fireEvent.click(screen.getByRole("option", { name: "Ctrl + Enter 用于多行提示" }));
+  fireEvent.click(screen.getByRole("option", { name: "按 Ctrl + Enter 换行" }));
   expect(native.update).toHaveBeenLastCalledWith({ sendShortcut: "cmdIfMultiline" });
   native.preferences = { ...native.preferences!, sendShortcut: "cmdIfMultiline" };
   view.rerender(<GeneralTab />);
-  expect(screen.getByRole("button", { name: "发送消息，当前：Ctrl + Enter 用于多行提示" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "发送消息，当前：按 Ctrl + Enter 换行" })).toBeTruthy();
   expect(useAppStore.getState()).toMatchObject({ draft: "ORIGINAL UNSENT DRAFT", followUpBehavior: "queue", permissionMode: "confirm" });
 });
 
@@ -318,7 +318,7 @@ it("confirms only Full access visibility and leaves cancellation, the active per
 
 it("hides Full access immediately without a confirmation or changing the mandatory default option", () => {
   render(<GeneralTab />);
-  const mandatory = screen.getByRole("switch", { name: "始终显示默认权限" }) as HTMLButtonElement;
+  const mandatory = screen.getByRole("switch", { name: "默认权限始终显示" }) as HTMLButtonElement;
   expect(mandatory.disabled).toBe(true);
   expect(mandatory.getAttribute("aria-checked")).toBe("true");
   fireEvent.click(screen.getByRole("switch", { name: "完整访问权限" }));
