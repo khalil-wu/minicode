@@ -12,16 +12,20 @@ function selection(state: AppStore) {
 }
 
 let selectionRevision = 0;
-useAppStore.subscribe((state, before) => {
-  if (state.workingDirectory === before.workingDirectory && state.conversationId === before.conversationId
-    && state.pendingConversationSwitchId === before.pendingConversationSwitchId
-    && state.pendingConversationCreateId === before.pendingConversationCreateId
-    && state.isConnected === before.isConnected && state.conversations === before.conversations) return;
-  const current = selection(state), prior = selection(before);
-  if (current.some((value, index) => value !== prior[index])) selectionRevision += 1;
-});
+let trackingSelection = false;
 
 export function captureWorkspaceGitRefreshOwner(workspaceRoot: string) {
+  if (!trackingSelection) {
+    useAppStore.subscribe((state, before) => {
+      if (state.workingDirectory === before.workingDirectory && state.conversationId === before.conversationId
+        && state.pendingConversationSwitchId === before.pendingConversationSwitchId
+        && state.pendingConversationCreateId === before.pendingConversationCreateId
+        && state.isConnected === before.isConnected && state.conversations === before.conversations) return;
+      const current = selection(state), prior = selection(before);
+      if (current.some((value, index) => value !== prior[index])) selectionRevision += 1;
+    });
+    trackingSelection = true;
+  }
   const state = useAppStore.getState();
   return { workspaceRoot, conversationId: state.conversationId, revision: selectionRevision,
     owner: workspaceRequestOwner() };

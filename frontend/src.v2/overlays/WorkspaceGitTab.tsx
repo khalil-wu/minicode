@@ -1,11 +1,12 @@
 import { GitPreferencesSettings } from "./GitPreferencesSettings";
 import { GithubConnection } from "./GithubConnection";
 
-export const WorkspaceGitTab = ({ active = true }: { active?: boolean }) => {
+export const WorkspaceGitTab = ({ active = true, searchTarget }: { active?: boolean; searchTarget?: string }) => {
+  const showGithubConnection = Boolean(searchTarget && /github/i.test(searchTarget));
   return (
     <>
-      <GithubConnection active={active} />
-      <GitPreferencesSettings active={active} />
+      {showGithubConnection && <GithubConnection active={active} />}
+      <GitPreferencesSettings active={active} searchTarget={searchTarget} />
     </>
   );
 };

@@ -422,25 +422,25 @@ describe("FooterRow permission picker", () => {
     expect(usageRequests()).toHaveLength(1);
   });
 
-  it("groups the actual non-full permissions and shows Full access after the default option", () => {
+  it("shows the three native approval choices with separate review policies", () => {
     render(<FooterRow sendState="disabled" onSend={() => {}} />);
 
     fireEvent.click(screen.getByTitle("更改权限"));
 
     expect(document.querySelector(".mc-dropdown-menu.composer-picker-menu")).toBeTruthy();
-    expect(screen.getAllByRole("option").map(option => option.getAttribute("aria-label"))).toEqual(["请求批准", "完全访问"]);
-    expect(screen.getByText("完全访问")).toBeTruthy();
+    expect(screen.getAllByRole("option").map(option => option.getAttribute("aria-label"))).toEqual(["请求批准", "帮我批准", "完全访问权限"]);
+    expect(screen.getByText("完全访问权限")).toBeTruthy();
     expect(screen.queryByText("Ask before file and network actions")).toBeNull();
     expect(screen.queryByText("Auto read, search, and edit workspace files")).toBeNull();
     expect(screen.queryByText("Use files, network, edits, and commands without prompts")).toBeNull();
     expect(screen.queryByText("规划")).toBeNull();
-    expect(screen.getByRole("option", { name: "完全访问" }).querySelector("svg[data-source-icon^='shield-exclamationmark']")).toBeTruthy();
+    expect(screen.getByRole("option", { name: "完全访问权限" }).querySelector("svg[data-source-icon^='shield-exclamationmark']")).toBeTruthy();
     expect(screen.getByText("编辑外部文件和使用互联网时始终询问")).toBeTruthy();
     expect(screen.queryByText("Accept")).toBeNull();
     expect(screen.queryByText("Auto-accept file edits, ask for commands")).toBeNull();
   });
 
-  it("keeps an existing read-only permission in the default group without changing agent Plan", async () => {
+  it("changes an existing read-only permission to the explicitly selected approval policy without changing agent Plan", async () => {
     useAppStore.setState({ permissionMode: "plan", agentMode: "build" });
     render(<FooterRow sendState="disabled" onSend={() => {}} />);
 
@@ -449,7 +449,7 @@ describe("FooterRow permission picker", () => {
 
     await waitFor(() => expect(sendClientCommandAwaitResult).toHaveBeenCalledWith({
       type: "conversation.permission_mode.set",
-      mode: "plan",
+      mode: "confirm",
       source: "frontend.ui",
       conversation_id: "conv-footer",
     }, "conversation.permission_mode.set"));
@@ -465,7 +465,7 @@ describe("FooterRow permission picker", () => {
     render(<FooterRow sendState="disabled" onSend={() => {}} />);
 
     fireEvent.click(screen.getByTitle("更改权限"));
-    fireEvent.click(screen.getByText("完全访问"));
+    fireEvent.click(screen.getByText("完全访问权限"));
 
     await waitFor(() => expect(sendClientCommandAwaitResult).toHaveBeenCalledWith({
       type: "conversation.permission_mode.set",
@@ -488,7 +488,7 @@ describe("FooterRow permission picker", () => {
     render(<FooterRow sendState="disabled" onSend={() => {}} />);
 
     fireEvent.click(screen.getByTitle("更改权限"));
-    fireEvent.click(screen.getByText("完全访问"));
+    fireEvent.click(screen.getByText("完全访问权限"));
 
     await waitFor(() => {
       expect(confirmSpy).toHaveBeenCalled();
@@ -502,7 +502,7 @@ describe("FooterRow permission picker", () => {
     fireEvent(document, new CustomEvent("open-permission-menu"));
 
     expect(screen.getByRole("option", { name: "请求批准" })).toBeTruthy();
-    expect(screen.getByText("完全访问")).toBeTruthy();
+    expect(screen.getByText("完全访问权限")).toBeTruthy();
   });
 
   it("does not render the legacy agent mode picker", () => {
@@ -700,15 +700,16 @@ describe("FooterRow permission picker", () => {
     for (const mode of ["plan", "confirm", "auto"] as const) {
       act(() => useAppStore.setState({ permissionMode: mode }));
       expect(screen.getByRole("button", { name: "更改权限" })).toBe(permission);
-      expect(permissionLabel.textContent).toBe("请求批准");
+      expect(permissionLabel.textContent).toBe(mode === "auto" ? "帮我批准" : "请求批准");
       expect(permission.getAttribute("data-warning")).toBeNull();
     }
     expect(permission.getAttribute("aria-expanded")).toBe("false");
     fireEvent.click(permission);
     expect(permission.getAttribute("aria-expanded")).toBe("true");
     expect(screen.getByRole("listbox", { name: "更改权限" })).toBeTruthy();
-    expect(screen.getByRole("option", { name: "请求批准" }).getAttribute("aria-selected")).toBe("true");
-    expect(screen.getByRole("option", { name: "完全访问" }).getAttribute("aria-selected")).toBe("false");
+    expect(screen.getByRole("option", { name: "请求批准" }).getAttribute("aria-selected")).toBe("false");
+    expect(screen.getByRole("option", { name: "帮我批准" }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByRole("option", { name: "完全访问权限" }).getAttribute("aria-selected")).toBe("false");
     fireEvent.click(permission);
 
     act(() => useAppStore.setState({ permissionMode: "bypass" }));
@@ -718,7 +719,7 @@ describe("FooterRow permission picker", () => {
     fireEvent.click(permission);
     expect(permission.getAttribute("aria-expanded")).toBe("true");
     expect(screen.getByRole("option", { name: "请求批准" }).getAttribute("aria-selected")).toBe("false");
-    expect(screen.getByRole("option", { name: "完全访问" }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByRole("option", { name: "完全访问权限" }).getAttribute("aria-selected")).toBe("true");
     fireEvent.click(permission);
     act(() => useAppStore.setState({ permissionMode: "plan" }));
     expect(permission.getAttribute("data-warning")).toBeNull();
@@ -1553,15 +1554,19 @@ describe("FooterRow permission picker", () => {
     expect(screen.queryByRole("button", { name: "停止" })).toBeNull();
   });
 
-  it("shows only the permission range resolved by managed requirements", () => {
-    useAppStore.setState({ permissionMode: "plan", runtimeCapabilities: { permission: { available_modes: ["plan"] } } });
+  it.each(["confirm", "auto", "plan"] as const)("disables permission choices unavailable under the %s managed requirement", (allowedMode) => {
+    useAppStore.setState({ permissionMode: allowedMode, runtimeCapabilities: { permission: { available_modes: [allowedMode] } } });
     render(<FooterRow sendState="idle" onSend={() => {}} />);
     fireEvent.click(screen.getByTitle("更改权限"));
-    expect(screen.getByRole("option", { name: "请求批准" }).getAttribute("aria-selected")).toBe("true");
-    expect((screen.getByRole("option", { name: "完全访问" }) as HTMLButtonElement).disabled).toBe(true);
+    for (const [mode, label] of [["confirm", "请求批准"], ["auto", "帮我批准"], ["bypass", "完全访问权限"]]) {
+      const option = screen.getByRole("option", { name: label }) as HTMLButtonElement;
+      expect(option.disabled).toBe(mode !== allowedMode);
+      if (option.disabled) fireEvent.click(option);
+    }
     expect(screen.getByText("被 requirements.toml 禁用")).toBeTruthy();
-    fireEvent.click(screen.getByRole("option", { name: "完全访问" }));
     expect(showConfirm).not.toHaveBeenCalled();
+    expect(sendClientCommandAwaitResult).not.toHaveBeenCalled();
+    expect(useAppStore.getState().permissionMode).toBe(allowedMode);
   });
 
   it("confirms Full access again when selecting the current Full access option", async () => {
@@ -1569,7 +1574,7 @@ describe("FooterRow permission picker", () => {
     vi.mocked(showConfirm).mockResolvedValueOnce(false);
     render(<FooterRow sendState="idle" onSend={() => {}} />);
     fireEvent.click(screen.getByTitle("更改权限"));
-    fireEvent.click(screen.getByRole("option", { name: "完全访问" }));
+    fireEvent.click(screen.getByRole("option", { name: "完全访问权限" }));
     await waitFor(() => expect(showConfirm).toHaveBeenCalledWith(expect.objectContaining({ title: "要开启完全访问吗？", danger: true })));
     const details = vi.mocked(showConfirm).mock.calls[0][0].message;
     render(<>{details}</>);
@@ -1711,6 +1716,7 @@ describe("FooterRow permission picker", () => {
   });
 
   it("uses shared overlay classes for permission menu, marks selection with checkmark only, and supports arrow/escape keys", async () => {
+    useAppStore.setState({ permissionMode: "confirm" });
     render(<FooterRow sendState="idle" onSend={() => {}} />);
     const trigger = screen.getByRole("button", { name: "更改权限" });
     fireEvent.click(trigger);
@@ -1722,7 +1728,8 @@ describe("FooterRow permission picker", () => {
     expect(menu.style.padding).toBe("");
 
     const askOption = screen.getByRole("option", { name: "请求批准" });
-    const fullOption = screen.getByRole("option", { name: "完全访问" });
+    const autoOption = screen.getByRole("option", { name: "帮我批准" });
+    const fullOption = screen.getByRole("option", { name: "完全访问权限" });
     expect(askOption.style.background).toBe("");
     expect(fullOption.style.background).toBe("");
     expect(fullOption.getAttribute("data-warning")).toBe("true");
@@ -1731,8 +1738,12 @@ describe("FooterRow permission picker", () => {
 
     await waitFor(() => expect(document.activeElement).toBe(askOption));
     fireEvent.keyDown(askOption, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(autoOption);
+    fireEvent.keyDown(autoOption, { key: "ArrowDown" });
     expect(document.activeElement).toBe(fullOption);
     fireEvent.keyDown(fullOption, { key: "ArrowUp" });
+    expect(document.activeElement).toBe(autoOption);
+    fireEvent.keyDown(autoOption, { key: "ArrowUp" });
     expect(document.activeElement).toBe(askOption);
 
     fireEvent.pointerLeave(askOption);
@@ -1984,7 +1995,7 @@ describe("FooterRow permission picker", () => {
     expect(pushToast).not.toHaveBeenCalled();
   });
 
-  it("W15A-HOLD-01 consumers: exposes Custom permissions option when workbenchPreferences.showCustomPermissions is enabled and applies contextWindow override in UsageRing", async () => {
+  it("applies the configured context window override in the shared usage ring", async () => {
     const { UsageRing } = await import("../shell/UsageRing");
     useAppStore.getState().setWorkbenchPreferences({
       showCustomPermissions: false,
@@ -1992,17 +2003,6 @@ describe("FooterRow permission picker", () => {
       agentAutoCompactLimitOverride: null,
     });
     try {
-      const view = render(<FooterRow sendState="idle" onSend={() => {}} />);
-      fireEvent.click(screen.getByRole("button", { name: "更改权限" }));
-      expect(screen.queryByRole("option", { name: /自定义权限/ })).toBeNull();
-
-      act(() => useAppStore.getState().setWorkbenchPreferences({ showCustomPermissions: true }));
-      const customOpt = screen.getByRole("option", { name: /自定义权限/ });
-      fireEvent.click(customOpt);
-      expect(useAppStore.getState().settingsOpen).toBe(true);
-      expect(useAppStore.getState().settingsTab).toBe("config");
-      view.unmount();
-
       // UsageRing consumes agentContextWindowOverride (50000 / 100000 -> 50% instead of 50000 / 200000 -> 25%)
       act(() => useAppStore.getState().setWorkbenchPreferences({
         agentContextWindowOverride: 100_000,

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AlertTriangle, Check, GitBranch, GitCommitHorizontal, Plus, Search, X } from "../lib/icons";
 import { useI18n } from "../i18n";
@@ -14,7 +14,7 @@ import {
   switchWorkspaceGitWorktree,
 } from "../protocol/workspace";
 import { sendClientCommandAwaitResult } from "../protocol/ws-outbox";
-import { requestTerminalTaskCommand } from "../lib/workspace-tasks";
+import { activateWorkspaceFolder } from "../workspace/openWorkspaceFolder";
 
 export type GitBranchSwitcherMode = "switch" | "create" | "work-here";
 
@@ -70,8 +70,6 @@ export function validateGitBranchName(
   return "";
 }
 
-const shellQuoteArg = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
-
 export interface GitBranchSwitcherModalProps {
   workspaceRoot: string;
   initialMode?: GitBranchSwitcherMode;
@@ -89,9 +87,16 @@ export function GitBranchSwitcherModal({
   const isEn = locale === "en-US";
   const dialogRef = useFocusTrap(true);
   const refreshOwner = useMemo(() => captureWorkspaceGitRefreshOwner(workspaceRoot), [workspaceRoot]);
+  const dismissed = useRef(false);
+  // A workspace change can retire this instance while its Git refresh is pending.
+  const dismiss = useCallback(() => {
+    if (dismissed.current) return;
+    dismissed.current = true;
+    onClose();
+  }, [onClose]);
   useEffect(() => useAppStore.subscribe(() => {
-    if (!isWorkspaceGitRefreshCurrent(refreshOwner)) onClose();
-  }), [onClose, refreshOwner]);
+    if (!isWorkspaceGitRefreshCurrent(refreshOwner)) dismiss();
+  }), [dismiss, refreshOwner]);
 
   const [mode, setMode] = useState<GitBranchSwitcherMode | "dirty-conflict">(initialMode);
   const [loading, setLoading] = useState(true);
@@ -196,17 +201,37 @@ export function GitBranchSwitcherModal({
       if (!isWorkspaceGitRefreshCurrent(refreshOwner)) return;
       const nextRoot = switched?.project?.root_path || worktreePath;
       if (nextRoot) {
-        useAppStore.getState().setWorkingDirectory(nextRoot);
+        const targetMode = useAppStore.getState().appMode === "code" ? "code" : "cowork";
+        const activated = await activateWorkspaceFolder(nextRoot, targetMode);
+        if (!activated) {
+          useAppStore.getState().setWorkingDirectory(nextRoot);
+        }
       }
       if (!await refreshGlobalGitSnapshot(nextRoot || workspaceRoot)) return;
       pushToast(isEn ? `Switched to branch ${targetBranch}` : `已切换到分支 ${targetBranch}`, "success");
-      onClose();
+      dismiss();
       return;
     }
-    useAppStore.getState().openTerminal();
-    requestTerminalTaskCommand(`git switch -- ${shellQuoteArg(targetBranch)}`);
-    pushToast(isEn ? `Switching to ${targetBranch} in terminal` : `正在终端切换到分支 ${targetBranch}`, "info");
-    onClose();
+    const response = await fetchWithTimeout(
+      buildWorkspaceUrl("/api/workspace/git/delivery"),
+      {
+        method: "POST",
+        headers: authHeaders({ "content-type": "application/json" }),
+        body: JSON.stringify({
+          action: "switch",
+          branch: targetBranch,
+          expected_branch: deliveryMeta?.branch ?? currentBranch ?? "",
+          expected_registration_id: deliveryMeta?.registration_id ?? "",
+        }),
+      },
+      { timeoutMs: 60000 },
+    );
+    if (!response.ok) {
+      throw new Error(errorMessageFromResponseText(await response.text(), response.statusText));
+    }
+    if (!await refreshGlobalGitSnapshot(workspaceRoot)) return;
+    pushToast(isEn ? `Switched to branch ${targetBranch}` : `已切换到分支 ${targetBranch}`, "success");
+    dismiss();
   };
 
   const inspectDirtyFiles = async (): Promise<{ files: DirtyConflictFile[]; unstagedOrUntracked: boolean }> => {
@@ -307,7 +332,7 @@ export function GitBranchSwitcherModal({
       }
       if (!await refreshGlobalGitSnapshot()) return;
       pushToast(isEn ? `Created and checked out ${trimmed}` : `已创建并检出分支 ${trimmed}`, "success");
-      onClose();
+      dismiss();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
     } finally {
@@ -330,6 +355,7 @@ export function GitBranchSwitcherModal({
             source: "unstaged",
             snapshot_generation: "standalone",
             workspace: workspaceRoot,
+            workspace_root: workspaceRoot,
           },
           "diff.git_stage_all",
           { silent: true },
@@ -413,7 +439,9 @@ export function GitBranchSwitcherModal({
     <div
       className="settings-full-access-backdrop"
       style={{ zIndex: 1200 }}
-      onClick={onClose}
+      onClick={() => {
+        if (!busy) dismiss();
+      }}
     >
       <div
         ref={dialogRef}
@@ -427,10 +455,11 @@ export function GitBranchSwitcherModal({
         style={{ width: "min(460px, calc(100vw - 32px))", padding: 16 }}
         onClick={(event) => event.stopPropagation()}
         onKeyDown={(event) => {
+          if (event.nativeEvent.isComposing || event.keyCode === 229) return;
           if (event.key === "Escape") {
             event.preventDefault();
             event.stopPropagation();
-            onClose();
+            if (!busy) dismiss();
           }
         }}
       >
@@ -439,7 +468,7 @@ export function GitBranchSwitcherModal({
             {mode === "dirty-conflict" ? <AlertTriangle size={16} aria-hidden="true" /> : <GitBranch size={16} aria-hidden="true" />}
             <span>{modalTitle}</span>
           </h3>
-          <button type="button" className="btn-ghost" aria-label={isEn ? "Close" : "关闭"} onClick={onClose}>
+          <button type="button" className="btn-ghost" aria-label={isEn ? "Close" : "关闭"} onClick={dismiss}>
             <X size={15} />
           </button>
         </div>
@@ -570,7 +599,7 @@ export function GitBranchSwitcherModal({
                 <Plus size={14} aria-hidden="true" />
                 <span>{isEn ? "Create and checkout new branch…" : "创建并检出新分支…"}</span>
               </button>
-              <button type="button" className="settings-action-button" onClick={onClose}>
+              <button type="button" className="settings-action-button" onClick={dismiss}>
                 {isEn ? "Cancel" : "取消"}
               </button>
             </div>

@@ -47,6 +47,7 @@ export const TreeNode = memo(({
   depth,
   gitMap,
   folderGitMap,
+  diagnosticCounts,
   activeAncestors,
   loadingPaths,
   expandedPaths,
@@ -73,6 +74,7 @@ export const TreeNode = memo(({
   depth: number;
   gitMap: Map<string, GitStatus>;
   folderGitMap?: Map<string, GitStatus>;
+  diagnosticCounts?: ReadonlyMap<string, { errors: number; warnings: number }>;
   activeAncestors?: ReadonlySet<string>;
   loadingPaths: Set<string>;
   expandedPaths: Set<string>;
@@ -145,6 +147,14 @@ export const TreeNode = memo(({
   const nodePathKey = workspaceFilePathComparisonKey(targetNode.path, workingDirectory);
   const gitStatus = gitMap.get(nodePathKey);
   const folderGitStatus = targetNode.is_dir ? folderGitMap?.get(nodePathKey) : undefined;
+  const diagnostic = diagnosticCounts?.get(nodePathKey);
+  const diagnosticErrors = diagnostic?.errors ?? 0;
+  const diagnosticWarnings = diagnostic?.warnings ?? 0;
+  const diagnosticToneColor = diagnosticErrors > 0
+    ? "var(--state-danger)"
+    : diagnosticWarnings > 0
+      ? "var(--state-warning)"
+      : undefined;
   const isActiveAncestor = targetNode.is_dir && Boolean(activeAncestors?.has(nodePathKey));
   const toggleChainPaths = compacted.chainPaths.length > 1 ? compacted.chainPaths : undefined;
   const toggle = () => {
@@ -421,7 +431,7 @@ export const TreeNode = memo(({
             fontSize: "13px",
             lineHeight: "20px",
             fontFamily: "var(--font-ui)",
-            color: gitStatus ? GIT_STATUS_COLOR[gitStatus] : undefined,
+            color: diagnosticToneColor ?? (gitStatus ? GIT_STATUS_COLOR[gitStatus] : undefined),
             fontWeight: isHighlighted ? 600 : 400,
           }}>
             {displayName}
@@ -430,8 +440,28 @@ export const TreeNode = memo(({
         {targetNode.is_dir && childCount > 0 && density === "comfortable" && (
           <span style={folderCountStyle}>{childCount}</span>
         )}
-        {typeof targetNode.size_bytes === "number" && !targetNode.is_dir && density === "comfortable" && !gitStatus && (
+        {typeof targetNode.size_bytes === "number" && !targetNode.is_dir && density === "comfortable" && !gitStatus && !diagnosticToneColor && (
           <span style={fileMetaStyle}>{formatBytes(targetNode.size_bytes)}</span>
+        )}
+        {(diagnosticErrors > 0 || diagnosticWarnings > 0) && (!targetNode.is_dir || !expanded) && (
+          <span
+            className="file-tree-diagnostic-badge"
+            data-severity={diagnosticErrors > 0 ? "error" : "warning"}
+            aria-label={
+              diagnosticErrors > 0
+                ? (locale === "en-US" ? `${diagnosticErrors} error(s)` : `${diagnosticErrors} 个错误`)
+                : (locale === "en-US" ? `${diagnosticWarnings} warning(s)` : `${diagnosticWarnings} 个警告`)
+            }
+            title={
+              diagnosticErrors > 0
+                ? (locale === "en-US" ? `${diagnosticErrors} error(s)` : `${diagnosticErrors} 个错误`)
+                : (locale === "en-US" ? `${diagnosticWarnings} warning(s)` : `${diagnosticWarnings} 个警告`)
+            }
+          >
+            {(diagnosticErrors > 0 ? diagnosticErrors : diagnosticWarnings) > 9
+              ? "9+"
+              : (diagnosticErrors > 0 ? diagnosticErrors : diagnosticWarnings)}
+          </span>
         )}
         {gitStatus && (
           <span style={{ ...gitBadgeStyle, color: GIT_STATUS_COLOR[gitStatus] }}>
@@ -475,6 +505,7 @@ export const TreeNode = memo(({
               depth={depth + 1}
               gitMap={gitMap}
               folderGitMap={folderGitMap}
+              diagnosticCounts={diagnosticCounts}
               activeAncestors={activeAncestors}
               loadingPaths={loadingPaths}
               expandedPaths={expandedPaths}
@@ -520,6 +551,7 @@ export const TreeNode = memo(({
               depth={depth + 1}
               gitMap={gitMap}
               folderGitMap={folderGitMap}
+              diagnosticCounts={diagnosticCounts}
               activeAncestors={activeAncestors}
               loadingPaths={loadingPaths}
               expandedPaths={expandedPaths}

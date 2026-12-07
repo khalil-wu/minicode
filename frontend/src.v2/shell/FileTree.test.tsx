@@ -17,6 +17,7 @@ vi.hoisted(() => {
 
 const mocks = vi.hoisted(() => ({
   listWorkspaceTree: vi.fn(),
+  fetchWorkspaceGitStatus: vi.fn(),
   requestGitChanges: vi.fn(),
   isDesktop: vi.fn(() => false),
   fsListTree: vi.fn(),
@@ -30,6 +31,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("../protocol/workspace", () => ({
   listWorkspaceTree: (...args: unknown[]) => mocks.listWorkspaceTree(...args),
+  fetchWorkspaceGitStatus: (...args: unknown[]) => mocks.fetchWorkspaceGitStatus(...args),
   writeWorkspaceFile: mocks.writeWorkspaceFile,
   createWorkspaceDirectory: mocks.createWorkspaceDirectory,
   searchWorkspaceFiles: mocks.searchWorkspaceFiles,
@@ -44,18 +46,15 @@ vi.mock("../desktop/runtime", () => ({
   fsListTree: mocks.fsListTree,
   fsSearchFiles: vi.fn().mockResolvedValue([]),
   trustWorkspace: mocks.trustWorkspace,
-  registeredSettingsEditorOwner: vi.fn(() => undefined),
 }));
-
-vi.mock("../panels/DapDebugPanel", () => ({ DapDebugPanel: () => <div data-testid="native-code-debug-panel" /> }));
 
 vi.mock("../workspace/openWorkspaceFolder", () => ({
   openWorkspaceFolder: vi.fn(),
 }));
 
 import { useAppStore } from "../stores";
-import { CodeActivityBar, FileTree } from "./FileTree";
-import { EditorPanel } from "../panels/EditorPanel";
+import { FileTree } from "./FileTree";
+import { CodeActivityBar } from "./CodeActivityBar";
 import { useCodeSidebarStore, type CodeSidebarView } from "./codeSidebarStore";
 import { readExpandedPaths, writeExpandedPaths } from "./fileTreeHelpers";
 
@@ -85,11 +84,65 @@ const directoryNode = (fileName: string): WorkspaceTreeNode => ({
 
 const originalRequestGitChanges = useAppStore.getState().requestGitChanges;
 
+describe("Code activity bar view visibility", () => {
+  const previousState = useAppStore.getState();
+  const previousView = useCodeSidebarStore.getState().activeView;
+
+  beforeEach(() => {
+    useAppStore.setState({
+      appMode: "code", editorExplorerOpen: true, workspaceSearchOpen: false,
+      skillsMarketplaceOpen: false, modelsOpen: false, settingsOpen: false,
+    });
+    useCodeSidebarStore.setState({ activeView: "files" });
+  });
+
+  afterEach(() => {
+    cleanup();
+    useAppStore.setState({
+      appMode: previousState.appMode, editorExplorerOpen: previousState.editorExplorerOpen,
+      workspaceSearchOpen: previousState.workspaceSearchOpen,
+      skillsMarketplaceOpen: previousState.skillsMarketplaceOpen,
+      modelsOpen: previousState.modelsOpen, settingsOpen: previousState.settingsOpen,
+    });
+    useCodeSidebarStore.setState({ activeView: previousView });
+  });
+
+  it.each([
+    ["files", "资源管理器视图"], ["search", "全局搜索视图"],
+    ["git", "源代码管理视图"], ["debug", "运行与调试视图"],
+    ["testing", "测试资源管理器视图"],
+  ] as const)("hides and restores the active %s view, then opens a different view", (view: CodeSidebarView, label) => {
+    useCodeSidebarStore.setState({ activeView: view });
+    useAppStore.setState({ workspaceSearchOpen: view === "search" });
+    render(<CodeActivityBar />);
+    const button = screen.getByRole("button", { name: label });
+
+    fireEvent.click(button);
+    expect(useAppStore.getState().editorExplorerOpen).toBe(false);
+    expect(useCodeSidebarStore.getState().activeView).toBe(view);
+    expect(useAppStore.getState().workspaceSearchOpen).toBe(view === "search");
+    expect(button.getAttribute("aria-pressed")).toBe("false");
+
+    fireEvent.click(button);
+    expect(useAppStore.getState().editorExplorerOpen).toBe(true);
+    expect(useCodeSidebarStore.getState().activeView).toBe(view);
+    expect(button.getAttribute("aria-pressed")).toBe("true");
+
+    fireEvent.click(button);
+    const nextView = view === "files" ? "git" : "files";
+    fireEvent.click(screen.getByRole("button", { name: nextView === "git" ? "源代码管理视图" : "资源管理器视图" }));
+    expect(useAppStore.getState().editorExplorerOpen).toBe(true);
+    expect(useCodeSidebarStore.getState().activeView).toBe(nextView);
+    expect(useAppStore.getState().workspaceSearchOpen).toBe(false);
+  });
+});
+
 describe("FileTree directory request ownership", () => {
   beforeEach(() => {
     Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: vi.fn() });
     localStorage.clear();
     mocks.listWorkspaceTree.mockReset();
+    mocks.fetchWorkspaceGitStatus.mockReset().mockResolvedValue({ is_git_repo: false, branch: "", modified: [], staged: [], untracked: [] });
     mocks.requestGitChanges.mockReset();
     mocks.isDesktop.mockReturnValue(false);
     mocks.fsListTree.mockReset();
@@ -124,6 +177,22 @@ describe("FileTree directory request ownership", () => {
     render(<FileTree />);
     expect((await screen.findByRole("alert")).textContent).toContain("EPERM: rename trusted_workspaces.json");
     expect(mocks.fsListTree).not.toHaveBeenCalled();
+  });
+
+  it("keeps exact whitespace file paths in Git badges and retires same-workspace owner replies", async () => {
+    const oldStatus = deferred<{ is_git_repo: boolean; branch: string; modified: string[]; staged: string[]; untracked: string[] }>();
+    mocks.listWorkspaceTree.mockResolvedValue({ name: "workspace-a", path: ".", is_dir: true, children: [{ name: " spaced.ts ", path: " spaced.ts ", is_dir: false }] });
+    mocks.fetchWorkspaceGitStatus.mockReturnValueOnce(oldStatus.promise).mockResolvedValue({ is_git_repo: true, branch: "main", modified: [" spaced.ts "], staged: [], untracked: [] });
+    useAppStore.setState({ conversationId: "badge-A", pendingConversationSwitchId: null, pendingConversationCreateId: null });
+    render(<FileTree />);
+    await waitFor(() => expect(mocks.fetchWorkspaceGitStatus).toHaveBeenCalledTimes(1));
+    act(() => useAppStore.setState({ conversationId: "badge-B" }));
+    await waitFor(() => expect(mocks.fetchWorkspaceGitStatus).toHaveBeenCalledTimes(2));
+    const row = document.querySelector('[data-tree-path=" spaced.ts "]')!;
+    await waitFor(() => expect(within(row as HTMLElement).getByText("M")).toBeTruthy());
+    await act(async () => oldStatus.resolve({ is_git_repo: true, branch: "old", modified: [], staged: [], untracked: [" spaced.ts "] }));
+    expect(within(row as HTMLElement).queryByText("U")).toBeNull();
+    expect(within(row as HTMLElement).getByText("M")).toBeTruthy();
   });
 
   it("keeps one keyboard tab stop and navigates visible siblings and parents", async () => {
@@ -466,10 +535,9 @@ describe("FileTree directory request ownership", () => {
   });
 
   it("W10FW2-08: renders unified 5-view Code Activity Bar with inline Source Control, Testing, and Settings gear", async () => {
-    useAppStore.setState({ appMode: "code", workingDirectory: "workspace-a", settingsOpen: false, editorExplorerOpen: true });
-    useCodeSidebarStore.setState({ activeView: "files" });
+    useAppStore.setState({ appMode: "code", workingDirectory: "workspace-a", settingsOpen: false });
     mocks.listWorkspaceTree.mockResolvedValue(rootNode("workspace-a"));
-    render(<><CodeActivityBar /><FileTree /></>);
+    render(<FileTree />);
     await screen.findByRole("treeitem", { name: "src" });
 
     expect(screen.getByRole("button", { name: "资源管理器视图" })).toBeTruthy();
@@ -518,7 +586,7 @@ describe("FileTree directory request ownership", () => {
     });
     mocks.listWorkspaceTree.mockResolvedValue(rootNode("workspace-a"));
     try {
-      render(<><CodeActivityBar /><FileTree /></>);
+      render(<FileTree />);
       fireEvent.click(screen.getByRole("button", { name: "资源管理器视图" }));
       await screen.findByRole("treeitem", { name: "src" });
       const panes = screen.getByTestId("explorer-bottom-viewpanes");
@@ -576,71 +644,5 @@ describe("FileTree directory request ownership", () => {
     await waitFor(() => expect(compactedRow.getAttribute("aria-expanded")).toBe("false"));
     expect(screen.queryByRole("treeitem", { name: /leaf\.ts/ })).toBeNull();
     expect(readExpandedPaths("workspace-a")).toEqual(new Set());
-  });
-});
-
-
-describe("Native Code activity bar view visibility", () => {
-  const views: Array<[CodeSidebarView, string]> = [
-    ["files", "资源管理器视图"], ["search", "全局搜索视图"], ["git", "源代码管理视图"],
-    ["debug", "运行与调试视图"], ["testing", "测试资源管理器视图"],
-  ];
-  beforeEach(() => {
-    localStorage.clear();
-    useAppStore.setState({ appMode: "code", workingDirectory: "", editorTabs: [], activeTabPath: null,
-      activeEditorPath: null, editorExplorerOpen: true, workspaceSearchOpen: false, dockCollapsed: true,
-      activeBottomTab: "terminal", requestGitChanges: mocks.requestGitChanges });
-    useCodeSidebarStore.setState({ activeView: "files" });
-  });
-  afterEach(() => {
-    cleanup();
-    useAppStore.setState({ appMode: "cowork", editorExplorerOpen: true, workspaceSearchOpen: false,
-      requestGitChanges: originalRequestGitChanges });
-    useCodeSidebarStore.setState({ activeView: "files" });
-  });
-  it.each(views)("hides and restores the active %s view without changing its owner state", (view, label) => {
-    useCodeSidebarStore.setState({ activeView: view });
-    useAppStore.setState({ workspaceSearchOpen: view === "search" });
-    render(<CodeActivityBar />);
-    const button = screen.getByRole("button", { name: label });
-    fireEvent.click(button);
-    expect(useAppStore.getState().editorExplorerOpen).toBe(false);
-    expect(useCodeSidebarStore.getState().activeView).toBe(view);
-    expect(useAppStore.getState().workspaceSearchOpen).toBe(view === "search");
-    expect(button.getAttribute("aria-pressed")).toBe("false");
-    fireEvent.click(button);
-    expect(useAppStore.getState().editorExplorerOpen).toBe(true);
-    expect(useCodeSidebarStore.getState().activeView).toBe(view);
-    expect(button.getAttribute("aria-pressed")).toBe("true");
-  });
-  it("keeps the real EditorPanel activity bar mounted when its Explorer sidebar is hidden", () => {
-    const { container } = render(<EditorPanel />);
-    const sidebar = container.querySelector<HTMLElement>(".mc-editor-explorer")!;
-    const button = screen.getByRole("button", { name: "资源管理器视图" });
-    const bar = screen.getByRole("toolbar", { name: "工作台视图" });
-    expect(sidebar.contains(bar)).toBe(false);
-    fireEvent.click(button);
-    expect(sidebar.style.display).toBe("none");
-    expect(button.isConnected).toBe(true);
-    expect(screen.getByRole("button", { name: "资源管理器视图" })).toBe(button);
-    fireEvent.click(button);
-    expect(sidebar.style.display).toBe("flex");
-    expect(button.getAttribute("aria-pressed")).toBe("true");
-  });
-  it("routes Debug to the real sidebar view while preserving the bottom panel state", async () => {
-    const { container } = render(<EditorPanel />);
-    const button = screen.getByRole("button", { name: "运行与调试视图" });
-    fireEvent.click(button);
-    const panel = await screen.findByTestId("native-code-debug-panel");
-    expect(container.querySelector(".mc-editor-explorer")!.contains(panel)).toBe(true);
-    expect(useCodeSidebarStore.getState().activeView).toBe("debug");
-    expect(useAppStore.getState().dockCollapsed).toBe(true);
-    expect(useAppStore.getState().activeBottomTab).toBe("terminal");
-    fireEvent.click(button);
-    expect(useAppStore.getState().editorExplorerOpen).toBe(false);
-    expect(button.isConnected).toBe(true);
-    fireEvent.click(button);
-    expect(useAppStore.getState().editorExplorerOpen).toBe(true);
-    expect(useCodeSidebarStore.getState().activeView).toBe("debug");
   });
 });

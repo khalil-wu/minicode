@@ -136,6 +136,21 @@ describe("useKeyboardShortcuts modal routing", () => {
     expect(useAppStore.getState().isStreaming).toBe(true);
   });
 
+  it.each([false, true])("leaves the Code editor's native Mod+K binding untouched with shift=%s", shiftKey => {
+    useAppStore.setState({ appMode: "code", commandPaletteOpen: false,
+      shortcutBindings: { ...DEFAULT_SHORTCUT_BINDINGS, commandPalette: [shiftKey ? "Mod+Shift+K" : "Mod+K"] } });
+    render(<><div className="monaco-editor"><textarea aria-label="Native editor" /></div><ShortcutHarness /></>);
+    const input = screen.getByRole("textbox", { name: "Native editor" });
+    input.focus();
+    const key = new KeyboardEvent("keydown", { key: "k", code: "KeyK", ctrlKey: true, shiftKey, bubbles: true, cancelable: true });
+    input.dispatchEvent(key);
+    expect(key.defaultPrevented).toBe(false);
+    expect(useAppStore.getState().commandPaletteOpen).toBe(false);
+    input.blur();
+    fireEvent.keyDown(window, { key: "k", code: "KeyK", ctrlKey: true, shiftKey });
+    expect(useAppStore.getState().commandPaletteOpen).toBe(true);
+  });
+
   it("routes the configured file shortcut before editor key bindings and stops using the old binding", () => {
     useAppStore.setState({ settingsOpen: false, shortcutsHelpOpen: false, skillsMarketplaceOpen: false,
       liveArtifactsOpen: false, agentEditorOpen: false, runtimeCapabilities: null,

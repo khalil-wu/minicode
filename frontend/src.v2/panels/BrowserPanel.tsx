@@ -50,11 +50,13 @@ import {
   isDesktop,
   onEmbeddedBrowserEvent,
   onEmbeddedBrowserSettingsChanged,
+  onEmbeddedBrowserTeardownRequest,
   openExternal,
   runtime,
   type BrowserCrashInfo,
   type BrowserHistoryVisit,
   type BrowserLoadError,
+  type BrowserNavigationSnapshotEntry,
   type BrowserOverlayAnchor,
   type BrowserSavedComment,
   type EmbeddedBrowserState,
@@ -94,8 +96,11 @@ import {
   browserOwnerId,
   browserWorkbenchLayout,
   currentBrowserOwnerId,
+  handleHostBrowserTeardownRequest,
   publishBrowserMediaActivity,
   readBrowserWorkbench,
+  reconcilePersistedBrowserWorkbench,
+  restoreBrowserWorkbenchTab,
   writeBrowserWorkbench,
   type BrowserMediaActivityEntry,
 } from "../stores/browser-workbench";
@@ -138,6 +143,14 @@ interface BrowserTab {
   canGoBack: boolean;
   canGoForward: boolean;
   faviconUrl?: string;
+  browserStorageId?: string;
+  isSuspended?: boolean;
+  sessionState?: "live-presented" | "live-detached" | "restoring" | "suspended";
+  committedUrl?: string;
+  navigation?: {
+    currentIndex: number | null;
+    entries: BrowserNavigationSnapshotEntry[];
+  };
   error?: string;
   loadError?: BrowserLoadError | null;
   unresponsive?: boolean;
@@ -423,22 +436,49 @@ const updateTabFromEvent = (tab: BrowserTab, event: EmbeddedBrowserState): Brows
       crashed: null,
     };
   }
-  const nextUrl = event.url === "about:blank" ? "" : event.url || tab.url;
-  const urlChanged = Boolean(event.url && event.url !== (tab.url || "about:blank"));
+  const rawUrl = event.url || event.snapshot?.url || "";
+  const explicitAboutBlank = tab.url === "about:blank" || tab.pendingNavigationUrl === "about:blank";
+  const nextUrl = rawUrl === "about:blank" ? (explicitAboutBlank ? "about:blank" : "") : rawUrl || tab.url;
+  const urlChanged = Boolean(rawUrl && rawUrl !== (tab.url || (explicitAboutBlank ? "" : "about:blank")));
   const settledPendingNavigation = event.type !== "error"
     && !event.loading
     && tab.pendingNavigationUrl !== undefined
     && tab.draftUrl === tab.pendingNavigationUrl;
+  const browserStorageId = typeof event.browserStorageId === "string" && event.browserStorageId.trim()
+    ? event.browserStorageId.trim()
+    : tab.browserStorageId;
+  const isSuspended = event.type === "suspended"
+    ? true
+    : event.type === "restored"
+      ? false
+      : (typeof event.isSuspended === "boolean" ? event.isSuspended : tab.isSuspended);
+  const sessionState = event.type === "suspended"
+    ? "suspended"
+    : event.type === "restored"
+      ? (event.sessionState ?? "live-detached")
+      : (event.sessionState ?? tab.sessionState);
+  const navigation = event.snapshot?.navigation
+    ? {
+        currentIndex: event.snapshot.navigation.currentIndex,
+        entries: event.snapshot.navigation.entries.map(item => ({ ...item })),
+      }
+    : tab.navigation;
+  const committedUrl = event.snapshot?.committedUrl ?? (urlChanged ? nextUrl : tab.committedUrl);
   return {
     ...tab,
-    title: event.title || tab.title,
+    title: event.title || event.snapshot?.title || tab.title,
     url: nextUrl,
     draftUrl: urlChanged || settledPendingNavigation ? nextUrl : tab.draftUrl,
     pendingNavigationUrl: urlChanged || settledPendingNavigation ? undefined : tab.pendingNavigationUrl,
-    loading: event.loading,
-    canGoBack: event.canGoBack,
-    canGoForward: event.canGoForward,
-    faviconUrl: event.faviconUrl ?? tab.faviconUrl,
+    loading: isSuspended ? false : event.loading,
+    canGoBack: typeof event.snapshot?.canGoBack === "boolean" ? event.snapshot.canGoBack : event.canGoBack,
+    canGoForward: typeof event.snapshot?.canGoForward === "boolean" ? event.snapshot.canGoForward : event.canGoForward,
+    faviconUrl: event.faviconUrl ?? event.snapshot?.faviconUrl ?? tab.faviconUrl,
+    ...(browserStorageId ? { browserStorageId } : {}),
+    ...(typeof isSuspended === "boolean" ? { isSuspended } : {}),
+    ...(sessionState ? { sessionState } : {}),
+    ...(committedUrl !== undefined ? { committedUrl } : {}),
+    ...(navigation ? { navigation } : {}),
     error: event.type === "error" ? event.error || event.loadError?.message || translateApp("页面加载失败。") : undefined,
     loadError: event.type === "error" ? (event.loadError ?? tab.loadError ?? null) : (event.loadError ?? null),
     unresponsive: event.unresponsive ?? false,
@@ -976,38 +1016,76 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       return;
     }
     let cancelled = false;
-    void Promise.resolve(embeddedBrowserList(conversationId)).then((targets) => {
+    const reconcilePromise = typeof desktop()?.embeddedBrowser?.getPageRestoreResults === "function"
+      ? reconcilePersistedBrowserWorkbench(conversationId).catch(() => ({
+          snapshot: saved,
+          results: new Map(),
+          ownedElsewhereIds: new Set<string>(),
+        }))
+      : Promise.resolve({
+          snapshot: saved,
+          results: new Map(),
+          ownedElsewhereIds: new Set<string>(),
+        });
+    void Promise.all([
+      reconcilePromise,
+      Promise.resolve(embeddedBrowserList(conversationId)),
+    ]).then(([reconciled, targets]) => {
       if (
         cancelled
         || ownerGenerationRef.current !== generation
         || ownerRef.current !== conversationId
         || !Array.isArray(targets)
       ) return;
+      const effectiveSaved = reconciled.snapshot ?? saved;
+      const reconciledById = new Map((effectiveSaved?.tabs ?? []).map(tab => [tab.id, tab]));
+      for (const ownedId of reconciled.ownedElsewhereIds) {
+        savedPagesToRestoreRef.current.delete(ownedId);
+      }
+      for (const tab of effectiveSaved?.tabs ?? []) {
+        if ((tab.url || tab.isSuspended || tab.browserStorageId)
+          && !reconciled.ownedElsewhereIds.has(tab.id)
+          && !isBackgroundBrowserPage({ id: tab.id, conversationId })) {
+          savedPagesToRestoreRef.current.add(tab.id);
+        }
+      }
       const observedIds = new Set(createdIdsRef.current);
       const onlyBackgroundTargets = targets.length > 0 && targets.every(target =>
         isBackgroundBrowserPage({ id: target.id, conversationId }));
       const restoredTabs = targets.map((target) => {
-        if (!createdIdsRef.current.has(target.id) && target.url && target.url !== "about:blank") {
+        const baseTab = reconciledById.get(target.id)
+          ? { ...blankTab(target.id), ...reconciledById.get(target.id)! }
+          : (initialTabs.find(tab => tab.id === target.id) ?? blankTab(target.id));
+        if (target.isSuspended) {
+          savedPagesToRestoreRef.current.add(target.id);
+          return updateTabFromEvent(baseTab, target);
+        }
+        const hasSavedBlank = baseTab.url === "about:blank" || baseTab.pendingNavigationUrl === "about:blank";
+        if (!createdIdsRef.current.has(target.id) && target.url && (target.url !== "about:blank" || hasSavedBlank)) {
           visibleIdsRef.current.add(target.id);
         }
         createdIdsRef.current.add(target.id);
         savedPagesToRestoreRef.current.delete(target.id);
-        return updateTabFromEvent(initialTabs.find(tab => tab.id === target.id) ?? blankTab(target.id), target);
+        return updateTabFromEvent(baseTab, target);
       });
       setTabs((current) => {
-        const liveTabs = new Map(current.map((tab) => [tab.id, tab]));
+        const mergedCurrent = current.map((tab) => {
+          const rec = reconciledById.get(tab.id);
+          return rec && !observedIds.has(tab.id) ? { ...tab, ...rec, loading: tab.loading } : tab;
+        });
+        const liveTabs = new Map(mergedCurrent.map((tab) => [tab.id, tab]));
         const nativeTabs = new Map(restoredTabs.map(tab => [tab.id, tab]));
         return [
-          ...current.filter(tab => saved || createdIdsRef.current.has(tab.id)
+          ...mergedCurrent.filter(tab => effectiveSaved || createdIdsRef.current.has(tab.id) || nativeTabs.has(tab.id)
             || (onlyBackgroundTargets && tab.id === activeIdRef.current && !tab.url))
             .map(tab => observedIds.has(tab.id) ? tab : nativeTabs.get(tab.id) ?? tab),
           ...restoredTabs.filter(tab => !liveTabs.has(tab.id)),
-          ...(targets.length === 0 && !saved && !current.some(tab => createdIdsRef.current.has(tab.id)) ? [initialTab] : []),
+          ...(targets.length === 0 && !effectiveSaved && !mergedCurrent.some(tab => createdIdsRef.current.has(tab.id)) ? [initialTab] : []),
         ];
       });
       const foregroundTargets = targets.filter(target => !isBackgroundBrowserPage({ id: target.id, conversationId }));
       const activeTarget = foregroundTargets.find((target) => target.active) ?? foregroundTargets[0];
-      if (activeTarget && !saved && (!createdIdsRef.current.has(activeIdRef.current) || activeIdRef.current === initialTab.id)) {
+      if (activeTarget && !effectiveSaved && (!createdIdsRef.current.has(activeIdRef.current) || activeIdRef.current === initialTab.id)) {
         activeIdRef.current = activeTarget.id;
         setActiveId(activeTarget.id);
       }
@@ -1025,8 +1103,8 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
   useEffect(() => {
     if (!conversationId || !browserHydrated || ownerRef.current !== conversationId
       || browserOwnerId(useAppStore.getState()) !== conversationId) return;
-    writeBrowserWorkbench(conversationId, { activeId, tabs: tabs.map(({ id, title, url, draftUrl, faviconUrl }) =>
-      ({ id, title, url, draftUrl, faviconUrl })), layout: browserWorkbenchLayout(useAppStore.getState()) });
+    writeBrowserWorkbench(conversationId, { activeId, tabs: tabs.map(({ id, title, url, draftUrl, faviconUrl, browserStorageId, isSuspended, sessionState, committedUrl, canGoBack, canGoForward, navigation }) =>
+      ({ id, title, url, draftUrl, ...(faviconUrl !== undefined ? { faviconUrl } : {}), ...(browserStorageId ? { browserStorageId } : {}), ...(typeof isSuspended === "boolean" ? { isSuspended } : {}), ...(sessionState ? { sessionState } : {}), ...(committedUrl !== undefined ? { committedUrl } : {}), ...(typeof canGoBack === "boolean" ? { canGoBack } : {}), ...(typeof canGoForward === "boolean" ? { canGoForward } : {}), ...(navigation ? { navigation } : {}) })), layout: browserWorkbenchLayout(useAppStore.getState()) });
   }, [conversationId, browserHydrated, tabs, activeId]);
 
   const syncBounds = useCallback(() => {
@@ -1190,7 +1268,9 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       return false;
     }
     createdIdsRef.current.add(tabId);
-    if (target.url && target.url !== "about:blank") visibleIdsRef.current.add(tabId);
+    const existingTab = tabsRef.current.find((tab) => tab.id === tabId);
+    const explicitBlank = existingTab?.url === "about:blank" || existingTab?.pendingNavigationUrl === "about:blank";
+    if (target.url && (target.url !== "about:blank" || explicitBlank)) visibleIdsRef.current.add(tabId);
     else visibleIdsRef.current.delete(tabId);
     setTabs((current) => current.map((tab) => tab.id === tabId ? updateTabFromEvent(tab, target) : tab));
     return true;
@@ -1314,7 +1394,55 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
         void embeddedBrowserSetBounds({ id, conversationId: owner, x: 0, y: 0, width: 0, height: 0 })?.catch(() => {});
       }
       const savedTab = tabsRef.current.find(tab => tab.id === activeId);
-      if (savedTab?.url && savedPagesToRestoreRef.current.has(activeId)) void performNativeNavigation(savedTab.id, savedTab.url);
+      if (savedTab && savedPagesToRestoreRef.current.has(activeId)) {
+        const canRestoreSnapshot = Boolean(
+          (savedTab.isSuspended || savedTab.browserStorageId)
+          && typeof desktop()?.embeddedBrowser?.restoreTab === "function",
+        );
+        if (canRestoreSnapshot) {
+          savedPagesToRestoreRef.current.delete(activeId);
+          const navReq = navigationRequestsRef.current.get(activeId);
+          const stillCurrent = () => ownerRef.current === owner
+            && ownerGenerationRef.current === generation
+            && activeIdRef.current === activeId
+            && navigationRequestsRef.current.get(activeId) === navReq;
+          void restoreBrowserWorkbenchTab(owner, savedTab.id).then(async (res) => {
+            if (!stillCurrent()) return;
+            if (res.restored || res.alreadyLive) {
+              createdIdsRef.current.add(savedTab.id);
+              const restoredUrl = res.target?.url || res.snapshot?.url || savedTab.url;
+              if (restoredUrl && (restoredUrl !== "about:blank" || savedTab.url === "about:blank")) {
+                visibleIdsRef.current.add(savedTab.id);
+              }
+              setTabs((current) => current.map((tab) => {
+                if (tab.id !== savedTab.id) return tab;
+                if (res.target) return updateTabFromEvent(tab, { ...res.target, type: "restored", isSuspended: false });
+                return {
+                  ...tab,
+                  isSuspended: false,
+                  sessionState: "live-detached",
+                  url: restoredUrl || tab.url,
+                  title: res.snapshot?.title || tab.title,
+                  canGoBack: res.snapshot?.canGoBack ?? tab.canGoBack,
+                  canGoForward: res.snapshot?.canGoForward ?? tab.canGoForward,
+                };
+              }));
+              await embeddedBrowserActivate(owner, savedTab.id);
+              if (stillCurrent()) syncBounds();
+              return;
+            }
+            if (savedTab.url) {
+              await performNativeNavigation(savedTab.id, savedTab.url);
+            }
+          }).catch(() => {
+            if (stillCurrent() && savedTab.url) {
+              void performNativeNavigation(savedTab.id, savedTab.url);
+            }
+          });
+        } else if (savedTab.url) {
+          void performNativeNavigation(savedTab.id, savedTab.url);
+        }
+      }
       return;
     }
     const navigationRequest = navigationRequestsRef.current.get(activeId);
@@ -1402,11 +1530,66 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
 
   useEffect(() => {
     if (!isDesktop()) return;
+    const api = desktop()?.embeddedBrowser;
+    if (typeof api?.onTeardownRequest !== "function" || typeof api?.acknowledgeTeardown !== "function") return;
+    const unsubscribeTeardown = onEmbeddedBrowserTeardownRequest((payload) => {
+      void handleHostBrowserTeardownRequest(payload).then((ack) => {
+        if (!ack?.finalized || !ack.suspended) return;
+        const tabId = payload.id || payload.browserTabId;
+        if (!tabId || payload.conversationId !== ownerRef.current) return;
+        visibleIdsRef.current.delete(tabId);
+        createdIdsRef.current.delete(tabId);
+        savedPagesToRestoreRef.current.add(tabId);
+        setTabs((current) => current.map((tab) => (
+          tab.id === tabId
+            ? updateTabFromEvent(tab, {
+                id: tabId,
+                conversationId: payload.conversationId,
+                type: "suspended",
+                url: ack.snapshot?.url ?? tab.url,
+                title: ack.snapshot?.title ?? tab.title,
+                faviconUrl: ack.snapshot?.faviconUrl ?? tab.faviconUrl,
+                loading: false,
+                canGoBack: ack.snapshot?.canGoBack ?? tab.canGoBack,
+                canGoForward: ack.snapshot?.canGoForward ?? tab.canGoForward,
+                browserStorageId: ack.browserStorageId || payload.browserStorageId || tab.browserStorageId,
+                isSuspended: true,
+                sessionState: "suspended",
+                snapshot: ack.snapshot,
+              })
+            : tab
+        )));
+      });
+    });
+    return () => unsubscribeTeardown?.();
+  }, [setTabs]);
+
+  useEffect(() => {
+    if (!isDesktop()) return;
     const unsubscribe = onEmbeddedBrowserEvent((event) => {
       if (event.conversationId !== ownerRef.current) return;
       // The global desktop listener owns automatic presentation, including
       // current-owner and user-dismissal checks while this panel is unmounted.
-      if (event.type === "presentation-requested") return;
+      if (event.type === "presentation-requested" || event.type === "teardown-requested") return;
+      if (event.type === "suspended") {
+        visibleIdsRef.current.delete(event.id);
+        createdIdsRef.current.delete(event.id);
+        savedPagesToRestoreRef.current.add(event.id);
+        setTabs((current) => current.map((tab) => tab.id === event.id ? updateTabFromEvent(tab, event) : tab));
+        return;
+      }
+      if (event.type === "restored") {
+        savedPagesToRestoreRef.current.delete(event.id);
+        createdIdsRef.current.add(event.id);
+        const restoredExisting = tabsRef.current.find((tab) => tab.id === event.id);
+        const explicitBlank = restoredExisting?.url === "about:blank" || restoredExisting?.pendingNavigationUrl === "about:blank";
+        if (event.url && (event.url !== "about:blank" || explicitBlank)) visibleIdsRef.current.add(event.id);
+        setTabs((current) => current.map((tab) => tab.id === event.id ? updateTabFromEvent(tab, event) : tab));
+        if (event.id === activeIdRef.current && (event.url !== "about:blank" || explicitBlank)) {
+          window.requestAnimationFrame(syncBounds);
+        }
+        return;
+      }
       if (event.type === "find-result" || event.type === "find-request" || event.type === "print-request") return;
       if (event.type === "comment-overlay-opened" || event.type === "comment-overlay-updated" || event.type === "comment-overlay-saved" || event.type === "comment-overlay-direct-submit" || event.type === "comment-overlay-deleted" || event.type === "comment-overlay-closed" || event.type === "design-overlay-changed" || event.type === "attach-image" || event.type === "browser-use-viewport" || event.type === "browser-use-page-released" || event.type === "browser-use-cursor-arrived") {
         if (event.type === "comment-overlay-opened" && event.id === activeIdRef.current) {
@@ -1490,7 +1673,9 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
       }
       const knownTab = createdIdsRef.current.has(event.id);
       createdIdsRef.current.add(event.id);
-      if (event.url && event.url !== "about:blank") visibleIdsRef.current.add(event.id);
+      const trackedTab = tabsRef.current.find((tab) => tab.id === event.id);
+      const explicitBlank = trackedTab?.url === "about:blank" || trackedTab?.pendingNavigationUrl === "about:blank";
+      if (event.url && (event.url !== "about:blank" || explicitBlank)) visibleIdsRef.current.add(event.id);
       else if (event.url === "about:blank") visibleIdsRef.current.delete(event.id);
       setTabs((current) => {
         const existing = current.find((tab) => tab.id === event.id);
@@ -1509,7 +1694,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
           setActiveId(event.id);
         }
       }
-      if (event.id === activeIdRef.current && event.url !== "about:blank") {
+      if (event.id === activeIdRef.current && (event.url !== "about:blank" || explicitBlank)) {
         window.requestAnimationFrame(syncBounds);
       }
     });
@@ -1537,22 +1722,31 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
   const navigate = async (tabId: string, rawValue: string) => {
     const normalized = normalizeBrowserInput(rawValue);
     if (!normalized) return;
-    const target = parseHttpUrl(normalized) ?? parseLocalFileUrl(normalized);
+    const isAboutBlank = /^about:blank$/i.test(normalized);
+    const target = isAboutBlank ? new URL("about:blank") : (parseHttpUrl(normalized) ?? parseLocalFileUrl(normalized));
     if (!target) {
       setTabs((current) => current.map((tab) => (
         tab.id === tabId ? { ...tab, error: translateApp("支持 HTTP(S) 地址和本地文件地址，地址不能包含登录凭据。") } : tab
       )));
       return;
     }
+    const targetHref = isAboutBlank ? "about:blank" : target.toString();
     // The Electron main process owns private-network approval so every entry
     // path (address bar, tool card, popup, redirect, or agent control bridge)
     // crosses the same security boundary exactly once.
     setTabs((current) => current.map((tab) => (
       tab.id === tabId
-        ? { ...tab, draftUrl: target.toString(), pendingNavigationUrl: target.toString(), loading: true, error: undefined }
+        ? {
+            ...tab,
+            ...(isAboutBlank ? { url: "about:blank" } : {}),
+            draftUrl: targetHref,
+            pendingNavigationUrl: targetHref,
+            loading: true,
+            error: undefined,
+          }
         : tab
     )));
-    await performNativeNavigation(tabId, target.toString());
+    await performNativeNavigation(tabId, targetHref);
   };
 
   const cancelAddressEditing = useCallback((tabId: string) => {
@@ -1687,7 +1881,8 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
         // Persist the real current selection synchronously before the helper's
         // navigation can publish its first native loading event.
         writeBrowserWorkbench(conversationId, { activeId: activeIdRef.current,
-          tabs: tabsRef.current.map(({ id, title, url, draftUrl, faviconUrl }) => ({ id, title, url, draftUrl, faviconUrl })),
+          tabs: tabsRef.current.map(({ id, title, url, draftUrl, faviconUrl, browserStorageId, isSuspended, sessionState, committedUrl, canGoBack, canGoForward, navigation }) =>
+            ({ id, title, url, draftUrl, ...(faviconUrl !== undefined ? { faviconUrl } : {}), ...(browserStorageId ? { browserStorageId } : {}), ...(typeof isSuspended === "boolean" ? { isSuspended } : {}), ...(sessionState ? { sessionState } : {}), ...(committedUrl !== undefined ? { committedUrl } : {}), ...(typeof canGoBack === "boolean" ? { canGoBack } : {}), ...(typeof canGoForward === "boolean" ? { canGoForward } : {}), ...(navigation ? { navigation } : {}) })),
           layout: browserWorkbenchLayout(useAppStore.getState()) });
         if (request.phase === "ready" && activeIdRef.current === target.id) {
           const generation = ownerGenerationRef.current;
@@ -1801,7 +1996,9 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
     const owner = ownerRef.current;
     const generation = ownerGenerationRef.current;
     if (!owner) return false;
+    const targetTab = tabsRef.current[index];
     if (createdIdsRef.current.has(tabId) || inFlightNavigationsRef.current.has(tabId)
+      || Boolean(targetTab?.isSuspended || targetTab?.browserStorageId)
       || isBackgroundBrowserPage({ id: tabId, conversationId: owner })) {
       try {
         const closed = await embeddedBrowserClose(owner, tabId);
@@ -2543,7 +2740,7 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
               <Star size={15} />
             </button>
           )}
-          {activeTab.url && <button type="button" aria-label={t("在外部浏览器中打开")} onClick={() => void openExternal(activeTab.url)}><ExternalLink size={15} /></button>}
+          {activeTab.url && <button type="button" className="mc-browser-external-open" aria-label={t("在外部浏览器中打开")} onClick={() => void openExternal(activeTab.url)}><ExternalLink size={15} /></button>}
           {autocompleteItems.length > 0 && (
             <div className="mc-browser-autocomplete" role="listbox" aria-label={t("地址建议")}>
               {autocompleteItems.map((item, idx) => (
@@ -2568,24 +2765,6 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
             </div>
           )}
         </form>
-        {activeTab.url && (
-          <button
-            type="button"
-            className="mc-browser-audio-toggle"
-            data-browser-audio-toggle="true"
-            data-muted={isTabAudioMuted(activeTab) ? "true" : "false"}
-            aria-pressed={isTabAudioMuted(activeTab)}
-            aria-label={isTabAudioMuted(activeTab)
-              ? (locale === "en-US" ? "Unmute tab" : "取消静音标签页")
-              : (locale === "en-US" ? "Mute tab" : "静音标签页")}
-            title={isTabAudioMuted(activeTab)
-              ? (locale === "en-US" ? "Unmute tab" : "取消静音标签页")
-              : (locale === "en-US" ? "Mute tab" : "静音标签页")}
-            onClick={() => void toggleTabAudioMute(activeTab.id)}
-          >
-            {isTabAudioMuted(activeTab) ? <VolumeX size={15} /> : <Volume2 size={15} />}
-          </button>
-        )}
         {isDetachedBrowserWindow() && typeof desktop()?.windowControls?.setAlwaysOnTop === "function" && (
           <button
             type="button"
@@ -2616,79 +2795,8 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
             <span>{locale === "en-US" ? "Move to sidebar" : "移回侧栏"}</span>
           </button>
         )}
-        <button
-          type="button"
-          className="mc-browser-annotate-toggle"
-          aria-label={locale === "en-US" ? "Comment" : "批注"}
-          title={locale === "en-US" ? "Comment on this page" : "为此页面添加批注"}
-          aria-pressed={annotationOpen}
-          disabled={!activeTab.url}
-          onClick={() => updateAnnotationDraft({ open: !annotationOpen })}
-        >
-          <MessageSquarePlus size={16} />
-        </button>
-        {desktop()?.embeddedBrowser?.commentOverlay && (
-          <button
-            type="button"
-            className="mc-browser-bubble-toggle"
-            aria-label={locale === "en-US" ? "Comment bubbles" : "页内评论气泡"}
-            title={locale === "en-US" ? "Toggle floating comment bubbles" : "打开页内浮动评论气泡"}
-            aria-pressed={commentBubbleOpen}
-            disabled={!activeTab.url}
-            onClick={() => setCommentBubblePage(commentBubbleOpen ? null : pageKey)}
-          >
-            <Crosshair size={15} />
-          </button>
-        )}
-        <button
-          type="button"
-          className="mc-browser-design-toggle"
-          aria-label={t("样式调优")}
-          title={t("切换页面样式调优")}
-          aria-pressed={designModeOpen}
-          disabled={!activeTab.url}
-          onClick={() => {
-            if (designModeOpen) {
-              setDesignModePage(null);
-              return;
-            }
-            setDesignModePage(pageKey);
-            if (!pickedElements[0]?.selector && !annotationSelector.trim()) {
-              void pickPageTarget("element", { openAnnotation: false });
-            }
-          }}
-        >
-          <SlidersHorizontal size={16} />
-        </button>
-        <button
-          type="button"
-          className="mc-browser-inspector-toggle"
-          data-testid="browser-inspector-toggle"
-          aria-label={t("页面诊断")}
-          title={t("页面诊断")}
-          aria-pressed={inspectorOpen}
-          disabled={!activeTab.url}
-          onClick={() => {
-            setSettingsPage(null);
-            setInspectorPage(inspectorOpen ? null : pageKey);
-          }}
-        >
-          <Bug size={15} />
-        </button>
-        <button
-          type="button"
-          className="mc-browser-copy-screenshot"
-          aria-label={locale === "en-US" ? "Copy page screenshot" : "复制页面截图"}
-          title={locale === "en-US" ? "Copy page screenshot" : "复制页面截图"}
-          data-browser-copy-screenshot="true"
-          disabled={!activeTab.url}
-          onClick={handleCopyScreenshot}
-        >
-          <Camera size={15} />
-        </button>
         <BrowserDownloadsControl onPopoverChange={() => window.requestAnimationFrame(syncBounds)} />
         <BrowserCuaPipControl conversationId={conversationId} onPopoverChange={() => window.requestAnimationFrame(syncBounds)} />
-        <PreviewServerManager onOpenChange={() => window.requestAnimationFrame(syncBounds)} />
         <button ref={moreMenuButtonRef} type="button" aria-label={t("更多浏览器操作")} title={t("更多浏览器操作")} aria-haspopup="menu" aria-expanded={moreMenuPosition != null} onClick={(event) => {
           const bounds = event.currentTarget.getBoundingClientRect();
           setMoreMenuPosition(moreMenuPosition ? null : { x: bounds.right - 190, y: bounds.bottom + 4 });
@@ -2796,6 +2904,23 @@ export const BrowserPanel = forwardRef<BrowserPanelHandle, BrowserPanelProps>(fu
           onInspectorToggle={() => {
             setSettingsPage(null);
             setInspectorPage(inspectorOpen ? null : pageKey);
+          }}
+          audioMuted={isTabAudioMuted(activeTab)}
+          onToggleAudioMute={() => void toggleTabAudioMute(activeTab.id)}
+          annotationOpen={annotationOpen}
+          onToggleAnnotation={() => updateAnnotationDraft({ open: !annotationOpen })}
+          commentBubbleOpen={commentBubbleOpen}
+          onToggleCommentBubble={desktop()?.embeddedBrowser?.commentOverlay ? () => setCommentBubblePage(commentBubbleOpen ? null : pageKey) : undefined}
+          designModeOpen={designModeOpen}
+          onToggleDesignMode={() => {
+            if (designModeOpen) {
+              setDesignModePage(null);
+              return;
+            }
+            setDesignModePage(pageKey);
+            if (!pickedElements[0]?.selector && !annotationSelector.trim()) {
+              void pickPageTarget("element", { openAnnotation: false });
+            }
           }}
           bookmarksBarMode={bookmarksBarMode}
           onBookmarksBarModeChange={(mode) => setBookmarksBarMode(mode)}

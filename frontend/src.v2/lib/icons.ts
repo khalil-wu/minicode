@@ -230,7 +230,7 @@ export {
   WrenchIcon as Wrench,
 } from "./codex-source-icons";
 
-export { Activity, Ban, Bold, CheckCheck, ClipboardPaste, Cookie, Crosshair, FileOutput, FilePenLine, FilePlus2, FoldVertical, GitCommitHorizontal, Github, GripVertical, Italic, ListFilter, ListOrdered, Move, Network, PanelBottom, PlugZap, Presentation, SaveAll, Scan, ScanLine, Scissors, Server, Sheet, Smartphone, Star, Table2, UnfoldVertical, Unlink, WrapText, ZoomIn, ZoomOut } from "lucide-react";
+export { Activity, Ban, Bold, CheckCheck, CircleDot, ClipboardPaste, Cookie, Crosshair, FileOutput, FilePenLine, FilePlus2, FoldVertical, GitCommitHorizontal, Github, GripVertical, Italic, ListFilter, ListOrdered, Move, Network, PanelBottom, PlugZap, Presentation, SaveAll, Scan, ScanLine, Scissors, Server, Sheet, Smartphone, Smile, Star, Table2, UnfoldVertical, Unlink, WrapText, ZoomIn, ZoomOut } from "lucide-react";
 
 export type { LucideIcon, LucideProps } from "lucide-react";
 

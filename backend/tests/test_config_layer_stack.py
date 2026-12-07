@@ -141,3 +141,23 @@ def test_layer_diagnostics_do_not_return_config_values(tmp_path: Path) -> None:
 
     assert secret not in json.dumps(stack.to_payload())
 
+
+
+@pytest.mark.parametrize("kind", ["legacy_managed_config_file", "legacy_managed_config_mdm", "mdm", "enterprise_managed"])
+def test_managed_source_identity_keeps_policy_and_rule_projection(kind):
+    from backend.config_layers import ConfigLayer, ConfigLayerSource, ConfigLayerStack
+    managed = ConfigLayer(ConfigLayerSource(kind, file="/managed.toml"), {
+        "mcp": {"strict_plugin_only": True},
+        "permissions": {"allow": ["managed-read"]},
+    })
+    user = ConfigLayer(ConfigLayerSource("user", file="/settings.json"), {
+        "permissions": {"allow": ["user-write"]},
+    })
+    layers = tuple(sorted((managed, user), key=lambda layer: layer.source.precedence))
+    stack = ConfigLayerStack(layers)
+    assert stack.policy_config()["mcp"]["strict_plugin_only"] is True
+    expected = ["user-write", "managed-read"] if kind.startswith("legacy_") else ["user-write"]
+    assert stack.effective_config()["permissions"]["allow"] == expected
+    legacy = ConfigLayerStack((user, managed)) if kind.startswith("legacy_") else None
+    if legacy is not None:
+        assert legacy.effective_non_project_config()["permissions"]["allow"] == ["user-write", "managed-read"]

@@ -475,32 +475,34 @@ export const createEditorSlice: StateCreator<AppStore, [], [], EditorSlice> = (s
           const diskChanged = t.byteHash && meta?.byteHash
             ? t.byteHash !== meta.byteHash
             : content !== (t.diskContent ?? t.original);
-          const keepDraftBaseline = Boolean(t.draftRestorePending && (error || diskChanged));
+          const preserveBuffer = t.draftRestorePending || (meta?.preserveEdits && editorTabHasChanges(t));
+          const hasBaseline = t.draftRestorePending || t.contentHash !== undefined || t.byteHash !== undefined || t.diskContent !== undefined;
+          const preserveBaseline = Boolean(preserveBuffer && (error || meta?.largeFile || meta?.readOnly || (hasBaseline && diskChanged)));
           return {
                 ...t,
                 recoveryPending: false,
-                content: t.draftRestorePending ? t.content : content,
-                original: t.draftRestorePending ? t.original : content,
-                contentHash: keepDraftBaseline ? t.contentHash : contentHash,
-                encoding: t.draftRestorePending ? t.encoding ?? meta?.encoding : meta?.encoding ?? t.encoding,
-                diskEncoding: keepDraftBaseline ? t.diskEncoding : meta?.encoding ?? t.diskEncoding,
-                byteHash: keepDraftBaseline ? t.byteHash : meta?.byteHash,
-                diskContent: keepDraftBaseline ? t.diskContent : content,
-                encodingDirty: t.draftRestorePending ? t.encodingDirty : false,
-                externalChanged: keepDraftBaseline,
+                content: preserveBuffer ? t.content : content,
+                original: preserveBuffer && (hasBaseline || preserveBaseline) ? t.original : content,
+                contentHash: preserveBaseline ? t.contentHash : contentHash,
+                encoding: preserveBuffer ? t.encoding ?? meta?.encoding : meta?.encoding ?? t.encoding,
+                diskEncoding: preserveBaseline ? t.diskEncoding : meta?.encoding ?? t.diskEncoding,
+                byteHash: preserveBaseline ? t.byteHash : meta?.byteHash,
+                diskContent: preserveBaseline ? t.diskContent : content,
+                encodingDirty: preserveBuffer ? t.encodingDirty : false,
+                externalChanged: preserveBaseline,
                 loading: false,
-                error: t.draftRestorePending ? null : error ?? null,
-                largeFile: t.draftRestorePending ? false : Boolean(meta?.largeFile),
-                loadWarning: t.draftRestorePending && error ? error : meta?.loadWarning ?? null,
-                sizeBytes: meta?.sizeBytes,
-                readOnly: Boolean(meta?.readOnly),
+                error: preserveBuffer ? null : error ?? null,
+                largeFile: preserveBuffer ? false : Boolean(meta?.largeFile),
+                loadWarning: preserveBuffer && error ? error : meta?.loadWarning ?? null,
+                sizeBytes: preserveBaseline ? t.sizeBytes : meta?.sizeBytes,
+                readOnly: preserveBuffer ? t.readOnly : Boolean(meta?.readOnly),
                 workspaceOwner: meta?.workspaceOwner ?? t.workspaceOwner,
                 draftRestorePending: false,
-                draftRestored: Boolean(t.draftRestorePending),
+                draftRestored: Boolean(t.draftRestorePending || (preserveBuffer && t.draftRestored)),
               };
         });
         const updatedTab = loadedTabs.find((t) => editorPathsEqual(t.path, normalizedPath, s.workingDirectory));
-        if (updatedTab && !error && !updatedTab.largeFile && !updatedTab.readOnly) {
+        if (updatedTab && !error && !meta?.largeFile && !meta?.readOnly && !updatedTab.readOnly) {
           syncedUpdate = {
             workspaceRoot: s.workingDirectory,
             path: normalizedPath,

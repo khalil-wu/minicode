@@ -177,13 +177,22 @@ function completedImport(outcome: ImportOutcome, id: string | null): ImportProgr
       : outcome.results.some(result => result.status === "success") ? "success" : "unchanged" };
 }
 
-async function request<T>(path: string, body?: unknown, method = "POST", signal?: AbortSignal): Promise<T> {
+const IMPORT_STATE_TIMEOUT_MS = 8_000;
+const IMPORT_DETECT_TIMEOUT_MS = 12_000;
+
+async function request<T>(
+  path: string,
+  body?: unknown,
+  method = "POST",
+  signal?: AbortSignal,
+  timeoutMs = IMPORT_DETECT_TIMEOUT_MS,
+): Promise<T> {
   const response = await fetchWithTimeout(new URL(`/api/settings/import${path}`, apiBase()), {
     method: body === undefined ? "GET" : method,
     signal,
     headers: authHeaders(body === undefined ? undefined : { "Content-Type": "application/json" }),
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-  }, { timeoutMs: LONG_HTTP_TIMEOUT_MS });
+  }, { timeoutMs });
   if (!response.ok) throw new Error(errorMessageFromResponseText(await response.text(), response.statusText));
   return response.json() as Promise<T>;
 }
@@ -196,9 +205,10 @@ type OwnedDetection = {
   stale?: boolean;
 };
 
-export function ImportSettingsTab({ active = true, variant = "page" }: {
+export function ImportSettingsTab({ active = true, variant = "page", searchTarget }: {
   active?: boolean;
   variant?: "page" | "general-row";
+  searchTarget?: string;
 }) {
   const { locale } = useI18n();
   const text = locale === "en-US" ? EN : ZH;
@@ -217,9 +227,11 @@ export function ImportSettingsTab({ active = true, variant = "page" }: {
   const [syncError, setSyncError] = useState("");
   const [customize, setCustomize] = useState(false);
   const [showAllHistory, setShowAllHistory] = useState(false);
-  const [backupExpanded, setBackupExpanded] = useState(false);
+  const showBackupSection = Boolean(searchTarget && /备份|迁移|导出|backup|migration|export|json/i.test(searchTarget));
+  const [backupExpanded, setBackupExpanded] = useState(showBackupSection);
   const [historyOpenError, setHistoryOpenError] = useState("");
   const sequence = useRef(0);
+  const loadControllerRef = useRef<AbortController | null>(null);
   const progressRef = useRef(progress);
   progressRef.current = progress;
   const activeOwnedDetection = ownedDetection
@@ -244,38 +256,83 @@ export function ImportSettingsTab({ active = true, variant = "page" }: {
     });
   };
   const load = async () => {
+    loadControllerRef.current?.abort();
+    const controller = new AbortController();
+    loadControllerRef.current = controller;
     const revision = ++sequence.current;
     const requestRootsKey = rootsKey;
     const requestWorkspace = workspace;
     const requestOwner = captureExtensionSettingsOwner();
     setLoading(true); setError("");
+    const isCurrent = () =>
+      !controller.signal.aborted
+      && sequence.current === revision
+      && extensionSettingsOwnerMatches(requestOwner);
     try {
-      const [, nextDetection] = await Promise.all([
-        request<ImportState>("").then(next => {
-          if (sequence.current === revision && extensionSettingsOwnerMatches(requestOwner)) receiveState(next);
-        }),
-        request<Detection>("/detect", { workspace_roots: JSON.parse(requestRootsKey), provider_ids: ["claude", "claude_cowork", "cursor"], include_home: true, max_session_age_days: 30, max_sessions: 50 }),
+      const [stateResult, detectResult] = await Promise.allSettled([
+        request<ImportState>("", undefined, "GET", controller.signal, IMPORT_STATE_TIMEOUT_MS),
+        request<Detection>(
+          "/detect",
+          { workspace_roots: JSON.parse(requestRootsKey), provider_ids: ["claude", "claude_cowork", "cursor"], include_home: true, max_session_age_days: 30, max_sessions: 50 },
+          "POST",
+          controller.signal,
+          IMPORT_DETECT_TIMEOUT_MS,
+        ),
       ]);
-      if (sequence.current === revision && extensionSettingsOwnerMatches(requestOwner)) {
-        setOwnedDetection({ detection: nextDetection, rootsKey: requestRootsKey, workspace: requestWorkspace, backendOwner: requestOwner });
+      if (!isCurrent()) return;
+      if (stateResult.status === "fulfilled") {
+        receiveState(stateResult.value);
       }
-    } catch (reason) {
-      if (sequence.current === revision && extensionSettingsOwnerMatches(requestOwner)) {
+      if (detectResult.status === "fulfilled") {
+        setOwnedDetection({
+          detection: detectResult.value,
+          rootsKey: requestRootsKey,
+          workspace: requestWorkspace,
+          backendOwner: requestOwner,
+        });
+        if (stateResult.status === "rejected") {
+          setError(stateResult.reason instanceof Error ? stateResult.reason.message : String(stateResult.reason));
+        }
+      } else {
         setOwnedDetection(current => current && current.rootsKey === requestRootsKey && extensionSettingsOwnerMatches(current.backendOwner)
           ? { ...current, stale: true }
           : null);
-        setError(String(reason));
+        const reason = detectResult.reason;
+        setError(reason instanceof Error ? reason.message : String(reason));
+      }
+    } catch (reason) {
+      if (isCurrent()) {
+        setOwnedDetection(current => current && current.rootsKey === requestRootsKey && extensionSettingsOwnerMatches(current.backendOwner)
+          ? { ...current, stale: true }
+          : null);
+        setError(reason instanceof Error ? reason.message : String(reason));
+      }
+    } finally {
+      if (loadControllerRef.current === controller) {
+        loadControllerRef.current = null;
+      }
+      if (sequence.current === revision) {
+        setLoading(false);
       }
     }
-    finally { if (sequence.current === revision) setLoading(false); }
   };
   useEffect(() => {
-    if (!active) return;
+    if (!active) {
+      loadControllerRef.current?.abort();
+      loadControllerRef.current = null;
+      setLoading(false);
+      return;
+    }
     setSelection(null);
     setError("");
     setHistoryOpenError("");
     void load();
-    return () => { sequence.current++; };
+    return () => {
+      sequence.current++;
+      loadControllerRef.current?.abort();
+      loadControllerRef.current = null;
+      setLoading(false);
+    };
   }, [active, rootsKey]);
   useEffect(() => {
     if (!active || !(importing || state?.running_import || progress?.status === "running")) return;
@@ -299,7 +356,7 @@ export function ImportSettingsTab({ active = true, variant = "page" }: {
     setProgress({ id: null, detection_id: plan.detection_id, workspace_root: owner, status: "running", items: plan.items.filter(item => itemIds.includes(item.id)), results: [] });
     let imported: ImportReceipt | undefined;
     try {
-      imported = await request<ImportReceipt>("", { detection_id: plan.detection_id, item_ids: itemIds, workspace_root: owner });
+      imported = await request<ImportReceipt>("", { detection_id: plan.detection_id, item_ids: itemIds, workspace_root: owner }, "POST", undefined, LONG_HTTP_TIMEOUT_MS);
       const outcome = imported;
       const pluginsChanged = outcome.results.some(result => result.item_type === "plugins" && result.status === "success");
       if (pluginsChanged) publishExtensionSettingsChange("plugins", backendOwner, sequence);
@@ -333,7 +390,23 @@ export function ImportSettingsTab({ active = true, variant = "page" }: {
   const stateHistory = Array.isArray(state?.history) ? state.history : [];
   const detectionItems = Array.isArray(detection?.items) ? detection.items : [];
   const detectionIssues = Array.isArray(detection?.issues) ? detection.issues : [];
-  const detectedProviders = stateProviders.filter(provider => detectionItems.some(item => item.provider_id === provider.id));
+  const detectedProviders = useMemo(() => {
+    const known = stateProviders.filter(provider => detectionItems.some(item => item.provider_id === provider.id));
+    const knownIds = new Set(known.map(provider => provider.id));
+    const fallbackNames: Record<string, string> = {
+      claude: "Claude Code",
+      claude_cowork: "Claude Cowork",
+      cursor: "Cursor",
+    };
+    const extras: { id: string; name: string }[] = [];
+    for (const item of detectionItems) {
+      if (item.provider_id && !knownIds.has(item.provider_id)) {
+        knownIds.add(item.provider_id);
+        extras.push({ id: item.provider_id, name: fallbackNames[item.provider_id] || item.provider_id });
+      }
+    }
+    return [...known, ...extras];
+  }, [stateProviders, detectionItems]);
   const connected = Array.isArray(state?.connected_provider_ids) && state.connected_provider_ids.length > 0;
   const consumeResult = (targetProgress: ImportProgress) => {
     const matchesCurrent = progressRef.current === targetProgress;
@@ -526,7 +599,7 @@ export function ImportSettingsTab({ active = true, variant = "page" }: {
         <p className="settings-section-description">{text.detected}</p>
       </header> : <h3 className="settings-group-title">{text.title}</h3>}
       <div className="settings-card">
-        {importing || state?.running_import ? <div className="settings-row" role="status"><div className="settings-row-copy"><div className="settings-row-title">{text.importProgress}</div>{state?.running_import && <div className="settings-row-description">{(state.running_import.item_types ?? []).map(type => text.categories[type]).join("、")}</div>}</div><LoaderCircle className="animate-spin" size={17} /></div> : loading ? <div className="settings-row" role="status"><div className="settings-row-copy"><div className="settings-row-title">{text.checking}</div><div className="settings-row-description">{text.checkingDetail}</div></div><LoaderCircle className="animate-spin" size={17} /></div> : error && !detection ? <div className="settings-row"><p role="alert">{error}</p><button type="button" className="settings-action-button" onClick={() => void load()}>{text.retry}</button></div> : detectedProviders.length === 0 ? <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{stateHistory.length ? text.noNew : text.empty}</div><div className="settings-row-description">{text.emptyDetail}</div></div><button type="button" className="settings-action-button" disabled={loading || !stateHistory.length} onClick={() => void load()}>{stateHistory.length ? text.checkAgain : text.import}</button></div> : detectedProviders.map(source => <div className="settings-row" key={source.id}>
+        {importing || state?.running_import ? <div className="settings-row" role="status"><div className="settings-row-copy"><div className="settings-row-title">{text.importProgress}</div>{state?.running_import && <div className="settings-row-description">{(state.running_import.item_types ?? []).map(type => text.categories[type]).join("、")}</div>}</div><LoaderCircle className="animate-spin" size={17} /></div> : loading ? <div className="settings-row" role="status"><div className="settings-row-copy"><div className="settings-row-title">{text.checking}</div><div className="settings-row-description">{text.checkingDetail}</div></div><LoaderCircle className="animate-spin" size={17} /></div> : error && !detection ? <div className="settings-row"><p role="alert">{error}</p><button type="button" className="settings-action-button" onClick={() => void load()}>{text.retry}</button></div> : detectedProviders.length === 0 ? <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{stateHistory.length ? text.noNew : text.empty}</div><div className="settings-row-description">{text.emptyDetail}</div></div><button type="button" className="settings-action-button" disabled={loading} onClick={() => void load()}>{text.checkAgain}</button></div> : detectedProviders.map(source => <div className="settings-row" key={source.id}>
           <div className="settings-row-copy settings-import-source-copy">
             <span className="settings-import-source-icon" data-provider={source.id}><ImportProviderIcon provider={source.id} size={40} /></span>
             <div className="settings-row-title">{source.name}</div>
@@ -628,26 +701,29 @@ export function ImportSettingsTab({ active = true, variant = "page" }: {
       const derivedItemTypes = allCategoriesOrder.filter(kind => present.has(kind));
       return <SyncSelectionDialog text={text} itemTypes={derivedItemTypes.length > 0 ? derivedItemTypes : allCategoriesOrder} selected={syncItemTypes} initialAllCategories={syncState.sync_all_categories ?? false} busy={syncSaving} error={syncError} onChange={() => setSyncError("")} onClose={() => setCustomize(false)} onSave={(types, all) => void saveSync(syncState.enabled, types, all)} />;
     })()}
-    <section className="settings-group">
-      <div className="settings-card">
-        <details
-          className="settings-import-history"
-          onToggle={(event) => {
-            if ((event.currentTarget as HTMLDetailsElement).open) setBackupExpanded(true);
-          }}
-        >
-          <summary>
-            <span>{text.backupSectionTitle}</span>
-            <span>{text.backupSectionHint}</span>
-          </summary>
-          {backupExpanded && (
-            <Suspense fallback={null}>
-              <LazyMigrationSettings />
-            </Suspense>
-          )}
-        </details>
-      </div>
-    </section>
+    {showBackupSection && (
+      <section className="settings-group">
+        <div className="settings-card">
+          <details
+            className="settings-import-history"
+            open={showBackupSection || undefined}
+            onToggle={(event) => {
+              if ((event.currentTarget as HTMLDetailsElement).open) setBackupExpanded(true);
+            }}
+          >
+            <summary>
+              <span>{text.backupSectionTitle}</span>
+              <span>{text.backupSectionHint}</span>
+            </summary>
+            {(backupExpanded || showBackupSection) && (
+              <Suspense fallback={null}>
+                <LazyMigrationSettings />
+              </Suspense>
+            )}
+          </details>
+        </div>
+      </section>
+    )}
   </div>;
 }
 

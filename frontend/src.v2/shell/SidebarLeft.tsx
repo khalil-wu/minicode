@@ -3,10 +3,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { BellBadge } from "../lib/codex-source-icons";
-import { Bell, CalendarCheck, Check, ChevronDown, Plugin, Search, SquarePen, X } from "../lib/icons";
+import { Bell, CalendarCheck, Check, ChevronDown, Code2, Plugin, Search, Sparkles, SquarePen, X } from "../lib/icons";
 import { CustomizeSkillsIcon } from "../lib/customize-source-icons";
 import { useAppStore } from "../stores";
-import { readLS, writeLS } from "../stores/shared-helpers";
+import { LEFT_SIDEBAR_DEFAULT_WIDTH, readLS, writeLS } from "../stores/shared-helpers";
+import { setCodeMainChatVisible } from "./code-main-chat";
 import { LeftSidebarResizeHandle, useLeftSidebarResize } from "./useLeftSidebarResize";
 import { ConfirmDialog, type ConfirmDialogState } from "./sidebarComponents";
 import { ConversationsTab } from "./ConversationsTab";
@@ -19,11 +20,37 @@ import { pluginAssetResourceUrlWithToken } from "../protocol/api";
 import { currentNewConversationOptions } from "../lib/new-conversation";
 import { visitNavigationRoot } from "../lib/page-navigation";
 import { SidebarSearchIcon } from "./SidebarSearchIcon";
-import { AccountRailAvatar, openWhatsNewDialog, ProfileAccountMenu } from "./AccountMenu";
-import { SidebarOnboardingChecklist } from "./SidebarOnboardingChecklist";
+import { AccountRailAvatar, ProfileAccountMenu } from "./AccountMenu";
 import "./ShellMenus.css";
 
 const ACTIVITY_VIEW_KEY = "minicode.sidebar.activityView";
+
+export function selectWorkbenchAppMode(mode: "cowork" | "code"): void {
+  closeAutomations();
+  useAppStore.setState({
+    modelsOpen: false,
+    skillsMarketplaceOpen: false,
+    skillsMarketplaceReturnTarget: "app",
+    skillsMarketplaceReturnSettingsTab: null,
+    projectsOpen: false,
+  });
+  const state = useAppStore.getState();
+  const wasCode = state.appMode === "code";
+  state.setAppMode(mode);
+  if (mode === "code") {
+    if (!wasCode && useAppStore.getState().rightPanelOpen) {
+      useAppStore.setState({ rightPanelOpen: false, rightPanelExpanded: false });
+    }
+    const nextState = useAppStore.getState();
+    if (!wasCode && nextState.workbenchLayout === "tabs") {
+      setCodeMainChatVisible(true, { preserveFocus: true });
+    }
+    if (!wasCode || !nextState.panelSlots.some((slot) => slot.maximized)) {
+      const editor = useAppStore.getState().panelSlots.find((slot) => slot.kind === "editor");
+      if (editor) useAppStore.getState().focusPanel(editor.id);
+    }
+  }
+}
 
 export const SidebarLeft = ({
   embedded = false,
@@ -94,7 +121,11 @@ export const SidebarLeft = ({
 
   const openAutomationsPanel = () => navigate(() => visitNavigationRoot("automations"));
 
-  const navigationWidth = withGlobalRail ? `calc(${contentTotalWidth}px - var(--desktop-rail-width))` : `${contentTotalWidth}px`;
+  const hasCustomSavedLeftWidth = readLS("minicode.layout.left-width") !== null;
+  const effectiveTotalWidth = withGlobalRail && !embedded && contentTotalWidth === LEFT_SIDEBAR_DEFAULT_WIDTH && !hasCustomSavedLeftWidth
+    ? 232
+    : contentTotalWidth;
+  const navigationWidth = withGlobalRail ? `calc(${effectiveTotalWidth}px - var(--desktop-rail-width))` : `${effectiveTotalWidth}px`;
   const sidebarWidth = embedded ? "100%" : isOpen ? navigationWidth : "0px";
 
   return (
@@ -109,7 +140,7 @@ export const SidebarLeft = ({
         display: "flex",
         flexDirection: "column",
         overflow: "visible",
-        padding: 0,
+        ...(isOpen ? { paddingInline: 0, paddingBottom: 0 } : { padding: 0 }),
         boxSizing: "border-box",
         width: sidebarWidth,
         minWidth: 0,
@@ -122,7 +153,7 @@ export const SidebarLeft = ({
       <span className="mc-sidebar-brand">{skillsMarketplaceOpen ? tr("sidebar.customize") : <button ref={modeTrigger} type="button" className="mc-sidebar-mode-toggle" aria-label={tr("切换工作模式")} aria-haspopup="menu" aria-expanded={Boolean(modeMenu)} onClick={event => {
         const bounds = event.currentTarget.getBoundingClientRect();
         setModeMenu(modeMenu ? null : { x: bounds.left, y: bounds.bottom + 5 });
-      }}>MiniCode<ChevronDown size={13} /></button>}</span>
+      }}>{appMode === "code" ? "Code" : "MiniCode"}<ChevronDown size={13} /></button>}</span>
       <div className="mc-sidebar-heading-actions">
         {!skillsMarketplaceOpen && <button type="button" className="btn-ghost mc-icon-button mc-sidebar-bell" aria-label={activityLabel}
           title={activityLabel} aria-pressed={activityView} onClick={toggleActivityView}>{!activityView && needsAttention ? <BellBadge size={16} /> : <Bell size={16} />}</button>}
@@ -167,9 +198,6 @@ export const SidebarLeft = ({
           />
       </div>
 
-      {!skillsMarketplaceOpen && isOpen && (
-        <SidebarOnboardingChecklist onOpenChangelog={() => { void openWhatsNewDialog(); }} />
-      )}
       {!withGlobalRail && <div className="mc-sidebar-footer">
         <button ref={profileTrigger} type="button" className="mc-sidebar-profile-button" aria-label={tr("打开个人资料菜单")} aria-haspopup="menu" aria-expanded={Boolean(profileMenu)} onClick={event => {
           const bounds = event.currentTarget.getBoundingClientRect();
@@ -191,19 +219,7 @@ export const SidebarLeft = ({
         const stillOpen = embedded || useAppStore.getState().leftSidebarWidth > 0;
         if (stillOpen) modeTrigger.current?.focus();
         else document.querySelector<HTMLButtonElement>(".mc-header-start button")?.focus();
-      }} onSelect={mode => navigate(() => {
-        leaveMarketplace();
-        const state = useAppStore.getState();
-        const wasCode = state.appMode === "code";
-        state.setAppMode(mode);
-        if (mode === "code") {
-          const nextState = useAppStore.getState();
-          if (!wasCode || !nextState.panelSlots.some((slot) => slot.maximized)) {
-            const editor = nextState.panelSlots.find((slot) => slot.kind === "editor");
-            if (editor) nextState.focusPanel(editor.id);
-          }
-        }
-      })} />}
+      }} onSelect={mode => navigate(() => selectWorkbenchAppMode(mode))} />}
       {!embedded && <LeftSidebarResizeHandle {...resizeHandleProps} insetIndicator={withGlobalRail && !skillsMarketplaceOpen} />}
 
       {confirmDialog && (
@@ -221,7 +237,7 @@ export const SidebarLeft = ({
   );
 };
 
-function SidebarModeMenu({ position, mode, onClose, onRestoreFocus, onSelect }: {
+export function SidebarModeMenu({ position, mode, onClose, onRestoreFocus, onSelect }: {
   position: { x: number; y: number };
   mode: "cowork" | "code";
   onClose: () => void;
@@ -251,12 +267,13 @@ function SidebarModeMenu({ position, mode, onClose, onRestoreFocus, onSelect }: 
       : (index + (event.key === "ArrowUp" ? -1 : 1) + buttons.length) % buttons.length;
     buttons[next].focus();
   }}>
-    {(["cowork", "code"] as const).map(item => <button key={item} type="button" role="menuitem" aria-label={item === "cowork" ? tr("协作") : tr("代码")} aria-current={mode === item ? "true" : undefined}
+    {(["cowork", "code"] as const).map(item => <button key={item} type="button" role="menuitem" aria-label={item === "cowork" ? "MiniCode" : "Code"} aria-current={mode === item ? "true" : undefined}
       onPointerDown={() => { pointerSelection.current = true; }} onClick={() => {
         if (pointerSelection.current) { flushSync(onClose); onSelect(item); }
         else { onClose(); onSelect(item); onRestoreFocus(); }
       }}>
-      <span><span>{item === "cowork" ? tr("协作") : tr("代码")}</span><small>{item === "cowork" ? tr("创建、学习和探索") : tr("构建、调试和发布")}</small></span>
+      {item === "cowork" ? <Sparkles size={16} aria-hidden="true" /> : <Code2 size={16} aria-hidden="true" />}
+      <span><span>{item === "cowork" ? "MiniCode" : "Code"}</span><small>{item === "cowork" ? tr("创建、学习和探索") : tr("构建、调试和发布")}</small></span>
       {mode === item && <Check size={16} aria-hidden="true" />}
     </button>)}
   </div>, document.body);

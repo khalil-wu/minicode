@@ -9,7 +9,10 @@ import { useWorkbenchStatusStore } from "../shell/workbenchStatusStore";
 import { EditorPanel } from "./EditorPanel";
 import type { EditorTab } from "../stores/types";
 
-const mocks = vi.hoisted(() => ({ read: vi.fn(), write: vi.fn(), confirm: vi.fn(), toast: vi.fn() }));
+const mocks = vi.hoisted(() => {
+  Object.defineProperty(globalThis, "CSS", { configurable: true, value: { escape: (value: string) => value.replace(/[^\w-]/g, character => `\\${character}`) } });
+  return { read: vi.fn(), write: vi.fn(), confirm: vi.fn(), toast: vi.fn() };
+});
 vi.mock("@monaco-editor/react", () => ({ default: ({ value, onChange }: { value: string; onChange?: (value: string) => void }) =>
   <textarea data-testid="encoding-editor" value={value ?? ""} onChange={event => onChange?.(event.target.value)} /> }));
 vi.mock("../protocol/workspace", async load => ({ ...(await load<typeof import("../protocol/workspace")>()),
@@ -55,6 +58,84 @@ beforeEach(() => {
 afterEach(() => { cleanup(); useWorkbenchStatusStore.setState({ globalStatusBarMounted: false, editorSnapshot: null }); });
 
 describe("native encoding read/save/reopen chain", () => {
+  it.each(["text", "encoding"] as const)("settles automatic loading without replacing a resolved %s draft after a conflict", async (kind) => {
+    mocks.read.mockResolvedValue({ path: "file.txt", content: "external disk", encoding: "utf16le", byte_hash: "external-bytes", content_hash: "external-hash" });
+    mount({ loading: true, externalChanged: true, content: kind === "text" ? "UNSAVED" : baseTab.content,
+      encoding: "windows1252", diskEncoding: "utf16le", encodingDirty: true, encodingVersion: 1 });
+    await waitFor(() => expect(latest().loading).toBe(false));
+    expect(mocks.read).not.toHaveBeenCalled();
+    expect(latest()).toMatchObject({ content: kind === "text" ? "UNSAVED" : baseTab.content, original: baseTab.original,
+      encoding: "windows1252", diskEncoding: "utf16le", encodingDirty: true, encodingVersion: 1,
+      byteHash: "raw-original", contentHash: "semantic-original", externalChanged: true });
+  });
+
+  it("keeps the submitted codec and newer text when a loading flag arrives during a save", async () => {
+    const write = deferred<object>(); mocks.write.mockReturnValue(write.promise); mount();
+    await choose("save", "gbk"); await waitFor(() => expect(mocks.write).toHaveBeenCalledTimes(1));
+    act(() => useAppStore.setState({ editorTabs: [{ ...latest(), content: "newer edits", loading: true }] }));
+    await waitFor(() => expect(latest().loading).toBe(false));
+    expect(mocks.read).not.toHaveBeenCalled();
+    await act(async () => write.resolve(saved("gbk", "中文 ?", "saved")));
+    expect(latest()).toMatchObject({ content: "newer edits", original: baseTab.content, encoding: "gbk", byteHash: "raw-saved", encodingDirty: false });
+  });
+
+  it.each(["echo", "external"] as const)("reconciles a %s watcher event after the encoding save ACK without losing newer edits", async (event) => {
+    const write = deferred<object>(); mocks.write.mockReturnValue(write.promise);
+    mocks.read.mockResolvedValue({ path: "file.txt", content: event === "echo" ? "中文 ?" : "external disk",
+      encoding: "gbk", byte_hash: event === "echo" ? "raw-saved" : "external-bytes", content_hash: event === "echo" ? "semantic-saved" : "external-hash" });
+    mount(); await choose("save", "gbk"); await waitFor(() => expect(mocks.write).toHaveBeenCalledTimes(1));
+    act(() => {
+      useAppStore.getState().updateTabContent("file.txt", "newer edits");
+      useAppStore.getState().addFileChange({ path: "file.txt", event: "change", timestamp: 1 });
+    });
+    expect(mocks.read).not.toHaveBeenCalled();
+    await act(async () => write.resolve(saved("gbk", "中文 ?", "saved")));
+    await waitFor(() => expect(mocks.read).toHaveBeenCalledTimes(1));
+    expect(latest()).toMatchObject({ content: "newer edits", original: baseTab.content, diskContent: "中文 ?",
+      encoding: "gbk", diskEncoding: "gbk", byteHash: "raw-saved", externalChanged: event === "external" });
+  });
+
+  it("detects an external write immediately after a successful save without a time suppression window", async () => {
+    mocks.write.mockResolvedValue(saved("gbk", "中文 ?", "saved"));
+    mocks.read.mockResolvedValue({ path: "file.txt", content: "external disk", encoding: "gbk", byte_hash: "external-bytes", content_hash: "external-hash" });
+    mount(); await choose("save", "gbk"); await waitFor(() => expect(latest().byteHash).toBe("raw-saved"));
+    act(() => {
+      useAppStore.getState().updateTabContent("file.txt", "newer edits");
+      useAppStore.getState().addFileChange({ path: "file.txt", event: "change", timestamp: 1 });
+    });
+    await waitFor(() => expect(latest().externalChanged).toBe(true));
+    expect(latest()).toMatchObject({ content: "newer edits", original: baseTab.content, byteHash: "raw-saved" });
+  });
+
+  it("reconciles a save-time watcher against the renamed buffer's current resource", async () => {
+    const write = deferred<object>(); mocks.write.mockReturnValue(write.promise);
+    mocks.read.mockResolvedValue({ path: "renamed.txt", content: "external disk", encoding: "gbk", byte_hash: "external-bytes", content_hash: "external-hash" });
+    mount(); await choose("save", "gbk"); await waitFor(() => expect(mocks.write).toHaveBeenCalledTimes(1));
+    act(() => {
+      useAppStore.getState().updateTabContent("file.txt", "newer edits");
+      useAppStore.getState().addFileChange({ path: "file.txt", event: "change", timestamp: 1 });
+    });
+    act(() => useAppStore.getState().renameEditorPath("file.txt", "renamed.txt", ROOT));
+    await act(async () => write.resolve(saved("gbk", "中文 ?", "saved")));
+    await waitFor(() => expect(mocks.read).toHaveBeenCalledTimes(1));
+    expect(mocks.read).toHaveBeenCalledWith("renamed.txt", ROOT, undefined,
+      expect.objectContaining({ path_uri: "file:///workspace/encoding/renamed.txt" }), "gbk");
+    expect(latest()).toMatchObject({ path: "renamed.txt", content: "newer edits", original: baseTab.content, byteHash: "raw-saved", externalChanged: true });
+  });
+
+  it("retires a deferred watcher after an owner A to B to A transition", async () => {
+    const write = deferred<object>(); mocks.write.mockReturnValue(write.promise); mount();
+    await choose("save", "gbk"); await waitFor(() => expect(mocks.write).toHaveBeenCalledTimes(1));
+    act(() => useAppStore.getState().addFileChange({ path: "file.txt", event: "change", timestamp: 1 }));
+    act(() => {
+      useAppStore.setState({ conversationId: "another-owner" });
+      useAppStore.setState({ conversationId: "encoding-conversation" });
+    });
+    await act(async () => write.resolve(saved("gbk", "中文 ?", "saved")));
+    expect(mocks.read).not.toHaveBeenCalled();
+    expect(latest()).toMatchObject({ content: baseTab.content, byteHash: "raw-saved" });
+  });
+
   it("writes a clean buffer with a selected codec and preserves its lossy text with the actual disk hashes", async () => {
     mocks.write.mockResolvedValue(saved("gbk", "中文 ?", "gbk")); mount();
     await choose("save", "gbk");

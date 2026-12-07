@@ -162,19 +162,6 @@ export default defineConfig(async ({ command, mode }) => {
                 test: /vite[\\/]preload-helper/,
                 priority: 100,
               },
-              // Keep transport, event dispatch and the send-message import cycle together.
-              {
-                name: "websocket-runtime",
-                test: (id) => {
-                  const normalized = id.replace(/\\/g, "/");
-                  return (
-                    normalized.endsWith("/src.v2/hooks/useWebSocket.ts")
-                    || normalized.endsWith("/src.v2/chat/sendChatMessage.ts")
-                    || /\/src\.v2\/chat\/[^/]+Events\.tsx?$/.test(normalized)
-                  );
-                },
-                priority: 90,
-              },
               {
                 name: "agent-avatars",
                 test: (id) => {
@@ -262,7 +249,10 @@ export default defineConfig(async ({ command, mode }) => {
                   return (
                     normalized.endsWith("/src.v2/chat/messages/MarkdownRenderer.tsx")
                     || normalized.endsWith("/src.v2/lib/markdown-clipboard.ts")
-                    || normalized.includes("/src.v2/chat/visualizations/")
+                    || (
+                      normalized.includes("/src.v2/chat/visualizations/")
+                      && !normalized.endsWith("/src.v2/chat/visualizations/visualization-state-projection.ts")
+                    )
                   );
                 },
                 priority: 44,

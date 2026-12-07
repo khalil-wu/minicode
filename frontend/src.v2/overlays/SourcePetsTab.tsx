@@ -1,16 +1,75 @@
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
-import { ArrowUpRight, MoreHorizontal, RefreshCw, X } from "../lib/icons";
+import { ArrowUpRight, ChevronDown, RefreshCw, X } from "../lib/icons";
 import { desktop, type DesktopPet, type DesktopPetState, type DesktopPetVisibility } from "../desktop/runtime";
 import { formatShortcutForDisplay, shortcutFromEvent, toElectronAccelerator } from "../lib/keyboard-shortcuts";
 import { computePetLookDirection, PetSprite, type PetAnimation } from "../pets/PetSprite";
-import { SourcePetIcon } from "../pets/SourcePetIcon";
 import { useI18n } from "../i18n";
 import { useFocusTrap } from "../hooks/useFocusTrap";
 import "./SourcePetsTab.css";
 
-export function SourcePetsTab({ active = true, onCreatePet, isCreatingPet = false, toolbarHost }: {
-  active?: boolean; onCreatePet: () => void | Promise<void>; isCreatingPet?: boolean; toolbarHost?: HTMLElement | null;
+const LEGACY_BUILTIN_COMPANION_TRANSLATIONS: Record<string, { name: string; legacyDescriptions: readonly string[]; officialDescription: string }> = {
+  codex: {
+    name: "Codex",
+    legacyDescriptions: ["经典的 Mini 智能伙伴。", "The original Mini companion."],
+    officialDescription: "The original Codex companion.",
+  },
+  dewey: {
+    name: "Dewey",
+    legacyDescriptions: ["专注工作时常伴左右的沉稳伙伴。"],
+    officialDescription: "A calm companion for focused workspace days",
+  },
+  fireball: {
+    name: "Fireball",
+    legacyDescriptions: ["热力满满，助你快速迭代推进。"],
+    officialDescription: "Hot path energy for fast iteration.",
+  },
+  hoots: {
+    name: "Hoots",
+    legacyDescriptions: ["目光敏锐的猫头鹰，眨眼间打磨细节。"],
+    officialDescription: "A sharp-eyed owl for polished work in a blink.",
+  },
+  rocky: {
+    name: "Rocky",
+    legacyDescriptions: ["改动再大也稳如磐石的可靠伙伴。"],
+    officialDescription: "A steady rock when the diff gets large.",
+  },
+  seedy: {
+    name: "Seedy",
+    legacyDescriptions: ["为新想法破土而出的翠绿嫩芽。"],
+    officialDescription: "Small green shoots for new ideas.",
+  },
+  stacky: {
+    name: "Stacky",
+    legacyDescriptions: ["沉稳堆叠，陪你投入深度工作。"],
+    officialDescription: "A balanced stack for deep work.",
+  },
+  bsod: {
+    name: "BSOD",
+    legacyDescriptions: ["一只来自蓝屏角落的小巧精灵。"],
+    officialDescription: "A tiny blue-screen gremlin.",
+  },
+  "null-signal": {
+    name: "Null Signal",
+    legacyDescriptions: ["来自虚空深处的静谧信号。"],
+    officialDescription: "Quiet signal from the void.",
+  },
+};
+
+function resolveOfficialCompanion(pet: DesktopPet): DesktopPet {
+  const entry = LEGACY_BUILTIN_COMPANION_TRANSLATIONS[pet.id];
+  if (!entry) return pet;
+  const displayName = pet.id === "codex" && pet.displayName === "Mini" ? entry.name : pet.displayName;
+  const description = entry.legacyDescriptions.includes(pet.description)
+    ? entry.officialDescription
+    : pet.description;
+  return displayName === pet.displayName && description === pet.description
+    ? pet
+    : { ...pet, displayName, description };
+}
+
+export function SourcePetsTab({ active = true, onCreatePet, isCreatingPet = false, toolbarHost, subtitleHost }: {
+  active?: boolean; onCreatePet: () => void | Promise<void>; isCreatingPet?: boolean; toolbarHost?: HTMLElement | null; subtitleHost?: HTMLElement | null;
 }) {
   const { t, locale } = useI18n();
   const isEn = locale === "en-US";
@@ -47,7 +106,8 @@ export function SourcePetsTab({ active = true, onCreatePet, isCreatingPet = fals
   const sizePending = useRef(false);
   const subscriptionVersion = useRef(0);
   const broadcastVersion = useRef(0);
-  const selected = state?.pets.find(pet => pet.id === state.selectedPetId);
+  const selectedRaw = state?.pets.find(pet => pet.id === state.selectedPetId);
+  const selected = selectedRaw ? resolveOfficialCompanion(selectedRaw) : undefined;
   const displayedSize = sizeDraft ?? state?.size ?? 112;
   const triggerPreviewWave = () => {
     if (waveTimerRef.current !== null) clearTimeout(waveTimerRef.current);
@@ -287,7 +347,8 @@ export function SourcePetsTab({ active = true, onCreatePet, isCreatingPet = fals
     };
     reader.readAsDataURL(file);
   };
-  const card = (pet: DesktopPet) => {
+  const card = (rawPet: DesktopPet) => {
+    const pet = resolveOfficialCompanion(rawPet);
     const canUpgradeCustom = Boolean(
       api?.updateCustomPet
       && pet.id.startsWith("custom:")
@@ -328,128 +389,107 @@ export function SourcePetsTab({ active = true, onCreatePet, isCreatingPet = fals
     );
   };
   if (!api) return <p className="settings-page-note">{t("Mini 仅可在桌面端使用。")}</p>;
-  const showMiniButton = <button type="button" className="settings-action-button" disabled={busy || loading || !state} onClick={() => void run(() => api.toggleMini())}>{t(state?.miniOpen ? "隐藏 Mini" : "显示 Mini")}</button>;
+  const showMiniButton = <button type="button" className="settings-action-button settings-pets-pill-button" disabled={busy || loading || !state} onClick={() => void run(() => api.toggleMini())}>{t(state?.miniOpen ? "隐藏 Mini" : "显示 Mini")}</button>;
   const previewAnimationState: PetAnimation = previewWaving ? "waving" : "idle";
   const currentVisibility: DesktopPetVisibility = state?.petVisibility === "on-demand" ? "on-demand" : "always-visible";
+  const defaultOverlayShortcut = typeof navigator !== "undefined" && /Mac/i.test(navigator.platform) ? "⌥Space" : "Alt+Space";
   const formattedOverlayShortcut = state?.openAvatarOverlayShortcut
     ? formatShortcutForDisplay(state.openAvatarOverlayShortcut.replaceAll("CommandOrControl", "Mod"))
     : "";
+  const displayedOverlayShortcut = formattedOverlayShortcut || defaultOverlayShortcut;
+  const canEditOverlayShortcut = typeof api.setOpenAvatarOverlayShortcut === "function";
   const activeShortcutError = shortcutError || state?.openAvatarOverlayShortcutError || "";
+
+  const shortcutPill = canEditOverlayShortcut ? (
+    <span className="settings-pets-inline-shortcut" data-testid="pet-overlay-shortcut-editor">
+      <button
+        type="button"
+        className="settings-pets-shortcut-pill"
+        data-testid="pet-overlay-shortcut-record"
+        data-shortcut-recording={recordingOverlayShortcut ? "true" : undefined}
+        disabled={shortcutBusy}
+        aria-label={isEn ? `Companion shortcut ${displayedOverlayShortcut}` : `智能伙伴快捷键 ${displayedOverlayShortcut}`}
+        onClick={() => {
+          setShortcutError("");
+          setRecordingOverlayShortcut((v) => !v);
+        }}
+        onKeyDown={handleOverlayShortcutKeyDown}
+        onBlur={() => setRecordingOverlayShortcut(false)}
+      >
+        {recordingOverlayShortcut
+          ? (isEn ? "Press shortcut…" : "按下快捷键…")
+          : displayedOverlayShortcut}
+      </button>
+      {state?.openAvatarOverlayShortcut && (
+        <>
+          <span className="sr-only" data-active={state.openAvatarOverlayShortcutActive ? "true" : "false"}>
+            {state.openAvatarOverlayShortcutActive ? (isEn ? "Active" : "已生效") : (isEn ? "Inactive" : "未激活")}
+          </span>
+          <button
+            type="button"
+            className="settings-pets-shortcut-clear"
+            data-testid="pet-overlay-shortcut-clear"
+            aria-label={isEn ? "Clear shortcut" : "清除快捷键"}
+            disabled={shortcutBusy}
+            onClick={() => void saveOverlayShortcut(null)}
+          >
+            <X size={12} aria-hidden="true" />
+          </button>
+        </>
+      )}
+    </span>
+  ) : (
+    <kbd className="settings-pets-shortcut-pill">{displayedOverlayShortcut}</kbd>
+  );
+
+  const subtitleContent = (
+    <div className="settings-pets-subtitle-wrap">
+      <p className="settings-pets-subtitle">
+        {isEn ? (
+          <>Press {shortcutPill} to show and focus your companion</>
+        ) : (
+          <>按下 {shortcutPill} ，即可显示并聚焦智能伙伴</>
+        )}
+      </p>
+      {activeShortcutError && (
+        <p className="settings-pets-error" data-testid="pet-overlay-shortcut-error" role="alert">
+          {activeShortcutError}
+        </p>
+      )}
+    </div>
+  );
+
   return <>
-    {toolbarHost ? (active && createPortal(showMiniButton, toolbarHost)) : <div className="settings-pets-intro"><p className="settings-page-note">{t("Mini 管理聊天并显示需要关注的事项")}</p>{showMiniButton}</div>}
-    {state && (
-      <div className="settings-card settings-pets-behavior-card" data-testid="pet-visibility-control">
-        <div className="settings-pets-behavior-row">
-          <div className="settings-pets-behavior-copy">
-            <strong>{isEn ? "Mini visibility" : "Mini 可见性模式"}</strong>
-            <span>
-              {currentVisibility === "always-visible"
-                ? (isEn ? "Keep your Mini on your desktop." : "让 Mini 常驻在你的桌面上。")
-                : formattedOverlayShortcut
-                  ? (isEn
-                      ? `Show with ${formattedOverlayShortcut}. Hide when you click away.`
-                      : `按 ${formattedOverlayShortcut} 唤出，点击外部区域自动隐藏。`)
-                  : (isEn
-                      ? "Show from the menu. Hide when you click away."
-                      : "从菜单唤出，点击外部区域自动隐藏。")}
-            </span>
-          </div>
-          <div className="settings-pets-visibility-toggle" role="radiogroup" aria-label={isEn ? "Mini visibility mode" : "Mini 可见性模式"}>
-            <button
-              type="button"
-              role="radio"
-              aria-checked={currentVisibility === "always-visible"}
-              className="settings-action-button"
-              data-active={currentVisibility === "always-visible" ? "true" : "false"}
-              disabled={busy}
-              onClick={() => void updateVisibility("always-visible")}
-            >
-              {isEn ? "Always visible" : "常驻桌面"}
-            </button>
-            <button
-              type="button"
-              role="radio"
-              aria-checked={currentVisibility === "on-demand"}
-              className="settings-action-button"
-              data-active={currentVisibility === "on-demand" ? "true" : "false"}
-              disabled={busy}
-              onClick={() => void updateVisibility("on-demand")}
-            >
-              {isEn ? "On demand" : "按需唤出"}
-            </button>
-          </div>
-        </div>
-        {visibilityError && <p className="settings-pets-error" data-testid="pet-visibility-error" role="alert">{visibilityError}</p>}
-        {typeof api.setOpenAvatarOverlayShortcut === "function" && (
-          <div className="settings-pets-behavior-row settings-pets-shortcut-row" data-testid="pet-overlay-shortcut-editor">
-            <div className="settings-pets-behavior-copy">
-              <strong>{isEn ? "Summon Mini shortcut" : "唤出 Mini 快捷键"}</strong>
-              <span>
-                {isEn
-                  ? "Global shortcut to summon or hide Mini overlay anywhere."
-                  : "全局快捷键，用于在任意窗口随时唤出或收起 Mini。"}
-                {state.openAvatarOverlayShortcut && (
-                  <em className="settings-pets-shortcut-status" data-active={state.openAvatarOverlayShortcutActive ? "true" : "false"}>
-                    {" · "}
-                    {state.openAvatarOverlayShortcutActive
-                      ? (isEn ? "Active" : "已生效")
-                      : (isEn ? "Inactive" : "未激活")}
-                  </em>
-                )}
-              </span>
-            </div>
-            <div className="settings-pets-shortcut-controls">
-              <button
-                type="button"
-                className="settings-action-button"
-                data-testid="pet-overlay-shortcut-record"
-                data-shortcut-recording={recordingOverlayShortcut ? "true" : undefined}
-                disabled={shortcutBusy}
-                onClick={() => {
-                  setShortcutError("");
-                  setRecordingOverlayShortcut((v) => !v);
-                }}
-                onKeyDown={handleOverlayShortcutKeyDown}
-                onBlur={() => setRecordingOverlayShortcut(false)}
-              >
-                {recordingOverlayShortcut
-                  ? (isEn ? "Press shortcut… (Esc to cancel)" : "请按下快捷键…（Esc 取消）")
-                  : formattedOverlayShortcut || (isEn ? "Set shortcut" : "录制快捷键")}
-              </button>
-              {state.openAvatarOverlayShortcut && (
-                <button
-                  type="button"
-                  className="settings-action-button"
-                  data-testid="pet-overlay-shortcut-clear"
-                  disabled={shortcutBusy}
-                  onClick={() => void saveOverlayShortcut(null)}
-                >
-                  {isEn ? "Clear" : "清除"}
-                </button>
-              )}
-            </div>
-          </div>
-        )}
-        {activeShortcutError && (
-          <p className="settings-pets-error" data-testid="pet-overlay-shortcut-error" role="alert">
-            {activeShortcutError}
-          </p>
-        )}
+    {subtitleHost && active ? createPortal(subtitleContent, subtitleHost) : null}
+    {toolbarHost ? (
+      <>
+        {!subtitleHost && subtitleContent}
+        {active && createPortal(showMiniButton, toolbarHost)}
+      </>
+    ) : (
+      <div className="settings-pets-intro">
+        {subtitleContent}
+        {showMiniButton}
       </div>
     )}
-    {state && selected && <div className="settings-card settings-pet-preview" onPointerMove={handlePreviewPointerMove} onPointerLeave={handlePreviewPointerLeave}>
+    {state && selected && <div className="settings-pet-preview" onPointerMove={handlePreviewPointerMove} onPointerLeave={handlePreviewPointerLeave}>
       <div className="settings-pet-preview-scene" aria-hidden="true" style={{ height: Math.ceil(displayedSize * 208 / 192) + 56 }} onClick={() => { if (!state.reducedMotion) triggerPreviewWave(); }}>
-        <span ref={previewSpriteHostRef} style={{ display: "inline-flex" }}>
+        <span ref={previewSpriteHostRef} className="settings-pet-preview-sprite-host">
           <PetSprite pet={selected} state={previewAnimationState} size={displayedSize} active={active} reducedMotion={state.reducedMotion} lookDirection={state.reducedMotion || previewWaving ? undefined : previewLookDirection} />
         </span>
         <PetMiniBar />
       </div>
-      <button type="button" className="settings-action-button settings-pet-customize" onClick={() => setCustomizing(true)}>{t("自定义")}</button>
+      <button type="button" className="settings-action-button settings-pets-pill-button settings-pet-customize" onClick={() => setCustomizing(true)}>{t("自定义")}</button>
     </div>}
+    {state && !selected && (
+      <div className="settings-pet-bar-stage" aria-hidden="true">
+        <PetMiniBar />
+      </div>
+    )}
     <section className="settings-group settings-pets-group">
       <div className="settings-pets-heading"><h3 className="settings-group-title">{t("我的虚拟宠物")}</h3>
         <div className="settings-pets-actions"><button type="button" className="settings-icon-button" aria-label={t("刷新宠物")} title={t("刷新")} disabled={busy || loading} onClick={() => void run(() => api.refresh())}><RefreshCw size={16} className={loading ? "animate-spin" : undefined} /></button>
-          <button type="button" className="settings-action-button" aria-label={t("创建宠物")} disabled={creating || isCreatingPet || busy || loading} onClick={() => void create()}>{t(creating || isCreatingPet ? "正在创建…" : "创建")}</button>
+          <button type="button" className="settings-action-button settings-pets-pill-button" aria-label={t("创建宠物")} disabled={creating || isCreatingPet || busy || loading} onClick={() => void create()}>{t(creating || isCreatingPet ? "正在创建…" : "创建宠物")}</button>
         </div>
       </div>
       {loading && !state && <p className="settings-page-note" role="status">{t("正在加载宠物…")}</p>}
@@ -504,16 +544,68 @@ export function SourcePetsTab({ active = true, onCreatePet, isCreatingPet = fals
         {state.issues.map(issue => <p className="settings-pets-issue" key={issue} role="alert">{issue}</p>)}
       </>}
     </section>
-    {active && customizing && state && selected && <PetCustomizeDialog size={displayedSize} error={sizeError} onClose={() => { setCustomizing(false); if (!sizePending.current && sizeError) { setSizeDraft(null); setSizeError(false); } }} onSize={updateSize} />}
+    {active && customizing && state && selected && (
+      <PetCustomizeDialog
+        size={displayedSize}
+        error={sizeError}
+        visibility={currentVisibility}
+        visibilityError={visibilityError}
+        busy={busy}
+        onVisibility={next => void updateVisibility(next)}
+        onClose={() => { setCustomizing(false); if (!sizePending.current && sizeError) { setSizeDraft(null); setSizeError(false); } }}
+        onSize={updateSize}
+      />
+    )}
   </>;
 }
 
 function PetMiniBar({ compact = false }: { compact?: boolean }) {
-  return <span className={`settings-pet-mini-bar${compact ? " is-compact" : ""}`} aria-hidden="true"><SourcePetIcon active={false} /><span>Mini</span><MoreHorizontal size={16} /></span>;
+  return (
+    <span className={`settings-pet-mini-bar${compact ? " is-compact" : ""}`} aria-hidden="true">
+      <span className="settings-pet-mini-bar-item">
+        <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M8.5 3H4.2A1.7 1.7 0 0 0 2.5 4.7v7.1a1.7 1.7 0 0 0 1.7 1.7h7.1a1.7 1.7 0 0 0 1.7-1.7V7.5" />
+          <path d="M11.6 2.3a1.25 1.25 0 0 1 1.8 1.8L8.2 9.3l-2.3.5.5-2.3 5.2-5.2Z" />
+        </svg>
+      </span>
+      <span className="settings-pet-mini-bar-divider" />
+      <span className="settings-pet-mini-bar-item">
+        <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round">
+          <path d="M3.5 6.8v2.4" />
+          <path d="M6.5 4.2v7.6" />
+          <path d="M9.5 5.6v4.8" />
+          <path d="M12.5 7v2" />
+        </svg>
+      </span>
+      <span className="settings-pet-mini-bar-divider" />
+      <span className="settings-pet-mini-bar-item">
+        <ChevronDown size={15} />
+      </span>
+    </span>
+  );
 }
 
-function PetCustomizeDialog({ size, error, onClose, onSize }: { size: number; error: boolean; onClose(): void; onSize(size: number): void }) {
-  const { t } = useI18n();
+function PetCustomizeDialog({
+  size,
+  error,
+  visibility,
+  visibilityError,
+  busy,
+  onVisibility,
+  onClose,
+  onSize,
+}: {
+  size: number;
+  error: boolean;
+  visibility: DesktopPetVisibility;
+  visibilityError: string;
+  busy: boolean;
+  onVisibility(next: DesktopPetVisibility): void;
+  onClose(): void;
+  onSize(size: number): void;
+}) {
+  const { t, locale } = useI18n();
+  const isEn = locale === "en-US";
   const focus = useFocusTrap(true);
   return createPortal(<div className="settings-pet-customize-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
     <section ref={focus} className="settings-pet-customize-dialog" role="dialog" aria-modal="true" aria-labelledby="pet-customize-title" tabIndex={-1}
@@ -525,6 +617,37 @@ function PetCustomizeDialog({ size, error, onClose, onSize }: { size: number; er
           style={{ background: `linear-gradient(to right, var(--accent-primary) ${(size - 80) / 144 * 100}%, var(--border-subtle) ${(size - 80) / 144 * 100}%)` }}
           onChange={event => onSize(Number(event.currentTarget.value))} />
           <button type="button" className="settings-action-button" disabled={size === 112} onClick={() => onSize(112)}>{t("重置")}</button>
+        </div>
+      </div>
+      <div className="settings-pet-size-row settings-pet-visibility-dialog-row" data-testid="pet-visibility-control">
+        <div className="settings-pet-size-copy">
+          <label>{isEn ? "Mini visibility" : "显示方式"}</label>
+          <span>{isEn ? "Keep on desktop or summon on demand" : "常驻桌面或通过快捷键按需唤出"}</span>
+          {visibilityError && <span className="settings-pet-size-error" data-testid="pet-visibility-error" role="alert">{visibilityError}</span>}
+        </div>
+        <div className="settings-pets-visibility-toggle" role="radiogroup" aria-label={isEn ? "Mini visibility mode" : "Mini 可见性模式"}>
+          <button
+            type="button"
+            role="radio"
+            aria-checked={visibility === "always-visible"}
+            className="settings-action-button"
+            data-active={visibility === "always-visible" ? "true" : "false"}
+            disabled={busy}
+            onClick={() => onVisibility("always-visible")}
+          >
+            {isEn ? "Always visible" : "常驻桌面"}
+          </button>
+          <button
+            type="button"
+            role="radio"
+            aria-checked={visibility === "on-demand"}
+            className="settings-action-button"
+            data-active={visibility === "on-demand" ? "true" : "false"}
+            disabled={busy}
+            onClick={() => onVisibility("on-demand")}
+          >
+            {isEn ? "On demand" : "按需唤出"}
+          </button>
         </div>
       </div>
     </section>

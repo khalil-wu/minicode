@@ -53,7 +53,7 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-it.each(["发送快捷键", "默认文件打开位置", "集成终端 Shell", "应用语言", "关闭窗口前确认", "自动归档不活跃的聊天"])(
+it.each(["发送消息", "默认文件打开位置", "集成终端 Shell", "应用语言", "关闭窗口前确认", "自动归档不活跃的聊天"])(
   "retires the %s dropdown with its page without changing the saved preference or draft", async label => {
     const view = render(<GeneralTab active />);
     await act(async () => {});
@@ -174,7 +174,7 @@ it("keeps every General preference on the shared menu without embedding notifica
   const view = render(<GeneralTab />);
   const menus = [...view.container.querySelectorAll(".settings-row-control > .mc-select-menu.settings-select")];
   expect(menus.map(menu => menu.querySelector("button")!.getAttribute("aria-label")!.split("，当前：")[0])).toEqual([
-    "默认文件打开位置", "集成终端 Shell", "应用语言", "关闭窗口前确认", "自动归档不活跃的聊天", "发送快捷键",
+    "默认文件打开位置", "集成终端 Shell", "应用语言", "关闭窗口前确认", "自动归档不活跃的聊天", "发送消息",
   ]);
   expect(screen.queryByRole("button", { name: /轮次完成通知/ })).toBeNull();
   expect(screen.queryByRole("button", { name: /通知提示音/ })).toBeNull();
@@ -188,7 +188,7 @@ it("keeps every General preference on the shared menu without embedding notifica
 it("changes the actual composer choices and keeps unrelated stored media preferences", () => {
   useAppStore.setState({ remoteImagePolicy: "block", allowedRemoteImageDomains: ["images.example.com"] });
   render(<GeneralTab />);
-  fireEvent.click(screen.getByRole("button", { name: "发送快捷键，当前：按 Enter 键" }));
+  fireEvent.click(screen.getByRole("button", { name: "发送消息，当前：按 Enter 键" }));
   fireEvent.click(screen.getByRole("option", { name: "总是使用 Ctrl + Enter" }));
   expect(native.update).toHaveBeenLastCalledWith({ sendShortcut: "mod-enter" });
   fireEvent.click(screen.getByRole("radio", { name: "引导" }));
@@ -248,7 +248,7 @@ it("canceling the native custom sound picker retains the saved sound", async () 
   expect(native.previewNotificationSound).not.toHaveBeenCalled();
 });
 
-it("uses the real Startup Apps and license detail consumers and changes only bottom-panel launcher visibility", async () => {
+it("uses the real Startup Apps and license detail consumers without changing unrelated preferences", async () => {
   const onOpenLicenses = vi.fn();
   render(<GeneralTab onOpenLicenses={onOpenLicenses} />);
   await vi.waitFor(() => expect(native.getStartupStatus).toHaveBeenCalledOnce());
@@ -256,8 +256,8 @@ it("uses the real Startup Apps and license detail consumers and changes only bot
   await vi.waitFor(() => expect(native.openStartupSettings).toHaveBeenCalledOnce());
   fireEvent.click(screen.getByRole("button", { name: "查看" }));
   expect(onOpenLicenses).toHaveBeenCalledOnce();
-  fireEvent.click(screen.getByRole("switch", { name: "底部面板" }));
-  expect(native.update).toHaveBeenLastCalledWith({ showBottomPanel: false });
+  expect(native.update).not.toHaveBeenCalled();
+  expect(native.preferences!.showBottomPanel).toBe(true);
   expect(useAppStore.getState().draft).toBe("ORIGINAL UNSENT DRAFT");
 });
 
@@ -276,7 +276,7 @@ it("the global plugins switch uses the true feature mutation and preserves per-c
 
 it("selects Source's multiline Enter mode and displays the committed preference without changing the current draft", () => {
   const view = render(<GeneralTab />);
-  fireEvent.click(screen.getByRole("button", { name: "发送快捷键，当前：按 Enter 键" }));
+  fireEvent.click(screen.getByRole("button", { name: "发送消息，当前：按 Enter 键" }));
   expect(screen.getAllByRole("option").map(option => option.textContent)).toEqual([
     "按 Enter 键", "Ctrl + Enter 用于多行提示", "总是使用 Ctrl + Enter",
   ]);
@@ -284,7 +284,7 @@ it("selects Source's multiline Enter mode and displays the committed preference 
   expect(native.update).toHaveBeenLastCalledWith({ sendShortcut: "cmdIfMultiline" });
   native.preferences = { ...native.preferences!, sendShortcut: "cmdIfMultiline" };
   view.rerender(<GeneralTab />);
-  expect(screen.getByRole("button", { name: "发送快捷键，当前：Ctrl + Enter 用于多行提示" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "发送消息，当前：Ctrl + Enter 用于多行提示" })).toBeTruthy();
   expect(useAppStore.getState()).toMatchObject({ draft: "ORIGINAL UNSENT DRAFT", followUpBehavior: "queue", permissionMode: "confirm" });
 });
 
@@ -347,7 +347,7 @@ it("W8VIS-07 & W6CSS-05: renders Desktop notifications heading, Dot notification
 
   render(<NotificationsTab active />);
   expect(screen.getByRole("heading", { level: 3, name: "桌面通知" })).toBeTruthy();
-  const dotSwitch = screen.getByRole("switch", { name: "启用 Dot 通知" });
+  const dotSwitch = screen.getByRole("switch", { name: "启用 dot 通知" });
   expect(dotSwitch.getAttribute("aria-checked")).toBe("true");
   fireEvent.click(dotSwitch);
   expect(native.update).toHaveBeenLastCalledWith({ dotNotifications: false });

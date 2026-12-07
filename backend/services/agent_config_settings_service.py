@@ -10,9 +10,10 @@ from typing import Any
 
 import tomlkit
 
+from backend import config_helpers
 from backend.atomic_io import atomic_write_text, file_mutation_locks
 from backend.config import _update_settings_json, load_config_layer_stack
-from backend.config_layers import ConfigLayer, ConfigLayerStack, _sanitize_project_config
+from backend.config_layers import ConfigLayer, ConfigLayerStack, _sanitize_project_config, merge_user_config_documents
 from backend.hooks.runtime import raise_if_config_change_blocked, run_config_change_hook
 
 
@@ -46,7 +47,7 @@ def _scope_path(layer: ConfigLayer) -> str | None:
     if layer.source.kind == "project":
         return str(Path(layer.source.project_config_folder) / "config.toml")
     file = layer.source.file
-    merged_files = layer.source.kind == "policy" and layer.source.source_id == "managed_files" and "; " in file
+    merged_files = layer.source.kind in MANAGED_SOURCES and layer.source.source_id == "managed_files" and "; " in file
     return file if file and not merged_files and Path(file).is_absolute() else None
 
 
@@ -398,7 +399,8 @@ def _write_layer(stack: ConfigLayerStack, layer: ConfigLayer, updates: dict[str,
     path = Path(_scope_path(layer))
 
     def document_layer(raw: Mapping[str, Any]) -> ConfigLayer:
-        config = deepcopy(dict(raw))
+        config = (merge_user_config_documents(config_helpers.STATE_ROOT, raw)
+                  if layer.source.kind == "user" and not layer.source.profile else deepcopy(dict(raw)))
         if layer.source.kind == "project":
             _sanitize_project_config(config)
         return ConfigLayer(layer.source, config)

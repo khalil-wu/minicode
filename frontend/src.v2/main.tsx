@@ -2,7 +2,7 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import { App } from "./App";
 import { ChunkErrorBoundary } from "./shell/ChunkErrorBoundary";
-import { isDesktop } from "./desktop/runtime";
+import { isDesktop, miniQuickChatDesktop } from "./desktop/runtime";
 import { startUpdateActivityMirror } from "./desktop/updateActivityMirror";
 import { initializeWindowNavigation } from "./desktop/windowNavigation";
 import "./styles/fonts.css";
@@ -21,15 +21,19 @@ import "./shell/shell.css";                     // Shell/header/sidebar/layout o
 import "./styles/ui-polish.css";                // Canonical final typography and surface layer
 import "./styles/aura.css";                     // Brand color, particles and glass
 
-document.documentElement.setAttribute("data-minicode-window-type", isDesktop() ? "electron" : "web");
+// The Mini Quick Chat entry can preload shared application modules. Its own
+// renderer and narrow preload bridge own that window's startup.
+if (!miniQuickChatDesktop()) {
+  document.documentElement.setAttribute("data-minicode-window-type", isDesktop() ? "electron" : "web");
 
-initializeWindowNavigation();
-startUpdateActivityMirror();
+  initializeWindowNavigation();
+  startUpdateActivityMirror();
 
-ReactDOM.createRoot(document.getElementById("root")!).render(
-  <React.StrictMode>
-    <ChunkErrorBoundary>
-      <App />
-    </ChunkErrorBoundary>
-  </React.StrictMode>,
-);
+  ReactDOM.createRoot(document.getElementById("root")!).render(
+    <React.StrictMode>
+      <ChunkErrorBoundary>
+        <App />
+      </ChunkErrorBoundary>
+    </React.StrictMode>,
+  );
+}

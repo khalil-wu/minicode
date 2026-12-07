@@ -124,6 +124,15 @@ export const tryWriteLS = (key: string, value: string): { ok: true } | { ok: fal
 
 export const writeLS = (key: string, value: string): boolean => tryWriteLS(key, value).ok;
 
+export const removeLS = (key: string): boolean => {
+  try {
+    localStorage.removeItem(key);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 // ── Theme & text scale ─────────────────────────────────────────────
 
 export const resolveTheme = (mode: UISlice["themeMode"]): ResolvedTheme => {
@@ -319,7 +328,7 @@ export const loadInitialLayout = () => {
   const legacyLeft = savedLeft === null ? undefined : Number(savedLeft);
   const savedExpanded = readLS(LS.layout.leftExpandedWidth);
   const legacyExpanded = savedExpanded === null ? undefined : Number(savedExpanded);
-  const initialSidebar = desktop()?.preferences.initializeSidebarWidth(
+  const initialSidebar = desktop()?.preferences.initializeSidebarWidth?.(
     legacyLeft && legacyLeft > 0 ? legacyLeft : legacyExpanded,
   );
   if (initialSidebar?.error) console.error("Sidebar width migration failed", initialSidebar.error);
@@ -440,7 +449,7 @@ export const renameEditorViewState = (workspace: string, path: string, newPath: 
   const view = readLS(oldKey);
   if (view !== null) {
     writeLS(editorViewStorageKey(workspace, newPath), view);
-    if (oldKey !== editorViewStorageKey(workspace, newPath)) localStorage.removeItem(oldKey);
+    if (oldKey !== editorViewStorageKey(workspace, newPath)) removeLS(oldKey);
   }
 };
 
@@ -845,6 +854,7 @@ const THINKING_METADATA_KEYS = [
   "providerReasoningType",
   "item_id",
   "content_index",
+  "lifecycle",
 ] as const;
 
 export const normalizeThinkingMetadata = (
@@ -1074,6 +1084,10 @@ export function conversationResetPayload(): Record<string, unknown> {
     usageTotals: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, turns: 0 },
     inspectorEntries: [],
     inspectorFocus: null,
+    prStatus: null,
+    ciChecks: [],
+    browserAnnotations: [],
+    gitReviewRequest: null,
   };
 }
 

@@ -6,7 +6,10 @@ import json
 import os
 import re
 import sys
-import tomllib
+try:
+    import tomllib
+except ModuleNotFoundError:  # pragma: no cover - Python <3.11 fallback
+    import tomli as tomllib  # type: ignore[no-redef]
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
@@ -27,150 +30,134 @@ from backend.feature_flags import (
 from backend.memory.settings import normalize_memory_config
 
 
+MANAGED_CONFIG_SOURCE_KINDS = frozenset({
+    "policy", "mdm", "enterprise_managed",
+    "legacy_managed_config_file", "legacy_managed_config_mdm",
+})
+LEGACY_POLICY_SOURCE_KINDS = frozenset({
+    "policy", "legacy_managed_config_file", "legacy_managed_config_mdm",
+})
+
+
 _KNOWN_TOP_LEVEL_CONFIG_KEYS = frozenset(
     {
-        # Codex standard ConfigToml keys
-        "model",
-        "review_model",
-        "model_provider",
-        "model_providers",
-        "model_context_window",
-        "model_auto_compact_token_limit",
-        "model_auto_compact_token_limit_scope",
-        "model_post_turn_compact_threshold_percent",
-        "model_reasoning_effort",
-        "plan_mode_reasoning_effort",
-        "model_reasoning_summary",
-        "model_supports_reasoning_summaries",
-        "model_verbosity",
-        "model_catalog_json",
-        "personality",
+        # Official Codex ConfigToml keys (codex-rs/config/src/config_toml.rs, 106 keys)
+        "agents",
+        "allow_login_shell",
+        "allow_symlinked_codex_home",
+        "analytics",
         "approval_policy",
         "approvals_reviewer",
-        "auto_review",
-        "browser_use",
-        "computer_use",
-        "sandbox_mode",
-        "sandbox_workspace_write",
-        "permissions",
-        "default_permissions",
-        "file_opener",
-        "web_search",
-        "profile",
-        "profiles",
-        "features",
-        "feature_flags",
-        "experimental_use_unified_exec_tool",
-        "tool_output_token_limit",
-        "thread_unload_delay_secs",
-        "include_apps_instructions",
-        "responses_api_metadata",
-        "oss_provider",
-        "mcp_oauth_credentials_store",
-        "mcp_oauth_callback_port",
-        "mcp_oauth_callback_url",
-        "sqlite_home",
-        "log_dir",
-        "allow_symlinked_codex_home",
-        "hide_agent_reasoning",
-        "suppress_unstable_features_warning",
-        "mcp_servers",
-        "plugins",
         "apps",
-        "marketplaces",
-        "hooks",
-        "agents",
-        "projects",
-        "project_root_markers",
-        "project_doc_max_bytes",
-        "project_doc_fallback_filenames",
-        "instructions",
-        "developer_instructions",
-        "base_instructions",
-        "compact_prompt",
-        "shell_environment_policy",
-        "history",
-        "memories",
-        "memory",
-        "otel",
-        "analytics",
-        "feedback",
-        "notify",
-        "tui",
-        "check_for_update_on_startup",
-        "show_raw_agent_reasoning",
-        "disable_paste_burst",
-        "windows",
-        "windows_wsl_setup_acknowledged",
-        "network",
-        "network_proxy",
-        "application",
-        "service_tier",
-        "openai_base_url",
-        "chatgpt_base_url",
         "apps_mcp_product_sku",
-        "experimental_realtime_webrtc_call_base_url",
-        "experimental_realtime_ws_base_url",
-        "realtime",
         "audio",
-        "voice",
+        "auto_review",
+        "background_terminal_max_timeout",
+        "browser_use",
+        "chatgpt_base_url",
+        "check_for_update_on_startup",
+        "cli_auth_credentials_store",
+        "cloud",
+        "compact_prompt",
+        "computer_use",
+        "daybreak",
+        "default_permissions",
+        "desktop",
+        "developer_instructions",
+        "disable_paste_burst",
+        "experimental_compact_prompt_file",
+        "experimental_realtime_start_instructions",
+        "experimental_realtime_webrtc_call_base_url",
+        "experimental_realtime_ws_backend_prompt",
+        "experimental_realtime_ws_base_url",
+        "experimental_realtime_ws_model",
+        "experimental_realtime_ws_startup_context",
+        "experimental_thread_store",
+        "experimental_thread_store_endpoint",
+        "experimental_use_unified_exec_tool",
+        "features",
+        "feedback",
+        "file_opener",
+        "forced_chatgpt_workspace_id",
+        "forced_login_method",
         "ghost_snapshot",
-        "tools",
-        "skills",
         "goals",
-        "code_mode",
-        "guardian",
-        "environments",
-        "exec_server",
-        "default_environment_id",
-        # MiniCode AppConfig / settings.json keys
-        "agent",
-        "llm",
-        "ui",
-        "ui_preferences",
-        "appearance",
-        "theme",
-        "language",
-        "locale",
-        "personalization",
-        "context_window_config",
-        "token_budget",
-        "token_budget_startup_config",
-        "model_request_policy",
-        "application_network_policy",
-        "enable_network_credential_masking",
-        "enable_shell_snapshot",
-        "guardian_denial_reconsideration",
+        "hide_agent_reasoning",
+        "history",
+        "hooks",
+        "include_apps_instructions",
         "include_collaboration_mode_instructions",
         "include_environment_context",
         "include_environment_context_time",
         "include_permissions_instructions",
-        "mcp_lazy_startup",
-        "mcp_non_prefixed_tool_names",
+        "instructions",
+        "js_repl_node_module_dirs",
+        "js_repl_node_path",
+        "log_dir",
+        "marketplaces",
+        "mcp_enterprise_managed_auth",
+        "mcp_oauth_callback_port",
+        "mcp_oauth_callback_url",
+        "mcp_oauth_credentials_store",
         "mcp_optional_startup_grace_ms",
-        "retain_client_developer_messages",
-        "subagent_clear_inherited_context_window",
-        "update_plan_enabled",
+        "mcp_servers",
+        "memories",
+        "model",
+        "model_auto_compact_token_limit",
+        "model_auto_compact_token_limit_scope",
+        "model_catalog_json",
+        "model_context_window",
+        "model_instructions_file",
+        "model_post_turn_compact_threshold_percent",
+        "model_provider",
+        "model_providers",
+        "model_reasoning_effort",
+        "model_reasoning_summary",
+        "model_verbosity",
+        "notice",
+        "notify",
+        "openai_base_url",
+        "orchestrator",
+        "oss_provider",
+        "otel",
+        "permissions",
+        "personality",
+        "plan_mode_reasoning_effort",
+        "plugins",
+        "profile",
+        "profiles",
+        "project_doc_fallback_filenames",
+        "project_doc_max_bytes",
+        "project_root_markers",
+        "projects",
+        "realtime",
+        "responses_api_metadata",
+        "review_model",
+        "sandbox_mode",
+        "sandbox_workspace_write",
+        "service_tier",
+        "shell_environment_policy",
+        "show_raw_agent_reasoning",
+        "skills",
+        "sqlite_home",
+        "suppress_unstable_features_warning",
+        "thread_unload_delay_secs",
+        "tool_output_token_limit",
+        "tool_suggest",
+        "tools",
+        "tui",
+        "web_search",
+        "windows",
+        # Retained MiniCode Differentiator A (multi-provider / ACP) & Differentiator B (Code/VS Code) keys
+        "agent",
+        "llm",
         "providers",
         "default_provider",
         "default_model",
-        "workspaces",
-        "workspace_trust",
-        "automations",
-        "browser",
-        "dictation",
-        "terminal",
         "editor",
-        "git",
-        "shortcuts",
-        "notifications",
-        "telemetry",
-        "storage",
-        "privacy",
-        "sandbox",
         "lsp",
-        "extensions",
-        "allow_login_shell",
+        "terminal",
+        "git",
     }
 )
 
@@ -190,10 +177,6 @@ _DEPRECATED_TOP_LEVEL_KEYS: dict[str, tuple[str, str]] = {
     "experimental_use_unified_exec_tool": (
         "features.unified_exec",
         "'experimental_use_unified_exec_tool' is deprecated; set 'features.unified_exec' instead.",
-    ),
-    "hide_agent_reasoning": (
-        "show_raw_agent_reasoning",
-        "'hide_agent_reasoning' is deprecated; use 'show_raw_agent_reasoning' instead.",
     ),
 }
 
@@ -227,6 +210,13 @@ _PROJECT_LOCAL_CONFIG_DENYLIST = frozenset(
         # MiniCode keeps provider endpoints under this table. Project content
         # must not choose where host-owned credentials are sent.
         "llm",
+        # Project-local config must never launch arbitrary unsandboxed host LSP servers,
+        # inject custom Responses API metadata, override shell environment policy, or
+        # exfiltrate credentials via remote message boards.
+        "lsp",
+        "responses_api_metadata",
+        "shell_environment_policy",
+        "message_board_remote",
         # Project-local config must never self-declare project trust levels.
         "projects",
     }
@@ -250,23 +240,22 @@ class ConfigLayerSource:
 
     @property
     def precedence(self) -> int:
+        # Aligned 1:1 with codex-rs/config/src/config_layer_source.rs:34-50.
         return {
+            "packaged_defaults": -10,
             "mdm": 0,
             "system": 10,
             "enterprise_managed": 15,
             "user": 21 if self.profile else 20,
-            # Managed policy settings remain explicit so consumers can enforce
-            # source-sensitive rules without re-reading disk.
             "project": 25,
             "session_flags": 30,
             "legacy_managed_config_file": 40,
             "legacy_managed_config_mdm": 50,
-            # Managed policy settings are high-precedence and read-only. They
-            # must win over user/project/session values.
-            "policy": 60,
         }.get(self.kind, 20)
 
     def display(self) -> str:
+        if self.kind == "packaged_defaults":
+            return f"packaged defaults ({self.file})"
         if self.kind == "mdm":
             return f"MDM ({self.domain}:{self.key})"
         if self.kind == "system":
@@ -281,9 +270,6 @@ class ConfigLayerSource:
             return f"project ({Path(self.project_config_folder) / 'config.toml'})"
         if self.kind == "session_flags":
             return "session-flags"
-        if self.kind == "policy":
-            label = self.name or "managed policy"
-            return f"{label} ({self.file or self.source_id})"
         if self.kind == "legacy_managed_config_file":
             return f"legacy managed config ({self.file})"
         if self.kind == "legacy_managed_config_mdm":
@@ -410,9 +396,9 @@ class ConfigLayerStack:
         )
         for layer in self.get_layers():
             incoming = copy.deepcopy(dict(layer.config))
-            if managed_permission_rules_only and layer.source.kind != "policy":
+            if managed_permission_rules_only and layer.source.kind not in MANAGED_CONFIG_SOURCE_KINDS:
                 _strip_permission_rule_fields(incoming)
-            if layer.source.kind == "policy":
+            if layer.source.kind in LEGACY_POLICY_SOURCE_KINDS:
                 _deep_merge_managed_policy(merged, incoming)
             else:
                 _deep_merge(merged, incoming)
@@ -489,7 +475,7 @@ class ConfigLayerStack:
             if layer.source.kind == "project":
                 continue
             incoming = copy.deepcopy(dict(layer.config))
-            if layer.source.kind == "policy":
+            if layer.source.kind in LEGACY_POLICY_SOURCE_KINDS:
                 _deep_merge_managed_policy(merged, incoming)
             else:
                 _deep_merge(merged, incoming)
@@ -519,7 +505,7 @@ class ConfigLayerStack:
         merged: dict[str, Any] = {}
         found = False
         for layer in self.get_layers():
-            if layer.source.kind != "policy":
+            if layer.source.kind not in MANAGED_CONFIG_SOURCE_KINDS:
                 continue
             found = True
             _deep_merge(merged, layer.config)
@@ -588,14 +574,63 @@ class ConfigLayerStack:
         }
 
 
-def default_system_config_path() -> Path:
-    configured = str(os.environ.get("MINICODE_SYSTEM_CONFIG_FILE") or "").strip()
+def default_packaged_defaults_path() -> Path | None:
+    configured = str(
+        os.environ.get("CODEX_PACKAGED_DEFAULTS_FILE")
+        or os.environ.get("MINICODE_PACKAGED_DEFAULTS_FILE")
+        or ""
+    ).strip()
+    if configured:
+        return Path(configured).expanduser()
+    candidate = Path(__file__).resolve().parent / "packaged_defaults.toml"
+    return candidate if candidate.is_file() else None
+
+
+def default_codex_system_config_path() -> Path:
+    configured = str(os.environ.get("CODEX_SYSTEM_CONFIG_FILE") or "").strip()
     if configured:
         return Path(configured).expanduser()
     if sys.platform == "win32":
         program_data = Path(os.environ.get("ProgramData") or r"C:\ProgramData")
+        return program_data / "OpenAI" / "Codex" / "config.toml"
+    return Path("/etc/codex/config.toml")
+
+
+def default_system_config_path() -> Path:
+    configured = str(
+        os.environ.get("MINICODE_SYSTEM_CONFIG_FILE")
+        or os.environ.get("CODEX_SYSTEM_CONFIG_FILE")
+        or ""
+    ).strip()
+    if configured:
+        return Path(configured).expanduser()
+    codex_path = default_codex_system_config_path()
+    if codex_path.is_file():
+        return codex_path
+    if sys.platform == "win32":
+        program_data = Path(os.environ.get("ProgramData") or r"C:\ProgramData")
         return program_data / "MiniCode" / "config.toml"
     return Path("/etc/minicode/config.toml")
+
+
+def merge_user_config_documents(state_root: Path, settings: Mapping[str, Any]) -> dict[str, Any]:
+    """Resolve the user layer identically for reads and guarded JSON writes.
+
+    The writable settings document overlays the inherited Codex and MiniCode
+    TOML documents. Its public layer version describes that merged value;
+    checking only the writable JSON would reject every inherited setting.
+    """
+    root = Path(state_root).expanduser().resolve()
+    codex_home = Path(os.environ.get("CODEX_HOME") or (Path.home() / ".codex")).expanduser().resolve()
+    native_path = (codex_home / "config.toml").resolve()
+    local_path = (root / "config.toml").resolve()
+    paths = [native_path, local_path] if native_path != local_path else [local_path]
+    merged: dict[str, Any] = {}
+    for config_path in paths:
+        if config_path.is_file():
+            _deep_merge(merged, _load_toml_object(config_path, required=False))
+    _deep_merge(merged, settings)
+    return merged
 
 
 def load_config_layers_state(
@@ -605,6 +640,7 @@ def load_config_layers_state(
     cwd: Path | None = None,
     profile: str | None = None,
     session_flags: Mapping[str, Any] | None = None,
+    packaged_defaults_path: Path | None = None,
     system_config_path: Path | None = None,
     requirements_path: Path | None = None,
     enterprise_config_layers: Iterable[ConfigLayer] = (),
@@ -617,32 +653,55 @@ def load_config_layers_state(
 ) -> ConfigLayerStack:
     root = Path(state_root).expanduser().resolve()
     user_file = Path(user_config_file).expanduser().resolve()
-    selected_profile = str(profile or os.environ.get("MINICODE_PROFILE") or "").strip()
+    selected_profile = str(
+        profile or os.environ.get("CODEX_PROFILE") or os.environ.get("MINICODE_PROFILE") or ""
+    ).strip()
     if selected_profile and _PROFILE_NAME_RE.fullmatch(selected_profile) is None:
         raise ConfigLayerError(f"Invalid config profile name: {selected_profile!r}")
 
     layers: list[ConfigLayer] = []
     warnings: list[str] = [str(item) for item in startup_warnings if str(item)]
-    system_path = Path(system_config_path or default_system_config_path()).expanduser().resolve()
-    layers.append(
-        ConfigLayer(
-            ConfigLayerSource("system", file=str(system_path)),
-            _load_toml_object(system_path, required=False),
+
+    # 1. PackagedDefaults (-10)
+    resolved_packaged = packaged_defaults_path or default_packaged_defaults_path()
+    if resolved_packaged is not None:
+        packaged_file = Path(resolved_packaged).expanduser().resolve()
+        if packaged_file.is_file():
+            layers.append(
+                ConfigLayer(
+                    ConfigLayerSource("packaged_defaults", file=str(packaged_file)),
+                    _load_toml_object(packaged_file, required=False),
+                )
+            )
+
+    # 2. System (10): discover /etc/codex/config.toml alongside /etc/minicode/config.toml
+    if system_config_path is not None:
+        system_paths = [Path(system_config_path).expanduser().resolve()]
+    else:
+        codex_sys = default_codex_system_config_path().expanduser().resolve()
+        mini_sys = default_system_config_path().expanduser().resolve()
+        system_paths = [codex_sys] if codex_sys == mini_sys else (
+            [codex_sys, mini_sys] if codex_sys.is_file() else [mini_sys]
         )
-    )
+    for sys_path in system_paths:
+        layers.append(
+            ConfigLayer(
+                ConfigLayerSource("system", file=str(sys_path)),
+                _load_toml_object(sys_path, required=False),
+            )
+        )
     for layer in enterprise_config_layers:
         if layer.source.kind != "enterprise_managed":
             raise ConfigLayerError("Enterprise config layers must use enterprise_managed sources")
         layers.append(layer)
 
+    # 3. User (20): discover ~/.codex/config.toml alongside state_root/config.toml & settings.json
+    codex_home = Path(os.environ.get("CODEX_HOME") or (Path.home() / ".codex")).expanduser().resolve()
     user_toml_path = (root / "config.toml").resolve()
-    user_toml_config = _load_toml_object(user_toml_path, required=False) if user_toml_path.is_file() else {}
+    user_toml_config = merge_user_config_documents(root, {})
     user_json_config = _load_json_object(user_file, required=False)
-    if user_toml_config:
-        user_config: dict[str, Any] = copy.deepcopy(user_toml_config)
-        _deep_merge(user_config, user_json_config)
-    else:
-        user_config = user_json_config
+    user_config = copy.deepcopy(user_toml_config)
+    _deep_merge(user_config, user_json_config)
     layers.append(ConfigLayer(ConfigLayerSource("user", file=str(user_file)), user_config))
 
     # Codex config.toml top-level `profile = "<name>"` activation when no explicit
@@ -704,18 +763,38 @@ def load_config_layers_state(
             )
 
     session_layer = ConfigLayer(ConfigLayerSource("session_flags"), session_flags) if session_flags else None
-    policy_layers = tuple(policy_config_layers)
-    for layer in policy_layers:
-        if layer.source.kind != "policy":
-            raise ConfigLayerError("Policy config layers must use policy sources")
+    # Map any legacy policy_config_layers onto Codex's official legacy_managed_config_file (40)
+    # rather than maintaining a non-Codex policy(60) precedence tier.
+    legacy_managed_layers: list[ConfigLayer] = []
+    for layer in policy_config_layers:
+        if layer.source.kind == "policy":
+            legacy_managed_layers.append(
+                ConfigLayer(
+                    ConfigLayerSource(
+                        "legacy_managed_config_file",
+                        file=layer.source.file,
+                        name=layer.source.name,
+                        source_id=layer.source.source_id,
+                    ),
+                    layer.config,
+                    version=layer.version,
+                    disabled_reason=layer.disabled_reason,
+                )
+            )
+        elif layer.source.kind in {"legacy_managed_config_file", "legacy_managed_config_mdm"}:
+            legacy_managed_layers.append(layer)
+        else:
+            raise ConfigLayerError(
+                f"Unsupported managed layer kind {layer.source.kind!r}; expected legacy_managed_config_file"
+            )
 
     effective_before_project: dict[str, Any] = {}
     # Discovery uses the same non-project sources as instruction selection;
     # project-local content cannot select the boundary that admitted it.
-    for layer in (*layers, *((session_layer,) if session_layer is not None else ()), *policy_layers):
+    for layer in (*layers, *((session_layer,) if session_layer is not None else ()), *legacy_managed_layers):
         if layer.is_disabled:
             continue
-        if layer.source.kind == "policy":
+        if layer.source.kind in {"legacy_managed_config_file", "legacy_managed_config_mdm"}:
             _deep_merge_managed_policy(effective_before_project, layer.config)
         else:
             _deep_merge(effective_before_project, layer.config)
@@ -737,43 +816,50 @@ def load_config_layers_state(
         resolver = trust_resolver or _configured_trust_resolver
         project_trusted = bool(resolver(resolved_cwd))
         for directory in _directories_between(project_root, resolved_cwd):
-            project_config_dir = directory / ".minicode"
-            if not project_config_dir.is_dir() or project_config_dir.resolve() == root:
-                continue
-            config_path = project_config_dir / "config.toml"
-            trusted = bool(resolver(directory))
-            disabled_reason = None
-            if not trusted:
-                disabled_reason = (
-                    f"{directory} is not trusted. Project-local config, hooks, and execution "
-                    "policies remain disabled until the workspace is explicitly trusted."
+            # Discover both official `.codex/config.toml` and `.minicode/config.toml`.
+            for folder_name in (".codex", ".minicode"):
+                project_config_dir = directory / folder_name
+                if not project_config_dir.is_dir():
+                    continue
+                resolved_folder = project_config_dir.resolve()
+                if resolved_folder == root or resolved_folder == codex_home:
+                    continue
+                config_path = project_config_dir / "config.toml"
+                if folder_name == ".codex" and not config_path.is_file():
+                    continue
+                trusted = bool(resolver(directory))
+                disabled_reason = None
+                if not trusted:
+                    disabled_reason = (
+                        f"{directory} is not trusted. Project-local config, hooks, and execution "
+                        "policies remain disabled until the workspace is explicitly trusted."
+                    )
+                try:
+                    project_config = _load_toml_object(config_path, required=False)
+                except ConfigLayerError:
+                    if trusted:
+                        raise
+                    project_config = {}
+                ignored = _sanitize_project_config(project_config)
+                if trusted and ignored:
+                    warnings.append(
+                        f"Ignored unsupported project-local config keys in {config_path}: "
+                        f"{', '.join(ignored)}"
+                    )
+                layers.append(
+                    ConfigLayer(
+                        ConfigLayerSource(
+                            "project",
+                            project_config_folder=str(resolved_folder),
+                        ),
+                        project_config,
+                        disabled_reason=disabled_reason,
+                    )
                 )
-            try:
-                project_config = _load_toml_object(config_path, required=False)
-            except ConfigLayerError:
-                if trusted:
-                    raise
-                project_config = {}
-            ignored = _sanitize_project_config(project_config)
-            if trusted and ignored:
-                warnings.append(
-                    f"Ignored unsupported project-local config keys in {config_path}: "
-                    f"{', '.join(ignored)}"
-                )
-            layers.append(
-                ConfigLayer(
-                    ConfigLayerSource(
-                        "project",
-                        project_config_folder=str(project_config_dir.resolve()),
-                    ),
-                    project_config,
-                    disabled_reason=disabled_reason,
-                )
-            )
 
     if session_layer is not None:
         layers.append(session_layer)
-    layers.extend(policy_layers)
+    layers.extend(legacy_managed_layers)
 
     layers.sort(key=lambda layer: layer.source.precedence)
     requirements = load_config_requirements(
@@ -1231,9 +1317,14 @@ def _sanitize_project_config(config: dict[str, Any]) -> list[str]:
             config.pop(key, None)
             ignored.append(key)
     features = config.get("features")
-    if isinstance(features, dict) and "respect_system_proxy" in features:
-        features.pop("respect_system_proxy", None)
-        ignored.append("features.respect_system_proxy")
+    if isinstance(features, dict):
+        if "respect_system_proxy" in features:
+            features.pop("respect_system_proxy", None)
+            ignored.append("features.respect_system_proxy")
+        multi_agent_v2 = features.get("multi_agent_v2")
+        if isinstance(multi_agent_v2, dict) and "message_board_remote" in multi_agent_v2:
+            multi_agent_v2.pop("message_board_remote", None)
+            ignored.append("features.multi_agent_v2.message_board_remote")
     return ignored
 
 

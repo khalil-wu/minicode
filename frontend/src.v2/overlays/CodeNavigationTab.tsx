@@ -36,13 +36,21 @@ const normalizeCodeNavigationErrorDetail = (reason: unknown): string =>
   errorText(reason).replace(/^(?:无法保存代码导航设置：|无法停止语言服务器：)\s*/, "");
 
 const pendingCodeNavigationWrites = new Map<string, Promise<void>>();
+const OFFICIAL_CODE_NAVIGATION_LANGUAGES = new Set<string>([
+  "java",
+  "javascript",
+  "kotlin",
+  "latex",
+  "python",
+  "rust",
+  "swift",
+  "typescript",
+]);
 
-export const CodeNavigationTab = ({ active = true }: { active?: boolean }) => {
+export const CodeNavigationTab = ({ active = true }: { active?: boolean; searchTarget?: string }) => {
   const { t, locale } = useI18n();
   const isEn = locale === "en-US";
   const workingDirectory = useAppStore((s) => s.workingDirectory);
-  const prefs = useAppStore((s) => s.workbenchPreferences);
-  const setWorkbenchPreferences = useAppStore((s) => s.setWorkbenchPreferences);
   const { hostId, selectedHost, selectHost } = useSettingsHost(active);
   const effectiveWorkspace = hostId === currentSettingsHost().id ? workingDirectory || "" : "";
   const pageId = JSON.stringify([hostId, effectiveWorkspace]);
@@ -167,13 +175,9 @@ export const CodeNavigationTab = ({ active = true }: { active?: boolean }) => {
     return /^v?\d+(?:[.+-]|$)/i.test(version) ? `${name}@${version}` : `${name} (${version})`;
   };
 
-    const openInstructionFile = (fileName: string) => {
-    const base = effectiveWorkspace.replace(/[\\/]+$/, "");
-    if (!base) return;
-    const sep = base.includes("\\") ? "\\" : "/";
-    useAppStore.getState().openEditorFile(`${base}${sep}${fileName}`, fileName, { exact: true });
-    useAppStore.setState({ settingsOpen: false });
-  };
+  const visibleLanguages = (snapshot?.languages ?? [])
+    .filter((language) => OFFICIAL_CODE_NAVIGATION_LANGUAGES.has(language.id))
+    .sort((a, b) => a.label.localeCompare(b.label, "en"));
 
   return (
     <div className="settings-general-groups">
@@ -192,130 +196,6 @@ export const CodeNavigationTab = ({ active = true }: { active?: boolean }) => {
           </button>
         </div>
       )}
-      <section className="settings-group">
-        <h3 className="settings-group-title">{t("审查指令")}</h3>
-        <div className="settings-card">
-          <div className="settings-row settings-row-compact">
-            <div className="settings-row-copy">
-              <div className="settings-row-title">{t("项目审查指引")}</div>
-              <div className="settings-row-description">
-                {t("通过工作区根目录下的 AGENTS.md 与 SECURITY.md 自定义代码审查规则与安全准则。")}
-              </div>
-            </div>
-            <div className="settings-row-control">
-              <button
-                type="button"
-                className="settings-action-button"
-                disabled={!active || !effectiveWorkspace}
-                onClick={() => openInstructionFile("AGENTS.md")}
-              >
-                {t("打开 AGENTS.md")}
-              </button>
-              <button
-                type="button"
-                className="settings-action-button"
-                disabled={!active || !effectiveWorkspace}
-                onClick={() => openInstructionFile("SECURITY.md")}
-              >
-                {t("打开 SECURITY.md")}
-              </button>
-            </div>
-          </div>
-          <div className="settings-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 8 }}>
-            <div className="settings-row-copy">
-              <div className="settings-row-title">{isEn ? "Global local review instructions" : "全局本地代码审查指引"}</div>
-              <div className="settings-row-description">
-                {isEn
-                  ? "Custom instructions applied alongside repository AGENTS.md during local code reviews."
-                  : "本地代码审查时附加的全局自定义规则（与项目 AGENTS.md 一并生效）。"}
-              </div>
-            </div>
-            <textarea
-              data-testid="code-review-local-instructions"
-              aria-label={isEn ? "Global local review instructions" : "全局本地代码审查指引"}
-              rows={3}
-              disabled={!active}
-              value={prefs.codeReviewLocalInstructions ?? ""}
-              placeholder={isEn ? "e.g., Flag unbounded allocations, missing permission checks, or unguarded IPC." : "例如：重点检查越界读写、未校验权限边界或未捕获的 IPC 拒绝。"}
-              onChange={(event) => setWorkbenchPreferences({ codeReviewLocalInstructions: event.target.value })}
-              style={{ width: "100%", resize: "vertical" }}
-            />
-          </div>
-          <div className="settings-row settings-row-compact">
-            <div className="settings-row-copy">
-              <div className="settings-row-title">{isEn ? "Code review host provider" : "代码审查托管平台"}</div>
-              <div className="settings-row-description">
-                {isEn ? "Choose GitHub or GitLab and configure your host domain." : "选择 Pull Request / Merge Request 提供商与域名实例。"}
-              </div>
-            </div>
-            <div className="settings-row-control" style={{ display: "flex", gap: 6 }}>
-              <select
-                data-testid="code-review-provider"
-                aria-label={isEn ? "Code review host provider" : "代码审查托管平台"}
-                className="settings-select"
-                disabled={!active}
-                value={prefs.codeReviewProvider ?? "github"}
-                onChange={(event) => {
-                  const provider = event.target.value as "github" | "gitlab";
-                  setWorkbenchPreferences({
-                    codeReviewProvider: provider,
-                    codeReviewInstance: provider === "gitlab" && prefs.codeReviewInstance === "github.com"
-                      ? "gitlab.com"
-                      : provider === "github" && prefs.codeReviewInstance === "gitlab.com"
-                        ? "github.com"
-                        : prefs.codeReviewInstance,
-                  });
-                }}
-              >
-                <option value="github">GitHub</option>
-                <option value="gitlab">GitLab</option>
-              </select>
-              <input
-                type="text"
-                data-testid="code-review-instance"
-                aria-label={isEn ? "Review provider host" : "托管实例域名"}
-                disabled={!active}
-                value={prefs.codeReviewInstance ?? "github.com"}
-                onChange={(event) => setWorkbenchPreferences({ codeReviewInstance: event.target.value })}
-                style={{ width: 150 }}
-              />
-            </div>
-          </div>
-          <div className="settings-row settings-row-compact">
-            <div className="settings-row-copy">
-              <div className="settings-row-title">{isEn ? "Review link opening preference" : "审查链接打开偏好"}</div>
-              <div className="settings-row-description">
-                {isEn ? "Choose where review links open and how Copy Link formats them." : "设置点击 PR/Diff 链接时的打开方式以及复制链接格式。"}
-              </div>
-            </div>
-            <div className="settings-row-control" style={{ display: "flex", gap: 6 }}>
-              <select
-                data-testid="code-review-open-links"
-                aria-label={isEn ? "Open review links in" : "打开方式"}
-                className="settings-select"
-                disabled={!active}
-                value={prefs.codeReviewOpenLinksIn ?? "browser-settings"}
-                onChange={(event) => setWorkbenchPreferences({ codeReviewOpenLinksIn: event.target.value as "browser-settings" | "code-review" | "provider" })}
-              >
-                <option value="browser-settings">{isEn ? "Default browser" : "随浏览器设置"}</option>
-                <option value="code-review">{isEn ? "In-app Code Review" : "应用内代码审阅"}</option>
-                <option value="provider">{isEn ? "Remote host page" : "外部托管页面"}</option>
-              </select>
-              <select
-                data-testid="code-review-copy-links"
-                aria-label={isEn ? "Copy review links as" : "复制链接格式"}
-                className="settings-select"
-                disabled={!active}
-                value={prefs.codeReviewCopyLinksAs ?? "app"}
-                onChange={(event) => setWorkbenchPreferences({ codeReviewCopyLinksAs: event.target.value as "app" | "provider" })}
-              >
-                <option value="app">{isEn ? "MiniCode deep link" : "MiniCode 深链"}</option>
-                <option value="provider">{isEn ? "Web URL" : "网页 URL"}</option>
-              </select>
-            </div>
-          </div>
-        </div>
-      </section>
 
       {page.saveError && <p className="settings-inline-error" role="alert">{page.saveError}</p>}
       {snapshot && page.loadError && <section className="settings-group">
@@ -341,7 +221,9 @@ export const CodeNavigationTab = ({ active = true }: { active?: boolean }) => {
             <div className="settings-row-copy">
               <div className="settings-row-title">{t("启用代码导航")}</div>
               <div className="settings-row-description">
-                {t("在编辑器中启用跳转到定义、查找引用、悬停提示与语言服务器诊断。")}
+                {isEn
+                  ? "Use language servers to find definitions and references in your projects"
+                  : "使用语言服务器查找项目中的定义和引用"}
               </div>
             </div>
             <div className="settings-row-control">
@@ -435,11 +317,10 @@ export const CodeNavigationTab = ({ active = true }: { active?: boolean }) => {
       <section className="settings-group">
         <h3 className="settings-group-title">{t("settings.codeNavigation.languages")}</h3>
         <div className="settings-card">
-          {(snapshot?.languages ?? []).map((language) => (
+          {visibleLanguages.map((language) => (
             <div className="settings-row settings-row-compact" key={language.id}>
               <div className="settings-row-copy">
                 <div className="settings-row-title">{language.label}</div>
-                <div className="settings-row-description">{language.server_name}</div>
               </div>
               <div className="settings-row-control">
                 <button

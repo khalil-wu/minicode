@@ -1,5 +1,6 @@
 import { formatHex, formatHex8 } from "culori";
 import type { editor } from "monaco-editor";
+import { useAppStore } from "../stores";
 import type { ResolvedTheme } from "../stores/types";
 import type * as Monaco from "monaco-editor";
 import type { CodeThemeId } from "../lib/code-themes";
@@ -19,6 +20,11 @@ export function defineMiniCodeMonacoTheme(monaco: { editor: { defineTheme: (name
   };
   const syntax = (token: string) => formatHex(style.getPropertyValue(token).trim())!.slice(1);
   const isLight = theme === "light";
+  const { appMode, appearanceColors } = useAppStore.getState();
+  const codeThemeId = document.documentElement.dataset.codeTheme as CodeThemeId | undefined;
+  const useCodeDefaults = appMode === "code" && !appearanceColors[theme] && (!codeThemeId || codeThemeId === "codex");
+  // VS Code's default Light Modern and Dark Modern editor surfaces.
+  const background = useCodeDefaults ? (isLight ? "#ffffff" : "#1f1f1f") : color("--editor-background");
   const data: editor.IStandaloneThemeData = {
     base: theme === "light" ? "vs" : "vs-dark",
     inherit: false,
@@ -57,10 +63,10 @@ export function defineMiniCodeMonacoTheme(monaco: { editor: { defineTheme: (name
       { token: "invalid", foreground: syntax("--state-danger") },
     ],
     colors: {
-      "editor.background": color("--editor-background"),
+      "editor.background": background,
       "editor.foreground": color("--editor-foreground"),
       "editorGhostText.foreground": color("--editor-ghost-foreground"),
-      "editorGutter.background": color("--editor-background"),
+      "editorGutter.background": background,
       "editorLineNumber.foreground": color("--editor-line-number"),
       "editorLineNumber.activeForeground": color("--editor-line-number-active"),
       "editorCursor.foreground": color("--editor-foreground"),
@@ -96,7 +102,7 @@ export function defineMiniCodeMonacoTheme(monaco: { editor: { defineTheme: (name
       "editorSuggestWidget.selectedIconForeground": color("--editor-foreground"),
       "editorSuggestWidget.highlightForeground": color("--editor-foreground"),
       "editorSuggestWidget.focusHighlightForeground": color("--editor-foreground"),
-      "editorStickyScroll.background": color("--editor-background"),
+      "editorStickyScroll.background": background,
       "editorStickyScroll.border": color("--editor-border"),
       "editorStickyScroll.shadow": isLight ? "#0000001a" : "#00000066",
       "editorStickyScrollHover.background": color("--editor-line-highlight"),
@@ -131,7 +137,7 @@ export function defineMiniCodeMonacoTheme(monaco: { editor: { defineTheme: (name
       "scrollbarSlider.background": color("--border-soft"),
       "scrollbarSlider.hoverBackground": color("--border-strong"),
       "scrollbarSlider.activeBackground": color("--border-strong"),
-      "minimap.background": color("--editor-background"),
+      "minimap.background": background,
       "diffEditor.insertedLineBackground": color("--diff-added-background"),
       "diffEditor.removedLineBackground": color("--diff-removed-background"),
       "diffEditor.insertedTextBackground": color("--diff-added-word-background"),
@@ -143,15 +149,14 @@ export function defineMiniCodeMonacoTheme(monaco: { editor: { defineTheme: (name
   const chrome = effectiveAppearanceColors();
   const semantic = { diffAdded: color("--diff-added-foreground"), diffRemoved: color("--diff-removed-foreground") };
   Object.assign(data.colors!, monacoDiffPaletteColors(createDiffPalette(theme,
-    { fg: color("--editor-foreground"), bg: color("--editor-background") }, chrome, semantic)));
+    { fg: color("--editor-foreground"), bg: background }, chrome, semantic)));
   monaco.editor.defineTheme(miniCodeMonacoThemeName(theme), data);
-  const codeThemeId = document.documentElement.dataset.codeTheme as CodeThemeId | undefined;
   // The default path remains synchronous and does not load the grammar engine.
   if (codeThemeId || textMateLoaded) {
     return Promise.all([import("./monacoTextMate"), codeThemeId ? loadDiffCodeColors(codeThemeId, theme) : null]).then(([{ applyMonacoTextMate }, codeColors]) => {
       if (themeRequests.get(monaco) !== revision) return;
       if (codeColors) {
-        const palette = createDiffPalette(theme, codeColors, chrome, semantic);
+        const palette = createDiffPalette(theme, useCodeDefaults ? { ...codeColors, bg: background } : codeColors, chrome, semantic);
         Object.assign(data.colors!, monacoDiffPaletteColors(palette));
       }
       textMateLoaded = true;

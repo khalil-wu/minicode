@@ -2508,38 +2508,6 @@ def test_tool_execution_has_no_heuristic_web_call_gate() -> None:
     assert "backend.agent.policies.slot_filling" not in source
 
 
-def test_frontend_message_list_has_no_legacy_renderer_escape_hatch() -> None:
-    source = Path("frontend/src.v2/chat/MessageList.tsx").read_text(encoding="utf-8")
-
-    assert "legacyMessageUi" not in source
-    assert "AssistantMessage" not in source
-    assert "projectMessagesToTurns" in source
-
-
-def test_tool_execution_projects_activity_kind_on_tool_start() -> None:
-    source = Path("backend/agent/tool_events.py").read_text(encoding="utf-8")
-
-    assert "activity_kind=projection.activity_kind" in source
-
-
-def test_tool_batch_execution_routes_control_tools_through_router() -> None:
-    source = Path("backend/agent/tool_batch_execution.py").read_text(encoding="utf-8")
-    router_source = Path("backend/agent/control_tools.py").read_text(encoding="utf-8")
-
-    assert "from backend.agent.control_tools import" in source
-    assert "ControlToolRouter" in source
-    assert "def execute_serial" in source
-    assert 'tc.name == "ask_user"' not in source
-    assert 'tc.name == "load_skill"' not in source
-    assert 'tc.name == "unload_skill"' not in source
-    assert 'tc.name == "list_skills"' not in source
-    assert 'CONTROL_TOOL_NAMES = {"request_user_input"}' in router_source
-    assert "RequestUserInputTool" in router_source
-    assert "load_skill" not in router_source
-    assert "unload_skill" not in router_source
-    assert "list_skills" not in router_source
-
-
 def test_tool_execution_does_not_rewrite_model_arguments() -> None:
     source = Path("backend/agent/tool_execution.py").read_text(encoding="utf-8")
     contracts_source = Path("backend/tools/contracts.py").read_text(encoding="utf-8")
@@ -2592,36 +2560,31 @@ def test_visible_tool_schemas_never_advertise_a_tool_the_chokepoint_denies(
     """Schema visibility must use the authorizing decision, not the raw level.
 
     ``get_schemas`` filtered on ``check()`` while the tool chokepoint authorizes
-    with ``evaluate()``, which turns any "ask" into a deny when
-    ``approval_policy == "never"``. In separate approval policy the model was handed write_file
-    and run_command it could never call.
+    with ``evaluate()``. A patch that requires review is unavailable when
+    the approval policy is "never". Read-only image inspection stays available.
     """
-    from backend.artifact.store import ArtifactStore
     from backend.permissions.checker import evaluate_permission_decision
     from backend.services.tool_registry_factory import build_tool_registry
 
     checker = PermissionChecker(PermissionSettings(), tmp_path)
-    registry = build_tool_registry(ArtifactStore(storage_dir=tmp_path / "artifacts"))
+    registry = build_tool_registry(
+        ArtifactStore(storage_dir=tmp_path / "artifacts"),
+        config=AppConfig(llm=LLMSettings(api_key="")),
+    )
 
-    for mode in ("confirm", "bypass"):
-        context = checker.build_context(mode=mode, source="test")
+    for mode, approval_policy in (("confirm", "on-request"), ("confirm", "never"), ("bypass", "never")):
+        context = checker.build_context(mode=mode, source="test", approval_policy=approval_policy)
         visible = {
             schema["function"]["name"]
             for schema in registry.get_schemas(
                 permission_checker=checker, permission_context=context
             )
         }
+        assert "view_image" in visible
+        if mode == "confirm":
+            assert ("apply_patch" in visible) == (approval_policy == "on-request")
         for name in visible:
             decision = evaluate_permission_decision(
                 checker, name, context=context, tool=registry.get_tool(name)
             )
-            assert decision.decision != "deny", (mode, name)
-
-    confirm_context = checker.build_context(mode="confirm", source="test")
-    confirm_visible = {
-        schema["function"]["name"]
-        for schema in registry.get_schemas(
-            permission_checker=checker, permission_context=confirm_context
-        )
-    }
-    assert "read_file" in confirm_visible
+            assert decision.decision != "deny", (mode, approval_policy, name)

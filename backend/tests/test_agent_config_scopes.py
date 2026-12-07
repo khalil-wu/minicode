@@ -31,6 +31,8 @@ def catalog(monkeypatch, tmp_path):
     monkeypatch.setenv("MINICODE_SYSTEM_CONFIG_FILE", str(tmp_path / "absent-system.toml"))
     monkeypatch.setenv("MINICODE_MANAGED_SETTINGS_DIR", str(managed))
     monkeypatch.setenv("MINICODE_REQUIREMENTS_FILE", str(requirements))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
+    monkeypatch.delenv("CODEX_PROFILE", raising=False)
     monkeypatch.delenv("MINICODE_PROFILE", raising=False)
     monkeypatch.setattr("backend.workspace.trust.is_workspace_trusted", lambda _root: True)
     hook = AsyncMock(return_value=None)
@@ -135,7 +137,7 @@ def test_real_managed_scope_is_readonly_and_locks_only_its_effective_fields(cata
     admin = before["scopes"][1]
     assert admin["id"] == "managed" and admin["readonly"] is True
     assert admin["values"] == {"sandbox_mode": "read-only"}
-    assert before["origins"]["sandbox_mode"]["source"]["type"] == "policy"
+    assert before["origins"]["sandbox_mode"]["source"]["type"] == "legacy_managed_config_file"
     assert "private-admin-key" not in json.dumps(before)
     original = catalog.user.read_bytes()
     assert save(catalog, before, sandbox_mode="workspace-write").status_code == 409
@@ -524,3 +526,44 @@ def test_preserves_extended_codex_keys_granular_approval_and_rejects_invalid_upd
         )
     assert corrupted.read_bytes() == before_corrupted
 
+
+
+def test_user_config_write_uses_the_same_merged_document_as_its_read_version(catalog):
+    codex = catalog.home.parent / "codex"
+    codex.mkdir()
+    native = codex / "config.toml"
+    native.write_text('web_search = "cached"\nmodel_reasoning_summary = "detailed"\n', encoding="utf-8")
+    local = catalog.home / "config.toml"
+    local.write_text('model_reasoning_summary = "concise"\n', encoding="utf-8")
+    before = read(catalog)
+    assert before["effective"]["web_search"] == "cached"
+    assert before["effective"]["model_reasoning_summary"] == "concise"
+    response = save(catalog, before, model_verbosity="high")
+    assert response.status_code == 200, response.text
+    written = response.json()
+    assert written["effective"]["model_verbosity"] == "high"
+    assert written["write"]["version"] == next(scope["version"] for scope in written["scopes"] if scope["id"] == "user")
+    authored = json.loads(catalog.user.read_text())
+    assert "web_search" not in authored and "model_reasoning_summary" not in authored
+    assert authored["llm"]["custom"]["api_key"] == "private-user-key"
+    response = save(catalog, written, model_reasoning_summary="auto")
+    assert response.status_code == 200, response.text
+    response = save(catalog, response.json(), model_reasoning_summary=None)
+    assert response.status_code == 200, response.text
+    assert response.json()["effective"]["model_reasoning_summary"] == "concise"
+    assert local.read_text() == 'model_reasoning_summary = "concise"\n'
+    assert native.read_text() == 'web_search = "cached"\nmodel_reasoning_summary = "detailed"\n'
+
+
+def test_user_config_write_rejects_a_changed_inherited_toml_version(catalog):
+    local = catalog.home / "config.toml"
+    local.write_text('web_search = "cached"\n', encoding="utf-8")
+    before = read(catalog)
+    local.write_text('web_search = "live"\n', encoding="utf-8")
+    unchanged = catalog.user.read_bytes()
+    response = save(catalog, before, model_verbosity="high")
+    assert response.status_code == 409, response.text
+    assert catalog.user.read_bytes() == unchanged
+    response = save(catalog, read(catalog), model_verbosity="high")
+    assert response.status_code == 200, response.text
+    assert response.json()["effective"]["web_search"] == "live"

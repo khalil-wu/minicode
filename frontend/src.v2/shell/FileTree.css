@@ -1,46 +1,94 @@
 @import "../styles/editor-tokens.css";
 
-/* Code Workbench compact horizontal Activity Bar (30px) + right-edge Resize Sash. */
+/* Installed VS Code modern workbench: joined Activity Bar and Primary Sidebar. */
+.file-tree-code-root {
+  display: flex;
+  flex-direction: row;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  background: transparent;
+}
+
+.file-tree-code-pane {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--mc-code-sidebar-bg, light-dark(#f8f8f8, #181818));
+  border: 1px solid light-dark(#e5e5e5, #2b2b2b);
+  border-left: 0;
+  border-radius: 0 8px 8px 0;
+  box-sizing: border-box;
+}
+
 .file-tree-activity-bar {
   display: flex;
+  flex-direction: column;
   align-items: center;
-  gap: 2px;
-  height: var(--mc-code-activity-h, 30px);
-  min-height: var(--mc-code-activity-h, 30px);
-  padding: 0 6px;
-  border-bottom: 1px solid var(--mc-code-border, var(--border-subtle));
-  background: var(--mc-code-activity-bg, var(--surface-sidebar));
+  gap: 8px;
+  width: 44px;
+  min-width: 44px;
+  height: 100%;
+  padding: 3px 0;
+  border: 1px solid light-dark(#e5e5e5, #2b2b2b);
+  border-radius: 8px 0 0 8px;
+  background: light-dark(#f8f8f8, #181818);
   box-sizing: border-box;
   flex-shrink: 0;
 }
 
+.file-tree-activity-bar.mc-code-collapsed-activity-bar {
+  border-radius: 8px;
+}
+
 .file-tree-activity-btn {
   position: relative;
-  width: 26px;
-  height: 24px;
-  min-width: 26px;
-  min-height: 24px;
+  width: 36px;
+  height: 36px;
+  min-width: 36px;
+  min-height: 36px;
   padding: 0;
   border: 0;
-  border-radius: var(--mc-code-radius-control, 4px);
+  border-radius: 6px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   background: transparent;
-  color: var(--text-muted);
+  color: light-dark(#616161, #868686);
   cursor: pointer;
   transition: background-color var(--transition-micro), color var(--transition-micro);
 }
 
 .file-tree-activity-btn:hover:not(:disabled) {
-  background: var(--mc-code-list-hover, var(--surface-hover));
-  color: var(--text-primary);
+  color: light-dark(#3b3b3b, #d7d7d7);
 }
 
 .file-tree-activity-btn[aria-pressed="true"] {
-  color: var(--text-primary);
-  background: var(--mc-code-list-hover, var(--surface-hover));
-  box-shadow: inset 0 -1.5px 0 var(--accent-primary);
+  color: light-dark(#3b3b3b, #d7d7d7);
+  background: transparent;
+}
+
+.file-tree-activity-btn:hover:not(:disabled)::before,
+.file-tree-activity-btn[aria-pressed="true"]::before {
+  content: "";
+  position: absolute;
+  inset: 2px;
+  border-radius: 4px;
+  background: light-dark(#f2f2f2, #ffffff11);
+}
+
+.file-tree-activity-btn[aria-pressed="true"]::before {
+  background: light-dark(#e4e6f1, #ffffff22);
+}
+
+.file-tree-activity-icon {
+  position: relative;
+  font: normal normal normal 24px/1 codicon;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
 }
 
 .file-tree-activity-btn:disabled {
@@ -48,8 +96,40 @@
   cursor: default;
 }
 
+.file-tree-activity-bottom {
+  margin-top: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+}
+
 .file-tree-activity-settings {
-  margin-left: auto;
+  margin-top: auto;
+  margin-left: 0;
+}
+
+.file-tree-activity-bottom .file-tree-activity-settings {
+  margin-top: 0;
+}
+
+.file-tree-diagnostic-badge {
+  flex-shrink: 0;
+  margin-left: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  padding: 0 2px;
+}
+
+.file-tree-diagnostic-badge[data-severity="error"] {
+  color: light-dark(#e51400, #f14c4c);
+}
+
+.file-tree-diagnostic-badge[data-severity="warning"] {
+  color: light-dark(#bf8803, #cca700);
 }
 
 .file-tree-embedded-view {
@@ -100,28 +180,28 @@
   align-items: center;
   justify-content: space-between;
   gap: 4px;
-  height: 28px;
-  min-height: 28px;
-  padding: 0 6px 0 10px;
-  border-bottom: 1px solid var(--mc-code-border, var(--border-subtle));
-  background: var(--mc-code-sidebar-bg, var(--surface-sidebar));
+  height: 32px;
+  min-height: 32px;
+  padding: 0 8px 0 12px;
+  border-bottom: 0;
+  background: light-dark(#f8f8f8, #181818);
 }
 
 .file-tree-part-title {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--text-secondary);
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  color: light-dark(#3b3b3b, #cccccc);
+  font-size: 12px;
+  font-weight: 400;
+  letter-spacing: 0;
+  text-transform: none;
 }
 
 .file-tree-part-actions {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
+  gap: 0;
   flex-shrink: 0;
 }
 
@@ -132,6 +212,18 @@
   min-height: 22px;
   padding: 0;
   border-radius: 4px;
+}
+
+.file-tree-part-actions .file-tree-part-extra-action:not(:focus-visible):not([aria-expanded="true"]) {
+  width: 0;
+  min-width: 0;
+  height: 0;
+  min-height: 0;
+  padding: 0;
+  margin: 0;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
 }
 
 .file-tree-part-actions .file-tree-action[aria-expanded="true"] {
@@ -205,10 +297,10 @@
   position: relative;
   display: flex;
   align-items: center;
-  height: 22px;
-  min-height: 22px;
-  border-bottom: 1px solid var(--mc-code-border, var(--border-subtle));
-  background: var(--mc-code-sidebar-bg, var(--surface-sidebar));
+  height: 28px;
+  min-height: 28px;
+  border-bottom: 0;
+  background: light-dark(#f8f8f8, #181818);
 }
 
 .file-tree-section-row:hover {
@@ -218,18 +310,18 @@
 .file-tree-section-header {
   flex: 1;
   min-width: 0;
-  height: 22px;
-  min-height: 22px;
+  height: 28px;
+  min-height: 28px;
   display: flex;
   align-items: center;
   gap: 4px;
-  padding: 0 6px;
+  padding: 0 8px;
   border: 0;
   background: transparent;
-  color: var(--text-primary);
+  color: light-dark(#3b3b3b, #cccccc);
   font-size: 11px;
-  font-weight: 600;
-  line-height: 22px;
+  font-weight: 700;
+  line-height: 28px;
   text-align: left;
   cursor: pointer;
   user-select: none;
@@ -287,7 +379,9 @@
   padding-right: 6px;
   border-radius: 4px;
   cursor: pointer;
-  color: var(--text-secondary);
+  color: light-dark(#3b3b3b, #cccccc);
+  font-size: 13px;
+  line-height: 22px;
   background: transparent;
   border: 1px solid transparent;
   box-sizing: border-box;
@@ -333,13 +427,13 @@
 }
 
 .file-tree-indent-guide {
-  background: var(--mc-code-border, var(--border-subtle));
-  opacity: 0.35;
+  background: light-dark(rgba(169, 169, 169, 0.45), rgba(88, 88, 88, 0.65));
+  opacity: 1;
   transition: opacity var(--transition-micro), background-color var(--transition-micro);
 }
 
 .file-tree-scroll:hover .file-tree-indent-guide {
-  opacity: 0.55;
+  opacity: 1;
 }
 
 .file-tree-indent-guide[data-active="true"] {
@@ -655,6 +749,13 @@
   outline-offset: -1px;
 }
 
+.file-tree-viewpane-symbol-icon {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
 .file-tree-viewpane-badge {
   flex: 0 0 auto;
   font-family: var(--font-mono);
@@ -664,41 +765,81 @@
 }
 
 .file-tree-viewpane-name {
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.file-tree-viewpane-container {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+  font-size: 11px;
+  opacity: 0.85;
+}
+
 .file-tree-viewpane-meta {
   flex: 0 0 auto;
+  margin-left: auto;
   color: var(--text-muted);
   font-family: var(--font-mono);
   font-size: 10px;
   font-variant-numeric: tabular-nums;
 }
 
-/* Keep the native Activity Bar mounted beside the collapsible Code sidebar. */
-.mc-editor-panel[data-workbench="code"] > .mc-editor-workspace > .file-tree-activity-bar {
-  flex: 0 0 44px;
-  flex-direction: column;
-  align-self: stretch;
-  width: 44px;
-  height: auto;
-  min-height: 0;
-  gap: 8px;
-  padding: 4px;
-  border-bottom: 0;
+/* ED-12: Dark-mode Code explorer surface & readable text sync */
+[data-theme="dark"] .file-tree-code-root {
+  background: transparent;
 }
-.mc-editor-panel[data-workbench="code"] > .mc-editor-workspace > .file-tree-activity-bar .file-tree-activity-btn {
-  flex: 0 0 36px;
-  width: 36px;
-  min-width: 36px;
-  height: 36px;
-  min-height: 36px;
+[data-theme="dark"] .file-tree-code-pane {
+  background: var(--mc-code-sidebar-bg, #181818);
+  color: var(--text-primary, #dfdfdf);
+  border-color: #2b2b2b;
 }
-.mc-editor-panel[data-workbench="code"] > .mc-editor-workspace > .file-tree-activity-bar .file-tree-activity-settings {
-  margin-left: 0;
-  margin-top: auto;
+[data-theme="dark"] .file-tree-activity-bar,
+[data-theme="dark"] .file-tree-part-header,
+[data-theme="dark"] .file-tree-section-row {
+  background: #181818;
+  color: var(--text-primary, #dfdfdf);
+  border-color: #2b2b2b;
+}
+[data-theme="dark"] .file-tree-code-pane .file-tree-row,
+[data-theme="dark"] .file-tree-code-pane .file-tree-root-title,
+[data-theme="dark"] .file-tree-code-pane .file-tree-viewpane-row {
+  color: var(--text-primary, #dfdfdf);
+}
+
+/* Modern pane headers share 28px rows; resource rows remain 22px. */
+.file-tree-code-pane .file-tree-section-row {
+  margin: 0 4px;
+  border-radius: 4px;
+}
+
+.file-tree-code-pane .file-tree-section-header,
+.file-tree-code-pane .file-tree-open-editors > summary,
+.file-tree-code-pane .file-tree-viewpane-header {
+  height: 28px;
+  min-height: 28px;
+  padding-left: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 28px;
+  letter-spacing: 0;
+  text-transform: capitalize;
+}
+
+.file-tree-code-pane .file-tree-open-editors > summary,
+.file-tree-code-pane .file-tree-viewpane-header {
+  width: calc(100% - 8px);
+  margin: 0 4px;
+  border-radius: 4px;
+}
+
+.file-tree-code-pane .file-tree-section-label {
+  text-transform: none;
 }

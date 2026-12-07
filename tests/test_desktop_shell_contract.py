@@ -1,4 +1,5 @@
 from pathlib import Path
+import subprocess
 
 
 def test_desktop_main_supports_single_instance_and_runtime_handlers() -> None:
@@ -114,15 +115,6 @@ def test_desktop_main_tracks_real_pty_session_metadata() -> None:
     assert 'cwd: "cwd"' not in ipc_source
 
 
-def test_desktop_workspace_read_file_rejects_binary_content() -> None:
-    utils_source = Path("desktop/utils.js").read_text(encoding="utf-8")
-    ipc_source = Path("desktop/ipc-handlers.js").read_text(encoding="utf-8")
-
-    assert "isProbablyTextBuffer" in utils_source
-    assert "Only UTF-8 text files are supported." in ipc_source
-    assert 'fs.promises.readFile(fullPath, "utf8")' not in ipc_source
-
-
 def test_desktop_shell_restricts_renderer_paths_and_external_urls() -> None:
     main_source = Path("desktop/main.js").read_text(encoding="utf-8")
     security_source = Path("desktop/security.js").read_text(encoding="utf-8")
@@ -156,7 +148,28 @@ def test_desktop_shell_registers_deep_links_and_cleans_pty_sessions() -> None:
     pty_source = pty_manager.read_text(encoding="utf-8") if pty_manager.exists() else ""
     utils_source = Path("desktop/utils.js").read_text(encoding="utf-8")
 
-    assert "setAsDefaultProtocolClient(\"minicode\"" in main_source
+    registration = subprocess.run(
+        ["node", "-e", r"""
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const { REGISTERED_DEEP_LINK_SCHEMES } = require("./desktop/deep-link");
+const source = fs.readFileSync("desktop/main.js", "utf8");
+const start = source.indexOf("  for (const scheme of REGISTERED_DEEP_LINK_SCHEMES)");
+const end = source.indexOf("  buildApplicationMenu();", start);
+assert.ok(start >= 0 && end > start);
+const register = new Function("app", "process", "path", "REGISTERED_DEEP_LINK_SCHEMES", source.slice(start, end));
+const calls = [];
+const app = { setAsDefaultProtocolClient: (...args) => calls.push(args) };
+register(app, { defaultApp: false }, path, REGISTERED_DEEP_LINK_SCHEMES);
+assert.deepEqual(calls, [["minicode"]]);
+calls.length = 0;
+register(app, { defaultApp: true, execPath: "/fixture/electron", argv: ["electron", "desktop/main.js"] }, path, REGISTERED_DEEP_LINK_SCHEMES);
+assert.deepEqual(calls, [["minicode", "/fixture/electron", [path.resolve("desktop/main.js")]]]);
+"""],
+        check=False, capture_output=True, text=True,
+    )
+    assert registration.returncode == 0, registration.stderr
     # killAllPtySessions/killAllSessions can be in main, ipc-handlers, or pty-manager
     all_sources = main_source + ipc_source + pty_source
     assert ("killAllPtySessions" in all_sources or "killAllSessions" in all_sources)

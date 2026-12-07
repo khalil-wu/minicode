@@ -1,17 +1,18 @@
 import { useI18n } from "../i18n";
 import {
+  Check,
   ChevronLeft,
   ChevronRight,
+  Code2,
   CornerDownLeft,
   Minus,
   LoaderCircle,
   Monitor,
-  PanelBottom,
   PanelLeft,
   PanelRight,
-  PictureInPicture2,
   Pin,
   Search,
+  Settings,
   SidebarHidden,
   SidebarHiddenBadge,
   Square,
@@ -20,10 +21,12 @@ import {
   WifiOff,
   X,
 } from "../lib/icons";
+import "./HeaderBar.css";
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode, type Ref } from "react";
 import { desktop, isDesktop, runtime, type DesktopMenuKey, type DesktopWindowState } from "../desktop/runtime";
 import { getMacTitlebarInset } from "../desktop/platform";
 import { useAppStore } from "../stores";
+import { LEFT_SIDEBAR_DEFAULT_WIDTH, readLS } from "../stores/shared-helpers";
 import { getConnectionPresentation } from "./connectionPresentation";
 import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
 import { ProjectMarkerIcon } from "../components/ProjectMarker";
@@ -37,6 +40,7 @@ import { useDesktopPreferences } from "../hooks/useDesktopPreferences";
 import { useArchivedPreviewStore } from "../chat/archivedPreviewStore";
 import { useWorkbenchStatusStore } from "./workbenchStatusStore";
 import { isCodeWorkbenchPage, useCodeWorkbenchPage } from "./workbench-page";
+import { selectWorkbenchAppMode, SidebarModeMenu } from "./SidebarLeft";
 
 interface HeaderBarProps {
   nativeTitlebar?: boolean;
@@ -81,9 +85,14 @@ export const HeaderBar = ({
   const connectionError = useAppStore((s) => s.connectionError);
   const workingDirectory = useAppStore((s) => s.workingDirectory);
   const appMode = useAppStore((state) => state.appMode);
-  const setAppMode = useAppStore((state) => state.setAppMode);
   const shortcutBindings = useAppStore((state) => state.shortcutBindings);
-  const settingsOpen = useAppStore((state) => state.settingsOpen || state.modelsOpen);
+  const [codeModeMenu, setCodeModeMenu] = useState<{ x: number; y: number } | null>(null);
+  const codeModeTriggerRef = useRef<HTMLButtonElement>(null);
+  const [customizeLayoutMenu, setCustomizeLayoutMenu] = useState<{ x: number; y: number } | null>(null);
+  const customizeLayoutTriggerRef = useRef<HTMLButtonElement>(null);
+  const settingsOpen = useAppStore((state) => state.settingsOpen);
+  const modelsOpen = useAppStore((state) => state.modelsOpen);
+  const settingsOrModelsOpen = settingsOpen || modelsOpen;
   const toggleQuickOpen = useAppStore((s) => s.toggleQuickOpen);
   const editorCanGoBack = useWorkbenchStatusStore((s) => Boolean(s.editorSnapshot?.canGoBack));
   const editorCanGoForward = useWorkbenchStatusStore((s) => Boolean(s.editorSnapshot?.canGoForward));
@@ -96,8 +105,10 @@ export const HeaderBar = ({
   const activeBottomTab = useAppStore((s) => s.activeBottomTab);
   const openBottomTab = useAppStore((s) => s.openBottomTab);
   const closeBottomDock = useAppStore((s) => s.closeBottomDock);
-  const terminalVisible = !rightPanelExpanded && !mainPanelMaximized && !dockCollapsed && activeBottomTab === "terminal";
+  const bottomPanelVisible = !rightPanelExpanded && !mainPanelMaximized && !dockCollapsed;
+  const terminalVisible = bottomPanelVisible && activeBottomTab === "terminal";
   const isCodeChrome = useCodeWorkbenchPage();
+  const nativeCodeChrome = isCodeChrome && nativeTitlebar;
   const quickOpenShortcut = formatShortcutForDisplay((shortcutBindings.globalSearch ?? ["Mod+P"]).filter(Boolean));
 
   const connection = getConnectionPresentation({
@@ -217,16 +228,9 @@ export const HeaderBar = ({
     void fn({ conversationId: activeConversationId })
       .catch((error: unknown) => pushToast(error instanceof Error ? error.message : String(error), "error"));
   };
-  const openConversationPopout = () => {
-    if (!activeConversationId) return;
-    const controls = desktop()?.windowControls;
-    if (!controls) return;
-    const op = controls.detachTarget
-      ? controls.detachTarget({ kind: "conversation", conversationId: activeConversationId })
-      : controls.openConversation?.(activeConversationId);
-    if (op) {
-      void op.catch((error: unknown) => pushToast(error instanceof Error ? error.message : String(error), "error"));
-    }
+  const toggleCodeBottomPanel = () => {
+    if (bottomPanelVisible) closeBottomDock();
+    else openBottomTab(activeBottomTab || "terminal");
   };
   const browserEditTarget = useRef<HTMLElement | null>(null);
   const editSelection = (command: string) => {
@@ -255,12 +259,48 @@ export const HeaderBar = ({
     return [{ label: tr("键盘快捷键"), onClick: () => { if (!state.shortcutsHelpOpen) state.toggleShortcutsHelp(); } }];
   };
 
+  const effectiveLeadingWidth = nativeTitlebar && leadingWidth === LEFT_SIDEBAR_DEFAULT_WIDTH && readLS("minicode.layout.left-width") === null
+    ? 232
+    : leadingWidth;
+  const navGroupNode = !(nativeTitlebar && settingsOrModelsOpen) ? (
+    <span className="mc-header-nav-group">
+      <button
+        type="button"
+        className="mc-titlebar-navigation"
+        aria-label={tr("后退")}
+        title={tr("后退")}
+        disabled={isCodeChrome ? !(editorCanGoBack || canGoBack) : !canGoBack}
+        onClick={() => {
+          if (isCodeChrome && editorCanGoBack) {
+            window.dispatchEvent(new Event("editor:navigate-back"));
+            return;
+          }
+          navigatePageHistory(-1);
+        }}
+      ><ChevronLeft size={16} /></button>
+      <button
+        type="button"
+        className="mc-titlebar-navigation"
+        aria-label={tr("前进")}
+        title={tr("前进")}
+        disabled={isCodeChrome ? !(editorCanGoForward || canGoForward) : !canGoForward}
+        onClick={() => {
+          if (isCodeChrome && editorCanGoForward) {
+            window.dispatchEvent(new Event("editor:navigate-forward"));
+            return;
+          }
+          navigatePageHistory(1);
+        }}
+      ><ChevronRight size={16} /></button>
+    </span>
+  ) : null;
+
   return (
-    <header className="header-bar mc-header" data-settings-open={settingsOpen ? "true" : undefined} style={nativeTitlebar ? {
+    <header className="header-bar mc-header" data-code-titlebar={nativeCodeChrome || undefined} data-settings-open={settingsOrModelsOpen ? "true" : undefined} style={nativeTitlebar ? {
       "--spacing-token-safe-header-left": `${getMacTitlebarInset(navigator.userAgent, windowState.isFullScreen) / windowState.zoomFactor + 6}px`,
     } as CSSProperties : undefined}>
-      <div className="mc-header-start" style={nativeTitlebar ? { minWidth: leadingWidth } : undefined}>
-        {leftPanelAvailable && (
+      <div className="mc-header-start" style={nativeTitlebar && !nativeCodeChrome ? { minWidth: effectiveLeadingWidth } : undefined}>
+        {leftPanelAvailable && !nativeCodeChrome && (
           <IconButton
             label={leftPanelOpen
               ? tr("收起左侧栏")
@@ -284,57 +324,24 @@ export const HeaderBar = ({
             <SquarePen />
           </IconButton>
         )}
-        {isCodeChrome && (
-          <div className="mc-code-mode-switcher" data-testid="code-mode-switcher" role="group" aria-label={tr("工作模式")}>
-            <button
-              type="button"
-              className="mc-code-mode-pill"
-              aria-pressed={false}
-              onClick={() => setAppMode("cowork")}
-            >
-              {isEn ? "Cowork" : tr("协作")}
-            </button>
-            <button
-              type="button"
-              className="mc-code-mode-pill"
-              data-active="true"
-              aria-pressed={true}
-              onClick={() => setAppMode("code")}
-            >
-              {tr("代码")}
-            </button>
-          </div>
+        {isCodeChrome && leftPanelControls === "workbench-code-explorer" && (
+          <button
+            ref={codeModeTriggerRef}
+            type="button"
+            className="btn-ghost mc-icon-button mc-header-icon-button"
+            aria-label={tr("切换工作模式")}
+            title={tr("切换工作模式")}
+            aria-haspopup="menu"
+            aria-expanded={Boolean(codeModeMenu)}
+            onClick={(event) => {
+              const bounds = event.currentTarget.getBoundingClientRect();
+              setCodeModeMenu(codeModeMenu ? null : { x: bounds.left, y: bounds.bottom + 5 });
+            }}
+          >
+            <Code2 size={15} />
+          </button>
         )}
-        {!(nativeTitlebar && settingsOpen) && <span className="mc-header-nav-group">
-          <button
-            type="button"
-            className="mc-titlebar-navigation"
-            aria-label={tr("后退")}
-            title={tr("后退")}
-            disabled={isCodeChrome ? !(editorCanGoBack || canGoBack) : !canGoBack}
-            onClick={() => {
-              if (isCodeChrome && editorCanGoBack) {
-                window.dispatchEvent(new Event("editor:navigate-back"));
-                return;
-              }
-              navigatePageHistory(-1);
-            }}
-          ><ChevronLeft size={16} /></button>
-          <button
-            type="button"
-            className="mc-titlebar-navigation"
-            aria-label={tr("前进")}
-            title={tr("前进")}
-            disabled={isCodeChrome ? !(editorCanGoForward || canGoForward) : !canGoForward}
-            onClick={() => {
-              if (isCodeChrome && editorCanGoForward) {
-                window.dispatchEvent(new Event("editor:navigate-forward"));
-                return;
-              }
-              navigatePageHistory(1);
-            }}
-          ><ChevronRight size={16} /></button>
-        </span>}
+        {!isCodeChrome && navGroupNode}
       </div>
 
       <div className="mc-header-center">
@@ -353,6 +360,7 @@ export const HeaderBar = ({
         </nav>}
         {isCodeChrome ? (
           <div className="mc-code-command-center-wrap">
+            {navGroupNode}
             <button
               type="button"
               ref={sideChatFallbackButtonRef}
@@ -391,32 +399,6 @@ export const HeaderBar = ({
 
       <div className="mc-header-end">
         {isCodeChrome && <>
-        {rightPanelAvailable && preferences?.showBottomPanel !== false && (
-          <IconButton
-            label={terminalVisible ? tr("关闭终端") : tr("打开终端")}
-            onClick={() => {
-              if (terminalVisible) closeBottomDock();
-              else openBottomTab("terminal");
-            }}
-            active={terminalVisible}
-            expanded={terminalVisible}
-            className="mc-header-code-utility"
-          >
-            <PanelBottom />
-          </IconButton>
-        )}
-        {!nativeTitlebar && rightPanelAvailable && (
-          <IconButton
-            label={rightPanelOpen ? tr("关闭右侧栏") : tr("打开右侧栏")}
-            onClick={onToggleRightPanel}
-            active={rightPanelOpen}
-            ariaControls={rightPanelControls}
-            expanded={rightPanelOpen}
-            className="mc-header-right-toggle"
-          >
-            <PanelRight />
-          </IconButton>
-        )}
         <span
           role="img"
           aria-label={connection.accessibleLabel}
@@ -430,9 +412,74 @@ export const HeaderBar = ({
           {(connection.kind === "warning" || connection.kind === "failed") && <WifiOff aria-hidden="true" />}
           {connection.shortLabel && <span className="mc-connection-label">{connection.shortLabel}</span>}
         </span>
+        {nativeTitlebar && <>
+          <div ref={chatActionsRef} className="mc-header-chat-actions" />
+          <div ref={rightTabsRef} className="mc-header-right-tabs" />
+        </>}
+        <div
+          className="mc-header-layout-controls"
+          role="group"
+          aria-label={isEn ? "Layout Controls" : "布局控制"}
+          data-testid="code-layout-controls"
+        >
+          {leftPanelAvailable && (
+            <IconButton
+              label={isEn ? "Toggle Primary Side Bar" : "切换主侧栏"}
+              onClick={onToggleLeftPanel}
+              active={leftPanelOpen}
+              ariaControls={leftPanelControls}
+              expanded={leftPanelOpen}
+              className="mc-header-code-utility"
+              testId="header-layout-primary-sidebar"
+            >
+              <VscodeLayoutIcon kind="primary-sidebar" active={leftPanelOpen} />
+            </IconButton>
+          )}
+          {rightPanelAvailable && preferences?.showBottomPanel !== false && (
+            <IconButton
+              label={terminalVisible ? tr("关闭终端") : tr("打开终端")}
+              onClick={toggleCodeBottomPanel}
+              active={bottomPanelVisible}
+              expanded={bottomPanelVisible}
+              className="mc-header-code-utility"
+              testId="header-layout-bottom-panel"
+            >
+              <VscodeLayoutIcon kind="panel" active={bottomPanelVisible} />
+            </IconButton>
+          )}
+          {rightPanelAvailable && (
+            <IconButton
+              label={rightPanelOpen ? tr("关闭右侧栏") : tr("打开右侧栏")}
+              onClick={onToggleRightPanel}
+              active={rightPanelOpen}
+              ariaControls={rightPanelControls}
+              expanded={rightPanelOpen}
+              className="mc-header-right-toggle mc-header-code-utility"
+              testId="header-layout-secondary-sidebar"
+            >
+              <VscodeLayoutIcon kind="secondary-sidebar" active={rightPanelOpen} />
+            </IconButton>
+          )}
+          {(leftPanelAvailable || rightPanelAvailable) && (
+            <IconButton
+              buttonRef={customizeLayoutTriggerRef}
+              label={isEn ? "Customize Layout…" : "自定义布局…"}
+              onClick={() => {
+                const bounds = customizeLayoutTriggerRef.current?.getBoundingClientRect();
+                setCustomizeLayoutMenu(customizeLayoutMenu || !bounds ? null : { x: bounds.right, y: bounds.bottom + 4 });
+              }}
+              active={Boolean(customizeLayoutMenu)}
+              expanded={Boolean(customizeLayoutMenu)}
+              className="mc-header-code-utility"
+              testId="header-layout-customize"
+            >
+              <VscodeLayoutIcon kind="customize" active={Boolean(customizeLayoutMenu)} />
+            </IconButton>
+          )}
+        </div>
         </>}
 
-        {nativeTitlebar && <>
+        {!isCodeChrome && nativeTitlebar && <>
           <div ref={chatActionsRef} className="mc-header-chat-actions" />
           <div ref={rightTabsRef} className="mc-header-right-tabs" />
           {rightPanelAvailable && <IconButton
@@ -468,16 +515,6 @@ export const HeaderBar = ({
             )}
           </>
         )}
-        {isDesktop() && !isPopout && !settingsOpen && activeConversationId
-          && (typeof desktop()?.windowControls?.detachTarget === "function" || typeof desktop()?.windowControls?.openConversation === "function") && (
-          <IconButton
-            label={isEn ? "Open conversation in popout window" : "在独立窗口中打开会话"}
-            onClick={openConversationPopout}
-            testId="header-popout-conversation"
-          >
-            <PictureInPicture2 size={15} />
-          </IconButton>
-        )}
         {!nativeTitlebar && isDesktop() && (
           <div className="mc-window-controls">
             <WindowControlButton label={tr("最小化")} onClick={() => desktop()?.windowControls.minimize()}>
@@ -493,6 +530,52 @@ export const HeaderBar = ({
         )}
       </div>
       {menu && <ContextMenu items={browserMenuItems(menu.key)} position={{ x: menu.x, y: menu.y }} onClose={() => setMenu(null)} />}
+      {isCodeChrome && codeModeMenu && (
+        <SidebarModeMenu
+          position={codeModeMenu}
+          mode="code"
+          onClose={() => setCodeModeMenu(null)}
+          onRestoreFocus={() => codeModeTriggerRef.current?.focus()}
+          onSelect={(mode) => selectWorkbenchAppMode(mode)}
+        />
+      )}
+      {isCodeChrome && customizeLayoutMenu && (
+        <ContextMenu
+          position={customizeLayoutMenu}
+          anchor={customizeLayoutTriggerRef.current ?? undefined}
+          returnFocusTo={customizeLayoutTriggerRef.current ?? undefined}
+          align="end"
+          ariaLabel={isEn ? "Customize Layout" : "自定义布局"}
+          onClose={() => setCustomizeLayoutMenu(null)}
+          items={[
+            ...(leftPanelAvailable ? [{
+              label: isEn ? "Primary Side Bar" : "主侧栏",
+              icon: leftPanelOpen ? <Check size={14} /> : undefined,
+              onClick: onToggleLeftPanel,
+            }] : []),
+            ...(rightPanelAvailable && preferences?.showBottomPanel !== false ? [{
+              label: isEn ? "Panel" : "底部面板",
+              icon: bottomPanelVisible ? <Check size={14} /> : undefined,
+              onClick: toggleCodeBottomPanel,
+            }] : []),
+            ...(rightPanelAvailable ? [{
+              label: isEn ? "Secondary Side Bar" : "辅助侧栏",
+              icon: rightPanelOpen ? <Check size={14} /> : undefined,
+              onClick: onToggleRightPanel,
+            }] : []),
+            { label: "", separator: true },
+            {
+              label: isEn ? "Appearance Settings…" : "外观与布局设置…",
+              icon: <Settings size={14} />,
+              onClick: () => {
+                const state = useAppStore.getState();
+                state.setSettingsTab("appearance");
+                if (!state.settingsOpen) state.toggleSettings();
+              },
+            },
+          ]}
+        />
+      )}
     </header>
   );
 };
@@ -536,6 +619,53 @@ const IconButton = ({
     {children}
   </button>
 );
+
+const VscodeLayoutIcon = ({
+  kind,
+  active,
+}: {
+  kind: "primary-sidebar" | "panel" | "secondary-sidebar" | "customize";
+  active: boolean;
+}) => {
+  if (kind === "primary-sidebar") {
+    return (
+      <svg width={16} height={16} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <rect x="1.5" y="2.5" width="13" height="11" rx="1.5" stroke="currentColor" strokeWidth="1.2" />
+        {active
+          ? <rect x="2" y="3" width="4.2" height="10" rx="0.8" fill="currentColor" />
+          : <line x1="5.8" y1="2.8" x2="5.8" y2="13.2" stroke="currentColor" strokeWidth="1.2" />}
+      </svg>
+    );
+  }
+  if (kind === "panel") {
+    return (
+      <svg width={16} height={16} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <rect x="1.5" y="2.5" width="13" height="11" rx="1.5" stroke="currentColor" strokeWidth="1.2" />
+        {active
+          ? <rect x="2" y="9.2" width="12" height="3.8" rx="0.8" fill="currentColor" />
+          : <line x1="1.8" y1="9.6" x2="14.2" y2="9.6" stroke="currentColor" strokeWidth="1.2" />}
+      </svg>
+    );
+  }
+  if (kind === "secondary-sidebar") {
+    return (
+      <svg width={16} height={16} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <rect x="1.5" y="2.5" width="13" height="11" rx="1.5" stroke="currentColor" strokeWidth="1.2" />
+        {active
+          ? <rect x="9.8" y="3" width="4.2" height="10" rx="0.8" fill="currentColor" />
+          : <line x1="10.2" y1="2.8" x2="10.2" y2="13.2" stroke="currentColor" strokeWidth="1.2" />}
+      </svg>
+    );
+  }
+  return (
+    <svg width={16} height={16} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <rect x="1.5" y="2.5" width="13" height="11" rx="1.5" stroke="currentColor" strokeWidth="1.2" />
+      <line x1="5.5" y1="2.8" x2="5.5" y2="13.2" stroke="currentColor" strokeWidth="1.15" />
+      <line x1="10.5" y1="2.8" x2="10.5" y2="13.2" stroke="currentColor" strokeWidth="1.15" />
+      <line x1="5.5" y1="9.6" x2="10.5" y2="9.6" stroke="currentColor" strokeWidth="1.15" />
+    </svg>
+  );
+};
 
 const WindowControlButton = ({
   children,

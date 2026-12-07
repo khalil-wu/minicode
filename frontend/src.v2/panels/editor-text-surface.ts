@@ -18,6 +18,7 @@ export interface EditorTextSurface {
   addAction?: (descriptor: {
     id: string;
     label: string;
+    precondition?: string;
     contextMenuGroupId?: string;
     contextMenuOrder?: number;
     run: (editor: EditorTextSurface) => void;

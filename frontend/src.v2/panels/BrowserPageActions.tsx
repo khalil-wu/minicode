@@ -292,6 +292,14 @@ export function BrowserPageActions({
   onViewportChange,
   inspectorOpen = false,
   onInspectorToggle,
+  audioMuted = false,
+  onToggleAudioMute,
+  annotationOpen = false,
+  onToggleAnnotation,
+  commentBubbleOpen = false,
+  onToggleCommentBubble,
+  designModeOpen = false,
+  onToggleDesignMode,
   bookmarksBarMode: bookmarksBarModeProp,
   onBookmarksBarModeChange,
 }: {
@@ -305,6 +313,14 @@ export function BrowserPageActions({
   onViewportChange: (enabled: boolean) => void;
   inspectorOpen?: boolean;
   onInspectorToggle?: () => void;
+  audioMuted?: boolean;
+  onToggleAudioMute?: () => void;
+  annotationOpen?: boolean;
+  onToggleAnnotation?: () => void;
+  commentBubbleOpen?: boolean;
+  onToggleCommentBubble?: () => void;
+  designModeOpen?: boolean;
+  onToggleDesignMode?: () => void;
   bookmarksBarMode?: BookmarksBarVisibility;
   onBookmarksBarModeChange?: (mode: BookmarksBarVisibility) => void;
 }) {
@@ -420,7 +436,11 @@ export function BrowserPageActions({
       { label: isEn ? "Hide bookmarks bar" : "隐藏书签栏", checked: activeBookmarksBarMode === "never", checkType: "radio", onClick: () => setBookmarksVisibility("never") },
     ] },
     { label: t("截取屏幕截图"), disabled: !url, onClick: () => command("screenshot") },
-    { label: t("复制") + " " + t("截取屏幕截图"), disabled: !url, onClick: () => command("copy-screenshot") },
+    { label: isEn ? "Copy screenshot" : "复制屏幕截图", disabled: !url, onClick: () => command("copy-screenshot") },
+    ...(onToggleAudioMute ? [{ label: audioMuted ? (isEn ? "Unmute tab" : "取消静音标签页") : (isEn ? "Mute tab" : "静音标签页"), disabled: !url, onClick: onToggleAudioMute }] : []),
+    ...(onToggleAnnotation ? [{ label: isEn ? "Comment on page" : "批注", checked: annotationOpen, checkType: "checkbox" as const, disabled: !url, onClick: onToggleAnnotation }] : []),
+    ...(onToggleCommentBubble ? [{ label: isEn ? "Comment bubbles" : "页内评论气泡", checked: commentBubbleOpen, checkType: "checkbox" as const, disabled: !url, onClick: onToggleCommentBubble }] : []),
+    ...(onToggleDesignMode ? [{ label: t("样式调优"), checked: designModeOpen, checkType: "checkbox" as const, disabled: !url, onClick: onToggleDesignMode }] : []),
     ...(onInspectorToggle ? [{ label: t("页面诊断"), checked: inspectorOpen, checkType: "checkbox" as const, disabled: !url, onClick: onInspectorToggle }] : []),
     { label: t("开发者工具"), disabled: !url, onClick: toggleDevTools },
     { label: "", separator: true },

@@ -24,3 +24,29 @@ it("detaches the owned real models before a vendor child's passive model disposa
   mounted.unmount();
   expect(order).toEqual(["detach", "original", "modified", "vendor-passive"]);
 });
+
+it("keeps the working file model and its native undo history when a diff closes", async () => {
+  const original = monaco.editor.createModel("disk baseline", "plaintext");
+  const modified = monaco.editor.createModel("regular editor content", "plaintext", monaco.Uri.parse("file:///working-diff.txt"));
+  modified.pushStackElement();
+  modified.pushEditOperations(null, [{ range: modified.getFullModelRange(), text: "unsaved regular editor edit" }], () => null);
+  modified.pushStackElement();
+  let attached: monaco.editor.IDiffEditorModel | null = { original, modified };
+  const editor = { getModel: () => attached, setModel: (model: monaco.editor.IDiffEditorModel | null) => { attached = model; } } as monaco.editor.IStandaloneDiffEditor;
+  function Surface() {
+    const onMount = useOwnedDiffModelCleanup("working-diff", true);
+    useEffect(() => { onMount(editor); }, []);
+    return null;
+  }
+  const mounted = render(<Surface />);
+  modified.pushEditOperations(null, [{ range: modified.getFullModelRange(), text: "edit from the working diff" }], () => null);
+  modified.pushStackElement();
+  mounted.unmount();
+  expect(original.isDisposed()).toBe(true);
+  expect(modified.isDisposed()).toBe(false);
+  expect(monaco.editor.getModel(monaco.Uri.parse("file:///working-diff.txt"))).toBe(modified);
+  await modified.undo(); expect(modified.getValue()).toBe("unsaved regular editor edit");
+  await modified.undo(); expect(modified.getValue()).toBe("regular editor content");
+  await modified.redo(); expect(modified.getValue()).toBe("unsaved regular editor edit");
+  modified.dispose();
+});
