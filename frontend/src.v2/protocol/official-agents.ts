@@ -47,6 +47,8 @@ export type OfficialAgentQuotaWindow = {
   scope?: string;
   used_percent: number;
   resets_at?: string;
+  /** Native Codex windowDurationMins, retained by this connection's quota owner. */
+  window_duration_mins?: number;
 };
 export type OfficialAgentResetCredits = {
   available_count: number;

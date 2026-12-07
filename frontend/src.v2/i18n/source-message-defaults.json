@@ -1158,5 +1158,16 @@
   "sidebarElectron.renameThreadSaveFailed": "Couldn't save your changes. Try again",
   "codex.dialog.closeButton": "Close dialog",
   "appUndo.sidebarSectionCreated": "Section creation undone",
-  "appUndo.sidebarSectionUpdated": "Section changes undone"
+  "appUndo.sidebarSectionUpdated": "Section changes undone",
+  "composer.mode.rateLimit.annualDynamicTitle": "{years, plural, one {Annual} other {{years} Years}}",
+  "composer.mode.rateLimit.annualDynamicSentence": "{years, plural, one {annual limit} other {{years} year limit}}",
+  "composer.mode.rateLimit.monthlyDynamicTitle": "{months, plural, one {Monthly} other {{months} Months}}",
+  "composer.mode.rateLimit.monthlyDynamicSentence": "{months, plural, one {monthly limit} other {{months} month limit}}",
+  "composer.mode.rateLimit.weeklyDynamicTitle": "{weeks, plural, one {Weekly} other {{weeks} Weeks}}",
+  "composer.mode.rateLimit.weeklyDynamicSentence": "{weeks, plural, one {weekly limit} other {{weeks} week limit}}",
+  "composer.mode.rateLimit.day": "{days}d",
+  "composer.mode.rateLimit.hour": "{hours}h",
+  "composer.mode.rateLimit.minute": "{minutes}m",
+  "composer.mode.rateLimit.heading": "Usage remaining",
+  "codex.ui.bulletSeparator": "·"
 }

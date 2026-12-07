@@ -120,6 +120,15 @@ def _format_plan(raw: Any, mapping: dict[str, str] | None = None) -> str | None:
     return cleaned
 
 
+def _valid_window_duration_minutes(value: Any) -> bool:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value) and value > 0
+    except OverflowError:
+        return False
+
+
 def _make_window(
     window_id: str,
     label: str,
@@ -128,6 +137,7 @@ def _make_window(
     *,
     resets_at: str | None = None,
     scope: str | None = None,
+    window_duration_mins: Any = None,
 ) -> dict[str, Any] | None:
     pct = _clamp_percent(used_percent)
     if pct is None:
@@ -149,6 +159,8 @@ def _make_window(
             entry["scope"] = safe_scope
     if resets_at:
         entry["resets_at"] = resets_at
+    if _valid_window_duration_minutes(window_duration_mins):
+        entry["window_duration_mins"] = window_duration_mins
     return entry
 
 
@@ -168,6 +180,7 @@ def sanitize_quota(raw: Any) -> dict[str, Any] | None:
             item.get("used_percent"),
             resets_at=_normalize_iso_string(item.get("resets_at")),
             scope=item.get("scope") if isinstance(item.get("scope"), str) else None,
+            window_duration_mins=item.get("window_duration_mins"),
         )
         if window and window["id"] not in seen_ids:
             seen_ids.add(window["id"])
@@ -216,7 +229,7 @@ def _parse_codex_bucket(bucket: Any) -> dict[str, Any] | None:
             wid, label, period = "five_hour", "5 小时限额", "five_hour"
         elif mins == 10080:
             wid, label, period = "seven_day", "7 天限额", "seven_day"
-        elif isinstance(mins, int) and mins > 0:
+        elif _valid_window_duration_minutes(mins):
             wid, label, period = f"window_{mins}m", f"{mins}m 限额", "unknown"
         else:
             continue
@@ -226,6 +239,7 @@ def _parse_codex_bucket(bucket: Any) -> dict[str, Any] | None:
             period,
             raw_win.get("usedPercent"),
             resets_at=_iso_from_unix(raw_win.get("resetsAt")),
+            window_duration_mins=mins,
         )
         if item:
             windows.append(item)

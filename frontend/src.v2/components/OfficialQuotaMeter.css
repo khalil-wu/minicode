@@ -9,7 +9,10 @@
 }
 
 .mc-quota-meter.is-menu {
-  padding: 2px 6px;
+  /* NGQf compact grid: py-1, gap-x-3, gap-y-1.5. */
+  padding: 4px var(--padding-row-x, 8px);
+  font-size: var(--text-sm, 13px);
+  line-height: calc(1.25 / .875);
 }
 
 .mc-quota-meter.is-settings {
@@ -34,56 +37,46 @@
 }
 
 .mc-quota-grid {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px 12px;
+  width: 100%;
 }
 
 .mc-quota-row {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.mc-quota-row-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 11px;
-  line-height: 1.35;
+  display: contents;
 }
 
 .mc-quota-label {
-  color: var(--text-secondary);
+  color: var(--text-primary);
+  font-weight: var(--fw-medium, 500);
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .mc-quota-metrics {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 6px;
-  flex-shrink: 0;
-  font-variant-numeric: tabular-nums;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  min-width: 0;
+  gap: 4px;
+  text-align: end;
+  color: var(--text-secondary);
 }
 
-.mc-quota-countdown {
-  color: var(--text-muted);
+.mc-quota-reset {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .mc-quota-percent {
-  color: var(--text-primary);
-  font-weight: var(--fw-medium);
-}
-
-.mc-quota-percent[data-tone="warning"] {
-  color: var(--color-text-warning);
-}
-
-.mc-quota-percent[data-tone="danger"] {
-  color: var(--state-danger);
+  color: var(--text-secondary);
+  flex-shrink: 0;
 }
 
 .mc-quota-credits-line {

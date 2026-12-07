@@ -1158,5 +1158,16 @@
   "sidebarElectron.renameThreadSaveFailed": "无法保存更改。请重试",
   "codex.dialog.closeButton": "关闭对话框",
   "appUndo.sidebarSectionCreated": "分区创建已撤销",
-  "appUndo.sidebarSectionUpdated": "分区更改已撤销"
+  "appUndo.sidebarSectionUpdated": "分区更改已撤销",
+  "composer.mode.rateLimit.annualDynamicTitle": "{years, plural, one {年度} other {{years} 年}}",
+  "composer.mode.rateLimit.annualDynamicSentence": "{years, plural, one {年度限制} other {{years} 年限制}}",
+  "composer.mode.rateLimit.monthlyDynamicTitle": "{months, plural, one {每月} other {{months} 个月}}",
+  "composer.mode.rateLimit.monthlyDynamicSentence": "{months, plural, one {每月限制} other {{months} 个月限制}}",
+  "composer.mode.rateLimit.weeklyDynamicTitle": "{weeks, plural, one {每周} other {{weeks} 周}}",
+  "composer.mode.rateLimit.weeklyDynamicSentence": "{weeks, plural, other {{weeks} 周限额}}",
+  "composer.mode.rateLimit.day": "{days} 天",
+  "composer.mode.rateLimit.hour": "{hours} 小时",
+  "composer.mode.rateLimit.minute": "{minutes} 分钟",
+  "composer.mode.rateLimit.heading": "剩余用量",
+  "codex.ui.bulletSeparator": "·"
 }

@@ -394,8 +394,8 @@ it("renders clean quotas without bars, removes clutter toolbar controls, masks e
 
   render(<OfficialAgentsSettings active />);
   await screen.findByText("Pro 20x");
-  expect(screen.getByText("剩 75%")).toBeTruthy();
-  expect(screen.getByText("剩 40%")).toBeTruthy();
+  expect(screen.getByText("75%")).toBeTruthy();
+  expect(screen.getByText("40%")).toBeTruthy();
   expect(screen.getByText(/重置卡 2 张/)).toBeTruthy();
   expect(screen.queryByRole("progressbar")).toBeNull();
   expect(screen.queryByRole("button", { name: "已用", exact: true })).toBeNull();

@@ -1,16 +1,19 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useI18n } from "../i18n";
-import type { OfficialAgentQuota } from "../protocol/official-agents";
+import type { OfficialAgentQuota, OfficialAgentQuotaWindow } from "../protocol/official-agents";
 import {
-  formatQuotaCountdown,
   formatQuotaResetTime,
   formatQuotaResetTooltip,
   maskEmailForPrivacy,
-  quotaDisplayPercent,
-  quotaRiskTone,
   quotaWindowLabel,
-  useQuotaDisplayMode,
 } from "../lib/official-quota";
+import {
+  formatSourceRateLimitPercent,
+  formatSourceRateLimitResetTime,
+  formatSourceRateLimitWindow,
+  sourceRateLimitRemainingPercent,
+  sourceRateLimitResetDate,
+} from "../lib/source-rate-limit-display";
 import "./OfficialQuotaMeter.css";
 
 export interface MaskedEmailProps {
@@ -45,14 +48,45 @@ export interface OfficialQuotaMeterProps {
   variant?: "menu" | "settings";
 }
 
-/** Minimalist Codex-style rate-limit summary without heavy progress tracks or borders. */
+function QuotaWindow({ quotaWindow, variant }: { quotaWindow: OfficialAgentQuotaWindow; variant: "menu" | "settings" }) {
+  const { t, formatMessage } = useI18n();
+  // NGQf.b memoizes the reset label by resetsAt; polling owns fresh snapshots.
+  const resetLabel = useMemo(() => {
+    const seconds = quotaWindow.resets_at ? Date.parse(quotaWindow.resets_at) / 1_000 : null;
+    const reset = sourceRateLimitResetDate(seconds);
+    return reset ? formatSourceRateLimitResetTime(reset) : null;
+  }, [quotaWindow.resets_at]);
+  const label = quotaWindow.window_duration_mins === undefined
+    ? quotaWindowLabel(quotaWindow, t)
+    : formatSourceRateLimitWindow(quotaWindow.window_duration_mins, formatMessage);
+  const percent = formatSourceRateLimitPercent(sourceRateLimitRemainingPercent(quotaWindow.used_percent));
+  const separator = formatMessage({ id: "codex.ui.bulletSeparator" });
+  if (variant === "settings") return <span className="mc-quota-inline-item">
+    <span className="mc-quota-label">{label}</span>
+    <span className="mc-quota-percent">{percent}</span>
+    {resetLabel && <span className="mc-quota-reset-inline" title={resetLabel}>
+      <span aria-hidden="true">{separator}</span> {resetLabel}
+    </span>}
+  </span>;
+  return <div className="mc-quota-row">
+    <span className="mc-quota-label">{label}</span>
+    <span className="mc-quota-metrics">
+      <span className="mc-quota-percent">{percent}</span>
+      {resetLabel && <>
+        <span aria-hidden="true">{separator}</span>
+        <span className="mc-quota-reset" title={resetLabel}>{resetLabel}</span>
+      </>}
+    </span>
+  </div>;
+}
+
+/** Existing connection quota owner; row display follows installed NGQf.b / F9Qp. */
 export function OfficialQuotaMeter({ quota, variant = "menu" }: OfficialQuotaMeterProps) {
   const { t, locale } = useI18n();
-  const [mode] = useQuotaDisplayMode();
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const hasTimedReset = Boolean(
-    quota?.windows.some(win => Boolean(win.resets_at)) || quota?.reset_credits?.next_expires_at,
+    quota?.reset_credits?.next_expires_at,
   );
 
   useEffect(() => {
@@ -85,23 +119,7 @@ export function OfficialQuotaMeter({ quota, variant = "menu" }: OfficialQuotaMet
   if (variant === "settings") {
     return (
       <div className="mc-quota-meter is-settings">
-        {quota.windows.map(win => {
-          const pct = quotaDisplayPercent(win.used_percent, mode);
-          const tone = quotaRiskTone(win.used_percent);
-          const countdown = formatQuotaCountdown(win.resets_at, nowMs, t);
-          const exactReset = formatQuotaResetTime(win.resets_at, nowMs, locale);
-          const fullResetTooltip = formatQuotaResetTooltip(win.resets_at, locale);
-          const resetSummary = countdown || (exactReset ? t("{time} 重置", { time: exactReset }) : "");
-          return (
-            <span key={win.id} className="mc-quota-inline-item" title={fullResetTooltip}>
-              <span className="mc-quota-label">{quotaWindowLabel(win, t)}</span>
-              <span className="mc-quota-percent" data-tone={tone}>
-                {mode === "remaining" ? t("剩 {pct}%", { pct }) : t("{pct}%", { pct })}
-              </span>
-              {resetSummary && <span className="mc-quota-reset-inline">· {resetSummary}</span>}
-            </span>
-          );
-        })}
+        {quota.windows.map(win => <QuotaWindow key={win.id} quotaWindow={win} variant={variant} />)}
         {creditNode}
       </div>
     );
@@ -110,27 +128,7 @@ export function OfficialQuotaMeter({ quota, variant = "menu" }: OfficialQuotaMet
   return (
     <div className="mc-quota-meter is-menu">
       <div className="mc-quota-grid">
-        {quota.windows.map(win => {
-          const pct = quotaDisplayPercent(win.used_percent, mode);
-          const tone = quotaRiskTone(win.used_percent);
-          const countdown = formatQuotaCountdown(win.resets_at, nowMs, t);
-          const exactReset = formatQuotaResetTime(win.resets_at, nowMs, locale);
-          const fullResetTooltip = formatQuotaResetTooltip(win.resets_at, locale);
-          const resetLabel = countdown || (exactReset ? t("{time} 重置", { time: exactReset }) : "");
-          return (
-            <div key={win.id} className="mc-quota-row" title={fullResetTooltip}>
-              <div className="mc-quota-row-head">
-                <span className="mc-quota-label">{quotaWindowLabel(win, t)}</span>
-                <span className="mc-quota-metrics">
-                  {resetLabel && <span className="mc-quota-countdown">{resetLabel}</span>}
-                  <span className="mc-quota-percent" data-tone={tone}>
-                    {mode === "remaining" ? t("剩 {pct}%", { pct }) : t("{pct}%", { pct })}
-                  </span>
-                </span>
-              </div>
-            </div>
-          );
-        })}
+        {quota.windows.map(win => <QuotaWindow key={win.id} quotaWindow={win} variant={variant} />)}
       </div>
       {creditNode}
     </div>
