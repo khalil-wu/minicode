@@ -1124,7 +1124,7 @@ describe('ConversationsTab project navigation', () => {
     expect(screen.queryByTestId('sidebar-activity-heading')).toBeNull()
   })
 
-  it('W14A-HOLD-04 (W8FE1-19): switches to inactive conversation and waits before sending context.fork', async () => {
+  it.each([false, true])('waits for the sidebar fork owner and handles superseded=%s after the fork result', async (superseded) => {
     const today = new Date().toISOString()
     const wsOutbox = await import('../protocol/ws-outbox')
     const awaitSpy = vi.mocked(wsOutbox.sendClientCommandAwaitResult)
@@ -1132,6 +1132,7 @@ describe('ConversationsTab project navigation', () => {
     const callOrder: string[] = []
     const switchMock = vi.fn((targetId: string) => {
       callOrder.push(`switch:${targetId}`)
+      if (targetId !== 'conv-other-2') return
       useAppStore.setState({ pendingConversationSwitchId: targetId })
       window.setTimeout(() => {
         useAppStore.setState({ conversationId: targetId, pendingConversationSwitchId: null })
@@ -1144,7 +1145,7 @@ describe('ConversationsTab project navigation', () => {
         command: command.type,
         level: 'success',
         message: '',
-        data: { branch_conversation_id: 'conv-forked-2' },
+        data: { branch_conversation_id: 'conv-forked-2', superseded },
       } as never
     })
     const originalSwitch = useAppStore.getState().requestConversationSwitch
@@ -1160,12 +1161,25 @@ describe('ConversationsTab project navigation', () => {
     try {
       render(<ConversationsTab conversationId="conv-active-1" onSetConfirmDialog={vi.fn()} />)
       const targetBtn = screen.getByRole('button', { name: 'Inactive fork target' })
+      const row = targetBtn.closest<HTMLElement>('[data-session-row="true"]')!
+      fireEvent.click(within(row).getByRole('button', { name: '会话操作', exact: true }))
+      expect(screen.queryByRole('menuitem', { name: '创建聊天分支', exact: true })).toBeNull()
+      fireEvent.keyDown(screen.getByRole('menu', { name: '会话操作' }), { key: 'Escape' })
       fireEvent.contextMenu(targetBtn)
-      const forkItem = await screen.findByRole('menuitem', { name: /分支聊天|Branch chat/i })
-      fireEvent.click(forkItem)
+      fireEvent.click(await screen.findByRole('menuitem', { name: '创建聊天分支', exact: true }))
+      const forkChoices = screen.getByRole('menu', { name: '创建聊天分支' })
+      fireEvent.click(within(forkChoices).getByRole('menuitem', { name: '创建聊天分支', exact: true }))
 
       await waitFor(() => expect(callOrder).toContain('context.fork:conv-other-2'))
       expect(callOrder.indexOf('switch:conv-other-2')).toBeLessThan(callOrder.indexOf('context.fork:conv-other-2'))
+      expect(awaitSpy).toHaveBeenCalledWith({
+        type: 'context.fork',
+        conversation_id: 'conv-other-2',
+        create_branch: true,
+        activate: true,
+      }, 'context.fork')
+      if (superseded) expect(switchMock).not.toHaveBeenCalledWith('conv-forked-2')
+      else expect(switchMock).toHaveBeenCalledWith('conv-forked-2')
     } finally {
       useAppStore.setState({ requestConversationSwitch: originalSwitch })
     }

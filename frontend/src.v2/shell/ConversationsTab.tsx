@@ -1170,7 +1170,7 @@ export const ConversationsTab = memo(function ConversationsTab({
           : typeof result.data?.forked_conversation_id === "string"
             ? result.data.forked_conversation_id
             : "";
-      if (forkedId && forkedId !== id) {
+      if (forkedId && forkedId !== id && result.data?.superseded !== true) {
         requestConversationSwitch(forkedId);
       }
       pushToast(isEn ? "Branched chat" : "已创建分支聊天", "success");

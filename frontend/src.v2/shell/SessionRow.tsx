@@ -747,7 +747,9 @@ const SessionRowComponent = ({
           onCopyLink={() => onCopyLink(c.id)}
           onCopyMarkdown={() => onCopyMarkdown(c.id)}
           onCopy={() => onCopy(c.executionCwd || c.worktreePath || c.workspaceRoot)}
-          onFork={onFork ? () => onFork(c.id) : undefined}
+          onFork={contextInvocation && onFork && c.conversationType !== "side_chat" && !c.attachedToThreadId
+            ? () => onFork(c.id)
+            : undefined}
           onDelete={onDelete ? () => onDelete(c.id) : undefined}
           onHandoff={() => onHandoff(c.id, c.gitIsolated ? "local" : "worktree")}
           onArchive={() => onArchive(c.id, !c.archived)}
