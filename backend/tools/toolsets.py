@@ -144,6 +144,8 @@ class ToolsetPolicy:
     unified_exec_enabled: bool = True
     unified_exec_tty_enabled: bool = True
     supports_image_detail_original: bool = False
+    native_web_literature_enabled: bool = False
+    hosted_web_search_tool: Mapping[str, Any] | None = field(default=None, repr=False)
     model_messages: Mapping[str, Any] | None = field(default=None, repr=False)
     coordination_options: Mapping[str, Any] | None = field(default=None, repr=False)
     # Receiving-step choices; only schema guidance belongs in the schema cache.
@@ -152,6 +154,7 @@ class ToolsetPolicy:
     realtime_service: Any | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self):
+        object.__setattr__(self, "hosted_web_search_tool", deepcopy(self.hosted_web_search_tool))
         object.__setattr__(self, "model_messages", deepcopy(self.model_messages))
         object.__setattr__(self, "coordination_options", deepcopy(self.coordination_options))
 
@@ -387,6 +390,8 @@ class ToolsetPolicy:
                 "excluded_namespaces=" + ",".join(sorted(self.excluded_tool_namespaces)),
                 f"environments={self.environment_count}:{self.advertise_environment_tools}:{self.windows_shell_guidance}:{self.environment_login_parameter}",
                 f"image_detail_original={1 if self.supports_image_detail_original else 0}",
+                f"native_web_literature={self.native_web_literature_enabled}",
+                "hosted_web_search=" + json.dumps(self.hosted_web_search_tool, sort_keys=True, separators=(",", ":")),
                 f"unified_exec={1 if self.unified_exec_enabled else 0}",
                 f"unified_exec_tty={1 if self.unified_exec_tty_enabled else 0}",
                 "model_messages=" + json.dumps(self.model_messages, sort_keys=True, ensure_ascii=False, separators=(",", ":")),

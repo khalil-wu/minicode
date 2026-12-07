@@ -219,8 +219,8 @@ def build_tool_registry(
 
         registry.register(GenerateImageTool())
 
-    from backend.tools.web_tools import WebSearchTool
-    registry.register(WebSearchTool(llm_provider))
+    from backend.tools.native_web_search import NativeWebSearchTool
+    registry.register(NativeWebSearchTool(llm_provider))
 
     # --- Official MCP resource tools (3 tools only: spec_plan.rs:1328-1337) ---
     effective_mcp_manager = (

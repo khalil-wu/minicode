@@ -3237,6 +3237,26 @@ class OpenAIAdapter(LLMAdapter):
             urlunsplit(base_url._replace(path=f"{base_path.rstrip('/')}/images/{operation}"))
         )
 
+    async def standalone_web_search(self, payload: dict[str, Any], *, metadata=None) -> dict[str, Any]:
+        """Execute the native extension route using this issuing provider's auth and transport."""
+        sent_payload, headers = await self._prepare_http_request(payload, metadata=metadata,
+            base_headers=self._images_headers())
+        if isinstance(metadata, dict):
+            identity = _responses_client_metadata(metadata)
+            turn_metadata = identity.get("x-codex-turn-metadata")
+            if turn_metadata:
+                headers["x-codex-turn-metadata"] = turn_metadata
+        url = self._append_query_params(f"{_normalized_openai_base_url(self._settings.base_url)}/alpha/search")
+        if self._http_client is None:
+            raise RuntimeError("OpenAI HTTP client is not initialized")
+        async with _openai_http_stream(self._http_client, "POST", url,
+                headers=headers, json_payload=sent_payload) as response:
+            await emit_provider_lifecycle_response(metadata,
+                int(getattr(response, "status_code", 200) or 200), getattr(response, "headers", {}))
+            await self._responses_http_raise_for_status(response)
+            await response.aread()
+            return response.json()
+
     def _responses_headers(self) -> dict[str, str]:
         headers = self._openai_transport_headers()
         headers.update(self._default_headers)
@@ -4089,6 +4109,10 @@ class OpenAIAdapter(LLMAdapter):
         if tools:
             responses_tools = self._responses_tools(tools)
             has_response_tools = bool(responses_tools)
+        hosted_web = metadata.get("_source_hosted_web_search_tool") if metadata is not None else None
+        if isinstance(hosted_web, dict):
+            responses_tools.append(dict(hosted_web))
+            has_response_tools = True
         custom_fields = {
             tool["function"]["name"]: tool["_minicode_freeform"]["input_field"]
             for tool in (tools or [])

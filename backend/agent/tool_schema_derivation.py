@@ -244,6 +244,17 @@ def effective_toolset_policy(
                 register_selected(factories[name]())
     from backend.tools.web_tools import WebSearchTool
 
+    from backend.tools.native_web_search import standalone_web_search_enabled
+    if config is None or not standalone_web_search_enabled(config, model_info):
+        denied.add("web__run")
+    elif config is not None:
+        from backend.llm.model_request_policy import resolve_web_search_mode
+        if resolve_web_search_mode(config, permission_mode=permission_mode) == "disabled":
+            denied.add("web__run")
+    if config is not None:
+        # Legacy direct-test executors never enter the native factory surface.
+        denied.add("web_search")
+
     search_tool = tool_registry.get_tool("web_search")
     if isinstance(search_tool, WebSearchTool):
         from backend.llm.model_request_policy import resolve_web_search_mode
@@ -262,6 +273,13 @@ def effective_toolset_policy(
     from backend.tools.source_tool_gates import source_mcp_resource_tool_denials
 
     denied.update(source_mcp_resource_tool_denials(tool_registry, mode))
+    hosted_spec = None
+    if config is not None:
+        from types import SimpleNamespace
+        from backend.tools.native_web_search import source_hosted_web_search_tool
+        hosted_spec = source_hosted_web_search_tool(SimpleNamespace(config=config, model_info=model_info),
+            permission_mode=permission_mode, standalone_available="web__run" not in denied
+            and tool_registry.get_tool("web__run") is not None)
     policy = replace(
         (base_policy or ToolsetPolicy.default()).with_disabled_tools(denied),
         realtime_service=realtime_service if not is_subagent else None,
@@ -281,6 +299,9 @@ def effective_toolset_policy(
         code_mode_only=mode == "code_mode_only",
         code_mode_enabled=mode != "direct" and policy.is_available(tool_registry.get_tool_spec(code_exec_tool.name)),
         supports_search_tool=supports_search_tool,
+        native_web_literature_enabled=config is not None and "literature_search_query" in
+            source_model_request_capabilities(model_name, model_info).get("experimental_supported_tools", []),
+        hosted_web_search_tool=hosted_spec,
         coordination_options=coordination_options,
         spawn_model_catalog=spawn_model_catalog,
         strict_third_party=mode == "code_mode_only" and config is not None and config.feature_flags.enabled("code_mode_only_strict_3p_tools"),

@@ -791,6 +791,14 @@ def build_provider_attempt_metadata(
 ) -> dict[str, Any]:
     """Attach the issuing turn and window facts without replacing authored provenance."""
     request = dict(metadata)
+    snapshot = getattr(run_context, "active_model_execution", None) or getattr(run_context, "model_execution", None)
+    if snapshot is not None:
+        from backend.tools.native_web_search import source_hosted_web_search_tool
+        registry, policy = getattr(run_context, "active_tool_registry", None), getattr(run_context, "toolset_policy", None)
+        standalone = (registry is not None and registry.get_tool("web__run") is not None
+            and policy is not None and policy.is_available(registry.get_tool_spec("web__run")))
+        request["_source_hosted_web_search_tool"] = (policy.hosted_web_search_tool if policy is not None
+            else source_hosted_web_search_tool(snapshot, standalone_available=standalone))
     source = dict(request.get("_source_responses_metadata", {}))
     if source or context_builder.token_budget_enabled:
         defaults = {
