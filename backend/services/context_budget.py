@@ -7,6 +7,7 @@ from typing import Any
 from uuid import uuid4
 
 from backend.agent.context import CompactionNoopError, ContextBuilder
+from backend.agent.compaction import CompactionPhase
 from backend.agent.context_ledger import ContextLedger
 from backend.agent.message import AgentEvent
 from backend.agent.state import AgentState
@@ -39,6 +40,7 @@ async def manage_context_budget(
     *,
     messages: list[LLMMessage] | None = None,
     request_metadata: dict[str, Any] | None = None,
+    phase: CompactionPhase = "mid_turn",
 ) -> AsyncIterator[AgentEvent]:
     """Run automatic compaction at the active model's window boundary.
 
@@ -88,6 +90,7 @@ async def manage_context_budget(
         state,
         tool_schemas,
         request_metadata=request_metadata,
+        phase=phase,
     ):
         yield event
 
@@ -166,6 +169,7 @@ async def _run_normal_compaction(
     *,
     request_metadata: dict[str, Any] | None = None,
     preserve_completed_turn: bool = False,
+    phase: CompactionPhase = "mid_turn",
 ) -> AsyncIterator[AgentEvent]:
     before_ledger = context_ledger_snapshot(ctx)
     pre_compact_result = await run_context_compaction_hook(ctx, HookEvent.PRE_COMPACT, trigger="auto")
@@ -194,6 +198,7 @@ async def _run_normal_compaction(
             restore_state=state,
             tool_schemas=tool_schemas,
             request_metadata=request_metadata,
+            phase="post_turn" if preserve_completed_turn else phase,
         )
     except CompactionNoopError as exc:
         # No eligible history was removed and no summarizer request failed.

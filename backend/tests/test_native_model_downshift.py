@@ -51,7 +51,7 @@ async def test_native_previous_model_downshift_installs_context_consumable_by_ta
         if request.url.path.endswith("/compact"):
             return httpx.Response(200, json={"id": "compact", "output": [
                 {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Preserve A17 and continue."}]},
-                {"type": "compaction", "encrypted_content": "original-provider-state"},
+                {"type": "compaction", "encrypted_content": request.url.host + "-provider-state"},
             ], "usage": {"input_tokens": 40000, "output_tokens": 100}})
         if request.url.host == "anthropic.invalid":
             return anthropic_answer()
@@ -85,12 +85,26 @@ async def test_native_previous_model_downshift_installs_context_consumable_by_ta
             if target == "same-responses":
                 assert any(path.endswith("/compact") for _, path, _ in requests)
                 assert any(native_compaction_windows(message) for message in turn.context._history)
-            else:
+            elif target == "anthropic":
                 assert not any(path.endswith("/compact") for _, path, _ in requests)
                 assert not any(native_compaction_windows(message) for message in turn.context._history)
                 assert any(body["model"] == "large" for _, _, body in requests)
                 target_input = next(body for host, _, body in requests if body["model"] == "small")
                 assert "A17" in json.dumps(target_input)
+            else:
+                # Source run_pre_sampling_compact checks the current model's
+                # threshold after previous-model compaction. Its independent
+                # 20k user retention may still exhaust this 20k target window.
+                assert not any(host == "previous.invalid" and path.endswith("/compact")
+                    for host, path, _ in requests)
+                assert any(host == "previous.invalid" and body["model"] == "large"
+                    for host, _, body in requests)
+                target_input = next(body for host, _, body in requests if body["model"] == "small")
+                assert "A17" in json.dumps(target_input)
+                windows = [window for message in turn.context._history for window in native_compaction_windows(message)]
+                assert windows and all(window["origin"] == selected.native_context_origin for window in windows)
+                assert all(item.get("encrypted_content") != "previous.invalid-provider-state"
+                    for window in windows for item in window["output"])
         finally:
             await turn.close()
             await previous.aclose()

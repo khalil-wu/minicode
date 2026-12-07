@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
+from typing import Any, Literal
 
 from backend.llm.base import LLMMessage, estimate_text_tokens
 from backend.memory.text_utils import truncate_middle_tokens
@@ -13,6 +14,32 @@ from backend.llm.native_compaction import native_compaction_windows
 @dataclass(frozen=True)
 class CompactionOutput:
     summary: str
+
+
+CompactionReason = Literal["user_requested", "context_limit", "model_downshift", "comp_hash_changed"]
+CompactionPhase = Literal["standalone_turn", "pre_turn", "mid_turn", "post_turn"]
+
+
+@dataclass(frozen=True)
+class CompactionTurnMetadata:
+    """responses_metadata.rs dispatch facts; outcomes belong to analytics."""
+
+    trigger: Literal["manual", "auto"]
+    reason: CompactionReason
+    implementation: Literal["responses", "responses_compaction_v2"]
+    phase: CompactionPhase
+    strategy: Literal["memento", "prefix_compaction"] = "memento"
+
+    def request_metadata(self, metadata: dict[str, Any] | None) -> dict[str, Any]:
+        request = dict(metadata or {})
+        source = dict(request.get("_source_responses_metadata") or {})
+        source["request_kind"] = "compaction"
+        source["compaction"] = asdict(self)
+        if self.implementation == "responses":
+            # session.rs local compaction has no finalized request inventory.
+            source.pop("tool_namespaces_info", None)
+        request["_source_responses_metadata"] = source
+        return request
 
 
 COMPACTION_USER_INPUT_MAX_TOKENS = 20_000

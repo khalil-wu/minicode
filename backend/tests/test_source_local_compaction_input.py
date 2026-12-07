@@ -5,6 +5,7 @@ import asyncio
 from copy import deepcopy
 import dataclasses
 import hashlib
+import json
 from pathlib import Path
 
 import pytest
@@ -103,8 +104,9 @@ def test_local_compaction_uses_normal_http_model_reasoning_cache_and_accounting(
             assert request["tools"] == []
             assert request["client_metadata"]["session_id"] == "root-session"
             assert request["client_metadata"]["turn_id"] == "source-turn"
-            assert request["client_metadata"]["request_kind"] == "compaction"
-            assert request["client_metadata"]["window_id"] == "source-window"
+            source = json.loads(request["client_metadata"]["x-codex-turn-metadata"])
+            assert source["request_kind"] == "compaction"
+            assert request["client_metadata"]["x-codex-window-id"] == "source-window"
             assert any(item.get("call_id") == "native-exec" for item in request["input"])
             assert request["input"][-1] == {"type": "message", "role": "user",
                 "content": [{"type": "input_text", "text": CODEX_SUMMARIZATION_PROMPT}]}

@@ -1094,7 +1094,15 @@ def _responses_identity_headers(
     if thread_id:
         headers["thread-id"] = thread_id
     if "x-codex-turn-metadata" in metadata:
-        headers["x-codex-turn-metadata"] = metadata["x-codex-turn-metadata"]
+        turn_metadata = metadata["x-codex-turn-metadata"]
+        try:
+            canonical = json.loads(turn_metadata)
+        except (TypeError, ValueError):
+            canonical = None
+        if isinstance(canonical, dict):
+            canonical.pop("tool_namespaces_info", None)
+            turn_metadata = json.dumps(canonical, ensure_ascii=True, separators=(",", ":"))
+        headers["x-codex-turn-metadata"] = turn_metadata
     for header_name in (
         "x-minicode-window-id",
         "x-minicode-turn-metadata",
@@ -1240,12 +1248,29 @@ def _responses_client_metadata(
         client_metadata["x-openai-subagent"] = "collab_spawn"
     source_metadata = metadata.get("_source_responses_metadata")
     if source_metadata is not None:
-        client_metadata["x-codex-turn-metadata"] = json.dumps(
-            source_metadata, ensure_ascii=True, separators=(",", ":"))
-        for key, value in source_metadata.items():
-            client_metadata[key] = json.dumps(value, ensure_ascii=True, separators=(",", ":")) if not isinstance(value, str) else value
-        if "parent_thread_id" in source_metadata:
-            client_metadata["x-codex-parent-thread-id"] = source_metadata["parent_thread_id"]
+        # responses_metadata.rs::client_metadata has a fixed compatibility
+        # projection. Dispatch facts and product extras live in the canonical
+        # turn blob, rather than becoming arbitrary top-level wire keys.
+        source = dict(source_metadata)
+        client_metadata = {key: client_metadata[key] for key in (
+            "session_id", "thread_id", "turn_id", "x-openai-subagent",
+        ) if key in client_metadata}
+        for key, target in (
+            ("installation_id", "x-codex-installation-id"),
+            ("session_id", "session_id"), ("thread_id", "thread_id"), ("turn_id", "turn_id"),
+            ("window_id", "x-codex-window-id"),
+            ("parent_thread_id", "x-codex-parent-thread-id"),
+            ("parent_turn_id", "parent_turn_id"), ("root_turn_id", "root_turn_id"),
+        ):
+            if source.get(key) is not None:
+                client_metadata[target] = str(source[key])
+        attribution = source.pop("mcp_attribution", None)
+        if source.get("request_kind") is not None:
+            client_metadata["x-codex-turn-metadata"] = json.dumps(source, ensure_ascii=True, separators=(",", ":"))
+        if attribution is not None:
+            serialized = json.dumps(attribution, ensure_ascii=False, separators=(",", ":"))
+            client_metadata["mcp_attribution"] = (serialized if len(serialized.encode()) <= 16 * 1024
+                else '{"status":"attribution_error","error_reason":"payload_too_large"}')
     return client_metadata
 
 

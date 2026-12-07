@@ -19,6 +19,9 @@ from typing import TYPE_CHECKING, Any, cast
 
 from backend.agent.compaction import (
     COMPACTION_USER_INPUT_MAX_TOKENS,
+    CompactionPhase,
+    CompactionReason,
+    CompactionTurnMetadata,
     format_compaction_history,
     parse_compaction_output,
     retain_user_inputs,
@@ -47,7 +50,7 @@ from backend.agent.attachment_policy import (
 )
 from backend.attachments.store import AttachmentStore
 from backend.llm.base import (
-    LLMAdapter, LLMMessage, SideQueryOptions, ToolCallEvent, UsageInfo,
+    LLMAdapter, LLMMessage, LLMSideCallContext, SideQueryOptions, ToolCallEvent, UsageInfo,
     estimate_llm_context_tokens, estimate_llm_message_tokens, estimate_text_tokens,
     estimate_tool_schema_tokens,
 )
@@ -5709,6 +5712,8 @@ class ContextBuilder:
         tool_schemas: list[dict[str, Any]] | None = None,
         request_metadata: dict[str, Any] | None = None,
         wait_for_background: bool = True,
+        reason: CompactionReason = "context_limit",
+        phase: CompactionPhase | None = None,
     ) -> str:
         """Compact the current settled model window."""
         await self._ensure_environment_project_instructions()
@@ -5716,6 +5721,20 @@ class ContextBuilder:
             return self.start_new_context_window(
                 restore_state or AgentState(user_message="", conversation_id=self._conversation_id, workspace_root=self._workspace_root),
                 replacement_budget=replacement_budget, replacement_llm=replacement_llm,
+            )
+        if request_metadata is None and self._tool_execution_context is not None:
+            from backend.agent.provider_protocol import build_llm_request_metadata
+
+            execution = self._tool_execution_context
+            raw_metadata = dict(execution.metadata or {})
+            request_metadata = build_llm_request_metadata(
+                metadata=raw_metadata,
+                session_id=str(execution.session_id or ""),
+                task_id=str(execution.task_id or ""),
+                workspace_root=execution.workspace_root or self._workspace_root,
+                run_id=str(raw_metadata.get("run_id") or ""),
+                conversation_id=self._conversation_id or str(raw_metadata.get("conversation_id") or ""),
+                provider_lifecycle_runtime=getattr(execution.run_context, "lifecycle_runtime", None),
             )
         if replacement_llm is not None:
             require_native_context_origin(
@@ -5733,6 +5752,12 @@ class ContextBuilder:
                 )
             )
         )
+        request_metadata = CompactionTurnMetadata(
+            trigger="manual" if manual else "auto",
+            reason="user_requested" if manual else reason,
+            implementation="responses_compaction_v2" if use_native and isinstance(self._llm, LLMAdapter) and self._llm.remote_compaction_v2 else "responses",
+            phase=phase or ("standalone_turn" if manual else "mid_turn"),
+        ).request_metadata(request_metadata)
         if use_native:
             try:
                 return await self._compact_native_context(
@@ -5762,6 +5787,8 @@ class ContextBuilder:
                         tool_schemas=tool_schemas,
                         request_metadata=request_metadata,
                         wait_for_background=wait_for_background,
+                        reason=reason,
+                        phase=phase,
                     )
                 raise
         # A local summary can compact newer readable history, but may not
@@ -5820,6 +5847,8 @@ class ContextBuilder:
                     tool_schemas=tool_schemas,
                     request_metadata=request_metadata,
                     wait_for_background=wait_for_background,
+                    reason=reason,
+                    phase=phase,
                 )
             raise
         # Tool execution can append its real results while an extension's
@@ -6219,6 +6248,7 @@ class ContextBuilder:
         messages: list[LLMMessage],
         *,
         request_metadata: dict[str, Any] | None = None,
+        accounting: LLMSideCallContext | None = None,
     ) -> str:
         """Drain the normal model stream, as compact.rs::drain_to_completed does."""
         from backend.agent.loop_runtime_helpers import plan_stream_retry
@@ -6228,7 +6258,6 @@ class ContextBuilder:
             provider_error_details,
         )
         from backend.llm.base import (
-            LLMSideCallContext,
             StreamEvent,
             StreamEventType,
             safe_stream_chat_with_request_metadata,
@@ -6260,10 +6289,14 @@ class ContextBuilder:
         if isinstance(provider_retries, int) and not isinstance(provider_retries, bool):
             settings = replace(settings, stream_max_attempts=provider_retries)
         retry_policy = settings.stream_retry_policy or DefaultStreamRetryPolicy(settings)
-        record = {"id": metadata["run_id"], "operation": "compact", "status": "running"}
-        accounting = LLMSideCallContext(SideQueryOptions(operation="compact",
-            session_id=metadata.get("session_id", ""), thread_id=metadata.get("thread_id", ""),
-            turn_id=metadata.get("turn_id", "")), record=record, turn=self._llm_turn_context)
+        owns_accounting = accounting is None
+        if accounting is None:
+            accounting = LLMSideCallContext(SideQueryOptions(operation="compact",
+                session_id=metadata.get("session_id", ""), thread_id=metadata.get("thread_id", ""),
+                turn_id=metadata.get("turn_id", "")),
+                record={"id": metadata["run_id"], "operation": "compact", "status": "running"},
+                turn=self._llm_turn_context)
+        record = accounting.record
         attempt = 0
         started = time.monotonic()
         try:
@@ -6320,13 +6353,15 @@ class ContextBuilder:
                 attempt = next_attempt
                 await asyncio.sleep(delay if header_delay is None else header_delay)
         except BaseException as exc:
-            record["status"] = "cancelled" if isinstance(exc, asyncio.CancelledError) else "failed"
-            record["error_type"] = type(exc).__name__
+            if owns_accounting:
+                record["status"] = "cancelled" if isinstance(exc, asyncio.CancelledError) else "failed"
+                record["error_type"] = type(exc).__name__
             raise
         finally:
-            record["retry_count"] = attempt
-            record["elapsed_ms"] = max(0, int((time.monotonic() - started) * 1000))
-            if self._llm_turn_context is not None:
+            record["retry_count"] = record.get("retry_count", 0) + attempt
+            if owns_accounting:
+                record["elapsed_ms"] = max(0, int((time.monotonic() - started) * 1000))
+            if owns_accounting and self._llm_turn_context is not None:
                 self._llm_turn_context.side_call_records.append(record)
 
     async def full_compact(self, restore_state: AgentState | None = None) -> str:
@@ -6397,41 +6432,50 @@ class ContextBuilder:
                 model_slug=str(getattr(getattr(self._llm, "settings", None), "model", "") or ""),
                 personality=self._role_personality,
             )
-        while True:
-            cache_messages = deepcopy(working_messages)
-            if base and not any(message.role == "system" for message in cache_messages):
-                cache_messages.insert(0, LLMMessage(role="system", content=base))
-            cache_messages.append(LLMMessage(role="user", content=prompt))
-            try:
-                # Compaction is a forked model task and is not
-                # served from a process-global result cache. Provider prefix
-                # caching still applies to the repeated message prefix.
-                output = await self._compaction_chat(
-                    cache_messages,
-                    request_metadata=compact_metadata,
-                )
-                if output.strip():
-                    return self._consume_compaction_output(output)
-                raise RuntimeError("Compaction model returned an empty summary")
-            except Exception as exc:
-                # Codex parity (compact.rs:347-359): on ContextWindowExceeded during
-                # local compaction, drop the oldest history item and retry until it fits.
-                if is_context_overflow_error(exc):
-                    if working_messages:
+        record = {"id": compact_metadata["run_id"], "operation": "compact", "status": "running"}
+        accounting = LLMSideCallContext(SideQueryOptions(operation="compact",
+            session_id=compact_metadata.get("session_id") or self._conversation_id,
+            thread_id=compact_metadata.get("thread_id") or self._conversation_id,
+            turn_id=compact_metadata.get("turn_id", "")), record=record, turn=self._llm_turn_context)
+        started = time.monotonic()
+        try:
+            while True:
+                cache_messages = deepcopy(working_messages)
+                if base and not any(message.role == "system" for message in cache_messages):
+                    cache_messages.insert(0, LLMMessage(role="system", content=base))
+                cache_messages.append(LLMMessage(role="user", content=prompt))
+                try:
+                    output = await self._compaction_chat(
+                        cache_messages,
+                        request_metadata=compact_metadata,
+                        accounting=accounting,
+                    )
+                    if output.strip():
+                        summary = self._consume_compaction_output(output)
+                        record["status"] = "success"
+                        return summary
+                    raise RuntimeError("Compaction model returned an empty summary")
+                except Exception as exc:
+                    # compact.rs resets the stream retry budget after trimming,
+                    # while the same compact attempt owns all request usage.
+                    if is_context_overflow_error(exc) and working_messages:
                         logger.warning(
                             "Context window exceeded while compacting; removing oldest history item (%d -> %d). Error: %s",
-                            len(working_messages),
-                            len(working_messages) - 1,
-                            exc,
+                            len(working_messages), len(working_messages) - 1, exc,
                         )
                         working_messages.pop(0)
                         continue
-                # A failed compaction must be visible to the caller. Returning
-                # the complete pre-compact transcript as a "summary" makes the
-                # context larger while hiding a retry failure from the circuit
-                # breaker.
-                logger.debug("LLM summarization failed: %s", exc)
-                raise
+                    logger.debug("LLM summarization failed: %s", exc)
+                    raise
+        except BaseException as exc:
+            record["status"] = "cancelled" if isinstance(exc, asyncio.CancelledError) else "failed"
+            record["error_type"] = type(exc).__name__
+            raise
+        finally:
+            record["retry_count"] = record.get("retry_count", 0)
+            record["elapsed_ms"] = max(0, int((time.monotonic() - started) * 1000))
+            if self._llm_turn_context is not None:
+                self._llm_turn_context.side_call_records.append(record)
 
     def _consume_compaction_output(self, output: str) -> str:
         return parse_compaction_output(output).summary

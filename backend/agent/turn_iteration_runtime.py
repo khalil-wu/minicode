@@ -385,6 +385,8 @@ class TurnIterationRuntime:
                         replacement_budget=target_budget,
                         replacement_llm=replacement_for_compact,
                         request_metadata=self.llm_request_metadata,
+                        reason="comp_hash_changed" if should_compact_for_comp_hash else "model_downshift",
+                        phase="pre_turn",
                     )
                     model_events.append(
                         build_context_compacted_event(summary, before, context_ledger_snapshot(self.context))

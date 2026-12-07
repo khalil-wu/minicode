@@ -103,8 +103,12 @@ class AsyncCompaction:
         if messages is None:
             messages = context._render_budget_messages(state, context._workspace_root_for_state(state))
         captured = deepcopy({"prefix": context._history, "messages": messages, "tools": tools})
+        from backend.agent.compaction import CompactionTurnMetadata
         from backend.llm.compaction_v2 import prepare_request
 
+        metadata = CompactionTurnMetadata(
+            trigger="auto", reason="context_limit", implementation="responses_compaction_v2", phase=phase,
+        ).request_metadata(metadata)
         request = prepare_request(
             adapter,
             captured["messages"],

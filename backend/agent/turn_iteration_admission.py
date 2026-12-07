@@ -280,6 +280,7 @@ class TurnIterationAdmission:
             self.context, self.state, self.token_budget, tool_schemas,
             messages=prepared_context.messages,
             request_metadata=self.llm_request_metadata,
+            phase="pre_turn" if self.state.iterations == 0 else "mid_turn",
         )) as budget_events:
             async for event in budget_events:
                 compacted = compacted or event.type == "context_compacted"
