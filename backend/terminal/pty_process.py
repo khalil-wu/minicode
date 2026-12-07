@@ -125,6 +125,10 @@ class _UnixPtyStdin:
     async def wait_closed(self) -> None:
         await self._channel.wait_closed()
 
+    def finish(self) -> None:
+        self._channel.close_stdin()
+        self._channel.finish_output()
+
     def fileno(self) -> int:
         return self._channel.fileno()
 
@@ -163,7 +167,7 @@ class _BackpressureStreamReader(asyncio.StreamReader):
 class _UnixPtyChannel:
     """Own a single non-blocking PTY master fd so libuv/uvloop never steals reads via a duplicate write pipe."""
 
-    def __init__(self, loop: asyncio.AbstractEventLoop, master_fd: int):
+    def __init__(self, loop: asyncio.AbstractEventLoop, master_fd: int, *, answer_queries: bool):
         self._loop = loop
         self._fd: int | None = master_fd
         self.reader = _BackpressureStreamReader(self._resume_reader_if_paused)
@@ -177,7 +181,7 @@ class _UnixPtyChannel:
         self._write_error: BaseException | None = None
         self._drain_waiters: list[asyncio.Future[None]] = []
         self._closed_future: asyncio.Future[None] = loop.create_future()
-        self._query_responder = TerminalQueryResponder()
+        self._query_responder = TerminalQueryResponder() if answer_queries else None
 
     def _resume_reader_if_paused(self) -> None:
         if self._reader_paused and not self._reader_done and self._fd is not None:
@@ -222,9 +226,10 @@ class _UnixPtyChannel:
     def _finish_reader(self, exc: BaseException | None) -> None:
         self._stop_reader()
         self._reader_done = True
-        trailing = self._query_responder.flush_pending()
-        if trailing:
-            self.reader.feed_data(trailing)
+        if self._query_responder is not None:
+            trailing = self._query_responder.flush_pending()
+            if trailing:
+                self.reader.feed_data(trailing)
         if exc is None:
             self.reader.feed_eof()
         else:
@@ -237,6 +242,10 @@ class _UnixPtyChannel:
                 self._write_error = err
             self._wake_drain_waiters(err)
         self._maybe_close_fd()
+
+    def finish_output(self) -> None:
+        if not self._reader_done:
+            self._finish_reader(None)
 
     def _on_readable(self) -> None:
         if self._fd is None or self._reader_done:
@@ -251,11 +260,12 @@ class _UnixPtyChannel:
                 if not chunk:
                     self._finish_reader(None)
                     return
-                filtered, responses = self._query_responder.process(chunk)
-                if responses:
-                    self.write(responses)
-                if filtered:
-                    self.reader.feed_data(filtered)
+                if self._query_responder is not None:
+                    chunk, responses = self._query_responder.process(chunk)
+                    if responses:
+                        self.write(responses)
+                if chunk:
+                    self.reader.feed_data(chunk)
                 if len(self.reader._buffer) >= _PTY_READER_HIGH_WATER_BYTES:
                     self._reader_paused = True
                     self._stop_reader()
@@ -619,7 +629,7 @@ def _make_attach_controlling_terminal(slave_fd: int, slave_rdev: int):
 
 async def spawn_pty(command: str | list[str], *, cwd: str | Path | None, env: dict[str, str],
         pass_fds: tuple[int, ...] = (), on_exit=None, creationflags: int | None = None, on_created=None,
-        resizable: bool = False):
+        resizable: bool = False, answer_queries: bool = True):
     if sys.platform == "win32":
         from backend.sandbox.windows_native import pty_command
 
@@ -663,7 +673,7 @@ async def spawn_pty(command: str | list[str], *, cwd: str | Path | None, env: di
         if pass_fds:
             kwargs["pass_fds"] = pass_fds
         loop = asyncio.get_running_loop()
-        channel = _UnixPtyChannel(loop, master)
+        channel = _UnixPtyChannel(loop, master, answer_queries=answer_queries)
         channel.start_reader()
         process = (await spawn_exec(*command, **kwargs) if isinstance(command, list)
                    else await spawn_shell(command, **kwargs))

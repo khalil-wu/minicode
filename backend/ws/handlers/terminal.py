@@ -157,6 +157,7 @@ async def handle_terminal_create(session: "WebSocketSession", data: dict[str, An
                 sid, code, owner_key
             ),
             conversation_id=owner_key,
+            use_pty=True,
         )
         session.active_terminal_session_id = terminal_session.session_id
         payload = terminal_created_payload(terminal_session)
@@ -196,7 +197,7 @@ async def handle_terminal_input(session: "WebSocketSession", data: dict[str, Any
 
 async def handle_terminal_resize(session: "WebSocketSession", data: dict[str, Any]) -> bool:
     """Resize a terminal session's PTY window."""
-    from backend.services.terminal_service import apply_terminal_resize, resolve_terminal_session_id, terminal_resized_payload
+    from backend.services.terminal_service import resolve_terminal_session_id, terminal_resized_payload
 
     session_id = resolve_terminal_session_id(data, active_session_id=str(getattr(session, "active_terminal_session_id", "") or ""))
     if not session_id:
@@ -212,7 +213,7 @@ async def handle_terminal_resize(session: "WebSocketSession", data: dict[str, An
         return True
 
     owner_key = str(getattr(terminal_session, "conversation_id", "") or _active_conversation_id(session))
-    resized = apply_terminal_resize(terminal_session, cols=cols, rows=rows)
+    resized = await terminal_session.resize(cols=cols, rows=rows)
 
     await session.send_payload(
         terminal_resized_payload(
@@ -300,6 +301,7 @@ async def handle_terminal_restart(session: "WebSocketSession", data: dict[str, A
                 sid, code, conversation_id
             ),
             conversation_id=conversation_id,
+            use_pty=True,
         )
         session.active_terminal_session_id = replacement.session_id
         await session.send_payload(

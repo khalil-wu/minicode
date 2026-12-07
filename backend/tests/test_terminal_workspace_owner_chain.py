@@ -43,8 +43,12 @@ async def terminal_chain(tmp_path, monkeypatch):
     monkeypatch.setattr(TerminalSession, 'start', start)
     monkeypatch.setattr(TerminalSession, 'kill', kill)
     resized = []
-    monkeypatch.setattr('backend.services.terminal_service.apply_terminal_resize',
-                        lambda terminal, **size: resized.append((terminal.session_id, size)) or True)
+
+    async def resize(terminal, **size):
+        resized.append((terminal.session_id, size))
+        return True
+
+    monkeypatch.setattr(TerminalSession, 'resize', resize)
 
     class Connection:
         def __init__(self):

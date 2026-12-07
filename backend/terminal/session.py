@@ -14,6 +14,7 @@ from typing import Any, Callable, Coroutine
 
 from backend.runtime_env import sanitized_subprocess_env, vault_subprocess_env
 from backend.subprocesses import spawn_exec, terminate_process_tree
+from backend.terminal.pty_process import PtyProcess, spawn_pty
 from backend.terminal.shell_commands import windows_powershell_native_tool_alias_prelude
 from backend.tools.output_limits import (
     TERMINAL_OUTPUT_DEFAULT_CHARS,
@@ -141,13 +142,14 @@ class TerminalSession:
         on_exit: Callable[[str, int], Coroutine[Any, Any, None]] | None = None,
         conversation_id: str = "",
         shell: str = "",
+        use_pty: bool = False,
     ) -> None:
         self.session_id = session_id
         self.conversation_id = conversation_id
         self._initial_cwd = cwd or os.getcwd()
         self._on_output = on_output
         self._on_exit = on_exit
-        self._process: asyncio.subprocess.Process | None = None
+        self._process: asyncio.subprocess.Process | PtyProcess | None = None
         self._shell_cmd: list[str] = []
         self._requested_shell = shell
         self._started_at = 0.0
@@ -159,6 +161,7 @@ class TerminalSession:
         self._stderr_reader_task: asyncio.Task[None] | None = None
         self._waiter_task: asyncio.Task[None] | None = None
         self._is_windows = os.name == "nt"
+        self._use_pty = use_pty and not self._is_windows
         self._exit_notified = False
         self._exit_notification_error: dict[str, str] = {}
         self._external_pid: int | None = None
@@ -187,7 +190,7 @@ class TerminalSession:
 
     @property
     def terminal_mode(self) -> str:
-        return "pty" if self._process is None and self._external_pid is not None else "pipe"
+        return "pty" if isinstance(self._process, PtyProcess) or self._external_pid is not None else "pipe"
 
     @property
     def exit_code(self) -> int | None:
@@ -310,20 +313,29 @@ class TerminalSession:
             is_windows=self._is_windows,
         )
 
-        self._process = await spawn_exec(
-            *self._shell_cmd,
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            cwd=self._initial_cwd,
-            env=sanitized_subprocess_env({**vault_subprocess_env("run_command"), "TERM": "dumb", "NO_COLOR": "1"}),
-        )
+        env = vault_subprocess_env("run_command")
+        if self._use_pty:
+            self._process = await spawn_pty(
+                self._shell_cmd,
+                cwd=self._initial_cwd,
+                env=sanitized_subprocess_env({**env, "TERM": "xterm-256color", "COLORTERM": "truecolor"}),
+                answer_queries=False,
+            )
+        else:
+            self._process = await spawn_exec(
+                *self._shell_cmd,
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                cwd=self._initial_cwd,
+                env=sanitized_subprocess_env({**env, "TERM": "dumb", "NO_COLOR": "1"}),
+            )
         self._started_at = time.time()
         self.clear_output()
         self._output_cursor = 0
         self._exit_notified = False
         self._stdout_reader_task = asyncio.create_task(self._read_stdout())
-        self._stderr_reader_task = asyncio.create_task(self._read_stderr())
+        self._stderr_reader_task = asyncio.create_task(self._read_stderr()) if self._process.stderr is not None else None
         self._waiter_task = asyncio.create_task(self._wait_for_exit())
 
         if self._is_windows and shell_name in {"powershell", "pwsh", "cmd"} and self._process.stdin:
@@ -365,6 +377,14 @@ class TerminalSession:
                 f"Terminal session {self.session_id} stdin is unavailable: {exc}"
             ) from exc
 
+    async def resize(self, cols: int, rows: int) -> bool:
+        if not isinstance(self._process, PtyProcess) or not self.is_alive:
+            return False
+        try:
+            return await self._process.resize(cols, rows)
+        except (OSError, ValueError):
+            return False
+
     async def kill(self) -> bool:
         """Terminate the shell and report whether its exit is proven.
 
@@ -403,6 +423,8 @@ class TerminalSession:
             )
             return False
 
+        if isinstance(self._process, PtyProcess) and self._waiter_task:
+            await self._waiter_task
         await self._cancel_reader_tasks()
         logger.info("Terminal session %s killed", self.session_id)
         return True
@@ -460,9 +482,14 @@ class TerminalSession:
 
         try:
             await self._process.wait()
+            if isinstance(self._process, PtyProcess) and self._stdout_reader_task:
+                # VS Code allows trailing PTY data to reach the terminal before exit.
+                await asyncio.wait([self._stdout_reader_task], timeout=0.25)
         except asyncio.CancelledError:
             return
         finally:
+            if isinstance(self._process, PtyProcess):
+                self._process.stdin.finish()
             await self._notify_exit_once()
 
     def _trim_output_buffer(self) -> None:
@@ -594,6 +621,7 @@ class TerminalSessionManager:
         on_exit: Callable[[str, int], Coroutine[Any, Any, None]] | None = None,
         conversation_id: str = "",
         shell: str = "",
+        use_pty: bool = False,
     ) -> TerminalSession:
         owner = _require_conversation_owner(conversation_id)
         # A session whose shell exit could not be proven keeps cleanup_pending
@@ -617,6 +645,7 @@ class TerminalSessionManager:
             # conversation_id produce a session nothing could address or kill.
             conversation_id=owner,
             shell=shell,
+            use_pty=use_pty,
         )
         # Reserve the slot synchronously before yielding to session.start() so
         # concurrent create_session calls cannot bypass the per-conversation limit.

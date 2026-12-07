@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import inspect
-import os
 import re
 from typing import Any
 from uuid import uuid4
@@ -64,34 +63,6 @@ def terminal_resized_payload(
     if clean_conversation_id := str(conversation_id or "").strip():
         payload["conversation_id"] = clean_conversation_id
     return payload
-
-
-def apply_terminal_resize(terminal_session: Any, *, cols: int, rows: int) -> bool:
-    proc = getattr(terminal_session, "_process", None)
-    if proc is None or proc.returncode is not None:
-        return False
-    try:
-        import fcntl
-        import signal
-        import struct
-        import termios
-
-        if hasattr(proc, "_transport") and hasattr(proc._transport, "get_extra_info"):
-            pty_fd = proc._transport.get_extra_info("pty_fd")
-            if pty_fd is not None:
-                winsize = struct.pack("HHHH", rows, cols, 0, 0)
-                fcntl.ioctl(pty_fd, termios.TIOCSWINSZ, winsize)
-                os.kill(proc.pid, signal.SIGWINCH)
-                return True
-        elif not getattr(terminal_session, "_is_windows", False):
-            try:
-                os.kill(proc.pid, signal.SIGWINCH)
-                return True
-            except (OSError, ProcessLookupError):
-                return False
-    except ImportError:
-        return False
-    return False
 
 
 def terminal_killed_payload(session_id: str, *, conversation_id: str = "") -> dict[str, Any]:
