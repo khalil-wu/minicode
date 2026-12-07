@@ -64,7 +64,7 @@ function parsePreferences(tr: Translate, value: unknown): Partial<WorkbenchPrefe
     ["proseSize", 12, 24],
     ["tabSize", 1, 8],
     ["aiMaxTokens", 32, 4096],
-    ["lineHeightRatio", 1.0, 3.0],
+    ["lineHeightRatio", 0, 3.0],
     ["autoSaveDelay", 100, 60000],
   ] as const) {
     if (result[key] != null && (!Number.isFinite(result[key]) || Number(result[key]) < min || Number(result[key]) > max)) {

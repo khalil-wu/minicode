@@ -4623,7 +4623,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
                   title={tab.path}
                 >
                   <span className="editor-tab-file-icon shrink-0" style={{ color: fileGlyphColor(tab.path) }} aria-hidden="true">
-                    {fileIcon(tab.path, { size: 16, className: "editor-tab-file-icon-svg" })}
+                    {fileIcon(tab.path, { size: 16, className: "editor-tab-file-icon-svg", code: isCodeWorkbench })}
                   </span>
                 <span className="overflow-hidden text-ellipsis whitespace-nowrap">
                   {basename(tab.path)}
@@ -5190,9 +5190,9 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
                   inlineSuggest: { enabled: preferences.aiEnabled, showToolbar: "onHover" },
                   automaticLayout: true,
                   readOnly: Boolean(activeTab.readOnly),
-                  fontFamily: codeFontFamily(),
+                  fontFamily: isCodeWorkbench && !appearanceThemes[resolvedTheme]?.fonts?.code ? undefined : codeFontFamily(),
                   fontSize: codeFontSize,
-                  lineHeight: Math.round(codeFontSize * (preferences.lineHeightRatio || 1.55)),
+                  lineHeight: isCodeWorkbench && !preferences.lineHeightRatio ? 0 : Math.round(codeFontSize * (preferences.lineHeightRatio || 1.55)),
                   minimap: {
                     enabled: minimap && !compactToolbar && (!secondaryTab || (splitContainerWidth > 0 && splitContainerWidth * splitRatio >= 520)),
                     maxColumn: 80,
@@ -5215,12 +5215,12 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
                   renderLineHighlight: "all",
                   renderWhitespace: preferences.renderWhitespace,
                   roundedSelection: false,
-                  padding: { top: isCodeWorkbench ? 6 : 4, bottom: 16 },
-                  lineNumbersMinChars: 4,
-                  lineDecorationsWidth: 12,
+                  padding: { top: isCodeWorkbench ? 0 : 4, bottom: isCodeWorkbench ? 0 : 16 },
+                  lineNumbersMinChars: isCodeWorkbench ? 3 : 4,
+                  lineDecorationsWidth: isCodeWorkbench ? 10 : 12,
                   renderFinalNewline: "dimmed",
                   folding: true,
-                  glyphMargin: agentEditReview.total > 0 || isTestFile || isDebugEditableFile,
+                  glyphMargin: isCodeWorkbench || agentEditReview.total > 0 || isTestFile || isDebugEditableFile,
                   bracketPairColorization: { enabled: true },
                   guides: { indentation: true, bracketPairs: true },
                   smoothScrolling: !reducedMotion,

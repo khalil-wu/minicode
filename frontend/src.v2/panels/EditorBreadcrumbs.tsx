@@ -83,6 +83,7 @@ export function EditorBreadcrumbs({ path, displayPath, workspaceRoot, owner, int
   onSelectSymbol?: (symbol: BreadcrumbSymbol) => void;
 }) {
   const { t: tr, locale } = useI18n();
+  const isCode = useAppStore(state => state.appMode === "code");
   const visible = usePanelVisible();
   const conversationId = useAppStore((state) => state.conversationId);
   const sessionId = useAppStore((state) => state.runtimeSession?.session_id);
@@ -407,7 +408,7 @@ export function EditorBreadcrumbs({ path, displayPath, workspaceRoot, owner, int
               if (next >= 0) { event.preventDefault(); buttons[next]?.focus(); buttons[next]?.scrollIntoView({ inline: "nearest", block: "nearest" }); }
               else if (event.key === "ArrowDown" || event.key === "Enter" || event.key === " ") { event.preventDefault(); returnFocusRef.current = event.currentTarget; open(item, event.currentTarget); }
               else if (event.key === "Escape" && currentPicker) { event.preventDefault(); close(true); }
-            }}>{index === breadcrumbs.length - 1 && <span className="mc-editor-breadcrumb-file-icon" style={{ color: fileGlyphColor(path) }} aria-hidden="true">{fileIcon(path, { size: 16 })}</span>}<span>{item.name}</span></button> : <span className="overflow-hidden text-ellipsis whitespace-nowrap">{item.name}</span>}
+            }}>{index === breadcrumbs.length - 1 && <span className="mc-editor-breadcrumb-file-icon" style={{ color: fileGlyphColor(path) }} aria-hidden="true">{fileIcon(path, { size: 16, code: isCode })}</span>}<span>{item.name}</span></button> : <span className="overflow-hidden text-ellipsis whitespace-nowrap">{item.name}</span>}
         </li>)}
         {symbols && symbols.length > 0 && symbols.map((sym, symIndex) => {
           const hasSymbolMenu = Boolean(interactive && allSymbols && allSymbols.length > 0);
@@ -495,7 +496,7 @@ export function EditorBreadcrumbs({ path, displayPath, workspaceRoot, owner, int
           style={{ paddingInlineStart: 8 + depth * 16 }} title={node.path}
           onFocus={() => setFocusedPath(node.path)} onClick={() => { focusRow(node.path); pick(node); }}>
           <span className="mc-editor-breadcrumb-twisty" aria-hidden="true">{node.is_dir && <ChevronRight size={14} style={{ transform: expanded.has(node.path) ? "rotate(90deg)" : undefined }} />}</span>
-          <span className="mc-editor-breadcrumb-file-icon" style={{ color: fileGlyphColor(node.name) }} aria-hidden="true">{node.is_dir ? folderIcon(expanded.has(node.path), 16, node.name) : fileIcon(node.name, { size: 16 })}</span>
+          <span className="mc-editor-breadcrumb-file-icon" style={{ color: fileGlyphColor(node.name) }} aria-hidden="true">{node.is_dir ? folderIcon(expanded.has(node.path), 16, node.name) : fileIcon(node.name, { size: 16, code: isCode })}</span>
           <span className="mc-editor-breadcrumb-tree-label">{node.name}</span>
           {loading.has(node.path) && <LoaderCircle size={14} className="animate-spin" aria-label={tr("正在加载 {v0}", { v0: node.name })} />}
         </div>)}

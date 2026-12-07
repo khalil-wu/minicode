@@ -177,7 +177,7 @@ export const defaultWorkbenchPreferences: WorkbenchPreferences = {
   aiEnabled: false, aiModel: "", aiProvider: "", aiMaxTokens: 256,
   proseSize: 14,
   wordWrap: false, minimap: true, tabSize: 4, insertSpaces: true,
-  detectIndentation: true, linkedEditing: false, inlayHints: true, fontLigatures: false, lineHeightRatio: 1.55,
+  detectIndentation: true, linkedEditing: false, inlayHints: true, fontLigatures: false, lineHeightRatio: 0,
   renderWhitespace: "selection", scrollBeyondLastLine: true, autoSave: "off", autoSaveDelay: 1000,
   formatOnSave: false, lineNumbers: true, stickyScroll: true, previewTabs: true, terminalCopyOnSelect: false, rulers: [], columnSelection: false, gitBlameInline: false, fullWidthPages: false, smartPunctuation: false, composerSpellCheck: true, snippets: [],
   showCustomPermissions: false,

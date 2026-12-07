@@ -1744,7 +1744,7 @@ export const FileTree = ({ onNavigate }: { onNavigate?: () => void }) => {
                         style={{ color: iconColor({ name: label, path: tab.path, is_dir: false }) }}
                         aria-hidden="true"
                       >
-                        {fileIcon(label)}
+                        {fileIcon(label, { code: appMode === "code" })}
                       </span>
                       <span className="file-tree-open-editor-name">{label}</span>
                       {parentDir && <span className="file-tree-open-editor-dir">{parentDir}</span>}

@@ -35,6 +35,7 @@ export function EditorGroupPane({ group, tabs, workspace, active, theme, fontSiz
   onRestoreTransferredState: (editor: Monaco.editor.IStandaloneCodeEditor) => void;
 }) {
   const { t: tr, locale } = useI18n(); const isEn = locale === "en-US";
+  const customCodeFont = useAppStore(state => state.appearanceThemes[state.resolvedTheme]?.fonts?.code);
   const input = group.inputs.map(item => ({ item, tab: tabs.find(tab => tab.id === item.tabId) })).filter((entry): entry is { item: typeof entry.item; tab: EditorTab } => Boolean(entry.tab));
   const current = tabs.find(tab => tab.id === group.active) ?? input[0]?.tab;
   const special = current ? renderSpecial(current) : undefined;
@@ -101,7 +102,7 @@ export function EditorGroupPane({ group, tabs, workspace, active, theme, fontSiz
               selectTab(input[nextIndex].tab);
               tabList.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[nextIndex]?.focus();
             }} style={{ display: "inline-flex", alignItems: "center", gap: 6, color: "inherit", background: "transparent", border: 0, minWidth: 0 }}>
-            <span aria-hidden="true" style={{ color: fileGlyphColor(tab.path) }}>{fileIcon(tab.path, { size: 16 })}</span>{basename(tab.path)}
+            <span aria-hidden="true" style={{ color: fileGlyphColor(tab.path) }}>{fileIcon(tab.path, { size: 16, code: true })}</span>{basename(tab.path)}
           </button>
           <button className="editor-tab-close" data-dirty={editorTabHasChanges(tab) || undefined} aria-label={item.sticky ? `${tr("取消固定标签")} ${basename(tab.path)}` : tr("关闭 {v0}", { v0: basename(tab.path) })} onClick={() => item.sticky ? onUnstick(tab.id) : onClose(tab)}>
             {editorTabHasChanges(tab) && <Circle className="editor-tab-dirty" size={9} fill="currentColor" aria-hidden="true" />}{item.sticky ? <Pin className="editor-tab-dismiss" size={14} aria-hidden="true" /> : <X className="editor-tab-dismiss" size={14} aria-hidden="true" />}
@@ -123,8 +124,8 @@ export function EditorGroupPane({ group, tabs, workspace, active, theme, fontSiz
     {current ? special ?? <Editor key={workspace} height="100%" fileLoading={current.loading} path={editorModelUri(current.path, workspace)} language={current.language ?? guessEditorLanguage(current.path)}
       theme={theme} value={current.content} keepCurrentModel saveViewState={false} onChange={value => onChange(current.path, value ?? "")}
       beforeMount={beforeMount}
-      options={{ ...miniCodeCodeEditingOptions, readOnly: Boolean(current.readOnly), minimap: { enabled: preferences.minimap, maxColumn: 80, showSlider: "mouseover", renderCharacters: false }, fontFamily: codeFontFamily(), fontSize, lineHeight: Math.round(fontSize * (preferences.lineHeightRatio || 1.55)), wordWrap: wordWrap ? "on" : "off", scrollBeyondLastLine: preferences.scrollBeyondLastLine, tabSize: preferences.tabSize, insertSpaces: preferences.insertSpaces,
-        padding: { top: 6, bottom: 16 }, lineNumbersMinChars: 4, lineDecorationsWidth: 12, lineNumbers: preferences.lineNumbers ? "on" : "off",
+      options={{ ...miniCodeCodeEditingOptions, readOnly: Boolean(current.readOnly), minimap: { enabled: preferences.minimap, maxColumn: 80, showSlider: "mouseover", renderCharacters: false }, fontFamily: customCodeFont ? codeFontFamily() : undefined, fontSize, lineHeight: preferences.lineHeightRatio ? Math.round(fontSize * preferences.lineHeightRatio) : 0, wordWrap: wordWrap ? "on" : "off", scrollBeyondLastLine: preferences.scrollBeyondLastLine, tabSize: preferences.tabSize, insertSpaces: preferences.insertSpaces,
+        padding: { top: 0, bottom: 0 }, lineNumbersMinChars: 3, lineDecorationsWidth: 10, glyphMargin: true, lineNumbers: preferences.lineNumbers ? "on" : "off",
         rulers: preferences.rulers, columnSelection: preferences.columnSelection, fontLigatures: preferences.fontLigatures, detectIndentation: preferences.detectIndentation,
         linkedEditing: preferences.linkedEditing, inlayHints: { enabled: preferences.inlayHints ? "on" : "off" }, renderWhitespace: preferences.renderWhitespace,
         roundedSelection: false, renderLineHighlight: "all", stickyScroll: { enabled: preferences.stickyScroll, maxLineCount: 5 },

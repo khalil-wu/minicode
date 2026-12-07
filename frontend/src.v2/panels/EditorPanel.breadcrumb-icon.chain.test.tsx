@@ -3,7 +3,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAppStore } from "../stores";
 import { clearEditorWorkspaceBufferCacheForTests } from "../stores/shared-helpers";
-import { fileGlyphColor, fileGlyphKind } from "../lib/file-icons";
+import { fileGlyphColor } from "../lib/file-icons";
+import { nativeCodeFileIconDefinition } from "../lib/native-code-file-icons";
 // Unit setup preloads the actual lazy editor; the Chromium companion checks its packaged loading.
 import "./LiveMarkdownEditor";
 import { EditorPanel } from "./EditorPanel";
@@ -138,11 +139,11 @@ describe("actual EditorPanel terminal breadcrumb file icon", () => {
     "reuses the tab glyph for $path at declared $width width", async ({ width, path }) => {
       const terminal = await ready(path, width);
       await waitFor(() => expect(terminal.querySelector(".mc-file-icon")).toBeTruthy());
-      const glyph = terminal.querySelector<SVGElement>(".mc-file-icon")!;
-      const tabGlyph = screen.getByRole("tab", { name: fileName(path), exact: true }).querySelector<SVGElement>(".mc-file-icon")!;
-      expect(glyph.innerHTML).toBe(tabGlyph.innerHTML);
-      expect(glyph.getAttribute("data-file-kind")).toBe(fileGlyphKind(path));
-      expect(glyph.getAttribute("width")).toBe("16"); expect(glyph.getAttribute("height")).toBe("16");
+      const glyph = terminal.querySelector<HTMLElement>(".mc-code-file-icon")!;
+      const tabGlyph = screen.getByRole("tab", { name: fileName(path), exact: true }).querySelector<HTMLElement>(".mc-code-file-icon")!;
+      expect(glyph.getAttribute("data-code-icon")).toBe(tabGlyph.getAttribute("data-code-icon"));
+      expect(glyph.getAttribute("data-code-icon")).toBe(nativeCodeFileIconDefinition(path, useAppStore.getState().resolvedTheme === "light").id);
+      expect(glyph.style.width).toBe("16px"); expect(glyph.style.fontSize).toBe("19.5px");
       expect(glyph.getAttribute("aria-hidden")).toBe("true");
       expect(glyph.parentElement!.getAttribute("aria-hidden")).toBe("true");
       expect(glyph.parentElement!.style.color).toBe(fileGlyphColor(path));

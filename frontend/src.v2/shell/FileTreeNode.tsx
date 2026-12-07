@@ -98,6 +98,7 @@ export const TreeNode = memo(({
   onCommitInlineRename?: (sourcePath: string, newName: string) => Promise<boolean>;
 }) => {
   const { t: tr, locale } = useI18n();
+  const isCode = useAppStore(state => state.appMode === "code");
   const [isDropTarget, setIsDropTarget] = useState(false);
   const [draftName, setDraftName] = useState("");
   const renameInputRef = useRef<HTMLInputElement | null>(null);
@@ -360,7 +361,7 @@ export const TreeNode = memo(({
             ? expanded
               ? folderIcon(true, 16, targetNode.name)
               : folderIcon(false, 16, targetNode.name)
-            : fileIcon(targetNode.name, { size: 16 })}
+            : fileIcon(targetNode.name, { size: 16, code: isCode })}
         </span>
         {isRenaming ? (
           <input

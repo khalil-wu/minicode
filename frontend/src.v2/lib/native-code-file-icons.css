@@ -1,0 +1,23 @@
+@font-face {
+  font-family: seti;
+  src: url("./vscode-seti/seti.woff") format("woff");
+  font-weight: normal;
+  font-style: normal;
+}
+.mc-code-file-icon {
+  display: inline-block;
+  flex: 0 0 auto;
+  height: 24px;
+  font-family: seti;
+  font-weight: normal;
+  font-style: normal;
+  line-height: 24px;
+  text-align: center;
+  text-transform: none;
+}
+.mc-code-file-icon::before { content: var(--mc-code-file-icon-character); }
+.editor-tab-file-icon > .mc-code-file-icon { height: 24px; }
+:is(.mc-editor-breadcrumb-file-icon, .file-tree-open-editor-icon, .file-tree-row) .mc-code-file-icon {
+  height: 22px;
+  line-height: 22px;
+}

@@ -494,9 +494,9 @@ describe("EditorPanel indentation override and tab context menu enablement", () 
     expect(panelSrc).toContain("editorLayout?.getLayoutInfo?.()?.height");
     expect(panelSrc).toContain("Number.isFinite(scrolled.top) && Number.isFinite(scrolled.height)");
 
-    // W10FW11B-03: 1.55 default lineHeightRatio + 4-char lineNumbersMinChars + scrollbar useShadows
-    expect(defaultWorkbenchPreferences.lineHeightRatio).toBe(1.55);
-    expect(panelSrc).toContain("lineNumbersMinChars: 4");
+    // Native 0 delegates the platform's default line height to Monaco.
+    expect(defaultWorkbenchPreferences.lineHeightRatio).toBe(0);
+    expect(panelSrc).toContain("lineNumbersMinChars: isCodeWorkbench ? 3 : 4");
     expect(panelSrc).toContain("useShadows: true");
     expect(splitSrc).toContain("lineNumbersMinChars: 4");
     expect(splitSrc).toContain("useShadows: true");

@@ -91,6 +91,7 @@ vi.mock("@monaco-editor/react", async () => {
         lineHeight?: number;
         padding?: { top?: number; bottom?: number };
         lineNumbersMinChars?: number;
+        glyphMargin?: boolean;
       };
     }) {
       const inputRef = ReactModule.useRef<HTMLTextAreaElement>(null);
@@ -207,6 +208,7 @@ vi.mock("@monaco-editor/react", async () => {
         "data-padding-top": options?.padding?.top,
         "data-padding-bottom": options?.padding?.bottom,
         "data-line-number-min-chars": options?.lineNumbersMinChars,
+        "data-glyph-margin": String(Boolean(options?.glyphMargin)),
         value,
         readOnly: options?.readOnly,
         onChange: (event: React.ChangeEvent<HTMLTextAreaElement>) => onChange?.(event.currentTarget.value),
@@ -640,7 +642,7 @@ describe("EditorPanel", () => {
     }
   });
 
-  it.each([[8, 12], [12, 19], [14.5, 22], [15, 23], [24, 37]])("uses the effective %spx code size and %spx line height without changing an unsaved model", async (size, height) => {
+  it.each([8, 12, 14.5, 15, 24])("uses the effective %spx code size and native automatic line height without changing an unsaved model", async size => {
     const savedRoot = document.documentElement.style.cssText;
     const savedBody = document.body.style.cssText;
     try {
@@ -655,10 +657,11 @@ describe("EditorPanel", () => {
       expect(screen.getByTestId("monaco-editor")).toBe(editor);
       expect(editor.getAttribute("data-model-path")).toBe(model);
       expect(editor.getAttribute("data-font-size")).toBe(String(size));
-      expect(editor.getAttribute("data-line-height")).toBe(String(height));
-      expect(editor.getAttribute("data-padding-top")).toBe("6");
-      expect(editor.getAttribute("data-padding-bottom")).toBe("16");
-      expect(editor.getAttribute("data-line-number-min-chars")).toBe("4");
+      expect(editor.getAttribute("data-line-height")).toBe("0");
+      expect(editor.getAttribute("data-padding-top")).toBe("0");
+      expect(editor.getAttribute("data-padding-bottom")).toBe("0");
+      expect(editor.getAttribute("data-line-number-min-chars")).toBe("3");
+      expect(editor.getAttribute("data-glyph-margin")).toBe("true");
       act(() => useAppStore.getState().setTextScale(16 / 14));
       expect(editor.getAttribute("data-font-size")).toBe(String(size));
       expect(editor.value).toBe("unsaved line\nsecond line");
@@ -675,7 +678,7 @@ describe("EditorPanel", () => {
     act(() => useAppStore.setState({ codeFontBase: 14.5 }));
     expect(screen.getByTestId("monaco-editor")).toBe(editor);
     expect(editor.getAttribute("data-font-size")).toBe("14.5");
-    expect(editor.getAttribute("data-line-height")).toBe("22");
+    expect(editor.getAttribute("data-line-height")).toBe("0");
   });
 
   it("passes the UI size and independent code size to Markdown while retaining its source and selection", async () => {

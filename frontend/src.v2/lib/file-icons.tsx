@@ -51,6 +51,7 @@ import yamlIcon from "@iconify-icons/material-icon-theme/yaml";
 import yarnIcon from "@iconify-icons/material-icon-theme/yarn";
 import zipIcon from "@iconify-icons/material-icon-theme/zip";
 import { isImagePath } from "./media-types";
+import { NativeCodeFileIcon } from "./native-code-file-icons";
 
 export type FileGlyphKind =
   | "archive" | "code" | "config" | "data" | "database" | "document"
@@ -148,8 +149,9 @@ const FILE_GLYPH_COLORS: Record<FileGlyphKind, string> = {
 
 export const fileGlyphColor = (name: string): string => FILE_GLYPH_COLORS[fileGlyphKind(name)];
 
-export const fileIcon = (name: string, options: { size?: number; className?: string } = {}): ReactNode => {
+export const fileIcon = (name: string, options: { size?: number; className?: string; code?: boolean } = {}): ReactNode => {
   const size = options.size ?? 16;
+  if (options.code) return <NativeCodeFileIcon name={name} size={size} className={options.className} />;
   return <Icon
     icon={officialFileIcon(name)}
     width={size}
