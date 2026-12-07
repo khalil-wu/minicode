@@ -552,19 +552,8 @@ def test_w10app07_latex_scripts_and_codex_app_tools_latex_end_to_end(tmp_path):
     repo_root = Path(__file__).resolve().parents[2]
     latex_scripts = repo_root / "backend/plugins/bundled/latex/scripts"
 
-    for script_name in ("detect_tectonic.py", "detect_texlive.py", "latex_doctor.py"):
-        proc = subprocess.run(
-            [sys.executable, str(latex_scripts / script_name), "--json"],
-            capture_output=True,
-            text=True,
-            timeout=15,
-            check=False,
-        )
-        assert proc.returncode in (0, 1, 2, 3), proc.stderr
-        parsed = json.loads(proc.stdout)
-        assert isinstance(parsed, dict) and parsed
-
-    # Provide a fake executable tectonic binary so tectonic-path.mjs and compile_latex_document run hermetically
+    # Every compiler consumer, including the doctor smoke probe, must use the
+    # fixture executable. A system Tectonic can fetch its bundle during compile.
     fake_tectonic = tmp_path / "fake-tectonic"
     fake_tectonic.write_text(
         "#!/bin/sh\n"
@@ -591,6 +580,26 @@ def test_w10app07_latex_scripts_and_codex_app_tools_latex_end_to_end(tmp_path):
         "MINICODE_PYTHON": sys.executable,
         "MINICODE_TECTONIC_PATH": str(fake_tectonic),
     }
+
+    for script_name in ("detect_tectonic.py", "detect_texlive.py", "latex_doctor.py"):
+        script_proc = subprocess.run(
+            [sys.executable, str(latex_scripts / script_name), "--json"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        assert script_proc.returncode in (0, 1, 2, 3), script_proc.stderr
+        parsed = json.loads(script_proc.stdout)
+        assert isinstance(parsed, dict) and parsed
+        if script_name == "detect_tectonic.py":
+            assert parsed["path"] == str(fake_tectonic)
+            assert parsed["source"] == "app"
+        elif script_name == "latex_doctor.py":
+            assert parsed["tectonic"]["path"] == str(fake_tectonic)
+            assert parsed["tectonicSmokeTest"]["command"][0] == str(fake_tectonic)
+            assert parsed["tectonicSmokeTest"]["passed"] is True
 
     tec_node = subprocess.run(
         ["node", str(latex_scripts / "tectonic-path.mjs")],
