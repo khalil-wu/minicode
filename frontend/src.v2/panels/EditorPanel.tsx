@@ -9,7 +9,9 @@ import { useAppStore, waitEditorDraftRecovery } from "../stores";
 import type { CodeSelectionRange, EditorOpenRequest, EditorTab } from "../stores/types";
 import { editorEncodingLabel, editorTabHasChanges, type EditorEncodingAction, type EditorEncodingId } from "../lib/editor-encoding";
 import { EditorEncodingPicker } from "./EditorEncodingPicker";
+const NativeGitMultiDiffTitle = lazy(() => import("./NativeGitMultiDiffTitle").then(module => ({ default: module.NativeGitMultiDiffTitle })));
 const NativeGitMultiDiff = lazy(() => import("./NativeGitMultiDiff").then(module => ({ default: module.NativeGitMultiDiff })));
+const NativeGitResourceEditor = lazy(() => import("./NativeGitResourceEditor").then(module => ({ default: module.NativeGitResourceEditor })));
 import { editorPathComparisonKey, editorPathsEqual, editorStateForWorkspace, editorWorkspaceKey, loadEditorViewState, persistEditorViewState, programmaticScrollBehavior, restoreWorkspaceEditorDrafts, mergeRestoredEditorTabs, registerTrackedEditModelRenameListener, normalizeEditorPath } from "../stores/shared-helpers";
 import { cachedEditorDrafts } from "../stores/editor-drafts";
 import { workspaceRawResourceUrlWithToken } from "../protocol/api";
@@ -4543,6 +4545,9 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
           onDragOver={event => dragOverGroup(event)} onDragLeave={leaveGroupDrag} onDrop={event => dropGroupTab(event)}>
           {primaryGroupTabs.map((tab, tabIndex) => {
             const tabDirty = editorTabHasChanges(tab);
+            const tabLabel = tab.gitGraphComparison?.title ?? tab.gitResourceInput?.title ?? basename(tab.path);
+            const tabResourcePath = tab.gitResourceInput ? tab.gitResourceInput.side === "old" ? tab.gitResourceInput.file.old_path || tab.gitResourceInput.file.path : tab.gitResourceInput.file.path : tab.path;
+            const tabTitle = tab.gitGraphComparison?.title ?? tabResourcePath;
             const groupInput = isCodeWorkbench ? primaryGroup?.inputs.find(input => input.tabId === tab.id) : undefined;
             const tabSticky = groupInput ? groupInput.sticky : Boolean(tab.pinned);
             const tabPreview = groupInput ? !groupInput.pinned : Boolean(tab.preview);
@@ -4582,15 +4587,15 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
                   event.preventDefault();
                   void (isCodeWorkbench ? closeCodeGroupInput("primary", tab) : handleCloseTab(tab.path));
                 }}
-                title={tab.path}
+                title={tabTitle}
               >
                 {isCodeWorkbench && active && <span className="mc-editor-connected-tab-fill" aria-hidden="true" />}
                 <button
                   type="button"
                   role="tab"
                   aria-selected={active}
-                  aria-label={tab.gitGraphComparison?.title ?? basename(tab.path)}
-                  aria-description={tabDirty ? tr("{v0}，未保存", { v0: tab.path }) : tab.path}
+                  aria-label={tabLabel}
+                  aria-description={tabDirty ? tr("{v0}，未保存", { v0: tabTitle }) : tabTitle}
                   tabIndex={active ? 0 : -1}
                   onClick={(event) => handleSetActive(tab.path, { id: tab.id, path: tab.path, tabId: tab.id, focusOwner: event.currentTarget }, "primary")}
                   onKeyDown={(event) => {
@@ -4621,13 +4626,13 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
                   }}
                   className="min-w-0 flex-1 inline-flex items-center gap-1.5 border-0 bg-transparent p-0 cursor-pointer"
                   style={{ color: "inherit", fontFamily: "inherit" }}
-                  title={tab.path}
+                  title={tabTitle}
                 >
-                  <span className="editor-tab-file-icon shrink-0" style={{ color: fileGlyphColor(tab.path) }} aria-hidden="true">
-                    {fileIcon(tab.path, { size: 16, className: "editor-tab-file-icon-svg", code: isCodeWorkbench })}
+                  <span className="editor-tab-file-icon shrink-0" style={{ color: fileGlyphColor(tabResourcePath) }} aria-hidden="true">
+                    {fileIcon(tabResourcePath, { size: 16, className: "editor-tab-file-icon-svg", code: isCodeWorkbench })}
                   </span>
                 <span className="overflow-hidden text-ellipsis whitespace-nowrap">
-                  {tab.gitGraphComparison?.title ?? basename(tab.path)}
+                  {tabLabel}
                 </span>
                 {dirHint && <span className="editor-tab-dir">{dirHint}</span>}
                 {(tabErrorCount > 0 || tabWarningCount > 0) && (
@@ -4655,7 +4660,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
                   data-dirty={tabDirty || undefined}
                   tabIndex={active ? 0 : -1}
                   title={tabSticky ? tr("取消固定标签") : tabDirty ? tr("未保存 · 关闭标签页") : tr("关闭标签页")}
-                  aria-label={tabSticky ? `${tr("取消固定标签")} ${basename(tab.path)}` : tr("关闭 {v0}", { v0: basename(tab.path) })}
+                  aria-label={tabSticky ? `${tr("取消固定标签")} ${tabLabel}` : tr("关闭 {v0}", { v0: tabLabel })}
                   onClick={(event) => {
                     event.stopPropagation();
                     if (tabSticky) { if (isCodeWorkbench) keepCodeGroupInput("primary", tab.id, false); else useAppStore.getState().pinEditorTab(tab.path, false); }
@@ -4670,7 +4675,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
           })}
         </div>
       )}
-          {isCodeWorkbench && showEditorToolbar && (
+          {isCodeWorkbench && (showEditorToolbar || activeTab?.gitGraphComparison) && (
             <div className="mc-editor-title-actions" data-compact={compactToolbar ? (veryCompactToolbar ? "tight" : "true") : undefined}>
               {tabs.length > 1 && (tabOverflow.left || tabOverflow.right) && (
                 <button
@@ -4689,12 +4694,12 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
                   <ChevronDown size={14} aria-hidden="true" />
                 </button>
               )}
-              {editorToolbarActions}
+              {activeTab?.gitGraphComparison ? <Suspense fallback={null}><NativeGitMultiDiffTitle comparison={activeTab.gitGraphComparison} /></Suspense> : editorToolbarActions}
             </div>
           )}
         </div>
         )}
-      {showEditorToolbar && (
+      {showEditorToolbar && !activeTab?.gitGraphComparison && !activeTab?.gitResourceInput && (
         <div ref={isCodeWorkbench ? undefined : toolbarRef} className="mc-editor-toolbar" data-compact={compactToolbar ? (veryCompactToolbar ? "tight" : "true") : undefined}>
           {!isCodeWorkbench && !veryCompactToolbar && (
             <div className="mc-editor-actions" role="toolbar" aria-label={tr("代码导航")}>
@@ -4952,7 +4957,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
           </div>
         )}
         {activeTab ? (
-          activeTab.gitGraphComparison ? <Suspense fallback={<EditorLoading />}><NativeGitMultiDiff comparison={activeTab.gitGraphComparison} /></Suspense> : activeTab.loading && (isMarkdownPath(activeTab.path) || isPreviewableMediaPath(activeTab.path) || !isEditablePath(activeTab.path)) ? (
+          activeTab.gitGraphComparison ? <Suspense fallback={<EditorLoading />}><NativeGitMultiDiff comparison={activeTab.gitGraphComparison} /></Suspense> : activeTab.gitResourceInput ? <Suspense fallback={<EditorLoading />}><NativeGitResourceEditor input={activeTab.gitResourceInput} /></Suspense> : activeTab.loading && (isMarkdownPath(activeTab.path) || isPreviewableMediaPath(activeTab.path) || !isEditablePath(activeTab.path)) ? (
             <FileLoading />
           ) : !activeTab.loading && activeTab.error ? (
             <FileLoadErrorNotice path={activeTab.path} error={activeTab.error} onClose={() => closeEditorTab(activeTab.path)} onRetry={() => {
@@ -5393,6 +5398,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
             onContextMenu={(event, tab) => { event.preventDefault(); setCtxMenu({ x: event.clientX, y: event.clientY, path: tab.path, workspaceRoot: workingDirectory, groupId }); }}
             renderSpecial={tab => {
               if (tab.gitGraphComparison) return <Suspense fallback={<EditorLoading />}><NativeGitMultiDiff comparison={tab.gitGraphComparison} /></Suspense>;
+              if (tab.gitResourceInput) return <Suspense fallback={<EditorLoading />}><NativeGitResourceEditor input={tab.gitResourceInput} /></Suspense>;
               if (tab.loading) return undefined;
               if (tab.error) return <FileLoadErrorNotice path={tab.path} error={tab.error} onClose={() => { void closeCodeGroupInput(groupId, tab); }} onRetry={() => {
                 useAppStore.setState(state => ({ editorTabs: state.editorTabs.map(item => item.id === tab.id ? { ...item, loading: true, error: null } : item) }));

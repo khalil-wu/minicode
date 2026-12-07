@@ -16,7 +16,7 @@ export interface NativeDiffDocument {
   modified?: { uri: Monaco.Uri; textModel?: Monaco.editor.ITextModel };
   originalModel: Monaco.editor.ITextModel;
   modifiedModel: Monaco.editor.ITextModel;
-  options: Monaco.editor.IStandaloneDiffEditorConstructionOptions;
+  options: Monaco.editor.IStandaloneDiffEditorConstructionOptions & { hideOriginalLineNumbers?: boolean };
 }
 type Instantiation = { createInstance<T>(constructor: new (...args: any[]) => T, ...args: unknown[]): T };
 
@@ -37,10 +37,12 @@ export class NativeMultiDiffViewModel {
   constructor(documents: NativeDiffDocument[], instantiation: Instantiation) {
     this.items.set(documents.map(document => new NativeDocumentDiffItemViewModel(document, this, instantiation)), undefined);
   }
+  collapseAll() { for (const item of this.items.get() as NativeDocumentDiffItemViewModel[]) item.collapsed.set(true, undefined); }
+  expandAll() { for (const item of this.items.get() as NativeDocumentDiffItemViewModel[]) item.collapsed.set(false, undefined); }
   dispose() { for (const item of this.items.get() as NativeDocumentDiffItemViewModel[]) item.dispose(); }
 }
 
-class NativeDocumentDiffItemViewModel {
+export class NativeDocumentDiffItemViewModel {
   readonly collapsed = observableValue(this, false);
   readonly lastTemplateData = observableValue(this, { contentHeight: 500, selections: undefined, splitViewRatio: undefined });
   readonly isActive = derived(this, reader => this.editor.activeDiffItem.read(reader) === this);

@@ -2473,6 +2473,7 @@ export interface InspectorSlice {
 
 export interface EditorTab {
   gitGraphComparison?: import("../panels/nativeGitComparison").NativeGitComparison;
+  gitResourceInput?: import("../panels/nativeGitComparison").NativeGitResourceInput;
   workspaceOwner?: import("../protocol/workspace-owner").WorkspaceRequestOwner;
   language?: string;
   pinned?: boolean;

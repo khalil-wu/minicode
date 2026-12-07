@@ -32,7 +32,7 @@ declare module "monaco-editor/platform/quickinput/browser/quickInputService.js" 
   }
 }
 declare module "monaco-editor/editor/browser/widget/multiDiffEditor/multiDiffEditorWidget.js" {
-  export class MultiDiffEditorWidget { constructor(element: HTMLElement, factory: unknown, instantiation: unknown); _dimension: { set(value: { width: number; height: number }, transaction: undefined): void }; _viewModel: { set(value: unknown, transaction: undefined): void }; dispose(): void; }
+  export class MultiDiffEditorWidget { constructor(element: HTMLElement, factory: unknown, instantiation: unknown); _widgetImpl: any; _dimension: { set(value: { width: number; height: number }, transaction: undefined): void }; _viewModel: { get(): any; read(reader: any): any; set(value: unknown, transaction: undefined): void }; dispose(): void; }
 }
 declare module "monaco-editor/editor/browser/widget/multiDiffEditor/diffEditorItemTemplate.js" { export const DiffEditorItemTemplate: new (...args: any[]) => any; }
 declare module "monaco-editor/base/common/observableInternal/reactions/autorun.js" { export const autorun: (compute: (reader: any) => unknown) => { dispose(): void }; }
@@ -52,3 +52,37 @@ declare module "monaco-editor/editor/browser/widget/diffEditor/utils.js" {
 declare module "monaco-editor/base/common/observableInternal/observables/observableValue.js" { export const observableValue: (owner: unknown, value: unknown) => any; }
 declare module "monaco-editor/base/common/observableInternal/observables/observableSignal.js" { export const observableSignal: (name: string) => any; }
 declare module "monaco-editor/base/common/observableInternal/observables/derived.js" { export const derived: (owner: unknown, compute: (reader: any) => unknown) => any; }
+
+declare module "monaco-editor/platform/list/browser/listService.js" { export const WorkbenchCompressibleObjectTree: new (...args: any[]) => any; export const ListService: new (...args: any[]) => any; export const IListService: unknown; }
+declare module "monaco-editor/platform/actions/common/actions.js" { export const IMenuService: unknown; export const Action2: new (...args: any[]) => any; export const registerAction2: (constructor: new (...args: any[]) => any) => { dispose(): void }; export const MenuRegistry: any; export const MenuId: any; }
+declare module "monaco-editor/platform/actions/common/menuService.js" { export class MenuService { constructor(commands: unknown, keybindings: unknown, storage: unknown); dispose(): void; } }
+declare module "monaco-editor/platform/contextview/browser/contextView.js" { export const IContextMenuService: unknown; }
+declare module "monaco-editor/platform/contextview/browser/contextMenuService.js" {
+  export class ContextMenuService {
+    constructor(telemetry: unknown, notification: unknown, contextView: unknown, keybindings: unknown, menus: unknown, contextKeys: unknown);
+    showContextMenu(delegate: { getMenuClassName?: () => string; [key: string]: unknown }): void;
+    dispose(): void;
+  }
+}
+declare module "monaco-editor/platform/actions/browser/toolbar.js" { export const MenuWorkbenchToolBar: new (...args: any[]) => any; }
+declare module "monaco-editor/platform/actions/browser/menuEntryActionViewItem.js" { export const createActionViewItem: (instantiation: any, action: any, options: any) => any; }
+declare module "monaco-editor/platform/instantiation/common/instantiation.js" { export const createDecorator: (name: string) => unknown; }
+declare module "monaco-editor/platform/contextkey/common/contextkey.js" { export const ContextKeyExpr: any; }
+declare module "monaco-editor/base/common/color.js" { export const Color: any; }
+
+declare module "monaco-editor/base/common/comparers.js" { export const compareFileNames: (one: string, other: string, caseSensitive?: boolean) => number; }
+declare module "monaco-editor/platform/theme/browser/defaultStyles.js" { export const defaultButtonStyles: Record<string, string>; }
+declare module "monaco-editor/base/browser/ui/scrollbar/scrollableElement.js" {
+  export class DomScrollableElement { constructor(element: HTMLElement, options: { horizontal: number; vertical: number }); getDomNode(): HTMLElement; scanDomNode(): void; dispose(): void; }
+}
+declare module "monaco-editor/base/browser/ui/hover/hoverDelegateFactory.js" {
+  import { WorkbenchHoverDelegate } from "monaco-editor/platform/hover/browser/hover.js";
+  export function setHoverDelegateFactory(factory: (placement: "mouse" | "element", instantHover: boolean) => WorkbenchHoverDelegate): void;
+}
+declare module "monaco-editor/platform/hover/browser/hover.js" {
+  export class WorkbenchHoverDelegate { constructor(placement: "mouse" | "element", options: { instantHover: boolean }, overrides: Record<string, unknown>, configuration: unknown, hover: unknown); dispose(): void; }
+}
+declare module "monaco-editor/platform/theme/common/colorUtils.js" {
+  export function registerColor(id: string, defaults: string | { light: string | null; dark: string | null; hcDark: string | null; hcLight: string | null }, description: string): string;
+}
+declare module "monaco-editor/platform/theme/common/colors/baseColors.js" { export const contrastBorder: string; }

@@ -15,6 +15,24 @@ export interface NativeGitComparison {
   title: string;
   files?: readonly NativeGitComparisonFile[];
 }
+/** EditorService's resource/diff input backed by one immutable Git comparison. */
+export interface NativeGitResourceInput {
+  comparison: NativeGitComparison;
+  file: NativeGitComparisonFile;
+  kind: "file" | "diff";
+  side?: "old" | "new";
+  title: string;
+}
+
+export function openNativeGitResource(input: NativeGitResourceInput) {
+  const state = useAppStore.getState(), comparison = input.comparison;
+  if (state.appMode !== "code" || state.workingDirectory !== comparison.workspaceRoot || state.conversationId !== comparison.conversationId) return;
+  const path = `git-resource:${JSON.stringify([comparison.workspaceRoot, comparison.source, comparison.baseRef, comparison.commitHash, input.file.path, input.kind, input.side])}`;
+  const existing = state.editorTabs.find(tab => tab.path === path && tab.gitResourceInput?.comparison.conversationId === comparison.conversationId);
+  const tab = existing ?? { id: crypto.randomUUID(), path, content: "", original: "", loading: false, readOnly: true, preview: false,
+    workspaceOwner: comparison.owner, gitResourceInput: input };
+  useAppStore.setState({ editorTabs: existing ? state.editorTabs : [...state.editorTabs, tab], activeTabPath: path, activeEditorPath: path });
+}
 
 export function nativeGitComparisonUrl(comparison: NativeGitComparison, endpoint: "diff" | "file", file?: string, side?: "old" | "new") {
   const url = new URL(`/api/workspace/git/${endpoint}`, apiBase());

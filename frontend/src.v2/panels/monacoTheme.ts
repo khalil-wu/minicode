@@ -64,6 +64,8 @@ export function defineMiniCodeMonacoTheme(monaco: { editor: { defineTheme: (name
     ],
     colors: {
       "editor.background": background,
+      // Installed Light Modern/Dark Modern editor-group separators.
+      "editorGroup.border": isLight ? "#E5E5E5" : "#FFFFFF17",
       "editor.foreground": color("--editor-foreground"),
       "editorGhostText.foreground": color("--editor-ghost-foreground"),
       "editorGutter.background": background,
