@@ -1,8 +1,19 @@
 import { ApiError } from "../protocol/api";
 import { readWorkspaceGitEditorText, type WorkspaceGitEditorText } from "../protocol/file-workspace";
 import type { WorkspaceRequestOwner } from "../protocol/workspace-owner";
+import type { WorkspaceGitRefreshOwner } from "../lib/refreshWorkspaceGitSnapshot";
 
 export type EditorScmSection = "staged" | "working" | "untracked";
+
+export interface EditorScmOpenRequest {
+  path: string;
+  section: EditorScmSection;
+  workspaceRoot: string;
+  timestamp: number;
+  owner: WorkspaceGitRefreshOwner;
+}
+
+export type EditorScmRequestWindow = Window & { __minicodePendingGitDiff?: EditorScmOpenRequest };
 
 export function editorScmOwnerKey(owner?: WorkspaceRequestOwner): string {
   return JSON.stringify(owner ? [owner.session_id, owner.conversation_id, owner.environment_id ?? "", owner.path_uri ?? ""] : null);

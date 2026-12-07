@@ -21,6 +21,7 @@ import { EmptyState } from "../components/EmptyState";
 import { isUntrustedWorkspaceError, WorkspaceTrustCard } from "../shell/WorkspaceTrustCard";
 import "./GitPanel.css";
 import { GitDelivery } from "./GitDelivery";
+import type { EditorScmOpenRequest, EditorScmRequestWindow } from "./editorScmComparison";
 
 interface GitStatus {
   is_git_repo?: boolean;
@@ -126,17 +127,18 @@ const WorkspaceGitPanel = ({ workingDirectory, onEditorOpened, active }: { worki
     const store = useAppStore.getState();
     if (store.appMode === "code") {
       const { fileName } = splitDisplayPath(file.path);
-      const pendingDetail = {
+      const owner = captureWorkspaceGitRefreshOwner(workingDirectory);
+      if (!isWorkspaceGitRefreshCurrent(owner)) return;
+      const pendingDetail: EditorScmOpenRequest = {
         path: file.path,
         section: file.section,
         workspaceRoot: workingDirectory,
         timestamp: Date.now(),
+        owner,
       };
       // Persist pending diff request before opening/mounting EditorPanel so lazy-mounted
       // EditorPanel consumes it reliably on mount even if the CustomEvent fires first.
-      (window as unknown as {
-        __minicodePendingGitDiff?: typeof pendingDetail;
-      }).__minicodePendingGitDiff = pendingDetail;
+      (window as EditorScmRequestWindow).__minicodePendingGitDiff = pendingDetail;
       if (store.rightPanelOpen && store.rightStackTab === "diff") {
         store.setRightPanelOpen(false);
       }

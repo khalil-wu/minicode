@@ -56,7 +56,7 @@ import {
 } from "../lib/markdown";
 import { editorTurnDiff, useAgentEditReview } from "./useAgentEditReview";
 import { fetchWorkspaceGitHeadFile, toWorkspaceRelativePath, useGitGutterDecorations } from "./useGitGutterDecorations";
-import { editorScmOwnerKey, readEditorScmComparison } from "./editorScmComparison";
+import { editorScmOwnerKey, readEditorScmComparison, type EditorScmOpenRequest, type EditorScmRequestWindow } from "./editorScmComparison";
 import { useGitBlameDecoration } from "./useGitBlameDecoration";
 import { useTestGutterDecorations } from "./useTestGutterDecorations";
 import { useDebugGutterDecorations } from "./useDebugGutterDecorations";
@@ -1008,7 +1008,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
   const compareRequestSeqRef = useRef(0);
   const gitComparisonEpochRef = useRef(0);
   const gitComparisonAbortRef = useRef<AbortController | null>(null);
-  const pendingGitDiffRef = useRef<{ path: string; section?: "staged" | "working" | "untracked"; workspaceRoot: string } | null>(null);
+  const pendingGitDiffRef = useRef<EditorScmOpenRequest | null>(null);
   const [gitDiffEventEpoch, setGitDiffEventEpoch] = useState(0);
   const pendingFileCompareRef = useRef<{ originalPath: string; modifiedPath: string; workspaceRoot: string } | null>(null);
   const [fileCompareEventEpoch, setFileCompareEventEpoch] = useState(0);
@@ -1089,51 +1089,29 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     return () => window.removeEventListener("editor:open-symbols", onOpenSymbols);
   }, []);
   useEffect(() => {
-    const consumePendingDetail = (detail?: {
-      path?: string;
-      section?: "staged" | "working" | "untracked";
-      workspaceRoot?: string;
-      timestamp?: number;
-    } | null) => {
-      if (!detail?.path) return false;
-      if (typeof detail.timestamp === "number" && Date.now() - detail.timestamp > 30_000) return false;
-      const targetRoot = detail.workspaceRoot || useAppStore.getState().workingDirectory;
-      if (!targetRoot || !workspaceRootsEqual(targetRoot, workingDirectory)) return false;
+    const consumePendingDetail = (detail?: EditorScmOpenRequest) => {
+      if (!detail?.path || !detail.owner || Date.now() - detail.timestamp > 30_000
+        || !workspaceRootsEqual(detail.workspaceRoot, detail.owner.workspaceRoot)
+        || !isWorkspaceGitRefreshCurrent(detail.owner)) return;
       compareRequestSeqRef.current += 1;
       gitComparisonAbortRef.current?.abort();
-      pendingGitDiffRef.current = {
-        path: detail.path,
-        section: detail.section,
-        workspaceRoot: targetRoot,
-      };
+      pendingGitDiffRef.current = detail;
       setGitDiffEventEpoch((epoch) => epoch + 1);
-      return true;
     };
-    const pendingWindow = window as unknown as {
-      __minicodePendingGitDiff?: {
-        path?: string;
-        section?: "staged" | "working" | "untracked";
-        workspaceRoot?: string;
-        timestamp?: number;
-      };
-    };
-    if (pendingWindow.__minicodePendingGitDiff && consumePendingDetail(pendingWindow.__minicodePendingGitDiff)) {
-      delete pendingWindow.__minicodePendingGitDiff;
-    }
+    const pendingWindow = window as EditorScmRequestWindow;
+    const pending = pendingWindow.__minicodePendingGitDiff;
+    delete pendingWindow.__minicodePendingGitDiff;
+    consumePendingDetail(pending);
     const onOpenGitDiff = (event: Event) => {
-      const detail = (event as CustomEvent<{
-        path?: string;
-        section?: "staged" | "working" | "untracked";
-        workspaceRoot?: string;
-        timestamp?: number;
-      }>).detail;
-      if (consumePendingDetail(detail) && pendingWindow.__minicodePendingGitDiff?.path === detail?.path) {
+      const detail = (event as CustomEvent<EditorScmOpenRequest>).detail;
+      if (pendingWindow.__minicodePendingGitDiff === detail) {
         delete pendingWindow.__minicodePendingGitDiff;
       }
+      consumePendingDetail(detail);
     };
     window.addEventListener("editor:open-git-diff", onOpenGitDiff);
     return () => window.removeEventListener("editor:open-git-diff", onOpenGitDiff);
-  }, [workingDirectory]);
+  }, []);
   useEffect(() => {
     const consumePendingCompare = (detail?: {
       originalPath?: string;
@@ -1698,9 +1676,13 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
   const showingDelimitedTablePreview = Boolean(canPreviewDelimitedTable && activeTab && tablePreviewByTabId[activeTab.id]);
   useEffect(() => {
     const pending = pendingGitDiffRef.current;
-    if (!pending || !activeTab || activeTab.loading) return;
-    if (!workspaceRootsEqual(pending.workspaceRoot, workingDirectory)) return;
-    if (!editorPathsEqual(pending.path, activeTab.path, workingDirectory)) return;
+    if (!pending) return;
+    if (!isWorkspaceGitRefreshCurrent(pending.owner)) {
+      pendingGitDiffRef.current = null;
+      return;
+    }
+    if (!activeTab || activeTab.loading || !workspaceRootsEqual(pending.workspaceRoot, workingDirectory)
+      || !editorPathsEqual(pending.path, activeTab.path, workingDirectory)) return;
     pendingGitDiffRef.current = null;
     const relativePath = toWorkspaceRelativePath(activeTab.path, workingDirectory);
     const targetTabId = activeTab.id;
@@ -1714,7 +1696,8 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
     gitComparisonAbortRef.current?.abort();
     gitComparisonAbortRef.current = controller;
     const isCurrent = () => !controller.signal.aborted && compareRequestSeqRef.current === requestSeq
-      && gitComparisonEpochRef.current === epoch && editorScmContextKey() === scopeKey;
+      && gitComparisonEpochRef.current === epoch && editorScmContextKey() === scopeKey
+      && isWorkspaceGitRefreshCurrent(pending.owner);
     const openDiff = (result: Awaited<ReturnType<typeof readEditorScmComparison>>) => {
       if (!isCurrent()) return;
       const current = useAppStore.getState();
@@ -1737,7 +1720,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
       pushToast(tr("无法定位文件：{v0}", { v0: targetPath }), "error", 3000);
       return;
     }
-    void readEditorScmComparison(relativePath, targetRoot, pending.section ?? "working", owner,
+    void readEditorScmComparison(relativePath, targetRoot, pending.section, owner,
       activeTab.diskEncoding ?? activeTab.encoding, controller.signal)
       .then(openDiff)
       .catch(error => { if (isCurrent()) pushToast(errorMessage(tr, error), "error", 3000); });

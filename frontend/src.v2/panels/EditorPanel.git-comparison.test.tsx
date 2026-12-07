@@ -10,6 +10,8 @@ import { useWorkbenchStatusStore } from "../shell/workbenchStatusStore";
 import { ApiError } from "../protocol/api";
 import { EditorPanel } from "./EditorPanel";
 import { editorModelUri } from "./monacoLanguageServices";
+import { captureWorkspaceGitRefreshOwner } from "../lib/refreshWorkspaceGitSnapshot";
+import type { EditorScmOpenRequest, EditorScmRequestWindow } from "./editorScmComparison";
 
 const mocks = vi.hoisted(() => ({ read: vi.fn(), fileRead: vi.fn(), toast: vi.fn(), callbacks: [] as Array<((value: string) => void) | undefined> }));
 vi.mock("@monaco-editor/react", () => ({ default: ({ value, onChange }: { value: string; onChange?: (value: string) => void }) =>
@@ -46,8 +48,11 @@ function mount(patch: Partial<EditorTab> = {}) {
     panelSlots: [{ id: "editor", kind: "editor", label: "File", focused: true }] });
   render(<LanguageProvider locale="en-US"><EditorPanel /></LanguageProvider>);
 }
-function open(section: "staged" | "working" | "untracked" = "working") {
-  act(() => window.dispatchEvent(new CustomEvent("editor:open-git-diff", { detail: { path: "file.txt", workspaceRoot: ROOT, section } })));
+function request(section: EditorScmOpenRequest["section"] = "working"): EditorScmOpenRequest {
+  return { path: "file.txt", section, workspaceRoot: ROOT, timestamp: Date.now(), owner: captureWorkspaceGitRefreshOwner(ROOT) };
+}
+function open(section?: EditorScmOpenRequest["section"]) {
+  act(() => window.dispatchEvent(new CustomEvent("editor:open-git-diff", { detail: request(section) })));
 }
 function deferred<T>() { let resolve!: (value: T) => void; let reject!: (reason: unknown) => void;
   const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; }
@@ -58,7 +63,11 @@ beforeEach(() => {
   bindWorkspaceOwnerRuntime(() => ({ session_id: owner.session_id, conversation_id: useAppStore.getState().conversationId || "", workspace_root: useAppStore.getState().workingDirectory }));
   useWorkbenchStatusStore.setState({ globalStatusBarMounted: true, editorSnapshot: null });
 });
-afterEach(() => { cleanup(); useWorkbenchStatusStore.setState({ globalStatusBarMounted: false, editorSnapshot: null }); });
+afterEach(() => {
+  cleanup();
+  delete (window as EditorScmRequestWindow).__minicodePendingGitDiff;
+  useWorkbenchStatusStore.setState({ globalStatusBarMounted: false, editorSnapshot: null });
+});
 
 describe("central SCM Diff ownership and sides", () => {
   it("shows HEAD A → index B as read-only while leaving buffer C and encoding drafts untouched", async () => {
@@ -104,6 +113,42 @@ describe("central SCM Diff ownership and sides", () => {
   it("keeps an untracked original exactly empty while preserving unsaved contents", async () => {
     mount(); open("untracked"); expect((await screen.findByTestId("scm-original")).textContent).toBe("");
     expect((screen.getByTestId("scm-modified") as HTMLTextAreaElement).value).toBe("buffer C"); expect(mocks.read).not.toHaveBeenCalled();
+  });
+
+  it("discards an SCM click before the file loads after switching conversations in the same workspace", async () => {
+    const file = deferred<{ path: string; content: string; content_hash: string }>();
+    mocks.fileRead.mockReturnValue(file.promise);
+    mount({ content: "", original: "", diskContent: "", encodingDirty: false, loading: true });
+    await waitFor(() => expect(mocks.fileRead).toHaveBeenCalled());
+    open("staged");
+    expect(mocks.read).not.toHaveBeenCalled();
+
+    act(() => useAppStore.setState({ conversationId: "another-conversation" }));
+    await act(async () => file.resolve({ path: "file.txt", content: "disk", content_hash: "new-disk" }));
+    await waitFor(() => expect(latest().loading).toBe(false));
+    expect(mocks.read).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("scm-diff")).toBeNull();
+
+    open("staged");
+    expect((await screen.findByTestId("scm-original")).textContent).toBe("HEAD A");
+    expect(mocks.read.mock.calls[0][4]?.conversation_id).toBe("another-conversation");
+  });
+
+  it("discards a lazy SCM click if the conversation changed and returned before EditorPanel mounted", async () => {
+    const pendingWindow = window as EditorScmRequestWindow;
+    useAppStore.setState({ workingDirectory: ROOT, conversationId: owner.conversation_id });
+    pendingWindow.__minicodePendingGitDiff = request("staged");
+    useAppStore.setState({ conversationId: "another-conversation" });
+    useAppStore.setState({ conversationId: owner.conversation_id });
+    mount();
+
+    await act(async () => {});
+    expect(mocks.read).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("scm-diff")).toBeNull();
+    expect(pendingWindow.__minicodePendingGitDiff).toBeUndefined();
+
+    open("staged");
+    expect((await screen.findByTestId("scm-original")).textContent).toBe("HEAD A");
   });
 
   it.each(["environment_id", "path_uri", "session_id"] as const)("rejects delayed results after an %s owner A→B→A transition", async field => {
