@@ -995,7 +995,7 @@ describe("desktop remote connection controls", () => {
     const loginTriggers = await screen.findAllByRole("button", { name: "需要登录" });
     fireEvent.click(loginTriggers[0]);
     const loginDialog = await screen.findByRole("dialog", { name: "需要登录" });
-    expect(loginDialog.textContent).toContain('ssh active.example.com "minicode-host login"');
+    expect(loginDialog.querySelector("code")?.textContent).toMatch(/^ssh (?:-- )?active\.example\.com (["'])minicode-host login\1$/);
 
     // Retry while still unauthenticated stays in dialog with honest error
     fireEvent.click(within(loginDialog).getByRole("button", { name: "验证并连接" }));

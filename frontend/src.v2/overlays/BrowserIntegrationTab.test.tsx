@@ -39,7 +39,9 @@ beforeEach(() => {
   pickDirectory.mockResolvedValue(null);
   clearData.mockReset();
   clearData.mockResolvedValue(true);
+  historySearch.mockReset();
   historySearch.mockResolvedValue([]);
+  historyRemove.mockReset();
   historyRemove.mockResolvedValue(true);
   list.mockImplementation(async (owner: string) => [{ id: `tab-${owner}`, title: `${owner} 页面`, active: true }]);
   settings.mockResolvedValue(embeddedBrowserSettings());
@@ -160,15 +162,14 @@ it("offers the observed single browsing-data action and uses its existing confir
   expect(screen.queryByRole("button", { name: "清除Cookie" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "清除浏览数据" }));
   await waitFor(() => expect(clearData).toHaveBeenCalledWith());
-  fireEvent.click(screen.getByRole("button", { name: "逐项清除" }));
-  fireEvent.click(screen.getByRole("button", { name: "清除Cookie" }));
-  await waitFor(() => expect(clearData).toHaveBeenCalledWith("cookies"));
+  expect(screen.queryByRole("button", { name: "逐项清除" })).toBeNull();
+  expect(clearData).toHaveBeenCalledTimes(1);
 });
 
 const historyPreferences = { urlOpenTarget: "external-browser", localUrlOpenTarget: "in-app-browser", showFullUrl: false, annotationScreenshotsMode: "always" };
 const visit = (id: string, title: string) => ({ id, title, url: `https://${id}.example/`, visitTime: new Date(2026, 9, 13, 12).getTime(), source: "other" });
 
-it("refetches a visited history pane on activation and rejects reads from a retired owner or pending switch", async () => {
+it("reopens history from native settings navigation and rejects reads from a retired owner or pending switch", async () => {
   preferenceState.current = historyPreferences;
   historySearch.mockResolvedValueOnce([visit("one", "Initial page")]);
   const view = render(<BrowserIntegrationTab />);
@@ -180,6 +181,8 @@ it("refetches a visited history pane on activation and rejects reads from a reti
   let finishOld!: (visits: unknown[]) => void;
   historySearch.mockReturnValueOnce(new Promise((resolve) => { finishOld = resolve; }));
   view.rerender(<BrowserIntegrationTab active />);
+  expect(historySearch).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole("button", { name: "管理浏览历史" }));
   act(() => useAppStore.setState({ pendingConversationSwitchId: "C" }));
   await act(async () => finishOld([visit("late", "Retired owner response")]));
   expect(screen.queryByText("Retired owner response")).toBeNull();
