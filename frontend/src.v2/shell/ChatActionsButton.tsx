@@ -77,7 +77,7 @@ export function ChatActionsButton({ title, projectName }: { title?: string; proj
         conversation_id: owner.id,
         ...(owner.forkWorkspaceRoot ? { workspace_root: owner.forkWorkspaceRoot } : {}),
         message_id: owner.messages.at(-1)!.id,
-        create_branch: useWorktree,
+        create_branch: true,
         activate: true,
       }, "context.fork");
       if (!commandResultSucceeded(result)) {
