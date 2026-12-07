@@ -8,6 +8,7 @@ import pytest
 
 from backend.agent.context import ContextBuilder
 from backend.agent.state import AgentState
+from backend.agent.tool_execution import store_result
 from backend.artifact.store import ArtifactStore
 from backend.config import AppConfig, LLMSettings
 from backend.feature_flags import FeatureFlags
@@ -84,8 +85,10 @@ async def test_real_native_exec_large_output_uses_source_raw_and_model_projectio
     state = AgentState(user_message="Inspect the output")
     await prompt.start_turn(state.user_message, state)
     prompt.append_assistant_tool_calls([call])
-    prompt.append_tool_result(call.id, call.name, result,
-        conversation_id=context.conversation_id, workspace_root=tmp_path)
+    event = store_result(call, result, prompt, state, iteration_id="native-output-iteration",
+        turn_id="native-output-turn", tool_ctx=context, tool_registry=registry)
+    assert event.data["stdout_preview"] == full
+    assert state.tool_calls[-1].stdout_preview == full
     messages = await prompt.build(state)
     observed = next(message for message in messages if message.role == "tool")
     assert "SOURCE_BEGIN" in observed.content and "SOURCE_END" in observed.content

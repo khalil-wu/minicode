@@ -94,7 +94,7 @@ FEATURE_SPECS: dict[str, FeatureSpec] = {
         _spec("model_catalog_in_context", "underDevelopment", False),
         _spec("deferred_executor", "underDevelopment", False),
         _spec("stable_environment_tools", "underDevelopment", False),
-        _spec("multi_env_copy_file", "stable", True),
+        _spec("multi_env_copy_file", "underDevelopment", False),
         _spec("view_image", "stable", True),
         _spec("image_generation", "stable", True),
         _spec("unified_image_budget", "stable", True),

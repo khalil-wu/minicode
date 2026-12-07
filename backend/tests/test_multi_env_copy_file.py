@@ -284,16 +284,17 @@ async def test_both_environment_hooks_run_and_cannot_swap_endpoints(copy_host, s
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("enabled", [False, True])
+@pytest.mark.parametrize("enabled", [None, False, True], ids=["source-default", "disabled", "enabled"])
 async def test_feature_gate_and_stable_schema_without_selected_environments(copy_host, enabled):
     host = copy_host
     registry = build_tool_registry(host.context.artifact_store, workspace_root=host.workspace,
-        config=replace(host.snapshot.config, feature_flags=FeatureFlags({"multi_env_copy_file": enabled})), mcp_manager=None)
+        config=replace(host.snapshot.config, feature_flags=FeatureFlags() if enabled is None
+            else FeatureFlags({"multi_env_copy_file": enabled})), mcp_manager=None)
     for count in (0, 1, 2):
         policy = ToolsetPolicy(environment_count=count, advertise_environment_tools=count > 0)
         schemas = registry.get_schemas(toolset_policy=policy)
         tool = next((item["function"] for item in schemas if item["function"]["name"] == "multi_env_copy_file"), None)
-        assert (tool is not None) == enabled
+        assert (tool is not None) == bool(enabled)
         if enabled:
             assert set(tool["parameters"]["properties"]) == set(arguments(host))
     args = arguments(host)
