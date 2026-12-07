@@ -66,7 +66,8 @@ async def test_warmup_uses_canonical_payload_and_only_matching_context_continues
         assert len(connections) == (2 if change in {"credentials", "route"} else 1)
         assert "generate" not in requests[1]
         if change == "none":
-            assert requests[1]["input"] == [{"role": "user", "content": "New input"}]
+            assert requests[1]["input"] == [{"type": "message", "role": "user",
+                "content": [{"type": "input_text", "text": "New input"}]}]
         assert not adapter._responses_websocket.active
 
 
@@ -276,7 +277,8 @@ async def test_loaded_threads_keep_separate_idle_connections_and_release_only_th
         assert not adapter.session_prewarm_needed(owner)
         await completed(adapter, histories["first"], owner=owner)
         assert len(connections) == 2 and requests[2]["previous_response_id"] == "1"
-        assert requests[2]["input"] == [{"role": "user", "content": "Next first"}]
+        assert requests[2]["input"] == [{"type": "message", "role": "user",
+            "content": [{"type": "input_text", "text": "Next first"}]}]
         await adapter.close_thread_session("first")
         await asyncio.wait_for(connections[0].wait_closed(), 2)
         assert len(adapter._responses_websocket.idle) == 1 and connections[1].close_code is None

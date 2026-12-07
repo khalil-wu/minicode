@@ -128,12 +128,13 @@ class ModelRequestPolicy:
     service_tier: str | None = None
     service_tiers: tuple[str, ...] = ()
     supports_reasoning_summary_parameter: bool = True
+    use_responses_lite: bool = False
     final_output_json_schema: dict[str, Any] | None = None
     final_output_json_schema_strict: bool = True
     prompt_cache_key_override: str | None = None
 
     def request_signature(self) -> tuple[Any, ...]:
-        return self.reasoning_summary, self.verbosity, self.service_tier_for_request(self.service_tier), self.final_output_json_schema, self.final_output_json_schema_strict, self.prompt_cache_key_override
+        return self.reasoning_summary, self.verbosity, self.service_tier_for_request(self.service_tier), self.final_output_json_schema, self.final_output_json_schema_strict, self.prompt_cache_key_override, self.use_responses_lite
 
     def service_tier_for_request(self, tier: str | None) -> str | None:
         return tier if tier != "default" and (tier == "flex" or tier in self.service_tiers) else None
@@ -141,12 +142,12 @@ class ModelRequestPolicy:
 
 def source_model_request_capabilities(model: str, definition: Any = None) -> dict[str, Any]:
     """Use exact catalog records; configured metadata overrides their fields."""
-    capabilities = {"support_verbosity": False, "supports_reasoning_summary_parameter": True, "service_tiers": [],
+    capabilities = {"support_verbosity": False, "supports_reasoning_summary_parameter": True, "service_tiers": [], "use_responses_lite": False,
         **_SOURCE_MODELS.get(model, {})}
     if definition is not None:
         capabilities.update({key: value for key, value in definition.extra.items() if key in {
             "support_verbosity", "default_verbosity", "supports_reasoning_summary_parameter", "service_tiers", "multi_agent_version", "experimental_supported_tools",
-            "description", "show_in_picker", "visibility", "shell_type", "apply_patch_tool_type"}})
+            "description", "show_in_picker", "visibility", "shell_type", "apply_patch_tool_type", "use_responses_lite"}})
     return capabilities
 
 
@@ -161,6 +162,7 @@ def resolve_model_request_policy(config: Any, *, model: str, definition: Any = N
         verbosity=effective.get("model_verbosity", capability.get("default_verbosity")) if capability["support_verbosity"] else None,
         service_tier=tier, service_tiers=tuple(entry["id"] for entry in capability["service_tiers"]),
         supports_reasoning_summary_parameter=capability["supports_reasoning_summary_parameter"],
+        use_responses_lite=capability["use_responses_lite"] is True,
         final_output_json_schema=config.model_request_policy.final_output_json_schema if config.model_request_policy is not None else None,
         final_output_json_schema_strict=config.model_request_policy.final_output_json_schema_strict if config.model_request_policy is not None else True,
         prompt_cache_key_override=config.model_request_policy.prompt_cache_key_override if config.model_request_policy is not None else None)

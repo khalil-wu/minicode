@@ -234,7 +234,12 @@ def test_real_settings_http_api_cold_runtime_and_native_rpc_preserve_model_info(
             assert snapshot["token_usage_info"]["last_usage_includes_reasoning"] is True
             assert len(receiver.requests) == 1
             assert receiver.requests[0]["model"] == native["slug"]
-            assert native["model_messages"]["instructions_template"] in receiver.requests[0]["instructions"]
+            assert "instructions" not in receiver.requests[0]
+            base = next(item for item in receiver.requests[0]["input"]
+                if item.get("role") == "developer" and any(
+                    native["model_messages"]["instructions_template"] in block.get("text", "")
+                    for block in item.get("content", [])))
+            assert native["model_messages"]["instructions_template"] in base["content"][0]["text"]
         finally:
             await rpc.close()
             await service.shutdown()

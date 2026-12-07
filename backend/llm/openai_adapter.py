@@ -2870,6 +2870,9 @@ class OpenAIAdapter(LLMAdapter):
         async def connect_session(owner):
             base = {**self._responses_headers(), "OpenAI-Beta": WEBSOCKET_BETA,
                 **_responses_identity_headers(_responses_client_metadata(metadata))}
+            if self._use_responses_lite(self._settings.model):
+                from backend.llm.responses_lite import RESPONSES_LITE_HEADER
+                base[RESPONSES_LITE_HEADER] = "true"
             headers = await emit_provider_lifecycle_headers(metadata, base)
             url = urlparse(self._responses_url())
             ws_url = url._replace(scheme="wss" if url.scheme == "https" else "ws").geturl()
@@ -3196,6 +3199,19 @@ class OpenAIAdapter(LLMAdapter):
             base_url=self._settings.base_url,
             declared=self._settings.supports_hosted_web_search,
         )
+
+    def _use_responses_lite(self, model: str) -> bool:
+        spec = self.provider_adapter_spec
+        definition = spec.model if spec is not None else None
+        if definition is not None and definition.id == model and "use_responses_lite" in definition.extra:
+            return definition.extra["use_responses_lite"] is True
+        policy = self.model_request_policy()
+        return policy.model == model and policy.use_responses_lite
+
+    def _apply_responses_lite_request(self, payload: dict[str, Any], *, model: str) -> None:
+        if self._use_responses_lite(model):
+            from backend.llm.responses_lite import prepare_responses_lite_request
+            prepare_responses_lite_request(payload)
 
     def hosted_web_search_supports_cached(self) -> bool:
         return self.supports_hosted_web_search()
@@ -4117,8 +4133,12 @@ class OpenAIAdapter(LLMAdapter):
         server_reasoning_included = False
         if not request.pool.http_only:
             interrupt_on_cancel = self._ws_interrupt_on_cancel_enabled(metadata)
+            websocket_payload = sent_payload
+            if self._use_responses_lite(str(sent_payload.get("model") or self._settings.model)):
+                from backend.llm.responses_lite import websocket_responses_lite_payload
+                websocket_payload = websocket_responses_lite_payload(sent_payload)
             events = request.events(
-                sent_payload, url=ws_url, headers=headers,
+                websocket_payload, url=ws_url, headers=headers,
                 proxy=None,
                 proxy_resolver=lambda destination: _proxy_url_for_base_url(
                     destination.replace("wss://", "https://", 1).replace("ws://", "http://", 1), self._settings.proxy_mode) or None,
@@ -4265,6 +4285,7 @@ class OpenAIAdapter(LLMAdapter):
         explicit_prompt_cache = bool(
             prompt_cache_enabled
             and prompt_cache_key
+            and not self._use_responses_lite(model)
             and _is_official_openai_prompt_cache_breakpoint_model(
                 self._settings,
                 model,
@@ -4368,6 +4389,7 @@ class OpenAIAdapter(LLMAdapter):
             disable_reasoning=explicitly_off,
             allow_final_output_schema=(metadata or {}).get("query_source") != "compact",
         )
+        self._apply_responses_lite_request(kwargs, model=model)
         if (uses_sequential_cutoff_summaries
                 and "reasoning" in kwargs and "summary" in kwargs["reasoning"]):
             kwargs["stream_options"] = {"reasoning_summary_delivery": "sequential_cutoff"}
@@ -6391,6 +6413,7 @@ class OpenAIAdapter(LLMAdapter):
         explicit_prompt_cache = bool(
             prompt_cache_enabled
             and prompt_cache_key
+            and not self._use_responses_lite(model)
             and _is_official_openai_prompt_cache_breakpoint_model(
                 self._settings,
                 model,
@@ -6492,6 +6515,7 @@ class OpenAIAdapter(LLMAdapter):
 
         self._apply_model_request_options(kwargs, model=model, responses=True,
             disable_reasoning=explicitly_off)
+        self._apply_responses_lite_request(kwargs, model=model)
         side_pool = None
         websocket_options = {}
         if context is not None and self._settings.responses_websocket:
@@ -6817,6 +6841,7 @@ class OpenAIAdapter(LLMAdapter):
     def _responses_tools(self, tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
         return self._convert_tools_to_responses_format(
             tools, supports_custom_tools=self._settings.supports_custom_tools,
+            preserve_order=self._use_responses_lite(self._settings.model),
         )
 
     def estimate_tool_tokens(self, tools: list[dict[str, Any]] | None) -> int:
@@ -6829,9 +6854,12 @@ class OpenAIAdapter(LLMAdapter):
     def _convert_tools_to_responses_format(
         tools: list[dict[str, Any]],
         *, supports_custom_tools: bool = False,
+        preserve_order: bool = False,
     ) -> list[dict[str, Any]]:
         """将 OpenAI function-calling 格式转换为 Responses API 格式。"""
-        tools = canonicalize_tool_schemas(tools)
+        # RLite's AdditionalTools identity hashes the typed prompt's order.
+        # tool_spec.rs preserves that order rather than sorting names again.
+        tools = deepcopy(tools) if preserve_order else canonicalize_tool_schemas(tools)
         result = []
         namespaces: dict[str, dict[str, Any]] = {}
         for tool in tools:
