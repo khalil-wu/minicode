@@ -1404,11 +1404,11 @@ describe("PluginsTab loading", () => {
     const editorCss = readFileSync(resolve(__dirname, "../panels/EditorChrome.css"), "utf8");
     const pluginsCss = readFileSync(resolve(__dirname, "./PluginsTab.css"), "utf8");
 
-    // 1. AccountMenu primary solid button must pair --text-primary with --surface-page, never --text-on-accent.
-    const accountPrimaryBlock = accountCss.match(/\.mc-account-inline-btn\.is-primary[\s\S]*?\}/)?.[0] ?? "";
-    expect(accountPrimaryBlock).toContain("background: var(--text-primary);");
-    expect(accountPrimaryBlock).toContain("color: var(--surface-page);");
-    expect(accountPrimaryBlock).not.toContain("var(--text-on-accent)");
+    // 1. The native profile Help flyout uses its source opaque surface token.
+    const accountHelpBlock = accountCss.match(/\.context-menu-surface\.mc-native-profile-help-menu\s*\{[^}]*\}/)?.[0] ?? "";
+    expect(accountHelpBlock).toContain("background: var(--codex-surface-elevated-secondary);");
+    expect(accountHelpBlock).toContain("backdrop-filter: none;");
+    expect(accountCss).not.toContain(".mc-account-inline-btn");
 
     // 2. EditorChrome Next-Edit accept button must pair --accent-primary with --text-on-accent, never --surface-base.
     const nextEditAcceptLine = editorCss.match(/\.mc-next-edit-btn-accept\s*\{[^}]*\}/)?.[0] ?? "";
