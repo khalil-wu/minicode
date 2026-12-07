@@ -6,6 +6,7 @@ import json
 import math
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from backend.llm.model_request_policy import resolve_web_search_config, resolve_web_search_mode, source_model_request_capabilities
 from backend.mcp.result_projection import _truncate_text
@@ -14,6 +15,58 @@ from backend.tools.base import BaseTool, PermissionLevel, ToolResult, ToolSchema
 
 _SCHEMA = json.loads(Path(__file__).with_name("source-web-run-schema.json").read_text())
 _DESCRIPTION = Path(__file__).with_name("source-web_run_description.md").read_text()
+
+
+def source_web_search_action(commands):
+    """ext/web-search/tool.rs command_action, in the v2 camelCase representation."""
+    for key in ("search_query", "literature_search_query", "image_query"):
+        queries = commands.get(key)
+        if isinstance(queries, list) and queries:
+            return {"type": "search", "query": queries[0]["q"] if len(queries) == 1 else None,
+                "queries": [query["q"] for query in queries] if len(queries) > 1 else None}
+
+    def literal_url(ref):
+        if not isinstance(ref, str):
+            return None
+        try:
+            parsed = urlsplit(ref)
+            if parsed.scheme and (parsed.scheme.lower() not in {"http", "https", "ftp", "ws", "wss"}
+                    or parsed.netloc or parsed.path):
+                return ref
+        except ValueError:
+            pass
+        return None
+
+    operations = commands.get("open")
+    if isinstance(operations, list) and operations:
+        url = literal_url(operations[0].get("ref_id"))
+        if url is not None:
+            return {"type": "openPage", "url": url}
+    operations = commands.get("find")
+    if isinstance(operations, list) and operations:
+        return {"type": "findInPage", "url": literal_url(operations[0].get("ref_id")),
+            "pattern": operations[0]["pattern"]}
+    return {"type": "other"}
+
+
+def source_web_search_details(commands, results=None):
+    """Source core/web_search.rs web_search_action_detail and extension item fields."""
+    action = source_web_search_action(commands)
+    kind = action["type"]
+    if kind == "search":
+        queries = action["queries"] or []
+        query = action["query"] or (queries[0] if queries else "")
+        if not action["query"] and len(queries) > 1 and query:
+            query += " ..."
+    elif kind == "openPage":
+        query = action["url"] or ""
+    elif kind == "findInPage":
+        pattern, url = action["pattern"], action["url"]
+        query = f"'{pattern}' in {url}" if pattern is not None and url is not None else (
+            f"'{pattern}'" if pattern is not None else url or "")
+    else:
+        query = ""
+    return {"query": query, "action": action, "results": deepcopy(results)}
 
 
 def standalone_web_search_enabled(config, definition=None) -> bool:
@@ -165,11 +218,13 @@ class NativeWebSearchTool(BaseTool):
                 raise ValueError("standalone web search returned an invalid output")
             return ToolResult(content=text, native_tool_output=[{"type": "input_text", "text": text}],
                 result_kind="search", provider=snapshot.provider, external_context=True,
-                runtime_metadata={"code_mode_result": text, "native_web_search": {"results": response.get("results")}})
+                runtime_metadata={"code_mode_result": text,
+                    "native_web_search": source_web_search_details(args, response.get("results"))})
         except Exception as error:
             text = str(error)
             encoded = text.encode()
             if len(encoded) > 1024:
                 suffix = "… [truncated]"
                 text = encoded[:1024-len(suffix.encode())].decode("utf-8", "ignore") + suffix
-            return ToolResult(content=text, native_tool_output=text, is_error=True, result_kind="search")
+            return ToolResult(content=text, native_tool_output=text, is_error=True, result_kind="search",
+                runtime_metadata={"native_web_search": source_web_search_details(args)})

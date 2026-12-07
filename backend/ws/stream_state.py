@@ -171,6 +171,7 @@ def _tool_record(
         ("step_id", "stepId"),
         ("group_id", "groupId"),
         ("artifact_id", "artifactId"),
+        ("native_web_search", "webSearch"),
         ("mcp_source", "mcpSource"),
         ("mcp_result", "mcpResult"),
         ("mcp_app", "mcpApp"),
@@ -208,7 +209,7 @@ def _tool_record(
         if source_key in payload and payload.get(source_key) is not None:
             record[target_key] = (
                 copy.deepcopy(payload[source_key])
-                if source_key in {"mcp_source", "mcp_result", "terminal_interactions"}
+                if source_key in {"native_web_search", "mcp_source", "mcp_result", "terminal_interactions"}
                 else payload[source_key]
             )
     if record["transition"] not in {"waiting", "waiting_approval"}:

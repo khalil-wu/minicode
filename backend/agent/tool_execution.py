@@ -2570,6 +2570,8 @@ def store_result(
                     break
     if isinstance(truncated.runtime_metadata.get("image_generation"), dict):
         result_event.data["image_generation"] = deepcopy(truncated.runtime_metadata["image_generation"])
+    if isinstance(truncated.runtime_metadata.get("native_web_search"), dict):
+        result_event.data["native_web_search"] = deepcopy(truncated.runtime_metadata["native_web_search"])
     if isinstance(truncated.runtime_metadata.get("dynamic_content_items"), list):
         result_event.data["dynamic_content_items"] = deepcopy(truncated.runtime_metadata["dynamic_content_items"])
     if isinstance(truncated.runtime_metadata.get("dynamic_tool_identity"), dict):

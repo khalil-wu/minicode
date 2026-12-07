@@ -451,6 +451,10 @@ def project_public_tool_call(value: Any) -> dict[str, Any]:
             raw = source.get(snake_key)
         if isinstance(raw, bool):
             projected[key] = raw
+    web_search = source.get("webSearch", source.get("native_web_search"))
+    if isinstance(web_search, Mapping):
+        # Source extension results are opaque out-of-band JSON, not a text preview.
+        projected["webSearch"] = deepcopy(dict(web_search))
     mcp_source = source.get("mcpSource", source.get("mcp_source"))
     if (isinstance(mcp_source, Mapping) and isinstance(mcp_source.get("server"), str)
             and mcp_source["server"] and isinstance(mcp_source.get("tool"), str)

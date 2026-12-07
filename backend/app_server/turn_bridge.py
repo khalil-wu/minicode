@@ -35,7 +35,7 @@ _FILE_CHANGE_TOOLS = frozenset({
     "file_change",
     "filechange",
 })
-_WEB_SEARCH_TOOLS = frozenset({"web_search", "websearch"})
+_WEB_SEARCH_TOOLS = frozenset({"web_search", "websearch", "web__run", "web.run"})
 _IMAGE_VIEW_TOOLS = frozenset({"view_image", "imageview"})
 _IMAGE_GENERATION_TOOLS = frozenset({"generate_image", "image_gen:imagegen", "imagegen", "imagegeneration"})
 _MCP_BRIDGE_TOOLS = frozenset({
@@ -1058,6 +1058,7 @@ def build_v2_tool_item(
     duration_ms: int | None = None,
     sender_thread_id: str = "",
     web_search_results: list[Any] | None = None,
+    web_search: Mapping[str, Any] | None = None,
     mcp_result: Mapping[str, Any] | None = None,
     mcp_source: Mapping[str, Any] | None = None,
     mcp_app: Mapping[str, Any] | None = None,
@@ -1260,6 +1261,12 @@ def build_v2_tool_item(
         }
 
     if item_type == "webSearch":
+        if name.lower() in {"web__run", "web.run"}:
+            from backend.tools.native_web_search import source_web_search_details
+            details = (dict(web_search) if isinstance(web_search, Mapping) else
+                source_web_search_details(arg_map, web_search_results)) if is_terminal else {
+                    "query": "", "action": None, "results": None}
+            return {"id": item_id, "type": "webSearch", **copy.deepcopy(details)}
         query_str = str(arg_map.get("query") or arg_map.get("q") or "")
         item = {
             "id": item_id,
@@ -6207,7 +6214,9 @@ async def run_thread_turn(
                         "dynamic_tool": dyn_tool_name,
                         "is_dynamic_tool": is_dyn_tool,
                     }
-                    if not merged_command_id and not command_interaction and not tool_hidden and map_tool_name_to_v2_item_type(tname) != "imageView":
+                    native_web_begin = tname.lower() not in {"web__run", "web.run"} or (
+                        data.get("status") != "pending" and call_id not in item_started_at_ms)
+                    if not merged_command_id and not command_interaction and not tool_hidden and map_tool_name_to_v2_item_type(tname) != "imageView" and native_web_begin:
                         in_progress_record: dict[str, Any] = {
                             "id": call_id,
                             "name": tname,
@@ -6464,6 +6473,7 @@ async def run_thread_turn(
                         if isinstance(data.get("image_generation"), Mapping)
                         else (data.get("imageGeneration") if isinstance(data.get("imageGeneration"), Mapping) else None)
                     )
+                    raw_web_search = data.get("native_web_search") if isinstance(data.get("native_web_search"), Mapping) else None
                     raw_dynamic_content_items = (
                         data.get("dynamic_content_items")
                         if isinstance(data.get("dynamic_content_items"), list)
@@ -6523,6 +6533,8 @@ async def run_thread_turn(
                         call_record["mcpAppResourceUri"] = raw_mcp_app_resource_uri
                     if raw_image_generation is not None:
                         call_record["imageGeneration"] = copy.deepcopy(dict(raw_image_generation))
+                    if raw_web_search is not None:
+                        call_record["webSearch"] = copy.deepcopy(dict(raw_web_search))
                     if raw_dynamic_content_items is not None:
                         call_record["contentItems"] = _normalize_dynamic_content_items(raw_dynamic_content_items)
                     if command_id:
@@ -6576,6 +6588,7 @@ async def run_thread_turn(
                                 duration_ms=tool_duration_ms,
                                 sender_thread_id=thread_id,
                                 web_search_results=raw_web_results,
+                                web_search=raw_web_search,
                                 mcp_result=raw_mcp_result,
                                 mcp_source=raw_mcp_source,
                                 mcp_app=raw_mcp_app,

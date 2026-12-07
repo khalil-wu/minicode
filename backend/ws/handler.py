@@ -809,7 +809,7 @@ class WebSocketSession(
             permission_mode=self.permission_context.mode,
             hosted_web_search=hosted_search,
             hosted_cached_search=hosted_search and model_selection["wire_api"] == "responses",
-            config_snapshot=config_snapshot, model_name=self.selected_model, model_info=model,
+            config_snapshot=config_snapshot, model_name=self.selected_model, model_info=model, model_runtime=model_runtime,
             supports_search_tool=model.supports_search_tool if model is not None else config_snapshot.llm.supports_search_tool,
             tool_mode="code_mode" if selection is not None else tool_mode,
         )

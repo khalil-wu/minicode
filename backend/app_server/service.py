@@ -1492,6 +1492,8 @@ def _extract_transcript_turns(
                     if isinstance(call.get("imageGeneration"), Mapping)
                     else (call.get("image_generation") if isinstance(call.get("image_generation"), Mapping) else None)
                 )
+                raw_web_search = call.get("webSearch") if isinstance(call.get("webSearch"), Mapping) else (
+                    call.get("native_web_search") if isinstance(call.get("native_web_search"), Mapping) else None)
                 raw_dynamic_content_items = (
                     call.get("contentItems")
                     if isinstance(call.get("contentItems"), list)
@@ -1547,6 +1549,7 @@ def _extract_transcript_turns(
                         mcp_app_ui=raw_mcp_app_ui,
                         mcp_app_resource_uri=raw_mcp_app_resource_uri,
                         image_generation=raw_image_generation,
+                        web_search=raw_web_search,
                         dynamic_content_items=raw_dynamic_content_items,
                         dynamic_namespace=dyn_ns,
                         dynamic_tool_name=dyn_tool,

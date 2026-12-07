@@ -138,6 +138,7 @@ _TOOL_USE_OPTIONAL_FIELDS = (
 )
 
 _TOOL_RESULT_OPTIONAL_FIELDS = (
+    "native_web_search",
     "mcp_source",
     "mcp_result",
     "mcp_app",

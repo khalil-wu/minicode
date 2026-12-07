@@ -693,6 +693,7 @@ class CommandOutputChunkData(TypedDict):
 
 
 class ToolResultData(TypedDict, total=False):
+    native_web_search: dict[str, Any]
     mcp_source: dict[str, Any]
     mcp_result: dict[str, Any]
     mcp_app_resource_uri: str

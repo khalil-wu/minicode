@@ -680,7 +680,7 @@ class AgentTurnState:
         ):
             if data.get(source_key):
                 updated_record[target_key] = str(data.get(source_key) or '')
-        for source_key, target_key in (('mcp_source', 'mcpSource'), ('mcp_result', 'mcpResult'), ('mcp_app', 'mcpApp'), ('mcp_app_ui', 'mcpAppUi')):
+        for source_key, target_key in (('native_web_search', 'webSearch'), ('mcp_source', 'mcpSource'), ('mcp_result', 'mcpResult'), ('mcp_app', 'mcpApp'), ('mcp_app_ui', 'mcpAppUi')):
             if source_key in data:
                 updated_record[target_key] = deepcopy(data[source_key])
         if data.get('artifact_bytes') is not None:
