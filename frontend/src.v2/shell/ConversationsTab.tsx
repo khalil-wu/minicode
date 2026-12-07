@@ -1399,9 +1399,9 @@ export const ConversationsTab = memo(function ConversationsTab({
   const setProject = useCallback((id: string, projectId: string) => {
     const state = useAppStore.getState();
     const conversation = state.conversations.find((item) => item.id === id);
-    const targetKey = projectId ? canonicalWorkspacePath(projectId) : "";
+    const targetKey = projectId ? workspaceGroupIdentity(projectId) : "";
     const targetProject = targetKey
-      ? state.recentWorkspaces.find((workspace) => canonicalWorkspacePath(workspace.path) === targetKey)
+      ? state.recentWorkspaces.find((workspace) => workspaceGroupIdentity(workspace.path) === targetKey)
       : undefined;
     const currentWorkspace = conversation?.workspaceRoot || "";
     const sameProject = Boolean(
@@ -1418,8 +1418,8 @@ export const ConversationsTab = memo(function ConversationsTab({
       void showConfirm({
         title: isEn ? "Move conversation to project?" : "将对话移至项目？",
         message: isEn
-          ? `Move "${conversation?.title || id}" from "${sourceLabel}" to project "${targetLabel}"? (${projectId}, ${folderCount} source folder(s))\n\nModels and tools in this conversation will gain read/write and configuration access (AGENTS.md, rules, hooks) to the target project.`
-          : `确认将「${conversation?.title || id}」从「${sourceLabel}」移至项目「${targetLabel}」？（目标路径：${projectId}，共 ${folderCount} 个来源文件夹）\n\n移入后，此对话中的模型与工具将获得目标项目目录的读写与配置访问权限（包括项目 AGENTS.md、规则与钩子）。`,
+          ? `Move "${conversation?.title || id}" from "${sourceLabel}" to project "${targetLabel}"? (${projectId}, ${folderCount} source folder(s))`
+          : `确认将「${conversation?.title || id}」从「${sourceLabel}」移至项目「${targetLabel}」？（${projectId}，共 ${folderCount} 个来源文件夹）`,
         confirmLabel: isEn ? "Move to project" : "移至项目",
         cancelLabel: tr("取消"),
       }).then((confirmed) => {

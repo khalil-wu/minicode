@@ -967,7 +967,7 @@ describe('ConversationsTab project navigation', () => {
     expect(container.querySelectorAll('svg.mc-session-status-error').length).toBe(1)
   })
 
-  it('requires permission-widening confirmation before moving a conversation into another project (W11UI-17)', async () => {
+  it('confirms the project assignment for the selected conversation', async () => {
     useAppStore.setState({
       isConnected: true,
       conversationId: 'conv-free',
@@ -990,7 +990,10 @@ describe('ConversationsTab project navigation', () => {
     showConfirmMock.mockResolvedValueOnce(false)
     fireEvent.click(targetOption)
     await waitFor(() => expect(showConfirmMock).toHaveBeenCalledTimes(1))
-    expect(showConfirmMock.mock.calls[0][0].message).toContain('读写与配置访问权限')
+    expect(showConfirmMock).toHaveBeenCalledWith(expect.objectContaining({
+      title: '将对话移至项目？',
+      message: '确认将「Loose chat」从「未关联项目」移至项目「TargetProject」？（c:/targetproject，共 1 个来源文件夹）',
+    }))
     expect(sendClientCommandAwaitResult).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'conversation.project.set' }), expect.anything(), expect.anything())
 
     // Confirm -> sends conversation.project.set
