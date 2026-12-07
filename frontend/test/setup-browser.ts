@@ -168,6 +168,9 @@ beforeEach(async () => {
   });
 });
 afterEach(async () => {
+  // IndexedDB completes on native macrotasks; component fake clocks must not
+  // stall draft persistence before their own cleanup hook gets to run.
+  vi.useRealTimers();
   if (typeof window !== "undefined" && (window as Window & { __zustandStore?: unknown }).__zustandStore) {
     const { waitComposerDraftRecovery, waitEditorDraftRecovery } = await import("../src.v2/stores");
     await Promise.all([waitComposerDraftRecovery(), waitEditorDraftRecovery()]);
