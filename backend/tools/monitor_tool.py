@@ -618,6 +618,87 @@ class WriteStdinTool(MonitorTool):
     display_label = "Write stdin"
     description = "Writes characters to an existing unified exec session and returns recent output."
 
+    def _error_result(self, message: str) -> ToolResult:
+        # RespondToModel carries the handler's text without the legacy prefix.
+        return ToolResult(content=message, is_error=True, status="failed", native_tool_output=message)
+
+    async def _write_stdin(
+        self,
+        manager,
+        command_id,
+        chars,
+        *,
+        conversation_id,
+        close_stdin=False,
+        context,
+        approval_args,
+        wait_ms,
+        cursor=None,
+    ):
+        from backend.terminal.manager import UNIFIED_EXEC_PENDING_MAX_BYTES
+        from backend.tools.command_tool import _native_exec_background_result
+
+        session_id = approval_args.get("session_id", command_id)
+        command = manager.get_status(command_id, conversation_id=conversation_id)
+        if command is None:
+            return self._error_result(
+                f"write_stdin failed: Unknown process id {session_id}"
+            )
+        if chars and chars != "\x03" and not command.tty:
+            return self._error_result(
+                "write_stdin failed: stdin is closed for this session; "
+                "rerun exec_command with tty=true to keep stdin open"
+            )
+        started = time.monotonic()
+        try:
+            written, collected = await manager.write_stdin_consume(
+                command_id,
+                chars,
+                conversation_id=conversation_id,
+                close_stdin=False,
+                context=context,
+                authorize_input=lambda action: self._approve_terminal_input(
+                    action, context, approval_args
+                ),
+                wait_ms=wait_ms,
+                cursor=None,
+                max_chars=UNIFIED_EXEC_PENDING_MAX_BYTES,
+            )
+        except KeyError:
+            return self._error_result(
+                f"write_stdin failed: Unknown process id {session_id}"
+            )
+        except RuntimeError as error:
+            return self._error_result(f"write_stdin failed: {error}")
+        command = manager.get_status(command_id, conversation_id=conversation_id)
+        if command is None:
+            return self._error_result(
+                f"write_stdin failed: Unknown process id {session_id}"
+            )
+        result = _native_exec_background_result(
+            manager,
+            command,
+            collected,
+            wall_time_seconds=round(max(0.0, time.monotonic() - started), 4),
+            max_output_tokens=approval_args.get("max_output_tokens"),
+        )
+        result.runtime_metadata.update(stdin_bytes_written=written, stdin_closed=False)
+        if chars:
+            interaction = {
+                "stdin": chars,
+                "process_id": command_id,
+                "timestamp": int(time.time() * 1000),
+            }
+            history = getattr(command, "terminal_interactions", None)
+            if not isinstance(history, list):
+                history = []
+                command.terminal_interactions = history
+            history.append(interaction)
+            if len(history) > 128:
+                del history[:-128]
+            result.runtime_metadata["terminal_interactions"] = list(history)
+        return result
+
     def get_spec(self):
         from backend.tools.contracts import ToolSpec
 
@@ -693,15 +774,20 @@ class WriteStdinTool(MonitorTool):
         from backend.tools.source_tool_gates import context_unified_exec_enabled
 
         if not context_unified_exec_enabled(context):
-            return self._error_result("Resumable command interaction is disabled by managed requirements.")
+            return self._error_result(
+                "Resumable command interaction is disabled by managed requirements."
+            )
         manager = getattr(context, "background_manager", None) if context else None
         if manager is None:
-            return self._error_result("No background command manager is available in this session.")
+            return self._error_result(
+                "No background command manager is available in this session."
+            )
         conversation_id = context.command_scope_id
         if not conversation_id:
-            return self._error_result("No session or conversation owner is available for command inspection.")
+            return self._error_result(
+                "No session or conversation owner is available for command inspection."
+            )
 
-        started_monotonic = time.monotonic()
         raw_sid = args.get("session_id")
         resolve_fn = getattr(manager, "resolve_command_id", None)
         command_id = (
@@ -710,22 +796,28 @@ class WriteStdinTool(MonitorTool):
             else (str(raw_sid).strip() if raw_sid is not None else None)
         )
         if not command_id:
-            return self._error_result(f"Unified exec session '{raw_sid}' was not found.")
+            return self._error_result(f"write_stdin failed: Unknown process id {raw_sid}")
         chars = str(args.get("chars") or "")
         try:
-            cfg = (
-                getattr(getattr(context, "model_execution", None), "config", None)
-                or getattr(getattr(getattr(context, "run_context", None), "model_execution", None), "config", None)
+            cfg = getattr(
+                getattr(context, "model_execution", None), "config", None
+            ) or getattr(
+                getattr(getattr(context, "run_context", None), "model_execution", None),
+                "config",
+                None,
             )
             cfg_limit = getattr(cfg, "tool_output_token_limit", None)
             effective_cap = (
-                cfg_limit if isinstance(cfg_limit, int) and not isinstance(cfg_limit, bool) and cfg_limit >= 1 else 200_000
+                cfg_limit
+                if isinstance(cfg_limit, int)
+                and not isinstance(cfg_limit, bool)
+                and cfg_limit >= 1
+                else 200_000
             )
-            effective_default = min(DEFAULT_MAX_OUTPUT_TOKENS, effective_cap)
             wait_ms = stdin_wait_ms(args.get("yield_time_ms"), chars=chars, context=context)
             max_output_tokens = parse_max_output_tokens(
                 args.get("max_output_tokens"),
-                default=effective_default,
+                default=None,
                 cap=effective_cap,
             )
         except ValueError as exc:
@@ -734,6 +826,7 @@ class WriteStdinTool(MonitorTool):
         monitor_args: dict[str, Any] = {
             "action": "write_stdin",
             "command_id": command_id,
+            "session_id": raw_sid,
             "chars": chars,
             "yield_time_ms": wait_ms,
             "max_output_tokens": max_output_tokens,
@@ -750,15 +843,21 @@ class WriteStdinTool(MonitorTool):
             cursor=None,
         )
         if not result.is_error:
-            wall_seconds = round(max(0.0, time.monotonic() - started_monotonic), 4)
-            unified = dict(result.runtime_metadata.get("unified_exec_output") or {})
-            unified["wall_time_seconds"] = wall_seconds
-            unified.setdefault("output", str(result.runtime_metadata.get("stdout_preview") or ""))
-            unified.setdefault("chunk_id", uuid.uuid4().hex[:6])
-            result.runtime_metadata["unified_exec_output"] = unified
-            result.runtime_metadata["code_mode_result"] = unified
-            from backend.tools.command_tool import unified_exec_response_text
+            from backend.tools.command_tool import (
+                _native_exec_output_projections,
+                unified_exec_response_text,
+            )
 
+            raw = result.runtime_metadata["unified_exec_raw_output"]
+            unified, code_result, hook_output = _native_exec_output_projections(
+                raw,
+                context,
+                max_output_tokens,
+                omitted_bytes=result.runtime_metadata.get("unified_exec_omitted_bytes", 0),
+            )
+            result.runtime_metadata["unified_exec_output"] = unified
+            result.runtime_metadata["code_mode_result"] = code_result
+            result.runtime_metadata["hook_output"] = hook_output
             result.content = unified_exec_response_text(unified)
             result.native_tool_output = result.content
         return result

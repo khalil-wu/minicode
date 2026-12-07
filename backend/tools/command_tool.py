@@ -104,7 +104,11 @@ def unified_exec_response_text(payload: dict[str, Any]) -> str:
 
 
 def _native_exec_output_projections(
-    payload: dict[str, Any], context: Any, max_output_tokens: int | None,
+    payload: dict[str, Any],
+    context: Any,
+    max_output_tokens: int | None,
+    *,
+    omitted_bytes: int = 0,
 ) -> tuple[dict[str, Any], dict[str, Any], str]:
     """Project one captured stream as ExecCommandToolOutput does in source."""
     import math
@@ -115,25 +119,49 @@ def _native_exec_output_projections(
     execution = getattr(context, "model_execution", None)
     model = getattr(execution, "model_info", None)
     settings = getattr(getattr(execution, "config", None), "llm", None)
-    policy = (getattr(model, "truncation_policy", None) if model is not None
-        else getattr(settings, "truncation_policy", None)) or {"mode": "bytes", "limit": 10000}
+    policy = (
+        getattr(model, "truncation_policy", None)
+        if model is not None
+        else getattr(settings, "truncation_policy", None)
+    ) or {"mode": "bytes", "limit": 10000}
     mode, limit = policy["mode"], policy["limit"]
-    requested = max_output_tokens if max_output_tokens is not None else DEFAULT_MAX_OUTPUT_TOKENS
+    requested = (
+        max_output_tokens
+        if max_output_tokens is not None
+        else DEFAULT_MAX_OUTPUT_TOKENS
+    )
     if requested * 4 < (limit * 4 if mode == "tokens" else limit):
         mode, limit = "tokens", requested
 
     def render(output_mode: str, output_limit: int) -> str:
         budget = output_limit * 4 if output_mode == "tokens" else output_limit
+        if omitted_bytes:
+            marker = f"... {omitted_bytes} bytes omitted ..."
+            truncated = _truncate_text(raw, output_mode, output_limit)
+            notice = "" if marker in truncated else marker + "\n"
+            if len(raw.encode("utf-8")) <= budget:
+                return notice + truncated
+            original_tokens = payload.get(
+                "original_token_count", approx_token_count(raw)
+            )
+            return f"Warning: truncated output (original token count: {original_tokens})\n{notice}\n{truncated}"
         if len(raw.encode("utf-8")) <= budget:
             return raw
         lines = raw.count("\n") + int(bool(raw) and not raw.endswith("\n"))
-        return (f"Warning: truncated output (original token count: {approx_token_count(raw)})\n"
-            f"Total output lines: {lines}\n\n" + _truncate_text(raw, output_mode, output_limit))
+        return (
+            f"Warning: truncated output (original token count: {approx_token_count(raw)})\n"
+            f"Total output lines: {lines}\n\n"
+            + _truncate_text(raw, output_mode, output_limit)
+        )
 
     hook_output = render(mode, limit)
     model_payload = dict(payload)
-    header_bytes = len(unified_exec_response_text({**payload, "output": ""}).encode("utf-8"))
-    policy_bytes = math.ceil(policy["limit"] * 1.2) * (4 if policy["mode"] == "tokens" else 1)
+    header_bytes = len(
+        unified_exec_response_text({**payload, "output": ""}).encode("utf-8")
+    )
+    policy_bytes = math.ceil(policy["limit"] * 1.2) * (
+        4 if policy["mode"] == "tokens" else 1
+    )
     output_budget = max(0, policy_bytes - header_bytes)
     model_output = hook_output
     while len(model_output.encode("utf-8")) > output_budget and limit > 0:
@@ -142,8 +170,130 @@ def _native_exec_output_projections(
         model_output = render(mode, limit)
     model_payload["output"] = model_output
     code_payload = dict(payload)
-    code_payload["output"] = raw if max_output_tokens is None else render("tokens", max_output_tokens)
+    code_payload["output"] = (
+        raw if max_output_tokens is None else render("tokens", max_output_tokens)
+    )
     return model_payload, code_payload, hook_output
+
+
+def _native_exec_background_result(
+    manager, command, chunk, *, wall_time_seconds: float, max_output_tokens: int | None
+) -> ToolResult:
+    """Retain one owned collection before the source's model/hook/code projections."""
+    from backend.terminal.manager import UNIFIED_EXEC_PENDING_MAX_BYTES
+
+    total_bytes = chunk.raw_bytes
+    omitted_bytes = 0
+    raw_text = chunk.text
+    file_collected = False
+    # The manager's consumed cursor freezes this collection. Read its immutable
+    # file range under that receipt, with the same byte cap as HeadTailBuffer.
+    if chunk.output_path and chunk.end_cursor is not None:
+        try:
+            with Path(chunk.output_path).open("rb") as stream:
+                start = max(0, chunk.end_cursor - total_bytes)
+                stream.seek(start)
+                if total_bytes <= UNIFIED_EXEC_PENDING_MAX_BYTES:
+                    raw_text = stream.read(total_bytes).decode(
+                        "utf-8", errors="replace"
+                    )
+                else:
+                    head_budget = UNIFIED_EXEC_PENDING_MAX_BYTES // 2
+                    tail_budget = UNIFIED_EXEC_PENDING_MAX_BYTES - head_budget
+                    head = stream.read(head_budget)
+                    stream.seek(chunk.end_cursor - tail_budget)
+                    tail = stream.read(tail_budget)
+                    omitted_bytes = total_bytes - len(head) - len(tail)
+                    marker = f"\n... {omitted_bytes} bytes omitted ...\n".encode()
+                    raw_text = (head + marker + tail).decode("utf-8", errors="replace")
+                file_collected = True
+        except OSError:
+            # In-memory collections carry the manager's retained head/tail and
+            # the original byte count; neither projection can recover a middle.
+            raw_text = chunk.text
+    if not file_collected:
+        legacy_marker = (
+            f"\n[{chunk.omitted_bytes} bytes omitted; full output retained]\n"
+        )
+        parts = raw_text.split(legacy_marker, 1) if chunk.omitted_bytes else [raw_text]
+        retained = "".join(parts).encode("utf-8")
+        if len(retained) > UNIFIED_EXEC_PENDING_MAX_BYTES or chunk.omitted_bytes:
+            half = UNIFIED_EXEC_PENDING_MAX_BYTES // 2
+            head, tail = (
+                retained[:half],
+                retained[-(UNIFIED_EXEC_PENDING_MAX_BYTES - half) :],
+            )
+            omitted_bytes = max(0, total_bytes - len(head) - len(tail))
+            raw_text = (
+                head + f"\n... {omitted_bytes} bytes omitted ...\n".encode() + tail
+            ).decode("utf-8", errors="replace")
+    payload = {
+        "chunk_id": uuid.uuid4().hex[:6],
+        "wall_time_seconds": wall_time_seconds,
+        "original_token_count": (total_bytes + 3) // 4,
+        "output": raw_text,
+    }
+    if command.status == "running":
+        payload["session_id"] = command.unified_session_id
+    if command.exit_code is not None:
+        payload["exit_code"] = command.exit_code
+    execution_error = (
+        command._lifecycle().error.get("message", "")
+        if command.status == "failed" and not command.command_completed
+        else ""
+    )
+    status = (
+        "timeout"
+        if command._lifecycle().error.get("kind") == "timeout"
+        else "cancelled"
+        if command.status == "cancelled"
+        else "failed"
+        if execution_error
+        else "success"
+    )
+    cleanup_receipt = (
+        {
+            "resource_kind": "command",
+            "resource_id": command.command_id,
+            "reason": command.cleanup_reason,
+            "requested": True,
+            "acknowledged": True,
+            "completed": False,
+            "pending": 1,
+        }
+        if command.cleanup_pending
+        else {}
+    )
+    return ToolResult(
+        content=raw_text,
+        is_error=bool(execution_error),
+        status=status,
+        result_kind="command",
+        cleanup_receipt=cleanup_receipt,
+        display_summary=f"Command running: {command.command_id}"
+        if command.status == "running"
+        else f"Exit code: {command.exit_code}",
+        runtime_metadata={
+            "command_id": command.command_id,
+            "session_id": command.unified_session_id,
+            "process_status": command.status,
+            "exit_code": command.exit_code,
+            "stdout_preview": raw_text,
+            "stderr_preview": "",
+            "execution_error": execution_error,
+            "network_policy_decisions": list(command.network_audit),
+            "command_completed": command.command_completed,
+            "unified_exec_output": payload,
+            "unified_exec_raw_output": payload,
+            "unified_exec_max_output_tokens": max_output_tokens,
+            "unified_exec_omitted_bytes": omitted_bytes,
+            "terminal_hook": manager.terminal_hook_payload(
+                command.command_id,
+                conversation_id=command.conversation_id,
+                output=raw_text,
+            ),
+        },
+    )
 
 
 def _command_timeout(args, context):
@@ -1254,6 +1404,36 @@ class RunCommandTool(BaseTool):
             except asyncio.CancelledError:
                 await background_manager.detach(bg_cmd.command_id, conversation_id=conversation_id)
                 raise
+            if self.name == "exec_command":
+                from backend.terminal.manager import UNIFIED_EXEC_PENDING_MAX_BYTES
+
+                collected = background_manager.consume_output(bg_cmd.command_id,
+                    conversation_id=conversation_id, max_chars=UNIFIED_EXEC_PENDING_MAX_BYTES)
+                if collected is None:
+                    return self._error_result(f"Unknown process id {bg_cmd.unified_session_id}")
+                result = _native_exec_background_result(background_manager, bg_cmd, collected,
+                    wall_time_seconds=round(max(0.0, time.monotonic() - started_monotonic), 4)
+                        if started_monotonic is not None else 0.0,
+                    max_output_tokens=max_output_tokens)
+                if bg_cmd.status == "failed" and not bg_cmd.cleanup_pending and bg_cmd.lifecycle.error.get("kind") != "timeout":
+                    from backend.agent.tool_orchestrator import (
+                        extract_network_policy_decision,
+                    )
+
+                    sandbox_active = capability.filesystem_isolated or capability.network_isolated
+                    hint = command_sandbox_recovery_hint(bg_cmd.output, bg_cmd.exit_code,
+                        sandbox_active=sandbox_active, escalated=escalated,
+                        allow_unsandboxed=policy.allow_unsandboxed_commands)
+                    net_decision = extract_network_policy_decision(getattr(bg_cmd, "network_audit", ()))
+                    if sandbox_active and not escalated and (bool(hint) or net_decision is not None):
+                        result.runtime_metadata["sandbox_denied"] = {
+                            "denied": True, "sandbox_active": sandbox_active, "escalated": escalated,
+                            "allow_unsandboxed": policy.allow_unsandboxed_commands,
+                            "network_policy_decision": net_decision,
+                            "output_excerpt": str(bg_cmd.output or "")[:2000], "exit_code": bg_cmd.exit_code,
+                            "sandbox_unavailable": False,
+                        }
+                return result
             snapshot_args: dict[str, Any] = {"output_mode": "head_tail", "max_chars": max_chars}
             if max_output_tokens is not None:
                 snapshot_args["max_output_tokens"] = max_output_tokens
@@ -1932,7 +2112,8 @@ class ExecCommandTool(RunCommandTool):
                 raw = result.runtime_metadata.get("unified_exec_raw_output")
                 if isinstance(raw, dict):
                     unified, code_result, hook_output = _native_exec_output_projections(
-                        raw, context, result.runtime_metadata.get("unified_exec_max_output_tokens"))
+                        raw, context, result.runtime_metadata.get("unified_exec_max_output_tokens"),
+                        omitted_bytes=result.runtime_metadata.get("unified_exec_omitted_bytes", 0))
                     result.runtime_metadata["hook_output"] = hook_output
                 elif args.get("max_output_tokens") is None and isinstance(unified.get("output"), str):
                     out_text, orig_tokens, truncated = truncate_output_to_token_budget(
