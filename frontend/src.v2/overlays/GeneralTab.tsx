@@ -250,6 +250,7 @@ const DesktopGeneralPreferences = ({ active, onOpenLicenses }: { active: boolean
   const { t, locale, formatMessage, formatRichMessage } = useI18n();
   const { preferences, error, loading, update, pendingKeys, retry } = useDesktopPreferences();
   const confirmClosePending = Boolean(pendingKeys?.has("confirmBeforeClose"));
+  const [confirmCloseFailed, setConfirmCloseFailed] = useState(false);
   const languagePicker = useMemo(() => {
     const choices = getLanguageChoices(locale).map(choice => ({ ...choice, id: choice.locale }));
     return { choices, search: {
@@ -279,7 +280,7 @@ const DesktopGeneralPreferences = ({ active, onOpenLicenses }: { active: boolean
           event.preventDefault(); void import("../lib/open-preferred-target").then(({ openPreferredWebLink }) => openPreferredWebLink(PERMISSIONS_LEARN_MORE_URL));
         }}>{chunks}</a>,
       })}>
-        <button type="button" className="settings-toggle" role="switch" aria-label={formatMessage({ id: "settings.agent.permissionsMode.fullAccess.title" })} aria-checked={preferences.showFullAccess} data-active={preferences.showFullAccess}
+        <button type="button" className="settings-toggle" role="switch" aria-label={formatMessage({ id: "settings.agent.permissionsMode.fullAccess.toggle" })} aria-checked={preferences.showFullAccess} data-active={preferences.showFullAccess}
           onClick={() => preferences.showFullAccess ? void update({ showFullAccess: false }) : setFullAccessConfirmation(true)}><span /></button>
       </SettingsRow>
     </SettingsGroup>
@@ -324,15 +325,22 @@ const DesktopGeneralPreferences = ({ active, onOpenLicenses }: { active: boolean
         </SelectMenu>
       </SettingsRow>
       {desktop()!.platformInfo.platform === "darwin" && <SettingsRow title={formatMessage({ id: "settings.general.macMenuBar.label" })} description={formatMessage({ id: "settings.general.macMenuBar.description" }, { appName: "MiniCode" })}>
-        <button type="button" className="settings-toggle" role="switch" aria-label={formatMessage({ id: "settings.general.macMenuBar.label" })}
+        <button type="button" className="settings-toggle" role="switch" aria-label={formatMessage({ id: "settings.general.macMenuBar.ariaLabel" }, { appName: "MiniCode" })}
           aria-checked={preferences.macMenuBarEnabled} data-active={preferences.macMenuBarEnabled}
-          onClick={() => void update({ macMenuBarEnabled: !preferences.macMenuBarEnabled })}><span /></button>
+          onClick={() => void update({ macMenuBarEnabled: !preferences.macMenuBarEnabled }, { silent: true }).then(saved => {
+            if (saved === false) pushToast(formatMessage({ id: "settings.general.macMenuBar.saveError" }), "error");
+          })}><span /></button>
       </SettingsRow>}
-      <SettingsRow title={formatMessage({ id: "settings.general.confirmBeforeClose.label" })} description={preferences.confirmBeforeClose === "keyboardOnly" ? t("当关闭标签页快捷键将关闭窗口时提醒。") : desktop()?.platformInfo.platform === "darwin" ? t("选择何时在关闭窗口前提醒；关闭按钮仅在始终确认时提醒。") : t("选择何时在关闭窗口前提醒；Alt+F4 和关闭按钮仅在始终确认时提醒。")}>
-        <SelectMenu ariaLabel={formatMessage({ id: "settings.general.confirmBeforeClose.label" })} className="settings-select settings-select-regular" align="end" disabled={!active || confirmClosePending} value={preferences.confirmBeforeClose} onValueChange={(value) => {
-          if (!confirmClosePending) void update({ confirmBeforeClose: value as typeof preferences.confirmBeforeClose });
+      <SettingsRow title={formatMessage({ id: "settings.general.confirmBeforeClose.label" })} description={confirmCloseFailed
+        ? <span className="settings-inline-error" role="alert">{formatMessage({ id: "settings.general.confirmBeforeClose.error" })}</span>
+        : formatMessage({ id: preferences.confirmBeforeClose === "keyboardOnly" ? "settings.general.confirmBeforeClose.shortcutDescription" : "settings.general.confirmBeforeClose.description" })}>
+        <SelectMenu ariaLabel={formatMessage({ id: "settings.general.confirmBeforeClose.label" })} className="settings-select settings-select-regular" align="end" disabled={!active || confirmClosePending} value={preferences.confirmBeforeClose} onValueChange={async (value) => {
+          if (confirmClosePending) return;
+          setConfirmCloseFailed(false);
+          const saved = await update({ confirmBeforeClose: value as typeof preferences.confirmBeforeClose }, { silent: true });
+          if (saved === false) setConfirmCloseFailed(true);
         }}>
-          <option value="never">{t("从不")}</option><option value="keyboardOnly">{t("仅关闭快捷键")}</option><option value="always">{t("始终")}</option>
+          <option value="never">{formatMessage({ id: "settings.general.confirmBeforeClose.never" })}</option><option value="keyboardOnly">{formatMessage({ id: "settings.general.confirmBeforeClose.keyboardOnly" })}</option><option value="always">{formatMessage({ id: "settings.general.confirmBeforeClose.always" })}</option>
         </SelectMenu>
       </SettingsRow>
       <SettingsRow title={formatMessage({ id: "settings.general.defaultWorkspaceFullView.label" })} description={formatMessage({ id: "settings.general.defaultWorkspaceFullView.description" })}>

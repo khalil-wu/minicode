@@ -1126,5 +1126,13 @@
   "settings.agent.permissionsMode.fullAccess.confirm.body": "选中后，ChatGPT 可以访问互联网，并在无需请求批准的情况下读取和编辑文件，包括执行可能具有破坏性的命令",
   "settings.agent.permissionsMode.fullAccess.confirm.availabilityDescription": "开启后会将“完整访问权限”添加到权限菜单中，但不会开启“完整访问权限”。<a>了解更多</a>",
   "settings.agent.permissionsMode.fullAccess.confirm.cancel": "取消",
-  "settings.agent.permissionsMode.fullAccess.confirm.confirm": "确认"
+  "settings.agent.permissionsMode.fullAccess.confirm.confirm": "确认",
+  "settings.agent.permissionsMode.fullAccess.toggle": "在编写器中显示完整访问权限",
+  "settings.general.confirmBeforeClose.always": "始终",
+  "settings.general.confirmBeforeClose.description": "选择何时在关闭窗口前显示警告。只有设置为“始终”时，按 Alt+F4 或点击关闭按钮才会显示警告。",
+  "settings.general.confirmBeforeClose.error": "无法保存窗口关闭偏好设置",
+  "settings.general.confirmBeforeClose.never": "从不",
+  "settings.general.confirmBeforeClose.shortcutDescription": "当按下关闭标签页快捷键会关闭窗口时显示警告",
+  "settings.general.macMenuBar.ariaLabel": "在菜单栏中显示 {appName}",
+  "settings.general.macMenuBar.saveError": "未能保存菜单栏偏好设置"
 }

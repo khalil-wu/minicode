@@ -95,14 +95,14 @@ it("retires unconfirmed Full Access availability when leaving General without ch
   native.preferences = { ...native.preferences!, showFullAccess: false };
   const view = render(<GeneralTab active />);
   await act(async () => {});
-  fireEvent.click(screen.getByRole("switch", { name: "完整访问权限" }));
+  fireEvent.click(screen.getByRole("switch", { name: "在编写器中显示完整访问权限" }));
   expect(screen.getByRole("dialog", { name: "要启用完整访问权限吗？" })).toBeTruthy();
   view.rerender(<GeneralTab active={false} />);
   expect(screen.queryByRole("dialog")).toBeNull();
   view.rerender(<GeneralTab active />);
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(native.update).not.toHaveBeenCalled();
-  expect(screen.getByRole("switch", { name: "完整访问权限" }).getAttribute("aria-checked")).toBe("false");
+  expect(screen.getByRole("switch", { name: "在编写器中显示完整访问权限" }).getAttribute("aria-checked")).toBe("false");
   expect(useAppStore.getState()).toMatchObject({ permissionMode: "confirm", draft: "ORIGINAL UNSENT DRAFT" });
 });
 
@@ -291,7 +291,7 @@ it("selects Source's multiline Enter mode and displays the committed preference 
 it("confirms only Full access visibility and leaves cancellation, the active permission mode, and drafts intact", () => {
   native.preferences = { ...native.preferences!, showFullAccess: false, urlOpenTarget: "in-app-browser" };
   render(<GeneralTab />);
-  const toggle = screen.getByRole("switch", { name: "完整访问权限" });
+  const toggle = screen.getByRole("switch", { name: "在编写器中显示完整访问权限" });
   fireEvent.click(toggle);
   let dialog = screen.getByRole("dialog", { name: "要启用完整访问权限吗？" });
   expect(native.update).not.toHaveBeenCalled();
@@ -321,7 +321,7 @@ it("hides Full access immediately without a confirmation or changing the mandato
   const mandatory = screen.getByRole("switch", { name: "默认权限始终显示" }) as HTMLButtonElement;
   expect(mandatory.disabled).toBe(true);
   expect(mandatory.getAttribute("aria-checked")).toBe("true");
-  fireEvent.click(screen.getByRole("switch", { name: "完整访问权限" }));
+  fireEvent.click(screen.getByRole("switch", { name: "在编写器中显示完整访问权限" }));
   expect(native.update).toHaveBeenCalledExactlyOnceWith({ showFullAccess: false });
   expect(screen.queryByRole("dialog")).toBeNull();
 });

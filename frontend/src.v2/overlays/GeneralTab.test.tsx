@@ -54,7 +54,7 @@ it("keeps unrelated settings usable while application discovery is loading or fa
   fixture.targets = null;
   const view = render(<GeneralTab />);
   expect(screen.getByRole("button", { name: /^默认文件打开位置，当前：/ })).toHaveProperty("disabled", true);
-  fireEvent.click(screen.getByRole("switch", { name: "完整访问权限" }));
+  fireEvent.click(screen.getByRole("switch", { name: "在编写器中显示完整访问权限" }));
   expect(fixture.update).toHaveBeenLastCalledWith({ showFullAccess: false });
   fixture.targetsError = "Actual application discovery error";
   view.rerender(<GeneralTab />);
@@ -82,12 +82,12 @@ it("keeps the conditional directory Reset without changing stored terminal prefe
 it("renders native task power on supported platforms and menu bar availability only on macOS", () => {
   fixture.platform = "darwin";
   const view = render(<GeneralTab />);
-  fireEvent.click(screen.getByRole("switch", { name: "在菜单栏中显示" }));
+  fireEvent.click(screen.getByRole("switch", { name: "在菜单栏中显示 MiniCode" }));
   fireEvent.click(screen.getByRole("switch", { name: "运行时防止系统休眠" }));
-  expect(fixture.update.mock.calls).toEqual([[{ macMenuBarEnabled: false }], [{ preventSleepWhileRunning: true }]]);
+  expect(fixture.update.mock.calls).toEqual([[{ macMenuBarEnabled: false }, { silent: true }], [{ preventSleepWhileRunning: true }]]);
   fixture.platform = "win32";
   view.rerender(<GeneralTab />);
-  expect(screen.queryByRole("switch", { name: "在菜单栏中显示" })).toBeNull();
+  expect(screen.queryByRole("switch", { name: "在菜单栏中显示 MiniCode" })).toBeNull();
   expect(screen.queryByRole("switch", { name: "运行时防止系统休眠" })).toBeNull();
   expect(useAppStore.getState().draft).toBe("Original unsent draft");
 });

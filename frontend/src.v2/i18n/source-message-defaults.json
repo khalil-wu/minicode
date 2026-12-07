@@ -1126,5 +1126,13 @@
   "settings.agent.permissionsMode.fullAccess.confirm.body": "When selected, ChatGPT can access the internet and read and edit files without asking for approval — including potentially destructive commands",
   "settings.agent.permissionsMode.fullAccess.confirm.availabilityDescription": "Turning this on adds Full Access to the permissions menu. It does not turn Full Access on. <a>Learn more</a>",
   "settings.agent.permissionsMode.fullAccess.confirm.cancel": "Cancel",
-  "settings.agent.permissionsMode.fullAccess.confirm.confirm": "Confirm"
+  "settings.agent.permissionsMode.fullAccess.confirm.confirm": "Confirm",
+  "settings.agent.permissionsMode.fullAccess.toggle": "Show Full access in the composer",
+  "settings.general.confirmBeforeClose.always": "Always",
+  "settings.general.confirmBeforeClose.description": "Choose when to warn before closing a window. Alt+F4 and the close button warn only with Always",
+  "settings.general.confirmBeforeClose.error": "Could not save window close preference",
+  "settings.general.confirmBeforeClose.never": "Never",
+  "settings.general.confirmBeforeClose.shortcutDescription": "Warn when a tab-close shortcut would close the window",
+  "settings.general.macMenuBar.ariaLabel": "Show {appName} in the menu bar",
+  "settings.general.macMenuBar.saveError": "Could not save menu bar preference"
 }

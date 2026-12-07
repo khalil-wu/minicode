@@ -19,7 +19,7 @@ vi.mock("./ToastContainer", () => ({ pushToast: vi.fn() }));
 
 // General, SelectMenu, the preference owner and locale resolution stay real;
 // the desktop API is the controlled boundary of this component integration.
-function bindDesktopLanguage(systemLocale = "en-US") {
+function bindDesktopLanguage(systemLocale = "en-US", platform = "linux") {
   const initial: DesktopPreferences = {
     ...dictationPreferencesOf(defaultWorkbenchPreferences),
     defaultTaskDirectory: "/projects/tasks", taskDirectoryOverride: null,
@@ -47,7 +47,7 @@ function bindDesktopLanguage(systemLocale = "en-US") {
     return () => { listeners.delete(listener); };
   });
   window.__MINICODE_RUNTIME__ = { desktop: {
-    platformInfo: { isDesktop: true, platform: "linux" },
+    platformInfo: { isDesktop: true, platform },
     preferences: { get, set, onChanged,
       getTargets: async () => ({ fileOpenTargets: [{ id: "minicode", label: "MiniCode", kind: "editor" }], terminalShellTargets: [] }),
       getStartupStatus: async () => false,
@@ -186,6 +186,61 @@ it("disables confetti and confirm-before-close controls while their preference p
   });
   expect(confirmTrigger.disabled).toBe(false);
   expect(screen.getByRole("button", { name: "关闭窗口前确认，当前：始终" })).toBe(confirmTrigger);
+});
+
+it.each(["linux", "darwin"])("uses native close descriptions, inline failure and retry for %s without changing the draft", async platform => {
+  const native = bindDesktopLanguage("en-US", platform);
+  const { pushToast } = await import("./ToastContainer");
+  vi.mocked(pushToast).mockClear();
+  const view = render(<DesktopLanguageProvider><GeneralTab /></DesktopLanguageProvider>);
+  const trigger = await screen.findByRole("button", { name: /^关闭窗口前确认，当前：/ }) as HTMLButtonElement;
+  const row = trigger.closest(".settings-row")! as HTMLElement;
+  const group = view.container.querySelector(".settings-general-groups");
+  expect(within(row).getByText("当按下关闭标签页快捷键会关闭窗口时显示警告")).toBeTruthy();
+
+  let reject!: (reason: Error) => void;
+  native.set.mockImplementationOnce(() => new Promise<DesktopPreferences>((_resolve, fail) => { reject = fail; }));
+  fireEvent.click(trigger);
+  expect(screen.getAllByRole("option").map(option => option.textContent)).toEqual(["从不", "仅在使用“关闭”快捷键时", "始终"]);
+  fireEvent.click(screen.getByRole("option", { name: "始终" }));
+  expect(trigger.disabled).toBe(true);
+  expect(native.set).toHaveBeenCalledExactlyOnceWith({ confirmBeforeClose: "always" });
+  fireEvent.click(trigger);
+  expect(screen.queryByRole("listbox")).toBeNull();
+  await act(async () => reject(new Error("Host save failure")));
+  expect(trigger.disabled).toBe(false);
+  expect(within(row).getByRole("alert").textContent).toBe("无法保存窗口关闭偏好设置");
+  expect(trigger.textContent).toBe("仅在使用“关闭”快捷键时");
+  expect(pushToast).not.toHaveBeenCalled();
+  expect(screen.queryByText("Host save failure")).toBeNull();
+
+  let resolve!: (value: DesktopPreferences) => void;
+  native.set.mockImplementationOnce(() => new Promise<DesktopPreferences>(done => { resolve = done; }));
+  fireEvent.click(trigger);
+  fireEvent.click(screen.getByRole("option", { name: "始终" }));
+  expect(within(row).queryByRole("alert")).toBeNull();
+  expect(trigger.disabled).toBe(true);
+  await act(async () => resolve({ ...native.initial, confirmBeforeClose: "always" }));
+  expect(trigger.disabled).toBe(false);
+  expect(within(row).getByText("选择何时在关闭窗口前显示警告。只有设置为“始终”时，按 Alt+F4 或点击关闭按钮才会显示警告。")).toBeTruthy();
+  expect(trigger.textContent).toBe("始终");
+  expect(view.container.querySelector(".settings-general-groups")).toBe(group);
+  expect(useAppStore.getState()).toMatchObject({ draft: "原始未发送草稿 $skill @文件", sendShortcut: "enter", followUpBehavior: "queue" });
+});
+
+it("uses the native macOS menu-bar aria label and save-error message while retaining the committed preference", async () => {
+  const native = bindDesktopLanguage("en-US", "darwin");
+  const { pushToast } = await import("./ToastContainer");
+  vi.mocked(pushToast).mockClear();
+  render(<DesktopLanguageProvider><GeneralTab /></DesktopLanguageProvider>);
+  const toggle = await screen.findByRole("switch", { name: "在菜单栏中显示 MiniCode" });
+  native.set.mockRejectedValueOnce(new Error("Host menu-bar write failure"));
+  fireEvent.click(toggle);
+  expect(native.set).toHaveBeenCalledExactlyOnceWith({ macMenuBarEnabled: false });
+  await waitFor(() => expect(pushToast).toHaveBeenCalledExactlyOnceWith("未能保存菜单栏偏好设置", "error"));
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(useAppStore.getState().draft).toBe("原始未发送草稿 $skill @文件");
 });
 
 
