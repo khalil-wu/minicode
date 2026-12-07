@@ -402,12 +402,13 @@ it("shows actual configuration diagnostics and keeps each workspace's warning co
   expect(useAppStore.getState().draft).toBe("Unsent chat");
 });
 
-it("does not invent workspace-bundle repair controls without an installed runtime producer", async () => {
+it("keeps workspace bundle controls absent without a runtime that can diagnose or reinstall the bundle", async () => {
   mocks.fetch.mockImplementation(async () => Response.json(snapshot()));
   render(<ConfigTab active />); await ready();
-  expect(screen.queryByRole("button", { name: "诊断" })).toBeNull();
-  expect(screen.queryByRole("button", { name: "重新安装" })).toBeNull();
-  expect(screen.queryByRole("switch", { name: /依赖项/ })).toBeNull();
+  expect(screen.queryByTestId("config-workspace-tools")).toBeNull();
+  expect(screen.queryByRole("button", { name: /^(诊断|检查工具|重装工具|重新安装)$/ })).toBeNull();
+  expect(screen.queryByRole("switch", { name: /依赖项|启用工作区工具/ })).toBeNull();
+  expect(mocks.fetch.mock.calls.every(([url]) => new URL(String(url)).pathname === "/api/settings/agent-config")).toBe(true);
 });
 
 it("uses the shared remote settings host with null cwd across local workspace changes and opens that host's scope", async () => {
@@ -551,89 +552,36 @@ it("renders separate Agent configuration scope/file rows above Agent defaults", 
   expect(screen.getByRole("button", { name: "打开" })).toHaveProperty("disabled", true);
 });
 
-it("SETTINGS-09 & W8FE1-13: surfaces structured config diagnostics with sandbox table guidance, persists real feature flags & workbenchPreferences with zero orphan events", async () => {
-  const orphanSpy = vi.fn();
-  window.addEventListener("settings:agent-local-prefs-changed", orphanSpy);
-  const featureFlagWrites: Array<Record<string, unknown>> = [];
+it("opens structured configuration diagnostics at their real location and leaves unrelated local preferences unchanged", async () => {
+  const openPreferredPath = vi.fn(async () => {});
+  mocks.native = { openPreferredPath };
+  const preferences = { ...useAppStore.getState().workbenchPreferences };
   const config = {
     ...snapshot(),
-    diagnostics: [
-      {
-        path: "C:/user/.codex/config.toml",
-        line: 14,
-        column: 1,
-        summary: "sandbox_workspace_write must be a table",
-        key: "sandbox_workspace_write",
-        severity: "error" as const,
-      },
-    ],
+    diagnostics: [{
+      path: "C:/user/.codex/config.toml", line: 14, column: 1,
+      summary: "sandbox_workspace_write must be a table",
+      key: "sandbox_workspace_write", severity: "error" as const,
+    }],
   };
-  useAppStore.getState().setWorkbenchPreferences({
-    showCustomPermissions: false,
-    agentContextWindowOverride: null,
-    agentAutoCompactLimitOverride: null,
-  });
-  mocks.fetch.mockImplementation(async (input, init) => {
-    const url = String(input);
-    if (url.includes("/api/settings/feature-flags") && init?.method === "PUT") {
-      const body = JSON.parse(String(init.body)) as { flags: Record<string, boolean> };
-      featureFlagWrites.push(body.flags);
-      const effective = Object.fromEntries(
-        Object.entries(body.flags).map(([k, v]) => [k, { enabled: v }]),
-      );
-      return Response.json({ flags: [], overrides: body.flags, effective });
-    }
-    if (url.includes("/api/doctor/report")) return Response.json({ checks: [{ name: "git", status: "ok" }] });
-    if (url.includes("/api/plugins/runtime/refresh")) return Response.json({ runtime_refresh: { ok: true } });
-    return Response.json(config);
-  });
-  try {
-    render(<ConfigTab active />);
-    await ready();
+  mocks.fetch.mockImplementation(async () => Response.json(config));
+  render(<ConfigTab active />);
+  await ready();
 
-    const diagList = screen.getByTestId("config-diagnostics-list");
-    expect(diagList.textContent).toContain("C:/user/.codex/config.toml");
-    expect(diagList.textContent).toContain("14");
-    expect(screen.getByTestId("config-sandbox-table-guidance")).toBeTruthy();
+  const diagList = screen.getByTestId("config-diagnostics-list");
+  expect(diagList.textContent).toContain("C:/user/.codex/config.toml");
+  expect(diagList.textContent).toContain("(14, 1)");
+  const guidance = screen.getByTestId("config-sandbox-table-guidance");
+  expect(guidance.textContent).toContain("[sandbox_workspace_write]");
+  expect(guidance.textContent).toContain("network_access = true");
+  fireEvent.click(within(diagList).getByRole("button", { name: "打开文件" }));
+  expect(openPreferredPath).toHaveBeenCalledWith("C:/user/.codex/config.toml", 14);
+  fireEvent.click(within(guidance).getByRole("button", { name: "打开配置文件" }));
+  await waitFor(() => expect(mocks.open).toHaveBeenCalledWith({ kind: "config", hostId: "local", workspaceRoot: "C:/A", scopeId: "user" }));
 
-    const customPermToggle = screen.getByTestId("config-custom-permissions-toggle");
-    const questionsToggle = screen.getByTestId("config-questions-outside-plan-toggle");
-    const toolsToggle = screen.getByTestId("config-workspace-tools-toggle");
-    expect(customPermToggle.getAttribute("aria-checked")).toBe("false");
-    fireEvent.click(customPermToggle);
-    expect(customPermToggle.getAttribute("aria-checked")).toBe("true");
-    expect(useAppStore.getState().workbenchPreferences.showCustomPermissions).toBe(true);
-
-    // default_mode_request_user_input defaults to false (backend/feature_flags.py:34) and writes to PUT /api/settings/feature-flags
-    expect(questionsToggle.getAttribute("aria-checked")).toBe("false");
-    fireEvent.click(questionsToggle);
-    await waitFor(() => expect(featureFlagWrites).toContainEqual({ default_mode_request_user_input: true }));
-    expect(questionsToggle.getAttribute("aria-checked")).toBe("true");
-
-    // stable_environment_tools writes to PUT /api/settings/feature-flags
-    fireEvent.click(toolsToggle);
-    await waitFor(() => expect(featureFlagWrites).toContainEqual({ stable_environment_tools: true }));
-
-    // Token limits persist to workbenchPreferences
-    const windowInput = screen.getByLabelText("模型上下文窗口上限");
-    fireEvent.change(windowInput, { target: { value: "65536" } });
-    fireEvent.blur(windowInput);
-    expect(useAppStore.getState().workbenchPreferences.agentContextWindowOverride).toBe(65536);
-
-    expect(screen.getByTestId("config-workspace-tools")).toBeTruthy();
-    expect(screen.getByTestId("config-token-limits")).toBeTruthy();
-    fireEvent.click(screen.getByTestId("config-check-tools-btn"));
-    await waitFor(() => expect(mocks.fetch.mock.calls.some(([url]) => String(url).includes("/api/doctor/report"))).toBe(true));
-
-    expect(orphanSpy).not.toHaveBeenCalled();
-  } finally {
-    window.removeEventListener("settings:agent-local-prefs-changed", orphanSpy);
-    useAppStore.getState().setWorkbenchPreferences({
-      showCustomPermissions: false,
-      agentContextWindowOverride: null,
-      agentAutoCompactLimitOverride: null,
-    });
-  }
+  expect(useAppStore.getState().workbenchPreferences).toEqual(preferences);
+  expect(useAppStore.getState().draft).toBe("Unsent chat");
+  expect(mocks.fetch.mock.calls.some(([, init]) => init?.method === "PUT" || init?.method === "POST")).toBe(false);
 });
 
 it("W15A-HOLD-01: matches backend 409 inline_sandbox_table error message and renders sandbox guidance", async () => {
@@ -656,7 +604,7 @@ it("W15A-HOLD-01: matches backend 409 inline_sandbox_table error message and ren
   render(<ConfigTab active />);
   await ready();
   expect(screen.queryByTestId("config-sandbox-table-guidance")).toBeNull();
-  fireEvent.click(screen.getByRole("switch", { name: "允许网络访问" }));
+  choose("沙箱设置", "只读");
   await waitFor(() => expect(screen.getByTestId("config-sandbox-table-guidance")).toBeTruthy());
   expect(screen.getByText(/inline sandbox table/i)).toBeTruthy();
 });

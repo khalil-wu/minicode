@@ -266,7 +266,7 @@ describe("Code main chat visibility across the real shell", () => {
     render(<WorkbenchShell />);
     const input = await screen.findByRole("textbox", { name: "Retained editor buffer" });
     expectChatVisible(true);
-    fireEvent.click(screen.getByRole("button", { name: "打开左侧栏" }));
+    fireEvent.click(screen.getByRole("button", { name: "切换主侧栏" }));
     expect(useAppStore.getState().editorExplorerOpen).toBe(true);
     dimensions(1114, 742, 0);
     expectChatVisible(false);

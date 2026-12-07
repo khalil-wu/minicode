@@ -629,18 +629,24 @@ describe("PluginsTab loading", () => {
     expect(useAppStore.getState().settingsTab).toBe("connectors");
   });
 
-  it("keeps a declared MCP component unknown until its actual status is received", async () => {
-    useAppStore.setState({ mcpServers: [{ name: "later-server", status: "connected", tools: 1 }] });
-    const plugin = { id: "pending@local", name: "pending", path: "C:/plugins/pending", enabled: true, mcp_server_count: 1, mcp_server_names: ["later-server"] };
+  it.each(["later-server", "cua_repl"])("keeps declared MCP component %s unknown until its own status is received", async (serverName) => {
+    desktopFixture.isDesktop = serverName === "cua_repl";
+    useAppStore.setState({ mcpServers: [
+      { name: serverName, status: "connected", tools: 1 },
+      { name: serverName, pluginId: "other@local", pluginServerName: serverName, source: `plugin:other@local:${serverName}`, status: "connected", tools: 1 },
+    ] });
+    const plugin = { id: "pending@local", name: "pending", path: "C:/plugins/pending", enabled: true, mcp_server_count: 1, mcp_server_names: [serverName] };
     vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(new Response(JSON.stringify({ plugins: [plugin], marketplaces: [] }), { status: 200 }))));
     render(<PluginsTab />);
     fireEvent.click(await screen.findByRole("button", { name: "查看插件详情 pending@local" }));
     expect(screen.getByText("组件状态待同步")).toBeTruthy();
-    expect(screen.getByText("later-server · 状态未知（待同步）")).toBeTruthy();
+    expect(screen.getByText(`${serverName} · 状态未知（待同步）`)).toBeTruthy();
     expect(vi.mocked(fetch).mock.calls.some(([, init]) => init?.method === "POST" || init?.method === "PUT")).toBe(false);
-    act(() => useAppStore.setState({ mcpServers: [{ name: "plugin:pending@local:later-server", status: "connected", tools: 1 }] }));
+    act(() => useAppStore.setState({ mcpServers: [serverName === "cua_repl"
+      ? { name: serverName, pluginId: plugin.id, pluginServerName: serverName, status: "connected", tools: 1 }
+      : { name: `plugin:${plugin.id}:${serverName}`, status: "connected", tools: 1 }] }));
     expect(screen.queryByText("组件状态待同步")).toBeNull();
-    expect(screen.getByText("later-server · 已连接")).toBeTruthy();
+    expect(screen.getByText(`${serverName} · 已连接`)).toBeTruthy();
   });
 
   it("loads the current workspace and ignores a late response from the previous workspace", async () => {

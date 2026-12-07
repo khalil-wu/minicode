@@ -8,6 +8,7 @@ import { editorModelUri, setWorkspaceTypeScriptFiles } from "./monacoLanguageSer
 import { retainsWorkspaceBufferEditModel } from "./applyWorkspaceBufferEdits";
 import { installWorkspaceBulkEditUndo } from "./workspaceBulkEditUndo";
 import { editorFileLimitReason } from "../lib/editor-file-policy";
+import { editorTabHasChanges } from "../lib/editor-encoding";
 
 export const isDependencyIndexPath = (path: string) => /(?:^|[/\\])node_modules(?:[/\\]|$)/i.test(path);
 export const isIndexedSource = (file: WorkspaceProjectIndexFile) => (file.kind === "source" || file.kind === "declaration") && !isDependencyIndexPath(file.path);
@@ -175,7 +176,7 @@ export class WorkspaceModelIndex {
           next.delete(key); nextDiskKeys.delete(key);
           issues.push({ path: file.path, message: warning });
           const tab = this.tabFor(file.path);
-          if (tab && tab.content !== tab.original) {
+          if (tab && editorTabHasChanges(tab)) {
             this.store.getState().markTabExternalChanged(tab.path, { workspaceRoot: this.workspaceRoot });
           } else {
             if (tab) this.store.getState().markTabLoaded(tab.path, "", undefined, file.content_hash,
@@ -201,7 +202,7 @@ export class WorkspaceModelIndex {
     for (const file of sources) {
       if (signal.aborted || this.disposed) return issues;
       const tab = this.tabFor(file.path);
-      const dirty = tab && tab.content !== tab.original;
+      const dirty = tab && editorTabHasChanges(tab);
       const deletedOpenBuffer = Boolean(tab && this.deletedOpenBuffers.has(tab.id));
       // Native TS providers already create target models from extraLibs when
       // navigation or a rename touches them. Indexing needs no TextModels.

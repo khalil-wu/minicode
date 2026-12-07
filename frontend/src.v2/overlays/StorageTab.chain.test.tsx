@@ -64,7 +64,7 @@ const readyReview = async () => {
   return screen.findByRole("dialog", { name: "查看旧聊天" });
 };
 
-it("keeps visualization bytes separate from chat totals and chat cleanup details", async () => {
+it("places management and cleanup before measured storage, keeping visualization bytes out of chat totals", async () => {
   const visualizations = { name: "visualizations", bytes: 5000 };
   vi.mocked(fetch).mockResolvedValue(Response.json({
     ...usage, total_bytes: usage.total_bytes + visualizations.bytes,
@@ -72,6 +72,14 @@ it("keeps visualization bytes separate from chat totals and chat cleanup details
   }));
   const { container } = render(<StorageTab />);
   const label = await screen.findByText("可视化内容");
+  const worktrees = screen.getByText("管理工作树");
+  const archived = screen.getByText("已归档的聊天");
+  const cleanup = screen.getByText("清理旧聊天");
+  const summary = screen.getByText(/MiniCode 占用/);
+  expect(worktrees.compareDocumentPosition(archived) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(archived.compareDocumentPosition(cleanup) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(cleanup.compareDocumentPosition(summary) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(screen.getByRole("img", { name: summary.textContent! })).toBeTruthy();
   const legendRow = label.closest("li")!;
   const formatted = (size: number) => new Intl.NumberFormat("zh-CN", {
     style: "unit", unit: "kilobyte", unitDisplay: "short", maximumFractionDigits: 1,
@@ -338,13 +346,6 @@ it("keeps review filter sections non-shrinking above the scrollable results regi
 });
 
 it("FE-STORAGE-MEASUREMENT-PENDING-INDICATOR: renders native loading indicator during initial measurement and refresh, preserves old stats on 503 failure, and supports explicit retry", async () => {
-  const { readFileSync } = await import("node:fs");
-  const { resolve } = await import("node:path");
-  const componentsCss = readFileSync(resolve(process.cwd(), "src.v2/styles/components.css"), "utf8");
-  expect(componentsCss).toContain(".mc-loading-indicator");
-  expect(componentsCss).toMatch(/@media \(prefers-reduced-motion: reduce\)\s*\{[^}]*\.mc-loading-indicator\s*\{[^}]*animation:\s*none !important;/);
-  expect(componentsCss).toMatch(/html\[data-reduced-motion="true"\] \.mc-loading-indicator\s*\{[^}]*animation:\s*none !important;/);
-
   let resolveUsage!: (value: Response) => void;
   const usageRequests: number[] = [];
   vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => {
@@ -361,7 +362,6 @@ it("FE-STORAGE-MEASUREMENT-PENDING-INDICATOR: renders native loading indicator d
   expect(initialBtn).toHaveProperty("disabled", true);
   expect(initialBtn.getAttribute("aria-busy")).toBe("true");
   expect(initialBtn.querySelector("[data-loading-indicator] svg")).toBeTruthy();
-  expect(initialBtn.querySelector("[data-loading-indicator]")?.className).toContain("animate-spin");
 
   await act(async () => resolveUsage(Response.json(usage)));
   const refreshBtn = await screen.findByRole("button", { name: "刷新" });

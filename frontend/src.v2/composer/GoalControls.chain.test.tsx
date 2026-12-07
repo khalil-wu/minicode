@@ -808,8 +808,10 @@ it("FE8-08: renders GoalPanel loadError with working Retry button and prompts be
   );
   expect(sendSpy).toHaveBeenCalledTimes(1);
 
+  // The first accepted send started a turn. Finish that fixture turn before sending a new ordinary message.
+  expect(useAppStore.getState().isStreaming).toBe(true);
   // Changing goal status to blocked re-enables confirmation; confirming resumes the goal.
-  useAppStore.setState({ activeGoal: { text: refObjective, status: "blocked" } });
+  useAppStore.setState({ activeGoal: { text: refObjective, status: "blocked" }, isStreaming: false, activeTurnId: undefined });
   vi.mocked(showConfirm).mockResolvedValueOnce(true);
   await sendChatMessage({
     conversationId: owner,
@@ -821,4 +823,6 @@ it("FE8-08: renders GoalPanel loadError with working Retry button and prompts be
     expect.objectContaining({ type: "conversation.goal.set", conversation_id: owner, action: "resume" }),
     "goal",
   );
+  expect(sendSpy).toHaveBeenCalledTimes(2);
+  expect(useAppStore.getState().activeGoal?.status).toBe("active");
 });
