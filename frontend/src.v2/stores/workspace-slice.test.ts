@@ -147,7 +147,8 @@ describe("workspace-slice parity (PERF-04 & W10CHK-08)", () => {
     expect(next.terminalSnapshots["term-conv-old-1"]).toBeDefined();
 
     // Oldest conv-old-0 was evicted: unsent draft preserved, but heavy terminalSessions/snapshots/agent/diff/feedback/browserRoot evicted.
-    expect(evicted).toContain("conv-old-0");
+    // The installed subscriber may have already pruned this owner during setState.
+    expect(next.turnDiffs["conv-old-0"]).toBeUndefined();
     expect(next.conversationWorkbenchStates["conv-old-0"]?.draft).toBe("unsent important draft");
     expect(next.conversationWorkbenchStates["conv-old-0"]?.terminalSessions).toEqual([]);
     expect(next.conversationWorkbenchStates["conv-old-0"]?.activeTerminalSessionId).toBeNull();
