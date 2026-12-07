@@ -12,6 +12,9 @@ import { defaultWorkbenchPreferences } from "../lib/workbench-preferences";
 import { pushToast } from "./ToastContainer";
 import CodeThemeHighlighter from "../chat/messages/CodeThemeHighlighter";
 import { MarkdownRenderer } from "../chat/messages/MarkdownRenderer";
+import { createRef } from "react";
+import { RichComposerEditor, type RichComposerInputHandle } from "../composer/RichComposerEditor";
+import { useDesktopBehaviorPreferences } from "../hooks/useDesktopBehaviorPreferences";
 
 vi.hoisted(() => Object.defineProperty(globalThis, "matchMedia", { writable: true,
   value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) }));
@@ -29,7 +32,7 @@ beforeEach(() => {
   useAppStore.setState({ ...readAppearancePreferences(), appearanceColors: emptyAppearanceColors(), appearanceThemes: emptyAppearanceThemes() });
   useAppStore.getState().setThemeMode("dark");
 });
-afterEach(() => { cleanup(); localStorage.clear(); removeTokens(); native.api = undefined; vi.restoreAllMocks(); vi.clearAllMocks(); });
+afterEach(() => { cleanup(); localStorage.clear(); removeTokens(); native.api = undefined; delete window.__MINICODE_RUNTIME__; vi.restoreAllMocks(); vi.clearAllMocks(); });
 
 function bindAppearanceNative(platform = "darwin", previews: DockIconPreviews | null = {
   appDefault: "data:image/png;base64,default", minicodeLight: "data:image/png;base64,light", minicodeDark: "data:image/png;base64,dark",
@@ -330,5 +333,117 @@ it("SETTINGS-06: tracks and resets fullWidthPages and smartPunctuation, and appl
   expect(useAppStore.getState().workbenchPreferences.proseSize).toBe(18);
   expect(screen.queryByRole("button", { name: "重置为默认设置", exact: true })).toBeNull();
   await waitFor(() => expect(document.querySelector(".md-body p")?.textContent).toContain('"hello"'));
+});
+
+it.each([false, true])("persists spell check and updates the existing composer without losing its caret or undo history (plain text=%s)", async plainTextMode => {
+  useAppStore.setState({ workbenchPreferences: { ...defaultWorkbenchPreferences } });
+  const rect = new DOMRect(0, 0, 600, 80);
+  Object.defineProperty(Range.prototype, "getClientRects", { configurable: true, value: () => [rect] });
+  Object.defineProperty(Range.prototype, "getBoundingClientRect", { configurable: true, value: () => rect });
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(rect);
+  vi.spyOn(window, "scrollBy").mockImplementation(() => {});
+  const ref = createRef<RichComposerInputHandle>();
+  const onChange = vi.fn();
+  render(<><AppearanceTab /><RichComposerEditor ref={ref} value="left right" disabled={false} placeholder="Prompt" ariaLabel="Spell check prompt"
+    enterBehavior="enter" plainTextMode={plainTextMode} initialSelection={{ start: 5, end: 5 }} initialFocus={false}
+    onChange={onChange} onSelectionChange={vi.fn()} onFocusChange={vi.fn()} onKeyDown={vi.fn()} onPaste={vi.fn()} onDrop={vi.fn()} onCompositionChange={vi.fn()} /></>);
+  fireEvent.click(screen.getByText("高级").closest("summary")!);
+  const input = screen.getByRole("textbox", { name: "Spell check prompt" });
+  expect(input.getAttribute("spellcheck")).toBe("true");
+  act(() => { expect(ref.current!.insertTextAtCursor("saved ")).toBe(true); });
+  const caret = [ref.current!.selectionStart, ref.current!.selectionEnd];
+  fireEvent.click(screen.getByRole("switch", { name: "拼写检查" }));
+  expect(input.getAttribute("spellcheck")).toBe("false");
+  expect(input.textContent).toBe("left saved right");
+  expect([ref.current!.selectionStart, ref.current!.selectionEnd]).toEqual(caret);
+  expect(JSON.parse(localStorage.getItem("minicode.workbench.preferences")!).composerSpellCheck).toBe(false);
+  expect(screen.getByRole("switch", { name: "拼写检查" }).getAttribute("aria-checked")).toBe("false");
+  fireEvent.keyDown(input, { key: "z", ctrlKey: true });
+  expect(onChange.mock.calls.at(-1)?.[0]).toBe("left right");
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "重置为默认设置", exact: true })));
+  expect(input.getAttribute("spellcheck")).toBe("true");
+  expect(useAppStore.getState().workbenchPreferences.composerSpellCheck).toBe(true);
+  expect(JSON.parse(localStorage.getItem("minicode.workbench.preferences")!).composerSpellCheck).toBe(true);
+});
+
+it("keeps the committed spell check value and reports the native error when persistence fails", () => {
+  useAppStore.setState({ workbenchPreferences: { ...defaultWorkbenchPreferences } });
+  render(<AppearanceTab />);
+  fireEvent.click(screen.getByText("高级").closest("summary")!);
+  const setItem = Storage.prototype.setItem;
+  vi.spyOn(Storage.prototype, "setItem").mockImplementation(function(key, value) {
+    if (key === "minicode.workbench.preferences") throw new DOMException("full", "QuotaExceededError");
+    return setItem.call(this, key, value);
+  });
+  fireEvent.click(screen.getByRole("switch", { name: "拼写检查" }));
+  expect(useAppStore.getState().workbenchPreferences.composerSpellCheck).toBe(true);
+  expect(screen.getByRole("switch", { name: "拼写检查" }).getAttribute("aria-checked")).toBe("true");
+  expect(pushToast).toHaveBeenCalledWith("未能保存拼写检查偏好设置", "error", undefined, undefined, expect.objectContaining({ id: "editor-preferences-persist-failure" }));
+});
+
+it("keeps reset available and reports an error when the spell check default cannot be persisted", async () => {
+  useAppStore.setState({ workbenchPreferences: { ...defaultWorkbenchPreferences } });
+  useAppStore.getState().setWorkbenchPreferences({ composerSpellCheck: false });
+  render(<AppearanceTab />);
+  fireEvent.click(screen.getByText("高级").closest("summary")!);
+  const setItem = Storage.prototype.setItem;
+  vi.spyOn(Storage.prototype, "setItem").mockImplementation(function(key, value) {
+    if (key === "minicode.workbench.preferences") throw new DOMException("full", "QuotaExceededError");
+    return setItem.call(this, key, value);
+  });
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "重置为默认设置", exact: true })));
+  expect(useAppStore.getState().workbenchPreferences.composerSpellCheck).toBe(false);
+  expect(screen.getByRole("switch", { name: "拼写检查" }).getAttribute("aria-checked")).toBe("false");
+  expect(screen.getByRole("alert").textContent).toBe("部分外观设置未能恢复，请重试。");
+  expect(screen.getByRole("button", { name: "重置为默认设置", exact: true })).toHaveProperty("disabled", false);
+});
+
+it("uses the desktop spell check owner, rolls back failed writes and consumes live changes without changing the editor document", async () => {
+  const bridge = bindAppearanceNative("linux");
+  window.__MINICODE_RUNTIME__ = { desktop: native.api } as never;
+  useAppStore.setState({ workbenchPreferences: { ...defaultWorkbenchPreferences, composerSpellCheck: false } });
+  const rect = { top: 0, bottom: 20, left: 0, right: 100, width: 100, height: 20, x: 0, y: 0, toJSON: () => ({}) };
+  Object.defineProperty(Range.prototype, "getClientRects", { configurable: true, value: () => [rect] });
+  Object.defineProperty(Range.prototype, "getBoundingClientRect", { configurable: true, value: () => rect });
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(rect);
+  vi.spyOn(window, "scrollBy").mockImplementation(() => {});
+  const ref = createRef<RichComposerInputHandle>();
+  function Behavior() { useDesktopBehaviorPreferences(); return null; }
+  render(<><Behavior /><AppearanceTab /><RichComposerEditor ref={ref} value="left right" disabled={false} placeholder="Prompt" ariaLabel="Native spell check prompt"
+    enterBehavior="enter" plainTextMode={false} initialSelection={{ start: 5, end: 5 }} initialFocus={false}
+    onChange={vi.fn()} onSelectionChange={vi.fn()} onFocusChange={vi.fn()} onKeyDown={vi.fn()} onPaste={vi.fn()} onDrop={vi.fn()} onCompositionChange={vi.fn()} /></>);
+  fireEvent.click(screen.getByText("高级").closest("summary")!);
+  const input = screen.getByRole("textbox", { name: "Native spell check prompt" });
+  const toggle = screen.getByRole("switch", { name: "拼写检查" });
+  await waitFor(() => expect(input.getAttribute("spellcheck")).toBe("true"));
+  act(() => { expect(ref.current!.insertTextAtCursor("saved ")).toBe(true); });
+  const caret = [ref.current!.selectionStart, ref.current!.selectionEnd];
+  let reject!: (error: Error) => void;
+  bridge.set.mockReturnValueOnce(new Promise<DesktopPreferences>((_resolve, fail) => { reject = fail; }));
+  fireEvent.click(toggle);
+  expect(input.getAttribute("spellcheck")).toBe("false");
+  await act(async () => reject(new Error("Actual native spelling disk error")));
+  expect(input.getAttribute("spellcheck")).toBe("true");
+  expect(pushToast).toHaveBeenCalledWith("未能保存拼写检查偏好设置", "error");
+  await act(async () => fireEvent.click(toggle));
+  expect(bridge.set).toHaveBeenLastCalledWith({ composerSpellCheck: false });
+  expect(input.getAttribute("spellcheck")).toBe("false");
+  act(() => {
+    localStorage.setItem("minicode.workbench.preferences", JSON.stringify({ composerSpellCheck: true, proseSize: 21 }));
+    window.dispatchEvent(new StorageEvent("storage", { key: "minicode.workbench.preferences", storageArea: localStorage }));
+  });
+  expect(useAppStore.getState().workbenchPreferences).toMatchObject({ composerSpellCheck: false, proseSize: 21 });
+  expect(input.getAttribute("spellcheck")).toBe("false");
+  act(() => useAppStore.getState().setWorkbenchPreferences({ proseSize: 22 }));
+  expect(JSON.parse(localStorage.getItem("minicode.workbench.preferences")!)).not.toHaveProperty("composerSpellCheck");
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "重置为默认设置", exact: true })));
+  expect(bridge.set).toHaveBeenLastCalledWith({ composerSpellCheck: true });
+  expect(input.getAttribute("spellcheck")).toBe("true");
+  expect(input.textContent).toBe("left saved right");
+  expect([ref.current!.selectionStart, ref.current!.selectionEnd]).toEqual(caret);
+  act(() => bridge.publish({ ...bridge.getPreferences(), composerSpellCheck: false }));
+  expect(input.getAttribute("spellcheck")).toBe("false");
+  expect(input.textContent).toBe("left saved right");
+  expect([ref.current!.selectionStart, ref.current!.selectionEnd]).toEqual(caret);
 });
 

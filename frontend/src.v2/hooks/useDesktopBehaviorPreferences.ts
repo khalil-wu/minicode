@@ -15,6 +15,13 @@ export function useDesktopBehaviorPreferences() {
       else element.style.removeProperty("-webkit-font-smoothing");
     }
   }, [platform, preferences?.useFontSmoothing]);
+  useLayoutEffect(() => {
+    if (typeof preferences?.composerSpellCheck !== "boolean") return;
+    const state = useAppStore.getState();
+    if (state.workbenchPreferences.composerSpellCheck !== preferences.composerSpellCheck) {
+      useAppStore.setState({ workbenchPreferences: { ...state.workbenchPreferences, composerSpellCheck: preferences.composerSpellCheck } });
+    }
+  }, [preferences?.composerSpellCheck]);
   useEffect(() => {
     if (preferences) {
       const state = useAppStore.getState();

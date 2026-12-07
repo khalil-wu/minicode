@@ -17,25 +17,28 @@ function fixture() {
   return { directory, file };
 }
 
-test("Dock and font smoothing preserve committed defaults, restart values and rejected writes", (t) => {
+test("Dock, font smoothing and composer spell check preserve committed defaults, restart values and rejected writes", (t) => {
   const { directory, file } = fixture();
   t.after(() => fs.rmSync(directory, { recursive: true }));
   assert.equal(preferences.getPreferences().dockIconPreference, "app-default");
   assert.equal(preferences.getPreferences().useFontSmoothing, true);
-  preferences.setPreferences({ dockIconPreference: "minicode-system", useFontSmoothing: false, showBottomPanel: false });
+  assert.equal(preferences.getPreferences().composerSpellCheck, true);
+  preferences.setPreferences({ dockIconPreference: "minicode-system", useFontSmoothing: false, composerSpellCheck: false, showBottomPanel: false });
   preferences.init(file);
   assert.equal(preferences.getPreferences().dockIconPreference, "minicode-system");
   assert.equal(preferences.getPreferences().useFontSmoothing, false);
+  assert.equal(preferences.getPreferences().composerSpellCheck, false);
   assert.equal(preferences.getPreferences().showBottomPanel, false);
   const before = fs.readFileSync(file, "utf8");
-  for (const patch of [{ dockIconPreference: "space-system" }, { dockIconPreference: "codex-dark" }, { useFontSmoothing: "true" }]) {
+  for (const patch of [{ dockIconPreference: "space-system" }, { dockIconPreference: "codex-dark" }, { useFontSmoothing: "true" }, { composerSpellCheck: "true" }]) {
     assert.throws(() => preferences.setPreferences(patch), /Unsupported desktop preference/);
   }
   assert.equal(fs.readFileSync(file, "utf8"), before);
   t.mock.method(fs, "renameSync", () => { throw new Error("Actual appearance preference disk error"); });
-  assert.throws(() => preferences.setPreferences({ dockIconPreference: "app-default", useFontSmoothing: true }), /Actual appearance preference disk error/);
+  assert.throws(() => preferences.setPreferences({ dockIconPreference: "app-default", useFontSmoothing: true, composerSpellCheck: true }), /Actual appearance preference disk error/);
   assert.equal(preferences.getPreferences().dockIconPreference, "minicode-system");
   assert.equal(preferences.getPreferences().useFontSmoothing, false);
+  assert.equal(preferences.getPreferences().composerSpellCheck, false);
   assert.equal(fs.readFileSync(file, "utf8"), before);
 });
 

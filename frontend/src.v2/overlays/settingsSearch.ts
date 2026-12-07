@@ -85,6 +85,7 @@ export const SETTINGS_OPTIONS: SettingsOption[] = [
     ["对比度", "调整浅色或深色主题的对比度。", "contrast 主题 背景 前景"],
     ["差异标记", "使用颜色或 +/- 标记显示更改", "diff markers symbols 颜色 符号 更改"],
     ["使用指针光标", "悬停交互元素时切换为指针光标", "pointer cursor mouse 鼠标 光标 手形"],
+    ["拼写检查", "输入时自动为拼写错误的单词添加下划线", "spell check spelling 拼写 单词 下划线"],
     ["Dock 图标", "选择应用在 Dock 中使用的图标", "dock icon macOS 图标"],
     ["字体平滑", "使用 macOS 原生字体抗锯齿", "font smoothing antialiasing 字体 平滑"],
   ]),

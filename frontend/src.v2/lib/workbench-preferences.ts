@@ -91,6 +91,7 @@ export interface WorkbenchPreferences {
   gitBlameInline: boolean;
   fullWidthPages: boolean;
   smartPunctuation: boolean;
+  composerSpellCheck: boolean;
   snippets: CodeSnippet[];
   showCustomPermissions: boolean;
   agentContextWindowOverride: number | null;
@@ -132,7 +133,10 @@ export function dictationPreferencesOf(preferences: DictationPreferences): Dicta
     speechLanguage: preferences.speechLanguage, microphoneId: preferences.microphoneId, dictationDictionary: preferences.dictationDictionary };
 }
 export function persistedWorkbenchPreferences(preferences: WorkbenchPreferences) {
-  return desktopDictationPreferences ? Object.fromEntries(Object.entries(preferences).filter(([key]) => !dictationPreferenceKeys.has(key))) : preferences;
+  const desktopSpellCheck = typeof window !== "undefined" && Boolean(window.__MINICODE_RUNTIME__?.desktop?.preferences);
+  if (!desktopDictationPreferences && !desktopSpellCheck) return preferences;
+  return Object.fromEntries(Object.entries(preferences).filter(([key]) =>
+    !(desktopDictationPreferences && dictationPreferenceKeys.has(key)) && !(desktopSpellCheck && key === "composerSpellCheck")));
 }
 export const defaultDebugGpuTearing: DebugGpuTearingPreferences = {
   disableScrollFadeMask: false,
@@ -175,7 +179,7 @@ export const defaultWorkbenchPreferences: WorkbenchPreferences = {
   wordWrap: false, minimap: true, tabSize: 4, insertSpaces: true,
   detectIndentation: true, linkedEditing: false, inlayHints: true, fontLigatures: false, lineHeightRatio: 1.55,
   renderWhitespace: "selection", scrollBeyondLastLine: true, autoSave: "off", autoSaveDelay: 1000,
-  formatOnSave: false, lineNumbers: true, stickyScroll: true, previewTabs: true, terminalCopyOnSelect: false, rulers: [], columnSelection: false, gitBlameInline: false, fullWidthPages: false, smartPunctuation: false, snippets: [],
+  formatOnSave: false, lineNumbers: true, stickyScroll: true, previewTabs: true, terminalCopyOnSelect: false, rulers: [], columnSelection: false, gitBlameInline: false, fullWidthPages: false, smartPunctuation: false, composerSpellCheck: true, snippets: [],
   showCustomPermissions: false,
   agentContextWindowOverride: null,
   agentAutoCompactLimitOverride: null,
@@ -212,6 +216,7 @@ export function migrateWorkbenchPreferences(stored: Partial<WorkbenchPreferences
   return {
     ...defaultWorkbenchPreferences,
     ...preferences,
+    composerSpellCheck: typeof preferences.composerSpellCheck === "boolean" ? preferences.composerSpellCheck : true,
     dictationDictionary: Array.isArray(preferences.dictationDictionary)
       ? preferences.dictationDictionary
       : (typeof speechVocabulary === "string" && speechVocabulary.trim() ? [speechVocabulary.trim()] : []),

@@ -93,7 +93,10 @@ export const createEditorSlice: StateCreator<AppStore, [], [], EditorSlice> = (s
     setWorkbenchPreferences: (patch) => {
       const workbenchPreferences = { ...get().workbenchPreferences, ...patch };
       if (!writeLS("minicode.workbench.preferences", JSON.stringify(persistedWorkbenchPreferences(workbenchPreferences)))) {
-        preferenceErrorToast = pushToast(translateApp("无法保存编辑器设置，请检查存储空间后重试。"), "error", undefined, undefined, { id: "editor-preferences-persist-failure" });
+        const message = Object.keys(patch).length === 1 && "composerSpellCheck" in patch
+          ? "未能保存拼写检查偏好设置"
+          : "无法保存编辑器设置，请检查存储空间后重试。";
+        preferenceErrorToast = pushToast(translateApp(message), "error", undefined, undefined, { id: "editor-preferences-persist-failure" });
         return false;
       }
       if (preferenceErrorToast) {

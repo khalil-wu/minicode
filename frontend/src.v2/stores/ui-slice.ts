@@ -544,7 +544,9 @@ export const createUISlice: StateCreator<AppStore, [], [], UISlice> = (set, get)
     writeLS(LS.codeFontBase, "12"); writeLS(LS.codeTextScale, "1");
     applyCodeTextScale(1, 12); set({ codeFontBase: 12, codeTextScale: 1 });
     get().setReducedMotionPreference("system"); get().setPointerCursors(false); get().setDiffMarkerStyle("color");
-    get().setWorkbenchPreferences({ fullWidthPages: false, smartPunctuation: false });
+    if (get().setWorkbenchPreferences({ fullWidthPages: false, smartPunctuation: false, ...(!desktop()?.preferences ? { composerSpellCheck: true } : {}) }) === false) {
+      throw new Error("Could not reset appearance preferences");
+    }
     for (const variant of ["light", "dark"] as const) {
       ++themeEditRevision[variant];
       const previous = readAppearanceVariant(variant);

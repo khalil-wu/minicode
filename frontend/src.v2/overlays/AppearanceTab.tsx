@@ -64,6 +64,14 @@ function AppearanceSettings({ active }: { active: boolean }) {
   const supportsTranslucency = useAppearanceTranslucency();
   const api = desktop(), macOS = api?.platformInfo.platform === "darwin";
   const { preferences, update } = useDesktopPreferences();
+  const desktopSpellCheck = Boolean(api?.preferences);
+  const spellCheck = desktopSpellCheck ? preferences?.composerSpellCheck ?? true : workbenchPreferences.composerSpellCheck;
+  const setSpellCheck = async () => {
+    if (!desktopSpellCheck) { setWorkbenchPreferences({ composerSpellCheck: !spellCheck }); return; }
+    if (!await update({ composerSpellCheck: !spellCheck }, { silent: true, optimistic: true })) {
+      pushToast(t("未能保存拼写检查偏好设置"), "error");
+    }
+  };
   const [dockIconPreviews, setDockIconPreviews] = useState<DockIconPreviews | null>(null);
   const [resetting, setResetting] = useState(false);
   const [resetError, setResetError] = useState<string | null>(null);
@@ -85,13 +93,14 @@ function AppearanceSettings({ active }: { active: boolean }) {
     return theme.contrast !== defaults.contrast || supportsTranslucency && theme.opaqueWindows !== defaults.opaqueWindows
       || Boolean(theme.fonts?.uiFace || theme.fonts?.contentFace || theme.fonts?.codeFace || theme.fonts?.content || theme.fonts?.code);
   });
-  const platformReset: DesktopPreferencesPatch = macOS && preferences ? {
-    ...(dockIconPreviews && preferences.dockIconPreference !== "app-default" ? { dockIconPreference: "app-default" } : {}),
-    ...(!preferences.useFontSmoothing ? { useFontSmoothing: true } : {}),
+  const platformReset: DesktopPreferencesPatch = preferences ? {
+    ...(macOS && dockIconPreviews && preferences.dockIconPreference !== "app-default" ? { dockIconPreference: "app-default" } : {}),
+    ...(macOS && !preferences.useFontSmoothing ? { useFontSmoothing: true } : {}),
+    ...(!spellCheck ? { composerSpellCheck: true } : {}),
   } : {};
   const platformChanged = Object.keys(platformReset).length > 0;
   const workbenchAppearanceChanged = workbenchPreferences.fullWidthPages || workbenchPreferences.smartPunctuation;
-  const canReset = separateModes || textScale !== 1 || codeScale * codeBase !== 12 || motion !== "system" || pointer || markers !== "color" || advancedThemeChanged || platformChanged || workbenchAppearanceChanged;
+  const canReset = separateModes || textScale !== 1 || codeScale * codeBase !== 12 || motion !== "system" || pointer || markers !== "color" || advancedThemeChanged || platformChanged || workbenchAppearanceChanged || !spellCheck;
   const reset = async () => {
     setResetting(true);
     setResetError(null);
@@ -166,6 +175,10 @@ function AppearanceSettings({ active }: { active: boolean }) {
         </div>
         <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("使用指针光标")}</div><div className="settings-row-description">{t("悬停交互元素时切换为指针光标")}</div></div>
           <button type="button" className="settings-toggle" role="switch" aria-label={t("使用指针光标")} aria-checked={pointer} data-active={pointer} onClick={() => useAppStore.getState().setPointerCursors(!pointer)}><span /></button>
+        </div>
+        <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("拼写检查")}</div><div className="settings-row-description">{t("输入时自动为拼写错误的单词添加下划线")}</div></div>
+          <button type="button" className="settings-toggle" role="switch" aria-label={t("拼写检查")} aria-checked={spellCheck} data-active={spellCheck} disabled={!active || desktopSpellCheck && !preferences}
+            onClick={() => { void setSpellCheck(); }}><span /></button>
         </div>
         {macOS && preferences && dockIconPreviews && <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("Dock 图标")}</div><div className="settings-row-description">{t("选择应用在 Dock 中使用的图标")}</div></div>
           <div className="appearance-dock-icons" role="radiogroup" aria-label={t("Dock 图标")}>

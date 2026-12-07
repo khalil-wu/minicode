@@ -364,7 +364,12 @@ if (typeof window !== "undefined") {
           ? rawStored as Partial<WorkbenchPreferences> & { speechVocabulary?: string }
           : {},
       );
-      const workbenchPreferences = usesDesktopDictationPreferences() ? { ...stored, ...dictationPreferencesOf(useAppStore.getState().workbenchPreferences) } : stored;
+      const current = useAppStore.getState().workbenchPreferences;
+      const workbenchPreferences = {
+        ...stored,
+        ...(usesDesktopDictationPreferences() ? dictationPreferencesOf(current) : {}),
+        ...(window.__MINICODE_RUNTIME__?.desktop?.preferences ? { composerSpellCheck: current.composerSpellCheck } : {}),
+      };
       useAppStore.setState({ workbenchPreferences });
       applyWorkbenchPreferences(workbenchPreferences);
     }

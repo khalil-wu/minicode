@@ -42,6 +42,14 @@ describe("Native Settings search destinations", () => {
     expect(rankSettingsSearchResults([{ tab: "general", label: "General" }], groups, "gamma epsilon")).toEqual([]);
   });
 
+  it.each(["拼写检查", "Spell check"])("finds the localized Appearance spell check control for %s", title => {
+    const localizedCatalog = catalog.map(option => option.sourceTitle === "拼写检查" ? { ...option, title } : option);
+    expect(rankSettingsSearchResults(panels, localizedCatalog, title)).toContainEqual({
+      tab: "appearance", panelTab: "appearance", panelLabel: "外观", label: title,
+      target: { title, sourceTitle: "拼写检查" },
+    });
+  });
+
   it("matches catalog titles by native camel initials", () => {
     expect(rankSettingsSearchResults([{ tab: "general", label: "General" }], [option("general", "FooBar")], "FB"))
       .toMatchObject([{ label: "FooBar", target: { sourceTitle: "FooBar" } }]);

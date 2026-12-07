@@ -281,6 +281,7 @@ function convertMode(
 export const RichComposerEditor = forwardRef<ComposerInputHandle, Props>((props, ref) => {
   const host = useRef<HTMLDivElement>(null);
   const { t } = useI18n();
+  const composerSpellCheck = useAppStore(state => state.workbenchPreferences.composerSpellCheck);
   const viewRef = useRef<EditorView>();
   const latest = useRef(props); latest.current = props;
   const renderedProps = useRef(props);
@@ -598,7 +599,7 @@ export const RichComposerEditor = forwardRef<ComposerInputHandle, Props>((props,
       attributes: { role: "textbox", "aria-multiline": "true", "aria-label": props.ariaLabel, "aria-disabled": String(props.disabled),
         "data-composer-input": "", "data-enter-behavior": props.enterBehavior, "data-rich-composer": "",
         "data-plain": String(props.plainTextMode),
-        class: "composer-textarea composer-rich-text ProseMirror", spellcheck: "true" },
+        class: "composer-textarea composer-rich-text ProseMirror", spellcheck: String(composerSpellCheck) },
       dispatchTransaction(transaction) {
         if (!modeConvertingRef.current && transaction.docChanged) {
           sourceRichRef.current = null;
@@ -804,6 +805,15 @@ export const RichComposerEditor = forwardRef<ComposerInputHandle, Props>((props,
   useLayoutEffect(() => {
     synchronizeView();
   }, [props.value, props.document, props.disabled, props.ariaLabel, props.enterBehavior, props.placeholder, props.plainTextMode, props.references]);
+  useLayoutEffect(() => {
+    const view = viewRef.current;
+    const spellcheck = String(composerSpellCheck);
+    if (!view || view.dom.getAttribute("spellcheck") === spellcheck) return;
+    const { attributes } = view.props;
+    view.setProps({ attributes: typeof attributes === "function"
+      ? state => ({ ...attributes(state), spellcheck })
+      : { ...attributes, spellcheck } });
+  }, [composerSpellCheck]);
   useLayoutEffect(() => {
     if (!props.referenceInsertion) return;
     const view = viewRef.current!, { reference, selection } = props.referenceInsertion;

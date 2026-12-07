@@ -818,6 +818,7 @@ export interface DesktopPreferences extends DictationPreferences {
   macMenuBarEnabled: boolean;
   preventSleepWhileRunning: boolean;
   composerPlainTextMode: boolean;
+  composerSpellCheck: boolean;
   sendShortcut?: "enter" | "cmdIfMultiline" | "mod-enter";
   followUpBehavior?: "queue" | "steer";
   primaryNumberShortcutTarget: "tabs" | "sidebar";
