@@ -16,7 +16,14 @@ class NativeBuild(build_py):
         target = {
             "win_amd64": "x86_64-pc-windows-msvc",
             "linux_x86_64": "x86_64-unknown-linux-gnu",
-        }[platform]
+        }.get(platform)
+        if platform.startswith("macosx_"):
+            if platform.endswith("_arm64"):
+                target = "aarch64-apple-darwin"
+            elif platform.endswith("_x86_64"):
+                target = "x86_64-apple-darwin"
+        if target is None:
+            raise RuntimeError(f"No staged native engine target is defined for wheel platform {platform}")
         for resources in ("permissions/resources/execpolicy", "network/resources"):
             runtime = Path(__file__).parent / "backend" / resources / target
             manifest = json.loads((runtime / "runtime.json").read_text(encoding="utf-8"))
