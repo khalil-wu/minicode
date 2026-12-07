@@ -298,10 +298,16 @@ class ToolExecTool(BaseTool):
                     tool_call_outcome=ToolCallFailed(handler_executed=True),
                 )
         max_output_tokens = merged_args.get("max_output_tokens", 10000)
+        default_yield_time_ms = 10000
+        if self.name == "exec":
+            from backend.tools.source_code_mode import DEFAULT_EXEC_YIELD_TIME_MS
+            from backend.tools.toolsets import ACTIVE_TOOLSET_POLICY_METADATA_KEY
+            active_policy = context.metadata.get(ACTIVE_TOOLSET_POLICY_METADATA_KEY)
+            default_yield_time_ms = getattr(active_policy, "default_exec_yield_time_ms", DEFAULT_EXEC_YIELD_TIME_MS)
         result = await context.run_context.code_execution.execute(
             merged_args["code"],
             context,
-            yield_time_ms=merged_args.get("yield_time_ms", 10000),
+            yield_time_ms=merged_args.get("yield_time_ms", default_yield_time_ms),
             max_output_tokens=max_output_tokens,
             tool_name=self.name,
         )
@@ -313,7 +319,26 @@ class ExecTool(ToolExecTool):
 
     name = "exec"
     policy_aliases = ("tool_exec",)
-    description = ToolExecTool.description.replace("tool_wait", "wait")
+    from backend.tools.source_code_mode import build_exec_description as _build_description
+    description = _build_description()
+
+    def get_schema(self) -> ToolSchema:
+        from backend.tools.source_code_mode import EXEC_GRAMMAR
+        return ToolSchema(self.name, self.description, {"type": "object", "additionalProperties": False,
+            "properties": {"code": {"type": "string"},
+                "yield_time_ms": {"type": "integer", "minimum": 0, "maximum": _MAX_JS_SAFE_INTEGER},
+                "max_output_tokens": {"type": "integer", "minimum": 0, "maximum": _MAX_JS_SAFE_INTEGER}},
+            "required": ["code"]}, freeform={"input_field": "code", "description": self.description,
+                "format": {"type": "grammar", "syntax": "lark", "definition": EXEC_GRAMMAR}})
+
+    def model_schema_for_policy(self, policy) -> ToolSchema:
+        schema = self.get_schema()
+        description = self.model_description_for_policy(policy)
+        return replace(schema, description=description, freeform={**schema.freeform, "description": description})
+
+    def model_description_for_policy(self, policy) -> str:
+        from backend.tools.source_code_mode import build_exec_description
+        return build_exec_description(policy)
 
 
 class ToolWaitTool(BaseTool):
@@ -350,4 +375,38 @@ class WaitTool(ToolWaitTool):
 
     name = "wait"
     policy_aliases = ("tool_wait",)
-    description = ToolWaitTool.description.replace("tool_exec", "exec")
+    from backend.tools.source_code_mode import wait_description as _build_description
+    description = _build_description()
+
+    def get_schema(self) -> ToolSchema:
+        from backend.tools.source_code_mode import wait_parameters
+        return ToolSchema(self.name, self.description, wait_parameters())
+
+    def model_schema(self) -> ToolSchema:
+        return self.get_schema()
+
+    def get_execution_schema(self) -> ToolSchema:
+        schema = self.get_schema()
+        properties = deepcopy(schema.parameters["properties"])
+        for name in ("yield_time_ms", "max_tokens"):
+            properties[name] = {"type": ["integer", "null"] if name == "max_tokens" else "integer",
+                "minimum": 0, "maximum": 2**64 - 1}
+        return replace(schema, parameters={**schema.parameters, "properties": properties})
+
+    def validate_input(self, args) -> str:
+        for name in ("yield_time_ms", "max_tokens"):
+            value = args.get(name)
+            if value is not None and type(value) is not int:
+                return f"{name} must be an unsigned integer"
+        return ""
+
+    def model_schema_for_policy(self, policy) -> ToolSchema:
+        from backend.tools.source_code_mode import wait_parameters
+        return replace(self.get_schema(), description=self.model_description_for_policy(policy), parameters=wait_parameters(policy))
+
+    def model_description_for_policy(self, policy) -> str:
+        from backend.tools.source_code_mode import wait_description
+        return wait_description(policy)
+
+    async def execute(self, args, context: ToolExecutionContext | None = None) -> ToolResult:
+        return await super().execute({**args, "max_tokens": 10000 if args.get("max_tokens") is None else args["max_tokens"]}, context)

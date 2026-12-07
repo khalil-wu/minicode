@@ -112,8 +112,12 @@ class CodeExecutionRuntime:
                 toolset_policy=replace(policy, include_deferred_directly=True))
             model = parent.model_execution
             description_first = model is not None and model.config.feature_flags.enabled("code_mode_tool_description_first")
+            from backend.tools.source_code_mode import namespace_prefixes, runtime_tool_description
+            source_native = tool_name == "exec"
+            prefixes = namespace_prefixes(policy, registry) if source_native else {}
             catalog = [{"name": schema["function"]["name"],
-                        "description": code_mode_tool_description(schema, tool_description_first=description_first),
+                        "description": runtime_tool_description(schema, policy, prefixes=prefixes) if source_native
+                            else code_mode_tool_description(schema, tool_description_first=description_first),
                         "parameters": schema["function"]["parameters"],
                         "public_name": code_mode_tool_name(schema),
                         **({"namespace": schema["_minicode_namespace"]["name"],
@@ -126,9 +130,14 @@ class CodeExecutionRuntime:
                            if "_minicode_output_schema" in schema else {}),
                         **({"freeform": schema["_minicode_freeform"]} if "_minicode_freeform" in schema else {})} for schema in schemas]
             winners = {}
+            if source_native:
+                registration_order = {tool.name: index for index, tool in enumerate(registry.get_tools())}
+                catalog.sort(key=lambda entry: registration_order[entry["name"]])
             for entry in catalog:
                 winners.setdefault(entry["public_name"], entry)
             catalog = list(winners.values())
+            if source_native:
+                catalog.sort(key=lambda entry: entry["name"])
             names = frozenset(entry["name"] for entry in catalog)
             cell_id = "cell_" + uuid4().hex
             cell = CodeCell(cell_id, parent, code, names, catalog, registry, base_policy,
@@ -283,7 +292,8 @@ class CodeExecutionRuntime:
                 model_execution=cell.parent.model_execution, llm=cell.parent.llm,
                 cancel_event=cell.cancel, result_sink=receive, emit_event=emit_event,
                 tool_registry=cell.registry,
-                metadata={**cell.parent.metadata, ACTIVE_TOOLSET_POLICY_METADATA_KEY: policy})
+                metadata={**cell.parent.metadata, ACTIVE_TOOLSET_POLICY_METADATA_KEY: policy,
+                    "_native_code_mode": cell.tool_name == "exec"})
             runner = ToolBatchRunner(ctx=self.context, state=self.state, tool_registry=cell.registry,
                 permission_checker=self.permission_checker, approval_handler=nested.approval_handler, skill_manager=self.skill_manager,
                 permission_context=nested.permission, tool_ctx=nested)
@@ -341,7 +351,8 @@ class CodeExecutionRuntime:
             await cell.replies.put({"id": request["id"], "timer": True})
         try:
             vm = self.store.create_vm()
-            packet = await vm.step("start", {"code": cell.code, "tools": cell.catalog, "storage": dict(self.store.values)})
+            packet = await vm.step("start", {"code": cell.code, "tools": cell.catalog,
+                "storage": dict(self.store.values), "native_source": cell.tool_name == "exec"})
             host_failure = asyncio.create_task(vm.wait_failure(), name=f"code-host-failure:{cell.id}")
             while True:
                 # image() can forward a leaf artifact, but script-created IDs

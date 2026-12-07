@@ -146,6 +146,10 @@ class ToolsetPolicy:
     supports_image_detail_original: bool = False
     native_web_literature_enabled: bool = False
     imagegen_gif_enabled: bool = False
+    default_exec_yield_time_ms: int = 30_000
+    code_mode_input_schema_max_bytes: int | None = None
+    image_detail_hidden: bool = False
+    code_mode_tool_search_enabled: bool = True
     hosted_web_search_tool: Mapping[str, Any] | None = field(default=None, repr=False)
     model_messages: Mapping[str, Any] | None = field(default=None, repr=False)
     coordination_options: Mapping[str, Any] | None = field(default=None, repr=False)
@@ -393,6 +397,10 @@ class ToolsetPolicy:
                 f"image_detail_original={1 if self.supports_image_detail_original else 0}",
                 f"native_web_literature={self.native_web_literature_enabled}",
                 f"imagegen_gif={self.imagegen_gif_enabled}",
+                f"exec_yield={self.default_exec_yield_time_ms}",
+                f"code_schema_bytes={self.code_mode_input_schema_max_bytes}",
+                f"image_detail_hidden={self.image_detail_hidden}",
+                f"code_tool_search={self.code_mode_tool_search_enabled}",
                 "hosted_web_search=" + json.dumps(self.hosted_web_search_tool, sort_keys=True, separators=(",", ":")),
                 f"unified_exec={1 if self.unified_exec_enabled else 0}",
                 f"unified_exec_tty={1 if self.unified_exec_tty_enabled else 0}",
@@ -531,6 +539,7 @@ class ToolsetPolicy:
     def is_code_mode_available(self, spec: ToolSpec) -> bool:
         spec = self.project_tool_spec(spec)
         return (self.code_mode_enabled and self.is_available(spec)
+            and (spec.name != "tool_search" or self.code_mode_tool_search_enabled)
             and spec.name not in CODE_MODE_TOOLS
             and spec.exposure not in {"direct_model_only", "deferred_model_only", "hidden"}
             and (spec.namespace not in self.excluded_tool_namespaces or self.strict_third_party and spec.third_party))

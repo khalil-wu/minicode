@@ -552,7 +552,8 @@ class CapabilityRegistry:
         if isinstance(tool, ToolSearchTool):
             return tool.model_description_for_policy(policy, registry=self, tool_specs=tool_specs)
         describe = getattr(tool, "model_description_for_policy", None)
-        return str(describe(policy) if callable(describe) else tool.model_description() or "").strip()
+        description = str(describe(policy) if callable(describe) else tool.model_description() or "")
+        return description if tool.name in {"exec", "wait"} else description.strip()
 
     def _direct_schema_fingerprint(
         self,
@@ -763,10 +764,28 @@ class CapabilityRegistry:
         schemas: list[dict[str, Any]] = [
             # Model-facing schema stays free of permission/UI noise (Phase 1.3);
             # permission lives in view.runtime_metadata for UI consumers.
-            postprocess_tool_schema(dict(v.schema), visible_tool_names=visible_names)
+            deepcopy(dict(v.schema)) if v.name in {"exec", "wait"} else postprocess_tool_schema(dict(v.schema), visible_tool_names=visible_names)
             for v in direct_views
         ]
-        if active_policy.code_mode_only and not active_policy.nested_surface and visible_names & {"exec", "tool_exec"}:
+        if not active_policy.nested_surface and "exec" in visible_names:
+            from backend.tools.source_code_mode import build_exec_description, namespace_prefixes
+
+            enabled_schemas = []
+            if active_policy.code_mode_only:
+                nested_schemas = self._schemas_from_specs(tool_specs,
+                    permission_checker=permission_checker, permission_context=permission_context,
+                    toolset_policy=replace(active_policy, nested_surface=True), permission_decisions=permission_decisions)
+                enabled_schemas = [schema for schema in nested_schemas if active_policy.project_tool_spec(
+                    tool_specs[schema["function"]["name"]]).exposure not in {"deferred", "deferred_model_only"}]
+                registration_order = {tool.name: index for index, tool in enumerate(self.get_tools())}
+                enabled_schemas.sort(key=lambda schema: registration_order[schema["function"]["name"]])
+            description = build_exec_description(active_policy, enabled_schemas=enabled_schemas,
+                prefixes=namespace_prefixes(active_policy, self))
+            for schema in schemas:
+                if schema["function"]["name"] == "exec":
+                    schema["function"]["description"] = description
+                    schema["_minicode_freeform"]["description"] = description
+        if active_policy.code_mode_only and not active_policy.nested_surface and "tool_exec" in visible_names:
             from backend.tools.schema import (
                 CODE_MODE_MCP_TYPESCRIPT_PREAMBLE,
                 code_mode_mcp_structured_content_schema,

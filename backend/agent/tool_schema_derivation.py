@@ -294,12 +294,19 @@ def effective_toolset_policy(
     )
     code_mode_config = (config.config_layer_stack.effective_config().get("code_mode", {})
         if config is not None and config.config_layer_stack is not None else {})
+    from backend.feature_flags import load_code_mode_feature_config
+    source_config_data = config.config_layer_stack.effective_config() if config is not None and config.config_layer_stack is not None else {}
+    source_code_mode_config = load_code_mode_feature_config(source_config_data)
+    source_code_mode_fields = (source_config_data.get("features") or {}).get("code_mode") or {}
     namespaces = {}
     for field in ("direct_only_tool_namespaces", "excluded_tool_namespaces"):
         values = code_mode_config.get(field, [])
         if not isinstance(values, list) or any(not isinstance(value, str) for value in values):
             raise ValueError(f"code_mode.{field} must be an array of strings")
         namespaces[field] = frozenset(values)
+        source_values = getattr(source_code_mode_config, field)
+        if isinstance(source_code_mode_fields, dict) and field in source_code_mode_fields:
+            namespaces[field] = frozenset(source_values)
     policy = replace(
         policy,
         code_mode_only=mode == "code_mode_only",
@@ -308,6 +315,15 @@ def effective_toolset_policy(
         native_web_literature_enabled=config is not None and "literature_search_query" in
             source_model_request_capabilities(model_name, model_info).get("experimental_supported_tools", []),
         imagegen_gif_enabled=config is not None and config.feature_flags.enabled("image_generation_animation"),
+        default_exec_yield_time_ms=source_code_mode_config.default_exec_yield_time_ms
+            if source_code_mode_config.default_exec_yield_time_ms is not None else 30_000,
+        code_mode_input_schema_max_bytes=source_code_mode_config.tool_input_schema_max_bytes,
+        image_detail_hidden=config is not None and config.feature_flags.enabled("unified_image_budget")
+            and (bool(getattr(model_info, "supports_image_detail_original", False))
+                or bool((getattr(model_info, "extra", {}) or {}).get("use_responses_lite"))),
+        code_mode_tool_search_enabled=code_exec_tool is not None and (code_exec_tool.name != "exec"
+            or config is not None and config.feature_flags.enabled("code_mode_tool_search")),
+        model_messages=getattr(model_info, "model_messages", None),
         hosted_web_search_tool=hosted_spec,
         coordination_options=coordination_options,
         spawn_model_catalog=spawn_model_catalog,

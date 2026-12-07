@@ -355,15 +355,22 @@ class ToolSearchTool(BaseTool):
         entries = catalog.search(query, limit, nested=nested)
         if nested:
             from backend.tools.schema import code_mode_parameters, code_mode_tool_description, code_mode_tool_name
+            from backend.tools.source_code_mode import namespace_prefixes, runtime_tool_description
             tools = []
             model = context.model_execution
             description_first = model is not None and model.config.feature_flags.enabled("code_mode_tool_description_first")
+            source_native = bool(context.metadata.get("_native_code_mode"))
+            prefixes = namespace_prefixes(policy, registry) if source_native else {}
             for entry in entries:
                 schema = registry.get_tool_schema(entry.name, toolset_policy=policy,
                     permission_checker=checker, permission_context=permission)
                 if not isinstance(schema, dict) or not isinstance(schema.get("function"), dict):
                     continue
                 function = schema["function"]
+                if source_native:
+                    tools.append({"name": code_mode_tool_name(schema),
+                        "description": runtime_tool_description(schema, policy, prefixes=prefixes)})
+                    continue
                 if schema.get("_minicode_freeform"):
                     parameters = "input: string"
                 else:

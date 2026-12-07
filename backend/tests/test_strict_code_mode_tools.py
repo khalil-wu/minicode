@@ -177,6 +177,7 @@ async def test_actual_code_host_discovers_and_calls_strict_mcp_despite_omit_and_
     try:
         proxy = MCPToolProxy("fixture", peer.tools[0], peer, manager=manager)
         captured = config(code_mode={"direct_only_tool_namespaces": [proxy.model_namespace], "excluded_tool_namespaces": [proxy.model_namespace]})
+        captured.feature_flags = FeatureFlags({**captured.feature_flags.flags, "code_mode_tool_search": search})
         captured.config_layer_stack = ConfigLayerStack((
             ConfigLayer(ConfigLayerSource("user", file=str(tmp_path / "settings.json")), {}),
             *captured.config_layer_stack.layers,
