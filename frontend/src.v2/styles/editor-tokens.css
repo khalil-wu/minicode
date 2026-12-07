@@ -11,7 +11,7 @@
 .mc-bottom-drawer[data-app-mode="code"],
 .unified-search-backdrop[data-code-quick-pick="true"] {
   --mc-code-row-h: 22px;
-  --mc-code-tab-h: 35px;
+  --mc-code-tab-h: 31px;
   --mc-code-breadcrumb-h: 22px;
   --mc-code-status-h: 22px;
   --mc-code-activity-h: 30px;

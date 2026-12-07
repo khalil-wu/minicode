@@ -530,6 +530,10 @@ button.mc-editor-status-cursor:focus-visible { outline: 1px solid var(--accent-p
   --mc-code-connected-tab-strip: var(--mc-code-border);
   --mc-code-tab-foreground: light-dark(#3b3b3b, #ffffff);
   --mc-code-tab-inactive-foreground: light-dark(#616161, #9d9d9d);
+  font-family: -apple-system, system-ui, sans-serif;
+  font-size: 13px;
+  line-height: 1.4;
+  color: light-dark(#3b3b3b, #cccccc);
   background: var(--mc-code-editor-bg);
 }
 .mc-editor-panel[data-workbench="code"] .mc-editor-explorer {
@@ -542,6 +546,8 @@ button.mc-editor-status-cursor:focus-visible { outline: 1px solid var(--accent-p
 }
 .mc-editor-panel[data-workbench="code"] .mc-editor-tabbar,
 .mc-editor-panel[data-workbench="code"] .mc-editor-tabs {
+  box-sizing: border-box;
+  padding-bottom: 1px;
   min-height: calc(var(--mc-code-tab-h) + 1px);
   height: calc(var(--mc-code-tab-h) + 1px);
 }
@@ -572,7 +578,11 @@ button.mc-editor-status-cursor:focus-visible { outline: 1px solid var(--accent-p
 }
 .mc-editor-panel[data-workbench="code"] .editor-tab > [role="tab"] {
   border-radius: 4px;
-  padding: 0 28px 0 6px;
+  padding: 0 30.5px 0 6px;
+}
+.mc-editor-panel[data-workbench="code"] .editor-tab-close {
+  inset-inline-end: 6.5px;
+  color: inherit;
 }
 .mc-editor-panel[data-workbench="code"] .editor-tab[data-active] {
   color: var(--mc-code-tab-foreground);
@@ -645,7 +655,7 @@ button.mc-editor-status-cursor:focus-visible { outline: 1px solid var(--accent-p
 }
 .mc-editor-panel[data-workbench="code"] .mc-editor-breadcrumb-content { flex: 1; overflow-x: auto; padding-inline: 8px; }
 .mc-editor-panel[data-workbench="code"] .mc-editor-breadcrumb-content::-webkit-scrollbar { height: 0; }
-.mc-editor-panel[data-workbench="code"] .mc-editor-breadcrumbs ol { flex: 0 0 auto; min-width: min-content; height: 22px; line-height: 22px; }
+.mc-editor-panel[data-workbench="code"] .mc-editor-breadcrumbs ol { flex: 0 0 auto; min-width: min-content; height: 22px; font-family: inherit; font-size: 13px; font-weight: 400; line-height: 22px; }
 .mc-editor-panel[data-workbench="code"] .mc-editor-breadcrumbs li { flex: 0 0 auto; }
 .mc-editor-panel[data-workbench="code"] .mc-editor-breadcrumbs li:last-child { font-weight: inherit; }
 .mc-editor-panel[data-workbench="code"] .mc-editor-breadcrumb-separator { display: inline-flex; align-items: center; margin-inline: 2px; }

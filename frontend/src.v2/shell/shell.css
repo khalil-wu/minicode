@@ -2283,22 +2283,7 @@ html #root .mc-desktop-shell[data-app-mode="code"] .mc-sidebar-right:not([data-e
   overflow: hidden;
 }
 
-/* Center Island Editor Tabs (31px), Breadcrumbs (22px), and Monaco Light Line Numbers */
-.mc-desktop-shell[data-app-mode="code"] :is(.mc-editor-tabbar, .mc-editor-tabs),
-.mc-main-surface[data-app-mode="code"] :is(.mc-editor-tabbar, .mc-editor-tabs) {
-  height: 31px !important;
-  min-height: 31px !important;
-  background: light-dark(#f8f8f8, #181818) !important;
-}
-.mc-desktop-shell[data-app-mode="code"] .editor-tab,
-.mc-main-surface[data-app-mode="code"] .editor-tab {
-  height: 31px !important;
-  min-height: 31px !important;
-}
-.mc-desktop-shell[data-app-mode="code"] .editor-tab[data-active="true"],
-.mc-main-surface[data-app-mode="code"] .editor-tab[data-active="true"] {
-  background: light-dark(#ffffff, #1f1f1f) !important;
-}
+/* EditorChrome owns the connected tabs: 31px tabs inside a 32px strip. */
 .mc-desktop-shell[data-app-mode="code"] :is(.mc-editor-toolbar, .mc-editor-breadcrumbs),
 .mc-main-surface[data-app-mode="code"] :is(.mc-editor-toolbar, .mc-editor-breadcrumbs) {
   height: 22px !important;
