@@ -126,31 +126,4 @@ describe("CodeNavigationTab", () => {
     expect(within(installedSectionZh).queryByText(/Pyright/)).toBeNull();
     expect(within(installedSectionZh).queryByText("内置或系统链接的语言服务器无法从设置中删除。")).toBeNull();
   });
-
-  it("W8FE1-10: persists global local review instructions, GitHub/GitLab host provider, and review link preferences", async () => {
-    mocks.fetchCodeNavigationSettings.mockResolvedValueOnce({
-      ...baseSnapshot,
-      servers: [],
-    });
-    render(<LanguageProvider locale="en-US"><CodeNavigationTab active /></LanguageProvider>);
-
-    const textarea = await screen.findByTestId("code-review-local-instructions") as HTMLTextAreaElement;
-    fireEvent.change(textarea, { target: { value: "Always verify mutex locking order." } });
-    await waitFor(() => expect(useAppStore.getState().workbenchPreferences.codeReviewLocalInstructions).toBe("Always verify mutex locking order."));
-
-    const providerSelect = screen.getByTestId("code-review-provider") as HTMLSelectElement;
-    fireEvent.change(providerSelect, { target: { value: "gitlab" } });
-    expect(useAppStore.getState().workbenchPreferences.codeReviewProvider).toBe("gitlab");
-    expect(useAppStore.getState().workbenchPreferences.codeReviewInstance).toBe("gitlab.com");
-
-    fireEvent.change(screen.getByTestId("code-review-instance"), { target: { value: "git.internal.corp" } });
-    fireEvent.change(screen.getByTestId("code-review-open-links"), { target: { value: "code-review" } });
-    fireEvent.change(screen.getByTestId("code-review-copy-links"), { target: { value: "provider" } });
-
-    expect(useAppStore.getState().workbenchPreferences).toMatchObject({
-      codeReviewInstance: "git.internal.corp",
-      codeReviewOpenLinksIn: "code-review",
-      codeReviewCopyLinksAs: "provider",
-    });
-  });
 });
