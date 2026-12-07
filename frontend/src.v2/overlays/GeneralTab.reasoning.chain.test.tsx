@@ -10,6 +10,8 @@ import { emptyComposerDraft } from "../stores/composer-drafts";
 import reasoningEffortOptions from "../../../desktop/reasoning-effort-options.json";
 import { pushToast } from "./ToastContainer";
 import { GeneralTab } from "./GeneralTab";
+import fs from "node:fs";
+import path from "node:path";
 
 vi.mock("../hooks/usePluginsFeature", () => ({
   usePluginsFeature: () => ({ enabled: false, locked: false, error: "" }),
@@ -102,7 +104,14 @@ function bindHttp(selection = globalSelection("medium"), write: () => Promise<Re
     if (url.pathname === "/api/llm/settings" && init?.method === "PUT") return write();
     throw new Error(`Unexpected HTTP fixture request: ${url.pathname}`);
   });
-  vi.stubGlobal("fetch", fetch);
+  vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input), "http://locale-fixture.test");
+    if (url.pathname.startsWith("/locales/")) {
+      const bytes = fs.readFileSync(path.resolve(__dirname, "../../public", url.pathname.slice(1)));
+      return Promise.resolve(new Response(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer));
+    }
+    return fetch(input, init);
+  });
   return fetch;
 }
 

@@ -920,7 +920,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
     render(<SettingsCenter />);
 
     fireEvent.click(screen.getByRole("button", { name: /^发送消息，当前：/ }));
-    fireEvent.click(screen.getByRole("option", { name: "总是使用 Ctrl + Enter" }));
+    fireEvent.click(screen.getByRole("option", { name: "始终按 Ctrl + Enter" }));
     fireEvent.click(screen.getByRole("radio", { name: "引导" }));
 
     expect(useAppStore.getState().sendShortcut).toBe("mod-enter");
@@ -1271,7 +1271,7 @@ describe("SettingsCenter reasoning effort visibility", () => {
     const { container } = render(<SettingsCenter />);
     const page = container.querySelector<HTMLElement>(".settings-center-main")!;
     page.scrollTop = 210; fireEvent.scroll(page);
-    const row = screen.getByText("开源许可证").closest(".settings-row")!;
+    const row = screen.getByText("打开源许可证").closest(".settings-row")!;
     fireEvent.click(within(row as HTMLElement).getByRole("button", { name: "查看" }));
     expect(await screen.findByText("MIT license fixture")).toBeTruthy();
     expect(within(page).getAllByRole("heading", { level: 2 })).toHaveLength(1);
@@ -3842,7 +3842,7 @@ describe("Batch 61 settings nav groups, notifications, search catalog, code navi
 
     try {
       const { container } = render(<SettingsCenter />);
-      const licensesRow = screen.getByText("开源许可证").closest(".settings-row")! as HTMLElement;
+      const licensesRow = screen.getByText("打开源许可证").closest(".settings-row")! as HTMLElement;
       fireEvent.click(within(licensesRow).getByRole("button", { name: "查看" }));
       expect(await screen.findByRole("heading", { name: "开源许可证", level: 2 })).toBeTruthy();
 
