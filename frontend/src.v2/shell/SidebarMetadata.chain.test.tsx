@@ -96,7 +96,8 @@ it.each([false, true])("keeps the unread background task pinnable with pinned=%s
   show();
   const region = screen.getByRole("region", { name: pinned ? "已固定" : "工作区 A" });
   const row = within(region).getByText("Actual task").closest('[data-session-row="true"]')! as HTMLElement;
-  fireEvent.click(within(row).getByRole("button", { name: pinned ? "取消固定" : "固定", exact: true }));
+  menuFor(region);
+  fireEvent.click(screen.getByRole("menuitem", { name: pinned ? "取消置顶" : "置顶", exact: true }));
   await waitFor(() => expect(send).toHaveBeenCalledWith({ type: "conversation.pin.set", conversation_id: "task", pinned: !pinned }, "conversation.pin.set", expect.anything()));
   expect(send.mock.calls.some(([command]) => command.type === "conversation.read_state.set")).toBe(false);
   expect(useAppStore.getState().conversationId).toBe("reader");
