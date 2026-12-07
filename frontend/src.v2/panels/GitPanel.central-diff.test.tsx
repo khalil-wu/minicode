@@ -34,7 +34,9 @@ describe("SCM row to central editor event", () => {
       render(<LanguageProvider locale="zh-CN"><GitPanel onEditorOpened={opened} /></LanguageProvider>);
       fireEvent.click(await screen.findByRole("button", { name: label }));
       expect(received).toHaveBeenCalledTimes(1);
-      expect((received.mock.calls[0][0] as CustomEvent).detail).toMatchObject({ path: "file.txt", workspaceRoot: root, section });
+      expect((received.mock.calls[0][0] as CustomEvent).detail).toMatchObject({
+        path: "file.txt", workspaceRoot: root, section, owner: { workspaceRoot: root, conversationId: null, revision: expect.any(Number) },
+      });
       expect(useAppStore.getState().gitReviewRequest).toBeNull(); expect(opened).toHaveBeenCalledTimes(1);
     } finally { window.removeEventListener("editor:open-git-diff", received); }
   });

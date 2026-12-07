@@ -33,6 +33,7 @@ beforeEach(() => {
   mocks.open.mockResolvedValue({ openInEditor: false });
   useAppStore.setState({ conversationId: "A", pendingConversationSwitchId: null, appMode: "code", workingDirectory: "C:/project", sideChatOpen: false,
     conversations: [{ id: "A", title: "A", workspaceRoot: "C:/project", executionCwd: "C:/worktrees/A", gitBranch: "main", updatedAt: "today" }],
+    draft: "reader-unsent", attachments: [],
     messages: [{ id: "message-A", role: "user", content: "Preserve my draft and workspace", timestamp: 1 }],
   });
 });
@@ -45,7 +46,7 @@ async function openTargets() {
 }
 
 it("produces source Open in targets with their real icons and opens the execution worktree with workspace persistence", async () => {
-  const messages = useAppStore.getState().messages;
+  const { messages, attachments } = useAppStore.getState();
   render(<ChatActionsButton />);
   await openTargets();
   expect(screen.getByRole("menuitem", { name: "VS Code" }).querySelector("img")?.getAttribute("src")).toBe("data:image/png;base64,editor");
@@ -58,7 +59,9 @@ it("produces source Open in targets with their real icons and opens the executio
   }));
   expect(screen.queryByRole("menu")).toBeNull();
   expect(useAppStore.getState().messages).toBe(messages);
-  expect(useAppStore.getState().workingDirectory).toBe("C:/project");
+  expect(useAppStore.getState().attachments).toBe(attachments);
+  expect(useAppStore.getState()).toMatchObject({ conversationId: "A", workingDirectory: "C:/project", draft: "reader-unsent" });
+  expect(mocks.git).toHaveBeenCalledExactlyOnceWith("C:/worktrees/A");
 });
 
 it("matches the source Work-mode filter for editor and terminal targets", async () => {
@@ -68,6 +71,40 @@ it("matches the source Work-mode filter for editor and terminal targets", async 
   expect(screen.queryByRole("menuitem", { name: "VS Code" })).toBeNull();
   expect(screen.queryByRole("menuitem", { name: "Terminal" })).toBeNull();
   expect(screen.getByRole("menuitem", { name: "File Explorer" })).toBeTruthy();
+});
+
+it.each(["remote", "ssh"] as const)("does not query native Open in targets for a %s conversation", async environment => {
+  useAppStore.setState({ conversations: [{ id: "A", title: "A", workspaceRoot: "/work/remote", environment, updatedAt: "today" }] });
+  render(<ChatActionsButton />);
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "聊天操作" })); });
+  expect(screen.getByRole("menuitem", { name: "重命名" })).toBeTruthy();
+  expect(screen.queryByRole("menuitem", { name: "打开方式" })).toBeNull();
+  expect(mocks.git).not.toHaveBeenCalled();
+  expect(mocks.preferences).not.toHaveBeenCalled();
+  expect(mocks.open).not.toHaveBeenCalled();
+});
+
+it("discovers targets for a Git-backed local conversation without worktree or branch metadata", async () => {
+  useAppStore.setState({ conversations: [{ id: "A", title: "A", workspaceRoot: "C:/project", updatedAt: "today" }] });
+  render(<ChatActionsButton />);
+  await openTargets();
+  expect(mocks.git).toHaveBeenCalledExactlyOnceWith("C:/project");
+  expect(mocks.preferences).toHaveBeenCalledTimes(1);
+});
+
+it("does not advertise Open in when the execution folder is not Git-backed despite worktree metadata", async () => {
+  useAppStore.setState({ conversations: [{
+    id: "A", title: "A", workspaceRoot: "C:/project", executionCwd: "C:/worktrees/A", worktreePath: "C:/worktrees/A",
+    gitIsolated: true, gitBranch: "main", updatedAt: "today",
+  }] });
+  mocks.git.mockResolvedValue({ is_git_repo: false });
+  render(<ChatActionsButton />);
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "聊天操作" })); });
+  expect(screen.getByRole("menuitem", { name: "重命名" })).toBeTruthy();
+  expect(mocks.git).toHaveBeenCalledExactlyOnceWith("C:/worktrees/A");
+  expect(screen.queryByRole("menuitem", { name: "打开方式" })).toBeNull();
+  expect(mocks.preferences).not.toHaveBeenCalled();
+  expect(mocks.open).not.toHaveBeenCalled();
 });
 
 it("does not attach late application discovery to a different conversation", async () => {

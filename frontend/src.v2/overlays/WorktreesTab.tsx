@@ -183,9 +183,8 @@ function isEphemeralWorktreePath(path: string | null | undefined): boolean {
   return Boolean(normalized) && EPHEMERAL_WORKTREE_PATH_RE.test(normalized);
 }
 
-export function WorktreesTab({ active = true, searchTarget }: { active?: boolean; searchTarget?: string }) {
+export function WorktreesTab({ active = true }: { active?: boolean }) {
   const { t, locale } = useI18n();
-  const showCreationPreferenceRow = Boolean(searchTarget && /为编辑创建工作树|创建工作树|creation/i.test(searchTarget));
   const { hostId, selectedHost, selectHost } = useSettingsHost(active);
   const windowHost = currentSettingsHost();
   const hostMismatch = hostId !== windowHost.id;
@@ -645,12 +644,6 @@ export function WorktreesTab({ active = true, searchTarget }: { active?: boolean
     )}
     <div className="settings-worktrees-content" data-settings-host={hostId}>
       <section className="settings-group"><h3 className="settings-group-title">{t("创建与清理")}</h3><div className="settings-card">
-        {showCreationPreferenceRow && (
-          <div className="settings-row settings-row-compact"><div className="settings-row-copy"><div className="settings-row-title">{t("为编辑创建工作树")}</div><div className="settings-row-description">{t("MiniCode 可按需创建工作树，将它的编辑与你的编辑分开。")}</div></div>
-            <SelectMenu ariaLabel={t("为编辑创建工作树")} className="settings-select settings-worktrees-creation-select" align="end" disabled={!preferences || busy} value={preferences?.default_creation_preference ?? "ask"} onValueChange={value => { if (value !== preferences?.default_creation_preference) void save({ default_creation_preference: value as CreationPreference }); }}>
-              {Object.entries(creationLabels).map(([value, label]) => <option key={value} value={value}>{t(label)}</option>)}
-            </SelectMenu></div>
-        )}
         {visibleRepositories.length > 0 && <div className="settings-worktrees-repository-rules">
           <button type="button" className="settings-row settings-row-compact settings-worktrees-repository-toggle" aria-expanded={repositoriesExpanded} aria-controls={repositoryListId} onClick={() => setRepositoriesExpanded(value => !value)}>
             <span className="settings-row-title">{savedRepositoryCount ? t("仓库规则 · 已保存 {count} 项", { count: savedRepositoryCount }) : t("仓库规则")}</span>{repositoriesExpanded ? <ChevronDown size={16} /> : <ChevronRight size={16} />}

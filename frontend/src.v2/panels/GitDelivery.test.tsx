@@ -17,7 +17,7 @@ beforeEach(() => {
   localStorage.clear();
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
   window.matchMedia = vi.fn().mockReturnValue({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() });
-  useAppStore.setState({ workingDirectory: "C:/project", conversationId: null, settingsOpen: false, settingsTab: "general" });
+  useAppStore.setState({ appMode: "cowork", workingDirectory: "C:/project", conversationId: null, settingsOpen: false, settingsTab: "general" });
   vi.stubGlobal("fetch", vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => new Response(JSON.stringify(
     init?.method === "POST" ? { message: "已提交。" } : { ...localStatus, github },
   ))));
@@ -30,7 +30,7 @@ it("loads only while active and retains a hidden commit draft", async () => {
   const { rerender } = render(<GitDelivery workspaceRoot="C:/project" active={false} stagedCount={2} onChanged={() => {}} />);
   expect(fetch).not.toHaveBeenCalled();
   rerender(<GitDelivery workspaceRoot="C:/project" active stagedCount={2} onChanged={() => {}} />);
-  await screen.findByText("连接 GitHub 后可创建草稿 PR。");
+  await screen.findByText("验证 GitHub CLI：运行“gh auth login”");
   fireEvent.change(screen.getByRole("textbox", { name: "提交说明" }), { target: { value: "Keep the commit draft" } });
   rerender(<GitDelivery workspaceRoot="C:/project" active={false} stagedCount={2} onChanged={() => {}} refreshKey={1} />);
   expect(fetch).toHaveBeenCalledTimes(1);
@@ -42,7 +42,7 @@ it("loads only while active and retains a hidden commit draft", async () => {
 
 it("keeps local commits and push available while GitHub authorization gates draft PR", async () => {
   renderDelivery();
-  await screen.findByText("连接 GitHub 后可创建草稿 PR。");
+  await screen.findByText("验证 GitHub CLI：运行“gh auth login”");
   fireEvent.change(screen.getByRole("textbox", { name: "提交说明" }), { target: { value: "Fix editor" } });
   expect((screen.getByRole("button", { name: "提交已暂存的 2 个文件" }) as HTMLButtonElement).disabled).toBe(false);
   fireEvent.click(screen.getByText("分支与推送", { selector: "summary" }));
@@ -50,17 +50,16 @@ it("keeps local commits and push available while GitHub authorization gates draf
   expandPR();
   expect((screen.getByRole("textbox", { name: "PR 标题" }) as HTMLInputElement).disabled).toBe(true);
   expect((screen.getByRole("button", { name: "创建草稿 PR" }) as HTMLButtonElement).disabled).toBe(true);
-  fireEvent.click(screen.getByRole("button", { name: "查看 GitHub 连接设置" }));
-  expect(useAppStore.getState().settingsTab).toBe("workspaceGit");
-  expect(useAppStore.getState().settingsOpen).toBe(true);
+  expect(screen.queryByRole("button", { name: "查看 GitHub 连接设置" })).toBeNull();
+  expect(useAppStore.getState().settingsOpen).toBe(false);
   expect(showConfirm).not.toHaveBeenCalled();
   expect(vi.mocked(fetch).mock.calls.every(([, init]) => init?.method !== "POST")).toBe(true);
 });
 
 it.each([
   { state: { ...github, eligible: false, message: "当前仓库使用 GitLab 远端。" }, explanation: "当前仓库使用 GitLab 远端。" },
-  { state: { ...github, authenticated: null, message: "GitHub 连接状态待确认。" }, explanation: "GitHub 连接状态待确认。" },
-  { state: { ...github, available: false }, explanation: "GitHub 连接组件未就绪。" },
+  { state: { ...github, authenticated: null, message: "GitHub 连接状态待确认。" }, explanation: "无法确认 GitHub 连接，请刷新 Git 状态。" },
+  { state: { ...github, available: false }, explanation: "安装 GitHub CLI (gh) 以创建 PR" },
 ])("explains unsupported or unconfirmed GitHub state before draft entry: $explanation", async ({ state, explanation }) => {
   vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({ ...localStatus, github: state })));
   renderDelivery();
@@ -70,9 +69,22 @@ it.each([
   expect((screen.getByRole("button", { name: "创建草稿 PR" }) as HTMLButtonElement).disabled).toBe(true);
 });
 
+it("explains the missing CLI on the disabled Code Source Control pull request action", async () => {
+  useAppStore.setState({ appMode: "code" });
+  vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({ ...localStatus, github: { ...github, available: false } })));
+  renderDelivery();
+  await waitFor(() => expect(screen.getByRole("button", { name: "刷新 Git 状态" })).toHaveProperty("disabled", false));
+  fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
+  const create = await screen.findByRole("menuitem", { name: "创建草稿 PR", exact: true });
+  expect(create).toHaveProperty("disabled", true);
+  expect(create.getAttribute("title")).toBe("安装 GitHub CLI (gh) 以创建 PR");
+  expect(screen.queryByRole("menuitem", { name: "查看 GitHub 连接设置" })).toBeNull();
+  expect(vi.mocked(fetch).mock.calls.every(([, init]) => init?.method !== "POST")).toBe(true);
+});
+
 it("uses the shared remote picker and preserves the selected push destination", async () => {
   renderDelivery();
-  await screen.findByText("连接 GitHub 后可创建草稿 PR。");
+  await screen.findByText("验证 GitHub CLI：运行“gh auth login”");
   fireEvent.click(screen.getByText("分支与推送", { selector: "summary" }));
   fireEvent.click(screen.getByRole("button", { name: "推送远端，当前：origin" }));
   fireEvent.click(screen.getByRole("option", { name: "backup" }));
@@ -168,7 +180,7 @@ it("does not clear a new owner's draft when an old commit response arrives", asy
 it("restores each workspace's draft without overwriting the hidden workspace", async () => {
   localStorage.setItem("minicode.git.draft:C:/another", JSON.stringify({ message: "another preserved draft" }));
   const { rerender } = renderDelivery();
-  await screen.findByText("连接 GitHub 后可创建草稿 PR。");
+  await screen.findByText("验证 GitHub CLI：运行“gh auth login”");
   fireEvent.change(screen.getByRole("textbox", { name: "提交说明" }), { target: { value: "project preserved draft" } });
   await act(async () => { useAppStore.setState({ workingDirectory: "C:/another" }); });
   rerender(<GitDelivery workspaceRoot="C:/another" stagedCount={2} onChanged={() => {}} />);

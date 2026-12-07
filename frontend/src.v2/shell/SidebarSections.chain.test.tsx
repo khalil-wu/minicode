@@ -196,8 +196,10 @@ it("creates a row's new section after its current projected section", async () =
   const group = await screen.findByRole("region", { name: "Current section" });
   mocks.prompt.mockResolvedValue("Fresh group");
   fireEvent.click(within(group).getByRole("button", { name: "会话操作" }));
-  fireEvent.click(screen.getByRole("menuitem", { name: "分组", exact: true }));
-  fireEvent.click(screen.getByRole("menuitem", { name: "新建分组…" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "分区", exact: true }));
+  expect(screen.getByRole("menuitemcheckbox", { name: "Current section" }).getAttribute("aria-checked")).toBe("true");
+  expect(screen.getByRole("menuitem", { name: "从“Current section”中移除" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("menuitem", { name: "新建分区…" }));
   await waitFor(() => expect(mocks.fetch.mock.calls.some(([url, options]) => url.pathname === "/api/thread-metadata/sections/move" && options?.method === "POST")).toBe(true));
   const [createUrl, createOptions] = mocks.fetch.mock.calls.find(([url, options]) => url.pathname === "/api/thread-metadata/sections" && options?.method === "POST")!;
   expect(createUrl.searchParams.get("session_id")).toBe("original-window-session");
@@ -205,6 +207,23 @@ it("creates a row's new section after its current projected section", async () =
   const [moveUrl, moveOptions] = mocks.fetch.mock.calls.find(([url, options]) => url.pathname === "/api/thread-metadata/sections/move" && options?.method === "POST")!;
   expect(moveUrl.searchParams.get("session_id")).toBe("original-window-session");
   expect(JSON.parse(moveOptions.body)).toEqual({ kind: "thread", id: "direct", section_id: "created-section" });
+  expect(useAppStore.getState().draft).toBe("Keep the active draft");
+});
+
+it("does not create a row section on a different session after its name prompt", async () => {
+  render(<ConversationsTab conversationId="direct" onSetConfirmDialog={vi.fn()} />);
+  const group = await screen.findByRole("region", { name: "Source section" });
+  const row = within(group).getByText("Direct source task").closest<HTMLElement>('[data-session-row="true"]')!;
+  let submit!: (name: string) => void;
+  mocks.prompt.mockImplementationOnce(() => new Promise<string>(resolve => { submit = resolve; }));
+  fireEvent.click(within(row).getByRole("button", { name: "会话操作" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "分区", exact: true }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "新建分区…" }));
+  expect(mocks.prompt).toHaveBeenCalledOnce();
+
+  mocks.sessionId = "replacement-window-session";
+  await act(async () => submit("Fresh group"));
+  expect(mocks.fetch.mock.calls.some(([, options]) => options?.method === "POST")).toBe(false);
   expect(useAppStore.getState().draft).toBe("Keep the active draft");
 });
 

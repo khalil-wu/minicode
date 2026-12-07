@@ -467,10 +467,12 @@ export const ConversationsTab = memo(function ConversationsTab({
     onClick: () => { dispatchQueuedMessageHistory("undo"); },
   }), [locale]);
   const editSection = useCallback(async (section?: SidebarSection, threadId?: string) => {
+    const rowSessionId = threadId ? getWebSocket()?.sessionId : undefined;
+    if (threadId && !rowSessionId) return;
     const name = await showPrompt({ title: tr(section ? "编辑分组" : "新建分组"), message: tr("按你的方式组织聊天和项目"),
       defaultValue: section?.name ?? "", placeholder: tr("分组名称"), allowEmpty: !section,
       confirmLabel: tr(section ? "保存" : "创建分组") });
-    if (name === null) return;
+    if (name === null || (threadId && getWebSocket()?.sessionId !== rowSessionId)) return;
     const isEn = locale === "en-US";
     const resolvedName = name.trim() || tr("新建分组");
     try {
@@ -478,7 +480,10 @@ export const ConversationsTab = memo(function ConversationsTab({
       const result = await mutateSections<{ section: SidebarSection }>(section ? `/sections/${section.id}` : "/sections",
         { name: resolvedName, ...(!section && threadId && previousSectionId
           ? { after_section_id: previousSectionId } : {}) }, section ? "PATCH" : "POST");
-      if (threadId) await mutateSections("/sections/move", { kind: "thread", id: threadId, section_id: result.section.id });
+      if (threadId) {
+        if (getWebSocket()?.sessionId !== rowSessionId) return;
+        await mutateSections("/sections/move", { kind: "thread", id: threadId, section_id: result.section.id });
+      }
       if (section) {
         const previousName = section.name;
         if (previousName !== resolvedName) {
@@ -1507,7 +1512,7 @@ export const ConversationsTab = memo(function ConversationsTab({
       onPin={setPinned} onReadState={setReadState} onProjectChange={setProject}
       projectOptions={projectOptions}
       sectionOptions={sections} currentSection={sectionByThread.get(conversation.id)} onSectionChange={moveToSection}
-      onNewSection={createSectionForThread}
+      onNewSection={isConnected ? createSectionForThread : undefined}
       pullRequest={pullRequestStatuses[conversation.id]?.pr}
       pullRequestStatus={pullRequestStatuses[conversation.id] ?? null}
       currentProject={projectMemberships.get(conversation.id) ?? ""}
@@ -1536,7 +1541,7 @@ export const ConversationsTab = memo(function ConversationsTab({
     renameConversationInline,
     startRename,
     setPinned, setReadState, setProject, projectOptions, projectMemberships, projectNameById, projectAppearanceById, sections, sectionByThread, pullRequestStatuses,
-    moveToSection, createSectionForThread, dotUnreadConversationIds, dictationRowBadgeKey,
+    moveToSection, createSectionForThread, isConnected, dotUnreadConversationIds, dictationRowBadgeKey,
   ]);
 
   const selectSortMode = async (mode: SidebarSortMode) => {
