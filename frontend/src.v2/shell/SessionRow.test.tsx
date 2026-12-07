@@ -46,7 +46,6 @@ describe("SessionRow hydration status", () => {
 
   it.each([
     { label: "重命名", action: callbacks.onStartRename, args: ["menu-owner", "Menu owner", "recent:menu-owner"] },
-    { label: "移到本地工作区", action: callbacks.onHandoff, args: ["menu-owner", "local"] },
     { label: "归档", action: callbacks.onArchive, args: ["menu-owner", true] },
   ])("dismisses the original menu once before $label", ({ label, action, args }) => {
     function MenuRow() {

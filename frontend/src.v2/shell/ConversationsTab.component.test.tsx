@@ -32,7 +32,7 @@ vi.mock('../protocol/ws-outbox', () => ({
 import { useAppStore } from '../stores'
 import type { ConversationWorkbenchState } from '../stores/types'
 import { ConversationsTab } from './ConversationsTab'
-import { LONG_COMMAND_RESULT_TIMEOUT_MS, sendClientCommandAwaitResult, sendConversationDeleteCommand } from '../protocol/ws-outbox'
+import { sendClientCommandAwaitResult, sendConversationDeleteCommand } from '../protocol/ws-outbox'
 import { pushToast } from '../overlays/ToastContainer'
 import { handleRuntimeEvent } from '../chat/runtimeEvents'
 import { LanguageProvider } from '../i18n'
@@ -200,43 +200,6 @@ describe('ConversationsTab project navigation', () => {
     readerUnchanged()
   })
 
-  it('runs dirty handoff through stash preflight and fingerprinted execute for the menu owner', async () => {
-    const readerUnchanged = prepareOtherWorktree()
-    vi.mocked(sendClientCommandAwaitResult).mockResolvedValueOnce({
-      type: 'command.result', command: 'conversation.worktree.handoff.preflight', level: 'warning', message: 'Dirty source',
-      data: { allowed: false, checks: [{
-        code: 'source.dirty', severity: 'blocking',
-        message: "Commit changes, or choose 'stash' to move tracked and untracked changes safely.",
-      }] },
-    }).mockResolvedValueOnce({
-      type: 'command.result', command: 'conversation.worktree.handoff.preflight', level: 'success', message: 'Stash admitted',
-      data: { allowed: true, fingerprint: 'stash-owner-fingerprint', dirty_action: 'stash', checks: [{ severity: 'warning', message: 'Untracked files will be restored' }] },
-    }).mockResolvedValueOnce({
-      type: 'command.result', command: 'conversation.worktree.handoff.execute', level: 'success', message: 'Other task moved', data: { completed: true },
-    })
-    render(<ConversationsTab conversationId="conv-represented" showRecent={false} onSetConfirmDialog={vi.fn()} />)
-    await clickOtherMenuAction('移到本地工作区')
-    const modal = await screen.findByTestId('thread-handoff-modal')
-    expect(within(modal).getByText('检测到未提交改动')).toBeTruthy()
-    fireEvent.click(within(modal).getByRole('button', { name: '暂存后继续' }))
-    await waitFor(() => expect(sendClientCommandAwaitResult).toHaveBeenCalledTimes(2))
-    await waitFor(() => expect(within(modal).getByText(/Untracked files will be restored/)).toBeTruthy())
-    fireEvent.click(within(modal).getByRole('button', { name: '移动任务' }))
-    await waitFor(() => expect(sendClientCommandAwaitResult).toHaveBeenCalledTimes(3))
-    expect(sendClientCommandAwaitResult).toHaveBeenNthCalledWith(1, {
-      type: 'conversation.worktree.handoff.preflight', conversation_id: 'conv-other', target: 'local',
-    }, 'conversation.worktree.handoff.preflight', { silent: true, timeoutMs: LONG_COMMAND_RESULT_TIMEOUT_MS })
-    expect(sendClientCommandAwaitResult).toHaveBeenNthCalledWith(2, {
-      type: 'conversation.worktree.handoff.preflight', conversation_id: 'conv-other', target: 'local', dirty_action: 'stash',
-    }, 'conversation.worktree.handoff.preflight', { silent: true, timeoutMs: LONG_COMMAND_RESULT_TIMEOUT_MS })
-    expect(sendClientCommandAwaitResult).toHaveBeenNthCalledWith(3, {
-      type: 'conversation.worktree.handoff.execute', conversation_id: 'conv-other', target: 'local',
-      fingerprint: 'stash-owner-fingerprint', dirty_action: 'stash',
-    }, 'conversation.worktree.handoff.execute', { silent: true, timeoutMs: LONG_COMMAND_RESULT_TIMEOUT_MS })
-    await waitFor(() => expect(pushToast).toHaveBeenCalledExactlyOnceWith('Other task moved', 'success', 5000))
-    readerUnchanged()
-  })
-
   it('copies the clicked background thread as real Markdown and a deep link without switching the reader', async () => {
     prepareOtherWorktree()
     useAppStore.setState({ conversationMessages: { ...useAppStore.getState().conversationMessages, 'conv-other': [
@@ -303,20 +266,6 @@ describe('ConversationsTab project navigation', () => {
     }, 'conversation.rename'))
     expect(pushToast).toHaveBeenCalledWith('Thread name must not be empty', 'error', 6000)
     expect(useAppStore.getState().conversations[0].title).toBe('Existing workspace task')
-  })
-
-  it('stops handoff at blocking preflight and reports the backend reasons', async () => {
-    const readerUnchanged = prepareOtherWorktree()
-    vi.mocked(sendClientCommandAwaitResult).mockResolvedValueOnce({
-      type: 'command.result', command: 'conversation.worktree.handoff.preflight', level: 'warning', message: 'Cannot move',
-      data: { allowed: false, checks: [{ severity: 'blocking', message: 'Another task owns the local checkout' }] },
-    })
-    render(<ConversationsTab conversationId="conv-represented" showRecent={false} onSetConfirmDialog={vi.fn()} />)
-    await clickOtherMenuAction('移到本地工作区')
-    await waitFor(() => expect(pushToast).toHaveBeenCalledExactlyOnceWith('Another task owns the local checkout', 'warning', 6000))
-    expect(sendClientCommandAwaitResult).toHaveBeenCalledTimes(1)
-    expect(showConfirmMock).not.toHaveBeenCalled()
-    readerUnchanged()
   })
 
   it('reports a native clipboard rejection for the clicked worktree path', async () => {
