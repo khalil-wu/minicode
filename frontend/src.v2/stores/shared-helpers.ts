@@ -229,7 +229,13 @@ export const applyCodeTextScale = (s: number, base = initialCodeFontBase()) => {
 export const applyReducedMotion = (reduced: boolean) => {
   document.documentElement.setAttribute("data-reduced-motion", reduced ? "true" : "false");
 };
-export const applyPointerCursors = (enabled: boolean) => document.documentElement.setAttribute("data-pointer-cursors", String(enabled));
+export const applyPointerCursors = (enabled: boolean) => {
+  document.documentElement.setAttribute("data-pointer-cursors", String(enabled));
+  for (const element of [document.documentElement, document.body]) {
+    if (enabled) element.style.setProperty("--cursor-interaction", "pointer");
+    else element.style.removeProperty("--cursor-interaction");
+  }
+};
 export const applyDiffMarkerStyle = (style: "color" | "symbols") => document.documentElement.setAttribute("data-diff-marker-style", style);
 
 export const initialViewMode = (): UISlice["viewMode"] => {
@@ -920,10 +926,11 @@ export const programmaticScrollBehavior = (
   return reducedMotionFor("system") ? "instant" : "smooth";
 };
 export const initialReducedMotion = (): boolean => reducedMotionFor(initialReducedMotionPreference());
+export const initialPointerCursors = (): boolean => !desktop()?.preferences && readLS(LS.pointerCursors) === "1";
 export const readAppearancePreferences = () => ({
   textScale: initialTextScale(), codeTextScale: initialCodeTextScale(), codeFontBase: initialCodeFontBase(),
   reducedMotionPreference: initialReducedMotionPreference(), reducedMotion: initialReducedMotion(),
-  pointerCursors: readLS(LS.pointerCursors) === "1", diffMarkerStyle: readLS(LS.diffMarkerStyle) === "symbols" ? "symbols" as const : "color" as const,
+  pointerCursors: initialPointerCursors(), diffMarkerStyle: readLS(LS.diffMarkerStyle) === "symbols" ? "symbols" as const : "color" as const,
 });
 
 export const initialSendShortcut = (): UISlice["sendShortcut"] => {

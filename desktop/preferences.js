@@ -87,6 +87,7 @@ const DEFAULT_PREFERENCES = Object.freeze({
   externalBrowserLinkShortcut: "primary",
   dockIconPreference: "app-default",
   useFontSmoothing: true,
+  usePointerCursors: false,
   speechEnabled: false,
   speechProvider: "",
   speechModel: "",
@@ -138,6 +139,7 @@ const OPTIONS = {
   externalBrowserLinkShortcut: ["unassigned", "primary", "alt", "primaryShift"],
   dockIconPreference: ["app-default", "minicode-system"],
   useFontSmoothing: [true, false],
+  usePointerCursors: [true, false],
   speechEnabled: [true, false],
   speechProvider: ["", "openai", "anthropic", "custom"],
 };

@@ -58,12 +58,24 @@ function AppearanceSettings({ active }: { active: boolean }) {
   const themeMode = useAppStore(state => state.themeMode), resolved = useAppStore(state => state.resolvedTheme);
   const themes = useAppStore(state => state.appearanceThemes);
   const textScale = useAppStore(state => state.textScale), codeScale = useAppStore(state => state.codeTextScale), codeBase = useAppStore(state => state.codeFontBase);
-  const motion = useAppStore(state => state.reducedMotionPreference), pointer = useAppStore(state => state.pointerCursors), markers = useAppStore(state => state.diffMarkerStyle);
+  const motion = useAppStore(state => state.reducedMotionPreference), localPointer = useAppStore(state => state.pointerCursors), markers = useAppStore(state => state.diffMarkerStyle);
   const workbenchPreferences = useAppStore(state => state.workbenchPreferences);
   const setWorkbenchPreferences = useAppStore(state => state.setWorkbenchPreferences);
   const supportsTranslucency = useAppearanceTranslucency();
   const api = desktop(), macOS = api?.platformInfo.platform === "darwin";
   const { preferences, update } = useDesktopPreferences();
+  const desktopPointerCursors = Boolean(api?.preferences);
+  const pointer = desktopPointerCursors ? preferences?.usePointerCursors ?? false : localPointer;
+  const setPointerCursors = async () => {
+    if (!desktopPointerCursors) {
+      useAppStore.getState().setPointerCursors(!pointer);
+      if (useAppStore.getState().pointerCursors !== !pointer) pushToast(t("未能保存指针光标偏好设置"), "error");
+      return;
+    }
+    if (!await update({ usePointerCursors: !pointer }, { silent: true, optimistic: true })) {
+      pushToast(t("未能保存指针光标偏好设置"), "error");
+    }
+  };
   const desktopSpellCheck = Boolean(api?.preferences);
   const spellCheck = desktopSpellCheck ? preferences?.composerSpellCheck ?? true : workbenchPreferences.composerSpellCheck;
   const setSpellCheck = async () => {
@@ -96,6 +108,7 @@ function AppearanceSettings({ active }: { active: boolean }) {
   const platformReset: DesktopPreferencesPatch = preferences ? {
     ...(macOS && dockIconPreviews && preferences.dockIconPreference !== "app-default" ? { dockIconPreference: "app-default" } : {}),
     ...(macOS && !preferences.useFontSmoothing ? { useFontSmoothing: true } : {}),
+    ...(pointer ? { usePointerCursors: false } : {}),
     ...(!spellCheck ? { composerSpellCheck: true } : {}),
   } : {};
   const platformChanged = Object.keys(platformReset).length > 0;
@@ -174,7 +187,8 @@ function AppearanceSettings({ active }: { active: boolean }) {
           </div>
         </div>
         <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("使用指针光标")}</div><div className="settings-row-description">{t("悬停交互元素时切换为指针光标")}</div></div>
-          <button type="button" className="settings-toggle" role="switch" aria-label={t("使用指针光标")} aria-checked={pointer} data-active={pointer} onClick={() => useAppStore.getState().setPointerCursors(!pointer)}><span /></button>
+          <button type="button" className="settings-toggle" role="switch" aria-label={t("使用指针光标")} aria-checked={pointer} data-active={pointer} disabled={!active || desktopPointerCursors && !preferences}
+            onClick={() => { void setPointerCursors(); }}><span /></button>
         </div>
         <div className="settings-row"><div className="settings-row-copy"><div className="settings-row-title">{t("拼写检查")}</div><div className="settings-row-description">{t("输入时自动为拼写错误的单词添加下划线")}</div></div>
           <button type="button" className="settings-toggle" role="switch" aria-label={t("拼写检查")} aria-checked={spellCheck} data-active={spellCheck} disabled={!active || desktopSpellCheck && !preferences}

@@ -52,6 +52,25 @@ test("reasoning effort visibility follows Source defaults and persists without c
   assert.equal("reasoning_effort_levels" in JSON.parse(fs.readFileSync(file, "utf8")), false);
 });
 
+test("pointer cursors use a boolean desktop preference that survives restart and is not published on rejected writes", (t) => {
+  const { directory, file } = fixture();
+  t.after(() => fs.rmSync(directory, { recursive: true }));
+  assert.equal(preferences.getPreferences().usePointerCursors, false);
+  preferences.setPreferences({ usePointerCursors: true, composerSpellCheck: false });
+  preferences.init(file);
+  assert.equal(preferences.getPreferences().usePointerCursors, true);
+  assert.equal(preferences.getPreferences().composerSpellCheck, false);
+  const before = fs.readFileSync(file, "utf8");
+  for (const invalid of ["true", 1, null, {}]) {
+    assert.throws(() => preferences.setPreferences({ usePointerCursors: invalid }), /Unsupported desktop preference: usePointerCursors/);
+  }
+  assert.equal(fs.readFileSync(file, "utf8"), before);
+  t.mock.method(fs, "renameSync", () => { throw new Error("Actual pointer preference disk error"); });
+  assert.throws(() => preferences.setPreferences({ usePointerCursors: false }), /Actual pointer preference disk error/);
+  assert.equal(preferences.getPreferences().usePointerCursors, true);
+  assert.equal(fs.readFileSync(file, "utf8"), before);
+});
+
 test("all actual reasoning visibility levels survive restart and none is rejected before durable publication", () => {
   const { file } = fixture();
   const levels = ["off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent", "focused"];

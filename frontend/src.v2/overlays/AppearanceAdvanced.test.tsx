@@ -37,7 +37,7 @@ afterEach(() => { cleanup(); localStorage.clear(); removeTokens(); native.api = 
 function bindAppearanceNative(platform = "darwin", previews: DockIconPreviews | null = {
   appDefault: "data:image/png;base64,default", minicodeLight: "data:image/png;base64,light", minicodeDark: "data:image/png;base64,dark",
 }) {
-  let preferences = { ...defaultWorkbenchPreferences, dockIconPreference: "app-default", useFontSmoothing: true } as DesktopPreferences;
+  let preferences = { ...defaultWorkbenchPreferences, dockIconPreference: "app-default", useFontSmoothing: true, usePointerCursors: false } as DesktopPreferences;
   const listeners = new Set<(preferences: DesktopPreferences) => void>();
   const publish = (value: DesktopPreferences) => { preferences = value; for (const listener of listeners) listener(value); return value; };
   const set = vi.fn(async (patch: DesktopPreferencesPatch) => publish({ ...preferences, ...patch } as DesktopPreferences));
@@ -445,5 +445,83 @@ it("uses the desktop spell check owner, rolls back failed writes and consumes li
   expect(input.getAttribute("spellcheck")).toBe("false");
   expect(input.textContent).toBe("left saved right");
   expect([ref.current!.selectionStart, ref.current!.selectionEnd]).toEqual(caret);
+});
+
+it("saves pointer cursors through the desktop owner, rolls back failures and keeps native values during unrelated storage events", async () => {
+  const bridge = bindAppearanceNative("linux");
+  window.__MINICODE_RUNTIME__ = { desktop: native.api } as never;
+  localStorage.setItem("minicode.usePointerCursors", "1");
+  function Behavior() { useDesktopBehaviorPreferences(); return null; }
+  render(<><Behavior /><AppearanceTab /></>);
+  fireEvent.click(screen.getByText("高级").closest("summary")!);
+  const toggle = screen.getByRole("switch", { name: "使用指针光标" });
+  await waitFor(() => expect(toggle).toHaveProperty("disabled", false));
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  for (const element of [document.documentElement, document.body]) expect(element.style.getPropertyValue("--cursor-interaction")).toBe("");
+  let reject!: (error: Error) => void;
+  bridge.set.mockReturnValueOnce(new Promise<DesktopPreferences>((_resolve, fail) => { reject = fail; }));
+  fireEvent.click(toggle);
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
+  for (const element of [document.documentElement, document.body]) expect(element.style.getPropertyValue("--cursor-interaction")).toBe("pointer");
+  await act(async () => reject(new Error("Actual native pointer preference disk error")));
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  for (const element of [document.documentElement, document.body]) expect(element.style.getPropertyValue("--cursor-interaction")).toBe("");
+  expect(pushToast).toHaveBeenCalledWith("未能保存指针光标偏好设置", "error");
+  await act(async () => fireEvent.click(toggle));
+  expect(bridge.set).toHaveBeenLastCalledWith({ usePointerCursors: true });
+  act(() => {
+    localStorage.setItem("minicode.usePointerCursors", "0");
+    localStorage.setItem("minicode.textScale", "1.1");
+    window.dispatchEvent(new StorageEvent("storage", { key: "minicode.usePointerCursors", storageArea: localStorage }));
+  });
+  expect(useAppStore.getState()).toMatchObject({ pointerCursors: true, textScale: 1.1 });
+  for (const element of [document.documentElement, document.body]) expect(element.style.getPropertyValue("--cursor-interaction")).toBe("pointer");
+  expect(localStorage.getItem("minicode.usePointerCursors")).toBe("0");
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "重置为默认设置", exact: true })));
+  expect(bridge.set).toHaveBeenLastCalledWith({ usePointerCursors: false });
+  expect(useAppStore.getState().pointerCursors).toBe(false);
+  expect(localStorage.getItem("minicode.usePointerCursors")).toBe("0");
+  act(() => bridge.publish({ ...bridge.getPreferences(), usePointerCursors: true }));
+  expect(useAppStore.getState().pointerCursors).toBe(true);
+  for (const element of [document.documentElement, document.body]) expect(element.style.getPropertyValue("--cursor-interaction")).toBe("pointer");
+});
+
+it("keeps pointer cursor reset available when the native setting cannot be saved", async () => {
+  const bridge = bindAppearanceNative("linux");
+  window.__MINICODE_RUNTIME__ = { desktop: native.api } as never;
+  bridge.publish({ ...bridge.getPreferences(), usePointerCursors: true });
+  function Behavior() { useDesktopBehaviorPreferences(); return null; }
+  render(<><Behavior /><AppearanceTab /></>);
+  fireEvent.click(screen.getByText("高级").closest("summary")!);
+  const reset = await screen.findByRole("button", { name: "重置为默认设置", exact: true });
+  let reject!: (error: Error) => void;
+  bridge.set.mockReturnValueOnce(new Promise<DesktopPreferences>((_resolve, fail) => { reject = fail; }));
+  fireEvent.click(reset);
+  expect(reset).toHaveProperty("disabled", true);
+  expect(useAppStore.getState().pointerCursors).toBe(true);
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  await act(async () => reject(new Error("Actual native pointer reset error")));
+  expect(screen.getByRole("switch", { name: "使用指针光标" }).getAttribute("aria-checked")).toBe("true");
+  expect(useAppStore.getState().pointerCursors).toBe(true);
+  expect(reset).toHaveProperty("disabled", false);
+  expect(screen.getByRole("alert").textContent).toBe("部分外观设置未能恢复（平台外观选项未保存），请重试。");
+});
+
+it("preserves the web pointer preference and cursor token when its local save fails", async () => {
+  render(<AppearanceTab />);
+  fireEvent.click(screen.getByText("高级").closest("summary")!);
+  const toggle = screen.getByRole("switch", { name: "使用指针光标" });
+  await act(async () => fireEvent.click(toggle));
+  expect(localStorage.getItem("minicode.usePointerCursors")).toBe("1");
+  const setItem = Storage.prototype.setItem;
+  vi.spyOn(Storage.prototype, "setItem").mockImplementation(function(key, value) {
+    if (key === "minicode.usePointerCursors") throw new DOMException("full", "QuotaExceededError");
+    return setItem.call(this, key, value);
+  });
+  await act(async () => fireEvent.click(toggle));
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
+  expect(localStorage.getItem("minicode.usePointerCursors")).toBe("1");
+  expect(document.body.style.getPropertyValue("--cursor-interaction")).toBe("pointer");
+  expect(pushToast).toHaveBeenCalledWith("未能保存指针光标偏好设置", "error");
 });
 

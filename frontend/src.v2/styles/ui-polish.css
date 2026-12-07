@@ -6,6 +6,7 @@
  */
 
 :root {
+  --cursor-interaction: default;
   --mc-font-caption: var(--text-xs);
   --mc-font-secondary: var(--text-sm);
   --mc-font-body: var(--text-base);
@@ -43,11 +44,8 @@ html :where(*, *::before, *::after) {
   border-color: var(--mc-code-border, var(--color-border, var(--border-subtle)));
 }
 
-html[data-pointer-cursors="false"] :where(button, a[href], [role="button"], [role="menuitem"], [role="option"], [role="radio"], [role="switch"], [role="tab"], label:has(input[type="checkbox"]), .cursor-pointer) {
-  cursor: default !important;
-}
-html[data-pointer-cursors="true"] :where(button:not(:disabled), a[href], [role="button"]:not([aria-disabled="true"]), [role="menuitem"]:not([aria-disabled="true"]), [role="switch"]:not(:disabled)) {
-  cursor: pointer;
+html[data-pointer-cursors] :is(body, #root) :where(button, a[href], [role="button"], [role="menuitem"], [role="option"], [role="radio"], [role="switch"], [role="tab"], label:has(input[type="checkbox"]), .cursor-pointer):not(:disabled):not([aria-disabled="true"]) {
+  cursor: var(--cursor-interaction, default);
 }
 
 #root :where(button, input, select, textarea) {

@@ -35,6 +35,7 @@
   "使用颜色或 +/- 标记显示更改": "Show changes using colors or +/- markers",
   "颜色": "Color",
   "使用指针光标": "Use pointer cursors",
+  "未能保存指针光标偏好设置": "Could not save pointer cursor preference",
   "拼写检查": "Spell check",
   "输入时自动为拼写错误的单词添加下划线": "Underline misspelled words as you type",
   "未能保存拼写检查偏好设置": "Could not save spell check preference",

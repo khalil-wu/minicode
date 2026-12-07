@@ -374,7 +374,9 @@ if (typeof window !== "undefined") {
       applyWorkbenchPreferences(workbenchPreferences);
     }
     if (event.key === null || [LS.textScale, LS.codeTextScale, LS.codeFontBase, LS.reducedMotion, LS.pointerCursors, LS.diffMarkerStyle].includes(event.key)) {
-      const preferences = readAppearancePreferences();
+      const preferences = { ...readAppearancePreferences(),
+        ...(window.__MINICODE_RUNTIME__?.desktop?.preferences ? { pointerCursors: useAppStore.getState().pointerCursors } : {}),
+      };
       applyTextScale(preferences.textScale); applyCodeTextScale(preferences.codeTextScale, preferences.codeFontBase);
       applyReducedMotion(preferences.reducedMotion); applyPointerCursors(preferences.pointerCursors); applyDiffMarkerStyle(preferences.diffMarkerStyle);
       useAppStore.setState(preferences);

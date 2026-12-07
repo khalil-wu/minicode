@@ -157,3 +157,30 @@ it("W7FE5-01: does not throw during startup migration when localStorage is full 
     localStorage.clear();
   }
 });
+
+it.each([false, true])("restores pointer cursors from the correct owner during cold renderer startup (desktop=%s)", async desktop => {
+  localStorage.clear();
+  localStorage.setItem("minicode.usePointerCursors", "1");
+  const previousRuntime = window.__MINICODE_RUNTIME__;
+  if (desktop) window.__MINICODE_RUNTIME__ = { desktop: { preferences: {} } } as never;
+  else delete window.__MINICODE_RUNTIME__;
+  const root = document.documentElement, body = document.body;
+  const rootStyle = root.style.cssText, bodyStyle = body.style.cssText;
+  const addedListeners = vi.spyOn(window, "addEventListener");
+  try {
+    vi.resetModules();
+    const { useAppStore, waitComposerDraftRecovery, waitEditorDraftRecovery } = await import(".");
+    await Promise.all([waitComposerDraftRecovery(), waitEditorDraftRecovery()]);
+    expect(useAppStore.getState().settingsOpen).toBe(false);
+    expect(useAppStore.getState().pointerCursors).toBe(!desktop);
+    expect(root.dataset.pointerCursors).toBe(String(!desktop));
+    for (const element of [root, body]) expect(element.style.getPropertyValue("--cursor-interaction")).toBe(desktop ? "" : "pointer");
+    expect(localStorage.getItem("minicode.usePointerCursors")).toBe("1");
+  } finally {
+    for (const [type, listener, options] of addedListeners.mock.calls) window.removeEventListener(type, listener, options);
+    addedListeners.mockRestore();
+    root.style.cssText = rootStyle; body.style.cssText = bodyStyle;
+    window.__MINICODE_RUNTIME__ = previousRuntime;
+    localStorage.clear();
+  }
+});

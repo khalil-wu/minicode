@@ -3,6 +3,7 @@ import { useDesktopPreferences } from "./useDesktopPreferences";
 import { useAppStore } from "../stores";
 import { desktop, isDesktop } from "../desktop/runtime";
 import { mirrorDictationPreferences } from "../lib/dictation-preferences";
+import { applyPointerCursors } from "../stores/shared-helpers";
 
 export function useDesktopBehaviorPreferences() {
   const { preferences } = useDesktopPreferences();
@@ -15,6 +16,12 @@ export function useDesktopBehaviorPreferences() {
       else element.style.removeProperty("-webkit-font-smoothing");
     }
   }, [platform, preferences?.useFontSmoothing]);
+  useLayoutEffect(() => {
+    if (typeof preferences?.usePointerCursors !== "boolean") return;
+    const enabled = preferences.usePointerCursors;
+    applyPointerCursors(enabled);
+    if (useAppStore.getState().pointerCursors !== enabled) useAppStore.setState({ pointerCursors: enabled });
+  }, [preferences?.usePointerCursors]);
   useLayoutEffect(() => {
     if (typeof preferences?.composerSpellCheck !== "boolean") return;
     const state = useAppStore.getState();

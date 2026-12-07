@@ -35,6 +35,7 @@ import {
   initialCodeTextScale,
   initialReducedMotion,
   initialReducedMotionPreference,
+  initialPointerCursors,
   initialCodeFontBase,
   applyPointerCursors,
   applyDiffMarkerStyle,
@@ -368,7 +369,7 @@ export const createUISlice: StateCreator<AppStore, [], [], UISlice> = (set, get)
   codeFontBase: initialCodeFontBase(),
   reducedMotion: initialReducedMotion(),
   reducedMotionPreference: initialReducedMotionPreference(),
-  pointerCursors: readLS(LS.pointerCursors) === "1",
+  pointerCursors: initialPointerCursors(),
   diffMarkerStyle: readLS(LS.diffMarkerStyle) === "symbols" ? "symbols" : "color",
   viewMode: initialViewMode(),
   sendShortcut: initialSendShortcut(),
@@ -534,7 +535,8 @@ export const createUISlice: StateCreator<AppStore, [], [], UISlice> = (set, get)
     set({ reducedMotionPreference: preference, reducedMotion });
   },
   setPointerCursors: (enabled) => {
-    writeLS(LS.pointerCursors, enabled ? "1" : "0"); applyPointerCursors(enabled); set({ pointerCursors: enabled });
+    if (!desktop()?.preferences && !writeLS(LS.pointerCursors, enabled ? "1" : "0")) return;
+    applyPointerCursors(enabled); set({ pointerCursors: enabled });
   },
   setDiffMarkerStyle: (style) => {
     writeLS(LS.diffMarkerStyle, style); applyDiffMarkerStyle(style); set({ diffMarkerStyle: style });
@@ -543,7 +545,12 @@ export const createUISlice: StateCreator<AppStore, [], [], UISlice> = (set, get)
     get().setTextScale(1);
     writeLS(LS.codeFontBase, "12"); writeLS(LS.codeTextScale, "1");
     applyCodeTextScale(1, 12); set({ codeFontBase: 12, codeTextScale: 1 });
-    get().setReducedMotionPreference("system"); get().setPointerCursors(false); get().setDiffMarkerStyle("color");
+    get().setReducedMotionPreference("system");
+    if (!desktop()?.preferences) {
+      get().setPointerCursors(false);
+      if (get().pointerCursors) throw new Error("Could not reset pointer cursor preference");
+    }
+    get().setDiffMarkerStyle("color");
     if (get().setWorkbenchPreferences({ fullWidthPages: false, smartPunctuation: false, ...(!desktop()?.preferences ? { composerSpellCheck: true } : {}) }) === false) {
       throw new Error("Could not reset appearance preferences");
     }

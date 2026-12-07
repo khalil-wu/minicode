@@ -825,6 +825,7 @@ export interface DesktopPreferences extends DictationPreferences {
   externalBrowserLinkShortcut: "unassigned" | "primary" | "alt" | "primaryShift";
   dockIconPreference: "app-default" | "minicode-system";
   useFontSmoothing: boolean;
+  usePointerCursors: boolean;
   localeOverride: "zh-CN" | "en-US" | null;
   systemLocale: string;
   fileOpenTarget: FileOpenTargetId;
