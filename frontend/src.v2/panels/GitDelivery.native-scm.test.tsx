@@ -5,8 +5,9 @@ import { GitDelivery } from "./GitDelivery";
 import { useAppStore } from "../stores";
 import { bindWorkspaceOwnerRuntime } from "../protocol/workspace-owner";
 
-const transport = vi.hoisted(() => ({ confirm: vi.fn(), prompt: vi.fn() }));
+const transport = vi.hoisted(() => ({ confirm: vi.fn(), prompt: vi.fn(), nativeInput: vi.fn(), nativePick: vi.fn() }));
 vi.mock("../overlays/DialogService", () => ({ showConfirm: transport.confirm, showPrompt: transport.prompt }));
+vi.mock("./NativeCodeQuickInput", () => ({ nativeCodeInput: transport.nativeInput, nativeCodePick: transport.nativePick }));
 vi.mock("./NativeScmInput", () => ({ NativeScmInput: ({ value, label, onChange, onAccept }: { value: string; label: string; onChange: (value: string) => void; onAccept: () => void }) =>
   <textarea aria-label={label} value={value} onChange={event => onChange(event.target.value)} onKeyDown={event => { if (event.ctrlKey && event.key === "Enter") onAccept(); }} /> }));
 const root = "/native-scm";
@@ -20,10 +21,15 @@ const baseline = { is_git_repo: true, branch: "feature", repo_root: root, remote
 let status: typeof baseline & Record<string, unknown>;
 let posted: Record<string, unknown>[];
 let reply: (body: Record<string, unknown>) => Promise<Response>;
+let context: { refs: Array<{ id: string; name: string; revision: string; category: string }>; current: unknown; remote: unknown; base: unknown };
+let comparisonFiles: Array<{ path: string; status: string }>;
 beforeEach(() => {
   localStorage.clear(); vi.clearAllMocks(); status = { ...baseline }; posted = [];
   reply = async () => new Response(JSON.stringify({ message: "done" }));
   transport.confirm.mockResolvedValue(true);
+  context = { refs: [], current: null, remote: null, base: null };
+  comparisonFiles = [{ path: "selected.ts", status: "M" }];
+  transport.nativeInput.mockResolvedValue(undefined); transport.nativePick.mockResolvedValue(undefined);
   window.matchMedia = vi.fn().mockReturnValue({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() });
   useAppStore.setState({ appMode: "code", workingDirectory: root, conversationId: "chat-a", resolvedTheme: "dark" });
   bindWorkspaceOwnerRuntime(() => ({ session_id: "window-a", conversation_id: useAppStore.getState().conversationId ?? "", workspace_root: root }));
@@ -33,7 +39,8 @@ beforeEach(() => {
     if (url.pathname.endsWith("/git/log")) return new Response(JSON.stringify({ commits: [
       { hash: firstHash, short_hash: "aaaaaaa", parents: [secondHash], author: "Ada", relative_date: "today", subject: "First commit", message: "First commit", refs: ["feature"] },
       { hash: secondHash, short_hash: "bbbbbbb", parents: [], author: "Lin", relative_date: "yesterday", subject: "Second commit", message: secondMessage, refs: [] },
-    ], has_more: false, tags: [] }));
+    ], has_more: false, tags: [], history_context: context }));
+    if (url.pathname.endsWith("/git/diff")) return new Response(JSON.stringify({ files: comparisonFiles, status: "success" }));
     return new Response(JSON.stringify(status));
   }));
 });
@@ -42,6 +49,63 @@ const mount = (stagedCount = 1) => render(<GitDelivery workspaceRoot={root} stag
 const primary = () => within(document.querySelector(".mc-scm-action-row") as HTMLElement).getAllByRole("button")[0];
 
 describe("native SCM actions and graph", () => {
+  it("exposes native positive commit actions and enables comparisons only for actual refs", async () => {
+    mount(); const first = await screen.findByRole("option", { name: /First commit/ });
+    fireEvent.contextMenu(first, { clientX: 20, clientY: 40 });
+    for (const label of ["打开更改", "签出(分离)", "创建分支...", "创建标记...", "挑选提交", "比较..."]) expect(screen.getByRole("menuitem", { name: label, exact: true })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "与远程比较" }).getAttribute("aria-disabled")).toBe("true");
+    expect(screen.getByRole("menuitem", { name: "与合并基准比较" }).getAttribute("aria-disabled")).toBe("true");
+  });
+
+  it("creates a branch from the selected commit through the native prompt while preserving the commit draft", async () => {
+    transport.nativeInput.mockResolvedValue(" selected branch ");
+    mount(); const first = await screen.findByRole("option", { name: /First commit/ });
+    fireEvent.change(screen.getByRole("textbox", { name: "提交说明" }), { target: { value: "KEEP COMMIT DRAFT" } });
+    fireEvent.contextMenu(first, { clientX: 20, clientY: 40 }); fireEvent.click(screen.getByRole("menuitem", { name: "创建分支..." }));
+    await waitFor(() => expect(posted).toHaveLength(1));
+    expect(posted[0]).toMatchObject({ action: "branch", branch: "selected-branch", commit_hash: firstHash, expected_branch: "feature", expected_registration_id: "registered-target" });
+    expect((screen.getByRole("textbox", { name: "提交说明" }) as HTMLTextAreaElement).value).toBe("KEEP COMMIT DRAFT");
+    expect(transport.prompt).not.toHaveBeenCalled();
+  });
+
+  it("preserves the native optional tag annotation chain and ignores a changed owner before mutation", async () => {
+    transport.nativeInput.mockResolvedValueOnce("release tag").mockResolvedValueOnce("Full annotation\nsecond line");
+    mount(); const first = await screen.findByRole("option", { name: /First commit/ });
+    fireEvent.contextMenu(first, { clientX: 20, clientY: 40 }); fireEvent.click(screen.getByRole("menuitem", { name: "创建标记..." }));
+    await waitFor(() => expect(posted).toHaveLength(1));
+    expect(posted[0]).toMatchObject({ action: "tag_create", tag_name: "release-tag", message: "Full annotation\nsecond line", commit_hash: firstHash });
+    let accept!: (value: string) => void;
+    transport.nativeInput.mockReturnValue(new Promise(resolve => { accept = resolve; }));
+    fireEvent.contextMenu(first, { clientX: 20, clientY: 40 }); fireEvent.click(screen.getByRole("menuitem", { name: "创建分支..." }));
+    await waitFor(() => expect(transport.nativeInput).toHaveBeenCalledTimes(3));
+    act(() => useAppStore.setState({ conversationId: "new-owner" })); await act(async () => accept("must-not-create"));
+    expect(posted).toHaveLength(1);
+  });
+
+  it("opens a native reference comparison as a read-only editor input with the captured owner", async () => {
+    const ref = { id: "refs/heads/base", name: "base", revision: secondHash, category: "branches" }; context.refs = [ref];
+    transport.nativePick.mockResolvedValue({ ...ref, label: "base" });
+    useAppStore.setState({ editorTabs: [{ id: "draft", path: "draft.ts", content: "unsaved", original: "saved", loading: false }] });
+    mount(); const first = await screen.findByRole("option", { name: /First commit/ });
+    fireEvent.contextMenu(first, { clientX: 20, clientY: 40 }); fireEvent.click(screen.getByRole("menuitem", { name: "比较...", exact: true }));
+    await waitFor(() => expect(useAppStore.getState().editorTabs).toHaveLength(2));
+    expect(useAppStore.getState().editorTabs[0].content).toBe("unsaved");
+    expect(useAppStore.getState().editorTabs[1]).toMatchObject({ readOnly: true, loading: false, gitGraphComparison: { source: "refs", baseRef: secondHash, commitHash: firstHash, conversationId: "chat-a", title: "base ↔ aaaaaaa", owner: { conversation_id: "chat-a" } } });
+    expect(posted).toEqual([]);
+  });
+  it("keeps the native no-changes comparison result out of the editor tab list", async () => {
+    const ref = { id: "refs/heads/base", name: "base", revision: secondHash, category: "branches" }; context.refs = [ref];
+    comparisonFiles = []; transport.nativePick.mockResolvedValue({ ...ref, label: "base" });
+    useAppStore.setState({ editorTabs: [{ id: "draft", path: "draft.ts", content: "unsaved", original: "saved", loading: false }] });
+    mount(); const first = await screen.findByRole("option", { name: /First commit/ });
+    fireEvent.contextMenu(first, { clientX: 20, clientY: 40 }); fireEvent.click(screen.getByRole("menuitem", { name: "比较...", exact: true }));
+    await screen.findByText("“base”与“aaaaaaa”之间没有更改。");
+    expect(useAppStore.getState().editorTabs).toHaveLength(1);
+    expect(useAppStore.getState().editorTabs[0].content).toBe("unsaved");
+    const request = vi.mocked(fetch).mock.calls.find(([url]) => new URL(String(url)).pathname.endsWith("/git/diff"))![0];
+    expect(new URL(String(request)).searchParams.get("conversation_id")).toBe("chat-a");
+    expect(posted).toEqual([]);
+  });
   it("uses one native action button and contextual commands while preserving the commit draft", async () => {
     const view = mount(); await waitFor(() => expect(primary().getAttribute("aria-disabled")).not.toBe("true"));
     fireEvent.change(screen.getByRole("textbox", { name: "提交说明" }), { target: { value: "KEEP DRAFT" } });

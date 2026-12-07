@@ -20,7 +20,9 @@ import type { GitPreferences } from "../protocol/git-preferences";
 import { ContextMenu, type ContextMenuItem } from "../components/ContextMenu";
 import { NativeScmInput } from "./NativeScmInput";
 import { NativeScmActionButton } from "./NativeScmActionButton";
-import { ScmHistoryPane, type ScmHistoryCommit } from "./ScmHistoryPane";
+import { ScmHistoryPane, type ScmHistoryCommit, type ScmHistoryContext, type ScmHistoryAction, type ScmHistoryRef } from "./ScmHistoryPane";
+import { nativeCodeInput, nativeCodePick } from "./NativeCodeQuickInput";
+import { openNativeGitComparison, readNativeGitComparisonFiles, type NativeGitComparison } from "./nativeGitComparison";
 import { formatShortcutForDisplay } from "../lib/keyboard-shortcuts";
 import { startCommitEditor } from "../protocol/commit-editor";
 
@@ -65,6 +67,7 @@ function GitDeliveryPanel({ workspaceRoot, stagedCount, onChanged, refreshKey = 
   const [historyTags, setHistoryTags] = useState<string[]>([]);
   const [historyHasMore, setHistoryHasMore] = useState(false);
   const [historyError, setHistoryError] = useState("");
+  const [historyContext, setHistoryContext] = useState<ScmHistoryContext | null>(null);
   const [remote, setRemote] = useState(draft.remote ?? "");
   const [title, setTitle] = useState(draft.title ?? "");
   const [base, setBase] = useState(draft.base ?? "main");
@@ -83,6 +86,7 @@ function GitDeliveryPanel({ workspaceRoot, stagedCount, onChanged, refreshKey = 
   const conversationId = useAppStore((state) => state.conversationId);
   const loaded = useRef<LoadedDelivery | null>(null);
   const operation = useRef<AbortController | null>(null);
+  const graphInput = useRef<AbortController | null>(null);
   const confirmingRef = useRef(false);
   const historyGraph = useMemo(() => computeGitHistoryGraph(historyCommits), [historyCommits]);
   const owns = (snapshot: LoadedDelivery) => Boolean(loaded.current
@@ -101,16 +105,22 @@ function GitDeliveryPanel({ workspaceRoot, stagedCount, onChanged, refreshKey = 
     const controller = operation.current;
     operation.current = null;
     controller?.abort();
+    graphInput.current?.abort(); graphInput.current = null;
     setStatus(null); setBusy(""); setError(""); setFeedback(""); setUrl("");
     setAmend(false); setStashMessage(""); setStashIncludeUntracked(false);
     setTagName(""); setTagMessage(""); setHistoryOpen(isCode); setHistoryLoading(false); setCodeMenu(null);
     setHistoryCommits([]); setHistoryTags([]); setHistoryHasMore(false); setHistoryError("");
+    setHistoryContext(null);
     return () => {
       const current = operation.current;
       operation.current = null;
       current?.abort();
+      graphInput.current?.abort(); graphInput.current = null;
     };
   }, [workspaceRoot, conversationId]);
+  useEffect(() => {
+    if (!active || !isCode) { graphInput.current?.abort(); graphInput.current = null; }
+  }, [active, isCode]);
   useEffect(() => {
     const refreshPreferences = () => setRevision((value) => value + 1);
     const onOpenCommit = () => {
@@ -177,12 +187,14 @@ function GitDeliveryPanel({ workspaceRoot, stagedCount, onChanged, refreshKey = 
         commits?: ScmHistoryCommit[];
         has_more?: boolean;
         tags?: string[];
+        history_context?: ScmHistoryContext;
       };
       if (useAppStore.getState().workingDirectory !== targetRoot || useAppStore.getState().conversationId !== targetConv) return;
       const incoming = Array.isArray(payload.commits) ? payload.commits : [];
       setHistoryCommits((prev) => (append ? [...prev, ...incoming] : incoming));
       setHistoryHasMore(Boolean(payload.has_more));
       setHistoryTags(Array.isArray(payload.tags) ? payload.tags : []);
+      setHistoryContext(payload.history_context ?? null);
     } catch (reason) {
       if (useAppStore.getState().workingDirectory === targetRoot && useAppStore.getState().conversationId === targetConv) {
         setHistoryError(reason instanceof Error ? reason.message : String(reason));
@@ -194,7 +206,7 @@ function GitDeliveryPanel({ workspaceRoot, stagedCount, onChanged, refreshKey = 
 
   const run = async (
     action: string,
-    extra?: { stashRef?: string; commitHash?: string; resetMode?: "soft" | "mixed"; amend?: boolean; stageAll?: boolean; message?: string; tagName?: string; rebaseTarget?: string; includeUntracked?: boolean; title?: string; base?: string; body?: string },
+    extra?: { stashRef?: string; commitHash?: string; resetMode?: "soft" | "mixed"; amend?: boolean; stageAll?: boolean; message?: string; tagName?: string; rebaseTarget?: string; includeUntracked?: boolean; title?: string; base?: string; body?: string; branch?: string; remote?: string; forceBranch?: boolean; nativeGraph?: boolean },
   ) => {
     if (operation.current || confirmingRef.current) return;
     const snapshot = loaded.current;
@@ -231,7 +243,7 @@ function GitDeliveryPanel({ workspaceRoot, stagedCount, onChanged, refreshKey = 
           confirmLabel: tr("删除"),
         });
         if (!confirmed || !owns(snapshot)) return;
-      } else if (action === "cherry_pick") {
+      } else if (action === "cherry_pick" && !extra?.nativeGraph) {
         const confirmed = await showConfirm({
           title: tr("确认 Cherry-pick"),
           message: commitHash,
@@ -274,12 +286,12 @@ function GitDeliveryPanel({ workspaceRoot, stagedCount, onChanged, refreshKey = 
         : action === "tag_create"
           ? tagMessage
           : message);
-      const response = await fetchWithTimeout(endpoint(owner), { method: "POST", headers: authHeaders({ "content-type": "application/json" }), signal: controller.signal,
-        body: JSON.stringify({
+      const payload = {
           action,
           message: resolvedMessage,
-          remote,
-          branch: "",
+          remote: extra?.remote ?? remote,
+          branch: extra?.branch ?? "",
+          force_branch: Boolean(extra?.forceBranch),
           title: extra?.title ?? title,
           base: extra?.base ?? base,
           body: extra?.body ?? body,
@@ -290,11 +302,21 @@ function GitDeliveryPanel({ workspaceRoot, stagedCount, onChanged, refreshKey = 
           stage_all: action === "commit" && Boolean(extra?.stageAll),
           stash_ref: stashRef,
           include_untracked: action === "stash_push" && (extra?.includeUntracked ?? stashIncludeUntracked),
-          tag_name: action === "tag_create" ? (extra?.tagName ?? tagName).trim() : "",
+          tag_name: action === "tag_create" || action === "tag_delete" ? (extra?.tagName ?? tagName).trim() : "",
           commit_hash: commitHash,
           reset_mode: resetMode,
           rebase_onto: action === "rebase_start" ? (extra?.rebaseTarget ?? rebaseTarget).trim() : "",
-        }) }, { timeoutMs: 130000 });
+        };
+      const request = () => fetchWithTimeout(endpoint(owner), { method: "POST", headers: authHeaders({ "content-type": "application/json" }), signal: controller.signal, body: JSON.stringify(payload) }, { timeoutMs: 130000 });
+      let response = await request();
+      if (action === "branch_delete" && response.status === 409 && !payload.force_branch) {
+        const text = await response.text();
+        const detail = safeJsonParse<{ detail?: { code?: string } }>(text, {}).detail;
+        if (detail?.code !== "branch_not_fully_merged") throw new Error(errorMessageFromResponseText(text, response.statusText));
+        const confirmed = await showConfirm({ title: isEn ? "Delete Branch" : "删除分支", message: isEn ? `The branch "${payload.branch}" is not fully merged. Delete anyway?` : `分支“${payload.branch}”未完全合并。仍要删除吗？`, confirmLabel: isEn ? "Delete Branch" : "删除分支" });
+        if (!confirmed || !owns(snapshot) || controller.signal.aborted) return;
+        payload.force_branch = true; response = await request();
+      }
       if (!response.ok) throw new Error(errorMessageFromResponseText(await response.text(), response.statusText));
       const result = await response.json() as { message: string; url?: string };
       if (!owns(snapshot) || controller.signal.aborted) return;
@@ -311,7 +333,7 @@ function GitDeliveryPanel({ workspaceRoot, stagedCount, onChanged, refreshKey = 
       } else if (action === "rebase_start" || action === "rebase_abort") {
         setRebaseTarget("");
       }
-      if (historyOpen && (action === "commit" || action === "tag_create" || action === "cherry_pick" || action === "cherry_pick_continue" || action === "reset" || action.startsWith("rebase_"))) {
+      if (historyOpen) {
         void loadHistory(0, false);
       }
       setRevision((value) => value + 1); onChanged();
@@ -338,6 +360,60 @@ function GitDeliveryPanel({ workspaceRoot, stagedCount, onChanged, refreshKey = 
         setBusy("");
       }
     }
+  };
+  const graphAction = async (action: ScmHistoryAction, commit: ScmHistoryCommit, ref?: ScmHistoryRef) => {
+    const snapshot = loaded.current;
+    if (!snapshot || !owns(snapshot) || operation.current || confirmingRef.current || graphInput.current) return;
+    const controller = graphInput.current = new AbortController();
+    const current = () => !controller.signal.aborted && owns(snapshot) && useAppStore.getState().appMode === "code";
+    const selectedName = commit.references?.[0]?.name ?? commit.short_hash;
+    const owner = snapshot.value.registration_id ? workspaceFileOwner(snapshot.value) : snapshot.owner;
+    try {
+      if (action === "branch") {
+        const branch = await nativeCodeInput({ placeHolder: isEn ? "Branch name" : "分支名称", prompt: isEn ? "Please provide a new branch name" : "请提供新的分支名称",
+          validateInput: value => historyContext?.refs.some(ref => ref.id === `refs/heads/${value.trim()}`) ? isEn ? `Branch "${value.trim()}" already exists` : `分支“${value.trim()}”已存在` : undefined }, controller.signal);
+        if (!branch || !current()) return;
+        // Installed Git extension gp: branchWhitespaceChar defaults to '-'.
+        const normalized = branch.trim().replace(/^-+/, "").replace(/^\.|\/\.|\.\.|~|\^|:|\/$|\.lock$|\.lock\/|\\|\*|\s|^\s*$|\.$|\[|\]$/g, "-");
+        await run("branch", { branch: normalized, commitHash: commit.hash, nativeGraph: true });
+      } else if (action === "tag_create") {
+        const tag = await nativeCodeInput({ placeHolder: isEn ? "Tag name" : "标记名称", prompt: isEn ? "Please provide a tag name" : "请提供标记名称" }, controller.signal);
+        if (!tag || !current()) return;
+        const tagMessage = await nativeCodeInput({ placeHolder: isEn ? "Message" : "消息", prompt: isEn ? "Please provide a message to annotate the tag" : "请提供消息以注释标记" }, controller.signal);
+        if (!current()) return;
+        const normalized = tag.replace(/^\.|\/\.|\.\.|~|\^|:|\/$|\.lock$|\.lock\/|\\|\*|\s|^\s*$|\.$/g, "-");
+        await run("tag_create", { tagName: normalized, message: tagMessage ?? "", commitHash: commit.hash, nativeGraph: true });
+      } else if (action === "compare_ref" || action === "compare_remote" || action === "compare_base" || action === "open_changes") {
+        let target = action === "compare_remote" ? historyContext?.remote : action === "compare_base" ? historyContext?.base : undefined;
+        if (action === "compare_ref") {
+          const picks = (historyContext?.refs ?? []).map(ref => ({ ...ref, label: ref.name, description: ref.revision.slice(0, 7) }));
+          target = await nativeCodePick(picks, isEn ? "Select a reference to compare with" : "选择要比较的引用", controller.signal);
+        }
+        if (!current() || action !== "open_changes" && !target) return;
+        const comparison: NativeGitComparison = { source: action === "open_changes" ? "commit" : "refs", workspaceRoot: snapshot.root, conversationId: snapshot.conversationId,
+          owner, commitHash: commit.hash, baseRef: target?.revision, title: target ? `${target.name} ↔ ${selectedName}` : `${selectedName} · ${commit.subject}` };
+        const files = await readNativeGitComparisonFiles(comparison, controller.signal);
+        if (!current()) return;
+        if (!files.length && target) {
+          setFeedback(isEn ? `There are no changes between "${target.name}" and "${selectedName}".` : `“${target.name}”与“${selectedName}”之间没有更改。`);
+          return;
+        }
+        openNativeGitComparison({ ...comparison, files });
+      } else if (action === "branch_delete" && ref) {
+        if (ref.id === historyContext?.current?.id || ref.id === historyContext?.remote?.id) {
+          setFeedback(isEn ? ref.id === historyContext.current?.id ? "The active branch cannot be deleted." : "The remote branch of the active branch cannot be deleted." : ref.id === historyContext.current?.id ? "无法删除活动分支。" : "无法删除活动分支的远程分支。"); return;
+        }
+        const slash = ref.category === "remote branches" ? ref.name.indexOf("/") : -1;
+        await run("branch_delete", { branch: slash >= 0 ? ref.name.slice(slash + 1) : ref.name, remote: slash >= 0 ? ref.name.slice(0, slash) : "", nativeGraph: true });
+      } else if (action === "tag_delete" && ref) {
+        await run("tag_delete", { tagName: ref.name, nativeGraph: true });
+      } else if (action === "checkout_ref" && ref) {
+        await run("checkout_ref", { branch: ref.id, nativeGraph: true });
+      } else if (action === "checkout_detached" || action === "cherry_pick") {
+        await run(action, { commitHash: commit.hash, nativeGraph: true });
+      }
+    } catch (reason) { if (current()) setError(reason instanceof Error ? reason.message : String(reason)); }
+    finally { if (graphInput.current === controller) graphInput.current = null; controller.abort(); }
   };
   const generate = async (kind: "commit" | "pull_request") => {
     if (operation.current || confirmingRef.current) return;
@@ -489,9 +565,9 @@ function GitDeliveryPanel({ workspaceRoot, stagedCount, onChanged, refreshKey = 
     <NativeScmActionButton label={busy ? isEn ? "Working…" : "正在处理…" : primaryLabel} disabled={primaryDisabled}
       onClick={() => primaryAction === "commit" ? commit() : void run(primaryAction)} onMenu={anchor => setCodeMenu({ anchor, kind: "commit" })} menuLabel={isEn ? "Commit Actions" : "提交操作"} />
     {error && <p role="alert">{error}</p>}{feedback && <p role="status">{feedback}</p>}
-    <ScmHistoryPane commits={historyCommits} expanded={historyOpen} loading={historyLoading} error={historyError} hasMore={historyHasMore} busy={Boolean(busy)} isEn={isEn}
+    <ScmHistoryPane commits={historyCommits} context={historyContext} expanded={historyOpen} loading={historyLoading} error={historyError} hasMore={historyHasMore} busy={Boolean(busy)} isEn={isEn}
       onToggle={() => setHistoryOpen(value => !value)} onLoadMore={() => void loadHistory(historyCommits.length, true)} onRefresh={() => void loadHistory(0, false)}
-      onAction={hash => void run("cherry_pick", { commitHash: hash })} />
+      onAction={(action, commit, ref) => void graphAction(action, commit, ref)} />
     {codeMenu && <ContextMenu anchor={codeMenu.anchor} position={{ x: codeMenu.anchor.getBoundingClientRect().right, y: codeMenu.anchor.getBoundingClientRect().bottom }} onClose={() => setCodeMenu(null)}
       className="mc-editor-menu-surface" items={codeMenu.kind === "title" ? titleItems : commitItems} />}
     {branchSwitcherMode && <Suspense fallback={null}><GitBranchSwitcherModal workspaceRoot={workspaceRoot} initialMode={branchSwitcherMode} onClose={() => setBranchSwitcherMode(null)} onChanged={() => { setRevision(value => value + 1); onChanged(); }} /></Suspense>}

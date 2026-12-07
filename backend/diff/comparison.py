@@ -125,6 +125,14 @@ async def commit_comparison(root, service, commit_sha):
     return {"commit_sha": commit, "parent_sha": parent}
 
 
+async def refs_comparison(root, service, base_ref, target_ref):
+    base = await _ref(root, base_ref, service)
+    target = await _ref(root, target_ref, service)
+    if base is None or target is None:
+        raise ComparisonUnavailable("selected_ref_unavailable")
+    return {"base_sha": base, "target_sha": target}
+
+
 async def review_options(root, service, *, base_branch=None):
     current = (await _read_git(root, "symbolic-ref", "--quiet", "--short", "HEAD",
         service=service, allowed_exit_codes=(0, 1))).strip() or None

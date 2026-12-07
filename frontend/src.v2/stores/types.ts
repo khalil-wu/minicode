@@ -2472,6 +2472,7 @@ export interface InspectorSlice {
 // ── Editor Slice ─────────────────────────────────────────────────
 
 export interface EditorTab {
+  gitGraphComparison?: import("../panels/nativeGitComparison").NativeGitComparison;
   workspaceOwner?: import("../protocol/workspace-owner").WorkspaceRequestOwner;
   language?: string;
   pinned?: boolean;

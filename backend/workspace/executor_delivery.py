@@ -14,6 +14,7 @@ from backend.sandbox.policy import SandboxEnforcement
 from backend.services.git_settings_service import get_git_preferences
 from backend.workspace.delivery import (
     delivery_sync_target,
+    git_graph_checkout_command,
     parse_delivery_worktree_status,
     parse_stash_list_output,
     validate_git_commit_ref,
@@ -142,6 +143,8 @@ async def executor_delivery_action(service, request):
     worktree_mutating_actions = {
         "branch",
         "switch",
+        "checkout_detached",
+        "checkout_ref",
         "commit",
         "stash_push",
         "stash_apply",
@@ -168,7 +171,28 @@ async def executor_delivery_action(service, request):
     if request.action == "branch":
         target = validate_git_switch_target(request.branch)
         await _git(service, "check-ref-format", "--branch", target)
-        argv = [programs["git"], "switch", "-c", target]
+        commit = validate_git_commit_ref(request.commit_hash) if request.commit_hash.strip() else ""
+        argv = [programs["git"], "checkout", "-q", "-b", target, "--no-track", commit] if commit else [programs["git"], "switch", "-c", target]
+    elif request.action == "checkout_detached":
+        commit = validate_git_commit_ref(request.commit_hash)
+        argv = [programs["git"], "checkout", "-q", "--detach", commit]
+    elif request.action == "checkout_ref":
+        async def run(command, *, allow_failure=False):
+            return await _git(service, *command[1:], allow_failure=allow_failure)
+        argv = await git_graph_checkout_command(request.branch, run, program=programs["git"])
+    elif request.action == "branch_delete":
+        target = validate_git_switch_target(request.branch)
+        await _git(service, "check-ref-format", "--branch", target)
+        if request.remote:
+            if request.remote not in status["remotes"]:
+                raise HTTPException(422, "所选远程已经变化，请刷新后再操作。")
+            if request.remote == status["upstream_remote"] and target == status["upstream_branch"]:
+                raise HTTPException(409, "The remote branch of the active branch cannot be deleted.")
+            argv = [programs["git"], "push", request.remote, "--delete", target]
+        else:
+            if target == status["branch"]:
+                raise HTTPException(409, "The active branch cannot be deleted.")
+            argv = [programs["git"], "branch", "-D" if request.force_branch else "-d", target]
     elif request.action == "switch":
         target = validate_git_switch_target(request.branch)
         await _git(service, "check-ref-format", "--branch", target)
@@ -241,6 +265,9 @@ async def executor_delivery_action(service, request):
     elif request.action == "cherry_pick":
         commit_hash = validate_git_commit_ref(request.commit_hash)
         argv = [programs["git"], "cherry-pick", commit_hash]
+    elif request.action == "tag_delete":
+        tag_name = validate_git_tag_name(request.tag_name)
+        argv = [programs["git"], "tag", "-d", tag_name]
     elif request.action in {"cherry_pick_continue", "cherry_pick_abort"}:
         if not status.get("cherry_pick_in_progress"):
             raise HTTPException(409, "当前没有正在进行的 Cherry-pick 操作。")
@@ -305,5 +332,10 @@ async def executor_delivery_action(service, request):
     else:
         raise HTTPException(422, f"Unsupported Git delivery action: {request.action}")
     result = await run_workbench_command(service, argv, env=environment, shell_policy=policy,
-        permission_scope=scope, input_text=input_text, programs=programs)
+        permission_scope=scope, input_text=input_text, programs=programs,
+        allow_failure=request.action == "branch_delete")
+    if request.action == "branch_delete" and result.exit_code:
+        if request.action == "branch_delete" and not request.remote and not request.force_branch and "not fully merged" in result.stderr:
+            raise HTTPException(409, {"code": "branch_not_fully_merged", "message": result.stderr.strip()})
+        raise HTTPException(409, result.stderr.strip() or result.stdout.strip())
     return {"message": result.stdout.strip(), "url": result.stdout.strip() if request.action in {"draft_pr", "create_pr"} else "", **service.identity()}

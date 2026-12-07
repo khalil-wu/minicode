@@ -9,6 +9,7 @@ import { useAppStore, waitEditorDraftRecovery } from "../stores";
 import type { CodeSelectionRange, EditorOpenRequest, EditorTab } from "../stores/types";
 import { editorEncodingLabel, editorTabHasChanges, type EditorEncodingAction, type EditorEncodingId } from "../lib/editor-encoding";
 import { EditorEncodingPicker } from "./EditorEncodingPicker";
+const NativeGitMultiDiff = lazy(() => import("./NativeGitMultiDiff").then(module => ({ default: module.NativeGitMultiDiff })));
 import { editorPathComparisonKey, editorPathsEqual, editorStateForWorkspace, editorWorkspaceKey, loadEditorViewState, persistEditorViewState, programmaticScrollBehavior, restoreWorkspaceEditorDrafts, mergeRestoredEditorTabs, registerTrackedEditModelRenameListener, normalizeEditorPath } from "../stores/shared-helpers";
 import { cachedEditorDrafts } from "../stores/editor-drafts";
 import { workspaceRawResourceUrlWithToken } from "../protocol/api";
@@ -4588,7 +4589,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
                   type="button"
                   role="tab"
                   aria-selected={active}
-                  aria-label={basename(tab.path)}
+                  aria-label={tab.gitGraphComparison?.title ?? basename(tab.path)}
                   aria-description={tabDirty ? tr("{v0}，未保存", { v0: tab.path }) : tab.path}
                   tabIndex={active ? 0 : -1}
                   onClick={(event) => handleSetActive(tab.path, { id: tab.id, path: tab.path, tabId: tab.id, focusOwner: event.currentTarget }, "primary")}
@@ -4626,7 +4627,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
                     {fileIcon(tab.path, { size: 16, className: "editor-tab-file-icon-svg", code: isCodeWorkbench })}
                   </span>
                 <span className="overflow-hidden text-ellipsis whitespace-nowrap">
-                  {basename(tab.path)}
+                  {tab.gitGraphComparison?.title ?? basename(tab.path)}
                 </span>
                 {dirHint && <span className="editor-tab-dir">{dirHint}</span>}
                 {(tabErrorCount > 0 || tabWarningCount > 0) && (
@@ -4951,7 +4952,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
           </div>
         )}
         {activeTab ? (
-          activeTab.loading && (isMarkdownPath(activeTab.path) || isPreviewableMediaPath(activeTab.path) || !isEditablePath(activeTab.path)) ? (
+          activeTab.gitGraphComparison ? <Suspense fallback={<EditorLoading />}><NativeGitMultiDiff comparison={activeTab.gitGraphComparison} /></Suspense> : activeTab.loading && (isMarkdownPath(activeTab.path) || isPreviewableMediaPath(activeTab.path) || !isEditablePath(activeTab.path)) ? (
             <FileLoading />
           ) : !activeTab.loading && activeTab.error ? (
             <FileLoadErrorNotice path={activeTab.path} error={activeTab.error} onClose={() => closeEditorTab(activeTab.path)} onRetry={() => {
@@ -5391,6 +5392,7 @@ export const EditorPanel = ({ chrome = "full" }: { chrome?: "full" | "minimal" }
             onChangeEncoding={openEncodingPicker} onSaveAll={() => { void saveAll(); }}
             onContextMenu={(event, tab) => { event.preventDefault(); setCtxMenu({ x: event.clientX, y: event.clientY, path: tab.path, workspaceRoot: workingDirectory, groupId }); }}
             renderSpecial={tab => {
+              if (tab.gitGraphComparison) return <Suspense fallback={<EditorLoading />}><NativeGitMultiDiff comparison={tab.gitGraphComparison} /></Suspense>;
               if (tab.loading) return undefined;
               if (tab.error) return <FileLoadErrorNotice path={tab.path} error={tab.error} onClose={() => { void closeCodeGroupInput(groupId, tab); }} onRetry={() => {
                 useAppStore.setState(state => ({ editorTabs: state.editorTabs.map(item => item.id === tab.id ? { ...item, loading: true, error: null } : item) }));

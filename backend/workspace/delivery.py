@@ -117,39 +117,117 @@ async def workspace_git_log(
     *,
     limit: int = 25,
     skip: int = 0,
+    service=None,
 ) -> dict[str, Any]:
-    _, status, _ = await run_delivery_command(
-        root, ["git", "rev-parse", "--show-toplevel"], allow_failure=True
-    )
+    async def run(command, *, allow_failure=False):
+        if service is None:
+            return await run_delivery_command(root, command, allow_failure=allow_failure)
+        from backend.workspace.executor_git import run_executor_git
+        result = await run_executor_git(service, command)
+        output, error = result.stdout.decode("utf-8", errors="replace").strip(), result.stderr.decode("utf-8", errors="replace").strip()
+        if result.returncode and not allow_failure:
+            raise HTTPException(409, error or output or "Git 操作失败")
+        return output, result.returncode, error
+
+    _, status, _ = await run(["git", "rev-parse", "--show-toplevel"], allow_failure=True)
     if status != 0:
         return {"is_git_repo": False, "commits": [], "has_more": False, "tags": []}
 
     clamped_limit = max(1, min(100, int(limit)))
     clamped_skip = max(0, int(skip))
     fmt = "%H%n%h%n%P%n%an%n%ar%n%s%n%D%n%B"
-    log_out, log_status, _ = await run_delivery_command(
-        root,
+    context = await git_graph_context(run)
+    graph_refs = [ref["id"] for ref in (context["current"], context["remote"], context["base"]) if ref]
+    log_out, log_status, _ = await run(
         [
             "git", "-c", "i18n.logOutputEncoding=UTF-8", "log", "-z", "--date-order",
             f"--skip={clamped_skip}", f"-n{clamped_limit + 1}", f"--format={fmt}",
+            *dict.fromkeys(graph_refs),
         ],
         allow_failure=True,
     )
     if log_status != 0:
-        return {"is_git_repo": True, "commits": [], "has_more": False, "tags": []}
+        return {"is_git_repo": True, "commits": [], "has_more": False, "tags": [], "history_context": context}
 
     parsed = parse_git_log_graph_output(log_out)
     has_more = len(parsed) > clamped_limit
-    tag_out, tag_status, _ = await run_delivery_command(
-        root, ["git", "tag", "--sort=-creatordate"], allow_failure=True
-    )
+    for item in parsed:
+        item["references"] = [ref for ref in context["refs"] if ref["revision"] == item["hash"]]
+    tag_out, tag_status, _ = await run(["git", "tag", "--sort=-creatordate"], allow_failure=True)
     tags = [line.strip() for line in tag_out.splitlines() if line.strip()][:50] if tag_status == 0 else []
     return {
         "is_git_repo": True,
         "commits": parsed[:clamped_limit],
         "has_more": has_more,
         "tags": tags,
+        "history_context": context,
     }
+
+
+async def git_graph_context(run) -> dict[str, Any]:
+    """GitHistoryProvider's named current/upstream/base refs, on the same executor."""
+    output, _, _ = await run(["git", "for-each-ref", "--format=%(refname)%00%(objectname)%00%(*objectname)%00%(upstream)",
+        "refs/heads", "refs/remotes", "refs/tags"])
+    refs = []
+    upstream = {}
+    for line in output.splitlines():
+        parts = line.split("\0")
+        if len(parts) != 4 or parts[0].endswith("/HEAD"):
+            continue
+        ref, revision, peeled, tracking = parts
+        category = "branches" if ref.startswith("refs/heads/") else "remote branches" if ref.startswith("refs/remotes/") else "tags"
+        name = ref.removeprefix("refs/heads/").removeprefix("refs/remotes/").removeprefix("refs/tags/")
+        refs.append({"id": ref, "name": name, "revision": peeled or revision, "category": category})
+        upstream[ref] = tracking
+    refs.sort(key=lambda ref: ({"branches": 0, "remote branches": 1, "tags": 2}[ref["category"]], ref["name"]))
+    by_id = {ref["id"]: ref for ref in refs}
+    current_id, _, _ = await run(["git", "symbolic-ref", "--quiet", "HEAD"], allow_failure=True)
+    head, _, _ = await run(["git", "rev-parse", "--verify", "--quiet", "HEAD^{commit}"], allow_failure=True)
+    current = by_id.get(current_id) or ({"id": head, "name": head, "revision": head, "category": "branches"} if head else None)
+    remote = by_id.get(upstream.get(current_id, ""))
+    base = None
+    if current_id.startswith("refs/heads/"):
+        branch = current_id.removeprefix("refs/heads/")
+        cached, _, _ = await run(["git", "config", "--get", f"branch.{branch}.vscode-merge-base"], allow_failure=True)
+        base = by_id.get(cached) or by_id.get(f"refs/remotes/{cached}")
+        if base is None:
+            created, _, _ = await run(["git", "reflog", "show", "--format=%gs", "--grep-reflog=branch: Created from .", current_id], allow_failure=True)
+            records = created.splitlines()
+            source = records[0].removeprefix("branch: Created from ") if len(records) == 1 else ""
+            if source == "HEAD":
+                checkout, _, _ = await run(["git", "reflog", "show", "--format=%gs", "HEAD", f"--grep-reflog=checkout: moving from .* to {re.escape(branch)}$"], allow_failure=True)
+                matches = re.findall(r"^checkout: moving from (\S+) to ", checkout, re.MULTILINE)
+                source = matches[-1] if matches else ""
+            candidate = by_id.get(source) or by_id.get(f"refs/heads/{source}") or by_id.get(f"refs/remotes/{source}")
+            base = candidate if candidate and candidate["category"] == "remote branches" else by_id.get(upstream.get(candidate["id"], "")) if candidate else None
+        if base is None:
+            remotes, _, _ = await run(["git", "remote"])
+            names = remotes.splitlines()
+            default_remote = "origin" if "origin" in names else names[0] if names else ""
+            if default_remote:
+                default_ref, _, _ = await run(["git", "symbolic-ref", "--quiet", f"refs/remotes/{default_remote}/HEAD"], allow_failure=True)
+                base = by_id.get(default_ref)
+    if base and (base["category"] != "remote branches" or remote and base["id"] == remote["id"]):
+        base = None
+    return {"refs": refs, "current": current, "remote": remote, "base": base}
+
+
+async def git_graph_checkout_command(ref: str, run, *, program="git") -> list[str]:
+    if not ref.startswith(("refs/heads/", "refs/remotes/", "refs/tags/")):
+        raise HTTPException(422, "Invalid selected Git reference")
+    await run(["git", "check-ref-format", ref])
+    _, code, _ = await run(["git", "show-ref", "--verify", "--quiet", ref], allow_failure=True)
+    if code:
+        raise HTTPException(409, "The selected Git reference is unavailable")
+    if not ref.startswith("refs/remotes/"):
+        name = ref.removeprefix("refs/heads/").removeprefix("refs/tags/")
+        return [program, "checkout", "-q", name]
+    branches, _, _ = await run(["git", "for-each-ref", "--format=%(refname:short)%00%(upstream)", "refs/heads"])
+    for line in branches.splitlines():
+        fields = line.split("\0")
+        if len(fields) == 2 and fields[1] == ref:
+            return [program, "checkout", "-q", fields[0]]
+    return [program, "checkout", "-q", "--track", ref.removeprefix("refs/remotes/")]
 
 
 def parse_stash_list_output(output: str) -> list[dict[str, str]]:
@@ -262,6 +340,10 @@ class GitDeliveryRequest(BaseModel):
         "create_pr",
         "branch",
         "switch",
+        "checkout_detached",
+        "checkout_ref",
+        "branch_delete",
+        "tag_delete",
         "init",
         "stash_push",
         "stash_pop",
@@ -286,6 +368,7 @@ class GitDeliveryRequest(BaseModel):
     expected_branch: str = ""
     expected_registration_id: str = ""
     force_with_lease: bool = False
+    force_branch: bool = False
     amend: bool = False
     stage_all: bool = False
     stash_ref: str = ""
@@ -490,9 +573,33 @@ async def git_delivery_action(root: Path, request: GitDeliveryRequest):
         await run_delivery_command(
             root, ["git", "check-ref-format", "--branch", target]
         )
-        output, _, _ = await run_delivery_command(
-            root, ["git", "switch", "-c", target]
-        )
+        commit = validate_git_commit_ref(request.commit_hash) if request.commit_hash.strip() else ""
+        output, _, _ = await run_delivery_command(root,
+            ["git", "checkout", "-q", "-b", target, "--no-track", commit] if commit else ["git", "switch", "-c", target])
+    elif request.action == "checkout_detached":
+        commit = validate_git_commit_ref(request.commit_hash)
+        output, _, _ = await run_delivery_command(root, ["git", "checkout", "-q", "--detach", commit])
+    elif request.action == "checkout_ref":
+        async def run(command, *, allow_failure=False):
+            return await run_delivery_command(root, command, allow_failure=allow_failure)
+        output, _, _ = await run_delivery_command(root, await git_graph_checkout_command(request.branch, run))
+    elif request.action == "branch_delete":
+        target = validate_git_switch_target(request.branch)
+        await run_delivery_command(root, ["git", "check-ref-format", "--branch", target])
+        if request.remote:
+            if request.remote not in status["remotes"]:
+                raise HTTPException(422, "所选远程已经变化，请刷新后再操作。")
+            if request.remote == status["upstream_remote"] and target == status["upstream_branch"]:
+                raise HTTPException(409, "The remote branch of the active branch cannot be deleted.")
+            output, _, _ = await run_delivery_command(root, ["git", "push", request.remote, "--delete", target])
+        else:
+            if target == status["branch"]:
+                raise HTTPException(409, "The active branch cannot be deleted.")
+            output, code, error = await run_delivery_command(root, ["git", "branch", "-D" if request.force_branch else "-d", target], allow_failure=True)
+            if code:
+                if not request.force_branch and "not fully merged" in error:
+                    raise HTTPException(409, {"code": "branch_not_fully_merged", "message": error})
+                raise HTTPException(409, error or output)
     elif request.action == "switch":
         target = validate_git_switch_target(request.branch)
         await run_delivery_command(
@@ -585,6 +692,9 @@ async def git_delivery_action(root: Path, request: GitDeliveryRequest):
         if target_commit:
             cmd.append(target_commit)
         output, _, _ = await run_delivery_command(root, cmd)
+    elif request.action == "tag_delete":
+        tag_name = validate_git_tag_name(request.tag_name)
+        output, _, _ = await run_delivery_command(root, ["git", "tag", "-d", tag_name])
     elif request.action == "cherry_pick":
         commit_hash = validate_git_commit_ref(request.commit_hash)
         output, _, _ = await run_delivery_command(root, ["git", "cherry-pick", commit_hash])

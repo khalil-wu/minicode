@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from pathlib import PurePosixPath
 
-from backend.diff.comparison import ComparisonUnavailable, branch_comparison, commit_comparison, review_options
+from backend.diff.comparison import ComparisonUnavailable, branch_comparison, commit_comparison, refs_comparison, review_options
 from backend.diff.git_integration import (
     StructuredDiff, _read_git, get_comparison_diff, get_staged_diff, get_uncommitted_diff,
     get_untracked_file_diffs, get_untracked_files, get_working_tree_diff, is_git_worktree,
@@ -34,6 +34,10 @@ async def file_review_diff(root, service=None, *, source, base_branch=None, comm
                 comparison = await commit_comparison(str(root), service, commit_sha)
                 result = await get_comparison_diff(str(root), [comparison["parent_sha"], comparison["commit_sha"]],
                     service=service, hide_whitespace=hide_whitespace, binary=True)
+            elif source == "refs":
+                comparison = await refs_comparison(str(root), service, base_branch, commit_sha)
+                result = await get_comparison_diff(str(root), [comparison["base_sha"], comparison["target_sha"]],
+                    service=service, hide_whitespace=hide_whitespace, binary=True)
             else:
                 read_diff = {"uncommitted": get_uncommitted_diff, "unstaged": get_working_tree_diff, "staged": get_staged_diff}[source]
                 result = await read_diff(str(root), service=service, hide_whitespace=hide_whitespace, binary=True)
@@ -41,7 +45,7 @@ async def file_review_diff(root, service=None, *, source, base_branch=None, comm
             status, reason = "expected", unavailable.reason
         if service is not None:
             result.files = [file for file in result.files if service.scope.resolve_access(service.cwd.joinpath(file.path).uri).can_read]
-        if source not in {"staged", "commit"} and status == "success":
+        if source not in {"staged", "commit", "refs"} and status == "success":
             untracked = await get_untracked_files(str(root), service=service)
             if source in {"uncommitted", "branch"}:
                 result.files = [file for file in result.files if file.path not in untracked or file.status == "U"]

@@ -784,7 +784,7 @@ def create_workspace_router() -> APIRouter:
 
     @router.get("/git/delivery")
     async def workspace_git_delivery_status(workspace_root: str = Query(..., min_length=1), service=Depends(_request_service)):
-        if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
+        if isinstance(service, ExecutorEditorService):
             from .executor_delivery import executor_delivery_status
             return await executor_delivery_status(service)
         return await git_delivery_status(_local_service(service).workspace_root_path())
@@ -819,7 +819,7 @@ def create_workspace_router() -> APIRouter:
         repository = _state.ws_manager.get_session(session_id).conversation_repo if session_id else None
 
         async def deliver():
-            if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
+            if isinstance(service, ExecutorEditorService):
                 from .executor_delivery import executor_delivery_action
                 result = await executor_delivery_action(service, request)
             else:
@@ -833,7 +833,7 @@ def create_workspace_router() -> APIRouter:
                 await publish_thread_metadata(repository)
             return result
 
-        if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
+        if isinstance(service, ExecutorEditorService):
             from .executor_commands import workbench_http_request
             return await workbench_http_request(http_request, deliver())
         return await deliver()
@@ -1534,7 +1534,7 @@ def create_workspace_router() -> APIRouter:
         file: str = Query(""),
         path: str = Query(""),
         base_ref: str = Query("HEAD", min_length=1),
-        source: Literal["uncommitted", "unstaged", "staged", "branch", "commit"] | None = Query(None),
+        source: Literal["uncommitted", "unstaged", "staged", "branch", "commit", "refs"] | None = Query(None),
         base_branch: str | None = Query(None),
         commit_sha: str | None = Query(None),
         hide_whitespace: bool = Query(False),
@@ -1548,6 +1548,8 @@ def create_workspace_router() -> APIRouter:
             from backend.diff.review_patch import review_patch
             if source == "commit" and not commit_sha:
                 raise HTTPException(422, "Commit review requires commit_sha")
+            if source == "refs" and (not base_branch or not commit_sha or for_apply):
+                raise HTTPException(422, "Reference comparison requires base_branch and commit_sha and is read-only")
             if isinstance(service, ExecutorEditorService):
                 await service.select_git_read_root(path)
                 if for_apply:
@@ -1570,7 +1572,7 @@ def create_workspace_router() -> APIRouter:
     @router.get("/git/file")
     async def git_file_api(
         file: str = Query(..., min_length=1),
-        source: Literal["uncommitted", "unstaged", "staged", "branch", "commit", "head"] = Query(...),
+        source: Literal["uncommitted", "unstaged", "staged", "branch", "commit", "head", "refs"] = Query(...),
         side: Literal["old", "new"] = Query("new"),
         format: Literal["preview", "raw", "text"] = Query("preview"),
         encoding: str | None = Query(None),
@@ -1643,8 +1645,9 @@ def create_workspace_router() -> APIRouter:
     ):
         from .delivery import workspace_git_log
 
-        if isinstance(service, ExecutorEditorService) and service.context.turn_environment.is_remote:
-            return {"is_git_repo": False, "commits": [], "has_more": False, "tags": []}
+        if isinstance(service, ExecutorEditorService):
+            await service.select_git_read_root(path)
+            return {**await workspace_git_log(service.workspace_root_value, limit=limit, skip=skip, service=service), **service.identity()}
         root, _ = await asyncio.to_thread(_resolve_git_root, path, workspace_root)
         return await workspace_git_log(root, limit=limit, skip=skip)
 

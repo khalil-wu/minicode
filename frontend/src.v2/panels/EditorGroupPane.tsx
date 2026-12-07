@@ -102,7 +102,7 @@ export function EditorGroupPane({ group, tabs, workspace, active, theme, fontSiz
               selectTab(input[nextIndex].tab);
               tabList.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[nextIndex]?.focus();
             }} style={{ display: "inline-flex", alignItems: "center", gap: 6, color: "inherit", background: "transparent", border: 0, minWidth: 0 }}>
-            <span aria-hidden="true" style={{ color: fileGlyphColor(tab.path) }}>{fileIcon(tab.path, { size: 16, code: true })}</span>{basename(tab.path)}
+            <span aria-hidden="true" style={{ color: fileGlyphColor(tab.path) }}>{fileIcon(tab.path, { size: 16, code: true })}</span>{tab.gitGraphComparison?.title ?? basename(tab.path)}
           </button>
           <button className="editor-tab-close" data-dirty={editorTabHasChanges(tab) || undefined} aria-label={item.sticky ? `${tr("取消固定标签")} ${basename(tab.path)}` : tr("关闭 {v0}", { v0: basename(tab.path) })} onClick={() => item.sticky ? onUnstick(tab.id) : onClose(tab)}>
             {editorTabHasChanges(tab) && <Circle className="editor-tab-dirty" size={9} fill="currentColor" aria-hidden="true" />}{item.sticky ? <Pin className="editor-tab-dismiss" size={14} aria-hidden="true" /> : <X className="editor-tab-dismiss" size={14} aria-hidden="true" />}
